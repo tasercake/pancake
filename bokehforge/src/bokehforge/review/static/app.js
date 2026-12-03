@@ -1894,13 +1894,22 @@ async function startDownload() {
   }
 }
 
+const loadedRevision = document.querySelector('meta[name="stackroom-reload"]')?.content;
+let reloadingWorkspace = false;
 const workspaceEvents = new Map([
+  ["reload", revision => {
+    if (loadedRevision && loadedRevision !== revision) {
+      reloadingWorkspace = true;
+      viewUrl.flush();
+      location.reload();
+    }
+  }],
   ["runs", applyRuns], ["scores", applyScores], ["catalog", applyCatalog],
   ["catalog-progress", applyCatalogProgress], ["download", applyDownload],
   ["ratings", (state) => ratingAutosave.receive(state)],
 ]);
 const workspaceSocket = new WorkspaceSocket(
-  (name, data) => workspaceEvents.get(name)?.(data),
+  (name, data) => { if (!reloadingWorkspace) workspaceEvents.get(name)?.(data); },
   (connected) => {
     showMessage($("connection-status"), connected ? "" : "Live updates disconnected. Reconnecting…");
     if (!connected) {

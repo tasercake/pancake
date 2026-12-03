@@ -8,7 +8,7 @@ from ipaddress import ip_address
 import json
 from pathlib import Path
 from secrets import token_hex
-from socket import gethostname
+from socket import gethostname, socket
 import sys
 from threading import Lock, Thread
 from time import monotonic
@@ -88,15 +88,19 @@ class CatalogPending(RuntimeError):
 
 
 class Review:
-    def __init__(self, args):
+    def __init__(self, args, *, reload_revision=None):
         self.args = args
         self.catalog = None
         self.catalog_status = {"status": "indexing", "root": str(args.root), "revision": 0, "missing": {}}
         self.scenes = []
         self.catalog_lock = Lock()
+        self.jobs_lock = Lock()
+        self.draining_jobs = False
         self.indexing = False
         self.refresh_requested = False
         self.events = Events()
+        if reload_revision is not None:
+            self.events.publish("reload", lambda: reload_revision)
         self.scores = Scores(self.publish_scores, attention=not getattr(args, "no_attention", False))
         self.runs = Runs(args.store, configured_stackers(args), self.publish_runs, record_score=self.scores.record)
         self.ratings = Ratings(args.store)
@@ -207,7 +211,9 @@ class Review:
     def start_download(self):
         if self.indexing:
             raise RuntimeError("Wait for Stackroom to check the local datasets")
-        self.downloads.start(tuple(self.catalog_status["missing"]))
+        with self.jobs_lock:
+            self.check_job_start()
+            self.downloads.start(tuple(self.catalog_status["missing"]))
         return self.download_status()
 
     def require_catalog(self):
@@ -339,7 +345,23 @@ class Review:
         options = form.get("options", {})
         if not isinstance(options, dict):
             raise ValueError("Stacker settings must be an object")
-        return self.runs.start(catalog, scene_ids, stackers, {"type": kind, "label": label}, options)
+        with self.jobs_lock:
+            self.check_job_start()
+            return self.runs.start(catalog, scene_ids, stackers, {"type": kind, "label": label}, options)
+
+    def check_job_start(self):
+        if self.draining_jobs:
+            raise RuntimeError("Stackroom is waiting to reload")
+
+    def wait_for_jobs(self):
+        with self.jobs_lock:
+            self.draining_jobs = True
+            workers = (self.runs.worker, self.downloads.worker)
+        running = [worker for worker in workers if worker is not None and worker.is_alive()]
+        if running:
+            print("Stackroom reload · waiting for the current evaluation or download", flush=True)
+        for worker in running:
+            worker.join()
 
     def rating_state(self):
         return {"version": self.image_version, "revision": self.rating_revision}
@@ -552,15 +574,33 @@ class Handler(BaseHTTPRequestHandler):
             super().log_request(code, size)
 
 
+def read_assets():
+    return {url: (mime, (STATIC / filename).read_bytes()) for url, (filename, mime) in ASSETS.items()}
+
+
 class ReviewServer(ThreadingHTTPServer):
     def __init__(self, address):
         # Serve one asset snapshot for the lifetime of the Python process, even
         # if the checkout is updated while this version is running.
-        self.assets = {url: (mime, (STATIC / filename).read_bytes())
-                       for url, (filename, mime) in ASSETS.items()}
+        self.assets = read_assets()
+        self._reload_source = None
+        self.reload_revision = None
         self.hostname = gethostname().lower()
         self.review_hosts = {self.hostname, address[0].lower()} - {ALL_INTERFACES}
         super().__init__(address, Handler)
+
+    def refresh_assets(self):
+        assets = read_assets() if self._reload_source is not None else self.assets
+        if assets == self._reload_source:
+            return
+        revision = token_hex(8)
+        mime, html = assets["/"]
+        marker = f'<meta name="stackroom-reload" content="{revision}">'.encode()
+        self.assets = {**assets, "/": (mime, html.replace(b"</head>", marker + b"\n</head>", 1))}
+        self._reload_source = assets
+        self.reload_revision = revision
+        if hasattr(self, "app"):
+            self.app.events.publish("reload", lambda: revision)
 
     def handle_error(self, request, client_address):
         if not isinstance(sys.exception(), CLIENT_DISCONNECTS):
@@ -573,7 +613,8 @@ class ReviewServer(ThreadingHTTPServer):
         super().server_close()
 
 
-def main(argv=None):
+def main(argv=None, *, reload_worker=None):
+    argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(prog="bokehforge review",
                                      description="Stackroom, focus stack review by BokehForge")
     workspace = parser.add_argument_group("Workspace")
@@ -585,6 +626,7 @@ def main(argv=None):
     workspace.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Dataset source configuration")
     workspace.add_argument("--lock", type=Path, help="Optional source snapshot")
     workspace.add_argument("--no-attention", action="store_true", help="Disable inspection heatmaps and damage weighting")
+    parser.add_argument("--reload", action="store_true", help="Reload Stackroom when source files change (development)")
     connection = parser.add_argument_group("Connection")
     connection.add_argument("--host", default=ALL_INTERFACES,
                             help="IPv4 bind address (default: 0.0.0.0, all interfaces)")
@@ -595,13 +637,25 @@ def main(argv=None):
     stackers.add_argument("--openfocus", help="Path to openfocus")
     stackers.add_argument("--shine-python", help="Path to a Python with ShineStacker installed")
     args = parser.parse_args(argv)
+    if args.reload and reload_worker is None:
+        from .reload import supervise
+        if args.port == 0:
+            # Keep a single browser URL across worker restarts.
+            with socket() as listener:
+                listener.bind((args.host, 0))
+                argv = [*argv, "--port", str(listener.getsockname()[1])]
+        return supervise(argv, STATIC, ASSETS)
     args.config = args.config.resolve()
     args.root = args.root.expanduser().resolve() if args.root is not None else data_root(args.config)
     if args.lock is not None:
         args.lock = args.lock.resolve()
     args.store = args.store.resolve()
     with lock_store(args.store), ReviewServer((args.host, args.port)) as server:
-        server.app = Review(args)
+        if reload_worker is not None:
+            server.refresh_assets()
+        server.app = Review(args, reload_revision=server.reload_revision)
+        if reload_worker is not None:
+            reload_worker.start(server)
         port = server.server_port
         if args.host == ALL_INTERFACES:
             print(f"Stackroom · http://{server.hostname}:{port} · http://127.0.0.1:{port}", flush=True)
@@ -614,4 +668,4 @@ def main(argv=None):
         finally:
             server.app.downloads.close()
             server.app.runs.close()
-    return 0
+    return reload_worker.exit_code if reload_worker is not None else 0
