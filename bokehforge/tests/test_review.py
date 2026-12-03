@@ -110,13 +110,13 @@ class ReviewStream:
         return reply
 
 
-def open_review(root, store):
+def open_review(root, store, *, reload_revision=None):
     store.mkdir(exist_ok=True)
     config = root / "sources.json"
     config.write_text(json.dumps({"datasets": [{"id": "Demo"}]}))
     app = Review(Namespace(root=root, store=store, dataset=None, config=config, lock=None, no_attention=True,
                            pancake=sys.executable, focus_stack=sys.executable,
-                           openfocus=None, shine_python=None))
+                           openfocus=None, shine_python=None), reload_revision=reload_revision)
     with app.events.subscribe() as (reader, writer):
         reader.settimeout(5)
         while True:
@@ -625,6 +625,90 @@ def test_running_review_keeps_one_version_of_static_assets(tmp_path, monkeypatch
             client.close()
             server.shutdown()
             worker.join()
+
+
+def test_development_asset_reload_pushes_the_revision_served_in_html(tmp_path, monkeypatch):
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("<html><head></head></html>")
+    script = static / "app.js"
+    script.write_text("old script")
+    monkeypatch.setattr(review_server, "STATIC", static)
+    monkeypatch.setattr(review_server, "ASSETS", {
+        "/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+    })
+    root = tmp_path / "data"
+    write_scene(root, 0.25)
+    with ReviewServer(("127.0.0.1", 0)) as server:
+        server.refresh_assets()
+        server.app = open_review(root, tmp_path / "review", reload_revision=server.reload_revision)
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        client = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+
+        def read(path):
+            client.request("GET", path)
+            response = client.getresponse()
+            assert response.status == 200
+            return response.read()
+
+        try:
+            with ReviewStream(server.server_port) as events:
+                assert events.receive() == {"event": "reload", "data": server.reload_revision}
+                original = server.reload_revision
+                assert f'content="{original}"'.encode() in read("/")
+                script.write_text("new script")
+                server.refresh_assets()
+                updated = events.expect("reload", lambda revision: revision != original)
+                assert f'content="{updated}"'.encode() in read("/")
+                assert read("/app.js") == b"new script"
+                server.refresh_assets()
+            with ReviewStream(server.server_port) as events:
+                assert events.expect("reload", bool) == updated
+        finally:
+            client.close()
+            server.shutdown()
+            worker.join()
+
+
+def test_development_reload_waits_for_an_active_evaluation(tmp_path, monkeypatch):
+    rendering, finish, waiting = Event(), Event(), Event()
+
+    def render(tool, frames, work, log, stop):
+        rendering.set()
+        assert finish.wait(5)
+        return work / frames[0]
+
+    monkeypatch.setattr(runs, "_render", render)
+    root = tmp_path / "data"
+    write_scene(root, 0.25)
+    app = open_review(root, tmp_path / "review")
+    evaluation = {"scope": "scene", "scene": app.scenes[0]["id"], "stackers": ["pancake"]}
+    app.start(evaluation)
+    join = app.runs.worker.join
+
+    def join_job():
+        waiting.set()
+        join()
+
+    monkeypatch.setattr(app.runs.worker, "join", join_job)
+    reloader = Thread(target=app.wait_for_jobs)
+    try:
+        assert rendering.wait(5)
+        reloader.start()
+        assert waiting.wait(5)
+        assert reloader.is_alive()
+        with pytest.raises(RuntimeError, match="waiting to reload"):
+            app.start(evaluation)
+    finally:
+        finish.set()
+        join(5)
+        if reloader.ident is not None:
+            reloader.join(5)
+        app.scores.close()
+        app.events.close()
+    assert not reloader.is_alive()
+    assert app.runs.list()[0]["status"] == "completed"
 
 
 def test_review_serves_bundled_fonts_and_notices():

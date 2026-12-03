@@ -8,6 +8,12 @@ uv run --project bokehforge --frozen bokehforge review
 
 Stackroom uses attention-weighted scores by default. The standard install includes the Inspection runtime. Stackroom downloads missing [model files](benchmark.md#install-the-inspection-models) on first use. Start Stackroom with `--no-attention` for the unweighted score.
 
+## Reload during development
+
+From a checkout, run `uv run --project bokehforge --frozen bokehforge review --reload`. Changes to browser assets refresh open tabs. Python edits restart the server at the same address after any active evaluation or download finishes, then connected tabs refresh. The URL restores the current view, and pending rating edits resume from the browser's session storage.
+
+For edits to the TypeScript URL state, first run `npm --prefix bokehforge/web ci`. Stackroom runs the existing frontend build on changes and refreshes when it succeeds. Build errors appear in the terminal.
+
 The server listens on all IPv4 interfaces by default. From another device, open `http://<hostname>:8765` using the server's hostname or its LAN or Tailscale IPv4 address. The Tailscale MagicDNS short name works when it matches the server's hostname. Any device that can reach the port can review images, save ratings, and start downloads or evaluations. Use `--host 127.0.0.1` for access from the host computer only, or bind to a specific interface by giving its IPv4 address.
 
 Stackroom uses the [shared data directory](data.md#download-verified-originals) used by the BokehForge CLI and Python library. Set `BOKEHFORGE_DATA_ROOT` across worktrees or pass `--root /path/to/datasets` for this server. The shipped configuration selects InfinigenDefocus (D29). Use `--config` for a different source configuration, repeat `--dataset` to select specific configured datasets, or pass `--lock` for a pinned source snapshot.
