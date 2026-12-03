@@ -81,12 +81,16 @@
         <div class="comparison">
           <figure class="pane source">
             <figcaption><span id="source-title">Source frame</span><span class="pane-meta" id="source-meta"></span></figcaption>
-            <div class="image-well" id="source-image"></div>
+            <div class="panel-viewport">
+              <div class="image-well" id="source-image"></div>
+              <div class="panel-hover" id="source-hover" aria-hidden="true" hidden></div>
+            </div>
           </figure>
           <figure class="pane candidate">
             <figcaption><span id="candidate-title">Stacker output</span><span class="pane-meta" id="candidate-meta"></span></figcaption>
-            <div class="candidate-viewport">
+            <div class="candidate-viewport panel-viewport">
               <div class="image-well" id="candidate-image"></div>
+              <div class="panel-hover" id="candidate-hover" aria-hidden="true" hidden></div>
               <div class="image-well" id="comparison-reference" hidden></div>
             </div>
           </figure>

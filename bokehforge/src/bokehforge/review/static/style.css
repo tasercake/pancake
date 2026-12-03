@@ -544,7 +544,14 @@ body:has(#scene-browser:popover-open) #show-scenes { border-color: var(--field-s
 .damage-legend-ramp { height: .36rem; background: linear-gradient(90deg, #5a50e1, #ffc930); border-radius: 2px; }
 .damage-legend[data-mode="attention"] .damage-legend-ramp { background: linear-gradient(90deg, #1d84a5, #6cdef5); }
 .damage-legend-values { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
-.candidate-viewport { position: relative; display: grid; min-height: 0; }
+.panel-viewport { position: relative; display: grid; min-height: 0; }
+.panel-hover {
+  position: absolute;
+  inset: 0;
+  background: var(--matte);
+  pointer-events: none;
+}
+.panel-hover img { display: block; width: 100%; height: 100%; object-fit: contain; }
 #comparison-reference { position: absolute; inset: 0; z-index: 3; }
 #comparison-reference:not([hidden]) { aspect-ratio: auto; }
 .candidate-viewport:has(#comparison-reference:not([hidden])) #candidate-image { visibility: hidden; }

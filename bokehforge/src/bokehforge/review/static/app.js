@@ -47,7 +47,7 @@ let candidateScore = null, candidatePreview = null;
 let activeImage = null, imageVersion = "";
 const readyThumbs = new Map();
 const panelImages = new WeakMap();
-const LIGHTBOX_HOVER_EXIT_DELAY = 100;
+const HOVER_EXIT_DELAY = 100;
 const ACCENT_KEY = "bokehforge.review.accent";
 const DEFAULT_ACCENT = "#ffffff";
 let localAccent = DEFAULT_ACCENT;
@@ -194,6 +194,7 @@ function navigate(action, mode = "push") {
 }
 
 function restoreView(state) {
+  clearMainHovers();
   restoringView?.controller.abort();
   restoringView = { state, controller: new AbortController(), started: false, finishing: false };
   for (const id of ["benchmark-details", "image-dialog", "appearance", "new-run"]) {
@@ -329,6 +330,114 @@ function copyPreview(src) {
   return image;
 }
 
+function decodeHoverThumbnail(thumbnail, signal, reveal) {
+  const useThumbnail = () => {
+    if (!thumbnail.naturalWidth) return;
+    const image = copyPreview(thumbnail.currentSrc || thumbnail.src);
+    image.decode().then(() => {
+      if (!signal.aborted) reveal(image);
+    }, () => {});
+  };
+  if (thumbnail.complete) useThumbnail();
+  else thumbnail.addEventListener("load", useThumbnail, { once: true, signal });
+}
+
+class PanelHover {
+  constructor(layer, paint, score = null) {
+    this.layer = layer;
+    this.paint = paint;
+    this.score = score;
+    this.pending = null;
+    this.shown = null;
+  }
+
+  preview(entry, thumbnail) {
+    if (!entry) {
+      this.restore();
+      return;
+    }
+    const key = imageURL(entry.params, "panel");
+    clearTimeout(this.timer);
+    if (this.pending?.entry.key === key) return;
+    this.cancel();
+    this.paint();
+    if (this.shown?.key === key && this.shown.full) return;
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    const image = previewElement(entry.params, "panel");
+    this.pending = { entry: { ...entry, key }, controller, image };
+    let decoded = false;
+    const show = (ready, full) => {
+      const reveal = () => this.present({ ...entry, key, image: ready, full });
+      if (this.score) this.score.overlay.stage("hover", () => this.score.lookup(entry.params), reveal);
+      else reveal();
+    };
+    const cached = readyThumbs.get(imageURL(entry.params, "thumb"));
+    const fallback = thumbnail ?? (cached ? copyPreview(cached) : null);
+    if (fallback) decodeHoverThumbnail(fallback, signal, ready => {
+      if (!decoded && this.shown?.key !== key) show(ready, false);
+    });
+    image.decode().then(() => {
+      if (signal.aborted) return;
+      decoded = true;
+      show(image, true);
+    }, () => {});
+  }
+
+  present(preview) {
+    if (this.shown !== preview) {
+      this.shown = preview;
+      this.layer.hidden = !preview;
+      this.layer.replaceChildren(...(preview ? [preview.image] : []));
+    }
+    this.paint();
+  }
+
+  cancel() {
+    clearTimeout(this.timer);
+    this.score?.overlay.cancelPresentation("hover");
+    const pending = this.pending;
+    this.pending = null;
+    pending?.controller.abort();
+    if (pending && !pending.image.complete) pending.image.removeAttribute("src");
+  }
+
+  clear() {
+    this.cancel();
+    this.present(null);
+  }
+
+  take(key) {
+    const preview = this.shown?.key === key ? this.shown : null;
+    this.clear();
+    return preview;
+  }
+
+  restore() {
+    this.cancel();
+    if (this.shown && this.score) {
+      this.score.overlay.stage("hover", this.score.selected, () => this.present(null));
+    } else {
+      this.present(null);
+    }
+  }
+
+  scheduleRestore() {
+    clearTimeout(this.timer);
+    if (this.pending || this.shown) this.timer = setTimeout(() => this.restore(), HOVER_EXIT_DELAY);
+  }
+}
+
+function trackPanelHover(element, panel, entry, thumbnail) {
+  element.addEventListener("pointerenter", event => {
+    if (event.pointerType !== "touch" && !event.buttons) panel.preview(entry(), thumbnail);
+  });
+  element.addEventListener("pointerleave", event => {
+    if (event.pointerType !== "touch") panel.scheduleRestore();
+  });
+}
+
 function prefetchImage(params) {
   const pending = new AbortController();
   fetch(imageURL(params, "panel"), {
@@ -358,6 +467,8 @@ function holdPanelImage(well) {
 
 function showImage(well, title, params, priority = "high") {
   const src = imageURL(params, "panel");
+  const candidate = well === $("candidate-image");
+  const hover = candidate ? candidateHover : well === $("source-image") ? sourceHover : null;
   const current = panelImages.get(well);
   if (current?.src === src && current.button.isConnected) {
     current.title = title;
@@ -367,6 +478,7 @@ function showImage(well, title, params, priority = "high") {
     }
     return;
   }
+  const promoted = hover?.take(src);
   let button = holdPanelImage(well);
   if (!button) {
     button = part("button", undefined, "pane-image-button");
@@ -376,10 +488,9 @@ function showImage(well, title, params, priority = "high") {
     button.append(part("span", "Inspect", "expand"));
     well.append(button);
   }
-  const image = previewElement(params, "panel", { title, priority });
+  const image = promoted?.full ? promoted.image : previewElement(params, "panel", { title, priority });
   const request = { src, button, image, title, shown: null, decoded: false };
   panelImages.set(well, request);
-  const candidate = well === $("candidate-image");
   const reveal = (ready) => {
     if (panelImages.get(well) !== request) return;
     request.decoded = true;
@@ -403,13 +514,15 @@ function showImage(well, title, params, priority = "high") {
     else show();
   };
   const thumbnail = readyThumbs.get(imageURL(params, "thumb"));
-  if (thumbnail) {
+  if (promoted) {
+    reveal(promoted.image);
+  } else if (thumbnail) {
     const fallback = copyPreview(thumbnail);
     fallback.decode().then(() => {
       if (!request.decoded) reveal(fallback);
     }, () => {});
   }
-  image.decode().then(() => reveal(image), () => {
+  if (!promoted?.full) image.decode().then(() => reveal(image), () => {
     if (panelImages.get(well) === request && !request.decoded) {
       placeholder(well, "Image unavailable", "Stackroom could not render this image.");
     }
@@ -478,6 +591,7 @@ function setLightboxGallery(gallery, data) {
 }
 
 function openLightbox(title, params, previewImage, sceneId = scene?.id, options = {}) {
+  clearMainHovers();
   releaseComparisonReference();
   const previous = activeImage;
   if (previous) closeLightboxRequests(previous);
@@ -599,7 +713,7 @@ function scheduleLightboxHoverReset(gallery) {
   gallery.hoverTimer = setTimeout(() => {
     if (activeImage?.gallery !== gallery || !$("image-dialog").open) return;
     restoreLightboxBase(gallery);
-  }, LIGHTBOX_HOVER_EXIT_DELAY);
+  }, HOVER_EXIT_DELAY);
 }
 
 function previewLightboxEntry(entry, thumbnail) {
@@ -612,17 +726,9 @@ function previewLightboxEntry(entry, thumbnail) {
   clearLightboxHover(gallery);
   const hover = { entry, shown, request: null, events: new AbortController(), unavailable: false };
   gallery.hover = hover;
-  const { signal } = hover.events;
-  const useThumbnail = () => {
-    if (hover.shown?.entry === entry || !thumbnail.naturalWidth) return;
-    const image = copyPreview(thumbnail.currentSrc || thumbnail.src);
-    image.decode().then(() => {
-      if (signal.aborted || hover.decoded || hover.shown?.entry === entry) return;
-      stageLightboxHover(gallery, hover, image);
-    }, () => {});
-  };
-  if (thumbnail.complete) useThumbnail();
-  else thumbnail.addEventListener("load", useThumbnail, { once: true, signal });
+  decodeHoverThumbnail(thumbnail, hover.events.signal, image => {
+    if (!hover.decoded && hover.shown?.entry !== entry) stageLightboxHover(gallery, hover, image);
+  });
   requestLightboxHover();
   paintLightboxOverlays();
 }
@@ -974,7 +1080,8 @@ function sceneEntry(item, index) {
   return row;
 }
 
-function sourceEntry({ frame, frameIndex }, index) {
+function sourceEntry(item, index) {
+  const { frame, frameIndex } = item;
   const reference = frameIndex === undefined;
   const tile = railItem(reference ? "frame-tile reference-tile" : "frame-tile");
   const title = reference ? referenceTitle(frame) : sourceFrameTitle(frame, frameIndex);
@@ -987,6 +1094,7 @@ function sourceEntry({ frame, frameIndex }, index) {
   const image = createThumbnail(params);
   button.append(image, part("span", reference ? "Reference" : String(frameIndex + 1).padStart(3, "0")));
   const inspect = inspectButton(title, params, image);
+  trackPanelHover(tile, sourceHover, () => index === sourceIndex ? null : { params, item }, image);
   button.ondblclick = inspect.onclick;
   const filename = part("span", frame.name, "frame-filename");
   filename.setAttribute("aria-hidden", "true");
@@ -1051,6 +1159,7 @@ function goTo(position) {
     scene = next;
     return;
   }
+  clearMainHovers();
   scene = next;
   cancelWarmup();
   details = null;
@@ -1135,21 +1244,30 @@ function sourceFrameTitle(frame, index) {
   return `source frame ${index + 1} · ${frame.name}`;
 }
 
+function paintSourceCaption() {
+  const item = sourceHover.shown?.item ?? filmRail.items[sourceIndex];
+  if (!details || !item) return;
+  const { frame, frameIndex } = item;
+  const reference = frameIndex === undefined;
+  $("source-title").textContent = reference ? "Reference" : "Source frame";
+  $("source-meta").textContent = reference ? frame.name : frame.focus_distance_m === undefined
+    ? `Frame ${frameIndex + 1} / ${details.frames.length}`
+    : `${number.format(frame.focus_distance_m)} m · ƒ/${number.format(frame.aperture_f_number)}`;
+}
+
 function selectSource(index) {
   const item = filmRail.items[index];
   if (!item) return;
   const { frame, frameIndex } = item;
   const reference = frameIndex === undefined;
   const direction = index < sourceIndex ? -1 : 1;
+  if (index === sourceIndex) sourceHover.clear();
   sourceIndex = index;
   filmRail.select(index);
   const total = number.format(details.frames.length);
   $("film-range").textContent = reference ? `${total} frames` : `${number.format(frameIndex + 1)} of ${total}`;
-  $("source-title").textContent = reference ? "Reference" : "Source frame";
-  $("source-meta").textContent = reference ? frame.name : frame.focus_distance_m === undefined
-    ? `Frame ${frameIndex + 1} / ${details.frames.length}`
-    : `${number.format(frame.focus_distance_m)} m · ƒ/${number.format(frame.aperture_f_number)}`;
   showImage($("source-image"), reference ? referenceTitle(frame) : sourceFrameTitle(frame, frameIndex), { frame: frame.id });
+  paintSourceCaption();
   cancelWarmup();
   warmupTimer = setTimeout(() => {
     if (document.hidden) return;
@@ -1188,6 +1306,7 @@ function setComparisonReference(frame) {
 }
 
 function selectReference() {
+  sourceHover.clear();
   const frame = details.references[referenceIndex];
   setReferenceAvailability(Boolean(frame), details.reference_semantics);
   setComparisonReference(frame);
@@ -1262,12 +1381,37 @@ function showBenchmarkReason(button) {
   navigate(() => openBenchmarkReason(button.dataset.stacker, button.dataset.reason));
 }
 
+function readyOutputScore(stacker) {
+  const output = details?.outputs.find(output => output.stacker === stacker);
+  return output?.status === "ready" ? {
+    params: outputParams(scene.id, runId, stacker, output.artifact_revision),
+    benchmark: output.benchmark,
+  } : null;
+}
+
+function hoverOutputScore(params) {
+  const score = readyOutputScore(params.stacker);
+  return score && imageURL(score.params, "panel") === imageURL(params, "panel") ? score : null;
+}
+
 function paintCandidateOverlay() {
   if (!candidatePreview?.image.isConnected) candidatePreview = null;
   if (candidatePreview && candidateScore && candidatePreview.src === imageURL(candidateScore.params, "panel")) {
     candidatePreview.benchmark = candidateScore.benchmark;
   }
-  candidateOverlay.update(candidateScore, $("comparison-reference").hidden ? candidatePreview : null);
+  const reference = comparisonHoldKey && comparisonReference;
+  const hover = candidateHover.shown;
+  const score = hover && hoverOutputScore(hover.params);
+  const stacker = hover?.params.stacker ?? stackerId;
+  const row = details?.outputs.find(output => output.stacker === stacker);
+  const method = runs.find(run => run.id === runId)?.methods?.[stacker];
+  $("comparison-reference").hidden = !reference;
+  $("candidate-title").textContent = reference ? "Reference" : "Stacker output";
+  $("candidate-meta").textContent = reference ? reference.name ?? "" : row ? stackerLabel(stacker) : "";
+  $("candidate-meta").title = reference ? details?.reference_semantics ?? "" :
+    row ? method ?? tools.get(stacker)?.method ?? "" : "";
+  const context = score ? { ...score, image: hover.image, host: candidateHover.layer, contain: true } : candidatePreview;
+  candidateOverlay.update(candidateScore, reference ? null : context);
 }
 
 function renderOutput() {
@@ -1297,7 +1441,9 @@ function renderOutput() {
         button.append(badge);
       }
       if (output.rating?.grade != null) button.append(part("small", output.rating.grade + "/5"));
+      trackPanelHover(button, candidateHover, () => output.stacker === stackerId ? null : readyOutputScore(output.stacker));
       button.onclick = () => navigate(() => {
+        if (output.stacker === stackerId || output.status !== "ready") candidateHover.clear();
         stackerId = output.stacker;
         renderOutput();
       });
@@ -1312,14 +1458,13 @@ function renderOutput() {
   const ratedCount = outputs.filter((output) => output.rating?.grade != null).length;
   $("rating-count").textContent = readyCount ? `${ratedCount} of ${readyCount} available outputs rated` : "";
   const params = outputParams(scene.id, runId, stackerId, row?.artifact_revision);
-  const reference = comparisonHoldKey && comparisonReference;
-  $("comparison-reference").hidden = !reference;
-  $("candidate-title").textContent = reference ? "Reference" : "Stacker output";
-  const method = runs.find((run) => run.id === runId)?.methods?.[stackerId];
-  $("candidate-meta").textContent = reference ? reference.name ?? "" : row ? stackerLabel(stackerId) : "";
-  $("candidate-meta").title = reference ? details?.reference_semantics ?? "" :
-    row ? method ?? tools.get(stackerId)?.method ?? "" : "";
   candidateScore = row?.status === "ready" ? { params, benchmark: row.benchmark } : null;
+  for (const hover of [candidateHover.pending?.entry, candidateHover.shown]) {
+    if (hover && !hoverOutputScore(hover.params)) {
+      candidateHover.clear();
+      break;
+    }
+  }
   const currentImage = JSON.stringify([params, row?.status, row?.image, row?.error, !details || outputLoading]);
   if (candidateState !== currentImage) {
     const well = $("candidate-image");
@@ -1386,6 +1531,7 @@ function captureDraft() {
 
 function changeRun(id) {
   if (id === runId) return;
+  candidateHover.clear();
   runId = id;
   outputLoading = true;
   if (details) details.outputs = [];
@@ -1785,6 +1931,21 @@ const candidateOverlay = new ScoreOverlay(
 const lightboxOverlay = new ScoreOverlay(
   $("lightbox-overlay"), $("image-view").parentElement, overlaySettings, changeOverlaySettings, requestScoreOverlay,
 );
+const sourceHover = new PanelHover($("source-hover"), paintSourceCaption);
+const candidateHover = new PanelHover($("candidate-hover"), paintCandidateOverlay, {
+  overlay: candidateOverlay, lookup: hoverOutputScore, selected: () => candidateScore,
+});
+
+function clearMainHovers() {
+  sourceHover.clear();
+  candidateHover.clear();
+}
+
+for (const [id, panel] of [["filmstrip", sourceHover], ["output-tabs", candidateHover]]) {
+  $(id).addEventListener("pointerleave", event => {
+    if (event.pointerType !== "touch") panel.scheduleRestore();
+  });
+}
 new ResizeObserver(paintCandidateOverlay).observe($("candidate-image"));
 const lightboxStrip = $("lightbox-strip");
 const lightboxRail = new VirtualRail(lightboxStrip, "x", 100, lightboxStripEntry, { itemPadding: 4 });
