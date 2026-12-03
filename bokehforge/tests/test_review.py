@@ -34,8 +34,8 @@ from bokehforge.review import server as review_server
 from bokehforge.review.server import Review, ReviewServer
 
 
-def write_scene(root, level):
-    raw = root / "raw/Demo"
+def write_scene(root, level, dataset="Demo"):
+    raw = root / "raw" / dataset
     files = {}
     for scene in ("reviewed", "other"):
         for index in range(2):
@@ -46,7 +46,7 @@ def write_scene(root, level):
                              photometric="rgb")
             files[relative] = sha256(image.read_bytes()).hexdigest()
     (raw / "download-manifest.json").write_text(json.dumps({
-        "id": "Demo", "name": "Demonstration stacks", "status": "available", "layout": "directory_stacks",
+        "id": dataset, "name": "Demonstration stacks", "status": "available", "layout": "directory_stacks",
         "transfer": "linear", "reference_type": "none",
         "files": [{"path": name, "sha256": digest} for name, digest in files.items()],
     }))
@@ -110,10 +110,10 @@ class ReviewStream:
         return reply
 
 
-def open_review(root, store, *, reload_revision=None):
+def open_review(root, store, *, reload_revision=None, datasets=("Demo",)):
     store.mkdir(exist_ok=True)
     config = root / "sources.json"
-    config.write_text(json.dumps({"datasets": [{"id": "Demo"}]}))
+    config.write_text(json.dumps({"datasets": [{"id": dataset} for dataset in datasets]}))
     app = Review(Namespace(root=root, store=store, dataset=None, config=config, lock=None, no_attention=True,
                            pancake=sys.executable, focus_stack=sys.executable,
                            openfocus=None, shine_python=None), reload_revision=reload_revision)
@@ -130,7 +130,7 @@ def open_review(root, store, *, reload_revision=None):
 
 
 def test_evaluation_retains_per_stacker_failures_and_canonical_outputs(tmp_path, monkeypatch):
-    def render(tool, frames, work, log, stop):
+    def render(tool, frames, work, log, stop, measure):
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text("fixture stacker output")
         if tool.id == "focus-stack":
@@ -245,6 +245,171 @@ def test_evaluation_retains_per_stacker_failures_and_canonical_outputs(tmp_path,
     assert stale["status"] == "different_source" and stale["rating"] is None
     with pytest.raises(KeyError):
         changed.rate({**choice, "grade": 5})
+
+
+def test_stacking_in_an_evaluation_pushes_progress_and_reuses_only_matching_outputs(tmp_path, monkeypatch):
+    root = tmp_path / "data"
+    for dataset in ("Demo", "Second", "Third"):
+        write_scene(root, 0.25, dataset)
+    app = open_review(root, tmp_path / "review", datasets=("Demo", "Second", "Third"))
+    render_calls, staged = [], []
+    finish = Event()
+    build = "first-build"
+    stage = runs.stage_frame
+
+    def stage_frame(path, pixels):
+        staged.append(path)
+        stage(path, pixels)
+
+    def render(tool, frames, work, log, stop, measure):
+        render_calls.append(tool.options)
+        measure(1, 3)
+        assert finish.wait(8)
+        return work / frames[0]
+
+    monkeypatch.setattr(app.runs.setup, "version", lambda tool, path: build)
+    monkeypatch.setattr(runs, "stage_frame", stage_frame)
+    monkeypatch.setattr(runs, "_render", render)
+    demo, demo_other = [scene["id"] for scene in app.scenes if scene["dataset"] == "Demo"]
+    second = [scene["id"] for scene in app.scenes if scene["dataset"] == "Second"][0]
+    third = [scene["id"] for scene in app.scenes if scene["dataset"] == "Third"][0]
+    form = {"scope": "scene", "scene": demo, "stackers": ["pancake"], "options": {"pancake": {"device": "cpu"}}}
+
+    with ReviewServer(("127.0.0.1", 0)) as server:
+        server.app = app
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        client = HTTPConnection("127.0.0.1", server.server_port, timeout=8)
+
+        def post(payload, status=201, path="/api/runs"):
+            client.request("POST", path, json.dumps(payload), {"Content-Type": "application/json"})
+            response = client.getresponse()
+            assert response.status == status
+            return json.loads(response.read())
+
+        try:
+            with ReviewStream(server.server_port) as events:
+                run = post(form)["id"]
+                active, = events.expect("runs", lambda items: items and items[0]["steps"] == {"completed": 1, "total": 3})
+                assert (active["id"], active["phase"], active["current_scene"], active["current_stacker"]) == (
+                    run, "stacking", demo, "pancake")
+                with ReviewStream(server.server_port) as reconnected:
+                    assert reconnected.expect("runs", bool) == [active]
+                post({**form, "run": run}, status=409)
+                finish.set()
+
+                def completed(batch_id=None, evaluation=run):
+                    records = events.expect("runs", lambda items: any(
+                        item["id"] == evaluation and item["status"] != "running" and item["batch_id"] != batch_id
+                        for item in items))
+                    result = next(item for item in records if item["id"] == evaluation)
+                    assert result["status"] == "completed", result
+                    return result
+
+                summary = completed()
+                original = {"run": run, "scene": demo, "stacker": "pancake"}
+                app.rate({**original, "grade": 4})
+                revision = app.scene_details(demo, run)["outputs"][0]["artifact_revision"]
+
+                for selection, counts in [
+                    ({"scope": "scenes", "scenes": [second, demo, demo]}, (1, 1)),
+                    ({"scope": "dataset", "dataset": "Demo"}, (1, 1)),
+                    ({"scope": "datasets", "datasets": ["Demo", "Second", "Second"]}, (1, 3)),
+                    ({"scope": "all"}, (2, 4)),
+                ]:
+                    old_batch = summary["batch_id"]
+                    assert post({**form, "run": run, **selection}) == {"id": run}
+                    summary = completed(old_batch)
+                    assert (summary["ready"], summary["skipped"]) == counts
+                assert len(render_calls) == 6 and len(staged) == 12
+                assert len(app.runs.list()) == 1
+                assert all(app.scene_details(scene, run)["outputs"][0]["status"] == "ready"
+                           for scene in (demo_other, second, third))
+
+                post({**form, "run": run, "options": {"pancake": {"crop": False, "device": "cpu", "method": "hybrid"}}})
+                summary = completed(summary["batch_id"])
+                assert (summary["ready"], summary["skipped"]) == (0, 1)
+                assert len(staged) == 12
+
+                post({**form, "run": run, "options": {"pancake": {"method": "depth_map", "device": "cpu"}}})
+                summary = completed(summary["batch_id"])
+                build = "updated-build"
+                post({**form, "run": run})
+                summary = completed(summary["batch_id"])
+                assert (summary["ready"], summary["skipped"]) == (1, 0)
+                rows = app.scene_details(demo, run)["outputs"]
+                by_id = {row["stacker"]: row for row in rows}
+                assert len(by_id) == 3 and len({row["image"] for row in rows}) == 3
+                assert {(row["stacker_version"], row["method"]) for row in rows} == {
+                    ("first-build", "Hybrid"), ("first-build", "Depth map"), ("updated-build", "Hybrid")}
+                assert by_id["pancake"]["artifact_revision"] == revision
+                assert by_id["pancake"]["rating"]["grade"] == 4
+                for row in rows:
+                    if row["stacker"] != "pancake":
+                        assert row["rating"] is None
+                        app.rate({**original, "stacker": row["stacker"], "grade": 5})
+
+                repair = next(row for row in rows if row["stacker_version"] == build)
+                app.artifact({**original, "stacker": repair["stacker"]}, "image").unlink()
+                post({**form, "run": run})
+                summary = completed(summary["batch_id"])
+                assert (summary["ready"], summary["skipped"]) == (1, 0)
+                assert sum(row["status"] == "ready" for row in app.scene_details(demo, run)["outputs"]) == 3
+
+                separate = post(form)["id"]
+                independent = completed(evaluation=separate)
+                assert separate != run and (independent["ready"], independent["skipped"]) == (1, 0)
+        finally:
+            finish.set()
+            app.runs.close()
+            client.close()
+            server.shutdown()
+            worker.join()
+
+
+def test_stacking_can_extend_a_legacy_evaluation_without_overwriting_its_output(tmp_path, monkeypatch):
+    root, store = tmp_path / "data", tmp_path / "review"
+    write_scene(root, 0.25)
+    app = open_review(root, store)
+    run = "20260101T000000000000Z-a1234567"
+    scene = app.scenes[0]["id"]
+    base = app.runs.directory(run)
+    path = base / "pancake/images" / f"{scene}.tif"
+    path.parent.mkdir(parents=True)
+    tifffile.imwrite(path, np.full((6, 8, 3), 0.5, dtype=np.float32), photometric="rgb")
+    (base / "run.json").write_text(json.dumps({
+        "schema_version": 1, "id": run, "created_at": "2026-01-01T00:00:00+00:00",
+        "scope": {"type": "scene", "label": "Legacy"}, "scene_ids": [scene],
+        "stackers": ["pancake"], "methods": {"pancake": "Hybrid"},
+        "options": {"pancake": app.runs.stackers["pancake"].with_options({}).options},
+    }))
+    (base / "progress.json").write_text(json.dumps({"status": "completed", "total": 1, "ready": 1, "failed": 0}))
+    result = base / "pancake/results" / f"{scene}.json"
+    result.parent.mkdir(parents=True)
+    result.write_text(json.dumps({"stacker": "pancake", "status": "ready", "image": path.relative_to(base).as_posix(),
+                                  "scene_fingerprint": runs.scene_fingerprint(app.catalog, app.catalog.scene(scene))}))
+    app.rate({"run": run, "scene": scene, "stacker": "pancake", "grade": 4})
+    monkeypatch.setattr(runs, "_render", lambda tool, frames, work, log, stop, measure: work / frames[0])
+    try:
+        assert app.start({"run": run, "scope": "scene", "scene": scene, "stackers": ["pancake"]}) == run
+        app.runs.worker.join(timeout=5)
+        summary, = app.runs.list()
+        assert (summary["status"], summary["ready"], summary["skipped"]) == ("completed", 1, 0)
+    finally:
+        app.runs.close()
+        app.scores.close()
+        app.events.close()
+    reopened = open_review(root, store)
+    try:
+        rows = reopened.scene_details(scene, run)["outputs"]
+        legacy, = [row for row in rows if row["stacker"] == "pancake"]
+        versioned, = [row for row in rows if row["stacker"] != "pancake"]
+        assert legacy["rating"]["grade"] == 4 and "stacker_version" not in legacy
+        assert versioned["status"] == "ready" and len(versioned["stacker_version"]) == 64
+        assert versioned["rating"] is None and np.all(tifffile.imread(path) == 0.5)
+    finally:
+        reopened.scores.close()
+        reopened.events.close()
 
 
 def test_review_accepts_machine_hostname_and_same_http_origin(tmp_path, monkeypatch):
@@ -674,7 +839,7 @@ def test_development_asset_reload_pushes_the_revision_served_in_html(tmp_path, m
 def test_development_reload_waits_for_an_active_evaluation(tmp_path, monkeypatch):
     rendering, finish, waiting = Event(), Event(), Event()
 
-    def render(tool, frames, work, log, stop):
+    def render(tool, frames, work, log, stop, measure):
         rendering.set()
         assert finish.wait(5)
         return work / frames[0]
@@ -839,7 +1004,7 @@ def test_review_pushes_and_caches_the_unweighted_benchmark_score(tmp_path, monke
         "reference_type": "rendered_all_in_focus", "files": files,
     }))
 
-    def render(tool, frames, work, log, stop):
+    def render(tool, frames, work, log, stop, measure):
         delivery = work / "generated.tif"
         tifffile.imwrite(delivery, np.full((6, 8, 3), 32000, dtype=np.uint16), photometric="rgb")
         return delivery

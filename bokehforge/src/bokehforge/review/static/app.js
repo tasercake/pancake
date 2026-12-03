@@ -7,16 +7,18 @@ import { ViewHistory, readEvaluation, restoreEvaluation } from "./view-state.js"
 
 const $ = (id) => document.getElementById(id);
 const number = new Intl.NumberFormat();
-const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const date = new Intl.DateTimeFormat(undefined, {
+  month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit",
+});
 const savedTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
 const viewUrl = new ViewHistory(window);
 const tools = new Map();
 const runStates = {
-  running: "Running", completed: "Completed", completed_with_errors: "Completed with failures",
-  cancelled: "Stopped", interrupted: "Interrupted", error: "Run failed",
+  running: "Stacking in progress", completed: "Stacking complete", completed_with_errors: "Stacking finished with failures",
+  cancelled: "Stacking stopped", interrupted: "Stacking interrupted", error: "Stacking failed",
 };
 const unavailable = {
-  outside_scope: ["Scene outside this evaluation", "Choose another evaluation or run one for this scene."],
+  outside_scope: ["No output for this scene", "Use Run stackers to add this scene to the evaluation."],
   pending: ["Output pending", "It will appear here when the stacker finishes."],
   failed: ["Stacker failed", ""],
   unfinished: ["Output unfinished", "This run ended before this output was available."],
@@ -38,6 +40,7 @@ let sourceIndex = 0, referenceIndex = 0, runId = "", stackerId = "", formKey = "
 let restoringView = null, runsLoaded = false, benchmarkTarget = null;
 let comparisonReference, comparisonHoldKey = "";
 let sceneRequest, scoreRevision, stopping = "";
+let startingRun = false;
 let warmupTimer, warming = [];
 let catalogRevision = -1, lastDownload, rateTimeout, startingDownload = false;
 let catalogProgress = { phase: "connecting" }, catalogNotice = null;
@@ -106,7 +109,27 @@ function configureAppearance() {
 }
 
 function stackerLabel(id) {
-  return tools.get(id)?.label ?? (id === "zerene" ? "Zerene Stacker" : id);
+  const name = id?.split("@", 1)[0];
+  return tools.get(name)?.label ?? ({ zerene: "Zerene Stacker", pancake: "Pancake Stacker",
+    openfocus: "OpenFocus", shinestacker: "ShineStacker" })[name] ?? name;
+}
+
+function outputDescription(output) {
+  const settings = tools.get(output.stacker_name)?.options ?? {};
+  const changed = Object.entries(output.options ?? {}).flatMap(([name, value]) => {
+    const setting = settings[name];
+    if (name === "method" || !setting || value === setting.default ||
+        (setting.when && output.options[setting.when[0]] !== setting.when[1])) return [];
+    const label = setting.choices?.[value] ?? (typeof value === "boolean" ? (value ? "On" : "Off") : value);
+    return [`${setting.label} ${label}`];
+  });
+  const build = output.stacker_version ? `Build ${output.stacker_version.slice(0, 12)}` :
+    output.status === "ready" ? "Legacy output" : "";
+  return [output.method, ...changed, build].filter(Boolean).join(" · ");
+}
+
+function outputLabel(output) {
+  return [stackerLabel(output.stacker), outputDescription(output)].filter(Boolean).join(" · ");
 }
 
 function url(path, params = {}) {
@@ -261,7 +284,9 @@ async function finishRestore(restore) {
   if (state.lightbox) await restoreLightbox(state.lightbox, signal);
   if (signal.aborted) return;
   if (!$("image-dialog").open && !$("appearance").open) {
-    if (state.evaluation && !$("open-run").disabled) openRunDialog(state.evaluation);
+    if (state.evaluation && (!state.evaluation.run || runs.some(run => run.id === state.evaluation.run))) {
+      openRunDialog(state.evaluation.run, state.evaluation);
+    }
     else if (state.scenes) $("scene-browser").showPopover({ source: $("show-scenes") });
   }
   const overlay = state.picker === "output" ? candidateOverlay :
@@ -551,7 +576,7 @@ function lightboxEntries(gallery, data) {
   }));
   for (const output of data.outputs) {
     if (output.status === "ready") images.push({
-      title: stackerLabel(output.stacker),
+      title: outputLabel(output),
       params: outputParams(gallery.scene, gallery.run, output.stacker, output.artifact_revision),
     });
   }
@@ -1404,12 +1429,11 @@ function paintCandidateOverlay() {
   const score = hover && hoverOutputScore(hover.params);
   const stacker = hover?.params.stacker ?? stackerId;
   const row = details?.outputs.find(output => output.stacker === stacker);
-  const method = runs.find(run => run.id === runId)?.methods?.[stacker];
   $("comparison-reference").hidden = !reference;
   $("candidate-title").textContent = reference ? "Reference" : "Stacker output";
   $("candidate-meta").textContent = reference ? reference.name ?? "" : row ? stackerLabel(stacker) : "";
   $("candidate-meta").title = reference ? details?.reference_semantics ?? "" :
-    row ? method ?? tools.get(stacker)?.method ?? "" : "";
+    row ? outputDescription(row) : "";
   const context = score ? { ...score, image: hover.image, host: candidateHover.layer, contain: true } : candidatePreview;
   candidateOverlay.update(candidateScore, reference ? null : context);
 }
@@ -1423,16 +1447,19 @@ function renderOutput() {
   }
   const row = outputs.find((output) => output.stacker === stackerId);
   const tabsKey = JSON.stringify([stackerId, outputs.map((output) =>
-    [output.stacker, output.status, output.rating?.grade, output.benchmark?.score])]);
+    [output.stacker, output.status, outputDescription(output), output.rating?.grade, output.benchmark?.score])]);
   if (tabsKey !== outputState) {
     const tabStrip = $("output-tabs");
     const focused = tabStrip.contains(document.activeElement) ? document.activeElement.dataset.stacker : null;
     const tabs = outputs.map((output) => {
       const button = part("button");
       button.type = "button";
-      button.append(part("span", stackerLabel(output.stacker)));
+      const caption = part("span", stackerLabel(output.stacker));
+      const settingText = outputDescription(output);
+      if (settingText) caption.append(part("span", settingText, "output-tab-details muted"));
+      button.append(caption);
       button.dataset.stacker = output.stacker;
-      button.title = unavailable[output.status]?.[0] ?? "View stacker output";
+      button.title = [unavailable[output.status]?.[0], settingText].filter(Boolean).join(" · ");
       button.setAttribute("aria-pressed", output === row);
       if (output.benchmark?.score != null) {
         const badge = part("small", benchmarkNumber.format(output.benchmark.score) + "/100", "benchmark-badge");
@@ -1469,14 +1496,15 @@ function renderOutput() {
   if (candidateState !== currentImage) {
     const well = $("candidate-image");
     if (row?.status === "ready") {
-      showImage(well, stackerLabel(stackerId), params);
+      showImage(well, outputLabel(row), params);
     } else if (row) {
       const [title, description] = unavailable[row.status];
       placeholder(well, title, row.error || description, row.log ? url("/api/log", params) : "");
     } else if (!details || outputLoading) {
       holdPanelImage(well);
     } else {
-      placeholder(well, "No evaluation output", "Start an evaluation to compare a stacked image.");
+      placeholder(well, "No evaluation output", runId ? "Run stackers to add outputs for this scene." :
+        "Start an evaluation to compare a stacked image.");
     }
     candidateState = currentImage;
   }
@@ -1498,7 +1526,7 @@ function renderRating(row) {
   $("rating-empty").hidden = ready;
   $("rating-empty").textContent = row || outputLoading || !details
     ? "Ratings open when this output is available."
-    : "Run an evaluation to start rating outputs.";
+    : "Ratings are available for saved outputs.";
   formKey = ready ? ratingKey() : "";
   const draft = ratingAutosave.pending.get(formKey);
   if (ready) {
@@ -1539,32 +1567,65 @@ function changeRun(id) {
     renderOutput();
     loadScene();
   }
+  renderRuns();
 }
 
 function renderRuns() {
   const active = runs.find((run) => run.status === "running");
-  const banner = active ?? (runs[0]?.status === "error" ? runs[0] : null);
+  const current = runs.find((run) => run.id === runId);
+  const banner = active ?? current;
   $("run-banner").hidden = !banner;
-  $("open-run").disabled = !scenes.length || Boolean(active);
+  $("open-run").disabled = !scenes.length || Boolean(active) || startingRun;
+  $("open-stack").disabled = !scene || !current || Boolean(active) || startingRun;
+  $("start-run").disabled = Boolean(active) || startingRun;
+  if (!active || stopping !== (active.batch_id ?? active.id)) stopping = "";
   if (banner) {
-    const stopped = stopping === banner.id;
     const setup = banner.setup;
-    const settingUp = setup && banner.status === "running";
-    const setupLabel = stackerLabel(setup?.stacker);
-    $("run-status").textContent = stopped ? "Stopping evaluation…" :
-      settingUp ? `Setting up ${setupLabel}` :
-      banner.scoring ? `Scoring ${stackerLabel(banner.scoring)}` : runStates[banner.status];
-    $("run-detail").textContent = (settingUp ? setup.message : banner.error) ??
-      `${banner.scope.label} · ${banner.ready + banner.failed} of ${banner.total} outputs processed${banner.failed ? ` · ${banner.failed} failed` : ""}`;
+    const stacker = stackerLabel(banner.current_stacker);
+    const phaseTitle = {
+      preparing: setup ? `Setting up ${stackerLabel(setup.stacker)}` : "Preparing stackers",
+      checking: "Checking for saved outputs",
+      staging: "Preparing source frames",
+      stacking: `Stacking with ${stacker}`,
+      saving: `Saving ${stacker} output`,
+      scoring: `Scoring ${stacker}`,
+    }[banner.phase];
+    const title = stopping ? "Stopping stacking…" : active && phaseTitle ? phaseTitle : runStates[banner.status];
+    if ($("run-status").textContent !== title) $("run-status").textContent = title;
+    const skipped = banner.skipped ?? 0;
+    const processed = banner.ready + skipped + banner.failed;
+    const counts = [
+      `${number.format(processed)} of ${number.format(banner.total)} outputs processed`,
+      `${number.format(banner.ready)} saved`,
+      skipped ? `${number.format(skipped)} skipped` : "",
+      banner.failed ? `${number.format(banner.failed)} failed` : "",
+      banner.diagnostics_failed ? `${number.format(banner.diagnostics_failed)} score explanations failed` : "",
+    ];
+    $("run-detail").textContent = [
+      banner === current ? "" : evaluationLabel(banner), banner.scope.label, ...counts,
+    ].filter(Boolean).join(" · ");
+    const currentScene = banner.current_scene && scenes.find(item => item.id === banner.current_scene);
+    const steps = banner.steps;
+    const phaseMeter = $("run-phase-progress");
+    if (steps?.total > 0) {
+      phaseMeter.max = steps.total;
+      phaseMeter.value = steps.completed;
+    } else {
+      phaseMeter.removeAttribute("value");
+    }
+    const sceneText = currentScene ? `${currentScene.name} · ${currentScene.dataset}` : banner.current_scene;
+    const stepText = steps?.total > 0 ?
+      `${number.format(steps.completed)} of ${number.format(steps.total)} ${banner.phase === "staging" ? "frames" : "steps"}` : "";
+    showMessage($("run-scene"), [
+      banner.error, active && sceneText, active && setup?.message, active && stepText,
+    ].filter(Boolean).join(" · "));
+    $("run-meters").hidden = !active;
     $("run-progress").max = banner.total;
-    if (settingUp) $("run-progress").removeAttribute("value");
-    else $("run-progress").value = banner.ready + banner.failed;
-    $("stop-run").disabled = stopped;
+    $("run-progress").value = processed;
+    $("stop-run").disabled = Boolean(stopping);
     $("stop-run").hidden = banner !== active;
-  } else {
-    stopping = "";
   }
-  const labels = runs.map((run) => [run.id, `${run.scope.label} · ${date.format(new Date(run.created_at))} · ${runStates[run.status]}`]);
+  const labels = runs.map((run) => [run.id, evaluationLabel(run) + (run === active ? " · Running" : "")]);
   const optionsKey = JSON.stringify(labels);
   if (optionsKey !== runOptions) {
     $("run-select").replaceChildren(...(labels.length ? labels.map(([id, label]) => new Option(label, id))
@@ -1575,8 +1636,12 @@ function renderRuns() {
   $("run-select").value = runId;
 }
 
+function evaluationLabel(run) {
+  return `Evaluation · ${date.format(new Date(run.created_at))}`;
+}
+
 function applyRuns(history) {
-  const old = runs.find((run) => run.id === runId);
+  const previous = runs;
   runs = history;
   runsLoaded = true;
   if (restoringView) {
@@ -1586,30 +1651,41 @@ function applyRuns(history) {
   }
   if (!runs.some((run) => run.id === runId)) {
     changeRun(runs[0]?.id ?? "");
-  } else {
-    const current = runs.find((run) => run.id === runId);
-    if (current.status !== old?.status || current.ready !== old?.ready || current.failed !== old?.failed) loadScene();
+  } else if (changed(runId)) {
+    loadScene();
+  }
+  const gallery = activeImage?.gallery;
+  if (gallery && (gallery.scene !== scene?.id || gallery.run !== runId) && changed(gallery.run)) {
+    gallery.request?.abort();
+    loadLightboxGallery(gallery);
   }
   renderRuns();
+
+  function changed(id) {
+    const current = history.find(run => run.id === id);
+    const old = previous.find(run => run.id === id);
+    return current && (current.batch_id !== old?.batch_id || current.status !== old?.status ||
+      current.ready !== old?.ready || current.failed !== old?.failed || current.prepared?.length !== old?.prepared?.length);
+  }
 }
 
-function toolSetting(key, setting) {
+function toolSetting(key, setting, saved) {
   const label = part("label", undefined, "tool-setting");
   const control = part(setting.choices ? "select" : "input");
   control.dataset.setting = key;
   if (setting.choices) {
     control.append(...Object.entries(setting.choices).map(([value, text]) => new Option(text, value)));
-    control.value = setting.default;
+    control.value = Object.hasOwn(setting.choices, saved) ? saved : setting.default;
   } else if (typeof setting.default === "boolean") {
     control.type = "checkbox";
-    control.checked = setting.default;
+    control.checked = saved ?? setting.default;
     label.classList.add("tool-flag");
   } else {
     control.type = "number";
     control.min = setting.minimum;
     control.max = setting.maximum;
     control.step = setting.step;
-    control.value = setting.default;
+    control.value = saved ?? setting.default;
     control.required = true;
   }
   const text = part("span", setting.label);
@@ -1617,7 +1693,7 @@ function toolSetting(key, setting) {
   return { label, control, when: setting.when };
 }
 
-function toolOption(tool, prepared) {
+function toolOption(tool, prepared, previous) {
   const card = part("div", undefined, "tool-option");
   const label = part("label", undefined, "tool-option-label");
   const checkbox = part("input");
@@ -1625,7 +1701,7 @@ function toolOption(tool, prepared) {
   checkbox.name = "stacker";
   checkbox.value = tool.id;
   const ready = tool.available || (!tool.setup_hint && prepared.has(tool.id));
-  checkbox.checked = ready;
+  checkbox.checked = previous ? previous.stackers.includes(tool.id) : ready;
   const subtitle = part("span");
   label.append(checkbox, part("strong", tool.label), subtitle);
 
@@ -1633,7 +1709,9 @@ function toolOption(tool, prepared) {
   const summary = part("summary", "Settings");
   summary.setAttribute("aria-label", tool.label + " settings");
   const grid = part("div", undefined, "tool-settings-grid");
-  const settings = new Map(Object.entries(tool.options).map(([key, setting]) => [key, toolSetting(key, setting)]));
+  const saved = previous?.options?.[tool.id];
+  const settings = new Map(Object.entries(tool.options).map(([key, setting]) =>
+    [key, toolSetting(key, setting, saved?.[key])]));
   grid.append(...Array.from(settings.values(), ({ label }) => label));
   const update = () => {
     for (const { label, control, when } of settings.values()) {
@@ -1656,37 +1734,112 @@ function toolOption(tool, prepared) {
   return card;
 }
 
-function openRunDialog(draft = null) {
+function configureScope() {
   const scope = $("scope");
-  scope.replaceChildren(new Option("Current scene", "scene"), new Option("Current dataset", "dataset"),
-    new Option("All indexed datasets", "all"));
   const summary = $("scope-summary");
-  const dataset = [...$("dataset").options].find((option) => option.value === scene.dataset)?.text ?? scene.dataset;
-  scope.onchange = () => {
-    const description = {
-      scene: scene.name, dataset, all: `${number.format(scenes.length)} scenes`,
+  const search = $("scope-search");
+  const targets = $("scope-list");
+  const datasets = [...$("dataset").options].filter(option => option.value);
+  const datasetNames = new Map(datasets.map(option => [option.value, option.text]));
+  const datasetCounts = new Map();
+  for (const item of scenes) datasetCounts.set(item.dataset, (datasetCounts.get(item.dataset) ?? 0) + 1);
+  const lists = new Map();
+
+  function choices(kind) {
+    if (!lists.has(kind)) {
+      const forScenes = kind === "scenes";
+      const entries = forScenes ? scenes.map(item => [item.id, `${item.name} · ${item.dataset}`]) :
+        [...datasetNames];
+      lists.set(kind, entries.map(([id, text]) => {
+        const row = part("label");
+        const checkbox = part("input");
+        checkbox.type = "checkbox";
+        checkbox.name = "target";
+        checkbox.value = id;
+        checkbox.checked = id === (forScenes ? scene.id : scene.dataset);
+        row.append(checkbox, part("span", text));
+        return row;
+      }));
+    }
+    return lists.get(kind);
+  }
+
+  function filterTargets() {
+    const query = search.value.trim().toLocaleLowerCase();
+    let matched = false;
+    for (const row of targets.children) {
+      row.hidden = !row.textContent.toLocaleLowerCase().includes(query);
+      matched ||= !row.hidden;
+    }
+    $("scope-empty").hidden = matched;
+  }
+
+  function countText(count, noun) {
+    return `${number.format(count)} ${noun}${count === 1 ? "" : "s"}`;
+  }
+
+  function summarize() {
+    const selected = [...targets.querySelectorAll(":checked")].map(checkbox => checkbox.value);
+    const count = selected.reduce((total, id) => total + (datasetCounts.get(id) ?? 0), 0);
+    summary.textContent = {
+      scene: scene.name,
+      scenes: `${countText(selected.length, "scene")} selected`,
+      dataset: `${datasetNames.get(scene.dataset) ?? scene.dataset} · ${countText(datasetCounts.get(scene.dataset), "scene")}`,
+      datasets: `${countText(selected.length, "dataset")} selected · ${countText(count, "scene")}`,
+      all: countText(scenes.length, "scene"),
     }[scope.value];
-    summary.textContent = description;
-    summary.title = description;
+    summary.title = summary.textContent;
+  }
+
+  scope.onchange = () => {
+    const multiple = scope.value === "scenes" || scope.value === "datasets";
+    $("scope-targets").hidden = !multiple;
+    $("scope-target-label").textContent = scope.value === "scenes" ? "Scenes" : "Datasets";
+    search.value = "";
+    targets.replaceChildren(...(multiple ? choices(scope.value) : []));
+    if (multiple) filterTargets();
+    summarize();
   };
+  search.oninput = filterTargets;
+  targets.onchange = summarize;
+  scope.value = "scene";
   scope.onchange();
+}
+
+function openRunDialog(target, draft = null) {
+  const previous = runs.find(run => run.id === target);
+  const form = $("run-form");
+  form.dataset.run = previous?.id ?? "";
+  $("new-run-title").textContent = previous ? "Run stackers" : "New evaluation";
+  $("start-run").textContent = previous ? "Start stacking" : "Start evaluation";
+  showMessage($("run-target"), previous ? evaluationLabel(previous) : "");
+  configureScope();
   const prepared = new Set(runs.flatMap((run) => run.prepared ?? []));
-  $("available-tools").replaceChildren(...Array.from(tools.values(), (tool) => toolOption(tool, prepared)));
-  $("start-run").disabled = false;
+  $("available-tools").replaceChildren(...Array.from(tools.values(), (tool) => toolOption(tool, prepared, previous)));
   showMessage($("run-error"), "");
-  if (draft) restoreEvaluation($("run-form"), draft);
+  if (draft) restoreEvaluation(form, draft);
+  renderRuns();
   $("new-run").showModal();
 }
 
 async function startRun(event) {
   event.preventDefault();
-  const stackers = new FormData(event.target).getAll("stacker");
+  if (startingRun) return;
+  const form = event.target;
+  const data = new FormData(form);
+  const stackers = data.getAll("stacker");
+  const scope = $("scope").value;
+  const selected = data.getAll("target");
+  if (["scenes", "datasets"].includes(scope) && !selected.length) {
+    showMessage($("run-error"), `Select one or more ${scope}.`);
+    return;
+  }
   if (!stackers.length) {
     showMessage($("run-error"), "Choose at least one stacking program.");
     return;
   }
   const options = {};
-  for (const checkbox of event.target.querySelectorAll('input[name="stacker"]:checked')) {
+  for (const checkbox of form.querySelectorAll('input[name="stacker"]:checked')) {
     const details = checkbox.closest(".tool-option").querySelector(".tool-settings");
     const settings = {};
     for (const input of details.querySelectorAll("[data-setting]:enabled")) {
@@ -1700,11 +1853,13 @@ async function startRun(event) {
     }
     options[checkbox.value] = settings;
   }
-  $("start-run").disabled = true;
+  startingRun = true;
+  renderRuns();
   try {
-    const result = await api("/api/runs", {
-      scope: $("scope").value, scene: scene.id, dataset: scene.dataset, stackers, options,
-    });
+    const request = { scope, scene: scene.id, dataset: scene.dataset, stackers, options };
+    if (form.dataset.run) request.run = form.dataset.run;
+    if (["scenes", "datasets"].includes(scope)) request[scope] = selected;
+    const result = await api("/api/runs", request);
     navigate(() => {
       $("new-run").close();
       changeRun(result.id);
@@ -1712,16 +1867,17 @@ async function startRun(event) {
   } catch (error) {
     showMessage($("run-error"), error.message);
   } finally {
-    $("start-run").disabled = false;
+    startingRun = false;
+    renderRuns();
   }
 }
 
 async function stopRun() {
   const run = runs.find((item) => item.status === "running");
   if (!run) return;
-  stopping = run.id;
+  stopping = run.batch_id ?? run.id;
   renderRuns();
-  try { await api("/api/cancel", { run: run.id }); }
+  try { await api("/api/cancel", { run: run.id, batch: run.batch_id }); }
   catch (error) {
     stopping = "";
     showMessage($("scene-error"), error.message);
@@ -1985,6 +2141,7 @@ $("run-select").onchange = () => navigate(() => changeRun($("run-select").value)
 $("rating-form").oninput = captureDraft;
 $("rating-form").onsubmit = (event) => event.preventDefault();
 $("open-run").onclick = () => navigate(() => openRunDialog());
+$("open-stack").onclick = () => navigate(() => openRunDialog(runId));
 $("download-start").onclick = startDownload;
 $("stop-run").onclick = stopRun;
 $("run-form").onsubmit = startRun;

@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 from threading import Lock, Thread
+from time import monotonic
 from uuid import uuid4
 
 from ..bench import has_benchmark_reference
@@ -100,7 +101,7 @@ def lock_store(directory):
         yield
 
 
-def _render(tool, frames, work, log, stop):
+def _render(tool, frames, work, log, stop, measure):
     if tool.id == "zerene":
         preferences = _zerene.preferences_directory()
         destination = work / "zerene"
@@ -114,7 +115,15 @@ def _render(tool, frames, work, log, stop):
             run_logged(command, work, log, stop, tool.label, timeout=3600)
         return _zerene.batch_output(destination, method)
     delivery = f"{tool.id}.tif"
-    run_logged(tool.command(frames, delivery), work, log, stop, tool.label)
+
+    def pancake_progress(line):
+        if match := re.fullmatch(rb"progress (\d{1,12})/(\d{1,12})\s*", line):
+            completed, total = map(int, match.groups())
+            if 0 <= completed <= total and total:
+                measure(completed, total)
+
+    run_logged(tool.command(frames, delivery), work, log, stop, tool.label,
+               on_output=pancake_progress if tool.id == "pancake" else None)
     return work / delivery
 
 
@@ -129,10 +138,12 @@ class Runs:
         self.on_change = on_change
         self.record_score = record_score
         self.lock = Lock()
-        for path in self.root.glob("*/progress.json"):
+        for manifest in self.root.glob("*/run.json"):
+            path = self._job_directory(manifest.parent, _read(manifest)) / "progress.json"
             progress = _read(path)
             if progress["status"] == "running":
-                _write(path, {**progress, "status": "interrupted", "finished_at": _now().isoformat()})
+                _write(path, {**progress, "status": "interrupted", "finished_at": _now().isoformat(),
+                              "current_scene": None, "current_stacker": None, "phase": None, "steps": None})
 
     def tooling(self):
         return [{"id": tool.id, "label": tool.label, "method": tool.method,
@@ -145,9 +156,20 @@ class Runs:
         summaries = []
         for path in sorted(self.root.glob("*/run.json"), reverse=True):
             run = _read(path)
-            del run["scene_ids"]
-            summaries.append({**run, **_read(path.with_name("progress.json"))})
+            batch, progress = self._latest_job(path.parent, run)
+            summary = {**run, **batch, **progress}
+            summaries.append({key: value for key, value in summary.items()
+                              if key not in {"scene_ids", "variants", "latest_batch", "output_ids"}})
         return summaries
+
+    @staticmethod
+    def _job_directory(base, run):
+        return base / "batches" / run["latest_batch"] if "latest_batch" in run else base
+
+    def _latest_job(self, base, run):
+        job = self._job_directory(base, run)
+        batch = run if job == base else _read(job / "batch.json")
+        return batch, _read(job / "progress.json")
 
     def directory(self, run_id):
         if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id):
@@ -161,67 +183,126 @@ class Runs:
         if not (base / "run.json").is_file():
             raise KeyError("Evaluation run not found")
         run = _read(base / "run.json")
-        progress = _read(base / "progress.json")
-        selected = scene.id in run["scene_ids"]
-        fingerprints = compatible_scene_fingerprints(catalog, scene) if selected else set()
-        rows = []
-        for stacker in run["stackers"]:
-            path = base / stacker / "results" / f"{scene.id}.json"
-            if not selected:
-                row = {"status": "outside_scope"}
-            elif path.is_file():
+        batch, progress = self._latest_job(base, run)
+        variants = self._variants(run)
+        pending = {}
+        if scene.id in run.get("scene_ids", ()):
+            previous = progress if batch is run else _read(base / "progress.json")
+            pending.update(self._pending(run, previous))
+        if batch is not run and scene.id in batch["scene_ids"]:
+            pending.update(self._pending(batch, progress))
+
+        fingerprints = None
+        rows, outside = [], []
+        for output_id, variant in (pending | variants).items():
+            path = base / output_id / "results" / f"{scene.id}.json"
+            if output_id in variants and path.is_file():
                 row = _read(path)
+                if fingerprints is None:
+                    fingerprints = compatible_scene_fingerprints(catalog, scene)
                 if row["scene_fingerprint"] not in fingerprints:
                     row = {"status": "different_source"}
                 elif row["status"] == "ready" and not (base / row["image"]).is_file():
                     row = {"status": "missing_file"}
-            elif error := progress.get("setup_errors", {}).get(stacker):
-                row = {"status": "failed", **error}
+                elif row["status"] == "unfinished" and output_id in pending:
+                    row = pending[output_id]
+            elif output_id in pending:
+                row = pending[output_id]
             else:
-                row = {"status": "pending" if progress["status"] == "running" else "unfinished"}
-            rows.append({"stacker": stacker, **row})
+                outside.append({"stacker": output_id, **variant, "status": "outside_scope"})
+                continue
+            rows.append({"stacker": output_id, **variant, **row})
+        return rows or outside
+
+    @staticmethod
+    def _variants(run):
+        if "variants" in run:
+            return run["variants"]
+        # Older evaluations used the stacker name as the output ID and did not record a build version.
+        return {key: {"stacker_name": key, "method": run.get("methods", {}).get(key),
+                      "options": run.get("options", {}).get(key, {})}
+                for key in run["stackers"]}
+
+    @staticmethod
+    def _pending(batch, progress):
+        rows = {}
+        status = "pending" if progress["status"] == "running" else "unfinished"
+        for key in batch["stackers"]:
+            output_id = (progress["output_ids"].get(key, f"{key}@{batch['batch_id']}")
+                         if "batch_id" in batch else key)
+            error = progress.get("setup_errors", {}).get(key)
+            rows[output_id] = {"stacker_name": key, "method": batch.get("methods", {}).get(key),
+                               "options": batch.get("options", {}).get(key, {}),
+                               **({"status": "failed", **error} if error else {"status": status})}
         return rows
 
-    def start(self, catalog, scene_ids, stacker_ids, scope, options=None):
+    @staticmethod
+    def _output_id(variants, tool, version):
+        for key, entry in variants.items():
+            if (entry["stacker_name"], entry.get("stacker_version"), entry["options"]) == (
+                tool.id, version, tool.options
+            ):
+                return key
+        digest = sha256(json.dumps([version, tool.options], sort_keys=True).encode()).hexdigest()
+        # Keep the conventional path for the first version of a program in an evaluation.
+        key = tool.id if tool.id not in variants else f"{tool.id}@{digest}"
+        variants[key] = {"stacker_name": tool.id, "stacker_version": version,
+                         "method": tool.method, "options": tool.options}
+        return key
+
+    def start(self, catalog, scene_ids, stacker_ids, scope, options=None, *, run_id=None):
         if options is None:
             options = {}
         with self.lock:
-            if self.worker is not None and self.worker.is_alive():
-                raise RuntimeError("An evaluation is already running")
+            if self.active is not None:
+                raise RuntimeError("Stacking is already in progress")
             if not stacker_ids or any(key not in self.stackers for key in stacker_ids):
                 raise ValueError("Select at least one supported stacker")
             if not isinstance(options, dict) or options.keys() - set(stacker_ids):
                 raise ValueError("Settings must belong to the selected stacking programs")
             tools = [self.stackers[key].with_options(options.get(key, {})) for key in dict.fromkeys(stacker_ids)]
             started = _now()
-            run_id = started.strftime("%Y%m%dT%H%M%S%fZ-") + uuid4().hex[:8]
-            base = self.directory(run_id)
-            base.mkdir(parents=True, exist_ok=False)
-            run = {"schema_version": 1, "id": run_id, "created_at": started.isoformat(),
-                   "scope": scope, "scene_ids": scene_ids,
-                   "stackers": [tool.id for tool in tools],
-                   "methods": {tool.id: tool.method for tool in tools},
-                   "options": {tool.id: tool.options for tool in tools},
-                   "input_format": "16-bit SDR sRGB TIFF",
-                   "output_format": "float32 linear-sRGB RGB TIFF",
-                   "explain_score": self.record_score is not None}
+            if run_id is None:
+                run_id = started.strftime("%Y%m%dT%H%M%S%fZ-") + uuid4().hex[:8]
+                base = self.directory(run_id)
+                base.mkdir(parents=True, exist_ok=False)
+                run = {"schema_version": 2, "id": run_id, "created_at": started.isoformat(), "variants": {},
+                       "input_format": "16-bit SDR sRGB TIFF", "output_format": "float32 linear-sRGB RGB TIFF"}
+            else:
+                base = self.directory(run_id)
+                if not (base / "run.json").is_file():
+                    raise KeyError("Evaluation run not found")
+                run = _read(base / "run.json")
+                run.update(schema_version=2, variants=self._variants(run))
+            batch_id = uuid4().hex
+            run["latest_batch"] = batch_id
+            job = self._job_directory(base, run)
+            batch = {"batch_id": batch_id, "started_at": started.isoformat(),
+                     "scope": scope, "scene_ids": scene_ids,
+                     "stackers": [tool.id for tool in tools],
+                     "methods": {tool.id: tool.method for tool in tools},
+                     "options": {tool.id: tool.options for tool in tools},
+                     "explain_score": self.record_score is not None}
             progress = {"status": "running", "total": len(scene_ids) * len(tools),
-                        "ready": 0, "failed": 0, "diagnostics_failed": 0, "current_scene": None,
-                        "setup_errors": {}, "prepared": []}
-            _write(base / "progress.json", progress)
+                        "ready": 0, "skipped": 0, "failed": 0, "diagnostics_failed": 0,
+                        "current_scene": None, "current_stacker": None, "phase": "preparing", "steps": None,
+                        "setup_errors": {}, "prepared": [], "output_ids": {}}
+            _write(job / "batch.json", batch)
+            _write(job / "progress.json", progress)
             _write(base / "run.json", run)
             self.on_change()
-            self.active = run_id
+            self.active = (run_id, batch_id)
             self.stop.clear()
-            self.worker = Thread(target=self._worker, args=(base, catalog, scene_ids, tools, progress),
-                                 name="bokehforge-evaluation")
+            self.worker = Thread(target=self._worker, args=(base, job, run, catalog, scene_ids, tools, progress),
+                                 name="bokehforge-stacking")
             self.worker.start()
             return run_id
 
-    def cancel(self, run_id):
+    def cancel(self, run_id, batch_id=None):
         with self.lock:
-            if run_id != self.active or self.worker is None or not self.worker.is_alive():
-                raise ValueError("This evaluation is no longer running")
+            if (self.active is None or run_id != self.active[0]
+                    or (batch_id is not None and batch_id != self.active[1])):
+                raise ValueError("This stacking batch is no longer running")
             self.stop.set()
 
     def close(self):
@@ -233,40 +314,47 @@ class Runs:
         if self.stop.is_set():
             raise RunStopped()
 
-    def _save_progress(self, base, progress):
-        _write(base / "progress.json", progress)
+    def _save_progress(self, job, progress):
+        _write(job / "progress.json", progress)
         self.on_change()
 
-    def _worker(self, base, catalog, scene_ids, tools, progress):
+    def _worker(self, base, job, run, catalog, scene_ids, tools, progress):
         try:
-            tools = self._prepare_tools(base, tools, len(scene_ids), progress)
+            tools = self._prepare_tools(base, job, run, tools, len(scene_ids), progress)
             for scene_id in scene_ids if tools else ():
                 self._check_stop()
-                progress["current_scene"] = scene_id
-                self._save_progress(base, progress)
-                self._evaluate_scene(base, catalog, catalog.scene(scene_id), tools, progress)
+                progress.update(current_scene=scene_id, phase="checking", steps=None, current_stacker=None)
+                self._save_progress(job, progress)
+                self._evaluate_scene(base, job, catalog, catalog.scene(scene_id), tools, progress)
             progress["status"] = "completed_with_errors" if progress["failed"] or progress["diagnostics_failed"] else "completed"
         except RunStopped:
             progress["status"] = "cancelled"
         except Exception as exc:
             progress.update(status="error", error=str(exc))
         finally:
-            progress.update(finished_at=_now().isoformat(), current_scene=None, setup=None, scoring=None)
-            self._save_progress(base, progress)
+            progress.update(finished_at=_now().isoformat(), current_scene=None, current_stacker=None,
+                            setup=None, scoring=None, phase=None, steps=None)
+            with self.lock:
+                self.active = None
+                self._save_progress(job, progress)
 
-    def _prepare_tools(self, base, tools, scene_count, progress):
+    def _prepare_tools(self, base, job, run, tools, scene_count, progress):
         ready = []
         for tool in tools:
             self._check_stop()
-            log = base / tool.id / "setup.log"
+            log = job / f"{tool.id}-setup.log"
 
             def tell(message):
                 progress["setup"] = {"stacker": tool.id, "message": message}
-                self._save_progress(base, progress)
+                self._save_progress(job, progress)
 
             try:
                 path = self.setup.prepare(tool, log, self.stop, tell)
-                ready.append(replace(tool, executable=path))
+                tell(f"Identifying the installed {tool.label} build")
+                version = self.setup.version(tool, path)
+                self._check_stop()
+                output_id = self._output_id(run["variants"], tool, version)
+                ready.append((output_id, replace(tool, executable=path)))
                 progress["prepared"].append(tool.id)
             except RunStopped:
                 raise
@@ -279,13 +367,43 @@ class Runs:
                     "log": log.relative_to(base).as_posix(),
                 }
                 progress["failed"] += scene_count
-                self._save_progress(base, progress)
+                self._save_progress(job, progress)
         progress["setup"] = None
-        self._save_progress(base, progress)
+        _write(base / "run.json", run)
+        progress["output_ids"] = {tool.id: output_id for output_id, tool in ready}
+        self._save_progress(job, progress)
         return ready
 
-    def _evaluate_scene(self, base, catalog, scene, tools, progress):
+    def _evaluate_scene(self, base, job, catalog, scene, tools, progress):
+        fingerprints = None
+        pending = []
+        for output_id, tool in tools:
+            path = base / output_id / "results" / f"{scene.id}.json"
+            previous = _read(path) if path.is_file() else {}
+            if previous.get("status") == "ready" and (base / previous["image"]).is_file():
+                if fingerprints is None:
+                    fingerprints = compatible_scene_fingerprints(catalog, scene)
+                if previous["scene_fingerprint"] in fingerprints:
+                    progress["skipped"] += 1
+                    continue
+            pending.append((path, output_id, tool))
+        if not pending:
+            self._save_progress(job, progress)
+            return
+
         fingerprint = scene_fingerprint(catalog, scene)
+        last_update = 0.0
+
+        def measure(completed, total):
+            nonlocal last_update
+            now = monotonic()
+            if completed == total or now - last_update >= 0.15:
+                progress["steps"] = {"completed": completed, "total": total}
+                last_update = now
+                self._save_progress(job, progress)
+
+        progress.update(phase="staging", steps={"completed": 0, "total": len(scene.frame_ids)})
+        self._save_progress(job, progress)
         with TemporaryDirectory(prefix="work-", dir=base) as scratch:
             work = Path(scratch)
             (work / "frames").mkdir()
@@ -297,21 +415,31 @@ class Runs:
                     path = f"frames/{ordinal:06d}.tif"
                     stage_frame(work / path, catalog.decode(frame_id).data)
                     frames.append(path)
+                    measure(len(frames), len(scene.frame_ids))
             except RunStopped:
                 raise
             except Exception as exc:
                 input_error = f"Could not prepare {frame_id}: {exc}"
 
-            for tool in tools:
+            for result, output_id, tool in pending:
                 self._check_stop()
-                row = {"scene_id": scene.id, "stacker": tool.id, "scene_fingerprint": fingerprint}
+                row = {"scene_id": scene.id, "stacker": output_id, "scene_fingerprint": fingerprint}
                 if input_error:
                     row.update(status="failed", error=input_error)
                 else:
-                    log = base / tool.id / "logs" / f"{scene.id}.log"
-                    dest = base / tool.id / "images" / f"{scene.id}.tif"
+                    log = base / output_id / "logs" / f"{scene.id}.log"
+                    dest = base / output_id / "images" / f"{scene.id}.tif"
                     try:
-                        delivery = _render(tool, frames, work, log, self.stop)
+                        progress.update(phase="stacking", current_stacker=tool.id, steps=None)
+                        last_update = 0.0
+                        self._save_progress(job, progress)
+                        delivery = _render(tool, frames, work, log, self.stop, measure)
+                        self._check_stop()
+                        progress.update(phase="saving", steps=None)
+                        self._save_progress(job, progress)
+                        # Publish an incomplete receipt before replacing a stale delivery.
+                        if result.is_file():
+                            _write(result, {**row, "status": "unfinished"})
                         pixel_metadata = normalize_output(delivery, dest)
                         row.update(status="ready", image=dest.relative_to(base).as_posix(), **pixel_metadata)
                     except RunStopped:
@@ -320,12 +448,13 @@ class Runs:
                         row.update(status="failed", error=str(exc))
                     if log.is_file():
                         row["log"] = log.relative_to(base).as_posix()
+                _write(result, row)
                 if self.record_score and row["status"] == "ready" and has_benchmark_reference(scene):
-                    progress["scoring"] = tool.id
-                    self._save_progress(base, progress)
+                    progress.update(phase="scoring", scoring=tool.id)
+                    self._save_progress(job, progress)
                     row.update(self.record_score(catalog, scene, base, row))
                     progress["scoring"] = None
                     progress["diagnostics_failed"] += int("score_explanation_error" in row)
-                _write(base / tool.id / "results" / f"{scene.id}.json", row)
+                    _write(result, row)
                 progress[row["status"]] += 1
-                self._save_progress(base, progress)
+                self._save_progress(job, progress)

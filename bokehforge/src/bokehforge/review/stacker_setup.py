@@ -1,11 +1,12 @@
 """Prepare known evaluation tools without modifying system packages."""
 
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
 import platform
 import re
+import shlex
 from shutil import which
 import signal
 import subprocess
@@ -102,7 +103,7 @@ def _terminate(process, exited):
                 pass
 
 
-def run_logged(command, cwd, log, stop, action, *, timeout=None, env=None):
+def run_logged(command, cwd, log, stop, action, *, timeout=None, env=None, on_output=None):
     if stop.is_set():
         raise RunStopped()
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -110,11 +111,22 @@ def run_logged(command, cwd, log, stop, action, *, timeout=None, env=None):
         stream.write((json.dumps(command) + "\n").encode())
         stream.flush()
         process = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL,
-                                   stdout=stream, stderr=subprocess.STDOUT,
+                                   stdout=subprocess.PIPE if on_output else stream, stderr=subprocess.STDOUT,
                                    start_new_session=os.name != "nt", env=env)
         exited = Event()
+        output_error = None
 
         def reap():
+            nonlocal output_error
+            if on_output:
+                try:
+                    with process.stdout as output:
+                        for line in output:
+                            stream.write(line)
+                            stream.flush()
+                            on_output(line)
+                except Exception as exc:
+                    output_error = exc
             process.wait()
             with stop.condition:
                 exited.set()
@@ -132,6 +144,8 @@ def run_logged(command, cwd, log, stop, action, *, timeout=None, env=None):
             raise RunStopped()
         if not finished:
             raise RuntimeError(f"{action} timed out. See the stacker log.")
+        if output_error is not None:
+            raise output_error
         if process.returncode:
             raise RuntimeError(f"{action} exited with code {process.returncode}. See the stacker log.")
 
@@ -145,6 +159,54 @@ def _download(url, destination, checksum, stop):
     with destination.open("rb") as local:
         if file_digest(local, "sha256").hexdigest() != checksum:
             raise RuntimeError("The publisher's release checksum did not match the download")
+
+
+def _file_hash(path):
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
+def _openfocus_python(launcher):
+    path = launcher.resolve()
+    if os.name != "nt":
+        with path.open("rb") as stream:
+            first = stream.readline(1024)
+        if first.startswith(b"#!"):
+            with_python = shlex.split(os.fsdecode(first[2:]))
+            if with_python and "python" in Path(with_python[0]).name.lower():
+                return Path(with_python[0])
+    return path.with_name("python" + EXE)
+
+
+def _python_code(python, package):
+    if not python.is_file():
+        return []
+    # Locate the package without importing it or starting its GUI or models.
+    probe = (
+        "from importlib import metadata, util; import json, sys; "
+        "name = sys.argv[1]; entries = metadata.entry_points(group='console_scripts', name=name); "
+        "package = next((entry.module.split('.')[0] for entry in entries), name); "
+        "spec = util.find_spec(package); "
+        "version = next((dist.version for dist in metadata.distributions(name=name)), None); "
+        "print(json.dumps([version, list(spec.submodule_search_locations or [spec.origin]) if spec else []]))"
+    )
+    try:
+        found = subprocess.check_output([str(python), "-c", probe, package], text=True, timeout=10,
+                                        stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        version, paths = json.loads(found)
+        locations = [Path(path) for path in paths if path]
+    except (OSError, subprocess.SubprocessError, ValueError):
+        # An explicitly configured executable may be a standalone wrapper.
+        return []
+    files = [version] if version else []
+    for location in locations:
+        if location.is_file():
+            files.append((location.name, _file_hash(location)))
+        else:
+            files.extend((path.relative_to(location).as_posix(), _file_hash(path))
+                         for path in sorted(location.rglob("*"))
+                         if path.is_file() and path.suffix in {".py", ".so", ".pyd"})
+    return files
 
 
 class StackerSetup:
@@ -184,6 +246,29 @@ class StackerSetup:
         if receipt is not None and receipt.is_file():
             return executable(directory / receipt.read_text(encoding="utf-8").strip())
         return None
+
+    def version(self, tool, program):
+        """Identify the installed stacker, including code behind a shared launcher."""
+        path = Path(program)
+        parts = []
+        if tool.id == "zerene":
+            java = _zerene.launch_command(_zerene.preferences_directory())
+            for flag, value in zip(java, java[1:]):
+                if flag in {"-cp", "-classpath", "--class-path"}:
+                    for entry in value.split(os.pathsep):
+                        entry = Path(entry)
+                        jars = sorted(entry.parent.glob("*.jar")) if entry.name == "*" else (entry,)
+                        parts.extend(_file_hash(jar) for jar in jars if jar.is_file())
+        elif tool.id in {"openfocus", "shinestacker"}:
+            python = path if tool.id == "shinestacker" else _openfocus_python(path)
+            parts.extend(_python_code(python, tool.id))
+        elif tool.id in SUBMODULES:
+            directory = self._directory(tool.id)
+            if directory is not None and path.is_relative_to(directory):
+                parts.extend((directory.name, _file_hash(path)))  # A managed release may use a shell launcher.
+        if not parts:
+            parts.append(_file_hash(path))
+        return sha256(json.dumps(parts).encode()).hexdigest()
 
     def _checkout(self, stacker_id, directory, log, stop):
         path, origin = SUBMODULES[stacker_id]

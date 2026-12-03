@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from socket import create_server
 import sys
+from threading import Event
 from types import SimpleNamespace
 
 import numpy as np
@@ -32,7 +33,7 @@ def test_evaluation_prepares_missing_tools_and_keeps_independent_results(tmp_pat
             raise RuntimeError("test setup failure")
         return sys.executable
 
-    def render(tool, frames, work, log, stop):
+    def render(tool, frames, work, log, stop, measure):
         assert tool.id == "openfocus"
         assert tool.executable == sys.executable
         path = work / "rendered.tif"
@@ -82,18 +83,30 @@ def test_setup_reuses_checked_tool_without_running_installer(tmp_path, monkeypat
     assert Path(expected.parents[1], "ready").read_text() == "bin/openfocus"
 
 
-def test_active_command_wakes_when_run_is_cancelled(tmp_path):
+@pytest.mark.parametrize("stream_output", [False, True])
+def test_active_command_wakes_when_run_is_cancelled(tmp_path, stream_output):
     stop = RunSignal()
+    reported = Event()
+
+    def report(line):
+        assert line.rstrip() == b"progress 1/3"
+        reported.set()
+
     with create_server(("127.0.0.1", 0)) as listener, ThreadPoolExecutor(max_workers=1) as worker:
         listener.settimeout(5)
         port = listener.getsockname()[1]
         program = ("import socket; "
                    f"connection = socket.create_connection(('127.0.0.1', {port})); "
+                   "print('progress 1/3', flush=True); "
                    "connection.recv(1)")
-        future = worker.submit(run_logged, [sys.executable, "-c", program], tmp_path,
-                               tmp_path / "run.log", stop, "Test command", timeout=10)
+        log = tmp_path / "run.log"
+        future = worker.submit(run_logged, [sys.executable, "-c", program], tmp_path, log,
+                               stop, "Test command", timeout=10, on_output=report if stream_output else None)
         connection, _ = listener.accept()
         with connection:
+            if stream_output:
+                assert reported.wait(5)
+                assert log.read_bytes().splitlines()[-1] == b"progress 1/3"
             stop.set()
             with pytest.raises(RunStopped):
                 future.result(timeout=5)

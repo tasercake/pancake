@@ -31,6 +31,10 @@ test("round-trips the comparison, lightbox and evaluation drafts", () => {
     }],
   } };
   assert.deepEqual(roundTrip(draft), draft);
+  const append = { ...draft, evaluation: {
+    ...draft.evaluation, scope: "scenes", run: "run:1", targets: ["demo/leaf-1", "other/leaf-2"],
+  } };
+  assert.deepEqual(roundTrip(append), append);
 });
 
 test("applies defaults to malformed and duplicate values and discards unrelated fields", () => {

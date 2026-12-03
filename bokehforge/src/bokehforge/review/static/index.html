@@ -45,9 +45,12 @@
         <p id="scene-meta" class="muted"></p>
         <p id="reference-availability" class="muted" hidden>Ground truth unavailable</p>
       </div>
-      <label class="control run-control" for="run-select">Evaluation run
-        <select id="run-select"><option value="">No evaluations yet</option></select>
-      </label>
+      <div class="evaluation-controls">
+        <label class="control run-control" for="run-select">Evaluation
+          <select id="run-select"><option value="">No evaluations yet</option></select>
+        </label>
+        <button class="quiet" id="open-stack" type="button" aria-haspopup="dialog" disabled>Run stackers</button>
+      </div>
     </section>
     <p id="connection-status" class="inline-error" role="status" hidden></p>
     <section class="notice" id="catalog-state" aria-labelledby="catalog-title">
@@ -71,9 +74,16 @@
       <button class="primary" id="download-start" type="button">Download datasets</button>
     </section>
     <div class="run-banner" id="run-banner" hidden>
-      <div><strong id="run-status"></strong><span id="run-detail"></span></div>
-      <progress id="run-progress" aria-label="Evaluation progress"></progress>
-      <button class="quiet" id="stop-run" type="button">Stop run</button>
+      <div class="run-description">
+        <strong id="run-status" role="status"></strong>
+        <span id="run-detail"></span>
+        <span id="run-scene"></span>
+      </div>
+      <div class="run-meters" id="run-meters" hidden>
+        <progress id="run-progress" aria-label="Stacking batch progress" aria-describedby="run-detail"></progress>
+        <progress id="run-phase-progress" aria-label="Current stacking step" aria-describedby="run-scene"></progress>
+      </div>
+      <button class="quiet" id="stop-run" type="button">Stop stacking</button>
     </div>
     <div class="workspace" id="workspace" hidden>
       <section class="review" aria-label="Focus stack comparison">
@@ -170,13 +180,26 @@
   <dialog id="new-run" aria-labelledby="new-run-title">
     <div class="dialog-heading"><h2 id="new-run-title">New evaluation</h2><button class="quiet" type="button" data-close="new-run">Close</button></div>
     <form id="run-form" novalidate>
+      <p id="run-target" class="muted" hidden></p>
       <div class="scope-field">
-        <label class="control">Evaluate<select id="scope" aria-describedby="scope-summary"></select></label>
+        <label class="control">Stack<select id="scope" aria-describedby="scope-summary">
+          <option value="scene">Current scene</option>
+          <option value="scenes">Selected scenes</option>
+          <option value="dataset">Current dataset</option>
+          <option value="datasets">Selected datasets</option>
+          <option value="all">All indexed datasets</option>
+        </select></label>
         <p id="scope-summary" class="muted"></p>
+        <fieldset id="scope-targets" hidden>
+          <legend id="scope-target-label"></legend>
+          <label class="control">Filter <input id="scope-search" type="search" autocomplete="off"></label>
+          <div id="scope-list"></div>
+          <p id="scope-empty" class="muted" hidden>No matches.</p>
+        </fieldset>
       </div>
       <fieldset class="stackers"><legend>Stacking programs</legend><div id="available-tools"></div></fieldset>
       <p class="inline-error" id="run-error" role="alert" hidden></p>
-      <button class="primary" id="start-run" type="submit">Start evaluation</button>
+      <div class="run-actions"><button class="primary" id="start-run" type="submit">Start evaluation</button></div>
     </form>
   </dialog>
   <dialog class="image-dialog" id="image-dialog" aria-labelledby="image-title">

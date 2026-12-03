@@ -328,10 +328,20 @@ class Review:
             scene = catalog.scene(form["scene"])
             scene_ids = [scene.id]
             label = scene.metadata["source_scene_id"]
-        elif kind == "dataset":
-            label = form["dataset"]
+        elif kind == "scenes":
+            selected = self._selection(form["scenes"], "scenes")
+            for scene_id in selected:
+                catalog.scene(scene_id)
+            scene_ids = [scene_id for scene_id in catalog.scene_ids if scene_id in selected]
+            label = f"{len(scene_ids)} selected scenes"
+        elif kind in ("dataset", "datasets"):
+            selected = self._selection([form["dataset"]] if kind == "dataset" else form["datasets"], "datasets")
+            datasets = {scene_id: catalog.scene(scene_id).metadata["dataset_id"] for scene_id in catalog.scene_ids}
+            if selected.difference(datasets.values()):
+                raise ValueError("Select indexed datasets")
             scene_ids = [scene_id for scene_id in catalog.scene_ids
-                         if catalog.scene(scene_id).metadata["dataset_id"] == label]
+                         if datasets[scene_id] in selected]
+            label = next(iter(selected)) if len(selected) == 1 else f"{len(selected)} selected datasets"
         elif kind == "all":
             label = "All datasets"
             scene_ids = catalog.scene_ids
@@ -347,7 +357,14 @@ class Review:
             raise ValueError("Stacker settings must be an object")
         with self.jobs_lock:
             self.check_job_start()
-            return self.runs.start(catalog, scene_ids, stackers, {"type": kind, "label": label}, options)
+            return self.runs.start(catalog, scene_ids, stackers, {"type": kind, "label": label}, options,
+                                   run_id=form.get("run"))
+
+    @staticmethod
+    def _selection(value, name):
+        if not isinstance(value, list) or not value or any(not isinstance(key, str) for key in value):
+            raise ValueError(f"Select one or more {name}")
+        return set(value)
 
     def check_job_start(self):
         if self.draining_jobs:
@@ -512,7 +529,7 @@ class Handler(BaseHTTPRequestHandler):
             self.json(415, {"error": "Send an application/json request"})
             return
         size = int(self.headers.get("Content-Length", 0))
-        if not 0 < size <= 32768:
+        if not 0 < size <= (2 * 1024 * 1024 if path == "/api/runs" else 32768):
             raise ValueError("Invalid request size")
         form = json.loads(self.rfile.read(size))
         if not isinstance(form, dict):
@@ -535,7 +552,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.json(202, status)
         elif path == "/api/cancel":
-            app.runs.cancel(form["run"])
+            app.runs.cancel(form["run"], form.get("batch"))
             self.json(200, {"stopping": True})
         elif path == "/api/ratings":
             try:

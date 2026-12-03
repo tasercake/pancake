@@ -38,7 +38,9 @@ const tool = v.object({
   settings: v.record(optionName, v.union([v.pipe(v.string(), v.maxLength(128)), v.boolean()])),
 });
 const evaluation = v.object({
-  scope: v.picklist(["scene", "dataset", "all"]),
+  scope: v.picklist(["scene", "scenes", "dataset", "datasets", "all"]),
+  run: v.optional(id),
+  targets: v.optional(v.array(id)),
   tools: v.pipe(v.array(tool), v.maxLength(24)),
 });
 
@@ -135,7 +137,8 @@ export class ViewHistory {
 
   write(state: ViewState, mode: HistoryMode = "replace"): void {
     const query = encodeView(state);
-    const target = this.#page.location.pathname + (query ? "?" + query : "");
+    // Large scene selections can exceed the server's request-line limit.
+    const target = this.#page.location.pathname + (query ? (query.length > 16000 ? "#" : "?") + query : "");
     if (mode === "push") {
       this.flush();
       this.#write(target, "push");
@@ -188,7 +191,10 @@ export function readEvaluation(form: HTMLFormElement): ViewState["evaluation"] {
       settings,
     };
   });
-  const result = v.safeParse(evaluation, { scope, tools });
+  const targets = scope === "scenes" || scope === "datasets"
+    ? Array.from(form.querySelectorAll<HTMLInputElement>('input[name="target"]:checked'), input => input.value)
+    : undefined;
+  const result = v.safeParse(evaluation, { scope, run: form.dataset.run || undefined, targets, tools });
   return result.success ? result.output : null;
 }
 
@@ -197,6 +203,13 @@ export function restoreEvaluation(form: HTMLFormElement, draft: NonNullable<View
   if (scope && Array.from(scope.options).some(option => option.value === draft.scope)) {
     scope.value = draft.scope;
     scope.dispatchEvent(new Event("change"));
+  }
+  if (draft.targets) {
+    const selected = new Set(draft.targets);
+    for (const checkbox of form.querySelectorAll<HTMLInputElement>('input[name="target"]')) {
+      checkbox.checked = selected.has(checkbox.value);
+    }
+    form.querySelector("#scope-list")?.dispatchEvent(new Event("change"));
   }
   const tools = new Map(draft.tools.map(tool => [tool.id, tool]));
   for (const card of form.querySelectorAll(".tool-option")) {
