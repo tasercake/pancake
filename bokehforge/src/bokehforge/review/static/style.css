@@ -603,8 +603,7 @@ body:has(#scene-browser:popover-open) #show-scenes { border-color: var(--field-s
   pointer-events: none;
   z-index: 2;
 }
-.damage-legend-ramp { height: .36rem; background: linear-gradient(90deg, #5a50e1, #ffc930); border-radius: 2px; }
-.damage-legend[data-mode="attention"] .damage-legend-ramp { background: linear-gradient(90deg, #1d84a5, #6cdef5); }
+.damage-legend-ramp { height: .36rem; border-radius: 2px; }
 .damage-legend-values { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
 .panel-viewport { position: relative; display: grid; min-height: 0; }
 .panel-hover {

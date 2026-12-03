@@ -1,4 +1,5 @@
 import { scoreExplanationKey } from "./score-explanation.js";
+import { attentionColors, damageColor, legendRamps } from "./heatmap-colors.js";
 
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 });
 const overlayCache = new Map();
@@ -36,16 +37,12 @@ function drawGrid(canvas, payload) {
   const ctx = overlayContext(canvas, payload);
   const maximum = payload.damage_range?.[1] ?? 1;
   const { x_edges: xs, y_edges: ys, values, covered_pixels: coverage } = payload.grid;
-  const colors = Array.from({ length: 256 }, (_, index) => {
-    const t = index / 255;
-    return `rgb(${Math.round(90 + 165 * t)}, ${Math.round(80 + 121 * t)}, ${Math.round(225 - 177 * t)})`;
-  });
   let index = 0;
   for (let row = 0; row < ys.length - 1; row += 1) {
     for (let col = 0; col < xs.length - 1; col += 1, index += 1) {
       const value = values[index];
       if (value == null || coverage?.[index] === 0) continue;
-      ctx.fillStyle = colors[Math.round(255 * Math.min(value / maximum, 1))];
+      ctx.fillStyle = damageColor(value / maximum);
       ctx.fillRect(xs[col], ys[row], xs[col + 1] - xs[col], ys[row + 1] - ys[row]);
     }
   }
@@ -60,11 +57,11 @@ function drawAttention(canvas, payload) {
   const sourceContext = source.getContext("2d");
   const image = sourceContext.createImageData(width, height);
   for (let index = 0; index < values.length; index += 1) {
-    const value = values.charCodeAt(index) / 255;
+    const rgb = attentionColors[values.charCodeAt(index)];
     const offset = index * 4;
-    image.data[offset] = 29 + 79 * value;
-    image.data[offset + 1] = 132 + 90 * value;
-    image.data[offset + 2] = 165 + 80 * value;
+    image.data[offset] = rgb[0];
+    image.data[offset + 1] = rgb[1];
+    image.data[offset + 2] = rgb[2];
     image.data[offset + 3] = 255;
   }
   sourceContext.putImageData(image, 0, 0);
@@ -103,6 +100,7 @@ export class ScoreOverlay {
     this.tooltipButton = null;
     this.status = root.querySelector(".overlay-status");
     this.legend = document.querySelector("#damage-legend-template").content.firstElementChild.cloneNode(true);
+    this.legendRamp = this.legend.querySelector(".damage-legend-ramp");
     legendHost.append(this.legend);
     this.canvas = element("canvas", undefined, "damage-canvas");
     this.canvas.hidden = true;
@@ -315,7 +313,7 @@ export class ScoreOverlay {
         if (attention) drawAttention(this.canvas, payload);
         else drawGrid(this.canvas, payload);
         this.drawn = { key: spec.key, identity: spec.identity, payload };
-        this.legend.dataset.mode = mode;
+        this.legendRamp.style.backgroundImage = legendRamps[mode];
         this.legend.firstElementChild.textContent = attention ? "Reference attention" : label + " · " + side + " px tiles";
         const maximum = payload.damage_range?.[1] ?? 1;
         Array.from(this.legend.querySelector(".damage-legend-values").children).forEach((tick, index) => {

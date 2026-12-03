@@ -40,6 +40,8 @@ For scenes with one supported RGB ground-truth image, each ready output shows th
 
 Use **Heatmaps** in the output sidebar or the floating controls in the lightbox when an output is selected. **Attention** shows which reference regions the scorer emphasizes, on a 0–1 scale. It is available for attention-weighted scores with an aligned output. **All damage** combines the six damage types using the benchmark’s weights. Use the individual icons to view one type at a time. Hover over an icon for its label, and select the active icon again to turn the heatmap off. Use the grid button below the icons to switch between 8- and 32-pixel tiles. The opacity slider shows the original output at 0% and the heatmap at 100%, with the viewer matte filling areas without measurements. Expand a damage family in the score details to see its pooling values and weights.
 
+Damage uses the Inferno palette and attention uses Viridis. The display gives low values more of the color ramp, and the legends show the original values.
+
 The overlay, damage type, tile size, and opacity carry over when you switch outputs or move between the main viewer and the lightbox. Heatmaps use the leading placement and load on demand. The lightbox keeps the heatmap aligned during zoom and pan and confines it to the output side of a reference swipe. The full reference stays clear for comparison.
 
 ## Share a review view
