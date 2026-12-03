@@ -18,6 +18,9 @@ For an entire series, you can pass a quoted glob such as `"frames/*.tif"`. The o
 
 ## Choose settings
 
+- Parfait is the default for focus stacks. Use `--method hybrid` to select the previous default.
+- Use `--kernel-size` to adjust Parfait’s focus neighborhood. `--pyramid-levels` applies to the pyramid-based methods.
+
 - Add `--align --auto-crop` to align shifts between frames and crop to the usable area.
 - Add `--alignment-mode breathing` to account for changes in scale as focus moves.
 - Use `--method exposure_fusion` for one exposure bracket shot at the same focus distance.

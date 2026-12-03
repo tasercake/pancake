@@ -66,7 +66,7 @@ Use **New evaluation** to start a separate evaluation. To add outputs to the sel
 
 | Stacker | Quick-run settings | Options |
 | --- | --- | --- |
-| Pancake Stacker | Hybrid fusion, alignment off, automatic device | Fusion method, alignment, cropping, CPU or GPU selection |
+| Pancake Stacker | Parfait fusion, alignment off, automatic device | Fusion method, alignment, cropping, CPU or GPU selection |
 | focus-stack | Aligned complex-wavelet fusion, OpenCL when available | Alignment, cropping, consistency filter, denoise strength, CPU or automatic OpenCL |
 | OpenFocus | StackMFF V3 with soft blending and exposure matching, alignment off, automatic device | Fusion method, alignment, exposure matching, V3 blend mode, CPU or automatic acceleration for supported methods |
 | ShineStacker | Aligned pyramid fusion | Pyramid or depth map fusion, alignment, pyramid window size |

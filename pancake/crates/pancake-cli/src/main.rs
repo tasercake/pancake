@@ -29,7 +29,7 @@ struct Arguments {
     /// Export destination; the extension selects the image format.
     #[arg(long, value_name = "PATH", help_heading = "Output")]
     output: PathBuf,
-    /// Combine with laplacian, hybrid, `weighted_average`, `depth_map`, or `exposure_fusion`.
+    /// Combine with parfait (default), laplacian, hybrid, `weighted_average`, `depth_map`, or `exposure_fusion`.
     #[arg(long, value_name = "METHOD", help_heading = "Stack")]
     method: Option<Method>,
     /// Align inputs with a translation model unless a model is supplied.

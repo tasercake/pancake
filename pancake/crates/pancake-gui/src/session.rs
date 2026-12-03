@@ -756,6 +756,7 @@ fn settings(window: &ComponentInstance) -> UiResult<JobSettings> {
         Method::WeightedAverage,
         Method::DepthMap,
         Method::ExposureFusion,
+        Method::Parfait,
     ];
     let alignments = [
         AlignmentMode::Off,
@@ -1135,6 +1136,7 @@ const fn method_id(method: Method) -> &'static str {
     match method {
         Method::Laplacian => "laplacian",
         Method::Hybrid => "hybrid",
+        Method::Parfait => "parfait",
         Method::WeightedAverage => "weighted_average",
         Method::DepthMap => "depth_map",
         Method::ExposureFusion => "exposure_fusion",
@@ -1146,6 +1148,7 @@ const fn method_label(method: Method) -> &'static str {
     match method {
         Method::Laplacian => "Laplacian",
         Method::Hybrid => "Hybrid",
+        Method::Parfait => "Parfait",
         Method::WeightedAverage => "Weighted average",
         Method::DepthMap => "Depth map",
         Method::ExposureFusion => "Exposure fusion",

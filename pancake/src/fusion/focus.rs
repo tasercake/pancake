@@ -8,9 +8,13 @@ use crate::registration::ResidentRgb;
 
 use super::buffers::{ImageShape, elementwise, empty, read_image, upload};
 
+mod parfait;
+
 /// Focus algorithms with streaming, constant-frame-count memory requirements.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FocusMethod {
+    /// Compose whole RGB pixels using local and contextual focus evidence.
+    Parfait,
     /// Weight samples by their locally aggregated Laplacian energy.
     WeightedAverage,
     /// Select the source with the largest local modified-Laplacian response.
@@ -48,8 +52,10 @@ struct FocusState {
     scores: TensorHandle,
     /// Running weighted mean or the pixel values corresponding to best scores.
     image: TensorHandle,
-    /// Gaussian coefficients for weighted averaging; unused by box filtering.
+    /// Local Gaussian coefficients; unused by box filtering.
     coefficients: TensorHandle,
+    /// Wider contextual evidence for Parfait.
+    context: Option<parfait::Context>,
 }
 
 impl fmt::Debug for FocusState {
@@ -67,7 +73,8 @@ impl FocusAccumulator {
     ///
     /// The worst-case focus working set is at most 68 image bytes per pixel
     /// (caller frame, staging, RGB result, four single-channel arrays, and
-    /// retained frame), plus space for Gaussian coefficients. Runtime pools and
+    /// retained frame), plus space for Gaussian coefficients. Parfait adds one
+    /// contextual f32 plane and a wider stencil. Runtime pools and
     /// compiler overhead are outside this logical budget.
     ///
     /// # Errors
@@ -86,9 +93,18 @@ impl FocusAccumulator {
             return Err(format!("focus kernel size {kernel_size} is outside 1–63"));
         }
         let kernel_size = u16::try_from(kernel_size).map_err(|error| error.to_string())?;
-        let overhead = usize::from(kernel_size | 1).saturating_mul(8);
+        let window = kernel_size | 1;
+        let (bytes_per_pixel, coefficients) = if method == FocusMethod::Parfait {
+            (
+                72_usize,
+                window.saturating_add(parfait::Context::width(window)),
+            )
+        } else {
+            (68_usize, window)
+        };
+        let overhead = usize::from(coefficients).saturating_mul(8);
         let remaining = max_working_bytes.saturating_sub(overhead);
-        crate::validate_working_budget(shape.area, 68, remaining)?;
+        crate::validate_working_budget(shape.area, bytes_per_pixel, remaining)?;
         Ok(Self {
             device: device.clone(),
             shape,
@@ -135,7 +151,12 @@ impl FocusAccumulator {
             })
             .transpose()?;
         let state = previous.get_or_insert_with(|| {
-            FocusState::new(self.device.client(), self.shape, self.kernel_size | 1)
+            FocusState::new(
+                self.device.client(),
+                self.shape,
+                self.kernel_size | 1,
+                self.method,
+            )
         });
         let frame = resident.unwrap_or_else(|| upload(&state.client, samples));
         if let Err(error) = state.process(self.shape, &frame, self.method, self.kernel_size, first)
@@ -158,10 +179,13 @@ impl FocusAccumulator {
 
 impl FocusState {
     /// Allocate reusable input, accumulation and separable-filter buffers.
-    fn new(client: Client, shape: ImageShape, window: u16) -> Self {
+    fn new(client: Client, shape: ImageShape, window: u16, method: FocusMethod) -> Self {
         let coefficients = upload(&client, &gaussian_coefficients(window));
+        let context =
+            (method == FocusMethod::Parfait).then(|| parfait::Context::new(&client, shape, window));
         Self {
             coefficients,
+            context,
             luma: empty(&client, shape.area),
             energy: empty(&client, shape.area),
             weights: empty(&client, shape.area),
@@ -182,6 +206,27 @@ impl FocusState {
         kernel_size: u16,
         first: bool,
     ) -> Result<(), String> {
+        if let Some(context) = &self.context {
+            context.submit(self, shape, frame, usize::from(kernel_size) / 2, first);
+        } else {
+            self.submit_focus(shape, frame, method, kernel_size, first);
+        }
+        cubecl::future::block_on(
+            self.client
+                .sync_buffers([&self.image.handle, &self.scores.handle]),
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    /// Submit the established weighted-average or depth-map accumulation stages.
+    fn submit_focus(
+        &self,
+        shape: ImageShape,
+        frame: &TensorHandle,
+        method: FocusMethod,
+        kernel_size: u16,
+        first: bool,
+    ) {
         let client = &self.client;
         let depth = method == FocusMethod::DepthMap;
         let window = usize::from(kernel_size | 1);
@@ -206,8 +251,6 @@ impl FocusState {
             u32::from(depth),
             u32::from(first),
         );
-        cubecl::future::block_on(client.sync_buffers([&self.image.handle, &self.scores.handle]))
-            .map_err(|error| error.to_string())
     }
 
     /// Filter one scale separably. Multiple depth scales add to the same map.
@@ -346,22 +389,23 @@ fn gaussian_coefficients(window: u16) -> Vec<f32> {
         1 => vec![1.0],
         3 => vec![0.25, 0.5, 0.25],
         5 => vec![0.0625, 0.25, 0.375, 0.25, 0.0625],
-        _ => {
-            let width = f32::from(window);
-            let center = (width - 1.0) * 0.5;
-            let sigma = width.mul_add(0.15, 0.35);
-            let offsets = (0..window).map(|i| {
-                let delta = (f32::from(i) - center) / sigma;
-                (-0.5 * delta * delta).exp()
-            });
-            let mut coefficients = offsets.collect::<Vec<_>>();
-            let total = coefficients.iter().sum::<f32>();
-            for coefficient in &mut coefficients {
-                *coefficient /= total;
-            }
-            coefficients
-        }
+        _ => sampled_gaussian(window, f32::from(window).mul_add(0.15, 0.35)),
     }
+}
+
+/// Sample and normalize a Gaussian centered on an odd-width stencil.
+fn sampled_gaussian(window: u16, sigma: f32) -> Vec<f32> {
+    let center = (f32::from(window) - 1.0) * 0.5;
+    let offsets = (0..window).map(|i| {
+        let delta = (f32::from(i) - center) / sigma;
+        (-0.5 * delta * delta).exp()
+    });
+    let mut coefficients = offsets.collect::<Vec<_>>();
+    let total = coefficients.iter().sum::<f32>();
+    for coefficient in &mut coefficients {
+        *coefficient /= total;
+    }
+    coefficients
 }
 
 /// Compute RGB luminance without integer conversion or channel reordering.

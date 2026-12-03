@@ -13,8 +13,10 @@ mod tests;
 pub enum Method {
     /// Laplacian pyramid fusion.
     Laplacian,
-    /// Weighted fusion refined by Laplacian detail.
+    /// Coherent focus evidence with whole-pixel RGB composition.
     #[default]
+    Parfait,
+    /// Weighted fusion refined by Laplacian detail.
     Hybrid,
     /// Per-pixel focus-weighted average.
     WeightedAverage,
@@ -29,12 +31,15 @@ impl FromStr for Method {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
+            "parfait" => Ok(Self::Parfait),
             "laplacian" => Ok(Self::Laplacian),
             "hybrid" => Ok(Self::Hybrid),
             "weighted_average" => Ok(Self::WeightedAverage),
             "depth_map" => Ok(Self::DepthMap),
             "exposure_fusion" => Ok(Self::ExposureFusion),
-            _ => Err("expected laplacian, hybrid, weighted_average, depth_map, or exposure_fusion"),
+            _ => Err(
+                "expected parfait, laplacian, hybrid, weighted_average, depth_map, or exposure_fusion",
+            ),
         }
     }
 }

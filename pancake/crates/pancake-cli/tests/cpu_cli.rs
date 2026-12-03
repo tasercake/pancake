@@ -90,6 +90,10 @@ fn help_is_headless() -> Result<(), Box<dyn Error>> {
         !stdout.contains('\x1b'),
         "redirected help must be plain text",
     )?;
+    require(
+        stdout.contains("parfait (default)"),
+        "help must identify the default stacker",
+    )?;
     require(output.stderr.is_empty(), "help must write to stdout")?;
     Ok(())
 }
@@ -283,6 +287,33 @@ fn relative_glob_processes_the_selected_sources() -> Result<(), Box<dyn Error>> 
     require(
         observation.contains("progress 2/2"),
         "real frames did not finish",
+    )?;
+    let default = Command::new(env!("CARGO_BIN_EXE_pancake-cli"))
+        .current_dir(directory.path())
+        .args(["--input", "*.png", "--output", "default.tif", "--cpu"])
+        .output()?;
+    require(default.status.success(), String::from_utf8(default.stderr)?)?;
+    let explicit = Command::new(env!("CARGO_BIN_EXE_pancake-cli"))
+        .current_dir(directory.path())
+        .args([
+            "--input",
+            "*.png",
+            "--output",
+            "parfait.tif",
+            "--cpu",
+            "--method",
+            "parfait",
+        ])
+        .output()?;
+    require(
+        explicit.status.success(),
+        String::from_utf8(explicit.stderr)?,
+    )?;
+    let default_image = decode(&directory.path().join("default.tif"))?;
+    let explicit_image = decode(&directory.path().join("parfait.tif"))?;
+    require(
+        default_image.samples() == explicit_image.samples(),
+        "implicit and explicit Parfait should publish the same image",
     )?;
     let result = decode(&output)?;
     let first = decode(&directory.path().join("first.png"))?;

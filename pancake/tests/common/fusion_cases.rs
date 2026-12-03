@@ -169,3 +169,87 @@ fn close(actual: &[f32], expected: &[f32]) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Verify Parfait's range, sharp-edge profile, and handling of unsupported detail.
+/// # Errors
+/// Returns runtime failures or numerical contradictions on the analytical inputs.
+pub fn parfait_contract(device: &cubecl::Device) -> Result<(), String> {
+    let method = FocusMethod::Parfait;
+    if !matches!(
+        FocusAccumulator::new(device, 1, 1, method, 63, 1024),
+        Err(error) if error.contains("working-data budget")
+    ) {
+        return Err("Parfait accepted a budget that omits contextual scratch".into());
+    }
+    let mut flat = FocusAccumulator::new(device, 1, 1, method, 63, 4096)?;
+    flat.add_frame(&[f32::MAX, -f32::MAX, 0.25])?;
+    flat.add_frame(&[-f32::MAX, f32::MAX, 0.75])?;
+    close(&flat.finish()?, &[0.0, 0.0, 0.5])?;
+
+    let sharp = (0_u16..97)
+        .flat_map(|x| [if x < 48 { 0.2 } else { 0.8 }; 3])
+        .collect::<Vec<_>>();
+    let blurred = (0_u16..97)
+        .flat_map(|x| {
+            let ramp = f32::from(x.saturating_sub(32).min(32)) * (0.6 / 32.0);
+            [0.2 + ramp; 3]
+        })
+        .collect::<Vec<_>>();
+    let mut edge = FocusAccumulator::new(device, 97, 1, method, 3, 65_536)?;
+    edge.add_frame(&blurred)?;
+    edge.add_frame(&sharp)?;
+    let result = edge.finish()?;
+    if result
+        .iter()
+        .zip(&sharp)
+        .any(|(&actual, &target)| (actual - target).abs() > 0.002)
+        || result
+            .windows(2)
+            .any(|values| matches!(values, [low, high] if *low > *high + 0.000_001))
+    {
+        return Err("Parfait broadened or duplicated an isolated focused edge".into());
+    }
+
+    let complementary = FocusAccumulator::new(device, 65, 9, method, 3, 65_536)?;
+    supported_color_detail(complementary)
+}
+
+/// Exercise isolated-noise rejection and equally bright red and green fine texture.
+/// # Errors
+/// Returns a shape, runtime, or focus selection failure.
+fn supported_color_detail(mut accumulator: FocusAccumulator) -> Result<(), String> {
+    let red = [0.587_f32, 0.0, 0.08];
+    let green = [0.0_f32, 0.299, 0.08];
+    let blurred = [0.2935_f32, 0.1495, 0.08];
+    let mut first = Vec::new();
+    let mut second = Vec::new();
+    for y in 0_usize..9 {
+        for x in 0_usize..65 {
+            let sharp = if x % 2 == 0 { red } else { green };
+            first.extend(if x < 32 { sharp } else { blurred });
+            second.extend(if x >= 32 {
+                sharp
+            } else if x == 8 && y == 4 {
+                [0.0, 0.0, 1.0]
+            } else {
+                blurred
+            });
+        }
+    }
+    accumulator.add_frame(&first)?;
+    accumulator.add_frame(&second)?;
+    let result = accumulator.finish()?;
+    let (pixels, _) = result.as_chunks::<3>();
+    for (index, rgb) in pixels.iter().enumerate() {
+        let x = index % 65;
+        if x <= 15 || x >= 49 {
+            let target = if x % 2 == 0 { red } else { green };
+            if rgb.iter().zip(target).any(|(a, b)| (*a - b).abs() > 0.025) {
+                return Err(format!(
+                    "Parfait lost supported color detail at pixel {index}: {rgb:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}

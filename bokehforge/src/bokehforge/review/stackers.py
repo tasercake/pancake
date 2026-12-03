@@ -39,7 +39,8 @@ AUTO_CPU = {"auto": "Automatic (prefer GPU)", "cpu": "CPU"}
 SETTINGS = {
     "pancake": {
         "device": Setting("Processing device", "auto", {**AUTO_CPU, "gpu": "GPU only"}),
-        "method": Setting("Fusion method", "hybrid", {
+        "method": Setting("Fusion method", "parfait", {
+            "parfait": "Parfait",
             "hybrid": "Hybrid", "laplacian": "Laplacian pyramid",
             "weighted_average": "Weighted average", "depth_map": "Depth map",
         }),
@@ -158,7 +159,7 @@ def configured_stackers(args):
     openfocus = "openfocus" + EXE
     python = "python" + EXE
     tools = [
-        Stacker("pancake", "Pancake Stacker", "Hybrid",
+        Stacker("pancake", "Pancake Stacker", "Parfait",
                 (args.pancake,) if args.pancake else (REPO / "pancake/target/release" / pancake, pancake)),
         Stacker("focus-stack", "focus-stack", "Complex wavelet",
                 (args.focus_stack,) if args.focus_stack else (modules / "focus-stack/build" / focus, focus)),

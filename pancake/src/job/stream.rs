@@ -94,7 +94,7 @@ impl Plan {
 /// A method-specific accumulation state using the same selected runtime.
 #[derive(Debug)]
 enum Accumulator {
-    /// Per-pixel focus weights or the strongest focus source.
+    /// Contextual or local focus weighting, or the strongest focus source.
     Focus(Box<FocusAccumulator>),
     /// Multiscale Laplacian, Hybrid, or four-frame exposure batches.
     Advanced(Box<AdvancedAccumulator>),
@@ -123,6 +123,7 @@ impl Accumulator {
             Method::Laplacian => return constructor(AdvancedMethod::Laplacian),
             Method::Hybrid => return constructor(AdvancedMethod::Hybrid),
             Method::ExposureFusion => return constructor(AdvancedMethod::Exposure),
+            Method::Parfait => FocusMethod::Parfait,
             Method::WeightedAverage => FocusMethod::WeightedAverage,
             Method::DepthMap => FocusMethod::DepthMap,
         };
@@ -197,7 +198,7 @@ pub(super) fn process(
     let settings = config.settings();
     let retain_input = matches!(
         settings.method,
-        Method::Hybrid | Method::ExposureFusion | Method::WeightedAverage
+        Method::Parfait | Method::Hybrid | Method::ExposureFusion | Method::WeightedAverage
     ) && settings.slab_size == 0;
     let mut alignment = Alignment::new(
         device,

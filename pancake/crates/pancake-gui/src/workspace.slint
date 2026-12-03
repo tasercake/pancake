@@ -781,7 +781,7 @@ export component Workspace inherits Window {
     in property <image> wordmark;
     in property <image> app-icon;
     in-out property <int> device-index: 0;
-    in-out property <int> method-index: 1;
+    in-out property <int> method-index: 5;
     in-out property <int> alignment-index: 0;
     in-out property <bool> crop-enabled: false;
     in-out property <string> kernel-size: "3";
@@ -848,8 +848,8 @@ export component Workspace inherits Window {
 
     property <[string]> themes: ["Light", "Dark"];
     property <[string]> devices: ["Automatic", "CPU", "GPU"];
-    property <[string]> methods: ["Laplacian", "Hybrid", "Weighted average", "Depth map", "Exposure fusion"];
-    property <[string]> method-ids: ["method.laplacian", "method.hybrid", "method.weighted_average", "method.depth_map", "method.exposure_fusion"];
+    property <[string]> methods: ["Laplacian", "Hybrid", "Weighted average", "Depth map", "Exposure fusion", "Parfait"];
+    property <[string]> method-ids: ["method.laplacian", "method.hybrid", "method.weighted_average", "method.depth_map", "method.exposure_fusion", "method.parfait"];
     property <string> page: "workspace";
     property <bool> sidebar-visible: false;
     property <bool> inspector-visible: true;
