@@ -12,8 +12,9 @@ test("round-trips the comparison, lightbox and evaluation drafts", () => {
   const state = {
     dataset: "test dataset", scene: "demo/leaf-1", source: "demo/leaf-1/frame-a",
     reference: "demo/leaf-1/ref-b", run: "run:1", stacker: "pancake",
+    sourceCollapsed: true, outputCollapsed: true,
     overlay: "damage", family: "tone", tiles: 32, opacity: 0, accent: "#0088cc",
-    scenes: false, appearance: false, details: ["alignment", "family:tone"], picker: "lightbox",
+    scenes: false, appearance: false, details: ["alignment", "family:tone"],
     evaluation: null,
     lightbox: {
       scene: "demo/leaf-2", run: "run:2", reference: "demo/leaf-2/ref-a",
@@ -55,6 +56,11 @@ test("legacy fragment links work and query parameters take precedence", () => {
   assert.equal(state.dataset, "demo");
   assert.equal(state.run, "evaluation");
   assert.equal(state.overlay, "attention");
+});
+
+test("keeps the selected damage map from links to the old picker", () => {
+  const state = readView({ search: "?overlay=damage&family=lost_detail&picker=output", hash: "" });
+  assert.deepEqual(state, { ...defaults, overlay: "damage", family: "lost_detail" });
 });
 
 test("history coalesces range gestures, flushes before pushes, and cancels on back", () => {

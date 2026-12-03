@@ -78,7 +78,7 @@ function heatmapSpec(output, { mode, family, side }) {
   const { explanation } = benchmark;
   const placement = explanation.placements[0];
   const comparison = placement?.comparison;
-  const label = family === "all" && comparison ? "All damage" : comparison?.families[family]?.label;
+  const label = family === "all" && comparison ? "All damage" : comparison?.families?.[family]?.label;
   if (mode === "attention" ? !placement || !explanation.attention : !label) return null;
   const key = JSON.stringify([identity, mode, ...(mode === "attention" ? [] : [family, side])]);
   return { key, identity, params, benchmark, mode, family, side, label };
@@ -92,69 +92,86 @@ export class ScoreOverlay {
   constructor(root, legendHost, settings, changeSettings, requestOverlay) {
     this.root = root;
     this.settings = settings;
-    this.changeSettings = changeSettings;
     this.requestOverlay = requestOverlay;
     root.append(document.querySelector("#score-overlay-template").content.cloneNode(true));
     this.attention = root.querySelector("[data-attention]");
-    this.damage = root.querySelector("[data-damage]");
+    this.damageButtons = Array.from(root.querySelectorAll("[data-damage]"));
     this.grid = root.querySelector("[data-overlay-grid]");
     this.gridSize = this.grid.querySelector("span");
     this.opacity = root.querySelector("[data-overlay-opacity]");
-    this.picker = root.querySelector(".overlay-picker");
+    this.tooltip = root.querySelector(".overlay-tooltip");
+    this.tooltipButton = null;
     this.status = root.querySelector(".overlay-status");
     this.legend = document.querySelector("#damage-legend-template").content.firstElementChild.cloneNode(true);
     legendHost.append(this.legend);
     this.canvas = element("canvas", undefined, "damage-canvas");
     this.canvas.hidden = true;
     this.canvas.setAttribute("aria-hidden", "true");
-    this.families = null;
     this.requests = new Map();
     this.presentations = new Map();
     this.drawn = null;
     this.painting = false;
 
-    this.picker.id = root.id + "-damage-types";
-    this.damage.setAttribute("popovertarget", this.picker.id);
     this.attention.onclick = () => changeSettings({ mode: settings.mode === "attention" ? "off" : "attention" });
-    this.damage.onclick = (event) => {
-      if (settings.mode === "damage") return;
-      event.preventDefault();
-      changeSettings({ mode: "damage" });
-    };
+    for (const button of this.damageButtons) {
+      const { damage: family } = button.dataset;
+      button.onclick = () => changeSettings({
+        mode: settings.mode === "damage" && settings.family === family ? "off" : "damage", family,
+      });
+    }
     this.grid.onclick = () => changeSettings({ side: settings.side === 8 ? 32 : 8 });
     this.opacity.oninput = () => changeSettings({ opacity: this.opacity.valueAsNumber });
-    const needsPickerPosition = !CSS.supports("position-area", "bottom span-left");
-    if (needsPickerPosition) {
-      const reposition = () => {
-        if (this.picker.matches(":popover-open")) this.positionPicker();
+
+    for (const button of [this.attention, ...this.damageButtons, this.grid]) {
+      // The wrapper can show the label even when the native button is disabled.
+      const target = element("span", undefined, "overlay-control");
+      button.before(target);
+      target.append(button);
+      target.onpointerenter = (event) => {
+        if (event.pointerType !== "touch") this.showTooltip(button);
       };
-      window.addEventListener("resize", reposition);
-      window.addEventListener("scroll", reposition, { capture: true, passive: true });
+      target.onpointerleave = () => this.hideTooltip(button);
+      button.onfocus = () => {
+        if (button.matches(":focus-visible")) this.showTooltip(button);
+      };
+      button.onblur = () => {
+        if (!target.matches(":hover")) this.hideTooltip(button);
+      };
     }
-    this.picker.addEventListener("toggle", ({ newState }) => {
-      if (newState === "open") {
-        if (needsPickerPosition) this.positionPicker();
-        (this.picker.querySelector('[aria-pressed="true"]') ?? this.picker.firstElementChild).focus();
-      }
+    root.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || !this.tooltipButton) return;
+      event.preventDefault();
+      this.hideTooltip();
     });
+    const hideTooltip = () => this.hideTooltip();
+    window.addEventListener("resize", hideTooltip);
+    window.addEventListener("scroll", hideTooltip, { capture: true, passive: true });
   }
 
-  positionPicker() {
-    const anchor = this.damage.getBoundingClientRect();
-    const { offsetWidth: width, offsetHeight: height } = this.picker;
-    const { clientWidth, clientHeight } = document.documentElement;
-    const gap = 5;
-    const below = anchor.bottom + gap;
+  showTooltip(button) {
+    this.tooltipButton = button;
+    this.tooltip.textContent = button.getAttribute("aria-label");
+    if (!this.tooltip.matches(":popover-open")) this.tooltip.showPopover();
+    const anchor = button.getBoundingClientRect();
+    const { offsetWidth: width, offsetHeight: height } = this.tooltip;
+    const gap = 7;
+    const center = anchor.left + anchor.width / 2;
+    const left = Math.max(gap, Math.min(center - width / 2, document.documentElement.clientWidth - width - gap));
     const above = anchor.top - height - gap;
-    const top = below + height <= clientHeight || above < 0 ? below : above;
-    this.picker.style.left = Math.max(0, Math.min(clientWidth - width, anchor.right - width)) + "px";
-    this.picker.style.top = Math.max(0, Math.min(clientHeight - height, top)) + "px";
+    const below = above < gap;
+    this.tooltip.style.left = left + "px";
+    this.tooltip.style.top = (below ? anchor.bottom + gap : above) + "px";
+    this.tooltip.style.setProperty("--tooltip-arrow", Math.max(7, Math.min(width - 7, center - left)) + "px");
+    this.tooltip.toggleAttribute("data-below", below);
+  }
+
+  hideTooltip(button = this.tooltipButton) {
+    if (!button || button !== this.tooltipButton) return;
+    this.tooltip.hidePopover();
+    this.tooltipButton = null;
   }
 
   update(output, context) {
-    const selectionChanged = output?.params !== this.output?.params &&
-      ["run", "scene", "stacker", "rev"].some((field) => output?.params[field] !== this.output?.params[field]);
-    if (selectionChanged) this.picker.hidePopover();
     this.output = output;
     this.context = context;
     this.paint();
@@ -164,50 +181,31 @@ export class ScoreOverlay {
     const { mode, family, side, opacity } = this.settings;
     const explanation = scoreExplanationKey(this.output) ? this.output.benchmark.explanation : null;
     const placement = explanation?.placements[0];
-    const families = placement?.comparison?.families;
+    const comparison = placement?.comparison;
+    const families = comparison?.families;
     const attentionAvailable = Boolean(placement && explanation.attention);
-    const damageAvailable = Boolean(placement?.comparison);
+    const damageAvailable = Boolean(comparison && (family === "all" || families?.[family]));
     const attentionActive = mode === "attention";
     const damageActive = mode === "damage";
     this.root.hidden = !this.output;
+    if (this.root.hidden) this.hideTooltip();
     this.attention.disabled = !attentionAvailable && !attentionActive;
-    this.damage.disabled = !damageAvailable && !damageActive;
+    this.attention.setAttribute("aria-pressed", String(attentionActive));
+    for (const button of this.damageButtons) {
+      const { damage: type } = button.dataset;
+      const available = type === "all" ? Boolean(comparison) : Boolean(families?.[type]);
+      const active = damageActive && type === family;
+      button.disabled = !available && !active;
+      button.setAttribute("aria-pressed", String(active));
+    }
     this.grid.disabled = !damageActive || !damageAvailable;
     this.opacity.disabled = !(attentionActive && attentionAvailable || damageActive && damageAvailable);
-    this.attention.setAttribute("aria-pressed", String(attentionActive));
-    this.damage.setAttribute("aria-pressed", String(damageActive));
-    this.attention.title = attentionAvailable || attentionActive ? "Toggle attention heatmap" : "Attention heatmap unavailable";
-    this.damage.title = damageActive ? "Choose damage type or turn off heatmap" :
-      damageAvailable ? "Show damage heatmap" : "Damage heatmap unavailable";
-    this.grid.title = damageActive
-      ? `Damage tile size: ${side} px. Switch to ${side === 8 ? 32 : 8} px.`
-      : "Damage tile size";
-    this.grid.setAttribute("aria-label", this.grid.title);
+    const gridLabel = this.grid.disabled ? "Damage tile size" : `${side} px tiles · switch to ${side === 8 ? 32 : 8} px`;
+    this.grid.setAttribute("aria-label", gridLabel);
     this.gridSize.textContent = side;
     this.opacity.value = opacity;
     this.opacity.setAttribute("aria-valuetext", opacity + "%");
-    if (!damageActive || !this.output) this.picker.hidePopover();
-    if (!this.output) return;
-
-    if (families !== this.families) {
-      this.families = families;
-      const choices = [["all", "All damage"], ...Object.entries(families ?? {}).map(([id, info]) => [id, info.label]),
-        ["off", "Turn off damage heatmap"]];
-      this.picker.replaceChildren(...choices.map(([id, label]) => {
-        const button = element("button", label);
-        button.type = "button";
-        button.dataset.family = id;
-        button.onclick = () => {
-          this.picker.hidePopover();
-          this.changeSettings(id === "off" ? { mode: "off" } : { family: id });
-          if (!this.damage.disabled) this.damage.focus();
-        };
-        return button;
-      }));
-    }
-    for (const choice of this.picker.children) {
-      if (choice.dataset.family !== "off") choice.setAttribute("aria-pressed", String(choice.dataset.family === family));
-    }
+    if (this.tooltipButton === this.grid && this.tooltip.textContent !== gridLabel) this.showTooltip(this.grid);
   }
 
   stage(slot, output, reveal) {

@@ -191,6 +191,8 @@ function remember(mode = "replace") {
     stacker: stackerId || null,
     source: filmRail.items[sourceIndex]?.frame.id ?? null,
     reference: comparisonReference?.id ?? null,
+    sourceCollapsed: $("source-viewport").hidden,
+    outputCollapsed: $("output-viewport").hidden,
     overlay: overlaySettings.mode,
     family: overlaySettings.family,
     tiles: overlaySettings.side,
@@ -198,8 +200,6 @@ function remember(mode = "replace") {
     accent: $("accent-color").value,
     scenes: $("scene-browser").matches(":popover-open"),
     details: candidateExplanation.expandedDetails(),
-    picker: lightboxOverlay.picker.matches(":popover-open") ? "lightbox" :
-      candidateOverlay.picker.matches(":popover-open") ? "output" : null,
     appearance: $("appearance").open,
     evaluation: $("new-run").open ? readEvaluation($("run-form")) : null,
     lightbox: lightboxViewState(),
@@ -216,8 +216,20 @@ function navigate(action, mode = "push") {
   remember(mode);
 }
 
+function setViewerCollapsed(viewer, collapsed) {
+  const button = $(viewer + "-viewer-toggle");
+  const viewport = $(viewer + "-viewport");
+  if (collapsed && viewport.contains(document.activeElement)) button.focus({ preventScroll: true });
+  viewport.hidden = collapsed;
+  button.setAttribute("aria-expanded", String(!collapsed));
+  button.title = `${collapsed ? "Expand" : "Collapse"} ${viewer} viewer`;
+  button.setAttribute("aria-label", button.title);
+}
+
 function restoreView(state) {
   clearMainHovers();
+  setViewerCollapsed("source", state.sourceCollapsed);
+  setViewerCollapsed("output", state.outputCollapsed);
   restoringView?.controller.abort();
   restoringView = { state, controller: new AbortController(), started: false, finishing: false };
   for (const id of ["benchmark-details", "image-dialog", "appearance", "new-run"]) {
@@ -225,8 +237,8 @@ function restoreView(state) {
   }
   discardLightbox();
   $("scene-browser").hidePopover();
-  candidateOverlay.picker.hidePopover();
-  lightboxOverlay.picker.hidePopover();
+  candidateOverlay.hideTooltip();
+  lightboxOverlay.hideTooltip();
   $("accent-color").value = state.accent ?? localAccent;
   applyAccent($("accent-color").value);
   if (state.appearance) $("appearance").showModal();
@@ -289,9 +301,6 @@ async function finishRestore(restore) {
     }
     else if (state.scenes) $("scene-browser").showPopover({ source: $("show-scenes") });
   }
-  const overlay = state.picker === "output" ? candidateOverlay :
-    state.picker === "lightbox" && activeImage ? lightboxOverlay : null;
-  if (overlay && overlaySettings.mode === "damage" && !overlay.root.hidden) overlay.damage.click();
   restoringView = null;
   remember();
 }
@@ -1196,6 +1205,7 @@ function goTo(position) {
   setReferenceAvailability(Boolean(next.first_reference));
   $("source-title").textContent = "Source frame";
   $("source-meta").textContent = "";
+  $("source-meta").title = "";
   showImage($("source-image"), "source frame 1", { frame: next.first_frame });
   setComparisonReference(next.first_reference ? { id: next.first_reference } : null);
   renderOutput();
@@ -1275,9 +1285,11 @@ function paintSourceCaption() {
   const { frame, frameIndex } = item;
   const reference = frameIndex === undefined;
   $("source-title").textContent = reference ? "Reference" : "Source frame";
-  $("source-meta").textContent = reference ? frame.name : frame.focus_distance_m === undefined
+  const metadata = $("source-meta");
+  metadata.textContent = reference ? frame.name : frame.focus_distance_m === undefined
     ? `Frame ${frameIndex + 1} / ${details.frames.length}`
     : `${number.format(frame.focus_distance_m)} m · ƒ/${number.format(frame.aperture_f_number)}`;
+  metadata.title = metadata.textContent;
 }
 
 function selectSource(index) {
@@ -1432,7 +1444,7 @@ function paintCandidateOverlay() {
   $("comparison-reference").hidden = !reference;
   $("candidate-title").textContent = reference ? "Reference" : "Stacker output";
   $("candidate-meta").textContent = reference ? reference.name ?? "" : row ? stackerLabel(stacker) : "";
-  $("candidate-meta").title = reference ? details?.reference_semantics ?? "" :
+  $("candidate-meta").title = reference ? [reference.name, details?.reference_semantics].filter(Boolean).join(" · ") :
     row ? outputDescription(row) : "";
   const context = score ? { ...score, image: hover.image, host: candidateHover.layer, contain: true } : candidatePreview;
   candidateOverlay.update(candidateScore, reference ? null : context);
@@ -2111,6 +2123,12 @@ for (const [id, panel] of [["filmstrip", sourceHover], ["output-tabs", candidate
     if (event.pointerType !== "touch") panel.scheduleRestore();
   });
 }
+for (const [viewer, hover] of [["source", sourceHover], ["output", candidateHover]]) {
+  $(viewer + "-viewer-toggle").onclick = () => navigate(() => {
+    setViewerCollapsed(viewer, !$(viewer + "-viewport").hidden);
+    hover.clear();
+  });
+}
 new ResizeObserver(paintCandidateOverlay).observe($("candidate-image"));
 const lightboxStrip = $("lightbox-strip");
 const lightboxRail = new VirtualRail(lightboxStrip, "x", 100, lightboxStripEntry, { itemPadding: 4 });
@@ -2124,7 +2142,6 @@ $("scene-browser").addEventListener("toggle", ({ newState }) => {
   remember();
 });
 for (const overlay of [candidateOverlay, lightboxOverlay]) {
-  overlay.picker.addEventListener("toggle", () => remember());
   overlay.opacity.addEventListener("change", () => viewUrl.flush());
 }
 $("dataset").onchange = () => navigate(() => filterScenes(scene?.id));
@@ -2210,7 +2227,7 @@ lightboxView.addEventListener("dblclick", (event) => {
 });
 document.addEventListener("keydown", (event) => {
   if (!activeImage || !$("image-dialog").open || $("benchmark-details").open ||
-      event.target.closest?.("input, select, .overlay-picker") || event.ctrlKey || event.metaKey || event.altKey) return;
+      event.target.closest?.("input, select, .overlay-action-bar") || event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.key.toLowerCase() === "i") {
     const button = $("lightbox-benchmark").nextElementSibling;
     if (!button.hidden && !event.repeat) showBenchmarkReason(button);
@@ -2310,7 +2327,7 @@ for (const button of document.querySelectorAll("[data-close]")) button.onclick =
 document.addEventListener("keydown", (event) => {
   if (!scene || document.querySelector("dialog[open]") || event.defaultPrevented || event.isComposing ||
       event.altKey || event.ctrlKey || event.metaKey) return;
-  const field = event.target.closest?.("input, textarea, select, [contenteditable], .overlay-picker");
+  const field = event.target.closest?.("input, textarea, select, [contenteditable], .overlay-action-bar");
   if (/^[1-5]$/.test(event.key)) {
     if (!formKey || event.repeat || (field && !field.matches("#rating-form input[name=grade]"))) return;
     event.preventDefault();

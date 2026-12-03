@@ -90,15 +90,35 @@
         <p id="scene-error" class="inline-error" role="alert" hidden></p>
         <div class="comparison">
           <figure class="pane source">
-            <figcaption><span id="source-title">Source frame</span><span class="pane-meta" id="source-meta"></span></figcaption>
-            <div class="panel-viewport">
+            <figcaption>
+              <div class="pane-caption"><span id="source-title">Source frame</span><span class="pane-meta" id="source-meta"></span></div>
+              <button class="quiet pane-toggle" id="source-viewer-toggle" type="button" aria-controls="source-viewport"
+                aria-expanded="true" aria-label="Collapse source viewer" title="Collapse source viewer">
+                <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <path class="pane-collapse-icon" d="M3 3l5 5M4 8h4V4M17 17l-5-5M16 12h-4v4"/>
+                  <path class="pane-expand-icon" d="M8 8 3 3m0 4V3h4m5 9 5 5m0-4v4h-4"/>
+                </svg>
+              </button>
+            </figcaption>
+            <div class="panel-viewport" id="source-viewport">
               <div class="image-well" id="source-image"></div>
               <div class="panel-hover" id="source-hover" aria-hidden="true" hidden></div>
             </div>
           </figure>
           <figure class="pane candidate">
-            <figcaption><span id="candidate-title">Stacker output</span><span class="pane-meta" id="candidate-meta"></span></figcaption>
-            <div class="candidate-viewport panel-viewport">
+            <figcaption>
+              <div class="pane-caption"><span id="candidate-title">Stacker output</span><span class="pane-meta" id="candidate-meta"></span></div>
+              <button class="quiet pane-toggle" id="output-viewer-toggle" type="button" aria-controls="output-viewport"
+                aria-expanded="true" aria-label="Collapse output viewer" title="Collapse output viewer">
+                <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <path class="pane-collapse-icon" d="M3 3l5 5M4 8h4V4M17 17l-5-5M16 12h-4v4"/>
+                  <path class="pane-expand-icon" d="M8 8 3 3m0 4V3h4m5 9 5 5m0-4v4h-4"/>
+                </svg>
+              </button>
+            </figcaption>
+            <div class="candidate-viewport panel-viewport" id="output-viewport">
               <div class="image-well" id="candidate-image"></div>
               <div class="panel-hover" id="candidate-hover" aria-hidden="true" hidden></div>
               <div class="image-well" id="comparison-reference" hidden></div>
@@ -231,9 +251,11 @@
           aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"
           title="Drag to reveal the reference"></button>
       </div>
-      <div class="overlay-tools" id="lightbox-overlay" hidden></div>
       <p id="lightbox-status" role="status"></p>
-      <aside class="score-explanation lightbox-explanation" id="lightbox-explanation" aria-label="Score explanation" hidden></aside>
+      <div class="lightbox-inspector">
+        <div class="overlay-tools" id="lightbox-overlay" hidden></div>
+        <aside class="score-explanation lightbox-explanation" id="lightbox-explanation" aria-label="Score explanation" hidden></aside>
+      </div>
     </div>
     <div class="filmstrip lightbox-strip" id="lightbox-strip" role="list" aria-label="Scene images">
       <div class="rail-track" role="presentation"></div>
@@ -270,30 +292,69 @@
     </details>
   </template>
   <template id="score-overlay-template">
-    <div class="overlay-action-bar" role="group" aria-label="Heatmap controls">
-      <button class="quiet" type="button" data-attention aria-label="Attention heatmap" aria-pressed="false">
-        <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">
-          <path d="M2 10s3-5 8-5 8 5 8 5-3 5-8 5-8-5-8-5Z"/>
-          <circle cx="10" cy="10" r="2.35"/>
-        </svg>
-      </button>
-      <button class="quiet overlay-damage" type="button" data-damage aria-label="Damage heatmap" aria-pressed="false">
-        <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4"
-          stroke-linecap="round" stroke-linejoin="round">
-          <path d="M3 16c2.5 0 3-1.2 4-4.5l1.5 1 2-7 2 9 1.5-3c1.2 3 1.8 4.5 3 4.5"/>
-        </svg>
-      </button>
-      <button class="quiet overlay-grid" type="button" data-overlay-grid aria-label="Damage tile size" disabled>
-        <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">
-          <rect x="3.5" y="3.5" width="13" height="13" rx="1"/>
-          <path d="M10 3.5v13m-6.5-6.5h13"/>
-        </svg>
-        <span aria-hidden="true">8</span>
-      </button>
-      <input type="range" data-overlay-opacity min="0" max="100" value="100"
-        aria-label="Overlay opacity" title="Overlay opacity" disabled>
+    <div class="overlay-action-bar">
+      <div class="overlay-maps" role="group" aria-label="Heatmaps">
+        <button class="quiet" type="button" data-attention aria-label="Attention heatmap" aria-pressed="false">
+          <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">
+            <path d="M2 10s3-5 8-5 8 5 8 5-3 5-8 5-8-5-8-5Z"/>
+            <circle cx="10" cy="10" r="2.35"/>
+          </svg>
+        </button>
+        <button class="quiet" type="button" data-damage="all" aria-label="All damage" aria-pressed="false">
+          <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">
+            <path d="M2.5 15h3l2.5-5 2.5 2.5 2.5-7L16 15h1.5"/>
+          </svg>
+        </button>
+        <button class="quiet" type="button" data-damage="tone" aria-label="Tone" aria-pressed="false">
+          <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">
+            <circle cx="10" cy="10" r="3"/>
+            <path d="M10 2.5v2m0 11v2m7.5-7.5h-2m-11 0h-2m2.2-5.3L6 6m8 8 1.3 1.3m0-10.6L14 6m-8 8-1.3 1.3"/>
+          </svg>
+        </button>
+        <button class="quiet" type="button" data-damage="color" aria-label="Color" aria-pressed="false">
+          <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">
+            <circle cx="10" cy="7" r="3.8"/>
+            <circle cx="6.7" cy="12.75" r="3.8"/>
+            <circle cx="13.3" cy="12.75" r="3.8"/>
+          </svg>
+        </button>
+        <button class="quiet" type="button" data-damage="lost_detail" aria-label="Lost detail" aria-pressed="false">
+          <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">
+            <circle cx="8.25" cy="8.25" r="4.75"/>
+            <path d="M6 8.25h4.5m1.2 3.45 4.8 4.8"/>
+          </svg>
+        </button>
+        <button class="quiet" type="button" data-damage="added_structure" aria-label="Added structure" aria-pressed="false">
+          <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">
+            <rect x="3" y="3" width="9" height="9" rx="1"/>
+            <path d="M3 7.5h9M7.5 3v9m8 0v6m-3-3h6"/>
+          </svg>
+        </button>
+        <button class="quiet" type="button" data-damage="boundary" aria-label="Boundary" aria-pressed="false">
+          <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">
+            <path d="M4 16V4h12"/>
+            <path d="M8 16V8h8" stroke-dasharray="2 2"/>
+          </svg>
+        </button>
+        <button class="quiet" type="button" data-damage="range" aria-label="Range" aria-pressed="false">
+          <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">
+            <path d="M3 5v10m14-10v10M5 10h10m-7-3-3 3 3 3m4-6 3 3-3 3"/>
+          </svg>
+        </button>
+      </div>
+      <div class="overlay-adjustments" role="group" aria-label="Heatmap adjustments">
+        <button class="quiet overlay-grid" type="button" data-overlay-grid aria-label="Damage tile size" disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">
+            <rect x="3.5" y="3.5" width="13" height="13" rx="1"/>
+            <path d="M10 3.5v13m-6.5-6.5h13"/>
+          </svg>
+          <span aria-hidden="true">8</span>
+        </button>
+        <input type="range" data-overlay-opacity min="0" max="100" value="100"
+          aria-label="Overlay opacity" title="Overlay opacity" disabled>
+      </div>
     </div>
-    <div class="overlay-picker" popover="auto" role="group" aria-label="Damage types"></div>
+    <div class="overlay-tooltip" popover="manual" aria-hidden="true"></div>
     <p class="overlay-status" role="status"></p>
   </template>
   <template id="damage-legend-template">
