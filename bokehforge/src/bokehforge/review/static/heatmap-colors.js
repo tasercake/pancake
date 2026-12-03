@@ -78,8 +78,8 @@ const viridis = palette(`
 
 function displayColor(colors, value) {
   const normalized = Math.max(0, Math.min(1, value));
-  // Give low values more color separation while keeping most of the upper half of the ramp.
-  return colors[Math.round(normalized ** 0.8 * (colors.length - 1))];
+  // Give low values more color separation at display time.
+  return colors[Math.round(Math.sqrt(normalized) * (colors.length - 1))];
 }
 
 export function damageColor(value) {
