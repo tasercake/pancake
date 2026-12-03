@@ -749,7 +749,7 @@ fn remove_sources(session: &mut Session, window: &ComponentInstance, args: &[Val
 /// # Errors
 ///
 /// Returns invalid fields and explicitly unrecognized default device settings.
-fn settings(window: &ComponentInstance) -> UiResult<JobSettings> {
+pub(super) fn settings(window: &ComponentInstance) -> UiResult<JobSettings> {
     let methods = [
         Method::Laplacian,
         Method::Hybrid,

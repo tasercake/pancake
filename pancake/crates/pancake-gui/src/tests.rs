@@ -140,9 +140,11 @@ fn exercise_comparison() -> Result<(), Box<dyn Error>> {
     ));
     super::branding::register_fonts()?;
     let workspace = super::compile_workspace()?.create()?;
-    if workspace.get_property("method-index")? != 5_i32.into() {
+    workspace.set_property("device-index", 1_i32.into())?;
+    if super::session::settings(&workspace)?.method != pancake::config::Method::Parfait {
         return Err("The stacking inspector did not select Parfait.".into());
     }
+    workspace.set_property("device-index", 0_i32.into())?;
     workspace.set_property("native-menu-bar", false.into())?;
     workspace.set_property("preview", solid(RESULT).into())?;
     workspace.set_property("comparison-preview", solid(SOURCE).into())?;

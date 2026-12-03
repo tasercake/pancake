@@ -11,7 +11,7 @@ import tifffile
 
 from bokehforge.review import runs
 from bokehforge.review.stackers import Stacker
-from bokehforge.review.stacker_setup import RunSignal, RunStopped, StackerSetup, run_logged
+from bokehforge.review.stacker_setup import EXE, RunSignal, RunStopped, StackerSetup, run_logged
 
 
 def test_evaluation_prepares_missing_tools_and_keeps_independent_results(tmp_path, monkeypatch):
@@ -81,6 +81,42 @@ def test_setup_reuses_checked_tool_without_running_installer(tmp_path, monkeypat
     assert setup.prepare(tool, log, RunSignal(), lambda message: None) == str(expected)
     assert installs == ["openfocus"]
     assert Path(expected.parents[1], "ready").read_text() == "bin/openfocus"
+
+
+def test_setup_refreshes_a_managed_pancake_build_only_if_parfait_is_missing(tmp_path, monkeypatch):
+    setup = StackerSetup(tmp_path, repo=tmp_path)
+    manifest = tmp_path / "pancake/Cargo.toml"
+    manifest.parent.mkdir()
+    manifest.touch()
+    executable_name = "pancake-cli" + EXE
+    installed = tmp_path / "pancake/target/release" / executable_name
+    managed = Stacker("pancake", "Pancake Stacker", "Parfait", (installed, executable_name))
+    override = Stacker("pancake", "Pancake Stacker", "Parfait", (str(installed),))
+    log, stop, messages = tmp_path / "setup.log", RunSignal(), []
+    probes, builds = [], []
+    monkeypatch.setattr(setup, "available", lambda tool: str(installed))
+
+    def run(command, *args, **kwargs):
+        if command[1:] == ["--method", "parfait", "--help"]:
+            probes.append(command[0])
+            if not builds:
+                raise RuntimeError("unknown method")
+
+    def build(*args):
+        builds.append(installed)
+        return installed
+
+    monkeypatch.setattr("bokehforge.review.stacker_setup.run_logged", run)
+    monkeypatch.setattr(setup, "_pancake", build)
+
+    assert setup.prepare(override.with_options({}), log, stop, messages.append) == str(installed)
+    assert setup.prepare(managed.with_options({"method": "hybrid"}), log, stop, messages.append) == str(installed)
+    assert probes == [] and builds == []
+
+    assert setup.prepare(managed.with_options({}), log, stop, messages.append) == str(installed)
+    assert setup.prepare(managed.with_options({}), log, stop, messages.append) == str(installed)
+    assert builds == [installed]
+    assert probes == [str(installed), str(installed)]
 
 
 @pytest.mark.parametrize("stream_output", [False, True])
