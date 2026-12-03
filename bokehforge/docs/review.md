@@ -56,7 +56,7 @@ Choose the stackers in **New evaluation** or **Run stackers**. When you start th
 
 Stackroom builds Pancake Stacker with its pinned Rust toolchain and lockfile. The host needs [Rust with rustup and the platform's build tools](../../pancake/DEVELOPING.md#build-from-source) for this step. Focus-stack uses the publisher's checksum-verified release where it matches the pinned submodule and host platform. The source-build fallback uses the host's C++ tools and OpenCV development files. OpenFocus and ShineStacker install from their pinned submodules into separate Python environments under the Stackroom store’s `tools/` folder. Stackroom reuses completed setups on subsequent runs.
 
-Use `--pancake`, `--focus-stack`, `--openfocus`, or `--shine-python` to use an existing executable or the Python interpreter with ShineStacker installed. Stackroom also recognizes the repository's standard build and submodule environment paths, and looks for the Pancake Stacker, focus-stack, and OpenFocus commands on `PATH`.
+Use `--pancake`, `--focus-stack`, `--openfocus`, or `--shine-python` to use an existing executable or the Python interpreter with ShineStacker installed. Stackroom also recognizes the repository's standard build and submodule environment paths, and looks for the Pancake Stacker, focus-stack, and OpenFocus commands on `PATH`. A source checkout builds a current Pancake executable if the automatically discovered one cannot run Parfait. If you supply an older executable with `--pancake`, choose **Hybrid** in its settings.
 
 On macOS and Windows, **Zerene Stacker** uses the licensed or trial installation on the computer running Stackroom. Sign in to the desktop on that computer, open Zerene once to record its launch settings, then quit the interactive app before starting an evaluation. Stackroom runs its local Java batch process and saves the result alongside the other stackers. The Zerene option is hidden on Linux. See the [Zerene Batch API](https://zerenesystems.com/cms/stacker/docs/batchapi).
 
@@ -66,7 +66,7 @@ Use **New evaluation** to start a separate evaluation. To add outputs to the sel
 
 | Stacker | Quick-run settings | Options |
 | --- | --- | --- |
-| Pancake Stacker | Hybrid fusion, alignment off, automatic device | Fusion method, alignment, cropping, CPU or GPU selection |
+| Pancake Stacker | Parfait fusion, alignment off, automatic device | Fusion method, alignment, cropping, CPU or GPU selection |
 | focus-stack | Aligned complex-wavelet fusion, OpenCL when available | Alignment, cropping, consistency filter, denoise strength, CPU or automatic OpenCL |
 | OpenFocus | StackMFF V3 with soft blending and exposure matching, alignment off, automatic device | Fusion method, alignment, exposure matching, V3 blend mode, CPU or automatic acceleration for supported methods |
 | ShineStacker | Aligned pyramid fusion | Pyramid or depth map fusion, alignment, pyramid window size |

@@ -13,6 +13,7 @@ use wgpu as _;
 fn cpu_fusion_and_resize() -> Result<(), String> {
     let device = cubecl::Device::Cpu(cubecl::cpu::CpuDevice);
     cases::focus_contract(&device)?;
+    cases::parfait_contract(&device)?;
     cases::resize_contract(&device)
 }
 

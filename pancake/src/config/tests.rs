@@ -60,6 +60,18 @@ fn configuration_names() -> Result<(), String> {
     names(&[("8", BitDepth::Eight), ("16", BitDepth::Sixteen)])
 }
 
+/// The explicit Parfait option and the default must select the same method.
+/// # Errors
+/// Returns a missing option or an inconsistent default.
+#[test]
+fn parfait_is_the_default_focus_method() -> Result<(), String> {
+    let parfait = Method::from_str("parfait")?;
+    if parfait != JobSettings::default().method || parfait == Method::Hybrid {
+        return Err("Parfait should be the default, with Hybrid available separately".into());
+    }
+    Ok(())
+}
+
 /// Check valid and invalid ranges before filesystem access.
 ///
 /// # Errors

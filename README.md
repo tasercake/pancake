@@ -20,14 +20,14 @@ For releases that offer ZIP downloads, use the installation instructions linked 
 
 1. Pick two or more photos of the same subject, each focused on a different part. Start with JPEGs or TIFFs of the same dimensions.
 2. In Pancake Stacker, choose **Open files…** and select your photos. Use **Open folder…** if the folder contains just the frames you want to stack.
-3. Leave the stack method on **Hybrid** and click **Start stack**.
+3. Leave the stack method on **Parfait** and click **Start stack**.
 4. Use **Compare** or **1:1** to check the result. Click **Export**, choose **TIFF** and **16-bit**, then click **Continue…** and save the file.
 
 See the [desktop guide](pancake/docs/desktop.md) for capture tips, alignment settings, and supported formats.
 
 ## Highlights
 
-- **Focus stacking and exposure fusion.** Choose from four focus-stacking methods or blend an exposure bracket.
+- **Focus stacking and exposure fusion.** Choose from five focus-stacking methods or blend an exposure bracket.
 - **Frame alignment and cropping.** Correct for camera shifts and focus breathing, then trim the edges introduced by alignment.
 - **Full-size comparison.** Compare a source frame with the result using a split view and inspect detail at 1:1.
 - **Local processing.** Stack on your CPU or a compatible GPU. Your photos stay on your computer.

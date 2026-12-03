@@ -309,6 +309,8 @@ def test_stacking_in_an_evaluation_pushes_progress_and_reuses_only_matching_outp
                     return result
 
                 summary = completed()
+                assert render_calls[0]["method"] == "parfait"
+                assert summary["methods"]["pancake"] == "Parfait"
                 original = {"run": run, "scene": demo, "stacker": "pancake"}
                 app.rate({**original, "grade": 4})
                 revision = app.scene_details(demo, run)["outputs"][0]["artifact_revision"]
@@ -328,7 +330,7 @@ def test_stacking_in_an_evaluation_pushes_progress_and_reuses_only_matching_outp
                 assert all(app.scene_details(scene, run)["outputs"][0]["status"] == "ready"
                            for scene in (demo_other, second, third))
 
-                post({**form, "run": run, "options": {"pancake": {"crop": False, "device": "cpu", "method": "hybrid"}}})
+                post({**form, "run": run, "options": {"pancake": {"crop": False, "device": "cpu", "method": "parfait"}}})
                 summary = completed(summary["batch_id"])
                 assert (summary["ready"], summary["skipped"]) == (0, 1)
                 assert len(staged) == 12
@@ -343,7 +345,7 @@ def test_stacking_in_an_evaluation_pushes_progress_and_reuses_only_matching_outp
                 by_id = {row["stacker"]: row for row in rows}
                 assert len(by_id) == 3 and len({row["image"] for row in rows}) == 3
                 assert {(row["stacker_version"], row["method"]) for row in rows} == {
-                    ("first-build", "Hybrid"), ("first-build", "Depth map"), ("updated-build", "Hybrid")}
+                    ("first-build", "Parfait"), ("first-build", "Depth map"), ("updated-build", "Parfait")}
                 assert by_id["pancake"]["artifact_revision"] == revision
                 assert by_id["pancake"]["rating"]["grade"] == 4
                 for row in rows:
@@ -383,7 +385,7 @@ def test_stacking_can_extend_a_legacy_evaluation_without_overwriting_its_output(
         "schema_version": 1, "id": run, "created_at": "2026-01-01T00:00:00+00:00",
         "scope": {"type": "scene", "label": "Legacy"}, "scene_ids": [scene],
         "stackers": ["pancake"], "methods": {"pancake": "Hybrid"},
-        "options": {"pancake": app.runs.stackers["pancake"].with_options({}).options},
+        "options": {"pancake": app.runs.stackers["pancake"].with_options({"method": "hybrid"}).options},
     }))
     (base / "progress.json").write_text(json.dumps({"status": "completed", "total": 1, "ready": 1, "failed": 0}))
     result = base / "pancake/results" / f"{scene}.json"

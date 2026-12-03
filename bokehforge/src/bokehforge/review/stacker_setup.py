@@ -363,11 +363,27 @@ class StackerSetup:
             (scratch / "build/focus-stack").replace(binary)
             return binary
 
+    def _should_check_managed_parfait(self, tool):
+        """Probe a discovered build when the checkout can supply a Parfait-capable replacement."""
+        if tool.id != "pancake" or (tool.options or {}).get("method") != "parfait":
+            return False
+        name = "pancake-cli" + EXE
+        managed = self._directory("pancake") / "release" / name
+        return tool.candidates == (managed, name) and (self.repo / "pancake/Cargo.toml").is_file()
+
     def prepare(self, tool, log, stop, tell):
         if tool.id == "zerene":
             return _zerene.launch_command(_zerene.preferences_directory())[0]
         if found := self.available(tool):
-            return found
+            if not self._should_check_managed_parfait(tool):
+                return found
+            try:
+                run_logged([found, "--method", "parfait", "--help"], self.repo, log, stop,
+                           "Checking Pancake Stacker for Parfait", timeout=10)
+            except (OSError, RuntimeError):
+                tell("Updating Pancake Stacker for Parfait")
+            else:
+                return found
         if tool.id == "pancake":
             binary = self._pancake(log, stop, tell)
         else:

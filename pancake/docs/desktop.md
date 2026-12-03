@@ -6,7 +6,7 @@
 
 1. Shoot the same composition at several focus distances so every part you want sharp is in focus in at least one frame. For a first stack, use a stationary subject, consistent lighting and exposure, and a tripod if you have one.
 2. Click **Open files…** and select two or more frames, or choose **File → Open folder…** to load a folder of frames. Start with JPEGs or TIFFs of the same dimensions.
-3. In the **Stack** inspector, leave **Hybrid** selected and click **Start stack**. The result appears in the viewer when processing finishes.
+3. In the **Stack** inspector, leave **Parfait** selected and click **Start stack**. The result appears in the viewer when processing finishes.
 4. Click **Compare** to inspect a source frame and the result in a split view. Click **1:1** to check fine detail and **Fit** to see the whole image.
 5. Click **Export**. Choose **TIFF** and **16-bit** for a file you can edit further, or **JPEG** for a smaller file to share. Click **Continue…** and choose where to save it.
 
@@ -27,6 +27,11 @@ adjusts the displayed shade for contrast and saves your original choice. The
 default accent is white.
 
 ## Adjust a stack
+
+**Parfait** combines whole source pixels using focus evidence from nearby detail.
+It uses both fine and broad neighborhoods to help preserve texture and reduce
+halos. In Advanced settings, **Kernel size** adjusts the size of the focus
+neighborhood. **Hybrid** is available in the method list for earlier workflows.
 
 | If you see… | Try… |
 | --- | --- |

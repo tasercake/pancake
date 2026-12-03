@@ -29,6 +29,7 @@ fn every_method_preserves_a_textured_identity_stack() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let reference = decode(sources.first().ok_or("missing first input")?)?;
     for method in [
+        Method::Parfait,
         Method::WeightedAverage,
         Method::DepthMap,
         Method::Laplacian,
