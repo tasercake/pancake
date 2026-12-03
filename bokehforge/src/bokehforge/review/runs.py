@@ -60,6 +60,10 @@ _COMPATIBLE_RECIPE_CODE = (
     ("2cb7a404d768a107fc03f2f54049559cae6127af8924190f5bd21aca42f377ac",
      "9b1b4ac560112b38254a3ff44d9a072dbd0a3865608c2d81aa20a7933592f85a",
      "473e4a8473d1422e9d94638e1c4b18e35984c822c40edddab84c08bff0ee154d"),
+    # D29 aperture selection preserves the frames of every retained scene.
+    ("5a57e04da5c8b1b5df6ff571104826812fee7fc678c6a5caa21c6d49844f8c54",
+     "9b1b4ac560112b38254a3ff44d9a072dbd0a3865608c2d81aa20a7933592f85a",
+     "473e4a8473d1422e9d94638e1c4b18e35984c822c40edddab84c08bff0ee154d"),
 )
 
 

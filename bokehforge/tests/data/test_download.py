@@ -344,10 +344,11 @@ def test_library_downloads_and_streams_selected_datasets(tmp_path, origin, monke
 
     archive_data = BytesIO()
     with ZipFile(archive_data, "w") as archive:
-        for i, distance in enumerate(INFINIGEN_DISTANCES):
-            image = BytesIO()
-            Image.new("RGB", (7, 5), (i * 10, 24, 87)).save(image, format="PNG")
-            archive.writestr(f"data/abc123_1/image_ap_1.40_fd_{distance:.2f}.png", image.getvalue())
+        for aperture in (1.4, 2.0):
+            for i, distance in enumerate(INFINIGEN_DISTANCES):
+                image = BytesIO()
+                Image.new("RGB", (7, 5), (i * 10, 24, 87)).save(image, format="PNG")
+                archive.writestr(f"data/abc123_1/image_ap_{aperture:.2f}_fd_{distance:.2f}.png", image.getvalue())
         archive.writestr("data/abc123_1/image_all_in_focus.png", image.getvalue())
     body = origin[1]["body"] = archive_data.getvalue()
     item = {"path": "InfinigenDefocus.zip", "url": origin[0], "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}
@@ -377,6 +378,7 @@ def test_library_downloads_and_streams_selected_datasets(tmp_path, origin, monke
     assert not root.exists()
 
     assert len(load_dataset(DATASET_INFINIGEN_DEFOCUS)) == 1
+    assert (root / "raw/D29/InfinigenDefocus.zip").read_bytes() == body
     progress = capsys.readouterr().err
     assert "Downloading D29/InfinigenDefocus.zip" in progress
     assert "100%" in progress and "Verifying D29/InfinigenDefocus.zip" in progress
@@ -386,18 +388,21 @@ def test_library_downloads_and_streams_selected_datasets(tmp_path, origin, monke
     assert not (root / "raw/second").exists()
 
     dataset = load_dataset([DATASET_INFINIGEN_DEFOCUS, "second", DATASET_INFINIGEN_DEFOCUS])
-    assert len(dataset) == 2 and not decoded
+    assert len(dataset) == 3 and not decoded
     assert origin[1]["requests"] == [None, None]
     assert (root / ".bokehforge/sources.lock.json").is_file()
     batch, = dataset.batches(8)
-    assert decoded == [10, 10]
-    assert len(batch) == 2 and next(iter(batch)) is batch[0]
-    assert batch.frames().shape == (2, 9, 5, 7, 3)
-    assert batch.references().shape == (2, 5, 7, 3)
+    assert decoded == [10, 10, 10]
+    assert {sample.scene_id.rsplit("-", 1)[0] for sample in batch} == {
+        "D29/abc123_1-ap-1.40", "second/abc123_1-ap-1.40", "second/abc123_1-ap-2.00",
+    }
+    assert len(batch) == 3 and next(iter(batch)) is batch[0]
+    assert batch.frames().shape == (3, 9, 5, 7, 3)
+    assert batch.references().shape == (3, 5, 7, 3)
     assert batch.frames().dtype == np.float32
     assert np.array_equal(batch.references()[0], batch[0].reference)
     assert np.all(np.diff(batch.frames()[0, :, 0, 0, 0]) > 0)
-    assert len(load_dataset(DATASET_ALL, download=False)) == 2
+    assert len(load_dataset(DATASET_ALL, download=False)) == 3
     assert origin[1]["requests"] == [None, None]
 
     with pytest.raises(ValueError, match="Unknown built-in datasets"):

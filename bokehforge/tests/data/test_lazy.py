@@ -57,7 +57,7 @@ def test_catalog_and_views_load_infinigen_on_demand(tmp_path):
     scene, = map(catalog.scene, catalog.scene_ids)
     assert len(scene.frame_ids) == 9 and len(scene.reference_ids) == 1
     assert [catalog.frame(frame_id).metadata["focus_distance_m"] for frame_id in scene.frame_ids] == list(distances)
-    assert len(catalog.quarantine["D29"]) == 4
+    assert not catalog.quarantine["D29"]
     windows = FrameWindowDataset(catalog)
     assert len(windows) == 2 and windows[-1]["frame_ids"] == scene.frame_ids[1:]
     with pytest.raises(IndexError):

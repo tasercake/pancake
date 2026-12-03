@@ -92,4 +92,4 @@ Leakage groups join exact source and reference byte overlaps and known specimen 
 |---|---|---:|
 | D29 | InfinigenDefocus | 9.09 GB |
 
-InfinigenDefocus has 200 views. Each contributes five fixed-aperture stacks with nine frames in increasing focus-distance order from 0.8 m to 8.0 m. Frame metadata records the f-number and focus distance. Each aperture has an all-in-focus RGB reference, and views that share a scene seed share a leakage group. Depth maps and camera arrays are available in the native archive.
+The pinned InfinigenDefocus archive contains 1,000 focus stacks across 200 views and five apertures. The D29 loader selects the 200 stacks at f/1.4. Each selected stack has nine frames in increasing focus-distance order from 0.8 m to 8.0 m and an all-in-focus RGB reference. Frame metadata records the f-number and focus distance, and views that share a scene seed share a leakage group. The native archive includes all five apertures, depth maps, and camera arrays.

@@ -45,7 +45,7 @@ def runtime_recipe(source, *, loader_sha256):
     return definition, signature
 
 
-def plan_infinigen_scenes(inventory):
+def plan_infinigen_scenes(inventory, *, apertures=INFINIGEN_APERTURES):
     views = {}
     for item in inventory:
         path = Path(item.get("member", item["source_path"]))
@@ -57,7 +57,7 @@ def plan_infinigen_scenes(inventory):
     scenes, quarantine = [], []
     for view, images in sorted(views.items()):
         reference = images.get("image_all_in_focus.png")
-        for aperture in INFINIGEN_APERTURES:
+        for aperture in apertures:
             name = f"{view}/ap-{aperture:.2f}"
             frames = []
             missing = []
@@ -83,7 +83,10 @@ def plan_scenes(source, inventory):
     if layout not in SUPPORTED_LAYOUTS:
         raise RuntimeError(f"No conversion adapter for layout {layout}; original assets remain unchanged")
     if layout == "infinigen_defocus":
-        return plan_infinigen_scenes(inventory)
+        apertures = INFINIGEN_APERTURES
+        if source.get("id") == "D29":
+            apertures = tuple(aperture for aperture in apertures if aperture <= 1.4)
+        return plan_infinigen_scenes(inventory, apertures=apertures)
     grouped, quarantine = {}, []
     for item in inventory:
         p = Path(item.get("member", item["source_path"]))
