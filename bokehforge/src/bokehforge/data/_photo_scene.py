@@ -432,8 +432,8 @@ class Layout:
             self.models[name] = self.assets.model(name, self.rng, self.fabric)
         return self.models[name]
 
-    def place(self, name, x, y, scale, angle, *, hero=False, support=None):
-        model = self.model(name)
+    def place(self, name, x, y, scale, angle, *, hero=False, support=None, model=None):
+        model = self.model(name) if model is None else model
         dimensions = model.dimensions * scale
         radius = 0.5 * Vector((dimensions.x, dimensions.y)).length
         if not hero and support is None and any(
@@ -827,12 +827,13 @@ def compose(scene, assets, style, rng, width, height):
             layout.place(subject, place.x, place.y, hero_scale * rng.uniform(.40, .68), rng.uniform(-pi, pi))
     layout.distribute(props, right, front, count)
     if space == "outdoors":
-        for relative in (-1.32, -.64, .04, .67, 1.36):
+        for tier in (.85, 1.02, 1.15, 1.44, 1.72, 2.05, 2.48):
             backdrop = rng.choice(style["backdrops"])
-            dims = layout.model(backdrop).dimensions
-            distance = max(layout.scale * 3.2, dims.x * rng.uniform(.48,.73), 2.1)
-            point = distance * (front * rng.uniform(.70, 1.22) + right * relative)
-            layout.place(backdrop, point.x, point.y, rng.uniform(.85, 1.12), yaw + rng.uniform(-.48,.48))
+            model = assets.model(backdrop, rng)
+            distance = max(layout.scale * 3.2, model.dimensions.x * .66, 2.1) * tier
+            point = distance * (front + right*rng.uniform(-1.45, 1.45))
+            layout.place(backdrop, point.x, point.y, rng.uniform(.73, 1.30), yaw + rng.uniform(-.65,.65),
+                         model=model)
     if space in {"outdoors", "ground"}:
         layout.scatter_ground(material, style["vegetation"], style["litter"], right, front)
     if space == "room":
