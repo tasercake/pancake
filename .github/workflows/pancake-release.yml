@@ -432,7 +432,7 @@ jobs:
           sha: ${{ needs.prepare.outputs.sha }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: pancake-*
+          pattern: 'pancake-{linux-amd64,macos-arm64,windows-x64}'
           merge-multiple: true
           path: ${{ runner.temp }}/pancake-dist
       - name: Stage and publish the verified release
@@ -446,3 +446,24 @@ jobs:
           url=$(python3 -B scripts/release_publish.py "$RUNNER_TEMP/pancake-dist" \
             "$RUNNER_TEMP/pancake-release-candidate" "${flags[@]}")
           printf '[Published Pancake Stacker release](%s)\n' "$url" >> "$GITHUB_STEP_SUMMARY"
+
+  publish-browser:
+    name: Publish static files for Cloudflare Pages
+    if: inputs.mode == 'stable'
+    needs: [prepare, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pancake-browser
+          path: ${{ runner.temp }}/pancake-browser
+      - name: Advance the Pages production branch
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          python3 -B scripts/release_web.py "$RUNNER_TEMP/pancake-browser" --publish "$RELEASE_VERSION" |
+            tee -a "$GITHUB_STEP_SUMMARY"
