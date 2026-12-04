@@ -22,6 +22,8 @@ Select **prerelease** or **stable**, then click **Run workflow**. Actions assign
 - **Stable** uses `v<version>` and describes all changes since the previous stable release, including changes in intervening prereleases. The first stable release uses the full history.
 - **Build-only** checks and stages the candidate packages as Actions artifacts for review.
 
+Every mode also builds the same candidate for the browser and uploads it as the `pancake-browser` Actions artifact.
+
 Release notes start with a download table for the three platforms and a checksum link. The changelog links the complete set of included changes. Copilot adds focused highlights and recommends a version bump. The workflow reserves a new tag, continues an open release-candidate series, and uses a minor bump for breaking changes during initial `0.x` development. Git and conventional commit markers provide the fallback when Copilot is unavailable. Any change that failed verification stops publication.
 
 If publication is interrupted after the draft is staged, use **Re-run failed jobs** on the same Actions run to reuse its checked artifacts and tag. The publisher verifies asset checksums before making the draft public.
@@ -33,6 +35,17 @@ gh workflow run pancake-release.yml --ref main -f mode=build-only
 gh workflow run pancake-release.yml --ref main -f mode=prerelease
 gh workflow run pancake-release.yml --ref main -f mode=stable
 ```
+
+## Host the browser app on Cloudflare Pages
+
+After publishing a stable GitHub Release, the workflow uses GitHub's built-in `GITHUB_TOKEN` to push the static browser bundle to `pancake-web-release`. Cloudflare Pages deploys that branch through its GitHub App integration. The setup requires no Cloudflare API token or saved GitHub Actions secret. Requests to the static files are free. The free plan allows 500 builds per month and 25 MiB per file. [Pages GitHub integration](https://developers.cloudflare.com/pages/configuration/git-integration/github-integration/) · [Pages pricing](https://developers.cloudflare.com/pages/functions/pricing/) · [Pages limits](https://developers.cloudflare.com/pages/platform/limits/)
+
+1. Run the stable workflow once to create `pancake-web-release`.
+2. In Cloudflare, go to **Workers & Pages** and select **Create application**. Follow the link at the bottom to **Continue to Pages**, then choose **Import an existing Git repository**. Authorize the Cloudflare Workers & Pages GitHub App for `tasercake/pancake`.
+3. Set **Production branch** to `pancake-web-release`, **Framework preset** to **None**, and **Build output directory** to `public`. Leave **Build command** and **Root directory** blank. Save and deploy. [Cloudflare Pages setup](https://developers.cloudflare.com/pages/get-started/git-integration/)
+4. Under **Settings → Build → Branch control**, keep automatic production deployments enabled and set **Preview branch** to **None**. Open the project's `*.pages.dev` URL after the first deployment succeeds. [Branch deployment controls](https://developers.cloudflare.com/pages/configuration/branch-build-controls/)
+
+Subsequent stable releases update the site automatically. If the branch push fails, use **Re-run failed jobs** on the same Actions run. Check the Pages project's **Deployments** tab for the Cloudflare deployment status.
 
 ## Copilot usage
 

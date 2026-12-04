@@ -15,7 +15,8 @@ build="$root/target"
 bindings="$build/wasm32-unknown-unknown/browser-bindings"
 distribution="$build/web"
 cargo build --locked --release -p pancake-web --target wasm32-unknown-unknown --target-dir "$build"
-wasm-bindgen --target web --no-typescript --out-name engine --out-dir "$bindings" \
+# Strip debug names to fit the 25 MiB Cloudflare Pages asset limit.
+wasm-bindgen --target web --no-typescript --remove-name-section --out-name engine --out-dir "$bindings" \
     "$build/wasm32-unknown-unknown/release/pancake_web.wasm"
 
 mkdir -p "$distribution/fonts" "$distribution/examples"
