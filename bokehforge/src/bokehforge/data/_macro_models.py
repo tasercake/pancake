@@ -251,8 +251,12 @@ def jewelry(name, rng):
         base = revolved("Stud basket", [(0,0), (.0019,0), (.0028,.0007), (.0028,.0014), (0,.0014)], metal)
         return base, gem(rng.uniform(.0023,.0032), (0,0,.0022), rng)
     size = rng.uniform(.0078,.0107)
-    points = [(size*cos(tau*i/120), size*sin(tau*i/120), 0) for i in range(121)]
-    band = strands("Comfort-fit band", [(points, [.00125] * len(points))], metal, sides=14)
+    facets, sides, gauge = 120, 14, .00125
+    vertices = [((size + gauge*cos(b))*cos(a), (size + gauge*cos(b))*sin(a), gauge*sin(b))
+                for a in (tau*i/facets for i in range(facets)) for b in (tau*j/sides for j in range(sides))]
+    faces = [(i*sides+j, ((i+1) % facets)*sides+j, ((i+1) % facets)*sides+(j+1) % sides, i*sides+(j+1) % sides)
+             for i in range(facets) for j in range(sides)]
+    band = mesh("Comfort-fit band", vertices, faces, metal, smooth=True)
     radius = size * rng.uniform(.27,.41)
     center = (0, size*.95, .0028)
     claws = []
