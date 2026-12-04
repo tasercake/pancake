@@ -152,6 +152,15 @@ class Assets:
             collection = wrapper
         lower = Vector(tuple(min(point[axis] for point in vertices) for axis in range(3)))
         upper = Vector(tuple(max(point[axis] for point in vertices) for axis in range(3)))
+        if name == "food_pears_asian_01":
+            # The individual scans come tilted. The rotated box can extend
+            # below the fruit, so use the actual mesh to seat it on the table.
+            pear, = meshes
+            xyz = np.empty(len(pear.data.vertices) * 3, np.float32)
+            pear.data.vertices.foreach_get("co", xyz)
+            transform = np.asarray(world_transform(pear), dtype=np.float32)
+            heights = xyz.reshape(-1, 3) @ transform[2, :3] + transform[2, 3]
+            lower.z, upper.z = heights.min(), heights.max()
         collection.instance_offset = ((lower.x + upper.x) / 2, (lower.y + upper.y) / 2, lower.z)
         return Model(collection, lower, upper, str(index), meshes)
 
