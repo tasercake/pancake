@@ -109,7 +109,7 @@ jobs:
           python3 -B scripts/release_plan.py prepare "$plan" "$GH_REPO" > "$plan/prepared.txt"
           version=$(python3 -B scripts/release_support.py version)
           git add -- Cargo.toml Cargo.lock assurance-platforms.json \
-            crates/pancake-cli/Cargo.toml crates/pancake-gui/Cargo.toml
+            crates/pancake-cli/Cargo.toml crates/pancake-gui/Cargo.toml crates/pancake-web/Cargo.toml
           timestamp=$(git show -s --format=%cI "$GITHUB_SHA")
           GIT_AUTHOR_DATE="$timestamp" GIT_COMMITTER_DATE="$timestamp" \
             git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
