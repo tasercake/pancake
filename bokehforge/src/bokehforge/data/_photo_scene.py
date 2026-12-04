@@ -23,7 +23,7 @@ class CameraProfile:
     apertures: tuple
     pitches_deg: tuple
     fill: tuple
-    rail: bool = False
+    close_focus: bool = False
 
 
 CAMERAS = {
@@ -36,17 +36,20 @@ CAMERAS = {
     "crop-tele": CameraProfile(23.5, (50, 60, 70), (4, 5.6, 8), (14, 34), (0.43, 0.69)),
     "macro": CameraProfile(36, (70, 90, 105), (5.6, 8, 11), (15, 42), (0.54, 0.76)),
     "crop-macro": CameraProfile(23.5, (40, 55, 65), (5.6, 8, 11), (25, 58), (0.55, 0.81)),
-    "rail": CameraProfile(36, (75, 90, 100), (8, 11, 13), (22, 55), (0.61, 0.82), rail=True),
-    "rail-crop": CameraProfile(17.3, (45, 60, 65), (6.3, 8, 11), (20, 49), (0.62, 0.80), rail=True),
+    "close-focus": CameraProfile(36, (75, 90, 100), (8, 11, 13), (22, 55), (0.61, 0.82), close_focus=True),
+    "close-focus-crop": CameraProfile(17.3, (45, 60, 65), (6.3, 8, 11), (20, 49), (0.62, 0.80), close_focus=True),
 }
 VARIANT_MODELS = {
     "anthurium_botany_01", "bark_debris_01", "calathea_orbifolia_01", "celandine_01", "dandelion_01",
     "decorative_book_set_01",
     "fern_02", "flower_empodium", "flower_gazania", "flower_heliophila", "flower_stinkkruid", "flower_ursinia",
-    "food_pears_asian_01", "grass_bermuda_01", "grass_medium_01", "grass_medium_02", "moss_01", "rock_moss_set_02",
+    "food_pears_asian_01", "grass_bermuda_01", "grass_medium_01", "grass_medium_02", "moss_01", "periwinkle_plant",
+    "rock_moss_set_02",
     "tree_small_02", "wine_bottles_01",
 }
 FLAT_DISPLAY_ASSETS = {"decorative_book_set_01", "magnifying_glass_01", "sweet_potato", "Ukulele_01"}
+FUNGI_SCANS = {"fly_agaric_scan", "porcini_scan", "woodland_mushroom_scan"}
+LOW_POLY_FUNGI = {"porcini_scan", "woodland_mushroom_scan"}
 HAND_TOOL_CATEGORIES = tuple("Tools & Equipment/Hand Tools/" + kind for kind in (
     "Hammers & Mallets", "Pliers & Grippers", "Saws & Cutting", "Screwdrivers", "Wrenches & Spanners",
 ))
@@ -65,6 +68,7 @@ class Model:
     upper: Vector
     variant: str
     meshes: frozenset
+    contacts: tuple = ()
 
     @property
     def dimensions(self):
@@ -103,6 +107,56 @@ def world_transform(obj):
     return world_transform(obj.parent) @ obj.matrix_parent_inverse @ obj.matrix_basis
 
 
+def refine_scan(name, meshes):
+    """Keep the scan's color, while restoring its surface response in close-up."""
+    if name in LOW_POLY_FUNGI:
+        for obj in meshes:
+            subdivision = obj.modifiers.new("Smooth scan silhouette", "SUBSURF")
+            subdivision.levels = subdivision.render_levels = 2
+            depsgraph = bpy.context.evaluated_depsgraph_get()
+            smooth_mesh = bpy.data.meshes.new_from_object(obj.evaluated_get(depsgraph),
+                                                        preserve_all_data_layers=True, depsgraph=depsgraph)
+            obj.modifiers.remove(subdivision)
+            obj.data = smooth_mesh
+            smooth_mesh.polygons.foreach_set("use_smooth", np.ones(len(smooth_mesh.polygons), dtype=np.bool_))
+    if name not in FUNGI_SCANS and name not in {"rock_07", "flight_feather_mesh"}:
+        return
+    materials = {slot.material for obj in meshes for slot in obj.material_slots if slot.material}
+    for material in materials:
+        graph = material.node_tree
+        shader = next((node for node in graph.nodes if node.type == "BSDF_PRINCIPLED"), None)
+        if shader is None:
+            continue
+        roughness = shader.inputs["Roughness"]
+        minimum = .72 if name in FUNGI_SCANS else .60
+        if roughness.is_linked:
+            floor = graph.nodes.new("ShaderNodeMath")
+            floor.operation = "MAXIMUM"
+            floor.inputs[1].default_value = minimum
+            graph.links.new(roughness.links[0].from_socket, floor.inputs[0])
+            graph.links.new(floor.outputs["Value"], roughness)
+        else:
+            roughness.default_value = max(minimum, roughness.default_value)
+        if name == "flight_feather_mesh":
+            shader.inputs["Specular IOR Level"].default_value = .23
+        if name in FUNGI_SCANS:
+            shader.inputs["Subsurface Weight"].default_value = .035
+            shader.inputs["Subsurface Scale"].default_value = .0015
+            noise = graph.nodes.new("ShaderNodeTexNoise")
+            noise.inputs["Scale"].default_value = 4200
+            noise.inputs["Detail"].default_value = 2
+            position = graph.nodes.new("ShaderNodeNewGeometry")
+            bump = graph.nodes.new("ShaderNodeBump")
+            bump.inputs["Distance"].default_value = .00006
+            bump.inputs["Strength"].default_value = .36
+            normal = shader.inputs["Normal"]
+            if normal.is_linked:
+                graph.links.new(normal.links[0].from_socket, bump.inputs["Normal"])
+            graph.links.new(position.outputs["Position"], noise.inputs["Vector"])
+            graph.links.new(noise.outputs["Fac"], bump.inputs["Height"])
+            graph.links.new(bump.outputs["Normal"], normal)
+
+
 class Assets:
     def __init__(self, paths):
         self.paths = paths
@@ -137,6 +191,8 @@ class Assets:
             # the mesh. The scene must only instance the imported asset.
             objects = [obj for obj in bpy.context.visible_objects if obj not in prior]
         meshes = sorted((obj for obj in objects if obj.type == "MESH"), key=lambda obj: obj.name)
+        if path.suffix != ".blend":
+            refine_scan(name, meshes)
         variants = [objects]
         if name in VARIANT_MODELS:
             variants = [(obj,) for obj in meshes]
@@ -151,10 +207,32 @@ class Assets:
         self.models[name] = [self._model(name, variant, i) for i, variant in enumerate(variants) if variant]
         if not self.models[name]:
             raise ValueError(f"Model {name} has no usable variants")
-        if name == "diamond_ring_mesh":
+        if name in {"beaded_earrings_mesh", "diamond_ring_mesh", "blue_drop_earring"}:
             for material in {slot.material for obj in meshes for slot in obj.material_slots if slot.material}:
                 shader = next(node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
-                if "diamond" in material.name.casefold():
+                if name == "beaded_earrings_mesh":
+                    if material.name.startswith("blinn12"):
+                        shader.inputs["Metallic"].default_value = 1
+                        shader.inputs["Roughness"].default_value = .24
+                    else:
+                        color = shader.inputs["Base Color"]
+                        color.default_value = tuple(max(.013, value * .68) for value in color.default_value[:3]) + (1,)
+                        shader.inputs["Roughness"].default_value = .19
+                        shader.inputs["IOR"].default_value = 1.52
+                        shader.inputs["Coat Weight"].default_value = .16
+                elif name == "blue_drop_earring":
+                    if material.name.startswith("blinn3"):
+                        shader.inputs["Base Color"].default_value = (.045, .24, .48, 1)
+                        shader.inputs["Transmission Weight"].default_value = .62
+                        shader.inputs["IOR"].default_value = 1.76
+                        shader.inputs["Metallic"].default_value = 0
+                        shader.inputs["Coat Weight"].default_value = .12
+                        shader.inputs["Roughness"].default_value = .07
+                    else:
+                        shader.inputs["Base Color"].default_value = (.82, .62, .33, 1)
+                        shader.inputs["Metallic"].default_value = 1
+                        shader.inputs["Roughness"].default_value = .23
+                elif "diamond" in material.name.casefold():
                     shader.inputs["Transmission Weight"].default_value = 1
                     shader.inputs["IOR"].default_value = 2.417
                     shader.inputs["Roughness"].default_value = .014
@@ -208,7 +286,20 @@ class Assets:
         lower.z = min(pair[0] for pair in extremes)
         upper.z = max(pair[1] for pair in extremes)
         collection.instance_offset = ((lower.x + upper.x) / 2, (lower.y + upper.y) / 2, lower.z)
-        return Model(collection, lower, upper, str(index), meshes)
+        contacts = ()
+        if name in FUNGI_SCANS or name.endswith("beetle_scan"):
+            points = []
+            for obj, transform in transforms:
+                xyz = np.empty(len(obj.data.vertices) * 3, np.float32)
+                obj.data.vertices.foreach_get("co", xyz)
+                matrix = np.asarray(transform, dtype=np.float32)
+                xyz = xyz.reshape(-1, 3) @ matrix[:3, :3].T + matrix[:3, 3]
+                nearby = xyz[xyz[:, 2] <= lower.z + .08*(upper.z - lower.z)]
+                if nearby.size:
+                    subset = nearby[np.linspace(0, len(nearby) - 1, min(96, len(nearby)), dtype=int)]
+                    points.extend(Vector(row) - collection.instance_offset for row in subset)
+            contacts = tuple(points)
+        return Model(collection, lower, upper, str(index), meshes, contacts)
 
     def tile(self, name, fallback=(.1, .1)):
         return self.paths[name].get("tile_m", fallback)
@@ -223,12 +314,13 @@ class Assets:
         entry = self.paths[name]
         category = entry.get("category", "")
         textile = category.startswith("Textiles")
+        finished_wood = category.startswith("Wood/") and not category.startswith("Wood/Bark/")
         if textile:
             bsdf.inputs["Sheen Weight"].default_value = .35
         if category.startswith("Metal"):
             bsdf.inputs["Metallic"].default_value = .8
         normal = graph.nodes.new("ShaderNodeNormalMap")
-        normal.inputs["Strength"].default_value = .68 if textile else .85
+        normal.inputs["Strength"].default_value = .47 if finished_wood else (.68 if textile else .85)
         graph.links.new(normal.outputs["Normal"], bsdf.inputs["Normal"])
         for role, socket in (("color", bsdf.inputs["Base Color"]),
                              ("roughness", bsdf.inputs["Roughness"]), ("normal", normal.inputs["Color"])):
@@ -242,7 +334,7 @@ class Assets:
             texture.image = bpy.data.images.load(entry["height"], check_existing=True)
             texture.image.colorspace_settings.name = "Non-Color"
             bump = graph.nodes.new("ShaderNodeBump")
-            bump.inputs["Distance"].default_value = .00017 if textile else .001
+            bump.inputs["Distance"].default_value = .00020 if textile or finished_wood else .001
             graph.links.new(normal.outputs["Normal"], bump.inputs["Normal"])
             graph.links.new(texture.outputs["Color"], bump.inputs["Height"])
             graph.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
@@ -351,9 +443,13 @@ class Layout:
         obj.location = x, y, self.elevation(x, y)
         if support is not None:
             obj.location.z = support
-        # A slight embed on rough ground keeps rocks and sprouts seated on a slope.
-        if self.stage == "woodland" and name in {"fly_agaric_scan", "porcini_scan", "woodland_mushroom_scan"}:
-            obj.location.z -= .04 * dimensions.z
+        elif self.stage == "woodland" and model.contacts:
+            rotation = Matrix.Rotation(angle, 3, "Z")
+            points = [rotation @ point * scale for point in model.contacts]
+            # The stem and legs can be offset from the bounding-box centre.
+            # Match the actual contact patch to the relief under this pose.
+            obj.location.z = max(self.elevation(x + p.x, y + p.y) - p.z for p in points)
+            obj.location.z -= (.105 if name in FUNGI_SCANS else .035) * dimensions.z
         elif self.space in {"outdoors", "ground"} and self.stage != "woodland":
             obj.location.z -= min(dimensions.z * 0.13, dimensions.xy.length * 0.05)
         obj.scale = (scale,) * 3
@@ -452,6 +548,41 @@ def prepare_stage(layout):
     layout.pad = (x, y, z)
 
 
+def build_backdrop(layout, yaw, wall):
+    size = max(layout.scale, .14)
+    half = size * 13
+    distance = size * 2.65
+    if layout.space == "table" and wall:
+        plaster = layout.assets.material(wall)
+        obj = surface(layout.scene, "Wall behind table", [(-half, distance, 0), (half, distance, 0),
+                      (half, distance, size*8), (-half, distance, size*8)], [(0, 1, 2, 3)],
+                      plaster, layout.assets.tile(wall, (1, 1)), (0, 2))
+    elif layout.space == "studio" and not layout.stage:
+        palettes = ((.18,.19,.20), (.32,.27,.22), (.21,.24,.22), (.45,.43,.40))
+        seamless = finish("Studio backdrop", palettes[int(abs(layout.variation)) % len(palettes)], .84)
+        r = .82*size
+        curve = [(distance + r*sin(t*pi/32), .002*size + r*(1-cos(t*pi/32))) for t in range(17)]
+        curve.append((distance+r, size*8))
+        vertices = [(x, y, z) for y,z in curve for x in (-half,half)]
+        faces = [(i, i+1, i+3, i+2) for i in range(0, len(vertices)-2, 2)]
+        obj = surface(layout.scene, "Seamless background sweep", vertices, faces, seamless, 1)
+        obj.data.polygons.foreach_set("use_smooth", np.ones(len(faces), dtype=np.bool_))
+    else:
+        return
+    obj.rotation_euler.z = yaw
+
+
+def plate_cake(layout, hero_width, angle):
+    plate_name = "carved_wooden_plate"
+    plate = layout.model(plate_name)
+    plate_scale = hero_width / (.82 * max(plate.dimensions.xy))
+    layout.place(plate_name, 0, 0, plate_scale, angle, hero=True)
+    start = plate.dimensions.z * plate_scale
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    hit, location, _, _, obj, _ = layout.scene.ray_cast(depsgraph, (0, 0, start+.005), (0, 0, -1))
+    return location.z if hit and obj.original in plate.meshes else start
+
+
 def area(scene, name, position, target, watts, size, color, *, rectangle=False):
     light = bpy.data.lights.new(name, "AREA")
     light.energy, light.size, light.color = watts, size, color
@@ -477,6 +608,15 @@ def room(layout, wall_material, floor_material, rng):
     surface(layout.scene, "Ceiling", [(-span, back, ceiling), (span, back, ceiling),
                                       (span, -width * 4.2, ceiling), (-span, -width * 4.2, ceiling)],
             faces, wall_material, 2.5)
+    if layout.fabric:
+        rug_x, rug_y = min(span*.74, width*1.55), width*1.1
+        rug = [(-rug_x, -rug_y, .005), (rug_x, -rug_y, .005),
+               (rug_x, rug_y*.68, .005), (-rug_x, rug_y*.68, .005)]
+        textile = surface(layout.scene, "Woven room rug", rug, faces, layout.assets.material(layout.fabric),
+                          layout.assets.tile(layout.fabric, (.7,.7)))
+        textile.rotation_euler.z = .06 * sin(layout.variation)
+        edge = textile.modifiers.new("Woven edge", "SOLIDIFY")
+        edge.thickness = .005
     # The active side depends on the window orientation chosen for this room.
     side = rng.choice((-1, 1)) * span
     left, right = -width * 3.9, back
@@ -513,8 +653,27 @@ def room(layout, wall_material, floor_material, rng):
                 faces, finish, 1, (1, 2))
     aperture = (side * 0.99, (y0 + y1) / 2, (sill + top) / 2)
     area(layout.scene, "Daylight through window", aperture, (0, 0, 0.7),
-         rng.uniform(320, 690) * width, min(y1 - y0, (top - sill) * 1.5),
+         rng.uniform(240, 480) * width, min(y1 - y0, (top - sill) * 1.5),
          rng.choice(((0.83, 0.90, 1.0), (1.0, 0.89, 0.74))), rectangle=True)
+    area(layout.scene, "Light bounced from the room", (0, -width*2.2, ceiling*.74), (0, 0, .77),
+         26*width**2, width*1.7, (.94,.96,1), rectangle=True)
+
+
+def furnish_shelves(layout, shelf, names):
+    bpy.context.view_layer.update()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    meshes = layout.model(shelf.name).meshes
+    rotation = Matrix.Rotation(shelf.rotation, 3, "Z")
+    w, d, h = shelf.dimensions
+    for index, start in enumerate((.31, .53, .75, .96)):
+        name = "decorative_book_set_01" if index % 2 == 0 else names[index % len(names)]
+        x = (-.18 if index % 2 == 0 else .17) * w
+        point = shelf.position + rotation @ Vector((x, -.06*d, start*h))
+        hit, where, normal, _, obj, _ = layout.scene.ray_cast(depsgraph, point, (0, 0, -1), distance=.28*h)
+        if hit and obj.original in meshes and normal.z > .8:
+            dims = layout.model(name).dimensions
+            scale = min(.40*w/dims.x, .66*d/dims.y, .16*h/dims.z)
+            layout.place(name, where.x, where.y, scale, shelf.rotation + .09*sin(index), support=where.z)
 
 
 def illumination(scene, assets, name, layout, target, right, front, rng):
@@ -549,23 +708,28 @@ def illumination(scene, assets, name, layout, target, right, front, rng):
     return angle
 
 
-def visible_subject(scene, camera, model, width, height):
+def visible_subject(scene, position, rotation, optics, model, hero, aspect):
     bpy.context.view_layer.update()
     depsgraph = bpy.context.evaluated_depsgraph_get()
-    rotation = camera.matrix_world.to_quaternion()
-    half_width = camera.data.sensor_width / (2 * camera.data.lens)
-    half_height = half_width * height / width
+    half_width = optics.sensor_width / (2 * optics.lens)
+    half_height = half_width / aspect
+    inverse = Matrix.Rotation(-hero.rotation, 3, "Z")
+    half_x, half_y = hero.dimensions.xy / 2
+    epsilon = max(hero.dimensions) * .002
     hits = 0
     for x in np.linspace(-0.86, 0.86, 15):
         for y in np.linspace(-0.83, 0.83, 11):
             ray = (rotation @ Vector((x * half_width, y * half_height, -1))).normalized()
-            hit, _, _, _, obj, _ = scene.ray_cast(depsgraph, camera.location, ray, distance=camera.data.clip_end)
+            hit, location, _, _, obj, _ = scene.ray_cast(depsgraph, position, ray, distance=optics.clip_end)
             if hit and obj.original in model.meshes:
-                hits += 1
+                local = inverse @ (location - hero.position)
+                if (abs(local.x) <= half_x + epsilon and abs(local.y) <= half_y + epsilon
+                        and -epsilon <= local.z <= hero.dimensions.z + epsilon):
+                    hits += 1
     return hits
 
 
-def rail_clearance(hero, target, backward):
+def subject_clearance(hero, target, backward):
     """Measure the distance from the framing target to the outside of the subject."""
     rotation = Matrix.Rotation(-hero.rotation, 3, "Z")
     origin = rotation @ (target - hero.position)
@@ -592,6 +756,19 @@ def projected_extent(hero, right, up, aspect):
     return max(horizontal, vertical * aspect)
 
 
+def fit_subject(hero, aim, backward, right, focal, sensor, aspect):
+    """Fit the support-aligned subject bounds with a margin in camera space."""
+    rotation = Matrix.Rotation(hero.rotation, 3, "Z")
+    up = backward.cross(right)
+    scale = 2 * focal / (.92 * sensor)
+    offsets = (hero.position + rotation @ Vector((i * hero.dimensions.x / 2,
+                                                   j * hero.dimensions.y / 2,
+                                                   k * hero.dimensions.z)) - aim
+               for i in (-1, 1) for j in (-1, 1) for k in (0, 1))
+    return max(offset.dot(backward) + scale * max(abs(offset.dot(right)), aspect * abs(offset.dot(up)))
+               for offset in offsets)
+
+
 def compose(scene, assets, style, rng, width, height):
     """Assemble the selected ingredients and frame the supported subject."""
     space, subject, material = style["space"], style["subject"], style["surface"]
@@ -610,16 +787,25 @@ def compose(scene, assets, style, rng, width, height):
     right, front = Vector((cos(yaw), sin(yaw), 0)), Vector((-sin(yaw), cos(yaw), 0))
     if space != "room":
         ground(layout, assets.material(material), layout.tile)
+        build_backdrop(layout, yaw, style["wall"])
     prepare_stage(layout)
-    layout.place(subject, 0, 0, hero_scale, rng.uniform(-.61, .61), hero=True)
-    hero = layout.placed[0]
+    props = style["props"]
+    angle = rng.uniform(-.61, .61)
+    support = None
+    if subject in {"carrot_cake", "strawberry_chocolate_cake"} and "carved_wooden_plate" in props:
+        support = plate_cake(layout, max(model.dimensions.xy)*hero_scale, angle)
+        props = [name for name in props if name != "carved_wooden_plate"]
+    layout.place(subject, 0, 0, hero_scale, angle, hero=True, support=support)
+    hero = layout.placed[-1]
 
     count = rng.randrange(12, 22) if space == "outdoors" else rng.randrange(3, 6)
     if style["cluster"]:
         for side in (-1,1):
-            place = size * (side * rng.uniform(.45,.75) * right + rng.uniform(.40,.68) * front)
-            layout.place(subject, place.x, place.y, hero_scale * rng.uniform(.42,.69), rng.uniform(-pi,pi))
-    layout.distribute(style["props"], right, front, count)
+            lateral = side * rng.uniform(.46, .74)
+            longitudinal = rng.uniform(.30, .76) + side * .36
+            place = size * (lateral * right + longitudinal * front)
+            layout.place(subject, place.x, place.y, hero_scale * rng.uniform(.40, .68), rng.uniform(-pi, pi))
+    layout.distribute(props, right, front, count)
     if space == "outdoors":
         for relative in (-1.32, -.64, .04, .67, 1.36):
             backdrop = rng.choice(style["backdrops"])
@@ -631,6 +817,8 @@ def compose(scene, assets, style, rng, width, height):
         layout.scatter_ground(material, style["vegetation"], style["litter"], right, front)
     if space == "room":
         room(layout, assets.material(style["wall"]), assets.material(material), rng)
+        if subject == "wooden_bookshelf_worn":
+            furnish_shelves(layout, hero, style["details"])
         for support in list(layout.placed):
             if "table" not in support.name:
                 continue
@@ -647,6 +835,8 @@ def compose(scene, assets, style, rng, width, height):
     pitch = rng.uniform(*profile.pitches_deg)
     if layout.stage in {"textile", "display", "natural-history", "workbench"}:
         pitch = min(73, pitch + 19)
+    elif style["cluster"] and layout.stage == "woodland":
+        pitch = max(13, pitch * .64)
     pitch = radians(pitch)
     backward = -cos(pitch) * front + Vector((0, 0, sin(pitch)))
     up = backward.cross(right)
@@ -659,16 +849,16 @@ def compose(scene, assets, style, rng, width, height):
     extent = projected_extent(hero, right, up, width / height)
     distance = max(.05, extent * focal / (profile.sensor_mm * fill))
     if layout.stage == "textile":
-        seam = Matrix.Rotation(hero.rotation, 3, "Z") @ Vector((-.28 * hero.dimensions.x, 0, 0))
+        seam = Matrix.Rotation(hero.rotation, 3, "Z") @ Vector((-.23 * hero.dimensions.x, 0, 0))
         aim += seam
-        distance *= rng.uniform(.52,.75)
+        distance *= rng.uniform(.60,.77)
     elif layout.stage == "natural-history":
         distance *= rng.uniform(.56,.79)
     elif layout.stage == "display":
         distance *= rng.uniform(.76,.91)
     elif space == "ground" and not layout.stage:
         distance *= rng.uniform(.65,.83)
-    if profile.rail or layout.stage == "workbench":
+    if profile.close_focus or (layout.stage == "workbench" and subject != "vintage_video_camera"):
         working = focal / (1000 * rng.uniform(.36, .65))
         if working < distance:
             if subject == "classic_laptop":
@@ -676,36 +866,43 @@ def compose(scene, assets, style, rng, width, height):
                 aim.z += hero.dimensions.z * .12
             else:
                 aim += right * min(hero.dimensions.x*.12, working*.08) * rng.choice((-1,1))
-            distance = min(distance, working + rail_clearance(hero, aim, backward))
-    distance = max(distance, rail_clearance(hero, aim, backward) + .025)
+            distance = min(distance, working + subject_clearance(hero, aim, backward))
+    whole_subject = (space == "ground" or layout.stage in {"display", "natural-history"}
+                     or subject == "vintage_video_camera")
+    if whole_subject:
+        distance = max(distance, fit_subject(hero, aim, backward, right, focal, profile.sensor_mm, width / height))
+    distance = max(distance, subject_clearance(hero, aim, backward) + .025)
     position = aim + distance * backward
     if space == "room":
         position.z = min(1.85, max(.49, position.z))
     camera_data = bpy.data.cameras.new("Capture camera")
-    camera = bpy.data.objects.new("Capture camera", camera_data)
-    scene.collection.objects.link(camera)
-    scene.camera = camera
-    camera.location = position
-    camera.rotation_euler = (aim - position).to_track_quat("-Z", "Y").to_euler()
+    rotation = (aim - position).to_track_quat("-Z", "Y")
     camera_data.sensor_fit, camera_data.sensor_width, camera_data.lens = "HORIZONTAL", profile.sensor_mm, focal
     camera_data.clip_start, camera_data.clip_end = min(.035, distance*.05), 1500
     camera_data.dof.aperture_blades = rng.choice((0, 7, 9))
     camera_data.dof.aperture_ratio = rng.choice((1.0, 1.0, 1.12, 1.2))
-    group = profile.rail or layout.stage or space == "ground"
-    subject_hits = visible_subject(scene, camera, model, width, height) if group else None
+    group = profile.close_focus or layout.stage or space == "ground"
+    subject_hits = visible_subject(scene, position, rotation, camera_data, model, hero, width / height) if group else None
     if group and subject_hits < 9:
         # A narrow subject can disappear behind a near prop at grazing angles.
         # Move to an open sightline through the centre of its footprint.
-        pitch = radians(49)
+        pitch = radians(28 if style["cluster"] and layout.stage == "woodland" else 49)
         backward = -cos(pitch) * front + Vector((0, 0, sin(pitch)))
         aim = hero.position + Vector((0, 0, hero.dimensions.z * .55))
         extent = projected_extent(hero, right, backward.cross(right), width / height)
-        distance = max(.05, extent * focal / (.72 * profile.sensor_mm), rail_clearance(hero, aim, backward) + .03)
+        distance = max(.05, extent * focal / (.72 * profile.sensor_mm), subject_clearance(hero, aim, backward) + .03)
+        if whole_subject:
+            distance = max(distance, fit_subject(hero, aim, backward, right, focal, profile.sensor_mm, width / height))
         position = aim + distance * backward
-        camera.location = position
-        camera.rotation_euler = (aim - position).to_track_quat("-Z", "Y").to_euler()
+        rotation = (aim - position).to_track_quat("-Z", "Y")
         camera_data.clip_start = min(.035, distance*.05)
-        subject_hits = visible_subject(scene, camera, model, width, height)
+        subject_hits = visible_subject(scene, position, rotation, camera_data, model, hero, width / height)
+    camera = bpy.data.objects.new("Capture camera", camera_data)
+    camera.location = position
+    camera.rotation_mode = "QUATERNION"
+    camera.rotation_quaternion = rotation
+    scene.collection.objects.link(camera)
+    scene.camera = camera
     light = style["light"]
     light_angle = illumination(scene, assets, light, layout, aim, right, front, rng)
     capture = {
@@ -717,6 +914,7 @@ def compose(scene, assets, style, rng, width, height):
                                  - {None}) if name in assets.paths},
         "surface": material, "lighting": light, "lighting_yaw_rad": light_angle, "camera_profile": camera_name,
         "sensor_width_mm": profile.sensor_mm, "focal_length_mm": focal, "subject_ray_hits": subject_hits,
+        "framing": "whole subject" if whole_subject else "detail or environmental",
         "camera_location_m": list(position), "camera_target_m": list(aim),
     }
     return camera, profile, aperture, capture

@@ -17,6 +17,9 @@ from .download import save_json
 from .layout import METADATA, data_run, exclusive
 
 
+PREVIOUS_SCENARIOS = {"rail-macro": "detail-macro"}
+
+
 def _render(executable, threads, request, blender_log, out):
     renderer = Path(__file__).with_name("_render_stacks.py")
     command = [executable, "--background", "--factory-startup", "--python-exit-code", "1"]
@@ -67,10 +70,13 @@ def generate_dataset(root, *, scenarios, seed, count, width, height, samples, ma
     source = next(item for item in read_config(DEFAULT_CONFIG)["datasets"] if item["id"] == DATASET_PROCEDURAL)
     raw = safe_path(root / "raw", DATASET_PROCEDURAL)
     wanted = {}
-    scenarios = sorted(set(scenarios))
+    # Keep the same seeded draw order for contexts named in previous releases.
+    previous_names = {current: old for old, current in PREVIOUS_SCENARIOS.items()}
+    scenarios = sorted({PREVIOUS_SCENARIOS.get(name, name) for name in scenarios},
+                       key=lambda name: previous_names.get(name, name))
     for scene_seed in range(seed, seed + count):
         scenario = Random(f"BokehForge photographic context {scene_seed}").choice(scenarios)
-        family = f"photo/{scenario}/{scene_seed}"
+        family = f"photo/{previous_names.get(scenario, scenario)}/{scene_seed}"
         scene = f"{family}/w{width}h{height}-s{samples}"
         wanted[scene] = {"scenario": scenario, "seed": scene_seed, "source_family": family}
     with data_run(root, "generate") as (out, _):
@@ -81,9 +87,8 @@ def generate_dataset(root, *, scenarios, seed, count, width, height, samples, ma
             indexed.setdefault(file.get("scene_id"), []).append(file)
         for scene in tuple(wanted):
             files = indexed.get(scene, ())
-            if files and all((path := safe_path(raw, file["path"])).is_file()
-                             and path.stat().st_size == file["size"] and digest(path) == file["sha256"]
-                             for file in files):
+            if files and all("rail_offset_m" not in file and (path := safe_path(raw, file["path"])).is_file()
+                             and path.stat().st_size == file["size"] and digest(path) == file["sha256"] for file in files):
                 del wanted[scene]
         if not wanted:
             print(f"Requested scenes already exist in {raw}", file=out)
@@ -115,7 +120,7 @@ def generate_dataset(root, *, scenarios, seed, count, width, height, samples, ma
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="bokehforge data generate", description=__doc__)
     parser.add_argument("--root", type=Path, help="Dataset directory (default: the shared BokehForge data location)")
-    parser.add_argument("--scenario", choices=sorted(CONTEXTS), action="append", dest="scenarios",
+    parser.add_argument("--scenario", choices=sorted(CONTEXTS.keys() | PREVIOUS_SCENARIOS.keys()), action="append", dest="scenarios",
                         help="Limit the random scene to these contexts, repeatable")
     parser.add_argument("--seed", type=int, default=0, help="First scene seed (default: %(default)s)")
     parser.add_argument("--count", type=int, default=1, help="Render this many consecutive seeds (default: %(default)s)")

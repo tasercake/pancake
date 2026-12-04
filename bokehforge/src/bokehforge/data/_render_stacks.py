@@ -7,7 +7,6 @@ from time import perf_counter
 from random import Random
 
 import bpy
-from mathutils import Vector
 import numpy as np
 
 # Blender runs this file as a script in its own Python environment.
@@ -140,8 +139,6 @@ def render(scene, scene_id, spec, style, assets, request, device, output):
     camera, profile, aperture, capture = compose(scene, assets, style, rng, width, height)
     camera_data = camera.data
     camera_data.dof.aperture_fstop = aperture
-    reference_location = camera.location.copy()
-    direction = (Vector(capture["camera_target_m"]) - reference_location).normalized()
     scene.render.use_persistent_data = True
     scene.cycles.seed = rng.randrange(1 << 20)
     directory = output / scene_id
@@ -154,7 +151,7 @@ def render(scene, scene_id, spec, style, assets, request, device, output):
     reference, depth_file, depth = sharp_reference(scene, directory, request["samples"])
     sweep = plan_focus_sweep(depth, clip_end=camera_data.clip_end, width=width, focal_mm=camera_data.lens,
                             sensor_mm=profile.sensor_mm, aperture=aperture,
-                            aperture_ratio=camera_data.dof.aperture_ratio, rail=profile.rail)
+                            aperture_ratio=camera_data.dof.aperture_ratio)
     count = len(sweep.planes_m)
     if request["max_frames"] is not None and count > request["max_frames"]:
         message = (f"Cannot render {scene_id}: full focus coverage needs {count} slices, exceeding --max-frames "
@@ -167,21 +164,17 @@ def render(scene, scene_id, spec, style, assets, request, device, output):
     scene.cycles.samples = request["samples"]
     camera_data.dof.use_dof = True
     for index, plane in enumerate(sweep.planes_m):
-        offset = plane - sweep.working_distance_m if sweep.rail else 0
-        camera.location = reference_location + direction * offset
-        camera_data.dof.focus_distance = sweep.working_distance_m if sweep.rail else plane
+        camera_data.dof.focus_distance = plane
         file = directory / f"frame_{index:05d}.exr"
         scene.render.filepath = str(file)
         bpy.ops.render.render(write_still=True)
         entry = {**base, "path": file.relative_to(output).as_posix(), "role": "frame",
                  "aperture_f_number": aperture, "focus_distance_m": float(camera_data.dof.focus_distance)}
-        if sweep.rail:
-            entry["rail_offset_m"] = offset
         records.append(entry)
 
     done = perf_counter()
     capture.update(
-        spec, capture_mode="axial rail" if sweep.rail else "fixed camera",
+        spec, capture_mode="fixed camera",
         focus_range_m=[sweep.planes_m[0], sweep.planes_m[-1]], visible_depth_range_m=list(sweep.geometry_range_m),
         infinite_background=sweep.infinite_background, blur_limit_px=1.0, frame_count=count,
         depth_pass="camera-space Z in metres", reference_dof=False, aperture_f_number=aperture,

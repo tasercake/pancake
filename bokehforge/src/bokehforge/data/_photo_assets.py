@@ -16,7 +16,7 @@ SPECIMENS = json.loads((DIRECTORY / "photographic_subjects.json").read_text(enco
 POLY_HAVEN = "https://api.polyhaven.com"
 MODEL_FIELDS = ("props", "details", "backdrops", "vegetation", "litter")
 NATIVE_MODELS = {
-    "wine_bottles_01", "magnifying_glass_01", "circuit_board", "celandine_01", "fern_02",
+    "wine_bottles_01", "magnifying_glass_01", "circuit_board", "brass_candleholders", "celandine_01", "fern_02",
     "anthurium_botany_01", "calathea_orbifolia_01", "grass_bermuda_01", "grass_medium_01", "grass_medium_02",
     "dandelion_01", "moss_01",
 }
@@ -57,7 +57,10 @@ def _select(spec, catalogs):
     style = {**base, **theme}
     models, materials, lighting = (catalogs[kind] for kind in ("model", "surface", "light"))
     subject = rng.choice(_candidates(style, "subjects", models))
-    surface = rng.choice(_candidates(style, "surfaces", materials))
+    surfaces = _candidates(style, "surfaces", materials)
+    if subject == "bench_vice_01":
+        surfaces = [name for name in surfaces if name != "concrete_floor_01"]
+    surface = rng.choice(surfaces)
     light = rng.choice(_candidates(style, "lights", lighting))
     props = next((group["props"] for group in style.get("prop_groups", ()) if subject in group["subjects"]), None)
     if props is None:
@@ -90,7 +93,8 @@ def _exports(metadata, kind, name, quality):
     if kind == "model":
         # Some glTF exports refer to JPEG base color despite declaring alpha.
         # The native exports keep separate masks and the original shaders.
-        native = name in NATIVE_MODELS or ("Alpha" in metadata and "blend" in metadata)
+        has_mask = any(key.casefold() in {"alpha", "opacity"} for key in metadata)
+        native = name in NATIVE_MODELS or (has_mask and "blend" in metadata)
         fmt = "blend" if native or "gltf" not in metadata else "gltf"
         export = _resolution(metadata[fmt], quality)[fmt]
         filename = Path(export["url"]).name
@@ -128,6 +132,22 @@ def _index(directory):
             return {role: str(safe_path(directory, path)) for role, path in cached["paths"].items()}
 
 
+def _usable_model(name, path):
+    if Path(path).suffix != ".gltf":
+        return True
+    if name in NATIVE_MODELS:
+        return False
+    scene = json.loads(Path(path).read_text())
+    for material in scene.get("materials", ()):
+        color = material.get("pbrMetallicRoughness", {}).get("baseColorTexture")
+        if not color or material.get("alphaMode", "OPAQUE") == "OPAQUE":
+            continue
+        source = scene["textures"][color["index"]].get("source")
+        if source is not None and scene["images"][source].get("mimeType") == "image/jpeg":
+            return False
+    return True
+
+
 def _fetch_asset(cache, kind, name, quality):
     specimen = SPECIMENS.get(name)
     directory = cache / kind / name / (quality if kind != "light" and specimen is None else "original")
@@ -136,7 +156,7 @@ def _fetch_asset(cache, kind, name, quality):
         directories.append(directory.parent)
     for candidate in directories:
         cached = _index(candidate)
-        if cached and (name not in NATIVE_MODELS or cached["asset"].endswith(".blend")):
+        if cached and (kind != "model" or _usable_model(name, cached["asset"])):
             return cached
     with _client() as client:
         if specimen:

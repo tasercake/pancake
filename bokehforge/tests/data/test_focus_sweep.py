@@ -9,11 +9,7 @@ def assert_coverage(depth, sweep, *, width, aperture):
     scale = 90**2 * width / (36 * 1000 * aperture)
     blur = np.full(z.shape, np.inf)
     for plane in sweep.planes_m:
-        if sweep.rail:
-            working = sweep.working_distance_m
-            error = abs(1 / (z - (plane - working)) - 1 / working)
-        else:
-            error = abs(1 / z - 1 / plane)
+        error = abs(1 / z - 1 / plane)
         blur = np.minimum(blur, error * scale)
     assert blur.max() <= 1
 
@@ -40,12 +36,9 @@ def test_aperture_and_resolution_change_count_without_shortening_the_bracket():
         assert_coverage(depth, sweep, width=width, aperture=aperture)
 
 
-def test_rail_covers_all_depths_from_behind_the_reference_pose():
+def test_close_focus_bracket_covers_the_reference_depths_at_one_pose():
     depth = np.r_[0.12, np.linspace(0.15, 0.19, 701), 0.22]
-    options = dict(clip_end=100, width=3840, focal_mm=90, sensor_mm=36, aperture=8, rail=True)
-    sweep = plan_focus_sweep(depth, **options)
-    assert sweep.rail
-    assert sweep.working_distance_m == depth[-1]
-    assert sweep.planes_m[0] == depth[0]
+    sweep = plan_focus_sweep(depth, clip_end=100, width=3840, focal_mm=90, sensor_mm=36, aperture=8)
+    assert sweep.planes_m[0] == pytest.approx(0.12)
+    assert sweep.planes_m[-1] == pytest.approx(0.22)
     assert_coverage(depth, sweep, width=3840, aperture=8)
-    assert not plan_focus_sweep(np.r_[depth, 0], **options).rail

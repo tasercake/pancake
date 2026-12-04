@@ -29,6 +29,7 @@
   "interior": {
     "space": "room",
     "walls": ["painted_plaster_wall", "plaster_grey_04"],
+    "fabrics": ["rough_linen", "dirty_carpet"],
     "subjects": ["ArmChair_01", "chinese_armchair", "sofa_02", "Rockingchair_01", "painted_wooden_sofa", "wooden_bookshelf_worn", "vintage_cabinet_01", "GreenChair_01"],
     "props": ["side_table_01", "side_table_tall_01", "wooden_stool_01", "potted_plant_01", "potted_plant_04", "coffee_table_round_01", "painted_wooden_stool"],
     "details": ["decorative_book_set_01", "brass_vase_02", "ceramic_vase_02", "desk_lamp_arm_01"],
@@ -44,7 +45,7 @@
       {
         "theme": "Collected furniture",
         "subjects": ["painted_wooden_sofa", "wooden_bookshelf_worn", "vintage_cabinet_01"],
-        "details": ["brass_vase_02", "ceramic_vase_02"],
+        "details": ["decorative_book_set_01", "brass_vase_02", "ceramic_vase_02"],
         "discover": {"surfaces": ["Wood/Boards & Planks/Finished & Varnished"]}
       }
     ],
@@ -52,6 +53,7 @@
   },
   "tabletop": {
     "space": "table",
+    "walls": ["painted_plaster_wall", "grey_plaster_02", "clay_plaster"],
     "subjects": ["bananas", "food_apple_01", "food_pears_asian_01", "carrot_cake", "strawberry_chocolate_cake", "sweet_potato", "yellow_onion", "tea_set_01", "vintage_electric_kettle"],
     "props": ["wooden_spoon", "wooden_bowl_02", "ceramic_pot", "jug_01", "carved_wooden_plate", "food_apple_01", "yellow_onion", "bananas"],
     "prop_groups": [
@@ -73,6 +75,10 @@
       {
         "subjects": ["Camera_01", "alarm_clock_01", "binoculars", "classic_laptop"],
         "props": ["decorative_book_set_01", "magnifying_glass_01", "standing_picture_frame_01", "binder_notebook", "clipboard"]
+      },
+      {
+        "subjects": ["antique_ceramic_vase_01", "brass_vase_02", "brass_vase_03", "ceramic_vase_01", "ceramic_vase_03", "brass_candleholders"],
+        "props": ["decorative_book_set_01", "ceramic_vase_02", "wooden_candlestick", "wooden_bowl_02"]
       }
     ],
     "surfaces": ["concrete_floor_painted", "wood_table_large", "marble_01", "fabric_leather_02"],
@@ -89,18 +95,19 @@
     "surfaces": ["forest_ground_04", "forest_ground_06", "brown_mud_leaves_01", "leafy_grass"],
     "lights": ["forest_grove", "overcast_soil_puresky", "kloppenheim_02_puresky", "kloppenheim_05_puresky"],
     "discover": {"subjects": ["Nature/Plants/Wildflowers", "Nature/Plants/Ferns"]},
-    "cameras": ["macro", "crop-macro", "rail-crop"]
+    "cameras": ["macro", "crop-macro", "close-focus-crop"]
   },
-  "rail-macro": {
+  "detail-macro": {
     "space": "studio",
     "subjects": ["lambis_shell", "moon_rock_01", "moon_rock_02", "moon_rock_05", "moon_rock_06", "circuit_board", "combination_wrench", "flathead_screwdriver", "wooden_spoon"],
     "props": ["bark_debris_01", "wooden_bowl_02", "stone_01", "magnifying_glass_01", "flathead_screwdriver"],
     "surfaces": ["fabric_leather_01", "wood_table_worn", "rocky_terrain_02"],
     "lights": ["studio_small_03", "studio_small_08", "brown_photostudio_03"],
-    "cameras": ["rail", "rail-crop"]
+    "cameras": ["close-focus", "close-focus-crop"]
   },
   "workshop": {
     "space": "table",
+    "walls": ["grey_plaster_02", "plaster_grey_04"],
     "subjects": ["bench_vice_01", "Drill_01", "adjustable_wrench", "metal_toolbox", "metal_tool_chest", "vintage_radio_transceiver", "circuit_board", "measuring_tape_01", "screwdrivers_02", "wooden_hammer_01", "brass_blowtorch"],
     "props": ["combination_wrench", "flathead_screwdriver", "wooden_hammer_01", "measuring_tape_01", "binder_notebook", "clipboard", "metal_toolbox"],
     "surfaces": ["wood_table_large", "wood_table_worn", "concrete_floor_01"],
@@ -118,7 +125,7 @@
     "surfaces": ["bark_brown_01", "moss_wood", "knotted_pine_bark"],
     "lights": ["forest_grove", "overcast_soil_puresky", "kloppenheim_05_puresky"],
     "discover": {"surfaces": ["Wood/Bark/Fissured Bark", "Wood/Bark/Furrowed Bark"]},
-    "cameras": ["macro", "crop-macro", "rail-crop"]
+    "cameras": ["macro", "crop-macro", "close-focus-crop"]
   },
   "fungi": {
     "space": "ground",
@@ -131,7 +138,7 @@
     "surfaces": ["forest_ground_04", "forest_ground_06", "brown_mud_leaves_01", "moss_wood"],
     "lights": ["forest_grove", "overcast_soil_puresky", "kloppenheim_02_puresky"],
     "discover": {"surfaces": ["Ground & Terrain/Forest Floor/Forest Soil", "Ground & Terrain/Forest Floor/Mulch"]},
-    "cameras": ["crop-macro", "macro", "rail"]
+    "cameras": ["crop-macro", "macro", "close-focus"]
   },
   "textiles": {
     "space": "studio",
@@ -144,17 +151,18 @@
     "discover": {
       "fabrics": ["Textiles & Leather/Denim", "Textiles & Leather/Woven/Plaid & Check", "Textiles & Leather/Patterned & Jacquard"]
     },
-    "cameras": ["crop-macro", "macro", "rail-crop"]
+    "cameras": ["crop-macro", "macro", "close-focus-crop"]
   },
   "electronics": {
     "space": "table",
+    "walls": ["grey_plaster_02", "painted_plaster_wall"],
     "stage": "workbench",
     "subjects": ["circuit_board", "classic_laptop", "vintage_video_camera"],
     "props": ["procedural:screw", "flathead_screwdriver", "pliers", "binder_notebook", "procedural:wire"],
     "surfaces": ["wood_table_worn", "black_walnut_veneer_01", "fabric_leather_02"],
     "lights": ["studio_small_08", "kiara_interior", "brown_photostudio_03"],
     "discover": {"props": ["Tools & Equipment/Hand Tools/Pliers & Grippers"]},
-    "cameras": ["crop-macro", "macro", "rail-crop"]
+    "cameras": ["crop-macro", "macro", "close-focus-crop"]
   },
   "jewelry": {
     "space": "studio",
@@ -164,7 +172,7 @@
     "surfaces": ["velour_velvet", "black_oak_veneer", "marble_01"],
     "fabrics": ["velour_velvet", "fabric_leather_02", "crepe_satin"],
     "lights": ["studio_small_03", "studio_small_08", "brown_photostudio_03"],
-    "cameras": ["crop-macro", "macro", "rail"]
+    "cameras": ["crop-macro", "macro", "close-focus"]
   },
   "feathers": {
     "space": "studio",
@@ -173,6 +181,6 @@
     "props": ["procedural:feather", "bark_debris_01", "moss_01"],
     "surfaces": ["dark_wood", "fabric_leather_02", "wood_table_worn"],
     "lights": ["studio_small_03", "studio_small_08", "photo_studio_loft_hall"],
-    "cameras": ["crop-macro", "macro", "rail-crop"]
+    "cameras": ["crop-macro", "macro", "close-focus-crop"]
   }
 }

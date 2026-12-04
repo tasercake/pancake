@@ -8,7 +8,7 @@ import tifffile
 
 from bokehforge import DATASET_PROCEDURAL, FusionPairDataset, SceneCatalog, load_dataset
 from bokehforge.data import generate
-from bokehforge.data._photo_assets import _exports
+from bokehforge.data._photo_assets import _exports, _usable_model
 
 
 def test_materialized_generation_feeds_read_only_loaders(tmp_path, monkeypatch):
@@ -115,6 +115,45 @@ def test_seed_ranges_append_and_skip_published_scenes(tmp_path, monkeypatch):
     assert resolutions[-1] == (3840, 2160, None)
 
 
+def test_an_existing_generated_rail_scene_is_rerendered(tmp_path, monkeypatch):
+    legacy = "photo/rail-macro/9/w96h54-s40"
+    rendered = []
+
+    def render(_executable, _threads, request, _log, _out):
+        (name, spec), = json.loads(request.read_text())["scenes"].items()
+        rendered.append(spec["scenario"])
+        output = request.parent / "frames"
+        reference = output / "frame.exr"
+        reference.parent.mkdir()
+        reference.write_bytes(b"fixed")
+        (request.parent / "rendered.json").write_text(json.dumps({
+            "scenes": {name: {"capture_mode": "fixed camera"}},
+            "files": [{"path": "frame.exr", "role": "frame", "scene_id": name, "focus_distance_m": .25}],
+        }))
+
+    root = tmp_path / "raw" / DATASET_PROCEDURAL
+    root.mkdir(parents=True)
+    (root / "old.exr").write_bytes(b"rail")
+    manifest = root / "download-manifest.json"
+    manifest.write_text(json.dumps({
+        "scenes": {legacy: {"capture_mode": "axial rail"}},
+        "files": [{"path": "old.exr", "scene_id": legacy, "role": "frame", "size": 4,
+                   "sha256": generate.digest(root / "old.exr"), "rail_offset_m": -.01}],
+    }))
+    monkeypatch.setattr(generate, "_render", render)
+    monkeypatch.setattr(generate.shutil, "which", lambda executable: executable)
+    monkeypatch.setattr(generate, "prepare_assets", lambda cache, scenes, width, out: (scenes, {}))
+    args = ["--root", str(tmp_path), "--width", "96", "--scenario", "rail-macro", "--seed", "9"]
+    assert generate.main(args) == 0
+    assert generate.main(args) == 0
+    assert rendered == ["detail-macro"]
+    result = json.loads(manifest.read_text())
+    assert result["scenes"] == {legacy: {"capture_mode": "fixed camera"}}
+    frame, = result["files"]
+    assert frame["focus_distance_m"] == .25
+    assert "rail_offset_m" not in frame
+
+
 def test_poly_haven_material_accepts_colorway_exports():
     def export(name):
         return {"2k": {"jpg": {"url": f"https://cdn.polyhaven.com/{name}.jpg"}}}
@@ -123,3 +162,24 @@ def test_poly_haven_material_accepts_colorway_exports():
     paths, files = _exports(maps, "surface", "textile", "4k")
     assert paths == {"color": "warm.jpg", "normal": "normal.jpg", "roughness": "rough.jpg"}
     assert set(files) == set(paths.values())
+
+
+def test_poly_haven_opacity_models_use_the_native_mask_and_bypass_jpeg_exports(tmp_path):
+    metadata = {
+        "opacity": {},
+        "blend": {"4k": {"blend": {"url": "https://cdn.polyhaven.com/plant.blend"}}},
+    }
+    paths, _ = _exports(metadata, "model", "wildflower", "4k")
+    assert paths == {"asset": "plant.blend"}
+
+    gltf = tmp_path / "plant.gltf"
+    structure = {
+        "materials": [{"alphaMode": "BLEND", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+        "textures": [{"source": 0}],
+        "images": [{"mimeType": "image/jpeg"}],
+    }
+    gltf.write_text(json.dumps(structure))
+    assert not _usable_model("wildflower", gltf)
+    structure["images"][0]["mimeType"] = "image/png"
+    gltf.write_text(json.dumps(structure))
+    assert _usable_model("wildflower", gltf)

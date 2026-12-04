@@ -4,6 +4,7 @@ from math import cos, pi, sin, tau
 
 import bpy
 from mathutils import Vector
+import numpy as np
 
 
 def finish(name, color, roughness, *, metal=0, transmission=0, ior=1.46, sheen=0):
@@ -62,6 +63,52 @@ def revolved(name, profile, material):
     return mesh(name, vertices, faces, material, smooth=True)
 
 
+def weave(material, tile, rng):
+    """Layer thread-scale relief over the scanned dye and fabric maps."""
+    name = material.name.casefold()
+    if any(kind in name for kind in ("velvet", "velour", "satin")):
+        return material
+    fabric = material.copy()
+    spacing = rng.uniform(.00029, .00040) if "denim" in name else rng.uniform(.00019, .00031)
+    repeat = 4
+    size = 256
+    u, v = np.meshgrid(np.arange(size) * repeat / size, np.arange(size) * repeat / size)
+    i, j = np.floor(u + .5), np.floor(v + .5)
+    crest_u = np.sqrt(np.maximum(0, 1 - ((u - i) / .49)**2))
+    crest_v = np.sqrt(np.maximum(0, 1 - ((v - j) / .49)**2))
+    twill = .5 if "denim" in name else 1
+    warp = crest_u * (.66 + .30 * np.cos(pi * twill * (v - i)))
+    weft = crest_v * (.66 - .30 * np.cos(pi * twill * (j - u)))
+    ridges = .020 * np.sin(tau * (7*u + .25*v)) * np.sin(tau * (7*v - .25*u))
+    height = np.maximum(warp, weft) + ridges
+    pixels = np.ones((size, size, 4), dtype=np.float32)
+    pixels[:, :, :3] = np.clip(height, 0, 1)[:, :, None]
+    image = bpy.data.images.new("Yarn-scale weave", size, size, alpha=False)
+    image.colorspace_settings.name = "Non-Color"
+    image.pixels.foreach_set(pixels.ravel())
+    image.update()
+
+    graph = fabric.node_tree
+    shader = graph.nodes.get("Principled BSDF")
+    normal = shader.inputs["Normal"]
+    coords = graph.nodes.new("ShaderNodeTexCoord")
+    scale = graph.nodes.new("ShaderNodeVectorMath")
+    scale.operation = "MULTIPLY"
+    scale.inputs[1].default_value = (tile[0] / (spacing * repeat), tile[1] / (spacing * repeat), 1)
+    yarn = graph.nodes.new("ShaderNodeTexImage")
+    yarn.image = image
+    relief = graph.nodes.new("ShaderNodeBump")
+    relief.inputs["Strength"].default_value = .42
+    relief.inputs["Distance"].default_value = spacing * .38
+    if normal.is_linked:
+        graph.links.new(normal.links[0].from_socket, relief.inputs["Normal"])
+    graph.links.new(coords.outputs["UV"], scale.inputs[0])
+    graph.links.new(scale.outputs["Vector"], yarn.inputs["Vector"])
+    graph.links.new(yarn.outputs["Color"], relief.inputs["Height"])
+    graph.links.new(relief.outputs["Normal"], normal)
+    return fabric
+
+
 def cloth(rng, material, tile):
     length, breadth = rng.uniform(0.075, 0.125), rng.uniform(0.05, 0.095)
     wave, phase = rng.uniform(0.002, 0.007), rng.uniform(-1, 1)
@@ -69,8 +116,8 @@ def cloth(rng, material, tile):
 
     def point(u, v):
         x, y = u * length, v * breadth
-        fold = max(0, 1 - abs((u + 0.22 + skew * v) * 3.0))
-        z = wave * (0.50 + 0.48 * sin(tau * (v * 0.85 + u * 0.28) + phase)) + 1.35 * wave * fold**2
+        fold = max(0, 1 - ((u + 0.22 + skew * v) * 3.0)**2)
+        z = wave * (0.50 + 0.48 * sin(tau * (v * 0.85 + u * 0.28) + phase)) + 1.15 * wave * fold**3
         return x + skew * y, y, z
 
     columns, rows = 81, 61
@@ -79,24 +126,32 @@ def cloth(rng, material, tile):
              for j in range(rows - 1) for i in range(columns - 1)]
     vertices = [point(u, v) for u, v in grid]
     uv = [(u * length / tile[0] + .5, v * breadth / tile[1] + .5) for u, v in grid]
-    swatch = mesh("Draped swatch", vertices, faces, material, uv=uv, smooth=True)
+    swatch = mesh("Draped swatch", vertices, faces, weave(material, tile, rng), uv=uv, smooth=True)
     thickness = swatch.modifiers.new("Cloth thickness", "SOLIDIFY")
     thickness.thickness = .00036
     thread = finish("Cotton thread", rng.choice(((.29, .20, .11), (.55, .48, .34), (.14, .10, .075))), .68, sheen=.42)
     stitches = []
     for seam in (-.46, -.428):
         for j in range(31):
-            v = -.46 + .029 * j
-            points = [point(seam, v + f) for f in (0, .008, .017)]
-            stitches.append(([(x, y, z + raise_by) for (x, y, z), raise_by in zip(points, (.00002, .00026, .00002))],
-                             [.00011, .00016, .00011]))
+            u = seam + rng.uniform(-.0025, .0025)
+            start = -.46 + .029 * j + rng.uniform(-.001, .001)
+            run, gauge = rng.uniform(.017, .022), rng.uniform(.000066, .000095)
+            for ply in range(3):
+                points = []
+                for step in range(15):
+                    t = step / 14
+                    x, y, z = point(u, start + run*t)
+                    angle = tau * (ply / 3 + t * 2.4)
+                    points.append((x + gauge*.68*cos(angle), y,
+                                   z + gauge*(3.9*sin(pi*t) - 1.1 + .68*sin(angle))))
+                stitches.append((points, [gauge*.73] * len(points)))
     for j in range(130):
         u = rng.uniform(-.497, .497)
         v = rng.choice((-.5, .5))
         x, y, z = point(u, v)
         tip = (x + rng.uniform(-.001, .001), y + v * rng.uniform(.001, .006), z - rng.uniform(.0003, .001))
         stitches.append(([(x, y, z), tip], [.000065, .000021]))
-    return swatch, strands("Stitches and frayed yarn", stitches, thread, sides=5)
+    return swatch, strands("Stitch plies and frayed yarn", stitches, thread, sides=8)
 
 
 def feather(rng):
@@ -117,42 +172,55 @@ def feather(rng):
     shaft_steps = [i / 55 for i in range(56)]
     quill = strands("Tapered feather rachis", [([shaft(t) for t in shaft_steps],
                     [length * (.0005 + .006 * (1 - t)**1.4) for t in shaft_steps])],
-                    finish("Quill keratin", palette[2], .42, sheen=.15), sides=9)
-    materials = [finish(f"Barb keratin {i}", color, .47, sheen=.50) for i, color in enumerate(palette)]
+                    finish("Quill keratin", palette[2], .57, sheen=.11), sides=10)
+    materials = [finish(f"Barb keratin {i}", color, .66, sheen=.19) for i, color in enumerate(palette)]
+    for material in materials:
+        material.node_tree.nodes.get("Principled BSDF").inputs["Specular IOR Level"].default_value = .22
     vanes = [[], [], []]
+    hooklets = [[], [], []]
     web_vertices, web_faces, web_colors = [], [], []
     for side in (-1, 1):
         start_index = len(web_vertices)
-        for i in range(240):
-            t = .105 + .888 * i / 240
+        count = 260
+        spacing = length * .888 / count
+        for i in range(count):
+            t = .105 + .888 * i / count
             profile = sin(pi * ((t - .105) / .896))**.57
             fullness = .69 if side < 0 else 1
             width = length * spread * profile * fullness * rng.uniform(.94, 1.04)
             end = Vector((side * width, (.038 + spread * .27) * profile * length, -.12 * width))
             start = shaft(t)
-            points = [barb(start, end, width, u) for u in (0, .23, .50, .76, 1)]
+            points = [barb(start, end, width, u) for u in (0, .14, .28, .42, .56, .70, .84, 1)]
             band = sin(t * 41 + side * .65 + rng.uniform(-.30, .30))
             index = 1 if band > .55 else (2 if t < .23 and rng.random() < .50 else 0)
-            radius = length * rng.uniform(.00074, .00103)
-            vanes[index].append((points, [radius, radius, radius * .83, radius * .62, radius * .17]))
-            web_edge = rng.uniform(.79, .91) if t > .24 else rng.uniform(.53, .77)
-            web_vertices.extend(barb(start, end, width, u) - Vector((0, 0, radius*.56))
+            radius = length * rng.uniform(.00039, .00068)
+            vanes[index].append((points, [radius * value for value in (1, 1, .93, .87, .75, .61, .4, .08)]))
+            web_edge = .83 + .025*sin(t*73) if t > .24 else .64 + .1*sin(t*37)
+            web_vertices.extend(barb(start, end, width, u) - Vector((0, 0, radius*1.9))
                                 for u in (0, web_edge*.36, web_edge*.68, web_edge))
             if i:
                 a = start_index + i*4
                 faces = [(a+j-4, a+j+1-4, a+j+1, a+j) for j in range(3)]
                 web_faces.extend(faces if side > 0 else [face[::-1] for face in faces])
                 web_colors.extend([index]*3)
-            if t < .23 or i % 9 == 0:
-                middle, stop = points[2], points[3]
-                tip = stop + Vector((side * width * .12, -.0014, rng.uniform(-.0004, .0014)))
-                vanes[index].append(([middle, stop, tip], [radius*.63, radius*.41, radius*.12]))
+            if width > 5*spacing:
+                for number in range(1, 16):
+                    u = .07 + number / 18
+                    base = barb(start, end, width, u)
+                    reach = spacing * rng.uniform(.8, 1.45) * (1 - .36*u)
+                    for along in (-1, 1):
+                        elbow = base + Vector((side*reach*.60, along*reach*.66, radius*.31))
+                        tip = elbow + Vector((side*reach*.49, along*reach*.51, -radius*.20))
+                        hooklets[index].append(([base, elbow, tip], [radius*.26, radius*.17, radius*.05]))
     web = mesh("Interlocked vane", web_vertices, web_faces, materials[0], smooth=True)
     for material in materials[1:]:
         web.data.materials.append(material)
     web.data.polygons.foreach_set("material_index", web_colors)
-    return quill, web, *(strands(f"Feather barbs {i}", paths, materials[i], sides=5)
-                         for i, paths in enumerate(vanes) if paths)
+    barbs = [strands(f"Feather barbs {i}", paths, materials[i], sides=7)
+             for i, paths in enumerate(vanes) if paths]
+    barbules = [strands(f"Interlocking barbules {i}", paths, materials[i], sides=4)
+                for i, paths in enumerate(hooklets) if paths]
+    return quill, web, *barbs, *barbules
 
 
 def metal_finish(rng):
