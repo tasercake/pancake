@@ -42,6 +42,7 @@ def test_materialized_generation_feeds_read_only_loaders(tmp_path, monkeypatch):
 
     monkeypatch.setattr(generate, "_render", render)
     monkeypatch.setattr(generate.shutil, "which", lambda executable: executable)
+    monkeypatch.setattr(generate, "prepare_assets", lambda cache, scenarios, out: {})
     args = ["--root", str(root), "--scenario", "tabletop", "--width", "96", "--samples", "4"]
     assert generate.main(args) == 0
     before = set(root.rglob("*"))
@@ -75,3 +76,29 @@ def test_materialized_generation_feeds_read_only_loaders(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="Blender stopped"):
         generate.main([*args, "--seed", "7"])
     assert manifest.read_bytes() == snapshot
+
+
+def test_seed_ranges_append_and_skip_published_scenes(tmp_path, monkeypatch):
+    batches = []
+
+    def render(_executable, _threads, request, _log, _out):
+        scenes = json.loads(request.read_text())["scenes"]
+        batches.append({entry["seed"] for entry in scenes.values()})
+        files = []
+        for scene in scenes:
+            member = f"{scene}/reference.exr"
+            path = request.parent / "frames" / member
+            path.parent.mkdir(parents=True)
+            path.write_bytes(scene.encode())
+            files.append({"path": member, "role": "reference", "scene_id": scene})
+        (request.parent / "rendered.json").write_text(json.dumps({"files": files, "scenes": scenes}))
+
+    monkeypatch.setattr(generate, "_render", render)
+    monkeypatch.setattr(generate.shutil, "which", lambda executable: executable)
+    monkeypatch.setattr(generate, "prepare_assets", lambda cache, scenarios, out: {})
+    args = ["--root", str(tmp_path), "--width", "96"]
+    assert generate.main([*args, "--seed", "400", "--count", "13"]) == 0
+    assert generate.main([*args, "--seed", "409", "--count", "6"]) == 0
+    assert batches == [set(range(400, 412)), {412}, {413, 414}]
+    assert generate.main([*args, "--seed", "400", "--count", "15"]) == 0
+    assert len(batches) == 3

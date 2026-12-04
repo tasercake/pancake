@@ -1,0 +1,77 @@
+{
+  "landscape": {
+    "space": "outdoors",
+    "subjects": ["boulder_01", "coast_land_rocks_03", "coast_rocks_02", "namaqualand_boulder_03", "namaqualand_boulder_05", "rock_07", "rock_09", "rock_moss_set_02"],
+    "props": ["grass_bermuda_01", "grass_medium_01", "grass_medium_02", "dry_branches_medium_01", "bark_debris_01", "namaqualand_stones_01", "moss_01"],
+    "backdrops": ["namaqualand_cliff_01", "coastal_cliff_02", "tree_small_02", "pine_sapling_medium", "tree_stump_01"],
+    "vegetation": ["grass_bermuda_01", "grass_medium_01", "grass_medium_02", "wild_rooibos_bush", "moss_01"],
+    "litter": ["dry_branches_medium_01", "bark_debris_01", "namaqualand_stones_01", "rock_moss_set_02"],
+    "surfaces": ["rocky_terrain_02", "leafy_grass", "coast_sand_rocks_02", "forest_ground_05"],
+    "lights": ["kloppenheim_02_puresky", "kloppenheim_05_puresky", "overcast_soil_puresky"],
+    "cameras": ["wide", "wide-crop", "normal"]
+  },
+  "interior": {
+    "space": "room",
+    "walls": ["painted_plaster_wall", "plaster_grey_04"],
+    "subjects": ["ArmChair_01", "chinese_armchair", "sofa_02", "Rockingchair_01", "painted_wooden_sofa", "wooden_bookshelf_worn", "vintage_cabinet_01", "GreenChair_01"],
+    "props": ["side_table_01", "side_table_tall_01", "wooden_stool_01", "potted_plant_01", "potted_plant_04", "coffee_table_round_01", "painted_wooden_stool"],
+    "details": ["decorative_book_set_01", "brass_vase_02", "ceramic_vase_02", "desk_lamp_arm_01"],
+    "surfaces": ["brown_planks_05", "brown_planks_07", "concrete_floor_02"],
+    "lights": ["kiara_interior", "kloppenheim_02_puresky", "overcast_soil_puresky"],
+    "cameras": ["wide", "wide-crop", "normal", "phone"]
+  },
+  "tabletop": {
+    "space": "table",
+    "subjects": ["bananas", "food_apple_01", "food_pears_asian_01", "carrot_cake", "strawberry_chocolate_cake", "sweet_potato", "yellow_onion", "tea_set_01", "vintage_electric_kettle"],
+    "props": ["wooden_spoon", "wooden_bowl_02", "ceramic_pot", "jug_01", "carved_wooden_plate", "food_apple_01", "yellow_onion", "bananas"],
+    "prop_groups": [
+      {
+        "subjects": ["bananas", "food_apple_01", "food_pears_asian_01", "carrot_cake", "strawberry_chocolate_cake"],
+        "props": ["wooden_spoon", "wooden_bowl_02", "jug_01", "carved_wooden_plate", "food_apple_01", "bananas"]
+      }
+    ],
+    "surfaces": ["wood_table_001", "wood_table_large", "marble_01"],
+    "lights": ["kiara_interior", "studio_small_03", "studio_small_08", "photo_studio_loft_hall"],
+    "cameras": ["phone", "normal", "short-tele", "crop-normal"]
+  },
+  "studio-product": {
+    "space": "studio",
+    "subjects": ["Camera_01", "alarm_clock_01", "antique_ceramic_vase_01", "brass_vase_02", "brass_vase_03", "ceramic_vase_01", "ceramic_vase_03", "Ukulele_01", "binoculars", "wine_bottles_01", "classic_laptop", "brass_candleholders", "bronze_ray_statue", "carved_wooden_elephant"],
+    "props": ["decorative_book_set_01", "brass_goblets", "ceramic_vase_02", "wooden_bowl_02", "magnifying_glass_01", "ceramic_vase_04", "standing_picture_frame_01", "binder_notebook", "clipboard"],
+    "prop_groups": [
+      {
+        "subjects": ["Camera_01", "alarm_clock_01", "binoculars", "classic_laptop"],
+        "props": ["decorative_book_set_01", "magnifying_glass_01", "standing_picture_frame_01", "binder_notebook", "clipboard"]
+      }
+    ],
+    "surfaces": ["concrete_floor_painted", "wood_table_large", "marble_01", "fabric_leather_02"],
+    "lights": ["studio_small_03", "studio_small_08", "brown_photostudio_03", "photo_studio_loft_hall"],
+    "cameras": ["short-tele", "crop-normal", "normal", "macro"]
+  },
+  "field-macro": {
+    "space": "ground",
+    "subjects": ["celandine_01", "flower_empodium", "flower_gazania", "flower_stinkkruid", "flower_ursinia", "flower_heliophila", "fern_02", "anthurium_botany_01", "cheiridopsis_succulent", "calathea_orbifolia_01"],
+    "props": ["bark_debris_01", "moss_01", "grass_bermuda_01", "grass_medium_01", "celandine_01", "fern_02"],
+    "vegetation": ["moss_01", "grass_bermuda_01", "grass_medium_01", "grass_medium_02"],
+    "litter": ["bark_debris_01", "namaqualand_stones_01", "dry_branches_medium_01"],
+    "surfaces": ["forest_ground_04", "forest_ground_06", "brown_mud_leaves_01", "leafy_grass"],
+    "lights": ["forest_grove", "overcast_soil_puresky", "kloppenheim_02_puresky", "kloppenheim_05_puresky"],
+    "cameras": ["macro", "crop-tele", "short-tele"]
+  },
+  "rail-macro": {
+    "space": "studio",
+    "subjects": ["lambis_shell", "moon_rock_01", "moon_rock_02", "moon_rock_05", "moon_rock_06", "circuit_board", "combination_wrench", "flathead_screwdriver", "wooden_spoon"],
+    "props": ["bark_debris_01", "wooden_bowl_02", "stone_01", "magnifying_glass_01", "flathead_screwdriver"],
+    "surfaces": ["fabric_leather_01", "wood_table_worn", "rocky_terrain_02"],
+    "lights": ["studio_small_03", "studio_small_08", "brown_photostudio_03"],
+    "cameras": ["rail", "rail-crop"]
+  },
+  "workshop": {
+    "space": "table",
+    "subjects": ["bench_vice_01", "Drill_01", "adjustable_wrench", "metal_toolbox", "metal_tool_chest", "vintage_radio_transceiver", "circuit_board", "measuring_tape_01", "screwdrivers_02", "wooden_hammer_01", "brass_blowtorch"],
+    "props": ["combination_wrench", "flathead_screwdriver", "wooden_hammer_01", "measuring_tape_01", "binder_notebook", "clipboard", "metal_toolbox"],
+    "surfaces": ["wood_table_large", "wood_table_worn", "concrete_floor_01"],
+    "lights": ["kiara_interior", "photo_studio_loft_hall", "brown_photostudio_03"],
+    "cameras": ["normal", "crop-normal", "short-tele", "macro"]
+  }
+}

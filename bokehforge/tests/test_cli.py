@@ -14,7 +14,7 @@ import pytest
     (["bench", "--help"], ["bokehforge bench", "--algorithm", "--candidate-dir", "--no-attention"]),
     (["data", "--help"], ["download", "generate"]),
     (["data", "download", "--help"], ["bokehforge data download", "--dataset"]),
-    (["data", "generate", "--help"], ["bokehforge data generate", "--scenario", "--blender"]),
+    (["data", "generate", "--help"], ["bokehforge data generate", "--seed", "--count", "--asset-cache", "--device"]),
 ])
 def test_cli_exposes_data_commands(arguments, expected):
     result = subprocess.run([sys.executable, "-m", "bokehforge", *arguments], capture_output=True, text=True)

@@ -2,18 +2,19 @@
 
 import argparse
 import json
+from itertools import batched
 from pathlib import Path
+from random import Random
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
 from ._config import DEFAULT_CONFIG, data_root, read_config
 from ._files import digest, safe_path
+from ._photo_assets import CONTEXTS, prepare_assets
 from .datasets import DATASET_PROCEDURAL
 from .download import save_json
-from .layout import METADATA, data_run
-
-SCENARIOS = ("landscape", "interior", "tabletop", "studio-product", "field-macro", "rail-macro")
+from .layout import METADATA, data_run, exclusive
 
 
 def _render(executable, threads, request, blender_log, out):
@@ -28,7 +29,7 @@ def _render(executable, threads, request, blender_log, out):
         try:
             for line in process.stdout:
                 log.write(line)
-                if line.startswith("Rendering scene "):
+                if line.startswith(("Rendering scene ", "Rendered ")):
                     out.write(line)
                     out.flush()
         except BaseException:
@@ -54,20 +55,23 @@ def _publish(raw, stage, source, previous, expected):
         files.append({**item, "path": f"{directory}/{item['path']}", "size": path.stat().st_size,
                       "sha256": digest(path)})
     output.rename(raw / directory)
-    save_json(raw / "download-manifest.json", {
+    snapshot = {
         **source, "status": "available", "files": files, "scenes": {**previous.get("scenes", {}), **scenes},
-    })
+    }
+    save_json(raw / "download-manifest.json", snapshot)
+    return snapshot
 
 
-def generate_dataset(root, *, scenarios, seed, variants, width, samples, blender, threads):
+def generate_dataset(root, *, scenarios, seed, count, width, samples, max_frames, blender, threads, device, asset_cache):
     source = next(item for item in read_config(DEFAULT_CONFIG)["datasets"] if item["id"] == DATASET_PROCEDURAL)
     raw = safe_path(root / "raw", DATASET_PROCEDURAL)
     wanted = {}
-    for scenario in scenarios:
-        for variant in range(variants):
-            family = f"{scenario}/{seed}-{variant:02d}"
-            scene = f"{family}/w{width}-s{samples}"
-            wanted[scene] = {"scenario": scenario, "seed": seed, "variant": variant, "source_family": family}
+    scenarios = sorted(set(scenarios))
+    for scene_seed in range(seed, seed + count):
+        scenario = Random(f"BokehForge photographic context {scene_seed}").choice(scenarios)
+        family = f"photo/{scenario}/{scene_seed}"
+        scene = f"{family}/w{width}-s{samples}-f{max_frames}"
+        wanted[scene] = {"scenario": scenario, "seed": scene_seed, "source_family": family}
     with data_run(root, "generate") as (out, _):
         manifest = raw / "download-manifest.json"
         previous = json.loads(manifest.read_text()) if manifest.is_file() else {}
@@ -88,33 +92,45 @@ def generate_dataset(root, *, scenarios, seed, variants, width, samples, blender
         if executable is None:
             raise FileNotFoundError(f"Blender executable '{blender}' was not found. Install Blender or pass --blender.")
         raw.mkdir(parents=True, exist_ok=True)
+        selected = {entry["scenario"] for entry in wanted.values()}
+        with exclusive(asset_cache, "assets.lock"):
+            assets = prepare_assets(asset_cache, selected, out)
+        settings = {"width": width, "samples": samples, "max_frames": max_frames, "device": device,
+                    "assets": assets, "styles": {name: CONTEXTS[name] for name in selected}}
         print(f"Rendering {len(wanted)} focus stacks", file=out, flush=True)
-        with TemporaryDirectory(prefix="render-", dir=root / METADATA / "work") as temporary:
-            stage = Path(temporary)
-            request = stage / "request.json"
-            save_json(request, {"scenes": wanted, "width": width, "samples": samples})
-            _render(executable, threads, request, root / METADATA / "logs" / "generate-blender.log", out)
-            _publish(raw, stage, source, previous, set(wanted))
-        print(f"Published {len(wanted)} focus stacks in {raw}", file=out)
+        for batch in batched(wanted.items(), 12):
+            with TemporaryDirectory(prefix="render-", dir=root / METADATA / "work") as temporary:
+                stage = Path(temporary)
+                request = stage / "request.json"
+                scenes = dict(batch)
+                save_json(request, {**settings, "scenes": scenes})
+                _render(executable, threads, request, root / METADATA / "logs" / "generate-blender.log", out)
+                previous = _publish(raw, stage, source, previous, set(scenes))
+            print(f"Published {len(batch)} focus stacks in {raw}", file=out, flush=True)
     return 0
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="bokehforge data generate", description=__doc__)
     parser.add_argument("--root", type=Path, help="Dataset directory (default: the shared BokehForge data location)")
-    parser.add_argument("--scenario", choices=SCENARIOS, action="append", dest="scenarios",
-                        help="Scenario to render, repeatable (default: all six)")
-    parser.add_argument("--seed", type=int, default=0, help="Scene seed (default: %(default)s)")
-    parser.add_argument("--variants", type=int, default=1, help="Scenes per scenario (default: %(default)s)")
+    parser.add_argument("--scenario", choices=sorted(CONTEXTS), action="append", dest="scenarios",
+                        help="Limit the random scene to these contexts, repeatable")
+    parser.add_argument("--seed", type=int, default=0, help="First scene seed (default: %(default)s)")
+    parser.add_argument("--count", type=int, default=1, help="Render this many consecutive seeds (default: %(default)s)")
     parser.add_argument("--width", type=int, default=960, help="Image width in pixels (default: %(default)s)")
-    parser.add_argument("--samples", type=int, default=24, help="Cycles samples per pixel (default: %(default)s)")
+    parser.add_argument("--samples", type=int, default=40, help="Cycles samples per pixel (default: %(default)s)")
+    parser.add_argument("--max-frames", type=int, default=12, help="Frame limit per sweep (default: %(default)s)")
+    parser.add_argument("--device", choices=("auto", "gpu", "cpu"), default="auto", help="Cycles compute device")
+    parser.add_argument("--asset-cache", type=Path, help="Poly Haven cache (default: inside the dataset directory)")
     parser.add_argument("--threads", type=int, help="Blender render threads (default: Blender's automatic setting)")
     parser.add_argument("--blender", default="blender", help="Blender executable (default: %(default)s)")
     args = parser.parse_args(argv)
-    if min(args.variants, args.width, args.samples) < 1 or (args.threads is not None and args.threads < 1):
-        parser.error("--variants, --width, --samples, and --threads must be positive")
-    if args.width < 16:
-        parser.error("--width must be at least 16 pixels")
+    if min(args.count, args.samples) < 1 or (args.threads is not None and args.threads < 1):
+        parser.error("--count, --samples, and --threads must be positive")
+    if args.width < 16 or args.max_frames < 3:
+        parser.error("--width must be at least 16 and --max-frames must be at least 3")
     root = args.root.expanduser().resolve() if args.root is not None else data_root()
-    return generate_dataset(root, scenarios=args.scenarios or SCENARIOS, seed=args.seed, variants=args.variants,
-                            width=args.width, samples=args.samples, blender=args.blender, threads=args.threads)
+    asset_cache = args.asset_cache.expanduser().resolve() if args.asset_cache else root / METADATA / "photo-assets"
+    return generate_dataset(root, scenarios=args.scenarios or CONTEXTS, seed=args.seed, count=args.count,
+                            width=args.width, samples=args.samples, max_frames=args.max_frames, blender=args.blender,
+                            threads=args.threads, device=args.device, asset_cache=asset_cache)

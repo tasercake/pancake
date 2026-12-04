@@ -47,13 +47,27 @@ Install Blender with Cycles and run `data generate` from the BokehForge project.
 
 ```sh
 uv run --frozen bokehforge data generate
-uv run --frozen bokehforge data generate --seed 42 --variants 4 --width 1280
+uv run --frozen bokehforge data generate --seed 42 --count 100 --width 1280
 uv run --frozen bokehforge review --dataset procedural
 ```
 
-The default renders one scene in each scenario. The six scenarios cover a landscape, an interior, a phone-style tabletop close-up, a watch under studio lighting, a flower with an insect, and a circuit board photographed on a macro rail. Geometry, materials, lighting, and camera settings vary with the seed. Use `--scenario` to choose a subset and `--samples` or `--threads` to tune the render. `--variants 4` renders four scenes per selected scenario.
+Each seed samples a subject and arranges compatible scanned props around it, then chooses the support material, lighting, and camera. The seven contexts span outdoor scenes, furnished interiors, tabletop food, studio products, botany, axial macro, and workshops. Restrict the draw with repeatable `--scenario` arguments. `--count` renders consecutive seeds, so a scene can be regenerated on its own with its seed and the same options.
 
-Cycles renders each focus position with depth of field, then renders a sharp reference at the middle camera pose. Focus steps are derived from the lens settings, target depth range, and resolution. The rail recipe moves the camera while its lens focus stays fixed. Completed sweeps and references are stored as linear EXRs under `raw/procedural` and go through the same catalog and TIFF decoder as downloads. Rerunning the same settings reuses verified scenes.
+The generator caches Poly Haven models, PBR maps, and photographed HDR panoramas in the data folder on the first run. Use `--asset-cache` to share the cache across data roots. Blender selects an available Cycles GPU by default. Select `--device cpu` for CPU-only rendering or `--device gpu` to require a GPU. Use `--samples`, `--width`, and `--max-frames` to control render cost.
+
+Cycles samples the camera aperture at each focus setting and renders an all-in-focus reference at the middle pose. Actual scene depths determine the bracket. In a rail sweep the lens focus stays fixed and the camera moves along its optical axis. The rail bracket follows the visible specimen. The catalog stores the lens, sensor, aperture, focus distances, rail positions, and asset choices. Completed sweeps use half-float linear EXRs under `raw/procedural`. The loader exposes float32 arrays and optional canonical TIFF bytes. Completed scenes are reusable when you resume a batch.
+
+### Curate an evaluation set
+
+1. Draw more seeds than you need. Cover each context and both capture modes, and sample across focal lengths, apertures, and depth ranges. Include hard cases such as fine foliage, glossy surfaces, and near objects against distant backgrounds.
+2. Check the sharp reference and near, middle, and far inputs in Stackroom. Keep deliberate detail crops and varied lighting. Drop cases with obscured subjects, implausible placement, or focus sweeps that miss important features.
+3. Record the chosen seeds and render settings. If you split the set for training and testing, keep renders of the same subject scan together. Use D29 and the real ZEDD captures alongside the generated set when reporting transfer to photographic stacks.
+
+### Design basis
+
+Infinigen and ProcTHOR demonstrate how geometric and semantic placement constraints produce varied, coherent scenes. We use support and clearance constraints with a library of scanned assets. Infinigen's published optimized examples include several minutes of geometry generation per full outdoor scene on one CPU, so the pilot reuses meshes and textures and spends render time on the focal sweep. [Infinigen Nature](https://arxiv.org/abs/2306.09310), [Infinigen Indoors](https://arxiv.org/abs/2406.11824), [Infinigen performance](https://infinigen.cs.princeton.edu/docs/latest/OptimizedImplementations.html), [ProcTHOR](https://arxiv.org/abs/2206.06994)
+
+Poly Haven supplies photographed PBR materials and HDR panoramas for relighting. BlenderProc demonstrates configurable Blender-based scene assembly and rendering, and Infinigen Defocus shows how to produce matched physically rendered focal frames and a sharp target. BokehForge uses Cycles persistent render data to reuse geometry across each sweep. [Poly Haven standards](https://docs.polyhaven.com/technical-standards/textures), [BlenderProc2](https://joss.theoj.org/papers/10.21105/joss.04901), [Infinigen Defocus](https://arxiv.org/html/2603.26658v2#A2), [Cycles performance](https://docs.blender.org/manual/en/latest/render/cycles/render_settings/performance.html)
 
 ## Read data from Python
 
@@ -113,7 +127,7 @@ Leakage groups join exact source and reference byte overlaps and known specimen 
 | D30 | [MicroSplat](https://huggingface.co/datasets/splatmicro/microsplat/tree/main/synthetic_scans) | One 30-frame rail sweep each for almond, pinecone, and rock | ~180 MB |
 | D31 | [BokehMe BLB](https://juewenpeng.github.io/BokehMe/) | Three Blender scenes with ten focus positions at the third blur setting | ~185 MB |
 | D32 | [ZEDD](https://huggingface.co/datasets/venkatsubra/ZEDD) | 100 indoor and outdoor photographic scenes at f/1.4 and f/4, with nine frames per aperture | 8.54 GB |
-| procedural | `bokehforge data generate` | Locally rendered sweeps across six scenarios | Varies |
+| procedural | `bokehforge data generate` | Seeded photographic scenes and focal sweeps rendered locally | Varies |
 
 D29 exposes 400 stacks from the native archive. Each stack runs from 0.8 m to 8.0 m and has an all-in-focus RGB reference. Frame metadata records the f-number and focus distance, and views from the same scene seed share a leakage group.
 

@@ -26,7 +26,7 @@ Download InfinigenDefocus (D29) by default. Select MicroSplat, BokehMe BLB, or Z
 uv run --frozen bokehforge data download
 ```
 
-With Blender installed, use `uv run --frozen bokehforge data generate` to render six procedural focus stacks into the same data directory.
+With Blender installed, use `uv run --frozen bokehforge data generate --seed 42 --count 10` to render ten procedural focus stacks into the same data directory.
 
 The downloader, Python library, benchmark, and Stackroom share one per-user dataset directory across installations and Git worktrees. Set `BOKEHFORGE_DATA_ROOT` to reuse an existing directory. See the [data guide](docs/data.md) for platform defaults and custom sources.
 
