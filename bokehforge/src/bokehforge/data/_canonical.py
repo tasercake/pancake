@@ -15,17 +15,22 @@ from .. import _rust
 from . import _files
 from ._files import digest, natural_key
 
-IMAGES = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".pgm", ".ppm", ".webp", ".stk"}
+IMAGES = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".pgm", ".ppm", ".webp", ".stk", ".exr"}
 CAMERA_RAW = {".rw2", ".dng", ".nef", ".cr3", ".cr2", ".arw", ".raf", ".orf"}
 TIFF_IMAGES = {".tif", ".tiff", ".stk"}
 ARCHIVES = {".zip", ".rar", ".tar", ".tgz", ".gz", ".7z"}
+FOCUS_FIELDS = ("aperture_f_number", "focus_distance_m", "rail_offset_m")
 CONVERTER_SHA256 = digest(Path(__file__))
 HELPERS_SHA256 = digest(Path(_files.__file__))
 SUPPORTED_LAYOUTS = {"explicit_frames", "sood_raw", "hrmff", "edmf", "fod500",
-                     "infinigen_defocus", "directory_stacks", "archive_stacks"}
+                     "infinigen_defocus", "microsplat", "blb", "zedd", "directory_stacks", "archive_stacks"}
 RETIRED_LAYOUTS = frozenset({"mfi_whu"})
 INFINIGEN_APERTURES = (1.4, 2.0, 2.8, 4.0, 5.6)
+D29_APERTURES = (1.4, 4.0)
 INFINIGEN_DISTANCES = (0.8, 1.2, 1.7, 2.3, 3.0, 3.8, 4.7, 6.0, 8.0)
+ZEDD_FILE = re.compile(r"img_run_([1-9])_motor_[0-9A-F]+_aperture_F(1\.4|4\.0|16\.0)\.jpg")
+MICROSPLAT_FILE = re.compile(r"synthetic_scans/([^/]+)/(blurred|gt)/(scan\d+)/frame_(\d{5})\.png")
+BLB_FILE = re.compile(r"bokeh_02_0[0-9]\.exr")
 
 
 def runtime_recipe(source, *, loader_sha256):
@@ -78,15 +83,40 @@ def plan_infinigen_scenes(inventory, *, apertures=INFINIGEN_APERTURES):
     return scenes, quarantine
 
 
+def plan_zedd_scenes(inventory):
+    views = {}
+    for item in inventory:
+        path = item["path"]
+        if path.parent.name != "focus_stack":
+            continue
+        match = ZEDD_FILE.fullmatch(path.name)
+        if match:
+            run, aperture = int(match[1]), float(match[2])
+            view = path.parent.parent.name
+            views.setdefault(view, {})[aperture, run] = {**item, "aperture_f_number": aperture}
+    scenes, quarantine = [], []
+    for view, images in sorted(views.items()):
+        reference = images.get((16.0, 5))
+        for aperture in (1.4, 4.0):
+            name = f"{view}/ap-{aperture:.2f}"
+            frames = [images.get((aperture, run)) for run in range(1, 10)]
+            if reference is None or None in frames:
+                quarantine.append({"scene": name, "reason": "incomplete ZEDD focus sweep"})
+                continue
+            scenes.append({"source_scene_id": name, "source_family": view,
+                           "frames": frames, "references": [reference]})
+    return scenes, quarantine
+
+
 def plan_scenes(source, inventory):
     layout = source.get("layout", "directory_stacks")
     if layout not in SUPPORTED_LAYOUTS:
         raise RuntimeError(f"No conversion adapter for layout {layout}; original assets remain unchanged")
     if layout == "infinigen_defocus":
-        apertures = INFINIGEN_APERTURES
-        if source.get("id") == "D29":
-            apertures = tuple(aperture for aperture in apertures if aperture <= 1.4)
+        apertures = D29_APERTURES if source.get("id") == "D29" else INFINIGEN_APERTURES
         return plan_infinigen_scenes(inventory, apertures=apertures)
+    if layout == "zedd":
+        return plan_zedd_scenes(inventory)
     grouped, quarantine = {}, []
     for item in inventory:
         p = Path(item.get("member", item["source_path"]))
@@ -96,9 +126,29 @@ def plan_scenes(source, inventory):
             continue
         role = "frame"
         scene = None
+        family = None
         stem = p.stem
         if layout == "explicit_frames":
-            scene = item.get("spec", {}).get("scene_id")
+            spec = item.get("spec", {})
+            scene = spec.get("scene_id")
+            role = spec.get("role", "frame")
+            family = spec.get("source_family")
+            item = {**item, **{key: spec[key] for key in FOCUS_FIELDS if key in spec}}
+        elif layout == "microsplat":
+            match = MICROSPLAT_FILE.fullmatch(p.as_posix())
+            if not match:
+                continue
+            specimen, kind, scan, frame = match.groups()
+            if kind == "gt" and frame != "00015":
+                continue
+            scene, family = f"{specimen}/{scan}", specimen
+            role = "reference" if kind == "gt" else "frame"
+        elif layout == "blb":
+            if p.name == "image.exr":
+                role = "reference"
+            elif not BLB_FILE.fullmatch(p.name):
+                continue
+            scene = p.parent.name
         elif layout == "sood_raw":
             if p.suffix.lower() not in CAMERA_RAW:
                 continue
@@ -118,16 +168,21 @@ def plan_scenes(source, inventory):
             scene = str(p.parent)
             if item.get("archive"):
                 scene = Path(item["archive"]).stem + "/" + scene
-        if scene is None:
+        if scene is None or role not in {"frame", "reference"}:
             quarantine.append({"source_path": item["source_path"], "reason": "unrecognized source layout"})
             continue
-        record = grouped.setdefault(scene, {"source_scene_id": scene, "frames": [], "references": []})
+        record = grouped.setdefault(scene, {"source_scene_id": scene, "source_family": family or scene,
+                                            "frames": [], "references": []})
         record["references" if role == "reference" else "frames"].append(item)
     result = []
     for name, record in sorted(grouped.items(), key=lambda x: natural_key(x[0])):
         record["frames"].sort(key=lambda x: natural_key(x["source_path"]))
         record["references"].sort(key=lambda x: natural_key(x["source_path"]))
         count = len(record["frames"])
+        expected_count = {"microsplat": 30, "blb": 10}.get(layout)
+        if expected_count is not None and (count != expected_count or len(record["references"]) != 1):
+            quarantine.append({"scene": name, "reason": "incomplete focus sweep or missing reference"})
+            continue
         if count < 2 or (layout in {"edmf", "hrmff"} and count != 2):
             # A multi-page optical TIFF can contain an entire stack.
             if count != 1 or Path(record["frames"][0]["path"]).suffix.lower() not in TIFF_IMAGES:
@@ -151,6 +206,13 @@ def decode(source, transfer, *, suffix=None, page=None):
                         "camera_whitebalance": list(raw.camera_whitebalance), "original_orientation_flip": int(raw.sizes.flip),
                         "raw_development": "linear sRGB, camera WB, no auto brightness, AHD, output16; clipped sensor/highlight information not restored"}
         yield array.astype(np.float32) / 65535.0, None, metadata
+        return
+    if suffix == ".exr":
+        import imagecodecs
+
+        payload = source.read_bytes() if isinstance(source, Path) else source.read()
+        array = imagecodecs.exr_decode(payload, planar=False)
+        yield normalize(array, transfer, None, {"decoder": "imagecodecs/OpenEXR"})
         return
     if suffix in TIFF_IMAGES:
         import tifffile
@@ -278,8 +340,13 @@ def scene_metadata(source, scene, recipe, recipe_hash, has_references):
     family = source["id"]
     if source["id"] not in {"D02", "D04"}:
         family += "/" + scene.get("source_family", scene["source_scene_id"])
-    focus_order = ("increasing focus distance in meters" if source.get("layout") == "infinigen_defocus"
-                   else "natural source filename order; physical order requires capture metadata")
+    focus_order = {
+        "infinigen_defocus": "increasing focus distance in meters",
+        "zedd": "increasing focus distance by capture run",
+        "microsplat": "axial sweep in source frame order",
+        "blb": "source refocus index order",
+    }.get(source.get("layout"), "natural source filename order; physical order requires capture metadata")
+    capture = source.get("scenes", {}).get(scene["source_scene_id"])
     return {"schema_version": 1, "dataset_id": source["id"], "scene_id": source["id"] + "/" + scene_name,
             "scene_directory": scene_name, "source_scene_id": scene["source_scene_id"],
             "leakage_group_id": family, "source_family_id": family,
@@ -292,6 +359,7 @@ def scene_metadata(source, scene, recipe, recipe_hash, has_references):
             "format": {"container": "TIFF", "dtype": "float32", "channels": "RGB", "layout": "HWC",
                        "color_space": "linear-sRGB", "compression": "lossless deflate", "registration": "none",
                        "resize": "none", "focus_order": focus_order},
+            **({"capture": capture} if capture is not None else {}),
             "target_contract_status": "not_calibrated", "reference_independence": "not_verified", "recipe": recipe,
             "recipe_sha256": recipe_hash, "source_primary_url": source.get("primary_url"),
             "rights_evidence": source.get("rights_evidence", "unknown")}

@@ -11,6 +11,11 @@ uv run --frozen bokehforge data download
 
 Repeat `--dataset` to select individual configured sources. Use `--reserve-gib 15` to control the disk reserve. The downloader, benchmark, Stackroom, and `load_dataset` default to one shared per-user data directory.
 
+```sh
+uv run --frozen bokehforge data download --dataset D30 --dataset D31
+uv run --frozen bokehforge data download --dataset D32
+```
+
 | Platform | Default dataset directory |
 |---|---|
 | Linux | `$XDG_DATA_HOME/pancake/datasets` or `~/.local/share/pancake/datasets` |
@@ -19,7 +24,7 @@ Repeat `--dataset` to select individual configured sources. Use `--reserve-gib 1
 
 Set `BOKEHFORGE_DATA_ROOT` to an absolute path shared by your shells and worktrees. If you previously downloaded data to a checkout’s `datasets/` directory, point the variable there or move that directory to the new default to reuse the files. A CLI `--root` overrides the environment variable for that invocation. With neither override, a custom source configuration can set `defaults.data_root` relative to its own file.
 
-The [bundled source policy](../src/bokehforge/data/sources.json) includes the dataset revision, original file paths, and SHA-256 hashes. The writable lock for bundled sources lives at `<data-root>/.bokehforge/sources.lock.json`. For a custom `--config`, the lock defaults to `sources.lock.json` next to that configuration. Pass `--lock` to specify a different file. To resolve custom source revisions without fetching payloads, use `--refresh-lock --resolve-only`. Older entries in the lock and on disk are used only when listed in the active source configuration.
+The [bundled source policy](../src/bokehforge/data/sources.json) specifies which original files to fetch and how to verify them. The writable lock for bundled sources lives at `<data-root>/.bokehforge/sources.lock.json`. For a custom `--config`, the lock defaults to `sources.lock.json` next to that configuration. Pass `--lock` to specify a different file. To resolve custom source revisions without fetching payloads, use `--refresh-lock --resolve-only`. Older entries in the lock and on disk are used only when listed in the active source configuration.
 
 ```text
 <data-root>/
@@ -36,9 +41,23 @@ The [bundled source policy](../src/bokehforge/data/sources.json) includes the da
 
 The downloader reports transfer progress and checksum verification in the terminal and saves a local log. It resumes partial HTTP transfers, verifies checksums before reusing files, and publishes verified downloads atomically. Reports distinguish completed, disabled, unavailable, and incomplete sources. A disabled source is an intentional skip. An unavailable or incomplete selected source causes exit code 2. Completed datasets are usable from their download manifests.
 
+## Generate procedural stacks
+
+Install Blender with Cycles and run `data generate` from the BokehForge project. Pass `--blender /path/to/blender` if the executable is outside your path.
+
+```sh
+uv run --frozen bokehforge data generate
+uv run --frozen bokehforge data generate --seed 42 --variants 4 --width 1280
+uv run --frozen bokehforge review --dataset procedural
+```
+
+The default renders one scene in each scenario. The six scenarios cover a landscape, an interior, a phone-style tabletop close-up, a watch under studio lighting, a flower with an insect, and a circuit board photographed on a macro rail. Geometry, materials, lighting, and camera settings vary with the seed. Use `--scenario` to choose a subset and `--samples` or `--threads` to tune the render. `--variants 4` renders four scenes per selected scenario.
+
+Cycles renders each focus position with depth of field, then renders a sharp reference at the middle camera pose. Focus steps are derived from the lens settings, target depth range, and resolution. The rail recipe moves the camera while its lens focus stays fixed. Completed sweeps and references are stored as linear EXRs under `raw/procedural` and go through the same catalog and TIFF decoder as downloads. Rerunning the same settings reuses verified scenes.
+
 ## Read data from Python
 
-Add BokehForge to your Python 3.12 environment as a local project or wheel dependency. `load_dataset` accepts `DATASET_INFINIGEN_DEFOCUS`, a list of dataset constants, or `DATASET_ALL` for every built-in dataset. It uses the shared data directory and downloads missing datasets on the first call. Use `download=False` to require local data. Catalog verification and indexing happen when the function opens the data. Pixel decoding happens when you iterate.
+Add BokehForge to your Python 3.12 environment as a local project or wheel dependency. `load_dataset` accepts a dataset ID, a list of IDs, or `DATASET_ALL` for all downloadable datasets and any generated data present locally. It uses the shared data directory and downloads missing public data on the first call. Use `download=False` to require local data. For `load_dataset("procedural")`, run `data generate` first. Catalog verification and indexing happen when the function opens the data. Pixel decoding happens when you iterate.
 
 A sample contains one full ordered focus stack in `sample.frames`, its scene ID in `sample.scene_id`, and its all-in-focus image in `sample.reference` when exactly one reference is available. Use `dataset.batches(batch_size)` for iterable, indexable batches. The last batch may be shorter. The arrays contain native-resolution float32 linear-sRGB pixels.
 
@@ -86,10 +105,16 @@ Frame provenance records native identity, page, source hashes, color or RAW deco
 
 Leakage groups join exact source and reference byte overlaps and known specimen families across the selected corpus. Scene metadata retains known source partition and reference semantics for downstream evaluation.
 
-## Pinned source
+## Dataset sources
 
-| ID | Source | Download size |
-|---|---|---:|
-| D29 | InfinigenDefocus | 9.09 GB |
+| ID | Source | Selected data | Download size |
+|---|---|---|---:|
+| D29 | [InfinigenDefocus](https://huggingface.co/datasets/venkatsubra/InfinigenDefocus) | 200 views at f/1.4 and f/4, with nine frames per aperture | 9.09 GB |
+| D30 | [MicroSplat](https://huggingface.co/datasets/splatmicro/microsplat/tree/main/synthetic_scans) | One 30-frame rail sweep each for almond, pinecone, and rock | ~180 MB |
+| D31 | [BokehMe BLB](https://juewenpeng.github.io/BokehMe/) | Three Blender scenes with ten focus positions at the third blur setting | ~185 MB |
+| D32 | [ZEDD](https://huggingface.co/datasets/venkatsubra/ZEDD) | 100 indoor and outdoor photographic scenes at f/1.4 and f/4, with nine frames per aperture | 8.54 GB |
+| procedural | `bokehforge data generate` | Locally rendered sweeps across six scenarios | Varies |
 
-The pinned InfinigenDefocus archive contains 1,000 focus stacks across 200 views and five apertures. The D29 loader selects the 200 stacks at f/1.4. Each selected stack has nine frames in increasing focus-distance order from 0.8 m to 8.0 m and an all-in-focus RGB reference. Frame metadata records the f-number and focus distance, and views that share a scene seed share a leakage group. The native archive includes all five apertures, depth maps, and camera arrays.
+D29 exposes 400 stacks from the native archive. Each stack runs from 0.8 m to 8.0 m and has an all-in-focus RGB reference. Frame metadata records the f-number and focus distance, and views from the same scene seed share a leakage group.
+
+MicroSplat and BLB include a rendered sharp reference per stack. MicroSplat uses the sharp render at rail pose 15. ZEDD provides a stopped-down f/16 photograph at the middle focus setting for visual comparison in Stackroom.

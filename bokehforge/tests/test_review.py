@@ -220,6 +220,7 @@ def test_evaluation_retains_per_stacker_failures_and_canonical_outputs(tmp_path,
     native_converter = "2cb7a404d768a107fc03f2f54049559cae6127af8924190f5bd21aca42f377ac"
     native_loader = "9af934c6991ea96d9935d43b932644c38f0a64aae7b927ad37522b6cb3e3061d"
     native_progress_loader = "9b1b4ac560112b38254a3ff44d9a072dbd0a3865608c2d81aa20a7933592f85a"
+    d29_aperture_filter = "5a57e04da5c8b1b5df6ff571104826812fee7fc678c6a5caa21c6d49844f8c54"
     for identity in (
         ("0" * 64, rust_scorer_loader, old_helpers),
         (old_converter, progress_loader, old_helpers),
@@ -232,6 +233,7 @@ def test_evaluation_retains_per_stacker_failures_and_canonical_outputs(tmp_path,
         (old_converter, progress_loader, progress_helpers),
         (native_converter, native_loader, old_helpers),
         (native_converter, native_progress_loader, progress_helpers),
+        (d29_aperture_filter, native_progress_loader, progress_helpers),
     ):
         output = output_with_recipe(*identity)
         assert output["status"] == "ready"

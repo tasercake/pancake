@@ -344,7 +344,7 @@ def test_library_downloads_and_streams_selected_datasets(tmp_path, origin, monke
 
     archive_data = BytesIO()
     with ZipFile(archive_data, "w") as archive:
-        for aperture in (1.4, 2.0):
+        for aperture in (1.4, 2.0, 4.0):
             for i, distance in enumerate(INFINIGEN_DISTANCES):
                 image = BytesIO()
                 Image.new("RGB", (7, 5), (i * 10, 24, 87)).save(image, format="PNG")
@@ -377,7 +377,7 @@ def test_library_downloads_and_streams_selected_datasets(tmp_path, origin, monke
     assert origin[1]["requests"] == []
     assert not root.exists()
 
-    assert len(load_dataset(DATASET_INFINIGEN_DEFOCUS)) == 1
+    assert len(load_dataset(DATASET_INFINIGEN_DEFOCUS)) == 2
     assert (root / "raw/D29/InfinigenDefocus.zip").read_bytes() == body
     progress = capsys.readouterr().err
     assert "Downloading D29/InfinigenDefocus.zip" in progress
@@ -388,21 +388,22 @@ def test_library_downloads_and_streams_selected_datasets(tmp_path, origin, monke
     assert not (root / "raw/second").exists()
 
     dataset = load_dataset([DATASET_INFINIGEN_DEFOCUS, "second", DATASET_INFINIGEN_DEFOCUS])
-    assert len(dataset) == 3 and not decoded
+    assert len(dataset) == 5 and not decoded
     assert origin[1]["requests"] == [None, None]
     assert (root / ".bokehforge/sources.lock.json").is_file()
     batch, = dataset.batches(8)
-    assert decoded == [10, 10, 10]
+    assert decoded == [10] * 5
     assert {sample.scene_id.rsplit("-", 1)[0] for sample in batch} == {
-        "D29/abc123_1-ap-1.40", "second/abc123_1-ap-1.40", "second/abc123_1-ap-2.00",
+        "D29/abc123_1-ap-1.40", "D29/abc123_1-ap-4.00",
+        "second/abc123_1-ap-1.40", "second/abc123_1-ap-2.00", "second/abc123_1-ap-4.00",
     }
-    assert len(batch) == 3 and next(iter(batch)) is batch[0]
-    assert batch.frames().shape == (3, 9, 5, 7, 3)
-    assert batch.references().shape == (3, 5, 7, 3)
+    assert len(batch) == 5 and next(iter(batch)) is batch[0]
+    assert batch.frames().shape == (5, 9, 5, 7, 3)
+    assert batch.references().shape == (5, 5, 7, 3)
     assert batch.frames().dtype == np.float32
     assert np.array_equal(batch.references()[0], batch[0].reference)
     assert np.all(np.diff(batch.frames()[0, :, 0, 0, 0]) > 0)
-    assert len(load_dataset(DATASET_ALL, download=False)) == 3
+    assert len(load_dataset(DATASET_ALL, download=False)) == 5
     assert origin[1]["requests"] == [None, None]
 
     with pytest.raises(ValueError, match="Unknown built-in datasets"):

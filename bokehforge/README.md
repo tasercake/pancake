@@ -20,11 +20,13 @@ uv sync --frozen
 
 ## Download data
 
-Download InfinigenDefocus (D29), the shipped dataset. The loaders provide full-resolution float32 linear-sRGB pixels, optional TIFF bytes, and source provenance.
+Download InfinigenDefocus (D29) by default. Select MicroSplat, BokehMe BLB, or ZEDD with `--dataset`. The loaders provide full-resolution float32 linear-sRGB pixels, optional TIFF bytes, and source provenance.
 
 ```sh
 uv run --frozen bokehforge data download
 ```
+
+With Blender installed, use `uv run --frozen bokehforge data generate` to render six procedural focus stacks into the same data directory.
 
 The downloader, Python library, benchmark, and Stackroom share one per-user dataset directory across installations and Git worktrees. Set `BOKEHFORGE_DATA_ROOT` to reuse an existing directory. See the [data guide](docs/data.md) for platform defaults and custom sources.
 

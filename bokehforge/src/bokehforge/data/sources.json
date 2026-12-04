@@ -2,7 +2,10 @@
   "schema_version": 1,
   "defaults": {
     "reserve_gib": 15,
-    "standard_format": "float32_RGB_TIFF"
+    "standard_format": "float32_RGB_TIFF",
+    "datasets": [
+      "D29"
+    ]
   },
   "datasets": [
     {
@@ -46,6 +49,303 @@
           "url": "https://huggingface.co/datasets/venkatsubra/InfinigenDefocus/resolve/79aadc918e7a96a1544f324fc675a4734649455e/README.md"
         }
       ]
+    },
+    {
+      "id": "D30",
+      "name": "MicroSplat",
+      "provider": "huggingface",
+      "repository": "splatmicro/microsplat",
+      "revision": "54abd23adc79365c285f557b83d00fd1cd647655",
+      "include": [
+        "synthetic_scans/almond/blurred/scan00/frame_*.png",
+        "synthetic_scans/almond/gt/scan00/frame_00015.png",
+        "synthetic_scans/pinecone/blurred/scan00/frame_*.png",
+        "synthetic_scans/pinecone/gt/scan00/frame_00015.png",
+        "synthetic_scans/rock/blurred/scan00/frame_*.png",
+        "synthetic_scans/rock/gt/scan00/frame_00015.png"
+      ],
+      "layout": "microsplat",
+      "transfer": "srgb_assumed",
+      "evaluation_domain": "synthetic_macro_rail",
+      "primary_url": "https://huggingface.co/datasets/splatmicro/microsplat",
+      "reference_type": "rendered_all_in_focus",
+      "reference_semantics": "Sharp render at pose 15 of the 30-frame axial camera sweep"
+    },
+    {
+      "id": "D31",
+      "name": "BokehMe BLB",
+      "provider": "files",
+      "layout": "blb",
+      "transfer": "linear",
+      "evaluation_domain": "synthetic_blender",
+      "primary_url": "https://juewenpeng.github.io/BokehMe/",
+      "reference_type": "rendered_all_in_focus",
+      "reference_semantics": "Provider all-in-focus linear EXR from the same scene and camera",
+      "files": [
+        {
+          "path": "277/bokeh_02_00.exr",
+          "size": 5469597,
+          "sha256": "b8c5fcd71106ab3551813348448d935e96a0737852edcdd13d68017bedc0d574",
+          "drive_id": "12S0d_JZGHWN1fikBApNXKCVPDglHiHnL",
+          "url": "https://drive.google.com/uc?export=download&id=12S0d_JZGHWN1fikBApNXKCVPDglHiHnL"
+        },
+        {
+          "path": "277/bokeh_02_01.exr",
+          "size": 5630427,
+          "sha256": "753455c0d38b2b7c44e1b8a382c5eef3a0ac589566bd602dd619403509ce58f7",
+          "drive_id": "1SD8eKIKgbdN36XCWgKump0-nVH3GSA1T",
+          "url": "https://drive.google.com/uc?export=download&id=1SD8eKIKgbdN36XCWgKump0-nVH3GSA1T"
+        },
+        {
+          "path": "277/bokeh_02_02.exr",
+          "size": 5854231,
+          "sha256": "5777069fe11953e8763814cbe157ef6d2af2f5d72d6b8025cbcacbbccd2f4d66",
+          "drive_id": "16YNBjvmguE0YPMGjiPilFdytTMNPwdCu",
+          "url": "https://drive.google.com/uc?export=download&id=16YNBjvmguE0YPMGjiPilFdytTMNPwdCu"
+        },
+        {
+          "path": "277/bokeh_02_03.exr",
+          "size": 5865329,
+          "sha256": "e9b865ab8c3d801ec005191b395aff365f0810883504d6b1298cfc36f782c408",
+          "drive_id": "1iL4YjKCxL9I4Cli6hgAP_CtgEp8KP0Z2",
+          "url": "https://drive.google.com/uc?export=download&id=1iL4YjKCxL9I4Cli6hgAP_CtgEp8KP0Z2"
+        },
+        {
+          "path": "277/bokeh_02_04.exr",
+          "size": 5865087,
+          "sha256": "1f02486c675641c0924994add14bc1116368fcb8f8a0343505ce8d73e1de2c03",
+          "drive_id": "1JDDkdbPs9pqP13SxEIiJianUzmlLz-Si",
+          "url": "https://drive.google.com/uc?export=download&id=1JDDkdbPs9pqP13SxEIiJianUzmlLz-Si"
+        },
+        {
+          "path": "277/bokeh_02_05.exr",
+          "size": 6018992,
+          "sha256": "977977af63d239098f78510eb3191b647b40b1e32f8ee1a8897b23bd98f60402",
+          "drive_id": "1wvleHjCTjxlOPz4MY5eLwjtqkBxzBwqe",
+          "url": "https://drive.google.com/uc?export=download&id=1wvleHjCTjxlOPz4MY5eLwjtqkBxzBwqe"
+        },
+        {
+          "path": "277/bokeh_02_06.exr",
+          "size": 5946754,
+          "sha256": "f4e07e405d44c758db29e055134a657255d8810f0652918a1a80b8335087783c",
+          "drive_id": "1RASaT9pkFyd5yEcPNSoTU2etNJ86epzu",
+          "url": "https://drive.google.com/uc?export=download&id=1RASaT9pkFyd5yEcPNSoTU2etNJ86epzu"
+        },
+        {
+          "path": "277/bokeh_02_07.exr",
+          "size": 5861866,
+          "sha256": "94ce4b9356c33b819a3a8c2635539f3cc05c5c978e457c48f62ae95862c9f8f3",
+          "drive_id": "1kDPzuC_zbOStMjQano5wyLjbnK_Kr3Da",
+          "url": "https://drive.google.com/uc?export=download&id=1kDPzuC_zbOStMjQano5wyLjbnK_Kr3Da"
+        },
+        {
+          "path": "277/bokeh_02_08.exr",
+          "size": 5714425,
+          "sha256": "703fdac33defff923455dc8718a2dbcf7bba83147c17523a4f7bb5265da6116d",
+          "drive_id": "1TyZyaxXFDtyqFAOiR7tm-SMDHDpNObt9",
+          "url": "https://drive.google.com/uc?export=download&id=1TyZyaxXFDtyqFAOiR7tm-SMDHDpNObt9"
+        },
+        {
+          "path": "277/bokeh_02_09.exr",
+          "size": 5587340,
+          "sha256": "ac6bb356fe38f9b1a8ce11f1a2563f8a97ac223f5140a252be1ad29c8de8ef34",
+          "drive_id": "1QxY5wOEpeHuYN2Au4td75TrcMjlgE6AD",
+          "url": "https://drive.google.com/uc?export=download&id=1QxY5wOEpeHuYN2Au4td75TrcMjlgE6AD"
+        },
+        {
+          "path": "277/image.exr",
+          "size": 6593842,
+          "sha256": "16f0f146d0c1bb6ccdee2b08ebeba17298f3cd734c5a5e3740edd47894d2e5c7",
+          "drive_id": "1mAGdiqx-A6v4jL4FVO8sNuo3BNBJjXQr",
+          "url": "https://drive.google.com/uc?export=download&id=1mAGdiqx-A6v4jL4FVO8sNuo3BNBJjXQr"
+        },
+        {
+          "path": "280/bokeh_02_00.exr",
+          "size": 4217575,
+          "sha256": "dde2fa872b8b09e9ba648ebaacd999bc45759b2097bb5691cce3e04c87efe522",
+          "drive_id": "1JR7TyvLTTBTvoNyaPRXhVpQAr1GluMQp",
+          "url": "https://drive.google.com/uc?export=download&id=1JR7TyvLTTBTvoNyaPRXhVpQAr1GluMQp"
+        },
+        {
+          "path": "280/bokeh_02_01.exr",
+          "size": 3982786,
+          "sha256": "ba42afa62c351a0a39cfe46fba7af078af7cc26fc1478125e2970d9c4aab5837",
+          "drive_id": "1f0RBFXjVKV1WNVE1Yz7Xlo_93iWxj0dl",
+          "url": "https://drive.google.com/uc?export=download&id=1f0RBFXjVKV1WNVE1Yz7Xlo_93iWxj0dl"
+        },
+        {
+          "path": "280/bokeh_02_02.exr",
+          "size": 3932363,
+          "sha256": "4ce154674d97c0fe4df2e7db7cd36231b64b94683c541c129957e74ae02875c0",
+          "drive_id": "1h8-OJ-lsoJnJ-QZhAATKO4Bow8jo8UKF",
+          "url": "https://drive.google.com/uc?export=download&id=1h8-OJ-lsoJnJ-QZhAATKO4Bow8jo8UKF"
+        },
+        {
+          "path": "280/bokeh_02_03.exr",
+          "size": 3948263,
+          "sha256": "d061f0612297bab392fcff7e51aee2bf43885add4910a0eab10f2cb73282f42e",
+          "drive_id": "1M4tOKICdRU-ABCFGHeMR8UgdXltNI5t7",
+          "url": "https://drive.google.com/uc?export=download&id=1M4tOKICdRU-ABCFGHeMR8UgdXltNI5t7"
+        },
+        {
+          "path": "280/bokeh_02_04.exr",
+          "size": 3867308,
+          "sha256": "ab165ad787bcd89b09649ab482536f8e64eb6bc8db8eae756f3967199d56d8b9",
+          "drive_id": "1cn2n93OpoH7Pj90gMhzZ7LXz_Itva5R0",
+          "url": "https://drive.google.com/uc?export=download&id=1cn2n93OpoH7Pj90gMhzZ7LXz_Itva5R0"
+        },
+        {
+          "path": "280/bokeh_02_05.exr",
+          "size": 3876043,
+          "sha256": "1f3617faa77d2892f01d92f1dad1bb3c44c04db22081b4f8ce9980ed6a375508",
+          "drive_id": "1Dq4iqnM2Vcw3eoLl7akLx_rJRCbh-NKz",
+          "url": "https://drive.google.com/uc?export=download&id=1Dq4iqnM2Vcw3eoLl7akLx_rJRCbh-NKz"
+        },
+        {
+          "path": "280/bokeh_02_06.exr",
+          "size": 3890928,
+          "sha256": "546063ae1ad429dd7b4752adb48a10ce833f27d6e9217b73f4c5eb3496be9d25",
+          "drive_id": "13JaOMNgCsodyE-DIp7jgO3aad799IusG",
+          "url": "https://drive.google.com/uc?export=download&id=13JaOMNgCsodyE-DIp7jgO3aad799IusG"
+        },
+        {
+          "path": "280/bokeh_02_07.exr",
+          "size": 3854364,
+          "sha256": "c42d3117ceb786fce6a2cefcfa1f0d8a931cdd599fc1fad789b2efe40ff9a272",
+          "drive_id": "1T4A4U6RgtPSIlKBwdiSUSR_yG1LOUeD3",
+          "url": "https://drive.google.com/uc?export=download&id=1T4A4U6RgtPSIlKBwdiSUSR_yG1LOUeD3"
+        },
+        {
+          "path": "280/bokeh_02_08.exr",
+          "size": 3772306,
+          "sha256": "eda733dbc8527ed36c7def3c19d225b62405d66ac073944f5dd1d6114d052404",
+          "drive_id": "1GGgzwAdLjIemCf8farTNrTrelaVqM9_R",
+          "url": "https://drive.google.com/uc?export=download&id=1GGgzwAdLjIemCf8farTNrTrelaVqM9_R"
+        },
+        {
+          "path": "280/bokeh_02_09.exr",
+          "size": 3679910,
+          "sha256": "d1c4ecf3453ed6c6c89c169bbfd91764bad88ab74ac9acada911f75fb8fc5cd6",
+          "drive_id": "1QcOh4rSe9qAm1iMmIkRvvbGYCQnzS5x2",
+          "url": "https://drive.google.com/uc?export=download&id=1QcOh4rSe9qAm1iMmIkRvvbGYCQnzS5x2"
+        },
+        {
+          "path": "280/image.exr",
+          "size": 4908283,
+          "sha256": "4237ec3421cd23aa6176982ced96417fd72f3d2d40dd98340015f55d286443d4",
+          "drive_id": "1OzLF9ruyryg9Mof5WdSa8qKPVx50QQ-z",
+          "url": "https://drive.google.com/uc?export=download&id=1OzLF9ruyryg9Mof5WdSa8qKPVx50QQ-z"
+        },
+        {
+          "path": "292/bokeh_02_00.exr",
+          "size": 6481063,
+          "sha256": "7bbc61c18bc66dd27e9bb83e80d542bd7fc08b1691de95de4f94b5cc0caf9d7d",
+          "drive_id": "1Y7xCQLCnGvsa-Rx_faDIDAlQrdRfOUsB",
+          "url": "https://drive.google.com/uc?export=download&id=1Y7xCQLCnGvsa-Rx_faDIDAlQrdRfOUsB"
+        },
+        {
+          "path": "292/bokeh_02_01.exr",
+          "size": 6633735,
+          "sha256": "d6ec6581ddfb5d39e51b54fa9784af93fd29026c2a5bcac68d8c5e1d9c42d599",
+          "drive_id": "1g-Anu-DnIg5wcHENwCWyM_B4DPFCtdJQ",
+          "url": "https://drive.google.com/uc?export=download&id=1g-Anu-DnIg5wcHENwCWyM_B4DPFCtdJQ"
+        },
+        {
+          "path": "292/bokeh_02_02.exr",
+          "size": 6766853,
+          "sha256": "f1963155953019ac31d043c0559597718cad22f3488a3cddaf5a9d13e3567f98",
+          "drive_id": "1XKIUpsX2vKI2sAwkPQDUvR12NFg8RPXP",
+          "url": "https://drive.google.com/uc?export=download&id=1XKIUpsX2vKI2sAwkPQDUvR12NFg8RPXP"
+        },
+        {
+          "path": "292/bokeh_02_03.exr",
+          "size": 7024687,
+          "sha256": "1725a490aeb92ea7f701db7a992de64b24c2c0cc373620a45df0cbf65d961a68",
+          "drive_id": "1eNkQxiSrgYeNQWe-DgsRmRnhmgAw70RO",
+          "url": "https://drive.google.com/uc?export=download&id=1eNkQxiSrgYeNQWe-DgsRmRnhmgAw70RO"
+        },
+        {
+          "path": "292/bokeh_02_04.exr",
+          "size": 7479302,
+          "sha256": "e342f19098badd3462c8a4854fc7e57dc6e76da37629cb430baff9ceb882e9db",
+          "drive_id": "173DmpPeSMcdAgE8oGRPFYEfRCJEvyHST",
+          "url": "https://drive.google.com/uc?export=download&id=173DmpPeSMcdAgE8oGRPFYEfRCJEvyHST"
+        },
+        {
+          "path": "292/bokeh_02_05.exr",
+          "size": 7292637,
+          "sha256": "f4ed75462dc2cc93b70efc73c86b68731f3d0955cbb0a1e369b7192627f842c9",
+          "drive_id": "1OyMpaXTIiLoQg8KzSlqcJBFKRZzzIe8Q",
+          "url": "https://drive.google.com/uc?export=download&id=1OyMpaXTIiLoQg8KzSlqcJBFKRZzzIe8Q"
+        },
+        {
+          "path": "292/bokeh_02_06.exr",
+          "size": 6935342,
+          "sha256": "ecaeba5057d452826d295c8578eee90ae8dfd86aac12b57d73957d96e4217cf2",
+          "drive_id": "1oXlzRvBJXTeQP0nB3ve5ODoSjfKG2NDX",
+          "url": "https://drive.google.com/uc?export=download&id=1oXlzRvBJXTeQP0nB3ve5ODoSjfKG2NDX"
+        },
+        {
+          "path": "292/bokeh_02_07.exr",
+          "size": 6760198,
+          "sha256": "db0092c930775df7a11fb3f728dd91a8720f11ad343b75075f308c5000e37503",
+          "drive_id": "163BxAlginQ3UOepG45d06G79Ey-AXM-K",
+          "url": "https://drive.google.com/uc?export=download&id=163BxAlginQ3UOepG45d06G79Ey-AXM-K"
+        },
+        {
+          "path": "292/bokeh_02_08.exr",
+          "size": 6605336,
+          "sha256": "7abddd7450768124d08fe221d2723c74cb124d5c3265459cf3f0ed2932f41909",
+          "drive_id": "1dXPTqFkWFaG1fNSNyi-1HB11woB5GCo7",
+          "url": "https://drive.google.com/uc?export=download&id=1dXPTqFkWFaG1fNSNyi-1HB11woB5GCo7"
+        },
+        {
+          "path": "292/bokeh_02_09.exr",
+          "size": 6516666,
+          "sha256": "bb970e059139a41eeef0fbf0bdff9b228688c804a030973eee4f46d681f1f201",
+          "drive_id": "1kBkxPhO7VB64S-sT9w6m6h4y0Lxvw1at",
+          "url": "https://drive.google.com/uc?export=download&id=1kBkxPhO7VB64S-sT9w6m6h4y0Lxvw1at"
+        },
+        {
+          "path": "292/image.exr",
+          "size": 7985816,
+          "sha256": "5a17c200d026901c959d26735b114c84b2ddc122a8bc863f6f473152a7b3bae9",
+          "drive_id": "1g8f6WFiRZM4X_k07Da1ZQC7iv4RopJCe",
+          "url": "https://drive.google.com/uc?export=download&id=1g8f6WFiRZM4X_k07Da1ZQC7iv4RopJCe"
+        }
+      ]
+    },
+    {
+      "id": "D32",
+      "name": "ZEDD",
+      "provider": "huggingface",
+      "repository": "venkatsubra/ZEDD",
+      "revision": "85be029878885c68615268bcbae8c02288a736d7",
+      "layout": "zedd",
+      "transfer": "srgb_assumed",
+      "evaluation_domain": "photographic_focus_brackets",
+      "primary_url": "https://huggingface.co/datasets/venkatsubra/ZEDD",
+      "original_split": "Provider validation and test scenes",
+      "reference_type": "stopped_down_capture",
+      "reference_semantics": "Provider f/16 photograph at the middle focus setting",
+      "files": [
+        {
+          "path": "ZEDD.zip",
+          "size": 8538215962,
+          "sha256": "c9e8a14c0eb32ba1ba2e81849036cf3126ba67499434e4ab87f3d8a97ee10556",
+          "url": "https://huggingface.co/datasets/venkatsubra/ZEDD/resolve/85be029878885c68615268bcbae8c02288a736d7/ZEDD.zip"
+        }
+      ]
+    },
+    {
+      "id": "procedural",
+      "name": "Procedural Focus Stacks",
+      "provider": "generated",
+      "layout": "explicit_frames",
+      "transfer": "linear",
+      "evaluation_domain": "synthetic_procedural",
+      "reference_type": "rendered_all_in_focus",
+      "reference_semantics": "Depth of field disabled at the middle frame's camera pose"
     }
   ]
 }

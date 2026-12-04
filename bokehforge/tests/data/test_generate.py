@@ -1,0 +1,77 @@
+from io import BytesIO
+import json
+
+import imagecodecs
+import numpy as np
+import pytest
+import tifffile
+
+from bokehforge import DATASET_PROCEDURAL, FusionPairDataset, SceneCatalog, load_dataset
+from bokehforge.data import generate
+
+
+def test_materialized_generation_feeds_read_only_loaders(tmp_path, monkeypatch):
+    root = tmp_path / "datasets"
+    monkeypatch.setenv("BOKEHFORGE_DATA_ROOT", str(root))
+    with pytest.raises(FileNotFoundError, match="bokehforge data generate"):
+        load_dataset(DATASET_PROCEDURAL)
+    assert not root.exists()
+
+    expected = np.full((6, 9, 3), [0.12, 0.37, 1.4], dtype=np.float32)
+    rendered = []
+
+    def render(_executable, _threads, request, _log, _out):
+        spec = json.loads(request.read_text())
+        scene, = spec["scenes"]
+        rendered.append(scene)
+        directory = request.parent / "frames" / scene
+        directory.mkdir(parents=True)
+        files = []
+        for index, filename in enumerate(("frame_00000.exr", "frame_00001.exr", "reference.exr")):
+            (directory / filename).write_bytes(imagecodecs.exr_encode(expected + index))
+            meta = {"path": f"{scene}/{filename}", "scene_id": scene,
+                    "source_family": spec["scenes"][scene]["source_family"]}
+            if filename.startswith("frame"):
+                files.append({**meta, "role": "frame", "focus_distance_m": 0.12 + 0.01 * index,
+                              "aperture_f_number": 4.0})
+            else:
+                files.append({**meta, "role": "reference"})
+        (request.parent / "rendered.json").write_text(json.dumps(
+            {"files": files, "scenes": {scene: {"capture_mode": "fixed camera"}}},
+        ))
+
+    monkeypatch.setattr(generate, "_render", render)
+    monkeypatch.setattr(generate.shutil, "which", lambda executable: executable)
+    args = ["--root", str(root), "--scenario", "tabletop", "--width", "96", "--samples", "4"]
+    assert generate.main(args) == 0
+    before = set(root.rglob("*"))
+    catalog = SceneCatalog(root, datasets=DATASET_PROCEDURAL)
+    scene = catalog.scene(catalog.scene_ids[0])
+    pair = FusionPairDataset(catalog, output="tiff")[0]
+    sample, = load_dataset(DATASET_PROCEDURAL)
+    assert len(rendered) == 1 and before == set(root.rglob("*"))
+    assert scene.metadata["capture"]["capture_mode"] == "fixed camera"
+    assert scene.metadata["reference_type"] == "rendered_all_in_focus"
+    assert [catalog.frame(f).metadata["focus_distance_m"] for f in scene.frame_ids] == [0.12, 0.13]
+    assert np.array_equal(sample.frames[0], expected)
+    assert np.array_equal(sample.reference, expected + 2)
+    assert np.array_equal(tifffile.imread(BytesIO(pair["reference"])), sample.reference)
+
+    assert generate.main(args) == 0
+    assert len(rendered) == 1
+
+    assert generate.main([*args, "--width", "144"]) == 0
+    updated = SceneCatalog(root, datasets=DATASET_PROCEDURAL)
+    assert set(updated.scene_ids) > set(catalog.scene_ids)
+    assert len({updated.scene(s).metadata["leakage_group_id"] for s in updated.scene_ids}) == 1
+
+    manifest = root / "raw" / DATASET_PROCEDURAL / "download-manifest.json"
+    snapshot = manifest.read_bytes()
+
+    def fail(*_args):
+        raise RuntimeError("Blender stopped before finishing the render")
+
+    monkeypatch.setattr(generate, "_render", fail)
+    with pytest.raises(RuntimeError, match="Blender stopped"):
+        generate.main([*args, "--seed", "7"])
+    assert manifest.read_bytes() == snapshot

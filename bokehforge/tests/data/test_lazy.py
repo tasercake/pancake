@@ -33,10 +33,11 @@ def test_catalog_and_views_load_infinigen_on_demand(tmp_path):
     native.parent.mkdir(parents=True)
     distances = (0.8, 1.2, 1.7, 2.3, 3.0, 3.8, 4.7, 6.0, 8.0)
     with ZipFile(native, "w") as archive:
-        for i, distance in reversed(list(enumerate(distances))):
-            with BytesIO() as payload:
-                Image.new("RGB", (7, 5), (10 * i, 24, 87)).save(payload, format="PNG")
-                archive.writestr(f"data/abc123_1/image_ap_1.40_fd_{distance:.2f}.png", payload.getvalue())
+        for aperture in (4.0, 2.0, 1.4):
+            for i, distance in reversed(list(enumerate(distances))):
+                with BytesIO() as payload:
+                    Image.new("RGB", (7, 5), (10 * i, int(16 * aperture), 87)).save(payload, format="PNG")
+                    archive.writestr(f"data/abc123_1/image_ap_{aperture:.2f}_fd_{distance:.2f}.png", payload.getvalue())
         with BytesIO() as payload:
             Image.new("RGB", (7, 5), (120, 84, 9)).save(payload, format="PNG")
             archive.writestr("data/abc123_1/image_all_in_focus.png", payload.getvalue())
@@ -54,17 +55,22 @@ def test_catalog_and_views_load_infinigen_on_demand(tmp_path):
     assert SceneCatalog(root, lock=lock).scene_ids == catalog.scene_ids
     with pytest.raises(ValueError, match="Unknown or undownloaded datasets"):
         SceneCatalog(root, datasets="D04")
-    scene, = map(catalog.scene, catalog.scene_ids)
-    assert len(scene.frame_ids) == 9 and len(scene.reference_ids) == 1
-    assert [catalog.frame(frame_id).metadata["focus_distance_m"] for frame_id in scene.frame_ids] == list(distances)
+    scene, stopped_down = map(catalog.scene, catalog.scene_ids)
+    for stack, aperture in ((scene, 1.4), (stopped_down, 4.0)):
+        assert len(stack.frame_ids) == 9 and len(stack.reference_ids) == 1
+        frames = [catalog.frame(frame_id).metadata for frame_id in stack.frame_ids]
+        assert [frame["focus_distance_m"] for frame in frames] == list(distances)
+        assert {frame["aperture_f_number"] for frame in frames} == {aperture}
+    assert scene.metadata["leakage_group_id"] == stopped_down.metadata["leakage_group_id"]
+    assert catalog.frame(scene.reference_ids[0]).source_sha256 == catalog.frame(stopped_down.reference_ids[0]).source_sha256
     assert not catalog.quarantine["D29"]
-    windows = FrameWindowDataset(catalog)
+    windows = FrameWindowDataset(catalog, scene_ids=[scene.id])
     assert len(windows) == 2 and windows[-1]["frame_ids"] == scene.frame_ids[1:]
     with pytest.raises(IndexError):
         windows[2]
     with pytest.raises(ValueError, match="positive"):
         FrameWindowDataset(catalog, stride=0)
-    pairs = pickle.loads(pickle.dumps(FusionPairDataset(catalog, output="tiff")))
+    pairs = pickle.loads(pickle.dumps(FusionPairDataset(catalog, scene_ids=[scene.id], output="tiff")))
     assert len(pairs) == 8 and pairs[-1]["frame_ids"] == scene.frame_ids[-2:]
     assert not (root / "standardized").exists() and not (root / ".bokehforge").exists()
 

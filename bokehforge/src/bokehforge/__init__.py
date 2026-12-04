@@ -4,7 +4,11 @@ from importlib import import_module
 
 _exports = {
     "DATASET_ALL": ".data.datasets",
+    "DATASET_BLB": ".data.datasets",
     "DATASET_INFINIGEN_DEFOCUS": ".data.datasets",
+    "DATASET_MICROSPLAT": ".data.datasets",
+    "DATASET_PROCEDURAL": ".data.datasets",
+    "DATASET_ZEDD": ".data.datasets",
     "Batch": ".data.datasets",
     "Dataset": ".data.datasets",
     "DecodedFrame": ".data.lazy",
