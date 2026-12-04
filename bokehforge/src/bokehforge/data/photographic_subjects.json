@@ -1,0 +1,147 @@
+{
+  "beaded_earrings_mesh": {
+    "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/main/glbs/000-143/90b33723bddf46358428ea16275d666c.glb",
+    "sha256": "69caf314806e922a1393f6e73c9a23832488c0ed6cff3e5d14f3f0346dfeb820",
+    "size": 8071764,
+    "source": "https://sketchfab.com/models/90b33723bddf46358428ea16275d666c",
+    "extent_m": [
+      0.046,
+      0.065
+    ],
+    "rotation_deg": [
+      90,
+      0,
+      0
+    ]
+  },
+  "blue_drop_earring": {
+    "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/main/glbs/000-093/0c1cf840c0fc44a7af2b567d129530f1.glb",
+    "sha256": "6578f27c15fb56380a71e80d8769a3e7c444221696fd447bd58880588b3509b8",
+    "size": 899680,
+    "source": "https://sketchfab.com/models/0c1cf840c0fc44a7af2b567d129530f1",
+    "extent_m": [
+      0.037,
+      0.058
+    ],
+    "rotation_deg": [
+      90,
+      0,
+      0
+    ]
+  },
+  "diamond_ring_mesh": {
+    "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/main/glbs/000-103/abf0b05fab4d4ab69de1dba36e39ed49.glb",
+    "sha256": "810bdd30d31bdbb12e7307af8c60e9598ff041a8961ed3909ddc4761064bfefd",
+    "size": 15473824,
+    "source": "https://sketchfab.com/models/abf0b05fab4d4ab69de1dba36e39ed49",
+    "extent_m": [
+      0.019,
+      0.024
+    ],
+    "rotation_deg": [
+      70,
+      0,
+      0
+    ]
+  },
+  "flight_feather_mesh": {
+    "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/main/glbs/000-000/90e9f8ae197b4cf5843f6a4b4494e375.glb",
+    "sha256": "247a3cbee80c2b941c22e97b220f6c75c2d10621f42da680f1f6d06c35a246a5",
+    "size": 3474248,
+    "source": "https://sketchfab.com/models/90e9f8ae197b4cf5843f6a4b4494e375",
+    "extent_m": [
+      0.095,
+      0.155
+    ],
+    "rotation_deg": [
+      86,
+      0,
+      0
+    ]
+  },
+  "fly_agaric_scan": {
+    "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/main/glbs/000-157/46a74e2eddb64b0ea5283c09c8704178.glb",
+    "sha256": "b5532cc67dcc8e973519027780f1c653e158f19ff876b7c81d8c20fc84d8c608",
+    "size": 4602028,
+    "source": "https://sketchfab.com/models/46a74e2eddb64b0ea5283c09c8704178",
+    "extent_m": [
+      0.055,
+      0.125
+    ]
+  },
+  "hercules_beetle_scan": {
+    "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/main/glbs/000-115/a6f2a6fe7a3c4d19831f1bd79d664dcc.glb",
+    "sha256": "168b7e39b29b269eab740818d2f6b339a66f1b51113eb02f5b90ccca8730ac4e",
+    "size": 2956616,
+    "source": "https://sketchfab.com/models/a6f2a6fe7a3c4d19831f1bd79d664dcc",
+    "extent_m": [
+      0.048,
+      0.065
+    ]
+  },
+  "lime_butterfly_scan": {
+    "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/main/glbs/000-061/078da6e1f86c4d2ca874e3f4381becb8.glb",
+    "sha256": "58ba24b8fc6924a797dad353d7d39d3803bd5b92a3dbe4799ee17398944fb1c0",
+    "size": 999852,
+    "source": "https://sketchfab.com/models/078da6e1f86c4d2ca874e3f4381becb8",
+    "extent_m": [
+      0.072,
+      0.095
+    ]
+  },
+  "porcini_scan": {
+    "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/main/glbs/000-056/158cfa9cb5064e2886ebc6270c5c1528.glb",
+    "sha256": "d9a9eb1a55aa360342a84f2baab35d947b3545c65f125aebec48251b1f46ed3c",
+    "size": 2256104,
+    "source": "https://sketchfab.com/models/158cfa9cb5064e2886ebc6270c5c1528",
+    "extent_m": [
+      0.048,
+      0.1
+    ]
+  },
+  "potato_beetle_scan": {
+    "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/main/glbs/000-040/4c23e2622a8749979f49ad1632cab94d.glb",
+    "sha256": "b431c4b8365bcb5bb580ac3bc0073b8e1b69692afb1f2df5fcc2873be65d0b08",
+    "size": 9362980,
+    "source": "https://sketchfab.com/models/4c23e2622a8749979f49ad1632cab94d",
+    "extent_m": [
+      0.0085,
+      0.012
+    ]
+  },
+  "tiger_beetle_scan": {
+    "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/main/glbs/000-089/b13a625c2e3b4b6aa26a27711a0cac39.glb",
+    "sha256": "35ce64b8fea1a1ca811c010141126cb77b09e15be56e10f5d25687f04225910f",
+    "size": 10934208,
+    "source": "https://sketchfab.com/models/b13a625c2e3b4b6aa26a27711a0cac39",
+    "extent_m": [
+      0.012,
+      0.017
+    ]
+  },
+  "woodland_mushroom_scan": {
+    "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/main/glbs/000-090/ade09b61de8b4a7d9e850b710d3eb151.glb",
+    "sha256": "6efbee0671965b1f2693b06477830b40e41fbc6cc617225a6be6961d5ad5cbe5",
+    "size": 3135816,
+    "source": "https://sketchfab.com/models/ade09b61de8b4a7d9e850b710d3eb151",
+    "extent_m": [
+      0.032,
+      0.077
+    ]
+  },
+  "disc3d_beetle_scan": {
+    "url": "https://data.disc3d.org/secure-media/optimized-model/2313/2313-preview.glb",
+    "sha256": "0f6254932060484690bfb66d8c567fcb8cd61497781577afffa3c96261a17710",
+    "size": 14397140,
+    "source": "https://data.disc3d.org/datasets/4450/3d-viewer/",
+    "extent_m": [
+      0.017,
+      0.025
+    ],
+    "rotation_deg": [
+      -75,
+      0,
+      0
+    ]
+  }
+}

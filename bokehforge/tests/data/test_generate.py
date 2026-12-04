@@ -8,6 +8,7 @@ import tifffile
 
 from bokehforge import DATASET_PROCEDURAL, FusionPairDataset, SceneCatalog, load_dataset
 from bokehforge.data import generate
+from bokehforge.data._photo_assets import _exports
 
 
 def test_materialized_generation_feeds_read_only_loaders(tmp_path, monkeypatch):
@@ -27,22 +28,25 @@ def test_materialized_generation_feeds_read_only_loaders(tmp_path, monkeypatch):
         directory = request.parent / "frames" / scene
         directory.mkdir(parents=True)
         files = []
-        for index, filename in enumerate(("frame_00000.exr", "frame_00001.exr", "reference.exr")):
-            (directory / filename).write_bytes(imagecodecs.exr_encode(expected + index))
+        for index, filename in enumerate(("frame_00000.exr", "frame_00001.exr", "reference.exr", "depth.npy")):
+            if filename == "depth.npy":
+                np.save(directory / filename, expected[:, :, 0])
+            else:
+                (directory / filename).write_bytes(imagecodecs.exr_encode(expected + index))
             meta = {"path": f"{scene}/{filename}", "scene_id": scene,
                     "source_family": spec["scenes"][scene]["source_family"]}
             if filename.startswith("frame"):
                 files.append({**meta, "role": "frame", "focus_distance_m": 0.12 + 0.01 * index,
                               "aperture_f_number": 4.0})
             else:
-                files.append({**meta, "role": "reference"})
+                files.append({**meta, "role": "depth" if filename == "depth.npy" else "reference"})
         (request.parent / "rendered.json").write_text(json.dumps(
             {"files": files, "scenes": {scene: {"capture_mode": "fixed camera"}}},
         ))
 
     monkeypatch.setattr(generate, "_render", render)
     monkeypatch.setattr(generate.shutil, "which", lambda executable: executable)
-    monkeypatch.setattr(generate, "prepare_assets", lambda cache, scenarios, out: {})
+    monkeypatch.setattr(generate, "prepare_assets", lambda cache, scenes, width, out: (scenes, {}))
     args = ["--root", str(root), "--scenario", "tabletop", "--width", "96", "--samples", "4"]
     assert generate.main(args) == 0
     before = set(root.rglob("*"))
@@ -53,6 +57,7 @@ def test_materialized_generation_feeds_read_only_loaders(tmp_path, monkeypatch):
     assert len(rendered) == 1 and before == set(root.rglob("*"))
     assert scene.metadata["capture"]["capture_mode"] == "fixed camera"
     assert scene.metadata["reference_type"] == "rendered_all_in_focus"
+    assert len(scene.reference_ids) == 1 and not catalog.quarantine[DATASET_PROCEDURAL]
     assert [catalog.frame(f).metadata["focus_distance_m"] for f in scene.frame_ids] == [0.12, 0.13]
     assert np.array_equal(sample.frames[0], expected)
     assert np.array_equal(sample.reference, expected + 2)
@@ -80,10 +85,13 @@ def test_materialized_generation_feeds_read_only_loaders(tmp_path, monkeypatch):
 
 def test_seed_ranges_append_and_skip_published_scenes(tmp_path, monkeypatch):
     batches = []
+    resolutions = []
 
     def render(_executable, _threads, request, _log, _out):
-        scenes = json.loads(request.read_text())["scenes"]
+        spec = json.loads(request.read_text())
+        scenes = spec["scenes"]
         batches.append({entry["seed"] for entry in scenes.values()})
+        resolutions.append((spec["width"], spec["height"], spec["max_frames"]))
         files = []
         for scene in scenes:
             member = f"{scene}/reference.exr"
@@ -95,10 +103,23 @@ def test_seed_ranges_append_and_skip_published_scenes(tmp_path, monkeypatch):
 
     monkeypatch.setattr(generate, "_render", render)
     monkeypatch.setattr(generate.shutil, "which", lambda executable: executable)
-    monkeypatch.setattr(generate, "prepare_assets", lambda cache, scenarios, out: {})
+    monkeypatch.setattr(generate, "prepare_assets", lambda cache, scenes, width, out: (scenes, {}))
     args = ["--root", str(tmp_path), "--width", "96"]
     assert generate.main([*args, "--seed", "400", "--count", "13"]) == 0
     assert generate.main([*args, "--seed", "409", "--count", "6"]) == 0
     assert batches == [set(range(400, 412)), {412}, {413, 414}]
     assert generate.main([*args, "--seed", "400", "--count", "15"]) == 0
     assert len(batches) == 3
+    assert resolutions == [(96, 54, None)] * 3
+    assert generate.main(["--root", str(tmp_path), "--seed", "400"]) == 0
+    assert resolutions[-1] == (3840, 2160, None)
+
+
+def test_poly_haven_material_accepts_colorway_exports():
+    def export(name):
+        return {"2k": {"jpg": {"url": f"https://cdn.polyhaven.com/{name}.jpg"}}}
+
+    maps = {"col_2": export("cool"), "col_1": export("warm"), "nor_gl": export("normal"), "Rough": export("rough")}
+    paths, files = _exports(maps, "surface", "textile", "4k")
+    assert paths == {"color": "warm.jpg", "normal": "normal.jpg", "roughness": "rough.jpg"}
+    assert set(files) == set(paths.values())

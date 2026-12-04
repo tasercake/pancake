@@ -1,12 +1,28 @@
 {
   "landscape": {
     "space": "outdoors",
-    "subjects": ["boulder_01", "coast_land_rocks_03", "coast_rocks_02", "namaqualand_boulder_03", "namaqualand_boulder_05", "rock_07", "rock_09", "rock_moss_set_02"],
+    "subjects": ["boulder_01", "namaqualand_boulder_03", "namaqualand_boulder_05", "rock_07", "rock_09", "rock_moss_set_02"],
     "props": ["grass_bermuda_01", "grass_medium_01", "grass_medium_02", "dry_branches_medium_01", "bark_debris_01", "namaqualand_stones_01", "moss_01"],
     "backdrops": ["namaqualand_cliff_01", "coastal_cliff_02", "tree_small_02", "pine_sapling_medium", "tree_stump_01"],
     "vegetation": ["grass_bermuda_01", "grass_medium_01", "grass_medium_02", "wild_rooibos_bush", "moss_01"],
     "litter": ["dry_branches_medium_01", "bark_debris_01", "namaqualand_stones_01", "rock_moss_set_02"],
     "surfaces": ["rocky_terrain_02", "leafy_grass", "coast_sand_rocks_02", "forest_ground_05"],
+    "themes": [
+      {
+        "theme": "Rocky woodland",
+        "subjects": ["boulder_01", "rock_07", "rock_09", "rock_moss_set_02"],
+        "backdrops": ["tree_small_02", "pine_sapling_medium", "tree_stump_01"],
+        "surfaces": ["leafy_grass", "forest_ground_05"],
+        "discover": {"surfaces": ["Ground & Terrain/Forest Floor/Forest Soil"]}
+      },
+      {
+        "theme": "Coastal boulders",
+        "subjects": ["namaqualand_boulder_03", "namaqualand_boulder_05", "boulder_01"],
+        "backdrops": ["namaqualand_cliff_01", "coastal_cliff_02"],
+        "vegetation": ["grass_bermuda_01", "grass_medium_01", "wild_rooibos_bush"],
+        "surfaces": ["rocky_terrain_02", "coast_sand_rocks_02"]
+      }
+    ],
     "lights": ["kloppenheim_02_puresky", "kloppenheim_05_puresky", "overcast_soil_puresky"],
     "cameras": ["wide", "wide-crop", "normal"]
   },
@@ -17,7 +33,21 @@
     "props": ["side_table_01", "side_table_tall_01", "wooden_stool_01", "potted_plant_01", "potted_plant_04", "coffee_table_round_01", "painted_wooden_stool"],
     "details": ["decorative_book_set_01", "brass_vase_02", "ceramic_vase_02", "desk_lamp_arm_01"],
     "surfaces": ["brown_planks_05", "brown_planks_07", "concrete_floor_02"],
-    "lights": ["kiara_interior", "kloppenheim_02_puresky", "overcast_soil_puresky"],
+    "lights": ["kiara_interior", "overcast_soil_puresky", "photo_studio_loft_hall"],
+    "themes": [
+      {
+        "theme": "Reading corner",
+        "subjects": ["ArmChair_01", "chinese_armchair", "Rockingchair_01", "GreenChair_01", "sofa_02"],
+        "details": ["decorative_book_set_01", "desk_lamp_arm_01"],
+        "discover": {"props": ["Furniture/Tables/Side Tables"]}
+      },
+      {
+        "theme": "Collected furniture",
+        "subjects": ["painted_wooden_sofa", "wooden_bookshelf_worn", "vintage_cabinet_01"],
+        "details": ["brass_vase_02", "ceramic_vase_02"],
+        "discover": {"surfaces": ["Wood/Boards & Planks/Finished & Varnished"]}
+      }
+    ],
     "cameras": ["wide", "wide-crop", "normal", "phone"]
   },
   "tabletop": {
@@ -32,6 +62,7 @@
     ],
     "surfaces": ["wood_table_001", "wood_table_large", "marble_01"],
     "lights": ["kiara_interior", "studio_small_03", "studio_small_08", "photo_studio_loft_hall"],
+    "discover": {"props": ["Food & Kitchen/Tableware/Plates & Bowls"]},
     "cameras": ["phone", "normal", "short-tele", "crop-normal"]
   },
   "studio-product": {
@@ -46,6 +77,7 @@
     ],
     "surfaces": ["concrete_floor_painted", "wood_table_large", "marble_01", "fabric_leather_02"],
     "lights": ["studio_small_03", "studio_small_08", "brown_photostudio_03", "photo_studio_loft_hall"],
+    "discover": {"surfaces": ["Wood/Veneer/Oak Veneer", "Stone/Marble/Marble Slabs"]},
     "cameras": ["short-tele", "crop-normal", "normal", "macro"]
   },
   "field-macro": {
@@ -56,7 +88,8 @@
     "litter": ["bark_debris_01", "namaqualand_stones_01", "dry_branches_medium_01"],
     "surfaces": ["forest_ground_04", "forest_ground_06", "brown_mud_leaves_01", "leafy_grass"],
     "lights": ["forest_grove", "overcast_soil_puresky", "kloppenheim_02_puresky", "kloppenheim_05_puresky"],
-    "cameras": ["macro", "crop-tele", "short-tele"]
+    "discover": {"subjects": ["Nature/Plants/Wildflowers", "Nature/Plants/Ferns"]},
+    "cameras": ["macro", "crop-macro", "rail-crop"]
   },
   "rail-macro": {
     "space": "studio",
@@ -72,6 +105,74 @@
     "props": ["combination_wrench", "flathead_screwdriver", "wooden_hammer_01", "measuring_tape_01", "binder_notebook", "clipboard", "metal_toolbox"],
     "surfaces": ["wood_table_large", "wood_table_worn", "concrete_floor_01"],
     "lights": ["kiara_interior", "photo_studio_loft_hall", "brown_photostudio_03"],
+    "discover": {"props": ["Tools & Equipment/Hand Tools/Pliers & Grippers", "Tools & Equipment/Hand Tools/Wrenches"]},
     "cameras": ["normal", "crop-normal", "short-tele", "macro"]
+  },
+  "insects": {
+    "space": "ground",
+    "stage": "woodland",
+    "subjects": ["tiger_beetle_scan", "hercules_beetle_scan", "lime_butterfly_scan", "potato_beetle_scan", "disc3d_beetle_scan"],
+    "props": ["bark_debris_01", "moss_01", "dry_branches_medium_01", "namaqualand_stones_01"],
+    "vegetation": ["moss_01", "grass_bermuda_01"],
+    "litter": ["bark_debris_01", "namaqualand_stones_01"],
+    "surfaces": ["bark_brown_01", "moss_wood", "knotted_pine_bark"],
+    "lights": ["forest_grove", "overcast_soil_puresky", "kloppenheim_05_puresky"],
+    "discover": {"surfaces": ["Wood/Bark/Fissured Bark", "Wood/Bark/Furrowed Bark"]},
+    "cameras": ["macro", "crop-macro", "rail-crop"]
+  },
+  "fungi": {
+    "space": "ground",
+    "stage": "woodland",
+    "cluster": true,
+    "subjects": ["fly_agaric_scan", "porcini_scan", "woodland_mushroom_scan"],
+    "props": ["bark_debris_01", "moss_01", "rock_moss_set_02", "dry_branches_medium_01", "fern_02"],
+    "vegetation": ["moss_01", "grass_bermuda_01"],
+    "litter": ["bark_debris_01", "namaqualand_stones_01"],
+    "surfaces": ["forest_ground_04", "forest_ground_06", "brown_mud_leaves_01", "moss_wood"],
+    "lights": ["forest_grove", "overcast_soil_puresky", "kloppenheim_02_puresky"],
+    "discover": {"surfaces": ["Ground & Terrain/Forest Floor/Forest Soil", "Ground & Terrain/Forest Floor/Mulch"]},
+    "cameras": ["crop-macro", "macro", "rail"]
+  },
+  "textiles": {
+    "space": "studio",
+    "stage": "textile",
+    "subjects": ["procedural:cloth"],
+    "props": ["procedural:button", "procedural:thread", "carved_wooden_plate"],
+    "surfaces": ["american_walnut_veneer", "wood_table_worn", "dark_wood"],
+    "fabrics": ["denim_fabric", "crepe_satin", "floral_jacquard", "velour_velvet", "gingham_check"],
+    "lights": ["studio_small_03", "brown_photostudio_03", "photo_studio_loft_hall"],
+    "discover": {
+      "fabrics": ["Textiles & Leather/Denim", "Textiles & Leather/Woven/Plaid & Check", "Textiles & Leather/Patterned & Jacquard"]
+    },
+    "cameras": ["crop-macro", "macro", "rail-crop"]
+  },
+  "electronics": {
+    "space": "table",
+    "stage": "workbench",
+    "subjects": ["circuit_board", "classic_laptop", "vintage_video_camera"],
+    "props": ["procedural:screw", "flathead_screwdriver", "pliers", "binder_notebook", "procedural:wire"],
+    "surfaces": ["wood_table_worn", "black_walnut_veneer_01", "fabric_leather_02"],
+    "lights": ["studio_small_08", "kiara_interior", "brown_photostudio_03"],
+    "discover": {"props": ["Tools & Equipment/Hand Tools/Pliers & Grippers"]},
+    "cameras": ["crop-macro", "macro", "rail-crop"]
+  },
+  "jewelry": {
+    "space": "studio",
+    "stage": "display",
+    "subjects": ["diamond_ring_mesh", "blue_drop_earring", "beaded_earrings_mesh", "procedural:ring"],
+    "props": ["procedural:ring", "procedural:stud"],
+    "surfaces": ["velour_velvet", "black_oak_veneer", "marble_01"],
+    "fabrics": ["velour_velvet", "fabric_leather_02", "crepe_satin"],
+    "lights": ["studio_small_03", "studio_small_08", "brown_photostudio_03"],
+    "cameras": ["crop-macro", "macro", "rail"]
+  },
+  "feathers": {
+    "space": "studio",
+    "stage": "natural-history",
+    "subjects": ["procedural:feather", "flight_feather_mesh"],
+    "props": ["procedural:feather", "bark_debris_01", "moss_01"],
+    "surfaces": ["dark_wood", "fabric_leather_02", "wood_table_worn"],
+    "lights": ["studio_small_03", "studio_small_08", "photo_studio_loft_hall"],
+    "cameras": ["crop-macro", "macro", "rail-crop"]
   }
 }

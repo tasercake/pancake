@@ -47,15 +47,19 @@ Install Blender with Cycles and run `data generate` from the BokehForge project.
 
 ```sh
 uv run --frozen bokehforge data generate
-uv run --frozen bokehforge data generate --seed 42 --count 100 --width 1280
+uv run --frozen bokehforge data generate --scenario insects --scenario jewelry --seed 42 --count 10 --width 480
 uv run --frozen bokehforge review --dataset procedural
 ```
 
-Each seed samples a subject and arranges compatible scanned props around it, then chooses the support material, lighting, and camera. The seven contexts span outdoor scenes, furnished interiors, tabletop food, studio products, botany, axial macro, and workshops. Restrict the draw with repeatable `--scenario` arguments. `--count` renders consecutive seeds, so a scene can be regenerated on its own with its seed and the same options.
+Each seed selects a subject, compatible props, support, material, lighting, and camera. Contexts cover outdoor scenes, interiors, tabletop food, studio products, flowers and foliage, workshops, insects, fungi, textiles, electronics, jewelry, and feathers. Repeat `--scenario` to restrict the draw. `--count` renders consecutive seeds, so a scene can be regenerated on its own with the same seed, asset cache, and options.
 
-The generator caches Poly Haven models, PBR maps, and photographed HDR panoramas in the data folder on the first run. Use `--asset-cache` to share the cache across data roots. Blender selects an available Cycles GPU by default. Select `--device cpu` for CPU-only rendering or `--device gpu` to require a GPU. Use `--samples`, `--width`, and `--max-frames` to control render cost.
+The generator queries Poly Haven catalogs for models and materials that fit the scene, then downloads the chosen assets and HDR panoramas. It also fetches selected models from Objaverse and DISC3D. Textiles include scanned fabric with modeled folds and stitches. Feather variants include geometry for the shaft, barbs, and fine filaments. Use `--asset-cache` to share assets and the catalog snapshots across data roots.
 
-Cycles samples the camera aperture at each focus setting and renders an all-in-focus reference at the middle pose. Actual scene depths determine the bracket. In a rail sweep the lens focus stays fixed and the camera moves along its optical axis. The rail bracket follows the visible specimen. The catalog stores the lens, sensor, aperture, focus distances, rail positions, and asset choices. Completed sweeps use half-float linear EXRs under `raw/procedural`. The loader exposes float32 arrays and optional canonical TIFF bytes. Completed scenes are reusable when you resume a batch.
+Renders default to **3840 × 2160**. Set `--width 480` for a 480 × 270 preview, or set `--height` to choose another aspect ratio. Blender selects an available Cycles GPU. Use `--device cpu` to render on CPU or `--device gpu` to require a GPU. `--samples` sets the focal-frame sample ceiling.
+
+Cycles renders a sharp reference with depth of field and motion blur disabled. Its full-resolution camera-space Z pass records the first visible surface at each pixel. The generator brackets the nearest and farthest visible depths, adds distant focus when the HDRI is visible, and chooses enough slices to keep modeled defocus within one output pixel. Wider apertures, higher resolutions, and greater depth spans can require many slices at 4K. `--max-frames` is an optional render budget. A scene that exceeds the budget reports how many slices it needs and is left unpublished.
+
+On a rail the reference camera uses the forwardmost pose. The lens stays at one focus setting while the slice cameras move back, keeping the reference field inside the frame. Scenes that see the infinite background use fixed-camera focus sweeps. The catalog stores lens and sensor settings, depth range, aperture, focus distances, rail offsets, and asset sources. Each scene stores half-float linear RGB EXRs and a float32 `depth.npy` sidecar under `raw/procedural`. Its pixels align with the reference and sky is represented as infinity. Stackroom and the streaming loader read the completed frames and reference. Commands resume from already published scenes.
 
 ### Curate an evaluation set
 
@@ -67,7 +71,7 @@ Cycles samples the camera aperture at each focus setting and renders an all-in-f
 
 Infinigen and ProcTHOR demonstrate how geometric and semantic placement constraints produce varied, coherent scenes. We use support and clearance constraints with a library of scanned assets. Infinigen's published optimized examples include several minutes of geometry generation per full outdoor scene on one CPU, so the pilot reuses meshes and textures and spends render time on the focal sweep. [Infinigen Nature](https://arxiv.org/abs/2306.09310), [Infinigen Indoors](https://arxiv.org/abs/2406.11824), [Infinigen performance](https://infinigen.cs.princeton.edu/docs/latest/OptimizedImplementations.html), [ProcTHOR](https://arxiv.org/abs/2206.06994)
 
-Poly Haven supplies photographed PBR materials and HDR panoramas for relighting. BlenderProc demonstrates configurable Blender-based scene assembly and rendering, and Infinigen Defocus shows how to produce matched physically rendered focal frames and a sharp target. BokehForge uses Cycles persistent render data to reuse geometry across each sweep. [Poly Haven standards](https://docs.polyhaven.com/technical-standards/textures), [BlenderProc2](https://joss.theoj.org/papers/10.21105/joss.04901), [Infinigen Defocus](https://arxiv.org/html/2603.26658v2#A2), [Cycles performance](https://docs.blender.org/manual/en/latest/render/cycles/render_settings/performance.html)
+Poly Haven supplies photographed PBR maps and HDR panoramas. Objaverse and DISC3D provide specimen and jewelry geometry. Infinigen Defocus shows how to render focal frames and a matching sharp target. The sweep planner uses the perspective aperture and focal-plane geometry implemented in Cycles. [Poly Haven standards](https://docs.polyhaven.com/technical-standards/textures), [Objaverse](https://objaverse.allenai.org/docs/objaverse-1.0/), [DISC3D](https://data.disc3d.org/), [Infinigen Defocus](https://arxiv.org/html/2603.26658v2#A2), [Cycles camera implementation](https://github.com/blender/blender/blob/main/intern/cycles/kernel/camera/camera.h)
 
 ## Read data from Python
 

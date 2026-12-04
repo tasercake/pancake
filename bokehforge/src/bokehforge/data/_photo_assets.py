@@ -1,95 +1,192 @@
-"""Fetch the Poly Haven models, scanned materials, and HDRIs used by Blender."""
+"""Select compatible scene ingredients and fetch the assets Blender will use."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 from pathlib import Path
-from threading import Lock
+from random import Random
 
 import requests
 
 from ._files import safe_path
 from .download import acquire, save_json, session
 
-LIBRARY = Path(__file__).with_name("photographic_assets.json")
-CONTEXTS = json.loads(LIBRARY.read_text(encoding="utf-8"))
-API = "https://api.polyhaven.com/files"
+DIRECTORY = Path(__file__).parent
+CONTEXTS = json.loads((DIRECTORY / "photographic_assets.json").read_text(encoding="utf-8"))
+SPECIMENS = json.loads((DIRECTORY / "photographic_subjects.json").read_text(encoding="utf-8"))
+POLY_HAVEN = "https://api.polyhaven.com"
+MODEL_FIELDS = ("props", "details", "backdrops", "vegetation", "litter")
 NATIVE_MODELS = {
     "wine_bottles_01", "magnifying_glass_01", "circuit_board", "celandine_01", "fern_02",
     "anthurium_botany_01", "calathea_orbifolia_01", "grass_bermuda_01", "grass_medium_01", "grass_medium_02",
+    "dandelion_01", "moss_01",
 }
 
 
-def _exports(metadata, kind, name):
+def _client():
+    client = session()
+    client.headers["User-Agent"] = "BokehForge photographer scene generator (https://github.com/tasercake/pancake)"
+    return client
+
+
+def _catalogs(cache):
+    catalogs = {}
+    with _client() as client:
+        for kind, asset_type in (("model", "models"), ("surface", "textures"), ("light", "hdris")):
+            index = cache / f"polyhaven-{asset_type}.json"
+            if not index.is_file():
+                response = client.get(f"{POLY_HAVEN}/assets", params={"t": asset_type}, timeout=(15, 45))
+                response.raise_for_status()
+                save_json(index, response.json())
+            catalogs[kind] = json.loads(index.read_text())
+    return catalogs
+
+
+def _candidates(style, field, catalog):
+    prefixes = tuple(style.get("discover", {}).get(field, ()))
+    discovered = {name for name, entry in catalog.items()
+                  if entry.get("category", "").startswith(prefixes)
+                  and min(entry.get("max_resolution", (0, 0))) >= 2048}
+    return sorted(set(style.get(field, ())) | discovered)
+
+
+def _select(spec, catalogs):
+    """Resolve a seed to a subject, a compatible palette and a bounded prop pool."""
+    rng = Random(f"BokehForge scene ingredients {spec['seed']} {spec['scenario']}")
+    base = CONTEXTS[spec["scenario"]]
+    theme = rng.choice(base.get("themes", ({},)))
+    style = {**base, **theme}
+    models, materials, lighting = (catalogs[kind] for kind in ("model", "surface", "light"))
+    subject = rng.choice(_candidates(style, "subjects", models))
+    surface = rng.choice(_candidates(style, "surfaces", materials))
+    light = rng.choice(_candidates(style, "lights", lighting))
+    props = next((group["props"] for group in style.get("prop_groups", ()) if subject in group["subjects"]), None)
+    if props is None:
+        props = _candidates(style, "props", models)
+    props = sorted(set(props) - {subject})
+    selected = {name: list(style.get(name, ())) for name in MODEL_FIELDS if name != "props"}
+    selected["props"] = rng.sample(props, min(len(props), style.get("prop_pool", 7)))
+    if selected["backdrops"]:
+        group = selected["backdrops"]
+        selected["backdrops"] = rng.sample(group, min(len(group), 2))
+    return {
+        **selected, "subject": subject, "surface": surface, "light": light,
+        "wall": rng.choice(style["walls"]) if style.get("walls") else None,
+        "fabric": rng.choice(_candidates(style, "fabrics", materials)) if "fabrics" in style else None,
+        "space": style["space"], "cameras": style["cameras"], "stage": style.get("stage"),
+        "cluster": style.get("cluster", False),
+        "theme": style.get("theme", spec["scenario"]),
+    }
+
+
+def _resolution(data, quality):
+    preferred = ("4k", "2k", "1k") if quality == "4k" else ("2k", "1k")
+    for resolution in preferred:
+        if resolution in data:
+            return data[resolution]
+    raise ValueError(f"No supported export at {quality} or below")
+
+
+def _exports(metadata, kind, name, quality):
     if kind == "model":
-        fmt = "blend" if name in NATIVE_MODELS or "gltf" not in metadata else "gltf"
-        data = metadata[fmt]
-        export = (data.get("2k") or data["1k"])[fmt]
+        # Some glTF exports refer to JPEG base color despite declaring alpha.
+        # The native exports keep separate masks and the original shaders.
+        native = name in NATIVE_MODELS or ("Alpha" in metadata and "blend" in metadata)
+        fmt = "blend" if native or "gltf" not in metadata else "gltf"
+        export = _resolution(metadata[fmt], quality)[fmt]
         filename = Path(export["url"]).name
         return {"asset": filename}, {filename: export, **export.get("include", {})}
     if kind == "light":
-        data = metadata["hdri"]
-        formats = (data.get("4k") if name.endswith("_puresky") else None) or data["2k"]
+        formats = _resolution(metadata["hdri"], "4k" if name.endswith("_puresky") else "2k")
         export = formats["exr"]
         filename = Path(export["url"]).name
         return {"asset": filename}, {filename: export}
 
     paths, files = {}, {}
-    for role, key in (("color", "Diffuse"), ("normal", "nor_gl"), ("roughness", "Rough")):
-        formats = metadata[key].get("2k") or metadata[key]["1k"]
-        export = formats.get("jpg") or formats.get("png") or formats["exr"]
+    color = "Diffuse" if "Diffuse" in metadata else next((key for key in sorted(metadata) if key.startswith("col_")),
+                                                        "Diffuse")
+    channels = (("color", color), ("normal", "nor_gl"), ("roughness", "Rough"), ("height", "Displacement"))
+    for role, key in channels:
+        if key not in metadata and role == "height":
+            continue
+        formats = _resolution(metadata[key], quality)
+        if role == "height":
+            export = formats.get("png") or formats.get("exr") or formats["jpg"]
+        else:
+            export = formats.get("jpg") or formats.get("png") or formats["exr"]
         filename = Path(export["url"]).name
         paths[role] = filename
         files[filename] = export
     return paths, files
 
 
-def _fetch_asset(cache, kind, name):
-    directory = cache / kind / name
+def _index(directory):
     index = directory / "files.json"
-    if index.exists():
-        existing = json.loads(index.read_text())
+    if index.is_file():
+        cached = json.loads(index.read_text())
         if all((file := safe_path(directory, path)).is_file() and file.stat().st_size == size
-               for path, size in existing["sizes"].items()):
-            return {role: str(directory / path) for role, path in existing["paths"].items()}
+               for path, size in cached["sizes"].items()):
+            return {role: str(safe_path(directory, path)) for role, path in cached["paths"].items()}
 
-    client = session()
-    client.headers["User-Agent"] = "BokehForge photographer scene generator (https://github.com/tasercake/pancake)"
-    with client:
-        response = client.get(f"{API}/{name}", timeout=(15, 45))
-        response.raise_for_status()
-        paths, files = _exports(response.json(), kind, name)
+
+def _fetch_asset(cache, kind, name, quality):
+    specimen = SPECIMENS.get(name)
+    directory = cache / kind / name / (quality if kind != "light" and specimen is None else "original")
+    directories = [directory]
+    if kind == "light" or (kind == "model" and specimen is None and quality == "2k"):
+        directories.append(directory.parent)
+    for candidate in directories:
+        cached = _index(candidate)
+        if cached and (name not in NATIVE_MODELS or cached["asset"].endswith(".blend")):
+            return cached
+    with _client() as client:
+        if specimen:
+            filename = Path(specimen["url"]).name
+            paths, files = {"asset": filename}, {filename: specimen}
+        else:
+            response = client.get(f"{POLY_HAVEN}/files/{name}", timeout=(15, 45))
+            response.raise_for_status()
+            paths, files = _exports(response.json(), kind, name, quality)
         for relative, file in files.items():
             acquire(client, safe_path(directory, relative), {**file, "path": relative}, 0, 3)
-    save_json(index, {"paths": paths, "sizes": {path: file["size"] for path, file in files.items()}})
-    return {role: str(directory / path) for role, path in paths.items()}
+    save_json(directory / "files.json", {"paths": paths, "sizes": {p: f["size"] for p, f in files.items()}})
+    return {role: str(safe_path(directory, path)) for role, path in paths.items()}
 
 
-def prepare_assets(cache, contexts, out):
-    """Download each required input once and return absolute paths for Blender."""
-    work = {
-        (kind, asset)
-        for context in contexts
-        for kind, fields in (("model", ("subjects", "props", "details", "backdrops", "vegetation", "litter")),
-                             ("surface", ("surfaces", "walls")), ("light", ("lights",)))
-        for field in fields
-        for asset in CONTEXTS[context].get(field, ())
-    }
-    print(f"Preparing {len(work)} Poly Haven models, materials, and lights", file=out, flush=True)
-    lock = Lock()
-    done = 0
+def prepare_assets(cache, scenes, width, out):
+    catalogs = _catalogs(cache)
+    styles = {scene: _select(spec, catalogs) for scene, spec in scenes.items()}
+    work = set()
+    for style in styles.values():
+        models = [style["subject"], *(name for field in MODEL_FIELDS for name in style[field])]
+        work.update(("model", name) for name in models if not name.startswith("procedural:"))
+        work.update(("surface", style[key]) for key in ("surface", "wall", "fabric") if style[key] is not None)
+        work.add(("light", style["light"]))
 
-    def prepare(item):
-        nonlocal done
-        kind, name = item
+    quality = "4k" if width >= 1920 else "2k"
+    print(f"Preparing {len(work)} selected models, materials, and lights", file=out, flush=True)
+
+    def prepare(kind, name):
         try:
-            files = _fetch_asset(cache, kind, name)
-        except (KeyError, OSError, RuntimeError, requests.RequestException) as exc:
-            raise RuntimeError(f"Could not prepare Poly Haven {kind} {name}: {exc}") from exc
-        with lock:
-            done += 1
-            if done % 12 == 0 or done == len(work):
-                print(f"Poly Haven inputs ready {done}/{len(work)}", file=out, flush=True)
+            files = _fetch_asset(cache, kind, name, quality)
+        except (KeyError, OSError, RuntimeError, ValueError, requests.RequestException) as exc:
+            raise RuntimeError(f"Could not prepare {kind} {name}: {exc}") from exc
+        if name in SPECIMENS:
+            files.update({key: value for key, value in SPECIMENS[name].items() if key not in {"url", "size", "sha256"}})
+        else:
+            metadata = catalogs[kind].get(name, {})
+            files["source"] = f"https://polyhaven.com/a/{name}"
+            files["category"] = metadata.get("category", "")
+            dimensions = (metadata.get("dimensions") or [])[:2]
+            if kind == "surface" and len(dimensions) == 2 and min(dimensions) > 0:
+                files["tile_m"] = [mm / 1000 for mm in dimensions]
         return name, files
 
+    paths = {}
     with ThreadPoolExecutor(max_workers=5) as pool:
-        return dict(pool.map(prepare, sorted(work)))
+        jobs = [pool.submit(prepare, *item) for item in sorted(work)]
+        for i, job in enumerate(as_completed(jobs), 1):
+            name, files = job.result()
+            paths[name] = files
+            if i % 12 == 0 or i == len(jobs):
+                print(f"Assets ready {i}/{len(jobs)}", file=out, flush=True)
+    return styles, paths

@@ -29,7 +29,7 @@ def _render(executable, threads, request, blender_log, out):
         try:
             for line in process.stdout:
                 log.write(line)
-                if line.startswith(("Rendering scene ", "Rendered ")):
+                if line.startswith(("Rendering scene ", "Rendered ", "Cannot render ")):
                     out.write(line)
                     out.flush()
         except BaseException:
@@ -62,7 +62,8 @@ def _publish(raw, stage, source, previous, expected):
     return snapshot
 
 
-def generate_dataset(root, *, scenarios, seed, count, width, samples, max_frames, blender, threads, device, asset_cache):
+def generate_dataset(root, *, scenarios, seed, count, width, height, samples, max_frames, blender, threads, device,
+                     asset_cache):
     source = next(item for item in read_config(DEFAULT_CONFIG)["datasets"] if item["id"] == DATASET_PROCEDURAL)
     raw = safe_path(root / "raw", DATASET_PROCEDURAL)
     wanted = {}
@@ -70,7 +71,7 @@ def generate_dataset(root, *, scenarios, seed, count, width, samples, max_frames
     for scene_seed in range(seed, seed + count):
         scenario = Random(f"BokehForge photographic context {scene_seed}").choice(scenarios)
         family = f"photo/{scenario}/{scene_seed}"
-        scene = f"{family}/w{width}-s{samples}-f{max_frames}"
+        scene = f"{family}/w{width}h{height}-s{samples}"
         wanted[scene] = {"scenario": scenario, "seed": scene_seed, "source_family": family}
     with data_run(root, "generate") as (out, _):
         manifest = raw / "download-manifest.json"
@@ -92,18 +93,19 @@ def generate_dataset(root, *, scenarios, seed, count, width, samples, max_frames
         if executable is None:
             raise FileNotFoundError(f"Blender executable '{blender}' was not found. Install Blender or pass --blender.")
         raw.mkdir(parents=True, exist_ok=True)
-        selected = {entry["scenario"] for entry in wanted.values()}
         with exclusive(asset_cache, "assets.lock"):
-            assets = prepare_assets(asset_cache, selected, out)
-        settings = {"width": width, "samples": samples, "max_frames": max_frames, "device": device,
-                    "assets": assets, "styles": {name: CONTEXTS[name] for name in selected}}
+            styles, assets = prepare_assets(asset_cache, wanted, width, out)
+        settings = {"width": width, "height": height, "samples": samples, "max_frames": max_frames, "device": device,
+                    "assets": assets}
         print(f"Rendering {len(wanted)} focus stacks", file=out, flush=True)
-        for batch in batched(wanted.items(), 12):
+        batch_size = 1 if max(width, height) >= 1920 else 12
+        for batch in batched(wanted.items(), batch_size):
             with TemporaryDirectory(prefix="render-", dir=root / METADATA / "work") as temporary:
                 stage = Path(temporary)
                 request = stage / "request.json"
                 scenes = dict(batch)
-                save_json(request, {**settings, "scenes": scenes})
+                save_json(request, {**settings, "scenes": scenes,
+                                    "styles": {name: styles[name] for name in scenes}})
                 _render(executable, threads, request, root / METADATA / "logs" / "generate-blender.log", out)
                 previous = _publish(raw, stage, source, previous, set(scenes))
             print(f"Published {len(batch)} focus stacks in {raw}", file=out, flush=True)
@@ -117,9 +119,10 @@ def main(argv=None):
                         help="Limit the random scene to these contexts, repeatable")
     parser.add_argument("--seed", type=int, default=0, help="First scene seed (default: %(default)s)")
     parser.add_argument("--count", type=int, default=1, help="Render this many consecutive seeds (default: %(default)s)")
-    parser.add_argument("--width", type=int, default=960, help="Image width in pixels (default: %(default)s)")
+    parser.add_argument("--width", type=int, default=3840, help="Image width in pixels (default: %(default)s)")
+    parser.add_argument("--height", type=int, help="Image height in pixels (default: 16:9, or 2160 at 4K)")
     parser.add_argument("--samples", type=int, default=40, help="Cycles samples per pixel (default: %(default)s)")
-    parser.add_argument("--max-frames", type=int, default=12, help="Frame limit per sweep (default: %(default)s)")
+    parser.add_argument("--max-frames", type=int, help="Abort if a new sweep requires more slices than this limit")
     parser.add_argument("--device", choices=("auto", "gpu", "cpu"), default="auto", help="Cycles compute device")
     parser.add_argument("--asset-cache", type=Path, help="Poly Haven cache (default: inside the dataset directory)")
     parser.add_argument("--threads", type=int, help="Blender render threads (default: Blender's automatic setting)")
@@ -127,10 +130,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if min(args.count, args.samples) < 1 or (args.threads is not None and args.threads < 1):
         parser.error("--count, --samples, and --threads must be positive")
-    if args.width < 16 or args.max_frames < 3:
-        parser.error("--width must be at least 16 and --max-frames must be at least 3")
+    height = args.height if args.height is not None else round(args.width * 9 / 16)
+    if min(args.width, height) < 16 or (args.max_frames is not None and args.max_frames < 2):
+        parser.error("image dimensions must be at least 16 and --max-frames must be at least 2")
     root = args.root.expanduser().resolve() if args.root is not None else data_root()
     asset_cache = args.asset_cache.expanduser().resolve() if args.asset_cache else root / METADATA / "photo-assets"
     return generate_dataset(root, scenarios=args.scenarios or CONTEXTS, seed=args.seed, count=args.count,
-                            width=args.width, samples=args.samples, max_frames=args.max_frames, blender=args.blender,
+                            width=args.width, height=height, samples=args.samples, max_frames=args.max_frames,
+                            blender=args.blender,
                             threads=args.threads, device=args.device, asset_cache=asset_cache)
