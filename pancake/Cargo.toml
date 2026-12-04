@@ -13,13 +13,13 @@ categories = ["multimedia::images"]
 publish = false
 
 [workspace]
-members = [".", "crates/pancake-cli", "crates/pancake-gui"]
+members = [".", "crates/pancake-cli", "crates/pancake-gui", "crates/pancake-web"]
 exclude = ["vendor/*"]
 resolver = "3"
 
 [dependencies]
 bytemuck = "=1.25.2"
-cubecl = { version = "=0.11.4", default-features = false, features = ["std", "stdlib", "cpu", "wgpu"] }
+cubecl = { version = "=0.11.4", default-features = false, features = ["std", "stdlib", "wgpu"] }
 glob = "=0.3.4"
 image = { version = "=0.25.10", default-features = false, features = ["bmp", "png", "tiff", "exr", "jpeg"] }
 png = "=0.18.1"
@@ -30,6 +30,15 @@ serde_json = "=1.0.154"
 tempfile = "=3.27.0"
 tiff = "=0.11.3"
 wgpu.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+cubecl = { version = "=0.11.4", default-features = false, features = ["cpu"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+getrandom = { version = "=0.4.3", features = ["wasm_js"] }
+uuid = { version = "=1.29.3", features = ["js"] }
+web-time = "=1.1.0"
+wgpu = { workspace = true, features = ["webgpu"] }
 
 [workspace.dependencies]
 wgpu = { version = "=30.0.2", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
@@ -44,6 +53,7 @@ cubecl-spirv = { path = "vendor/cubecl-spirv-0.11.4" }
 spin_on = { path = "vendor/spin_on-0.1.1" }
 rowan = { path = "vendor/rowan-0.17.0" }
 oneshot = { path = "vendor/oneshot-0.2.1" }
+rawler = { path = "vendor/rawler-0.8.0" }
 
 [lints]
 workspace = true

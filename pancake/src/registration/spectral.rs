@@ -16,7 +16,7 @@ const SPECTRUM_LIMIT: usize = 128;
 /// # Errors
 ///
 /// Returns a failed device readback or a malformed transform buffer error.
-pub(super) fn phase_peak(
+pub(super) async fn phase_peak(
     client: &Client,
     reference: &TensorHandle,
     source: &TensorHandle,
@@ -45,7 +45,7 @@ pub(super) fn phase_peak(
         side,
     );
     let inverse = transform(client, phase, side, complex, &twiddles, true);
-    let samples = read(client, inverse, complex)?;
+    let samples = read(client, inverse, complex).await?;
     dominant_peak(&samples, side, extent)
 }
 

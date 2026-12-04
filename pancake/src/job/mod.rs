@@ -1,29 +1,45 @@
 //! Shared stack execution, lifecycle, and publication for both frontends.
 
+#[cfg(target_family = "wasm")]
+mod browser;
+#[cfg(not(target_family = "wasm"))]
 mod events;
 mod lifecycle;
 mod registration;
 mod stream;
+#[cfg(not(target_family = "wasm"))]
 mod worker;
 
 use std::fmt::{self, Display};
+#[cfg(not(target_family = "wasm"))]
 use std::path::PathBuf;
 
-use crate::config::{DevicePreference, JobConfig, JobSettings};
-use crate::image_io::{RgbImage, decode, prepare_export};
+use crate::config::JobSettings;
+use crate::image_io::RgbImage;
 use crate::registration::{Affine, Bounds};
-use crate::runtime::{Backend, RuntimeOverride, SelectedRuntime, select_runtime};
+use crate::runtime::Backend;
+#[cfg(not(target_family = "wasm"))]
+use crate::{
+    config::{DevicePreference, JobConfig},
+    image_io::{decode, prepare_export},
+    runtime::{RuntimeOverride, SelectedRuntime, select_runtime},
+};
 
+#[cfg(target_family = "wasm")]
+pub use browser::run_browser;
 pub use lifecycle::{Generation, JobControl, JobSnapshot, JobState, Stage, Stop};
+#[cfg(not(target_family = "wasm"))]
 pub use worker::StackWorker;
 
 /// Default logical working-data cap for one full stack.
 ///
 /// A full stack can hold a registration batch and fusion statistics at once;
 /// the smaller primitive budget does not describe those combined resources.
+#[cfg(not(target_family = "wasm"))]
 const JOB_WORKING_BYTES: usize = 4 * 1024 * 1024 * 1024;
 
 /// Invocation settings shared by synchronous and background execution.
+#[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Debug)]
 pub struct Options {
     /// Total checked logical working-data budget for one request.
@@ -36,6 +52,7 @@ pub struct Options {
     pub events_path: Option<PathBuf>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Default for Options {
     /// Leave normal device policy enabled and observation disabled.
     fn default() -> Self {
@@ -48,6 +65,7 @@ impl Default for Options {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Options {
     /// Read application-level runtime and diagnostics environment variables.
     ///
@@ -78,7 +96,11 @@ pub struct StackResult {
     /// Full-precision output in its actual cropped or uncropped canvas.
     image: RgbImage,
     /// Ordered original sources and validated settings for this result.
+    #[cfg(not(target_family = "wasm"))]
     config: JobConfig,
+    /// Validated settings for an in-memory browser stack.
+    #[cfg(target_family = "wasm")]
+    settings: JobSettings,
     /// Full first-frame coordinate space.
     canvas: Bounds,
     /// Exact rectangle used for the returned image.
@@ -103,6 +125,7 @@ impl StackResult {
     }
 
     /// Read the ordered originals used in the job.
+    #[cfg(not(target_family = "wasm"))]
     #[must_use]
     pub fn sources(&self) -> &[PathBuf] {
         self.config.inputs()
@@ -111,7 +134,10 @@ impl StackResult {
     /// Read the validated settings used by this job.
     #[must_use]
     pub const fn settings(&self) -> &JobSettings {
-        self.config.settings()
+        #[cfg(not(target_family = "wasm"))]
+        return self.config.settings();
+        #[cfg(target_family = "wasm")]
+        return &self.settings;
     }
 
     /// Access the uncropped first-frame coordinate system.
@@ -223,6 +249,7 @@ impl From<Stop> for JobError {
 /// # Errors
 ///
 /// Returns a source, runtime, numerical or export error.
+#[cfg(not(target_family = "wasm"))]
 pub fn run(
     config: JobConfig,
     options: &Options,
@@ -241,6 +268,7 @@ pub fn run(
 /// # Errors
 ///
 /// Returns cancellation or a validation, source, runtime or output error.
+#[cfg(not(target_family = "wasm"))]
 pub fn run_controlled(
     config: JobConfig,
     options: &Options,
@@ -248,7 +276,14 @@ pub fn run_controlled(
     progress: impl FnMut(JobSnapshot),
 ) -> Result<StackResult, JobError> {
     control.claim(config.inputs().len())?;
-    let outcome = execute(config, options, control, progress);
+    settle(control, execute(config, options, control, progress))
+}
+
+/// Deliver the final lifecycle notification before returning the outcome.
+///
+/// # Errors
+/// Returns a lifecycle or execution error.
+fn settle<T>(control: &JobControl, outcome: Result<T, JobError>) -> Result<T, JobError> {
     match &outcome {
         Ok(_) => control.finish(true)?,
         Err(JobError::Cancelled) => control.settle_cancelled()?,
@@ -262,6 +297,7 @@ pub fn run_controlled(
 /// # Errors
 ///
 /// Returns cancellation or a decode, compute, configuration, or output error.
+#[cfg(not(target_family = "wasm"))]
 fn execute(
     config: JobConfig,
     options: &Options,
@@ -276,14 +312,25 @@ fn execute(
     let first = decode(initial)?;
     control.checkpoint(Stage::Prepare)?;
     let runtime = choose_runtime(config.settings(), options)?;
-    let product = stream::process(
-        &config,
+    let mut frames = stream::Frames {
+        count: config.inputs().len(),
+        load: async |index: usize| {
+            let path = config
+                .inputs()
+                .get(index)
+                .ok_or("stack input index out of range")?;
+            decode(path)
+        },
+    };
+    let product = cubecl::future::block_on(stream::process(
+        config.settings(),
+        &mut frames,
         first,
         &runtime,
         options.working_bytes,
         control,
         progress,
-    )?;
+    ))?;
     runtime.synchronize().map_err(|error| error.to_string())?;
 
     let settings = *config.settings();
@@ -331,6 +378,7 @@ fn execute(
 /// # Errors
 ///
 /// Returns a runtime setup or selection error.
+#[cfg(not(target_family = "wasm"))]
 fn choose_runtime(settings: &JobSettings, options: &Options) -> Result<SelectedRuntime, String> {
     if settings.device != DevicePreference::Cpu
         && settings.gpu_id.is_none()

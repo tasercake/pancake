@@ -81,13 +81,14 @@ pub(super) fn elementwise(client: &Client, count: usize) -> (CubeCount, CubeDim)
 /// Copy one completed device tensor and validate the full f32 readback.
 /// # Errors
 /// Returns a runtime, wrong-size or nonfinite result error.
-pub(super) fn read_image(
+pub(super) async fn read_image(
     client: &Client,
     tensor: TensorHandle,
     expected_samples: usize,
 ) -> Result<Vec<f32>, String> {
     let buffers = client
-        .read_tensor(vec![tensor.into_copy_descriptor()])
+        .read_tensor_async(vec![tensor.into_copy_descriptor()])
+        .await
         .map_err(|error| error.to_string())?;
     let [bytes] = buffers.as_slice() else {
         return Err("device returned the wrong number of image buffers".to_owned());

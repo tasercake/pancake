@@ -110,13 +110,19 @@ case $gate in
             cargo doc --locked --workspace --all-features --no-deps --document-private-items
         fi
         shellcheck --source-path=SCRIPTDIR --external-sources \
-            scripts/bootstrap.sh scripts/check.sh scripts/test-guardrails.sh \
+            scripts/bootstrap.sh scripts/build-web.sh scripts/check.sh scripts/test-guardrails.sh \
             scripts/install-actionlint.sh scripts/ci-linux-native-deps.sh \
             scripts/macos-release-linker.sh .githooks/*
         actionlint "$root/../.github/workflows/pancake.yml" "$root/../.github/workflows/pancake-assurance.yml"
         # GitHub supports this permission; actionlint 1.7.12 predates it.
         actionlint -ignore '^unknown permission scope "copilot-requests"\.' \
             "$root/../.github/workflows/pancake-release.yml"
+        ;;
+    web-lint)
+        dependency_policy
+        CLIPPY_CONF_DIR="$root/target/dependency-policy/clippy" \
+            cargo clippy --locked -p pancake -p pancake-web --lib \
+                --target wasm32-unknown-unknown -- -D warnings
         ;;
     test | test-cpu | test-gui | test-release | test-full | gpu)
         require_tool cargo-nextest

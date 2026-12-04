@@ -6,8 +6,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-/// Maximum unique source files in a job.
-pub(super) const MAX_INPUT_COUNT: u32 = 4096;
+use super::MAX_INPUT_COUNT;
 
 /// Maximum number of explicit paths and scanned directory entries in a job.
 const MAX_INPUT_ENTRIES: usize = 16_384;

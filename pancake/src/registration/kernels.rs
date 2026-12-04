@@ -32,6 +32,20 @@ pub fn warp(
     output: Bounds,
     working_budget: usize,
 ) -> Result<Vec<f32>, String> {
+    cubecl::future::block_on(warp_async(device, frame, transform, output, working_budget))
+}
+
+/// Sample one reference-space crop and await its device output tiles.
+///
+/// # Errors
+/// Returns invalid coordinates, a resource limit, or a readback failure.
+pub async fn warp_async(
+    device: &cubecl::Device,
+    frame: Frame<'_>,
+    transform: Affine,
+    output: Bounds,
+    working_budget: usize,
+) -> Result<Vec<f32>, String> {
     let expected = output.extent.samples()?;
     let tile = expected.min(WARP_TILE);
     check_budget(frame.samples.len(), expected, tile, working_budget)?;
@@ -61,7 +75,7 @@ pub fn warp(
             output.width(),
             start,
         );
-        output_samples.extend(read(&client, result, count)?);
+        output_samples.extend(read(&client, result, count).await?);
     }
     let _frame = Frame::new(output.width(), output.height(), &output_samples)?;
     Ok(output_samples)
@@ -95,13 +109,14 @@ fn upload(client: &Client, data: &[f32]) -> TensorHandle {
 /// # Errors
 ///
 /// Returns a device error or malformed readback error.
-pub(super) fn read(
+pub(super) async fn read(
     client: &Client,
     handle: TensorHandle,
     count: usize,
 ) -> Result<Vec<f32>, String> {
     let buffers = client
-        .read_tensor(vec![handle.into_copy_descriptor()])
+        .read_tensor_async(vec![handle.into_copy_descriptor()])
+        .await
         .map_err(|error| error.to_string())?;
     let mut result = Vec::with_capacity(count);
     for bytes in buffers {
@@ -119,7 +134,11 @@ pub(super) fn read(
 /// # Errors
 ///
 /// Returns a budget, shape or readback error.
-pub(super) fn make_luma(
+#[expect(
+    clippy::future_not_send,
+    reason = "The optional retained tensor is local to the calling stream"
+)]
+pub(super) async fn make_luma(
     device: &cubecl::Device,
     frame: Frame<'_>,
     dimensions: Extent,
@@ -148,7 +167,7 @@ pub(super) fn make_luma(
         scale_x,
         scale_y,
     );
-    let pixels = read(&client, output, count)?;
+    let pixels = read(&client, output, count).await?;
     Ok((pixels, resident))
 }
 
@@ -186,8 +205,8 @@ impl Pair {
     /// # Errors
     ///
     /// Returns an error for failed FFT readback or a malformed correlation surface.
-    pub(super) fn spectral_seed(&self) -> Result<Option<[f32; 2]>, String> {
-        super::spectral::phase_peak(&self.client, &self.reference, &self.source, self.extent)
+    pub(super) async fn spectral_seed(&self) -> Result<Option<[f32; 2]>, String> {
+        super::spectral::phase_peak(&self.client, &self.reference, &self.source, self.extent).await
     }
 
     /// Evaluate correlation for a small batch of candidate maps.
@@ -195,8 +214,12 @@ impl Pair {
     /// # Errors
     ///
     /// Returns an error for oversized score buffers or failed GPU readback.
-    pub(super) fn correlation(&self, maps: &[Affine], stride: u16) -> Result<Vec<f32>, String> {
-        self.correlate(&self.source, maps, stride)
+    pub(super) async fn correlation(
+        &self,
+        maps: &[Affine],
+        stride: u16,
+    ) -> Result<Vec<f32>, String> {
+        self.correlate(&self.source, maps, stride).await
     }
 
     /// Evaluate how closely a displaced reference repeats its original texture.
@@ -204,12 +227,12 @@ impl Pair {
     /// # Errors
     ///
     /// Returns an error for oversized score buffers or failed device readback.
-    pub(super) fn reference_correlation(
+    pub(super) async fn reference_correlation(
         &self,
         maps: &[Affine],
         stride: u16,
     ) -> Result<Vec<f32>, String> {
-        self.correlate(&self.reference, maps, stride)
+        self.correlate(&self.reference, maps, stride).await
     }
 
     /// Use the same sample grid and moment reduction for both kinds of candidate.
@@ -221,7 +244,7 @@ impl Pair {
         clippy::arithmetic_side_effects,
         reason = "the fixed fractional border cannot consume an axis and stride is 1, 2, or 4"
     )]
-    fn correlate(
+    async fn correlate(
         &self,
         moving: &TensorHandle,
         maps: &[Affine],
@@ -273,7 +296,7 @@ impl Pair {
             metadata.into_arg(),
             output.clone().into_arg(),
         );
-        let moments = read(&self.client, output, output_count)?;
+        let moments = read(&self.client, output, output_count).await?;
         let sample_count = u32::try_from(samples).map_err(|error| error.to_string())?;
         let per_candidate = blocks
             .checked_mul(MOMENTS)

@@ -5,6 +5,9 @@ use std::str::FromStr;
 
 mod paths;
 
+/// Maximum unique source frames in one stack.
+pub(crate) const MAX_INPUT_COUNT: u32 = 4096;
+
 #[cfg(test)]
 mod tests;
 
@@ -244,11 +247,10 @@ impl JobSettings {
                 self.max_scale_step
             ));
         }
-        if self.slab_size == 1 || self.slab_size > paths::MAX_INPUT_COUNT {
+        if self.slab_size == 1 || self.slab_size > MAX_INPUT_COUNT {
             return Err(format!(
                 "--slab-size must be 0 or between 2 and {}; got {}",
-                paths::MAX_INPUT_COUNT,
-                self.slab_size
+                MAX_INPUT_COUNT, self.slab_size
             ));
         }
         if self.slab_overlap > 0 && self.slab_overlap >= self.slab_size {

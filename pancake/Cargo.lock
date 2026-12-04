@@ -5541,6 +5541,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "cubecl",
+ "getrandom 0.4.3",
  "glob",
  "image",
  "png",
@@ -5550,6 +5551,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tiff",
+ "uuid",
+ "web-time",
  "wgpu",
 ]
 
@@ -5582,6 +5585,20 @@ dependencies = [
  "spin_on",
  "tempfile",
  "x11rb",
+]
+
+[[package]]
+name = "pancake-web"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "js-sys",
+ "pancake",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -6227,8 +6244,6 @@ dependencies = [
 [[package]]
 name = "rawler"
 version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51cb9d46a5b34946878eb236d1180adec0806eee260738ce299517b083a232e8"
 dependencies = [
  "backtrace",
  "bitstream-io",
@@ -6254,6 +6269,7 @@ dependencies = [
  "thiserror 2.0.21",
  "toml 0.8.23",
  "uuid",
+ "web-time",
  "weezl",
  "zerocopy",
 ]

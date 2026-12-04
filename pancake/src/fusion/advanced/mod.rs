@@ -131,13 +131,17 @@ impl AdvancedAccumulator {
     /// # Errors
     /// Returns a shape, nonfinite-sample, arithmetic or runtime completion error.
     pub fn add_frame(&mut self, rgb: &[f32]) -> Result<(), String> {
-        self.add_normalized_frame(rgb, None)
+        cubecl::future::block_on(self.add_normalized_frame(rgb, None))
     }
 
     /// Add host samples or reuse a resident frame from a validated source image.
     /// # Errors
     /// Returns a sample, device ownership, layout, or runtime completion error.
-    pub(crate) fn add_normalized_frame(
+    #[expect(
+        clippy::future_not_send,
+        reason = "The original upload belongs to the calling compute stream"
+    )]
+    pub(crate) async fn add_normalized_frame(
         &mut self,
         rgb: &[f32],
         resident: Option<ResidentRgb>,
@@ -151,7 +155,7 @@ impl AdvancedAccumulator {
             self.grid.validate(rgb)?;
             upload(&self.client, rgb)
         };
-        let result = self.submit_frame(image);
+        let result = self.submit_frame(image).await;
         if let Err(error) = &result {
             self.failure = Some(error.clone());
         }
@@ -162,7 +166,7 @@ impl AdvancedAccumulator {
     ///
     /// # Errors
     /// Returns resource, submission or completed-kernel errors.
-    fn submit_frame(&mut self, mut image: TensorHandle) -> Result<(), String> {
+    async fn submit_frame(&mut self, mut image: TensorHandle) -> Result<(), String> {
         let first = self.frames == 0;
         let mut weights = weights::weights(
             &self.client,
@@ -203,7 +207,9 @@ impl AdvancedAccumulator {
             .iter()
             .flat_map(Level::outputs)
             .chain(self.batch_sum.iter().map(|sum| &sum.handle));
-        cubecl::future::block_on(self.client.sync_buffers(outputs))
+        self.client
+            .sync_buffers(outputs)
+            .await
             .map_err(|error| error.to_string())
     }
 
@@ -211,7 +217,15 @@ impl AdvancedAccumulator {
     ///
     /// # Errors
     /// Returns a runtime or numerical error, or an error for an empty stream.
-    pub fn finish(mut self) -> Result<Vec<f32>, String> {
+    pub fn finish(self) -> Result<Vec<f32>, String> {
+        cubecl::future::block_on(self.finish_async())
+    }
+
+    /// Reconstruct and await the output in its original geometry.
+    ///
+    /// # Errors
+    /// Returns an empty-stream, numerical, or device readback failure.
+    pub(crate) async fn finish_async(mut self) -> Result<Vec<f32>, String> {
         if let Some(error) = self.failure.take() {
             return Err(error);
         }
@@ -237,7 +251,7 @@ impl AdvancedAccumulator {
             }
             self.reconstruct()?
         };
-        read_image(&self.client, output, self.grid.samples)
+        read_image(&self.client, output, self.grid.samples).await
     }
 
     /// Keep the partial batch exactly as influential as each set of four.

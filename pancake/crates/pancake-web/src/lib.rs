@@ -1,0 +1,7 @@
+//! Browser worker bindings for Pancake's local stacking engine.
+
+#[cfg(target_family = "wasm")]
+mod worker;
+
+#[cfg(target_family = "wasm")]
+pub use worker::preview_file;

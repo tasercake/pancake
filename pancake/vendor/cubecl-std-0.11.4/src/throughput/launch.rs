@@ -1,5 +1,8 @@
+#[cfg(not(target_family = "wasm"))]
 use cubecl_core::ir::ElemType;
-use cubecl_runtime::{client::Client, server::CubeDim};
+#[cfg(not(target_family = "wasm"))]
+use cubecl_runtime::client::Client;
+use cubecl_runtime::server::CubeDim;
 
 /// Independent cube positions each CPU worker interleaves, so a compute
 /// pass pipelines past instruction latency instead of serializing on one
@@ -8,10 +11,12 @@ use cubecl_runtime::{client::Client, server::CubeDim};
 /// time-calibrated, and nothing about the launch scales with it. Memory
 /// probes with blocked addressing pin their own count back to one (see
 /// [`MemoryProbe::new`](crate::throughput::memory_probe::MemoryProbe::new)).
+#[cfg(not(target_family = "wasm"))]
 const CPU_CHAIN_DEPTH: usize = 64;
 
 /// Units a GPU probe asks for. A wider cube measures no faster, and makes the
 /// memory probes report several times the bus rate.
+#[cfg(not(target_family = "wasm"))]
 const PROBE_UNITS_PER_CUBE: u32 = 256;
 
 /// Hardware execution parameters for launching a compute kernel.
@@ -28,6 +33,7 @@ pub struct LaunchConfig {
     pub plane_size: usize,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl LaunchConfig {
     /// The launch a probe of `dtype` is issued in on this device.
     pub(super) fn for_device(client: &Client, dtype: ElemType) -> Self {

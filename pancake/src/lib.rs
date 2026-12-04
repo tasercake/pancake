@@ -3,6 +3,10 @@
 use cubecl::prelude::*;
 use cubecl::std::tensor::TensorHandle;
 
+// Select browser entropy for the pinned compute dependency graph.
+#[cfg(target_family = "wasm")]
+use {getrandom as _, uuid as _};
+
 /// Shared GPU resource API for Slint rendering and `CubeCL` compute.
 pub use wgpu;
 
@@ -166,6 +170,26 @@ pub fn row_variance_u16(
     pixels: &[u16],
     max_working_bytes: usize,
 ) -> Result<Vec<f32>, String> {
+    cubecl::future::block_on(row_variance_u16_async(
+        device,
+        width,
+        height,
+        pixels,
+        max_working_bytes,
+    ))
+}
+
+/// Run the shared variance kernel and await the checked device samples.
+///
+/// # Errors
+/// Returns a shape, budget, or readback failure.
+pub(crate) async fn row_variance_u16_async(
+    device: &cubecl::Device,
+    width: usize,
+    height: usize,
+    pixels: &[u16],
+    max_working_bytes: usize,
+) -> Result<Vec<f32>, String> {
     let elements = validate_shape(width, height, pixels.len())?;
     validate_working_budget(elements, 22, max_working_bytes)?;
     let client = device.client();
@@ -186,7 +210,11 @@ pub fn row_variance_u16(
         output.clone().into_arg(),
         width,
     );
-    finish_variances(client.read_tensor(vec![output.into_copy_descriptor()]))
+    finish_variances(
+        client
+            .read_tensor_async(vec![output.into_copy_descriptor()])
+            .await,
+    )
 }
 
 /// Check logical working bytes before allocating or initializing a device.

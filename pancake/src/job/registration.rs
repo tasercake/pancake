@@ -1,12 +1,13 @@
 //! Bounded reference tracking while originals stream through one at a time.
 
-use crate::config::{AlignmentMode, AlignmentReference, JobConfig};
-use crate::image_io::{RgbImage, decode};
+use crate::config::{AlignmentMode, AlignmentReference, JobSettings};
+use crate::image_io::RgbImage;
 use crate::registration::{
-    Affine, Bounds, Frame, Model, ResidentRgb, Thumbnail, estimate_pair, frame_thumbnail, warp,
+    Affine, Bounds, Frame, Model, ResidentRgb, Thumbnail, estimate_pair_async, frame_thumbnail,
+    warp_async,
 };
 
-use super::{JobControl, JobError, Stage};
+use super::{JobControl, JobError, Stage, stream::Frames};
 
 /// Expected geometry of one registered source.
 #[derive(Clone, Copy, Debug)]
@@ -16,6 +17,7 @@ pub(super) struct SourceMap {
     /// Reference-to-source map in the original raster's pixel coordinates.
     pub(super) original: Affine,
     /// Local map before compounding previous-reference steps.
+    #[cfg(not(target_family = "wasm"))]
     pub(super) sequential: Affine,
 }
 
@@ -50,15 +52,19 @@ impl Alignment {
     /// # Errors
     ///
     /// Returns cancellation, dimension, decode or compute errors.
-    pub(super) fn new(
+    #[expect(
+        clippy::future_not_send,
+        reason = "The source decoder and GPU work belong to the job owner"
+    )]
+    pub(super) async fn new(
         device: &cubecl::Device,
-        config: &JobConfig,
+        settings: &JobSettings,
+        frames: &mut Frames<impl AsyncFnMut(usize) -> Result<RgbImage, String>>,
         canvas: Bounds,
         scale_factor: u32,
         budget: usize,
         control: &JobControl,
     ) -> Result<Self, JobError> {
-        let settings = config.settings();
         let model = match settings.alignment {
             AlignmentMode::Off => None,
             AlignmentMode::Translation => Some(Model::Translation),
@@ -69,25 +75,18 @@ impl Alignment {
         };
         let reference = settings.alignment_reference;
         let anchor = if reference == AlignmentReference::Middle && model.is_some() {
-            config
-                .inputs()
-                .len()
-                .checked_div(2)
-                .ok_or("invalid middle reference")?
+            frames.count / 2
         } else {
             0
         };
         let proxy = if anchor == 0 {
             None
         } else {
-            let path = config
-                .inputs()
-                .get(anchor)
-                .ok_or("invalid middle reference")?;
             control.checkpoint(Stage::Decode)?;
-            let image = decode(path)?;
+            let image = (frames.load)(anchor).await?;
             control.checkpoint(Stage::Register)?;
-            let (proxy, _) = make_proxy(device, &image, canvas, scale_factor, budget, false)?;
+            let (proxy, _) =
+                make_proxy(device, &image, canvas, scale_factor, budget, false).await?;
             Some(proxy)
         };
         Ok(Self {
@@ -100,7 +99,7 @@ impl Alignment {
             max_precision: settings.max_precision,
             scale_factor,
             accumulated: Affine::IDENTITY,
-            transforms: Vec::with_capacity(config.inputs().len()),
+            transforms: Vec::with_capacity(frames.count),
         })
     }
 
@@ -109,7 +108,11 @@ impl Alignment {
     /// # Errors
     ///
     /// Returns cancellation, invalid source geometry, or compute failure.
-    pub(super) fn normalize(
+    #[expect(
+        clippy::future_not_send,
+        reason = "The decoded source and any resident upload stay on the calling stream"
+    )]
+    pub(super) async fn normalize(
         &mut self,
         device: &cubecl::Device,
         index: usize,
@@ -127,14 +130,16 @@ impl Alignment {
             if index != self.transforms.len() {
                 return Err("registration inputs were not presented in order".into());
             }
-            let (new, resident) = self.estimate(
-                device,
-                index,
-                &image,
-                budget,
-                control,
-                retain_input && matching_canvas,
-            )?;
+            let (new, resident) = self
+                .estimate(
+                    device,
+                    index,
+                    &image,
+                    budget,
+                    control,
+                    retain_input && matching_canvas,
+                )
+                .await?;
             self.transforms.push(new);
             (new, resident)
         };
@@ -144,15 +149,16 @@ impl Alignment {
         drop(resident);
         control.checkpoint(Stage::Register)?;
         let samples = if self.model.is_some() {
-            warp(device, frame(&image)?, map.original, self.canvas, budget)?
+            warp_async(device, frame(&image)?, map.original, self.canvas, budget).await?
         } else {
-            crate::fusion::resize(
+            crate::fusion::resize_async(
                 device,
                 [image.width(), image.height()],
                 [self.canvas.width(), self.canvas.height()],
                 image.samples(),
                 budget,
-            )?
+            )
+            .await?
         };
         Ok((samples, None))
     }
@@ -162,7 +168,11 @@ impl Alignment {
     /// # Errors
     ///
     /// Returns malformed geometry or device errors.
-    fn estimate(
+    #[expect(
+        clippy::future_not_send,
+        reason = "The resident registration input stays on the calling stream"
+    )]
+    async fn estimate(
         &mut self,
         device: &cubecl::Device,
         index: usize,
@@ -171,6 +181,7 @@ impl Alignment {
         control: &JobControl,
         retain_input: bool,
     ) -> Result<(SourceMap, Option<ResidentRgb>), JobError> {
+        #[cfg(not(target_family = "wasm"))]
         let mut sequential = Affine::IDENTITY;
         let mut common = Affine::IDENTITY;
         let mut resident = None;
@@ -183,7 +194,8 @@ impl Alignment {
                     self.scale_factor,
                     budget,
                     retain_input,
-                )?;
+                )
+                .await?;
                 self.proxy = Some(proxy);
                 resident = input;
             } else if index != self.anchor {
@@ -194,24 +206,29 @@ impl Alignment {
                     self.scale_factor,
                     budget,
                     retain_input,
-                )?;
+                )
+                .await?;
                 resident = input;
                 let reference = self
                     .proxy
                     .as_ref()
                     .ok_or("registration reference missing")?;
                 control.checkpoint(Stage::Register)?;
-                let relative = estimate_pair(
+                let relative = estimate_pair_async(
                     device,
                     reference,
                     &source,
                     model,
                     self.max_scale_step,
                     self.max_precision,
-                )?
+                )
+                .await?
                 .transform;
                 if self.reference == AlignmentReference::Previous {
-                    sequential = relative;
+                    #[cfg(not(target_family = "wasm"))]
+                    {
+                        sequential = relative;
+                    }
                     common = relative.compose(self.accumulated)?;
                     self.proxy = Some(source);
                 } else {
@@ -219,6 +236,7 @@ impl Alignment {
                 }
             }
         }
+        #[cfg(not(target_family = "wasm"))]
         if self.reference != AlignmentReference::Previous && index != 0 {
             sequential = common.compose(self.accumulated.inverse()?)?;
         }
@@ -231,6 +249,7 @@ impl Alignment {
             SourceMap {
                 common,
                 original,
+                #[cfg(not(target_family = "wasm"))]
                 sequential,
             },
             resident,
@@ -248,7 +267,11 @@ impl Alignment {
 /// # Errors
 ///
 /// Returns checked geometry or registration resource errors.
-fn make_proxy(
+#[expect(
+    clippy::future_not_send,
+    reason = "The proxy may carry a resident upload owned by the caller"
+)]
+async fn make_proxy(
     device: &cubecl::Device,
     image: &RgbImage,
     canvas: Bounds,
@@ -264,6 +287,7 @@ fn make_proxy(
         budget,
         retain_input,
     )
+    .await
 }
 
 /// Borrow RGB for the registration package's checked entry point.

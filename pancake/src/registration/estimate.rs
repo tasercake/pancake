@@ -97,14 +97,14 @@ pub fn thumbnail(
     budget: usize,
 ) -> Result<Thumbnail, String> {
     let canvas = Extent::new(reference_width, reference_height)?;
-    prepare_thumbnail(
+    cubecl::future::block_on(prepare_thumbnail(
         device,
         frame,
         canvas,
         u32::from(THUMBNAIL_LIMIT),
         budget,
         false,
-    )
+    ))
     .map(|(thumbnail, _)| thumbnail)
 }
 
@@ -126,14 +126,14 @@ pub fn thumbnail_with_scale(
     scale_factor: u32,
     budget: usize,
 ) -> Result<Thumbnail, String> {
-    frame_thumbnail(
+    cubecl::future::block_on(frame_thumbnail(
         device,
         frame,
         [reference_width, reference_height],
         scale_factor,
         budget,
         false,
-    )
+    ))
     .map(|(thumbnail, _)| thumbnail)
 }
 
@@ -146,7 +146,11 @@ pub fn thumbnail_with_scale(
     clippy::arithmetic_side_effects,
     reason = "u16 dimensions bound the area, and the longest side is nonzero"
 )]
-pub(super) fn prepare_thumbnail(
+#[expect(
+    clippy::future_not_send,
+    reason = "The optional original upload stays with the calling stream"
+)]
+pub(super) async fn prepare_thumbnail(
     device: &cubecl::Device,
     frame: Frame<'_>,
     canvas: Extent,
@@ -166,7 +170,7 @@ pub(super) fn prepare_thumbnail(
         usize::try_from(size.max(1)).map_err(|error| error.to_string())
     };
     let extent = Extent::new(shrink(canvas.width)?, shrink(canvas.height)?)?;
-    let (pixels, resident) = make_luma(device, frame, extent, budget, retain_input)?;
+    let (pixels, resident) = make_luma(device, frame, extent, budget, retain_input).await?;
     Ok((
         Thumbnail {
             extent,
@@ -199,6 +203,28 @@ pub fn estimate_pair(
     max_scale_step: f32,
     max_precision: bool,
 ) -> Result<Estimate, String> {
+    cubecl::future::block_on(estimate_pair_async(
+        device,
+        reference,
+        source,
+        model,
+        max_scale_step,
+        max_precision,
+    ))
+}
+
+/// Estimate the original-canvas transform using asynchronous candidate reductions.
+///
+/// # Errors
+/// Returns invalid geometry, parameters, or device readback errors.
+pub async fn estimate_pair_async(
+    device: &cubecl::Device,
+    reference: &Thumbnail,
+    source: &Thumbnail,
+    model: Model,
+    max_scale_step: f32,
+    max_precision: bool,
+) -> Result<Estimate, String> {
     if reference.extent != source.extent || reference.canvas != source.canvas {
         return Err("registration thumbnails must share the same canvas".to_owned());
     }
@@ -211,12 +237,12 @@ pub fn estimate_pair(
     }
     let pair = Pair::new(device, &reference.pixels, &source.pixels, extent);
     let stride = if max_precision { 1 } else { 2 };
-    let baseline = one(&pair.correlation(&[Affine::IDENTITY], stride)?)?;
+    let baseline = one(&pair.correlation(&[Affine::IDENTITY], stride).await?)?;
     if baseline >= 0.9998 {
         return Ok(Estimate::UNCERTAIN);
     }
     let coordinates = Coordinates::new(extent);
-    let (translation, ambiguous_peak) = seed(&pair, coordinates)?;
+    let (translation, ambiguous_peak) = seed(&pair, coordinates).await?;
     if ambiguous_peak {
         return Ok(Estimate::UNCERTAIN);
     }
@@ -226,7 +252,7 @@ pub fn estimate_pair(
         model,
         stride,
     };
-    let (parameters, score) = search.run(translation, baseline, max_precision)?;
+    let (parameters, score) = search.run(translation, baseline, max_precision).await?;
     let improvement = score - baseline;
     let removed = improvement / (1.0 - baseline);
     if score < MIN_CORRELATION
@@ -250,7 +276,7 @@ pub fn estimate_pair(
         map
     };
     if dx.abs().max(dy.abs()) >= f32::from(stride) {
-        let repeated = one(&pair.reference_correlation(&[chosen], stride)?)?;
+        let repeated = one(&pair.reference_correlation(&[chosen], stride).await?)?;
         if score <= repeated + MIN_CORRELATION_ADVANTAGE {
             return Ok(Estimate::UNCERTAIN);
         }
@@ -325,7 +351,7 @@ impl Coordinates {
 /// # Errors
 ///
 /// Returns a device error or an empty search result.
-fn seed(pair: &Pair, coords: Coordinates) -> Result<(Parameters, bool), String> {
+async fn seed(pair: &Pair, coords: Coordinates) -> Result<(Parameters, bool), String> {
     let step = (coords.span / 32.0).round().clamp(3.0, 6.0);
     let mut trials = Vec::new();
     for y in -4_i16..=4 {
@@ -340,14 +366,14 @@ fn seed(pair: &Pair, coords: Coordinates) -> Result<(Parameters, bool), String> 
             ]));
         }
     }
-    if let Some([dx, dy]) = pair.spectral_seed()? {
+    if let Some([dx, dy]) = pair.spectral_seed().await? {
         trials.push(Parameters([dx, dy, 0.0, 0.0, 0.0, 0.0]));
     }
     let maps = trials
         .iter()
         .map(|&p| coords.convert(Model::Translation, p))
         .collect::<Result<Vec<_>, _>>()?;
-    let scores = pair.correlation(&maps, SEARCH_STRIDE)?;
+    let scores = pair.correlation(&maps, SEARCH_STRIDE).await?;
     let (&chosen, &score) = trials
         .iter()
         .zip(&scores)
@@ -382,12 +408,12 @@ impl Refiner<'_> {
     /// # Errors
     ///
     /// Returns a map error or device scoring failure.
-    fn scores(&self, candidates: &[Parameters]) -> Result<Vec<f32>, String> {
+    async fn scores(&self, candidates: &[Parameters]) -> Result<Vec<f32>, String> {
         let maps = candidates
             .iter()
             .map(|&p| self.coordinates.convert(self.model, p))
             .collect::<Result<Vec<_>, _>>()?;
-        self.pair.correlation(&maps, self.stride)
+        self.pair.correlation(&maps, self.stride).await
     }
 
     /// Refine translation and model coefficients at progressively finer steps.
@@ -395,13 +421,13 @@ impl Refiner<'_> {
     /// # Errors
     ///
     /// Returns a geometry or device scoring error.
-    fn run(
+    async fn run(
         &self,
         seed: Parameters,
         baseline: f32,
         max_precision: bool,
     ) -> Result<(Parameters, f32), String> {
-        let mut score = one(&self.scores(&[seed])?)?;
+        let mut score = one(&self.scores(&[seed]).await?)?;
         let mut parameters = seed;
         if score < baseline {
             parameters = Parameters::default();
@@ -411,7 +437,7 @@ impl Refiner<'_> {
         let level_count = if max_precision { 6_usize } else { 5_usize };
         for step in levels.into_iter().take(level_count) {
             for _ in 0..7_usize {
-                let Some((next, next_score)) = self.improve(parameters, score, step)? else {
+                let Some((next, next_score)) = self.improve(parameters, score, step).await? else {
                     break;
                 };
                 parameters = next;
@@ -426,7 +452,7 @@ impl Refiner<'_> {
     /// # Errors
     ///
     /// Returns a bad-model or device scoring error.
-    fn improve(
+    async fn improve(
         &self,
         current: Parameters,
         score: f32,
@@ -444,7 +470,7 @@ impl Refiner<'_> {
                 probes.push(trial);
             }
         }
-        let neighbors = self.scores(&probes)?;
+        let neighbors = self.scores(&probes).await?;
         let (pairs, _) = neighbors.as_chunks::<2>();
         let fraction = |&[left, right]: &[f32; 2]| {
             let curvature = 2.0_f32.mul_add(score, -(left + right));
@@ -468,7 +494,7 @@ impl Refiner<'_> {
             *damped = (0.5 * step).mul_add(displacement, *damped);
         }
         let refinement = [combined, half];
-        let refined_scores = self.scores(&refinement)?;
+        let refined_scores = self.scores(&refinement).await?;
         Ok(probes
             .into_iter()
             .zip(neighbors)

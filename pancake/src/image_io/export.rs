@@ -2,8 +2,8 @@
 
 use std::borrow::Cow;
 use std::ffi::OsStr;
-use std::fs::{self, File};
-use std::io::{BufWriter, ErrorKind, Write};
+use std::fs;
+use std::io::{BufWriter, Cursor, ErrorKind, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use image::codecs::jpeg::JpegEncoder;
@@ -47,19 +47,19 @@ impl ExportFormat {
         }
     }
 
-    /// Write the complete image to an already open temporary stream.
+    /// Write the complete image to a seekable byte stream.
     ///
     /// # Errors
     /// Returns an encoder or write failure for the selected format.
     fn encode(
         self,
-        file: &mut BufWriter<&mut File>,
+        file: &mut (impl Write + Seek),
         frame: &RgbImage,
-        width: u32,
-        height: u32,
         depth: BitDepth,
         jpeg_quality: u8,
     ) -> Result<(), String> {
+        let width = u32::try_from(frame.width()).map_err(encoding_error)?;
+        let height = u32::try_from(frame.height()).map_err(encoding_error)?;
         if self != Self::Exr && frame.is_grayscale_array() {
             require_grayscale_samples(frame)?;
         }
@@ -90,6 +90,36 @@ impl ExportFormat {
                 .map_err(encoding_error),
         }
     }
+}
+
+/// Encode an image with the normal export precision and metadata into owned bytes.
+///
+/// # Errors
+///
+/// Returns invalid JPEG quality, shape, or an encoding error.
+pub fn encode_bytes(
+    frame: &RgbImage,
+    format: ExportFormat,
+    depth: BitDepth,
+    jpeg_quality: u8,
+) -> Result<Vec<u8>, String> {
+    check_quality(format, jpeg_quality)?;
+    let mut output = Cursor::new(Vec::new());
+    format.encode(&mut output, frame, depth, jpeg_quality)?;
+    Ok(output.into_inner())
+}
+
+/// Validate lossy quality before opening an export stream.
+///
+/// # Errors
+/// Returns an error for JPEG qualities outside the percentage range.
+fn check_quality(format: ExportFormat, quality: u8) -> Result<(), String> {
+    if format == ExportFormat::Jpeg && !(1..=100).contains(&quality) {
+        return Err(format!(
+            "JPEG quality must be between 1 and 100; got {quality}"
+        ));
+    }
+    Ok(())
 }
 
 /// A complete encoded output which can be committed or discarded.
@@ -143,11 +173,7 @@ pub fn prepare_export(
     sources: &[PathBuf],
 ) -> Result<PreparedExport, String> {
     let format = ExportFormat::from_path(path)?;
-    if format == ExportFormat::Jpeg && !(1..=100).contains(&jpeg_quality) {
-        return Err(format!(
-            "JPEG quality must be between 1 and 100; got {jpeg_quality}"
-        ));
-    }
+    check_quality(format, jpeg_quality)?;
     let destination = absolute_destination(path)?;
     check_source_alias(&destination, sources)?;
     let parent = destination
@@ -155,12 +181,10 @@ pub fn prepare_export(
         .ok_or_else(|| format!("missing export directory: {}", destination.display()))?;
     let mut file =
         NamedTempFile::new_in(parent).map_err(|error| destination_error(path, &error))?;
-    let width = u32::try_from(frame.width()).map_err(encoding_error)?;
-    let height = u32::try_from(frame.height()).map_err(encoding_error)?;
     {
         let mut writer = BufWriter::new(file.as_file_mut());
         format
-            .encode(&mut writer, frame, width, height, depth, jpeg_quality)
+            .encode(&mut writer, frame, depth, jpeg_quality)
             .map_err(|error| encoding_error_at(path, &error))?;
         writer
             .flush()
@@ -261,7 +285,7 @@ fn check_source_alias(destination: &Path, sources: &[PathBuf]) -> Result<(), Str
 /// # Errors
 /// Returns an allocation, encoding, or write failure.
 fn write_png(
-    file: &mut BufWriter<&mut File>,
+    file: &mut impl Write,
     frame: &RgbImage,
     width: u32,
     height: u32,
@@ -310,7 +334,7 @@ fn write_png(
 /// # Errors
 /// Returns an allocation, encoding, or write failure.
 fn write_jpeg(
-    file: &mut BufWriter<&mut File>,
+    file: &mut impl Write,
     frame: &RgbImage,
     width: u32,
     height: u32,
@@ -350,7 +374,7 @@ fn write_jpeg(
 /// # Errors
 /// Returns an allocation, encoding, or write failure.
 fn write_tiff<C: colortype::ColorType>(
-    file: &mut BufWriter<&mut File>,
+    file: &mut (impl Write + Seek),
     frame: &RgbImage,
     width: u32,
     height: u32,

@@ -5,11 +5,11 @@ mod npy;
 mod raw;
 mod tiled;
 
-pub use export::{ExportFormat, PreparedExport, export, prepare_export};
+pub use export::{ExportFormat, PreparedExport, encode_bytes, export, prepare_export};
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{BufReader, Read, Seek};
+use std::io::{BufRead, BufReader, Cursor, Read, Seek};
 use std::path::Path;
 
 use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
@@ -24,6 +24,9 @@ const MAX_PIXELS: usize = 50_000_000;
 
 /// Decoder memory bound, independent of job-level frame and working-data budgets.
 const MAX_DECODE_BYTES: u64 = 768 * 1024 * 1024;
+
+/// Largest encoded source that the byte-backed reader will accept.
+pub const MAX_ENCODED_BYTES: u32 = 512 * 1024 * 1024;
 
 /// Encoded source sample representation before conversion to working f32.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -144,7 +147,7 @@ impl RgbImage {
     }
 
     /// Carry an existing profile through processing in the same RGB code space.
-    pub(crate) fn set_icc_profile(&mut self, profile: Option<Vec<u8>>) {
+    pub fn set_icc_profile(&mut self, profile: Option<Vec<u8>>) {
         self.icc_profile = profile;
     }
 
@@ -168,6 +171,40 @@ pub fn decode(path: &Path) -> Result<RgbImage, String> {
     decode_file(path).map_err(|error| format!("could not decode input {}: {error}", path.display()))
 }
 
+/// Decode one owned source without a filesystem.
+///
+/// Only the suffix is used to identify camera RAW and numeric arrays. Other
+/// images are identified from their contents and use the normal raster limits.
+///
+/// # Errors
+///
+/// Returns a named error for malformed, oversized or unsupported input.
+pub fn decode_bytes(name: &str, bytes: Vec<u8>) -> Result<RgbImage, String> {
+    let path = Path::new(name);
+    decode_owned(path, bytes).map_err(|error| format!("could not decode input {name}: {error}"))
+}
+
+/// Dispatch a byte-backed source to the shared codec or camera developer.
+///
+/// # Errors
+///
+/// Returns a byte-limit or format-specific failure.
+fn decode_owned(path: &Path, bytes: Vec<u8>) -> Result<RgbImage, String> {
+    if u32::try_from(bytes.len()).map_or(true, |length| length > MAX_ENCODED_BYTES) {
+        return Err("encoded image exceeds the byte limit".to_owned());
+    }
+    let extension = path.extension().and_then(OsStr::to_str);
+    match extension.map(str::to_ascii_lowercase).as_deref() {
+        Some("dng" | "cr3") => raw::decode_owned(bytes, path, None),
+        Some("npy") => npy::decode(Cursor::new(bytes)),
+        _ => {
+            let mut stream = Cursor::new(bytes);
+            let format = detect_raster(&mut stream)?;
+            decode_raster(&mut stream, format)
+        }
+    }
+}
+
 /// Select the actual format decoder for a regular file.
 ///
 /// # Errors
@@ -185,30 +222,45 @@ fn decode_file(path: &Path) -> Result<RgbImage, String> {
     match extension.map(str::to_ascii_lowercase).as_deref() {
         Some("dng" | "cr3") => raw::decode(input, path),
         Some("npy") => npy::decode(BufReader::new(input)),
-        _ => decode_raster(input),
+        _ => {
+            let mut stream = BufReader::new(input);
+            let format = detect_raster(&mut stream)?;
+            if format == Some(ImageFormat::Tiff) {
+                if let Some(frame) = tiled::decode(stream.get_ref())? {
+                    return Ok(frame);
+                }
+                stream.rewind().map_err(|error| error.to_string())?;
+            }
+            decode_raster(&mut stream, format)
+        }
     }
 }
 
-/// Apply header limits and orientation before converting native raster samples.
+/// Sniff a raster format without advancing its seekable input.
+///
+/// # Errors
+/// Returns an input read or seek error.
+fn detect_raster(stream: &mut (impl BufRead + Seek)) -> Result<Option<ImageFormat>, String> {
+    ImageReader::new(stream)
+        .with_guessed_format()
+        .map(|reader| reader.format())
+        .map_err(|error| error.to_string())
+}
+
+/// Apply header limits and orientation before converting raster samples.
 ///
 /// # Errors
 ///
 /// Returns header-limit, malformed-raster, or conversion errors.
-fn decode_raster(input: File) -> Result<RgbImage, String> {
-    let mut stream = BufReader::new(input);
-    let mut reader = ImageReader::new(&mut stream)
-        .with_guessed_format()
-        .map_err(|error| error.to_string())?;
-    let format = reader.format();
-    let is_tiff = format == Some(ImageFormat::Tiff);
-    if is_tiff {
-        let source = reader.into_inner();
-        if let Some(frame) = tiled::decode(source.get_ref())? {
-            return Ok(frame);
-        }
-        source.rewind().map_err(|error| error.to_string())?;
-        reader = ImageReader::with_format(source, ImageFormat::Tiff);
+fn decode_raster(
+    stream: &mut (impl BufRead + Seek),
+    format: Option<ImageFormat>,
+) -> Result<RgbImage, String> {
+    let mut reader = ImageReader::new(&mut *stream);
+    if let Some(format) = format {
+        reader.set_format(format);
     }
+    let is_tiff = format == Some(ImageFormat::Tiff);
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_AXIS);
     limits.max_image_height = Some(MAX_AXIS);
@@ -235,7 +287,7 @@ fn decode_raster(input: File) -> Result<RgbImage, String> {
     let mut image = DynamicImage::from_decoder(decoder).map_err(|error| error.to_string())?;
     image.apply_orientation(orientation);
     let profile = if is_tiff {
-        read_tiff_profile(&mut stream)?
+        read_tiff_profile(stream)?
     } else {
         profile
     };
@@ -250,7 +302,7 @@ fn decode_raster(input: File) -> Result<RgbImage, String> {
 ///
 /// # Errors
 /// Returns a stream seek or directory read error.
-fn read_tiff_profile(stream: &mut BufReader<File>) -> Result<Option<Vec<u8>>, String> {
+fn read_tiff_profile(stream: &mut (impl Read + Seek)) -> Result<Option<Vec<u8>>, String> {
     stream.rewind().map_err(|error| error.to_string())?;
     let decoder = Decoder::new(stream).map_err(|error| error.to_string())?;
     Ok(profile_from_tiff(decoder))

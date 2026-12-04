@@ -1,18 +1,30 @@
 //! Runtime selection and qualification for the shared image engine.
 
 use std::fmt::{self, Display, Formatter};
-use std::panic::{UnwindSafe, catch_unwind};
 use std::str::FromStr;
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 
 use cubecl::Device;
-use cubecl::device::{DeviceUnavailable, MetalDevice};
 use cubecl::server::ServerError;
 use cubecl::wgpu::WgpuSetup;
 
+#[cfg(not(target_family = "wasm"))]
 use crate::{config::DevicePreference, row_variance_u16};
+#[cfg(not(target_family = "wasm"))]
+use cubecl::device::{DeviceUnavailable, MetalDevice};
+#[cfg(not(target_family = "wasm"))]
+use std::{
+    panic::{UnwindSafe, catch_unwind},
+    sync::Once,
+};
 
+#[cfg(target_family = "wasm")]
+mod browser;
+#[cfg(target_family = "wasm")]
+pub use browser::prepare_browser_runtime;
+#[cfg(not(target_family = "wasm"))]
 mod portable;
+#[cfg(not(target_family = "wasm"))]
 pub use portable::prepare_wgpu_runtime;
 
 /// Logical byte budget for the two-sample variance probe.
@@ -210,7 +222,18 @@ impl SelectedRuntime {
     ///
     /// Reports execution failure, including unrecoverable device loss.
     pub fn synchronize(&self) -> Result<(), RuntimeExecutionError> {
-        cubecl::future::block_on(self.device.client().sync())
+        cubecl::future::block_on(self.synchronize_async())
+    }
+
+    /// Await the last submitted work without blocking a device callback.
+    ///
+    /// # Errors
+    /// Returns a compute error, including device loss.
+    pub(crate) async fn synchronize_async(&self) -> Result<(), RuntimeExecutionError> {
+        self.device
+            .client()
+            .sync()
+            .await
             .map_err(|error| RuntimeExecutionError::from_server_error(&error))
     }
 
@@ -244,6 +267,7 @@ impl SelectedRuntime {
 ///
 /// Reports conflicting settings, invalid index or budget, or a runtime that
 /// is unavailable or fails its kernel probe.
+#[cfg(not(target_family = "wasm"))]
 pub fn select_runtime(
     preference: DevicePreference,
     gpu_index: Option<usize>,
@@ -312,6 +336,7 @@ fn check_request(gpu_index: Option<usize>, budget_bytes: usize) -> Result<(), St
 }
 
 /// Honor the task's compute cache root once, before creating any client.
+#[cfg(not(target_family = "wasm"))]
 fn configure_cache() {
     /// Single cache root per process, shared by renderer and jobs.
     static CONFIGURE: Once = Once::new();
@@ -329,6 +354,7 @@ fn configure_cache() {
 /// # Errors
 ///
 /// Returns a native CPU setup, probe or capacity failure.
+#[cfg(not(target_family = "wasm"))]
 fn cpu_runtime(budget_bytes: usize) -> Result<SelectedRuntime, String> {
     qualify_native("cpu", Backend::Cpu, Device::cpu, budget_bytes)
 }
@@ -338,6 +364,7 @@ fn cpu_runtime(budget_bytes: usize) -> Result<SelectedRuntime, String> {
 /// # Errors
 ///
 /// Returns an accelerator setup, probe or capacity failure.
+#[cfg(not(target_family = "wasm"))]
 fn accelerator_runtime(
     runtime: RuntimeOverride,
     gpu_index: Option<usize>,
@@ -370,6 +397,7 @@ fn accelerator_runtime(
 /// # Errors
 ///
 /// Reports unavailable devices, initialization errors, probe errors or capacity limits.
+#[cfg(not(target_family = "wasm"))]
 fn qualify_native(
     name: &'static str,
     backend: Backend,
@@ -398,6 +426,7 @@ fn qualify_native(
 /// # Errors
 ///
 /// Reports a nonphysical accelerator, execution failure or unexpected variance.
+#[cfg(not(target_family = "wasm"))]
 fn qualify_device(
     device: Device,
     backend: Backend,

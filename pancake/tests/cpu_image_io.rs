@@ -8,7 +8,10 @@ use std::path::Path;
 use image::codecs::png::PngEncoder;
 use image::{DynamicImage, ExtendedColorType, GrayImage, ImageBuffer, ImageEncoder, ImageFormat};
 
-use pancake::image_io::{RgbImage, SampleEncoding, decode};
+use pancake::config::BitDepth;
+use pancake::image_io::{
+    ExportFormat, RgbImage, SampleEncoding, decode, decode_bytes, encode_bytes,
+};
 
 /// Test results include recoverable fixture construction and application errors.
 type TestResult = Result<(), Box<dyn Error>>;
@@ -51,6 +54,49 @@ fn require(condition: bool, diagnostic: &str) -> TestResult {
     } else {
         Err(io::Error::other(diagnostic.to_owned()).into())
     }
+}
+
+/// Byte-backed inputs preserve the same orientation, ICC and working samples as file inputs.
+///
+/// # Errors
+///
+/// Returns an I/O or pixel-contract failure.
+#[test]
+fn byte_backed_tiff_matches_file_and_round_trips_rgb16() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let name = "rotated.tif";
+    let path = directory.path().join(name);
+    fs::write(&path, TILED_RGB16_ROTATED)?;
+    let file = decode(&path)?;
+    let original = decode_bytes(name, TILED_RGB16_ROTATED.to_vec())?;
+    let encoded = encode_bytes(&original, ExportFormat::Tiff, BitDepth::Sixteen, 95)?;
+    let exported = decode_bytes("export.tif", encoded)?;
+    for raster in [&original, &exported] {
+        require(
+            (raster.width(), raster.height()) == (259, 257),
+            "byte I/O changed the oriented dimensions",
+        )?;
+        require(
+            raster.sample_encoding() == SampleEncoding::U16,
+            "lost RGB16 precision",
+        )?;
+        require(
+            raster.icc_profile() == file.icc_profile(),
+            "lost the source ICC profile",
+        )?;
+        require(
+            raster
+                .samples()
+                .iter()
+                .map(|value| value.to_bits())
+                .eq(file.samples().iter().map(|value| value.to_bits())),
+            "byte I/O changed working samples",
+        )?;
+    }
+    require(
+        decode_bytes("invalid.png", OVERSIZED_PNG.to_vec()).is_err(),
+        "byte I/O accepted an oversized raster envelope",
+    )
 }
 
 /// Check every normalized 16-bit sample, partial edge tile and unchanged ICC payload.

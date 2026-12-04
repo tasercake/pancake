@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Build a standalone static browser distribution.
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$root"
+export PATH="$root/target/tools/bin:$PATH"
+# shellcheck source=tool-versions.sh
+source "$root/scripts/tool-versions.sh"
+if [[ $(wasm-bindgen --version 2>/dev/null || true) != "wasm-bindgen $PANCAKE_WASM_BINDGEN_VERSION" ]]; then
+    printf 'Install wasm-bindgen-cli %s. See DEVELOPING.md.\n' "$PANCAKE_WASM_BINDGEN_VERSION" >&2
+    exit 1
+fi
+
+build="$root/target"
+bindings="$build/wasm32-unknown-unknown/browser-bindings"
+distribution="$build/web"
+cargo build --locked --release -p pancake-web --target wasm32-unknown-unknown --target-dir "$build"
+wasm-bindgen --target web --no-typescript --out-name engine --out-dir "$bindings" \
+    "$build/wasm32-unknown-unknown/release/pancake_web.wasm"
+
+mkdir -p "$distribution/fonts" "$distribution/examples"
+install -m 644 "$bindings/engine.js" "$bindings/engine_bg.wasm" "$distribution/"
+install -m 644 crates/pancake-web/site/{index.html,app.js,worker.js,style.css} "$distribution/"
+install -m 644 crates/pancake-gui/assets/fonts/{*.ttf,*-OFL.txt} "$distribution/fonts/"
+install -m 644 ../assets/pancake-stacker-{icon,wordmark}.png "$distribution/"
+install -m 644 ../assets/quickstart/focus-{far,near}.png "$distribution/examples/"
+install -m 644 LICENSE "$distribution/LICENSE.txt"
+install -m 644 vendor/rawler-0.8.0/LICENSE "$distribution/RAWLER-LICENSE.txt"
+printf 'Browser distribution written to %s\n' "$distribution"

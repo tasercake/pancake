@@ -33,6 +33,43 @@ see per-crate compile times in the generated HTML report.
 
 For packaged builds, use the [release guide](docs/releases.md).
 
+## Build and verify the browser app
+
+From `pancake/`, install the pinned Rust target and the matching `wasm-bindgen` CLI.
+
+```sh
+source scripts/tool-versions.sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version "=$PANCAKE_WASM_BINDGEN_VERSION" --locked --root target/tools
+bash scripts/build-web.sh
+python3 -m http.server 8070 --bind 127.0.0.1 --directory target/web
+```
+
+Open [the local browser app](http://127.0.0.1:8070/) on a WebGPU-capable browser.
+Serve the contents of `target/web/` from an HTTPS origin to distribute the app.
+Serve `.wasm` as `application/wasm`. The bundle includes the worker, bindings,
+fonts, and sample frames. A browser needs only the static files.
+
+The Wasm worker uses the shared frame loader, registration and fusion kernels,
+and encoder. The binding accepts browser `File` handles and validated settings,
+reports completed frames and cancellation through worker messages, and returns
+encoded bytes. Only the worker owns the GPU device and full-resolution result.
+The browser target selects WebGPU and browser entropy. The desktop target keeps
+its native GPU selection, synchronous entry points, and CPU backend.
+
+`bash scripts/check.sh web-lint` checks the Wasm crates with the reviewed
+dependency policy. After building, run `node --test scripts/test-web.mjs`
+with Node 22 or newer and hardware WebGPU available to Chromium. Use
+`PANCAKE_CHROME` to select the Chromium executable, which defaults to `google-chrome`.
+Set `PANCAKE_CHROME_FLAGS` to a JSON array of any adapter flags your machine
+requires. Set `PANCAKE_CHROME_VISIBLE=1` to see the test window. Set
+`PANCAKE_NATIVE_CLI` to a built CLI to compare 16-bit pixels with
+the native CPU result. The check also exercises source loading, registration,
+all six methods, cancellation, comparison, and an actual TIFF download.
+
+Browser-only bindings and device setup execute in this browser check. Shared
+computation and the native lifecycle also exercise the existing native lanes.
+
 GitHub Actions caches compiled dependencies by the dispatched source's Cargo
 graph and native toolchain. An exact candidate build-input match also reuses
 workspace outputs. A new candidate version can still reuse its dependencies.

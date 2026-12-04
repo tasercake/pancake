@@ -1,3 +1,4 @@
+#[cfg(not(target_family = "wasm"))]
 use cubecl_core::ir::{ElemType, features::Features};
 use cubecl_runtime::{
     client::Client,
@@ -9,10 +10,11 @@ use cubecl_runtime::{
     tune::{AutotuneBound, Bounds, ResourceBound, Thresholds, Work},
 };
 
+use crate::throughput::{PooledProbes, memory_probe};
+#[cfg(not(target_family = "wasm"))]
 use crate::throughput::{
-    Arithmetic, CooperativeMatrix, LaunchConfig, PooledProbes, ShapeSweep, WorkerSweep,
-    compute_cmma, compute_direct, launch_overhead, memory_direct, memory_probe, memory_read,
-    memory_write,
+    Arithmetic, CooperativeMatrix, LaunchConfig, ShapeSweep, WorkerSweep,
+    compute_cmma, compute_direct, launch_overhead, memory_direct, memory_read, memory_write,
 };
 
 /// Measure peak throughput on `device` for each of the given `keys`.
@@ -146,6 +148,7 @@ fn measure(
 }
 
 /// Measures `key`, in the fastest shape its probe can be launched in.
+#[cfg(not(target_family = "wasm"))]
 fn probe(client: &Client, key: ThroughputKey) -> Result<ThroughputValue, ThroughputError> {
     let launch_config = LaunchConfig::for_device(client, key.dtype());
 
@@ -185,6 +188,7 @@ fn probe(client: &Client, key: ThroughputKey) -> Result<ThroughputValue, Through
 
 /// Whether the device properties alone refuse `key`. A type the backend
 /// cannot lower panics rather than answering, so this runs before any probe.
+#[cfg(not(target_family = "wasm"))]
 fn declined(features: &Features, key: ThroughputKey) -> bool {
     match key.mode {
         ThroughputMode::ComputeDirect { dtype } => !features.supports_type(dtype),
@@ -197,6 +201,7 @@ fn declined(features: &Features, key: ThroughputKey) -> bool {
 
 /// Every operand type and vector width the arithmetic ceiling for `dtype` is
 /// measured over.
+#[cfg(not(target_family = "wasm"))]
 fn compute_direct_shapes(
     client: &Client,
     dtype: ElemType,
@@ -297,7 +302,7 @@ pub fn measure_launch_overhead(client: &Client) -> core::time::Duration {
         .unwrap_or_default()
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
     use cubecl_core::ir::{

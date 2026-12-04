@@ -89,3 +89,26 @@ jobs:
             ~/.cache/tracel
             ~/.local/share/tracel
           key: ${{ steps.build-cache.outputs.cache-primary-key }}
+
+  browser:
+    name: Pancake browser build
+    if: inputs.candidate_sha == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install browser build tools
+        run: |
+          source scripts/tool-versions.sh
+          rustup target add wasm32-unknown-unknown
+          cargo install wasm-bindgen-cli --version "=$PANCAKE_WASM_BINDGEN_VERSION" \
+            --locked --root target/tools
+      - run: bash scripts/check.sh web-lint
+      - run: bash scripts/build-web.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pancake-browser
+          path: pancake/target/web/
+          if-no-files-found: error

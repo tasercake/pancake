@@ -66,15 +66,32 @@ pub(super) fn decode(file: File, path: &Path) -> Result<RgbImage, String> {
         .take(MAX_RAW_BYTES.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
-    let count = u64::try_from(count).map_err(|error| error.to_string())?;
-    if count > MAX_RAW_BYTES {
+    if u64::try_from(count).map_err(|error| error.to_string())? > MAX_RAW_BYTES {
+        return Err("compressed RAW source exceeds the byte limit".to_owned());
+    }
+    let pool = RAW_POOL.as_ref().map_err(Clone::clone)?;
+    decode_owned(bytes, path, Some(pool))
+}
+
+/// Develop an owned encoded source with optional native parallelism.
+///
+/// # Errors
+/// Returns a size, decoder or development failure.
+pub(super) fn decode_owned(
+    bytes: Vec<u8>,
+    path: &Path,
+    pool: Option<&rayon::ThreadPool>,
+) -> Result<RgbImage, String> {
+    if u64::try_from(bytes.len()).map_err(|error| error.to_string())? > MAX_RAW_BYTES {
         return Err("compressed RAW source exceeds the byte limit".to_owned());
     }
     let source = RawSource::new_from_shared_vec(Arc::new(bytes)).with_path(path);
-    let pool = RAW_POOL.as_ref().map_err(Clone::clone)?;
     // Protect the application boundary from unwinding third-party decoders.
     panic::catch_unwind(panic::AssertUnwindSafe(|| {
-        pool.install(|| develop(&source, Some(pool)))
+        pool.map_or_else(
+            || develop(&source, None),
+            |pool| pool.install(|| develop(&source, Some(pool))),
+        )
     }))
     .map_err(|_| "camera RAW decoder failed on malformed input".to_owned())?
 }

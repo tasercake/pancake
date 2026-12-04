@@ -19,6 +19,26 @@ pub fn resize(
     samples: &[f32],
     max_working_bytes: usize,
 ) -> Result<Vec<f32>, String> {
+    cubecl::future::block_on(resize_async(
+        device,
+        source,
+        destination,
+        samples,
+        max_working_bytes,
+    ))
+}
+
+/// Resample packed RGB without blocking a device callback.
+///
+/// # Errors
+/// Returns invalid dimensions, samples, working budget or readback errors.
+pub async fn resize_async(
+    device: &cubecl::Device,
+    source: [usize; 2],
+    destination: [usize; 2],
+    samples: &[f32],
+    max_working_bytes: usize,
+) -> Result<Vec<f32>, String> {
     let source = ImageShape::new(source)?;
     let destination = ImageShape::new(destination)?;
     source.validate(samples)?;
@@ -42,7 +62,7 @@ pub fn resize(
     let input = upload(&client, samples);
     let row_result = axis_pass(&client, source, horizontal, input, true);
     let image = axis_pass(&client, horizontal, destination, row_result, false);
-    read_image(&client, image, destination.samples)
+    read_image(&client, image, destination.samples).await
 }
 
 /// Resample one axis, reusing its tensor if the dimension already matches.

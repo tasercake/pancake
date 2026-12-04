@@ -1,8 +1,11 @@
 //! Cooperative lifecycle for one stack job.
 
 use std::fmt::{self, Display};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, MutexGuard};
+#[cfg(not(target_family = "wasm"))]
+use std::{sync::Condvar, time::Instant};
+#[cfg(target_family = "wasm")]
+use web_time::Instant;
 
 #[cfg(test)]
 #[path = "lifecycle/tests.rs"]
@@ -130,6 +133,7 @@ struct Shared {
     /// Protects both requests and worker acknowledgements.
     state: Mutex<State>,
     /// Wakes a paused worker after resume or cancellation.
+    #[cfg(not(target_family = "wasm"))]
     changed: Condvar,
 }
 
@@ -169,6 +173,7 @@ impl JobControl {
                     cancel_requested: false,
                     committed: false,
                 }),
+                #[cfg(not(target_family = "wasm"))]
                 changed: Condvar::new(),
             }),
         })
@@ -206,6 +211,7 @@ impl JobControl {
     /// # Errors
     ///
     /// Returns an error if the lifecycle lock is poisoned.
+    #[cfg(not(target_family = "wasm"))]
     pub fn pause(&self) -> Result<bool, String> {
         let mut state = self.lock()?;
         if !state.controllable() || state.snapshot.state != JobState::Running {
@@ -222,6 +228,7 @@ impl JobControl {
     /// # Errors
     ///
     /// Returns an error if the lifecycle lock is poisoned.
+    #[cfg(not(target_family = "wasm"))]
     pub fn resume(&self) -> Result<bool, String> {
         let mut state = self.lock()?;
         if !state.controllable() || state.snapshot.state != JobState::Paused {
@@ -245,6 +252,7 @@ impl JobControl {
         }
         state.cancel_requested = true;
         drop(state);
+        #[cfg(not(target_family = "wasm"))]
         self.shared.changed.notify_all();
         Ok(true)
     }
@@ -364,25 +372,12 @@ impl JobControl {
     /// Reports a closed or cancelled job, or lock failure.
     fn admit(&self) -> Result<MutexGuard<'_, State>, Stop> {
         let mut state = self.shared.state.lock().map_err(|_| Stop::InvalidState)?;
-        loop {
-            match state.snapshot.state {
-                JobState::Idle | JobState::Failed | JobState::Completed => {
-                    return Err(Stop::Closed);
-                }
-                JobState::Cancelling => return Err(Stop::Cancelled),
-                JobState::Running | JobState::Pausing | JobState::Paused => {}
-            }
-            if state.committed {
-                return Err(Stop::Closed);
-            }
-            if state.cancel_requested {
-                state.snapshot.state = JobState::Cancelling;
-                state.snapshot.cancel_acknowledged = Some(Instant::now());
-                return Err(Stop::Cancelled);
-            }
-            if state.snapshot.state == JobState::Running {
-                return Ok(state);
-            }
+        #[cfg(target_family = "wasm")]
+        if !Self::running(&mut state)? {
+            return Err(Stop::InvalidState);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        while !Self::running(&mut state)? {
             if state.snapshot.state == JobState::Pausing {
                 state.snapshot.state = JobState::Paused;
                 state.snapshot.pause_acknowledged = Some(Instant::now());
@@ -394,5 +389,27 @@ impl JobControl {
                 .wait(state)
                 .map_err(|_| Stop::InvalidState)?;
         }
+        Ok(state)
+    }
+
+    /// Check for completion and acknowledge a cancellation at a safe boundary.
+    ///
+    /// # Errors
+    /// Returns the closed or cancelled condition before new work is admitted.
+    fn running(state: &mut State) -> Result<bool, Stop> {
+        match state.snapshot.state {
+            JobState::Idle | JobState::Failed | JobState::Completed => return Err(Stop::Closed),
+            JobState::Cancelling => return Err(Stop::Cancelled),
+            JobState::Running | JobState::Pausing | JobState::Paused => {}
+        }
+        if state.committed {
+            return Err(Stop::Closed);
+        }
+        if state.cancel_requested {
+            state.snapshot.state = JobState::Cancelling;
+            state.snapshot.cancel_acknowledged = Some(Instant::now());
+            return Err(Stop::Cancelled);
+        }
+        Ok(state.snapshot.state == JobState::Running)
     }
 }

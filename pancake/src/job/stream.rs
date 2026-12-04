@@ -1,13 +1,13 @@
-//! Bounded streaming from original files to one full-precision numerical result.
+//! Bounded streaming from ordered sources to one full-precision numerical result.
 
 use std::ops::Range;
 
-use crate::config::{AlignmentMode, JobConfig, JobSettings, Method};
+use crate::config::{AlignmentMode, JobSettings, Method};
 use crate::fusion::advanced::{
     AdvancedAccumulator, AdvancedMethod, automatic_parameters, slab_ranges,
 };
-use crate::fusion::{FocusAccumulator, FocusMethod, sharpness};
-use crate::image_io::{RgbImage, decode};
+use crate::fusion::{FocusAccumulator, FocusMethod, sharpness_async};
+use crate::image_io::RgbImage;
 use crate::registration::{Bounds, ResidentRgb, symmetric_crop};
 use crate::runtime::SelectedRuntime;
 
@@ -16,6 +16,14 @@ use super::{JobControl, JobError, JobSnapshot, Stage};
 
 #[cfg(test)]
 mod tests;
+
+/// Ordered originals with one asynchronous decode in flight.
+pub(super) struct Frames<Load> {
+    /// Number of originals.
+    pub(super) count: usize,
+    /// Decode an original by its stable zero-based index.
+    pub(super) load: Load,
+}
 
 /// Geometry, budget partitions, and derived parameters for a stack.
 #[derive(Debug)]
@@ -44,10 +52,13 @@ impl Plan {
     /// # Errors
     ///
     /// Returns dimension, parameter, or addressability errors.
-    fn new(config: &JobConfig, first: &RgbImage, bytes: usize) -> Result<Self, String> {
+    fn new(
+        settings: &JobSettings,
+        count: usize,
+        first: &RgbImage,
+        bytes: usize,
+    ) -> Result<Self, String> {
         let [width, height] = [first.width(), first.height()];
-        let count = config.inputs().len();
-        let settings = config.settings();
         let (kernel_size, pyramid_levels, scale_factor) = if settings.auto {
             let auto = automatic_parameters(width, height, count)?;
             (
@@ -143,10 +154,20 @@ impl Accumulator {
     /// # Errors
     ///
     /// Returns invalid sample or device completion errors.
-    fn add_frame(&mut self, samples: &[f32], resident: Option<ResidentRgb>) -> Result<(), String> {
+    #[expect(
+        clippy::future_not_send,
+        reason = "The transferred registration upload belongs to this compute stream"
+    )]
+    async fn add_frame(
+        &mut self,
+        samples: &[f32],
+        resident: Option<ResidentRgb>,
+    ) -> Result<(), String> {
         match self {
-            Self::Focus(accumulator) => accumulator.add_normalized_frame(samples, resident),
-            Self::Advanced(accumulator) => accumulator.add_normalized_frame(samples, resident),
+            Self::Focus(accumulator) => accumulator.add_normalized_frame(samples, resident).await,
+            Self::Advanced(accumulator) => {
+                accumulator.add_normalized_frame(samples, resident).await
+            }
         }
     }
 
@@ -155,10 +176,10 @@ impl Accumulator {
     /// # Errors
     ///
     /// Returns numerical or device completion errors.
-    fn finish(self) -> Result<Vec<f32>, String> {
+    async fn finish(self) -> Result<Vec<f32>, String> {
         match self {
-            Self::Focus(accumulator) => (*accumulator).finish(),
-            Self::Advanced(accumulator) => (*accumulator).finish(),
+            Self::Focus(accumulator) => (*accumulator).finish_async().await,
+            Self::Advanced(accumulator) => (*accumulator).finish_async().await,
         }
     }
 }
@@ -185,8 +206,13 @@ pub(super) struct Product {
 /// # Errors
 ///
 /// Returns cancellation, file, shape, numerical or resource failures.
-pub(super) fn process(
-    config: &JobConfig,
+#[expect(
+    clippy::future_not_send,
+    reason = "Frame loading and registered uploads remain on the job owner"
+)]
+pub(super) async fn process(
+    settings: &JobSettings,
+    frames: &mut Frames<impl AsyncFnMut(usize) -> Result<RgbImage, String>>,
     first: RgbImage,
     runtime: &SelectedRuntime,
     bytes: usize,
@@ -194,20 +220,21 @@ pub(super) fn process(
     mut progress: impl FnMut(JobSnapshot),
 ) -> Result<Product, JobError> {
     let device = runtime.device();
-    let plan = Plan::new(config, &first, bytes)?;
-    let settings = config.settings();
+    let plan = Plan::new(settings, frames.count, &first, bytes)?;
     let retain_input = matches!(
         settings.method,
         Method::Parfait | Method::Hybrid | Method::ExposureFusion | Method::WeightedAverage
     ) && settings.slab_size == 0;
     let mut alignment = Alignment::new(
         device,
-        config,
+        settings,
+        frames,
         plan.canvas,
         plan.scale_factor,
         plan.registration_bytes,
         control,
-    )?;
+    )
+    .await?;
     let mut final_accumulator = if plan.slabs.len() > 1 {
         control.checkpoint(Stage::Fuse)?;
         Some(Accumulator::new(device, &plan, settings.method)?)
@@ -228,27 +255,24 @@ pub(super) fn process(
             let image = if let Some(first) = unused_first.take() {
                 first
             } else {
-                decode(
-                    config
-                        .inputs()
-                        .get(index)
-                        .ok_or("stack input index out of range")?,
-                )?
+                (frames.load)(index).await?
             };
             if common_profile.as_deref() != image.icc_profile() {
                 common_profile = None;
             }
             grayscale_array &= image.is_grayscale_array();
-            let (pixels, resident) = alignment.normalize(
-                device,
-                index,
-                image,
-                plan.registration_bytes,
-                control,
-                retain_input,
-            )?;
+            let (pixels, resident) = alignment
+                .normalize(
+                    device,
+                    index,
+                    image,
+                    plan.registration_bytes,
+                    control,
+                    retain_input,
+                )
+                .await?;
             control.checkpoint(Stage::Fuse)?;
-            accumulator.add_frame(&pixels, resident)?;
+            accumulator.add_frame(&pixels, resident).await?;
             drop(pixels);
             if index == control.snapshot()?.completed {
                 control.complete_frame()?;
@@ -256,17 +280,17 @@ pub(super) fn process(
             }
         }
         control.checkpoint(Stage::Fuse)?;
-        let result = accumulator.finish()?;
+        let result = accumulator.finish().await?;
         if let Some(accumulator) = &mut final_accumulator {
             control.checkpoint(Stage::Fuse)?;
-            accumulator.add_frame(&result, None)?;
+            accumulator.add_frame(&result, None).await?;
         } else {
             single_slab_result = Some(result);
         }
     }
     control.checkpoint(Stage::Fuse)?;
     let samples = if let Some(accumulator) = final_accumulator {
-        accumulator.finish()?
+        accumulator.finish().await?
     } else {
         single_slab_result.ok_or("stack produced no fusion result")?
     };
@@ -277,7 +301,8 @@ pub(super) fn process(
         samples,
         settings,
         control,
-    )?;
+    )
+    .await?;
     product.image.set_icc_profile(common_profile);
     if grayscale_array {
         product.image.mark_grayscale_array();
@@ -290,7 +315,7 @@ pub(super) fn process(
 /// # Errors
 ///
 /// Returns invalid output or crop geometry and failed quality measurements.
-fn finish(
+async fn finish(
     device: &cubecl::Device,
     plan: &Plan,
     transforms: Vec<SourceMap>,
@@ -317,13 +342,16 @@ fn finish(
     let image = RgbImage::new(crop.width(), crop.height(), samples)?;
     let quality = if settings.quality_report {
         control.checkpoint(Stage::Fuse)?;
-        Some(sharpness(
-            device,
-            image.width(),
-            image.height(),
-            image.samples(),
-            plan.working_bytes,
-        )?)
+        Some(
+            sharpness_async(
+                device,
+                image.width(),
+                image.height(),
+                image.samples(),
+                plan.working_bytes,
+            )
+            .await?,
+        )
     } else {
         None
     };

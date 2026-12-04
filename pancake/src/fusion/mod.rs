@@ -7,5 +7,7 @@ mod buffers;
 mod focus;
 mod resize;
 
+pub use focus::sharpness_async;
 pub use focus::{FocusAccumulator, FocusMethod, sharpness};
 pub use resize::resize;
+pub use resize::resize_async;

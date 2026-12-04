@@ -14,9 +14,11 @@ use cubecl::std::tensor::TensorHandle;
 use estimate::THUMBNAIL_LIMIT;
 use geometry::Extent;
 
+pub use estimate::estimate_pair_async;
 pub use estimate::{Estimate, Model, Thumbnail, estimate_pair, thumbnail, thumbnail_with_scale};
 pub use geometry::{Affine, Bounds, Frame, symmetric_crop};
 pub use kernels::warp;
+pub use kernels::warp_async;
 
 /// Immutable packed RGB retained by the owner of the current registration frame.
 #[derive(Debug)]
@@ -67,7 +69,11 @@ impl ResidentRgb {
 /// Prepare a scaled job proxy with an optional owner-thread original upload.
 /// # Errors
 /// Returns a registration shape, budget, or readback error.
-pub(crate) fn frame_thumbnail(
+#[expect(
+    clippy::future_not_send,
+    reason = "The optional retained tensor is local to the calling stream"
+)]
+pub(crate) async fn frame_thumbnail(
     device: &cubecl::Device,
     frame: Frame<'_>,
     [width, height]: [usize; 2],
@@ -81,5 +87,5 @@ pub(crate) fn frame_thumbnail(
         .checked_div(scale_factor)
         .ok_or("alignment scale factor must be positive")?;
     let side = requested.clamp(u32::from(THUMBNAIL_LIMIT), 768);
-    estimate::prepare_thumbnail(device, frame, canvas, side, budget, retain_input)
+    estimate::prepare_thumbnail(device, frame, canvas, side, budget, retain_input).await
 }

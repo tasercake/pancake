@@ -16,6 +16,8 @@ Pancake Stacker is a free, open-source desktop app for focus stacking. Combine p
 
 For releases that offer ZIP downloads, use the installation instructions linked from the release notes.
 
+See [Pancake Stacker in the browser](pancake/docs/browser.md) for the WebGPU build.
+
 ## Stack your first photos
 
 1. Pick two or more photos of the same subject, each focused on a different part. Start with JPEGs or TIFFs of the same dimensions.

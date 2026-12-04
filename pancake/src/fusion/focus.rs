@@ -124,14 +124,18 @@ impl FocusAccumulator {
     /// Returns a sample validation or runtime error. A failed runtime
     /// submission invalidates the accumulator.
     pub fn add_frame(&mut self, samples: &[f32]) -> Result<(), String> {
-        self.add_normalized_frame(samples, None)
+        cubecl::future::block_on(self.add_normalized_frame(samples, None))
     }
 
     /// Use validated host samples or the current frame's existing registration input.
     ///
     /// # Errors
     /// Returns a sample, layout, device ownership, or runtime completion error.
-    pub(crate) fn add_normalized_frame(
+    #[expect(
+        clippy::future_not_send,
+        reason = "The original upload belongs to the calling compute stream"
+    )]
+    pub(crate) async fn add_normalized_frame(
         &mut self,
         samples: &[f32],
         resident: Option<ResidentRgb>,
@@ -159,7 +163,9 @@ impl FocusAccumulator {
             )
         });
         let frame = resident.unwrap_or_else(|| upload(&state.client, samples));
-        if let Err(error) = state.process(self.shape, &frame, self.method, self.kernel_size, first)
+        if let Err(error) = state
+            .process(self.shape, &frame, self.method, self.kernel_size, first)
+            .await
         {
             self.state = Err(error.clone());
             return Err(error);
@@ -172,8 +178,16 @@ impl FocusAccumulator {
     /// # Errors
     /// Returns an error for an empty stack or an invalid runtime readback.
     pub fn finish(self) -> Result<Vec<f32>, String> {
+        cubecl::future::block_on(self.finish_async())
+    }
+
+    /// Drain submitted focus kernels and transfer the full-precision result.
+    ///
+    /// # Errors
+    /// Returns an empty-stack or invalid readback error.
+    pub(crate) async fn finish_async(self) -> Result<Vec<f32>, String> {
         let state = self.state?.ok_or("focus accumulator has no frames")?;
-        read_image(&state.client, state.image, self.shape.samples)
+        read_image(&state.client, state.image, self.shape.samples).await
     }
 }
 
@@ -198,7 +212,7 @@ impl FocusState {
     /// Run all stages on the same stream and wait for the updated result.
     /// # Errors
     /// Returns a device fault or failed launch for any required result buffer.
-    fn process(
+    async fn process(
         &self,
         shape: ImageShape,
         frame: &TensorHandle,
@@ -211,11 +225,10 @@ impl FocusState {
         } else {
             self.submit_focus(shape, frame, method, kernel_size, first);
         }
-        cubecl::future::block_on(
-            self.client
-                .sync_buffers([&self.image.handle, &self.scores.handle]),
-        )
-        .map_err(|error| error.to_string())
+        self.client
+            .sync_buffers([&self.image.handle, &self.scores.handle])
+            .await
+            .map_err(|error| error.to_string())
     }
 
     /// Submit the established weighted-average or depth-map accumulation stages.
@@ -301,6 +314,26 @@ pub fn sharpness(
     samples: &[f32],
     max_working_bytes: usize,
 ) -> Result<f32, String> {
+    cubecl::future::block_on(sharpness_async(
+        device,
+        width,
+        height,
+        samples,
+        max_working_bytes,
+    ))
+}
+
+/// Measure mean squared luminance Laplacian with asynchronous device readback.
+///
+/// # Errors
+/// Returns shape, sample, budget or device readback errors.
+pub async fn sharpness_async(
+    device: &cubecl::Device,
+    width: usize,
+    height: usize,
+    samples: &[f32],
+    max_working_bytes: usize,
+) -> Result<f32, String> {
     let shape = ImageShape::new([width, height])?;
     shape.validate(samples)?;
     crate::validate_working_budget(shape.area, 56, max_working_bytes)?;
@@ -319,7 +352,7 @@ pub fn sharpness(
         rows.clone().into_arg(),
         shape.width,
     );
-    let values = read_image(&client, rows, shape.height)?;
+    let values = read_image(&client, rows, shape.height).await?;
     let count = u32::try_from(shape.area).map_err(|error| error.to_string())?;
     let mean = values.iter().copied().map(f64::from).sum::<f64>() / f64::from(count);
     // Each row's finite f32 sum is already bounded. Averaging nonnegative

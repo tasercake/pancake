@@ -1172,12 +1172,17 @@
     {
       "name": "getrandom",
       "version": "0.4.3",
-      "reason": "Platform and utility parents require incompatible random-byte API generations; random-byte results are plain buffers, not shared generator objects.",
+      "reason": "Platform and utility parents require incompatible random-byte API generations. Pancake's Wasm-only dependency enables browser entropy on the same pinned version used by the compute runtime.",
       "parents": [
         {
           "name": "jobserver",
           "version": "0.1.35",
           "requirement": "^0.4"
+        },
+        {
+          "name": "pancake",
+          "version": "0.1.0",
+          "requirement": "=0.4.3"
         },
         {
           "name": "rand",
