@@ -211,7 +211,8 @@ pub fn parfait_contract(device: &cubecl::Device) -> Result<(), String> {
     }
 
     let complementary = FocusAccumulator::new(device, 65, 9, method, 3, 65_536)?;
-    supported_color_detail(complementary)
+    supported_color_detail(complementary)?;
+    weak_repeated_detail(device)
 }
 
 /// Exercise isolated-noise rejection and equally bright red and green fine texture.
@@ -247,6 +248,117 @@ fn supported_color_detail(mut accumulator: FocusAccumulator) -> Result<(), Strin
             if rgb.iter().zip(target).any(|(a, b)| (*a - b).abs() > 0.025) {
                 return Err(format!(
                     "Parfait lost supported color detail at pixel {index}: {rgb:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Stable fine detail of roughly six code steps should outweigh a flat peer.
+/// # Errors
+/// Returns launch, readback, or a loss of contrast in the repeating texture.
+fn weak_repeated_detail(device: &cubecl::Device) -> Result<(), String> {
+    let mut sharp = Vec::new();
+    for _ in 0_usize..7 {
+        for x in 0_usize..129 {
+            sharp.extend([if x % 2 == 0 { 0.389 } else { 0.411 }; 3]);
+        }
+    }
+    let flat = vec![0.4_f32; sharp.len()];
+    let mut focus = FocusAccumulator::new(device, 129, 7, FocusMethod::Parfait, 3, 131_072)?;
+    focus.add_frame(&flat)?;
+    focus.add_frame(&sharp)?;
+    let result = focus.finish()?;
+    let (pixels, _) = result.as_chunks::<3>();
+    let [dark, light] = pixels.get(451..453).ok_or("missing test texture")? else {
+        return Err("expected a pair of test pixels".into());
+    };
+    let contrast = light[0] - dark[0];
+    if contrast < 0.014 {
+        return Err(format!(
+            "Parfait discarded weak repeated contrast: {contrast}"
+        ));
+    }
+    Ok(())
+}
+
+/// An isolated bright point must not bias the exposure of the surrounding background.
+/// # Errors
+/// Returns runtime failures or a background sample influenced by the point.
+pub fn parfait_point_contract(device: &cubecl::Device) -> Result<(), String> {
+    for window in [1, 3, 5, 63] {
+        for (width, height, point_x, point_y) in [
+            (127_usize, 127_usize, 63_usize, 63_usize),
+            (127, 127, 1, 20),
+            (127, 1, 63, 0),
+            (1, 127, 0, 1),
+        ] {
+            let mut focus = FocusAccumulator::new(
+                device,
+                width,
+                height,
+                FocusMethod::Parfait,
+                window,
+                2_097_152,
+            )?;
+            let mut dark = Vec::new();
+            let mut light = Vec::new();
+            for y in 0..height {
+                for x in 0..width {
+                    let point = x == point_x && y == point_y;
+                    dark.extend([if point { 0.29 } else { 0.08 }; 3]);
+                    light.extend([if point { 0.25 } else { 0.18 }; 3]);
+                }
+            }
+            focus.add_frame(&dark)?;
+            focus.add_frame(&light)?;
+            let result = focus.finish()?;
+            let (pixels, _) = result.as_chunks::<3>();
+            for (index, rgb) in pixels.iter().enumerate() {
+                let x = index.checked_rem(width).ok_or("invalid test width")?;
+                let y = index.checked_div(width).ok_or("invalid test width")?;
+                if (x.abs_diff(point_x) > 3 || y.abs_diff(point_y) > 3)
+                    && rgb.iter().any(|sample| (*sample - 0.13).abs() > 0.002)
+                {
+                    return Err(format!(
+                        "Parfait window {window} spread a point to the background at {x},{y}: {rgb:?}"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A wide defocus skirt must not turn a smooth source ramp into a second contour.
+/// # Errors
+/// Returns runtime failures, a damaged true edge or an artificial transition.
+pub fn parfait_transition_contract(device: &cubecl::Device) -> Result<(), String> {
+    let mut sharp = Vec::new();
+    let mut blurred = Vec::new();
+    for _ in 0_usize..7 {
+        for x in 0_u16..161 {
+            sharp.extend([if x < 80 { 0.15 } else { 0.8 }; 3]);
+            let ramp = f32::from(x.saturating_sub(16).min(128)) / 128.0;
+            blurred.extend([ramp.mul_add(0.65, 0.15); 3]);
+        }
+    }
+    let mut focus = FocusAccumulator::new(device, 161, 7, FocusMethod::Parfait, 3, 131_072)?;
+    focus.add_frame(&blurred)?;
+    focus.add_frame(&sharp)?;
+    let result = focus.finish()?;
+    let (pixels, _) = result.as_chunks::<3>();
+    let row = pixels.get(483..644).ok_or("missing Parfait test row")?;
+    for (x, pair) in row.windows(2).enumerate() {
+        if let [left, right] = pair {
+            let change = (right[0] - left[0]).abs();
+            if x == 79 && change < 0.60 {
+                return Err(format!("Parfait softened the real contour by {change}"));
+            }
+            if !(76..=83).contains(&x) && change > 0.02 {
+                return Err(format!(
+                    "Parfait added a false contour at column {x} with step {change}"
                 ));
             }
         }

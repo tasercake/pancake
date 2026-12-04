@@ -17,6 +17,22 @@ fn cpu_fusion_and_resize() -> Result<(), String> {
     cases::resize_contract(&device)
 }
 
+/// Verify flat background exposure around an unsupported point.
+/// # Errors
+/// Returns runtime or numerical contract failures.
+#[test]
+fn parfait_does_not_spread_a_point_into_flat_background() -> Result<(), String> {
+    cases::parfait_point_contract(&cubecl::Device::Cpu(cubecl::cpu::CpuDevice))
+}
+
+/// Verify that contextual falloff does not make a false contour.
+/// # Errors
+/// Returns runtime or numerical contract failures.
+#[test]
+fn parfait_does_not_add_a_second_contour() -> Result<(), String> {
+    cases::parfait_transition_contract(&cubecl::Device::Cpu(cubecl::cpu::CpuDevice))
+}
+
 /// Check how wider focus windows blend two separated details, including their reflected edges.
 /// # Errors
 /// Returns a launch, readback or numerical mismatch error.

@@ -44,7 +44,7 @@
     "src/fusion/advanced/weights.rs": "49c96bcf734a83057914bd5948662e7fd8b4bf25923f3f6d005c9e51e4b0ebca",
     "src/fusion/buffers.rs": "f4e6c9db6f9ef230f4585e6e2b8994be4f4d79c61c5e7861f60d6dfebe5147b4",
     "src/fusion/focus.rs": "1b2dc3d50986425eadc750d20f4c902293b0127762f101af071ac340719a082e",
-    "src/fusion/focus/parfait.rs": "9d7e8f8ad3da2cad823b31231f493de20bd9cf81899daca712fd36ec9577f979",
+    "src/fusion/focus/parfait.rs": "b1202398638e334972f18b075ca210960aa066d6b69979ec8bdad66f8096e15a",
     "src/fusion/mod.rs": "66f993dabccd8886a2ac38c48f1321253d18fa9e5a91263d85c69365e25bfd2b",
     "src/fusion/resize.rs": "3d672a872b3ece469973bb9e4add25ed0385316363bd0fbbc07b347e08072463",
     "src/image_io/export.rs": "7dbbe17c4aa909102d868c925a09bdc4d5f39672e6e2ddd3c2130ba3efd0fc72",

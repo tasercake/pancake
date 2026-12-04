@@ -2,14 +2,12 @@
 
 use cubecl::{prelude::*, std::tensor::TensorHandle};
 
-use super::{
-    FocusState, ImageShape, aggregate, elementwise, empty, reflect, sampled_gaussian, upload,
-};
+use super::{FocusState, ImageShape, aggregate, elementwise, empty, reflect, upload};
 
 /// Extra scratch for Parfait's broad evidence footprint.
 #[derive(Debug)]
 pub(super) struct Context {
-    /// Normalized Gaussian that carries peak evidence along a defocus skirt.
+    /// Normalized taper that extends reliable focus evidence through a defocus skirt.
     coefficients: TensorHandle,
     /// Broad evidence after both filter passes.
     evidence: TensorHandle,
@@ -20,9 +18,9 @@ pub(super) struct Context {
 impl Context {
     /// Bound the context on large focus windows and keep it wider than the local window.
     pub(super) const fn width(local_window: u16) -> u16 {
-        let radius = local_window.saturating_mul(8).saturating_add(8);
+        let radius = local_window.saturating_mul(8).saturating_add(40);
         // Upper bound limits the cost of a pass at full resolution.
-        let capped = if radius < 48 { radius } else { 48 };
+        let capped = if radius < 80 { radius } else { 80 };
         capped.saturating_mul(2).saturating_add(1)
     }
 
@@ -30,9 +28,8 @@ impl Context {
     pub(super) fn new(client: &Client, shape: ImageShape, local_window: u16) -> Self {
         let window = Self::width(local_window);
         let radius = window / 2;
-        let coefficients = sampled_gaussian(window, f32::from(radius) * 0.375);
         Self {
-            coefficients: upload(client, &coefficients),
+            coefficients: upload(client, &context_coefficients(window)),
             evidence: empty(client, shape.area),
             radius: usize::from(radius),
         }
@@ -55,21 +52,16 @@ impl Context {
             dim,
             frame.clone().into_arg(),
             state.energy.clone().into_arg(),
+            self.evidence.clone().into_arg(),
             shape.width,
             shape.height,
         );
         state.filter(shape, local_radius, false, false);
-        peak_moment::launch(
-            client,
-            groups.clone(),
-            dim,
-            state.weights.clone().into_arg(),
-        );
         aggregate::launch(
             client,
             groups.clone(),
             dim,
-            state.weights.clone().into_arg(),
+            self.evidence.clone().into_arg(),
             self.coefficients.clone().into_arg(),
             state.luma.clone().into_arg(),
             shape.width,
@@ -102,9 +94,31 @@ impl Context {
             self.evidence.clone().into_arg(),
             state.scores.clone().into_arg(),
             state.image.clone().into_arg(),
+            shape.width,
+            shape.height,
+            self.radius / 2,
             u32::from(first),
         );
     }
+}
+
+/// Taper a Gaussian to zero with a flat slope at both finite endpoints.
+/// The taper keeps a strong edge from imposing a rectangular boundary where
+/// its contextual support ends.
+fn context_coefficients(window: u16) -> Vec<f32> {
+    let radius = f32::from(window / 2);
+    let mut coefficients = (0..window)
+        .map(|tap| {
+            let offset = (f32::from(tap) - radius) / radius;
+            let gaussian = (-0.5 * (offset / 0.46).powi(2)).exp();
+            gaussian * offset.mul_add(-offset, 1.0).powi(4)
+        })
+        .collect::<Vec<_>>();
+    let total = coefficients.iter().sum::<f32>();
+    for coefficient in &mut coefficients {
+        *coefficient /= total;
+    }
+    coefficients
 }
 
 /// Bound out-of-range values in the focus signal while leaving normal code values linear.
@@ -122,10 +136,79 @@ fn transverse(first: f32, middle: f32, last: f32) -> f32 {
     (first + last) * 0.25 + middle * 0.5
 }
 
-/// Use both adjacent differences at each center, preserving repeated one-pixel detail.
-/// Coherent chromatic edges can carry focus even where computed luma is flat.
+/// Per-channel evidence weights shared by the fine and coarse measurements.
+#[cube(expand_only)]
+fn channel_weight(channel: usize) -> f32 {
+    if channel == 0 {
+        0.299_f32
+    } else if channel == 1 {
+        0.587_f32
+    } else {
+        0.114_f32
+    }
+}
+
+/// Contrast supported by at least two distinct sites in the neighborhood.
+/// Reflection is for the derivative only. Counting a reflected site twice
+/// would let a single point near a border supply its own support.
+#[cube(expand_only)]
+fn supported_span(samples: &Array<f32>, x: usize, y: usize, width: usize, height: usize) -> f32 {
+    let mut low = 2.0_f32.runtime();
+    let mut high = (-2.0_f32).runtime();
+    let mut second_low = 2.0_f32.runtime();
+    let mut second_high = (-2.0_f32).runtime();
+    #[unroll]
+    for row in 0_usize..3 {
+        let valid_row = (row != 0 || y > 0) && (row != 2 || y + 1 < height);
+        #[unroll]
+        for column in 0_usize..3 {
+            let valid_column = (column != 0 || x > 0) && (column != 2 || x + 1 < width);
+            if valid_row && valid_column {
+                let site = row.saturating_mul(3).saturating_add(column);
+                let sample: f32 = samples[site];
+                second_low = f32::min(second_low, f32::max(low, sample));
+                second_high = f32::max(second_high, f32::min(high, sample));
+                low = f32::min(low, sample);
+                high = f32::max(high, sample);
+            }
+        }
+    }
+    f32::max(0.0, second_high - second_low)
+}
+
+/// A one-dimensional derivative has no transverse support to check. When
+/// the line has at least five sites, use five distinct longitudinal samples
+/// so that an isolated extremum can still be distinguished from a step.
+#[cube(expand_only)]
+fn supported_line_energy(frame: &Tensor<f32>, pixel: usize, length: usize, channel: usize) -> f32 {
+    let start = usize::min(pixel.saturating_sub(2), length - 5);
+    let mut low = 2.0_f32.runtime();
+    let mut high = (-2.0_f32).runtime();
+    let mut second_low = 2.0_f32.runtime();
+    let mut second_high = (-2.0_f32).runtime();
+    #[unroll]
+    for offset in 0_usize..5 {
+        let sample = signal(frame, (start + offset) * 3 + channel);
+        second_low = f32::min(second_low, f32::max(low, sample));
+        second_high = f32::max(second_high, f32::min(high, sample));
+        low = f32::min(low, sample);
+        high = f32::max(high, sample);
+    }
+    let span = second_high - second_low;
+    span * span
+}
+
+/// Use both adjacent differences to retain one-pixel texture and chromatic edges.
+/// Cap the directional energy by the contrast after dropping each channel's
+/// minimum and maximum. A point cannot carry focus into its surroundings.
 #[cube(launch, expand_only)]
-fn coherent_energy(frame: &Tensor<f32>, energy: &mut Tensor<f32>, width: usize, height: usize) {
+fn coherent_energy(
+    frame: &Tensor<f32>,
+    energy: &mut Tensor<f32>,
+    context_seed: &mut Tensor<f32>,
+    width: usize,
+    height: usize,
+) {
     let pixel = ABSOLUTE_POS;
     if pixel >= energy.len() {
         terminate!();
@@ -138,6 +221,7 @@ fn coherent_energy(frame: &Tensor<f32>, energy: &mut Tensor<f32>, width: usize, 
     let middle = y * width;
     let bottom = reflect(y, 2, 1, height) * width;
     let mut total = 0.0_f32;
+    let mut supported = 0.0_f32;
     for channel in 0..3 {
         let tl = signal(frame, 3 * (top + left) + channel);
         let tc = signal(frame, 3 * (top + x) + channel);
@@ -155,28 +239,78 @@ fn coherent_energy(frame: &Tensor<f32>, energy: &mut Tensor<f32>, width: usize, 
         let dy0 = vc - transverse(tl, tc, tr);
         let dy1 = transverse(bl, bc, br) - vc;
         let squared = (dx0 * dx0 + dx1 * dx1) + (dy0 * dy0 + dy1 * dy1);
-        let channel_weight = if channel == 0 {
-            0.299_f32
-        } else if channel == 1 {
-            0.587_f32
+        let span_squared = if width == 1 || height == 1 {
+            let length = usize::max(width, height);
+            if length >= 5 {
+                supported_line_energy(frame, pixel, length, channel)
+            } else {
+                squared
+            }
         } else {
-            0.114_f32
+            let mut samples = Array::<f32>::new(9_usize);
+            samples[0] = tl;
+            samples[1] = tc;
+            samples[2] = tr;
+            samples[3] = ml;
+            samples[4] = mc;
+            samples[5] = mr;
+            samples[6] = bl;
+            samples[7] = bc;
+            samples[8] = br;
+            let span = supported_span(&samples, x, y, width, height);
+            span * span
         };
-        total += squared * channel_weight;
+        let weight = channel_weight(channel);
+        total += squared * weight;
+        supported += span_squared * weight;
     }
-    energy[pixel] = total * 0.5;
+    let trusted = 0.5 * f32::min(total, supported);
+    energy[pixel] = trusted;
+    context_seed[pixel] = trusted * trusted * trusted;
 }
 
-/// Preserve peaks of locally supported energy when averaging over the broad footprint.
-/// Sampling a third moment favors one steep transition over many shallow slopes.
-#[cube(launch, expand_only)]
-fn peak_moment(energy: &mut Tensor<f32>) {
-    let pixel = ABSOLUTE_POS;
-    if pixel >= energy.len() {
-        terminate!();
+/// Sample the variation over a wider neighborhood in frame-relative RGB.
+/// A soft skirt can have little fine contrast and still vary over this distance.
+/// Cap the largest difference at the second largest so a coarse probe that
+/// happens to hit one bright point cannot create another spot at its offset.
+#[cube(expand_only)]
+fn coarse_variation(
+    source: &Tensor<f32>,
+    pixel: usize,
+    width: usize,
+    height: usize,
+    distance: usize,
+) -> f32 {
+    let x = pixel % width;
+    let y = pixel / width;
+    let left = y * width + x.saturating_sub(distance);
+    let right = y * width + usize::min(x + distance, width - 1);
+    let top = y.saturating_sub(distance) * width + x;
+    let bottom = usize::min(y + distance, height - 1) * width + x;
+    let mut variation = 0.0_f32;
+    for channel in 0..3 {
+        let center = signal(source, pixel * 3 + channel);
+        let a = signal(source, left * 3 + channel) - center;
+        let b = signal(source, right * 3 + channel) - center;
+        let c = signal(source, top * 3 + channel) - center;
+        let d = signal(source, bottom * 3 + channel) - center;
+        let left = a * a;
+        let right = b * b;
+        let top = c * c;
+        let bottom = d * d;
+        let horizontal = f32::max(left, right);
+        let vertical = f32::max(top, bottom);
+        let second = f32::max(
+            f32::min(horizontal, vertical),
+            f32::max(f32::min(left, right), f32::min(top, bottom)),
+        );
+        variation += (f32::min(horizontal, second)
+            + f32::min(vertical, second)
+            + f32::min(left, right)
+            + f32::min(top, bottom))
+            * channel_weight(channel);
     }
-    let value = energy[pixel];
-    energy[pixel] = value * value * value;
+    variation * 0.25
 }
 
 /// Interpolate inside the source interval even for arbitrary finite signed RGB values.
@@ -198,7 +332,7 @@ fn between(previous: f32, current: f32, fraction: f32) -> f32 {
     }
 }
 
-/// Maintain a convex RGB mean. The floor keeps the weak-evidence fallback well defined.
+/// Maintain a convex RGB mean with a fallback that favors smooth source regions.
 #[cube(launch, expand_only)]
 fn composite(
     source: &Tensor<f32>,
@@ -206,18 +340,29 @@ fn composite(
     context: &Tensor<f32>,
     totals: &mut Tensor<f32>,
     output: &mut Tensor<f32>,
+    width: usize,
+    height: usize,
+    distance: usize,
     first: u32,
 ) {
     let pixel = ABSOLUTE_POS;
     if pixel >= local.len() {
         terminate!();
     }
-    // Match the moment of roughly two 8-bit code steps of directional contrast.
-    let floor = 2.0_f32 / 255.0_f32;
-    let floor_cubed = floor * floor * floor;
-    // Strong context helps keep the same source through weak tails of a sharp edge.
-    let strength = (local[pixel] + 16.0 * context[pixel]) / 17.0 + floor_cubed * floor_cubed;
-    let weight = strength * strength;
+    let fine = local[pixel];
+    let strength = fine * fine * fine + 4.0 * context[pixel];
+    // Use a five-code contrast reference for weak evidence so low-contrast
+    // repeated detail can still outweigh the fallback.
+    let contrast = 5.0_f32 / 255.0_f32;
+    let energy_floor = contrast * contrast;
+    let floor = energy_floor * energy_floor * energy_floor;
+    // Favor clean backgrounds while keeping a contribution from every frame.
+    // This avoids choosing one flat tone across a weakly textured surface.
+    let coarse_contrast = 6.0_f32 / 255.0_f32;
+    let variation = coarse_variation(source, pixel, width, height, distance);
+    let falloff = 1.0 + variation / (coarse_contrast * coarse_contrast);
+    let quiet = 0.08 + 0.92 / (falloff * falloff);
+    let weight = strength * strength + floor * floor * quiet;
     let offset = pixel * 3;
     if first != 0 {
         totals[pixel] = weight;
