@@ -4,7 +4,6 @@ from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import shlex
 from shutil import which
@@ -12,8 +11,6 @@ import signal
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Condition, Event, Thread
-from urllib.request import urlopen
-from zipfile import ZipFile
 
 from . import _zerene
 
@@ -22,23 +19,8 @@ BIN_DIR = "Scripts" if os.name == "nt" else "bin"
 EXE = ".exe" if os.name == "nt" else ""
 
 SUBMODULES = {
-    "focus-stack": (".submodules/focus-stack", "https://github.com/PetteriAimonen/focus-stack.git"),
+    "lapstack": (".submodules/lapstack", "https://github.com/ragtux/LAPSTACK.git"),
     "openfocus": (".submodules/OpenFocus", "https://github.com/Xinzhe99/OpenFocus.git"),
-    "shinestacker": (".submodules/shinestacker", "https://github.com/lucalista/shinestacker.git"),
-}
-
-# Release 1.5 is the pinned gitlink. These are the publisher's recorded SHA-256 digests.
-FOCUS_STACK_PIN = "0cd289e224fe24aead5b146faeaa46950775f346"
-FOCUS_STACK_RELEASES = {
-    ("Linux", "x86_64"): ("focus-stack.AppImage",
-                         "97740c829bbd1d9f873c09694a58f22944c9ec8237d3a30360877960b3bff865",
-                         "squashfs-root/AppRun"),
-    ("Darwin", "arm64"): ("focus-stack_MacOSX.zip",
-                          "332b0667c0edd92c75c37b56476c46ca2aa729bb2aa63476bb5704776300ea96",
-                          "focus-stack/focus-stack.app/Contents/MacOS/focus-stack"),
-    ("Windows", "amd64"): ("focus-stack_Windows.zip",
-                           "0104c863e1fc961cd87520c87d41c927d2968822d48fd37e76da00e1dfb6c7c9",
-                           "focus-stack/focus-stack.exe"),
 }
 
 
@@ -150,17 +132,6 @@ def run_logged(command, cwd, log, stop, action, *, timeout=None, env=None, on_ou
             raise RuntimeError(f"{action} exited with code {process.returncode}. See the stacker log.")
 
 
-def _download(url, destination, checksum, stop):
-    with urlopen(url, timeout=20) as remote, destination.open("wb") as local:
-        while chunk := remote.read(1 << 20):
-            if stop.is_set():
-                raise RunStopped()
-            local.write(chunk)
-    with destination.open("rb") as local:
-        if file_digest(local, "sha256").hexdigest() != checksum:
-            raise RuntimeError("The publisher's release checksum did not match the download")
-
-
 def _file_hash(path):
     with path.open("rb") as stream:
         return file_digest(stream, "sha256").hexdigest()
@@ -259,13 +230,8 @@ class StackerSetup:
                         entry = Path(entry)
                         jars = sorted(entry.parent.glob("*.jar")) if entry.name == "*" else (entry,)
                         parts.extend(_file_hash(jar) for jar in jars if jar.is_file())
-        elif tool.id in {"openfocus", "shinestacker"}:
-            python = path if tool.id == "shinestacker" else _openfocus_python(path)
-            parts.extend(_python_code(python, tool.id))
-        elif tool.id in SUBMODULES:
-            directory = self._directory(tool.id)
-            if directory is not None and path.is_relative_to(directory):
-                parts.extend((directory.name, _file_hash(path)))  # A managed release may use a shell launcher.
+        elif tool.id == "openfocus":
+            parts.extend(_python_code(_openfocus_python(path), tool.id))
         if not parts:
             parts.append(_file_hash(path))
         return sha256(json.dumps(parts).encode()).hexdigest()
@@ -302,65 +268,34 @@ class StackerSetup:
                     "--target-dir", str(work / "target")], work, log, stop, "Building Pancake Stacker")
         return work / "target/release" / ("pancake-cli" + EXE)
 
-    def _python_stacker(self, tool, directory, log, stop, tell):
+    def _openfocus(self, directory, log, stop, tell):
         uv = _require("uv", "Install uv or point Stackroom at an existing stacker.")
         venv = directory / ".venv"
         python = venv / BIN_DIR / ("python" + EXE)
         with TemporaryDirectory(prefix="source-", dir=directory) as scratch:
             scratch = Path(scratch)
             tell("Fetching the pinned source")
-            self._checkout(tool.id, scratch, log, stop)
+            self._checkout("openfocus", scratch, log, stop)
             tell("Installing the Python environment and dependencies")
             run_logged([uv, "venv", "--allow-existing", "--python", "3.12", str(venv)],
                        directory, log, stop, "Creating the stacker environment")
             run_logged([uv, "pip", "install", "--python", str(python), str(scratch)],
                        directory, log, stop, "Installing the stacker dependencies")
-        return python if tool.id == "shinestacker" else venv / BIN_DIR / ("openfocus" + EXE)
+        return venv / BIN_DIR / ("openfocus" + EXE)
 
-    def _focus_stack_release(self, asset, directory, scratch, log, stop, tell):
-        filename, checksum, binary = asset
-        archive = scratch / filename
-        tell("Downloading and verifying the publisher’s OpenCV bundle")
-        _download("https://github.com/PetteriAimonen/focus-stack/releases/download/1.5/" + filename,
-                  archive, checksum, stop)
-        tell("Unpacking focus-stack")
-        if filename.endswith(".AppImage"):
-            if unsquashfs := executable("unsquashfs"):
-                # This offset is for the checksum-pinned AppImage above.
-                run_logged([unsquashfs, "-no-progress", "-offset", "944632", str(archive)],
-                           scratch, log, stop, "Unpacking the AppImage")
-            else:
-                archive.chmod(0o700)
-                run_logged([str(archive), "--appimage-extract"], scratch, log, stop,
-                           "Unpacking the AppImage (squashfs-tools can also unpack it)",
-                           timeout=90, env={**os.environ, "APPIMAGELAUNCHER_DISABLE": "1"})
-        elif platform.system() == "Darwin":
-            run_logged(["/usr/bin/ditto", "-x", "-k", str(archive), str(scratch)],
-                       scratch, log, stop, "Unpacking the macOS release")
-        else:
-            with ZipFile(archive) as release:
-                release.extractall(scratch)
-        relative = Path(binary)
-        # Move the distribution as a unit so relative library locations stay intact.
-        source = scratch / relative.parts[0]
-        installed = directory / relative.parts[0]
-        if installed.exists():
-            installed = directory / f"{relative.parts[0]}-{scratch.name}"
-        source.rename(installed)
-        return installed.joinpath(*relative.parts[1:])
-
-    def _focus_stack(self, directory, log, stop, tell):
-        release = FOCUS_STACK_RELEASES.get((platform.system(), platform.machine().lower()))
+    def _lapstack(self, directory, log, stop, tell):
+        cargo = _require("cargo", "Install Rust with rustup or use --lapstack to point to an existing binary.")
         with TemporaryDirectory(prefix="source-", dir=directory) as scratch:
             scratch = Path(scratch)
-            if release and self.pins.get(SUBMODULES["focus-stack"][0]) == FOCUS_STACK_PIN:
-                return self._focus_stack_release(release, directory, scratch, log, stop, tell)
-            make = _require("make", "Install the platform's C++ build tools and OpenCV development files.")
-            tell("Building the pinned source against system OpenCV")
-            self._checkout("focus-stack", scratch, log, stop)
-            run_logged([make, "build/focus-stack"], scratch, log, stop, "Building focus-stack with OpenCV")
-            binary = directory / ("focus-stack" + EXE)
-            (scratch / "build/focus-stack").replace(binary)
+            tell("Fetching the pinned source")
+            self._checkout("lapstack", scratch, log, stop)
+            tell("Building Lapstack")
+            target = scratch / "target"
+            run_logged([cargo, "build", "--locked", "--release", "--package", "lapstack-cli",
+                        "--features", "wgpu", "--target-dir", str(target)],
+                       scratch, log, stop, "Building Lapstack")
+            binary = directory / ("lapstack" + EXE)
+            (target / "release" / binary.name).replace(binary)
             return binary
 
     def _should_check_managed_parfait(self, tool):
@@ -391,17 +326,12 @@ class StackerSetup:
             if directory is None:
                 raise RuntimeError(f"Could not read the pinned {tool.label} source. Run Stackroom from the repository checkout with Git installed.")
             directory.mkdir(parents=True, exist_ok=True)
-            if tool.id == "focus-stack":
-                binary = self._focus_stack(directory, log, stop, tell)
+            if tool.id == "lapstack":
+                binary = self._lapstack(directory, log, stop, tell)
             else:
-                binary = self._python_stacker(tool, directory, log, stop, tell)
+                binary = self._openfocus(directory, log, stop, tell)
         tell("Checking the installation")
-        check = [str(binary), "--help" if tool.id == "openfocus" else "--version"]
-        if tool.id == "shinestacker":
-            # Import the same modules as the headless runner without launching a stack.
-            check = [str(binary), "-c", (
-                "from shinestacker.algorithms import AlignFrames, CombinedActions, DepthMapStack, FocusStack, PyramidStack, StackJob; "
-                "from shinestacker.config.config import config")]
+        check = [str(binary), "--version" if tool.id == "pancake" else "--help"]
         run_logged(check, self.repo, log, stop, f"Checking {tool.label}", timeout=60)
         if tool.id != "pancake":
             pending = directory / "ready.tmp"

@@ -651,9 +651,8 @@ def main(argv=None, *, reload_worker=None):
     connection.add_argument("--port", type=int, default=8765, help="HTTP port (default: 8765)")
     stackers = parser.add_argument_group("Stackers")
     stackers.add_argument("--pancake", help="Path to pancake-cli")
-    stackers.add_argument("--focus-stack", help="Path to focus-stack")
+    stackers.add_argument("--lapstack", help="Path to the Lapstack CLI")
     stackers.add_argument("--openfocus", help="Path to openfocus")
-    stackers.add_argument("--shine-python", help="Path to a Python with ShineStacker installed")
     args = parser.parse_args(argv)
     if args.reload and reload_worker is None:
         from .reload import supervise

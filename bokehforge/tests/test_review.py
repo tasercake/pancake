@@ -115,8 +115,8 @@ def open_review(root, store, *, reload_revision=None, datasets=("Demo",)):
     config = root / "sources.json"
     config.write_text(json.dumps({"datasets": [{"id": dataset} for dataset in datasets]}))
     app = Review(Namespace(root=root, store=store, dataset=None, config=config, lock=None, no_attention=True,
-                           pancake=sys.executable, focus_stack=sys.executable,
-                           openfocus=None, shine_python=None), reload_revision=reload_revision)
+                           pancake=sys.executable, lapstack=sys.executable,
+                           openfocus=None), reload_revision=reload_revision)
     with app.events.subscribe() as (reader, writer):
         reader.settimeout(5)
         while True:
@@ -133,8 +133,11 @@ def test_evaluation_retains_per_stacker_failures_and_canonical_outputs(tmp_path,
     def render(tool, frames, work, log, stop, measure):
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text("fixture stacker output")
-        if tool.id == "focus-stack":
-            assert tool.options["device"] == "auto"
+        if tool.id == "lapstack":
+            assert tool.options == {"device": "cpu", "align": True, "crop": True}
+            assert tool.command(frames, "lapstack.tif") == [
+                sys.executable, "--output", "lapstack.tif", "--no-metadata", "frames",
+            ]
             raise RuntimeError("example exit")
         assert tool.options == {"device": "cpu", "method": "depth_map", "alignment": "off", "crop": False}
         staged = tifffile.imread(work / frames[0])
@@ -152,7 +155,7 @@ def test_evaluation_retains_per_stacker_failures_and_canonical_outputs(tmp_path,
     other, scene = [item["id"] for item in app.scenes]
     with app.events.subscribe() as (reader, writer):
         reader.settimeout(10)
-        job = app.start({"scope": "scene", "scene": scene, "stackers": ["pancake", "focus-stack"],
+        job = app.start({"scope": "scene", "scene": scene, "stackers": ["pancake", "lapstack"],
                          "options": {"pancake": {"method": "depth_map", "device": "cpu"}}})
         app.runs.worker.join(timeout=10)
         assert not app.runs.worker.is_alive()
@@ -160,7 +163,7 @@ def test_evaluation_retains_per_stacker_failures_and_canonical_outputs(tmp_path,
                         if packet[0] == "runs")
     assert (summary["status"], summary["ready"], summary["failed"]) == ("completed_with_errors", 1, 1)
     assert summary["options"]["pancake"]["device"] == "cpu"
-    assert summary["options"]["focus-stack"]["device"] == "auto"
+    assert summary["options"]["lapstack"]["device"] == "cpu"
     assert summary["methods"]["pancake"] == "Depth map"
 
     inspected = app.scene_details(scene, job)
@@ -190,7 +193,7 @@ def test_evaluation_retains_per_stacker_failures_and_canonical_outputs(tmp_path,
     assert Image.open(BytesIO(preview)).size == (8, 6)
 
     with pytest.raises(KeyError):
-        app.rate({**choice, "stacker": "focus-stack", "grade": 5})
+        app.rate({**choice, "stacker": "lapstack", "grade": 5})
     with pytest.raises(ValueError, match="1 to 5"):
         app.rate({**choice, "grade": True})
     app.rate({**choice, "grade": 2})
@@ -371,28 +374,35 @@ def test_stacking_in_an_evaluation_pushes_progress_and_reuses_only_matching_outp
             worker.join()
 
 
-def test_stacking_can_extend_a_legacy_evaluation_without_overwriting_its_output(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("old_stacker", "old_method", "old_options"), [
+    ("pancake", "Hybrid", {"method": "hybrid"}),
+    ("focus-stack", "Complex wavelet", {"align": True}),
+    ("shinestacker", "Pyramid", {"method": "pyramid"}),
+])
+def test_stacking_can_extend_a_legacy_evaluation_without_overwriting_its_output(
+    tmp_path, monkeypatch, old_stacker, old_method, old_options,
+):
     root, store = tmp_path / "data", tmp_path / "review"
     write_scene(root, 0.25)
     app = open_review(root, store)
     run = "20260101T000000000000Z-a1234567"
     scene = app.scenes[0]["id"]
     base = app.runs.directory(run)
-    path = base / "pancake/images" / f"{scene}.tif"
+    path = base / old_stacker / "images" / f"{scene}.tif"
     path.parent.mkdir(parents=True)
     tifffile.imwrite(path, np.full((6, 8, 3), 0.5, dtype=np.float32), photometric="rgb")
     (base / "run.json").write_text(json.dumps({
         "schema_version": 1, "id": run, "created_at": "2026-01-01T00:00:00+00:00",
         "scope": {"type": "scene", "label": "Legacy"}, "scene_ids": [scene],
-        "stackers": ["pancake"], "methods": {"pancake": "Hybrid"},
-        "options": {"pancake": app.runs.stackers["pancake"].with_options({"method": "hybrid"}).options},
+        "stackers": [old_stacker], "methods": {old_stacker: old_method},
+        "options": {old_stacker: old_options},
     }))
     (base / "progress.json").write_text(json.dumps({"status": "completed", "total": 1, "ready": 1, "failed": 0}))
-    result = base / "pancake/results" / f"{scene}.json"
+    result = base / old_stacker / "results" / f"{scene}.json"
     result.parent.mkdir(parents=True)
-    result.write_text(json.dumps({"stacker": "pancake", "status": "ready", "image": path.relative_to(base).as_posix(),
+    result.write_text(json.dumps({"stacker": old_stacker, "status": "ready", "image": path.relative_to(base).as_posix(),
                                   "scene_fingerprint": runs.scene_fingerprint(app.catalog, app.catalog.scene(scene))}))
-    app.rate({"run": run, "scene": scene, "stacker": "pancake", "grade": 4})
+    app.rate({"run": run, "scene": scene, "stacker": old_stacker, "grade": 4})
     monkeypatch.setattr(runs, "_render", lambda tool, frames, work, log, stop, measure: work / frames[0])
     try:
         assert app.start({"run": run, "scope": "scene", "scene": scene, "stackers": ["pancake"]}) == run
@@ -406,9 +416,10 @@ def test_stacking_can_extend_a_legacy_evaluation_without_overwriting_its_output(
     reopened = open_review(root, store)
     try:
         rows = reopened.scene_details(scene, run)["outputs"]
-        legacy, = [row for row in rows if row["stacker"] == "pancake"]
-        versioned, = [row for row in rows if row["stacker"] != "pancake"]
+        legacy, = [row for row in rows if row["stacker"] == old_stacker]
+        versioned, = [row for row in rows if row["stacker"] != old_stacker]
         assert legacy["rating"]["grade"] == 4 and "stacker_version" not in legacy
+        assert legacy["method"] == old_method and legacy["options"] == old_options
         assert versioned["status"] == "ready" and len(versioned["stacker_version"]) == 64
         assert versioned["rating"] is None and np.all(tifffile.imread(path) == 0.5)
     finally:
@@ -652,8 +663,7 @@ def test_review_pushes_catalog_progress_and_replays_the_current_step(tmp_path, m
     monkeypatch.setattr(review_server, "monotonic", count().__next__)
     with ReviewServer(("127.0.0.1", 0)) as server:
         server.app = Review(Namespace(root=root, store=store, dataset=["Demo"], config=config, lock=None,
-                                      no_attention=True, pancake=None, focus_stack=None, openfocus=None,
-                                      shine_python=None))
+                                      no_attention=True, pancake=None, lapstack=None, openfocus=None))
         worker = Thread(target=server.serve_forever)
         worker.start()
         try:
@@ -720,7 +730,7 @@ def test_review_downloads_missing_data_while_existing_scenes_remain_open(tmp_pat
                         "sha256": sha256(source).hexdigest()} for name in ("near", "far")]},
         ]}))
         server.app = Review(Namespace(root=root, store=store, dataset=["Demo", "New"], config=config, lock=None, no_attention=True,
-                                      pancake=None, focus_stack=None, openfocus=None, shine_python=None))
+                                      pancake=None, lapstack=None, openfocus=None))
         origin_thread = Thread(target=origin.serve_forever, daemon=True)
         review_thread = Thread(target=server.serve_forever, daemon=True)
         origin_thread.start()
@@ -914,20 +924,22 @@ def test_linux_rejects_zerene_and_invalid_stacker_settings(tmp_path, monkeypatch
     write_scene(root, 0.25)
     app = open_review(root, store)
     tools = {tool["id"]: tool for tool in app.catalog_data()["stackers"]}
-    assert set(tools) == {"pancake", "focus-stack", "openfocus", "shinestacker"}
-    for stacker in ("pancake", "focus-stack", "openfocus"):
+    assert set(tools) == {"pancake", "lapstack", "openfocus"}
+    for stacker in ("pancake", "openfocus"):
         assert tools[stacker]["options"]["device"]["default"] == "auto"
+    assert tools["lapstack"]["options"]["device"]["default"] == "cpu"
 
-    form = {"scope": "scene", "scene": app.scenes[0]["id"], "stackers": ["focus-stack"]}
-    with pytest.raises(ValueError, match="supported stacker"):
-        app.start({**form, "stackers": ["zerene"]})
+    form = {"scope": "scene", "scene": app.scenes[0]["id"], "stackers": ["lapstack"]}
+    for retired_or_unavailable in ("focus-stack", "shinestacker", "zerene"):
+        with pytest.raises(ValueError, match="supported stacker"):
+            app.start({**form, "stackers": [retired_or_unavailable]})
     with pytest.raises(ValueError, match="selected stacking programs"):
         app.start({**form, "options": {"pancake": {"device": "cpu"}}})
     with pytest.raises(ValueError, match="Invalid settings"):
-        app.start({**form, "options": {"focus-stack": {"flag": "--align-only"}}})
-    for strength in ("0.5", True, float("nan"), -1):
-        with pytest.raises(ValueError, match="denoise strength"):
-            app.start({**form, "options": {"focus-stack": {"denoise": strength}}})
+        app.start({**form, "options": {"lapstack": {"flag": "--align-only"}}})
+    for align in ("true", 1, None):
+        with pytest.raises(ValueError, match="Align frames"):
+            app.start({**form, "options": {"lapstack": {"align": align}}})
     assert app.runs.list() == []
 
 

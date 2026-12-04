@@ -16,7 +16,7 @@ from bokehforge.review.stacker_setup import EXE, RunSignal, RunStopped, StackerS
 
 def test_evaluation_prepares_missing_tools_and_keeps_independent_results(tmp_path, monkeypatch):
     devices = {
-        "focus-stack": Stacker("focus-stack", "focus-stack", "Wavelet", ()),
+        "lapstack": Stacker("lapstack", "Lapstack", "Laplacian pyramid", ()),
         "openfocus": Stacker("openfocus", "OpenFocus", "StackMFF V3", ()),
     }
     batches = runs.Runs(tmp_path, devices)
@@ -29,7 +29,7 @@ def test_evaluation_prepares_missing_tools_and_keeps_independent_results(tmp_pat
         assert not stop.is_set()
         tell(f"Installing {tool.label}")
         status.append(batches.list()[0]["setup"])
-        if tool.id == "focus-stack":
+        if tool.id == "lapstack":
             raise RuntimeError("test setup failure")
         return sys.executable
 
@@ -47,7 +47,7 @@ def test_evaluation_prepares_missing_tools_and_keeps_independent_results(tmp_pat
     batches.worker.join(timeout=5)
     assert not batches.worker.is_alive()
     assert status == [
-        {"stacker": "focus-stack", "message": "Installing focus-stack"},
+        {"stacker": "lapstack", "message": "Installing Lapstack"},
         {"stacker": "openfocus", "message": "Installing OpenFocus"},
     ]
     summary, = batches.list()
@@ -66,11 +66,11 @@ def test_setup_reuses_checked_tool_without_running_installer(tmp_path, monkeypat
     tool = Stacker("openfocus", "OpenFocus", "V3", ())
     installs = []
 
-    def install(tool, directory, log, stop, tell):
-        installs.append(tool.id)
+    def install(directory, log, stop, tell):
+        installs.append("openfocus")
         return directory / "bin" / "openfocus"
 
-    monkeypatch.setattr(setup, "_python_stacker", install)
+    monkeypatch.setattr(setup, "_openfocus", install)
     monkeypatch.setattr("bokehforge.review.stacker_setup.run_logged", lambda *args, **kwargs: None)
     monkeypatch.setattr("bokehforge.review.stacker_setup.executable", lambda *candidates: str(candidates[0]) if candidates else None)
 

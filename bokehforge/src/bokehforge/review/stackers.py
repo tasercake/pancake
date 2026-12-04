@@ -1,7 +1,6 @@
 """Stacker settings, defaults, and command lines for evaluation runs."""
 
 from dataclasses import asdict, dataclass, replace
-import json
 from math import isfinite
 from pathlib import Path
 
@@ -50,12 +49,10 @@ SETTINGS = {
         }),
         "crop": Setting("Crop to registered area", False),
     },
-    "focus-stack": {
-        "device": Setting("Processing device", "auto", {"auto": "Automatic (OpenCL if available)", "cpu": "CPU"}),
+    "lapstack": {
+        "device": Setting("Processing device", "cpu", AUTO_CPU),
         "align": Setting("Align frames", True),
-        "keep_size": Setting("Keep full image size", False),
-        "consistency": Setting("Consistency filter", 2, minimum=0, maximum=2),
-        "denoise": Setting("Wavelet denoise strength", 1.0, minimum=0, maximum=10),
+        "crop": Setting("Crop to registered area", True),
     },
     "openfocus": {
         "device": Setting("Processing device", "auto", AUTO_CPU),
@@ -71,12 +68,6 @@ SETTINGS = {
         "exposure_match": Setting("Match exposure", True),
         "ai_mode": Setting("StackMFF V3 output", "soft", {"soft": "Blend by probability", "hard": "Select sharpest frame"},
                            when=("method", "stackmffv3")),
-    },
-    "shinestacker": {
-        "method": Setting("Fusion method", "pyramid", {"pyramid": "Pyramid", "depth_map": "Depth map"}),
-        "align": Setting("Align frames", True),
-        "kernel_size": Setting("Pyramid window (pixels)", "5", {"3": "3", "5": "5", "7": "7"},
-                               when=("method", "pyramid")),
     },
     "zerene": {
         "method": Setting("Fusion method", "pmax", {"pmax": "PMax", "dmap": "DMap"}),
@@ -127,16 +118,17 @@ class Stacker:
             if options["crop"]:
                 command.append("--auto-crop")
             return [*command, "--input", *frames]
-        if self.id == "focus-stack":
-            command = [self.executable, f"--output={output}", f"--denoise={options['denoise']}",
-                       f"--consistency={options['consistency']}"]
-            if options["device"] == "cpu":
-                command.append("--no-opencl")
+        if self.id == "lapstack":
+            command = [self.executable, "--output", output, "--no-metadata"]
             if not options["align"]:
                 command.append("--no-align")
-            if options["keep_size"]:
-                command.append("--nocrop")
-            return [*command, *frames]
+            if not options["crop"]:
+                command.append("--no-crop")
+            if options["device"] == "auto":
+                command.append("--gpu")
+                if options["align"]:
+                    command.append("--gpu-align")
+            return [*command, "frames"]
         if self.id == "openfocus":
             command = [self.executable, "-i", "frames", "-o", output, "--frame-order", "name",
                        "--method", options["method"], "--align", options["alignment"],
@@ -146,27 +138,21 @@ class Stacker:
             if options["method"] == "stackmffv3":
                 command.extend(("--ai-mode", options["ai_mode"]))
             return command
-        if self.id == "shinestacker":
-            return [self.executable, str(Path(__file__).with_name("_shine.py")), "frames", output,
-                    json.dumps(options)]
         raise ValueError(f"No CLI command for {self.label}")
 
 
 def configured_stackers(args):
     modules = REPO / ".submodules"
     pancake = "pancake-cli" + EXE
-    focus = "focus-stack" + EXE
+    lapstack = "lapstack" + EXE
     openfocus = "openfocus" + EXE
-    python = "python" + EXE
     tools = [
         Stacker("pancake", "Pancake Stacker", "Parfait",
                 (args.pancake,) if args.pancake else (REPO / "pancake/target/release" / pancake, pancake)),
-        Stacker("focus-stack", "focus-stack", "Complex wavelet",
-                (args.focus_stack,) if args.focus_stack else (modules / "focus-stack/build" / focus, focus)),
+        Stacker("lapstack", "Lapstack", "Laplacian pyramid",
+                (args.lapstack,) if args.lapstack else (modules / "lapstack/target/release" / lapstack, lapstack)),
         Stacker("openfocus", "OpenFocus", "StackMFF V3",
                 (args.openfocus,) if args.openfocus else (modules / "OpenFocus/.venv" / BIN_DIR / openfocus, openfocus)),
-        Stacker("shinestacker", "ShineStacker", "Pyramid",
-                (args.shine_python,) if args.shine_python else (modules / "shinestacker/.venv" / BIN_DIR / python,)),
     ]
     if _zerene.supported():
         tools.append(Stacker("zerene", "Zerene Stacker", "PMax", ()))
