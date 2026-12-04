@@ -107,6 +107,17 @@ def world_transform(obj):
     return world_transform(obj.parent) @ obj.matrix_parent_inverse @ obj.matrix_basis
 
 
+def minimum_roughness(graph, roughness, value):
+    if roughness.is_linked:
+        floor = graph.nodes.new("ShaderNodeMath")
+        floor.operation = "MAXIMUM"
+        floor.inputs[1].default_value = value
+        graph.links.new(roughness.links[0].from_socket, floor.inputs[0])
+        graph.links.new(floor.outputs["Value"], roughness)
+    else:
+        roughness.default_value = max(value, roughness.default_value)
+
+
 def refine_scan(name, meshes):
     """Keep the scan's color, while restoring its surface response in close-up."""
     if name in LOW_POLY_FUNGI:
@@ -127,16 +138,8 @@ def refine_scan(name, meshes):
         shader = next((node for node in graph.nodes if node.type == "BSDF_PRINCIPLED"), None)
         if shader is None:
             continue
-        roughness = shader.inputs["Roughness"]
         minimum = .72 if name in FUNGI_SCANS else .60
-        if roughness.is_linked:
-            floor = graph.nodes.new("ShaderNodeMath")
-            floor.operation = "MAXIMUM"
-            floor.inputs[1].default_value = minimum
-            graph.links.new(roughness.links[0].from_socket, floor.inputs[0])
-            graph.links.new(floor.outputs["Value"], roughness)
-        else:
-            roughness.default_value = max(minimum, roughness.default_value)
+        minimum_roughness(graph, shader.inputs["Roughness"], minimum)
         if name == "flight_feather_mesh":
             shader.inputs["Specular IOR Level"].default_value = .23
         if name in FUNGI_SCANS:
@@ -331,6 +334,8 @@ class Assets:
             if role != "color":
                 texture.image.colorspace_settings.name = "Non-Color"
             graph.links.new(texture.outputs["Color"], socket)
+        if finished_wood:
+            minimum_roughness(graph, bsdf.inputs["Roughness"], .34)
         if "height" in entry:
             texture = graph.nodes.new("ShaderNodeTexImage")
             texture.image = bpy.data.images.load(entry["height"], check_existing=True)
@@ -715,6 +720,11 @@ def illumination(scene, assets, name, layout, target, right, front, rng):
             rim.z += width * 1.4
             area(scene, "Fill card", rim, target, width**2 * rng.uniform(6, 15), width * rng.uniform(1.3, 2.2),
                  (0.88, 0.94, 1.0), rectangle=True)
+        elif layout.space == "table":
+            bounce = target - front*width*1.55
+            bounce.z += width*1.7
+            area(scene, "Tabletop bounce", bounce, target, width**2 * 13, width*2.1, (.96,.93,.88),
+                 rectangle=True)
     return angle
 
 

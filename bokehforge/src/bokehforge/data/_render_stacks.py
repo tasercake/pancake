@@ -51,11 +51,15 @@ def meter_exposure(scene, path, rng):
     bpy.data.images.remove(proxy)
     path.unlink()
     scene.render.resolution_percentage = 100
-    center = rgba.reshape(height, width, 4)[height // 6:height * 5 // 6, width // 7:width * 6 // 7, :3]
+    rgb = rgba.reshape(height, width, 4)[:, :, :3]
+    center = rgb[height // 6:height * 5 // 6, width // 7:width * 6 // 7]
     luminance = center @ np.array((0.2126, 0.7152, 0.0722), np.float32)
     middle = np.median(luminance)
     highlight = np.quantile(center.max(axis=2), .97)
-    gain = float(np.clip(min(rng.uniform(.16, .24) / max(.01, middle), 1.08 / max(.01, highlight)), .015, 8))
+    metered = min(rng.uniform(.16, .24) / max(.01, middle), 1.08 / max(.01, highlight))
+    edge_highlights = np.quantile(rgb.max(axis=2), .97)
+    # Limit large peripheral reflections while keeping the subject readable.
+    gain = float(np.clip(min(metered, max(.72 * metered, 1.08 / max(.01, edge_highlights))), .015, 8))
     scene.world.node_tree.nodes.get("Background").inputs["Strength"].default_value *= gain
     for obj in scene.objects:
         if obj.type == "LIGHT":
