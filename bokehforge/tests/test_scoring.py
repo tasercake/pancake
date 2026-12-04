@@ -7,7 +7,8 @@ from scipy.ndimage import gaussian_filter, shift
 from bokehforge import _rust, scoring
 from bokehforge._device import cuda_available, damage_backend, mps_available
 from bokehforge.scoring import (
-    FAMILY_WEIGHTS, FEATURES, INSPECTION_SCORE_VERSION, SCORE_DAMAGE_SCALE, Measurement, measure, scene_score,
+    FAMILY_WEIGHTS, FEATURES, INSPECTION_SCORE_VERSION, SCORE_DAMAGE_SCALE, SCORE_VERSION,
+    Measurement, measure, scene_score,
 )
 from scoring_reference import XYZ, integral, lab, lightness_damage
 
@@ -323,9 +324,11 @@ def test_native_coverage_finds_localized_defects_and_preserves_coordinates():
 
 
 def test_fixed_profile_combines_native_family_weights():
-    features = dict.fromkeys(FEATURES, 0.0)
-    features.update({"native.color": 0.2, "native.boundary": 0.6, "native.lost_detail": 0.3})
-    damage = 0.16 * 0.2 + 0.23 * 0.6 + 0.18 * 0.3
+    features = {f"native.{name}": value for name, value in (
+        ("tone", 0.1), ("color", 0.2), ("lost_detail", 0.3),
+        ("added_structure", 0.4), ("boundary", 0.6), ("range", 0.5),
+    )}
+    damage = 0.23 * 0.1 + 0.25 * 0.2 + 0.15 * 0.3 + 0.08 * 0.4 + 0.23 * 0.6 + 0.06 * 0.5
     assert scene_score(Measurement(features, {})) == pytest.approx(100 * np.exp(-5 * damage))
     assert scene_score(Measurement(dict.fromkeys(FEATURES, 1.0), {})) == pytest.approx(100 * np.exp(-5))
 
@@ -338,6 +341,7 @@ def test_public_measure_export_preserves_measurement_contract():
     candidate = target + np.float32(0.04)
     measured = package_measure(candidate, target, details="summary", attention=False, device="cpu")
     assert 0 < measured.score < 100
+    assert measured.explanation["profile"] == SCORE_VERSION
     assert measured.score == measured.explanation["score"]
     assert measured.score == sum(row["score_contribution"] for row in measured.alignment["placements"])
 

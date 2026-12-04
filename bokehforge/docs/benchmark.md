@@ -59,7 +59,7 @@ Native Inspection uses the same exported model graphs through ONNX Runtime’s C
 
 ## The score
 
-Standard output contains one cohort score from 0 to 100. The default score version is `reference-fidelity-v3-inspection-v2`. With `--no-attention` the score version is `reference-fidelity-v3`. A pixel-identical full view scores 100. An exact native-scale crop covering 81% of the reference scores 81, wherever it lies. Enlarging that crop back to the original file dimensions still leaves 19% of the reference missing. A half-size full view can cover the whole reference, but its delivery samples cap its score at 25 before any quality loss.
+Standard output contains one cohort score from 0 to 100. The default score version is `reference-fidelity-v4-inspection-v2`. With `--no-attention` the score version is `reference-fidelity-v4`. A pixel-identical full view scores 100. An exact native-scale crop covering 81% of the reference scores 81, wherever it lies. Enlarging that crop back to the original file dimensions still leaves 19% of the reference missing. A half-size full view can cover the whole reference, but its delivery samples cap its score at 25 before any quality loss.
 
 Each plausible placement contributes **match weight × effective coverage × overlap quality**. Effective coverage is the smaller of the reference area reached by the delivery and the fraction supported by contributing delivery samples. Area comes from the intersection of the transformed delivery footprint and the reference, including fractional edges. A square delivery sample covers `scale²` reference-pixel areas, so dividing the intersection area by `scale²` estimates the contributing sample count. Pixels beyond the reference earn no credit. Match weights sum to the confidence in correspondence. When multiple distinct placements have similar support, the score combines them using their image agreement.
 
@@ -67,12 +67,12 @@ The scorer compares the overlap at the reference’s original resolution, preser
 
 | Family | Weight | Measures |
 | --- | ---: | --- |
-| Tone | 17% | Multiscale CIELAB lightness residuals from exposure and contrast shifts, uneven lighting, or seams. |
-| Color | 16% | CIELAB opponent-plane distance from casts, saturation shifts, fringing, or localized color errors. |
-| Lost detail | 18% | Reduced or reversed directional contrast in four directions at three scales, including two-pixel-period texture. |
-| Added structure | 15% | Excess or reversed directional contrast and high-frequency residuals from noise, sharpening, ghosting, banding, blocking, or invented texture. |
+| Tone | 23% | Multiscale CIELAB lightness residuals from exposure and contrast shifts, uneven lighting, or seams. |
+| Color | 25% | CIELAB opponent-plane distance from casts, saturation shifts, fringing, or localized color errors. |
+| Lost detail | 15% | Reduced or reversed directional contrast in four directions at three scales, including two-pixel-period texture. |
+| Added structure | 8% | Excess or reversed directional contrast and high-frequency residuals from noise, sharpening, ghosting, banding, blocking, or invented texture. |
 | Boundary | 23% | Edge-neighborhood residuals and overshoot from displacement, softness, halos, ringing, or duplicate contours. |
-| Range | 11% | Changed out-of-SDR samples and differences flattened toward an SDR channel endpoint. |
+| Range | 6% | Changed out-of-SDR samples and differences flattened toward an SDR channel endpoint. |
 
 Each family combines mean damage (40%), the mean of the worst 1% of tiles (35%), and the strongest supported tile (25%). The local checks use 8- and 32-pixel squares and take the worst results across four grid offsets for each size. This gives localized defects leverage while requiring pixel support. Overlap quality is `100 × exp(−5 × weighted burden)`. The weighted burden sums the six measurements multiplied by their family weights. Each dataset gets equal weight, and each independent catalog ancestry group gets equal weight within its dataset. Scenes within a group are averaged first.
 

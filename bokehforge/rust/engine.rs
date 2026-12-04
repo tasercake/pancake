@@ -610,9 +610,9 @@ pub(crate) fn measure(
         let mut value = json!({
             "schema_version": 2,
             "profile": if inspection.is_some() {
-                "reference-fidelity-v3-inspection-v2"
+                "reference-fidelity-v4-inspection-v2"
             } else {
-                "reference-fidelity-v3"
+                "reference-fidelity-v4"
             },
             "detail_level": details,
             "score": json_score,
