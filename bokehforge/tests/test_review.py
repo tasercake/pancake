@@ -1102,8 +1102,8 @@ def test_review_pushes_and_caches_the_unweighted_benchmark_score(tmp_path, monke
         reopened.scores.close()
         receipt = path.parents[2] / "scores" / f"{scene}.json"
         saved = json.loads(receipt.read_text())
-        saved["identity"][0] = "reference-fidelity-v2"
-        saved["result"]["profile"] = "reference-fidelity-v2"
+        saved["identity"][0] = "reference-fidelity-v3"
+        saved["result"]["profile"] = "reference-fidelity-v3"
         receipt.write_text(json.dumps(saved))
         reopened = open_review(root, store)
         with reopened.events.subscribe() as (reader, writer):

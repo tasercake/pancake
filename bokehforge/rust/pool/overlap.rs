@@ -8,22 +8,22 @@ pub(crate) const AFFECTED_THRESHOLD: f32 = 0.25;
 const TAIL_FRACTION: f64 = 0.01;
 const POOL_WEIGHTS: [f64; 3] = [0.40, 0.35, 0.25];
 const FAMILIES: [(&str, f64, &str, &str); 6] = [
-    ("tone", 0.17, "Tone", "Brightness and contrast differences"),
+    ("tone", 0.23, "Tone", "Brightness and contrast differences"),
     (
         "color",
-        0.16,
+        0.25,
         "Color",
         "Differences in tint or color intensity",
     ),
     (
         "lost_detail",
-        0.18,
+        0.15,
         "Lost detail",
         "Local contrast missing from the delivery",
     ),
     (
         "added_structure",
-        0.15,
+        0.08,
         "Added structure",
         "Excess local contrast and fine variation",
     ),
@@ -35,7 +35,7 @@ const FAMILIES: [(&str, f64, &str, &str); 6] = [
     ),
     (
         "range",
-        0.11,
+        0.06,
         "Range",
         "Changes beyond display black or white and near clipping",
     ),
