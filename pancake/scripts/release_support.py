@@ -13,6 +13,8 @@ from package_notices import ROOTS, file_sha256, stage_notices, verify_notices
 
 SOURCE = Path(__file__).resolve().parents[1]
 VERSION_PATTERN = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-rc\.[1-9][0-9]*)?"
+RELEASE_CRATES = ("pancake", *ROOTS, "pancake-web")
+RELEASE_MANIFESTS = (Path("Cargo.toml"), *(Path("crates") / name / "Cargo.toml" for name in RELEASE_CRATES[1:]))
 
 
 def debian_version(version):
@@ -21,15 +23,14 @@ def debian_version(version):
 
 
 def release_version(source):
-    """Require the core and both executables to agree on the release version."""
-    manifests = [source / "Cargo.toml", *(source / "crates" / name / "Cargo.toml" for name in ROOTS)]
+    """Require every Pancake release crate to agree on the release version."""
     versions = set()
-    for manifest in manifests:
-        with manifest.open("rb") as stream:
+    for manifest in RELEASE_MANIFESTS:
+        with (source / manifest).open("rb") as stream:
             versions.add(tomllib.load(stream)["package"]["version"])
     version = next(iter(versions))
     if len(versions) != 1 or re.fullmatch(VERSION_PATTERN, version) is None:
-        raise ValueError("Core, CLI and GUI must have the same three-component version, optionally with an rc suffix")
+        raise ValueError("All Pancake release crates must have the same three-component version, optionally with an rc suffix")
     return version
 
 

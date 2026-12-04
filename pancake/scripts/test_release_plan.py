@@ -15,6 +15,14 @@ from release_plan import (
 )
 
 
+RELEASE_PACKAGES = ("pancake", "pancake-cli", "pancake-gui", "pancake-web")
+
+
+def dependency_table(name):
+    """Match the browser crate's target-specific edge and the native crates' global edges."""
+    return "[target.'cfg(target_family = \"wasm\")'.dependencies]" if name == "pancake-web" else "[dependencies]"
+
+
 class ReleasePlanTests(unittest.TestCase):
     """Check release behavior without publishing or invoking Copilot."""
 
@@ -120,12 +128,12 @@ class ReleasePlanTests(unittest.TestCase):
     def test_version_update_changes_only_workspace_versions_and_exact_requirements(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            for name in ("pancake", "pancake-cli", "pancake-gui"):
+            for name in RELEASE_PACKAGES:
                 parent = root if name == "pancake" else root / "crates" / name
                 parent.mkdir(parents=True, exist_ok=True)
                 content = f'[package]\nname = "{name}"\nversion = "0.1.0"\n'
                 if name != "pancake":
-                    content += '\n[dependencies]\npancake = { version = "=0.1.0", path = "../.." }\n'
+                    content += f'\n{dependency_table(name)}\npancake = {{ version = "=0.1.0", path = "../.." }}\n'
                 content += '\n[package.metadata.test]\nversion = "0.1.0"\n'
                 (parent / "Cargo.toml").write_text(content)
             update_manifests(root, "0.2.0-rc.1")
@@ -143,17 +151,17 @@ class ReleasePlanTests(unittest.TestCase):
                 scripts = source / "scripts"
                 scripts.mkdir()
                 (scripts / "tool-versions.sh").write_text("PANCAKE_NIGHTLY=nightly-fixture\n")
-                for relative in ("Cargo.toml", "crates/pancake-cli/Cargo.toml", "crates/pancake-gui/Cargo.toml"):
-                    file = source / relative
+                for name in RELEASE_PACKAGES:
+                    file = manifest if name == "pancake" else source / "crates" / name / "Cargo.toml"
                     file.parent.mkdir(parents=True, exist_ok=True)
                     content = '[package]\nversion = "0.1.0"\n'
-                    if relative != "Cargo.toml":
-                        content += '[dependencies]\npancake = { path = "../..", version = "=0.1.0" }\n'
+                    if name != "pancake":
+                        content += f'{dependency_table(name)}\npancake = {{ path = "../..", version = "=0.1.0" }}\n'
                     file.write_text(content)
                 lock = source / "Cargo.lock"
                 old_lock = 'version = 4\n' + "".join(
                     f'\n[[package]]\nname = "{name}"\nversion = "{workspace_lock_version}"\n'
-                    for name in ("pancake", "pancake-cli", "pancake-gui")
+                    for name in RELEASE_PACKAGES
                 ) + '\n[[package]]\nname = "external"\nversion = "0.1.0"\n'
                 lock.write_text(old_lock)
                 receipt = source / "assurance-platforms.json"
@@ -177,6 +185,8 @@ class ReleasePlanTests(unittest.TestCase):
                         validate(source)
                         self.assertIn('name = "external"\nversion = "0.1.0"\n', lock.read_text())
                         self.assertIn('version = "0.2.0-rc.1"', manifest.read_text())
+                        for name in RELEASE_PACKAGES:
+                            self.assertIn(f'name = "{name}"\nversion = "0.2.0-rc.1"\n', lock.read_text())
 
 
 if __name__ == "__main__":

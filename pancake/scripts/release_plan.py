@@ -12,8 +12,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from miri_host_policy import validate as validate_assurance
-from package_notices import ROOTS
-from release_support import VERSION_PATTERN, release_version
+from release_support import RELEASE_CRATES, RELEASE_MANIFESTS, VERSION_PATTERN, release_version
 
 SOURCE = Path(__file__).resolve().parents[1]
 BUMPS = ("patch", "minor", "major")
@@ -242,15 +241,18 @@ def update_manifests(source, version):
         raise ValueError(f"Invalid release version: {version}")
     previous = release_version(source)
     changes = {}
-    manifests = (source / "Cargo.toml", *(source / "crates" / name / "Cargo.toml" for name in ROOTS))
-    for path in manifests:
+    for manifest in RELEASE_MANIFESTS:
+        path = source / manifest
         content = path.read_text(encoding="utf-8")
         updated, count = re.subn(r'(?m)^(version[ \t]*=[ \t]*")' + re.escape(previous) + r'(")',
                                  lambda match: f"{match[1]}{version}{match[2]}", content, count=1)
         if count != 1 or tomllib.loads(updated)["package"]["version"] != version:
             raise ValueError(f"Could not set the package version in {path}")
-        if path != manifests[0]:
-            dependency = tomllib.loads(content)["dependencies"]["pancake"]
+        if manifest != RELEASE_MANIFESTS[0]:
+            dependency_scope = tomllib.loads(content)
+            if manifest.parent.name == "pancake-web":
+                dependency_scope = dependency_scope["target"]['cfg(target_family = "wasm")']
+            dependency = dependency_scope["dependencies"]["pancake"]
             if dependency != {"path": "../..", "version": f"={previous}"}:
                 raise ValueError(f"Unexpected internal Pancake dependency in {path}")
             updated, count = re.subn(r'(?m)^(pancake\s*=\s*\{[^\n]*?version\s*=\s*"=)'
@@ -270,7 +272,7 @@ def prepare_source(source, version):
     previous = release_version(source)
     lock = source / "Cargo.lock"
     expected_lock = lock.read_text(encoding="utf-8")
-    for name in ("pancake", *ROOTS):
+    for name in RELEASE_CRATES:
         before = f'[[package]]\nname = "{name}"\nversion = "{previous}"\n'
         after = f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
         if expected_lock.count(before) != 1:

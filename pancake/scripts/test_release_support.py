@@ -25,11 +25,17 @@ class ReleaseSupportTests(unittest.TestCase):
             for current, name in ((cli, "pancake-cli"), (gui, "pancake-gui")):
                 target = source / "crates" / name
                 current.parent.rename(target)
+            web = source / "crates/pancake-web/Cargo.toml"
+            web.parent.mkdir()
+            web.write_text('[package]\nname = "pancake-web"\nversion = "0.1.0"\n')
             self.assertEqual(release_version(source), "0.1.0")
-            cli = source / "crates/pancake-cli/Cargo.toml"
-            cli.write_text(cli.read_text().replace('version = "0.1.0"', 'version = "0.2.0"'))
-            with self.assertRaisesRegex(ValueError, "same three-component version"):
-                release_version(source)
+            for manifest in (source / "crates/pancake-cli/Cargo.toml", web):
+                with self.subTest(package=manifest.parent.name):
+                    previous = manifest.read_text()
+                    manifest.write_text(previous.replace('version = "0.1.0"', 'version = "0.2.0"'))
+                    with self.assertRaisesRegex(ValueError, "same three-component version"):
+                        release_version(source)
+                    manifest.write_text(previous)
 
     def test_debian_release_candidate_sorts_before_stable(self):
         self.assertEqual(debian_version("0.2.0-rc.1"), "0.2.0~rc.1")
