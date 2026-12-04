@@ -287,7 +287,9 @@ class Assets:
         upper.z = max(pair[1] for pair in extremes)
         collection.instance_offset = ((lower.x + upper.x) / 2, (lower.y + upper.y) / 2, lower.z)
         contacts = ()
-        if name in FUNGI_SCANS or name.endswith("beetle_scan"):
+        category = entry.get("category", "")
+        boulder = category.startswith("Nature/Rocks & Stone/") and "Boulder" in category
+        if name in FUNGI_SCANS or name.endswith("beetle_scan") or boulder:
             points = []
             for obj, transform in transforms:
                 xyz = np.empty(len(obj.data.vertices) * 3, np.float32)
@@ -383,8 +385,19 @@ class Layout:
             # Keep texture variation visible at the size of the specimen.
             factor = min(1.0, max(.035, scale * 2.8) / max(self.tile))
             self.tile = tuple(factor * length for length in self.tile)
-        self.relief = assets.relief(material) if self.stage == "woodland" else None
+        self.relief = assets.relief(material) if self.stage == "woodland" or self.space == "outdoors" else None
         self.pad = None
+
+    def ground_relief(self, x, y):
+        if self.relief is None:
+            return 0.0
+        rows, cols = self.relief.shape
+        u, v = ((x / self.tile[0]) * cols) % cols, ((y / self.tile[1]) * rows) % rows
+        i, j = int(u), int(v)
+        a, b = u-i, v-j
+        grid = self.relief
+        return float((1-b)*((1-a)*grid[j, i]+a*grid[j, (i+1)%cols])
+                     + b*((1-a)*grid[(j+1)%rows, i]+a*grid[(j+1)%rows, (i+1)%cols])) - .5
 
     def elevation(self, x, y):
         if self.space in {"outdoors", "ground"}:
@@ -394,21 +407,14 @@ class Layout:
                 # The visible top of the log or soil stays level around
                 # the specimen. Scanned relief adds texture beyond its feet.
                 strength = min(1.0, (x*x+y*y) / (size*size))
-                if self.relief is not None:
-                    rows, cols = self.relief.shape
-                    u, v = ((x / self.tile[0]) * cols) % cols, ((y / self.tile[1]) * rows) % rows
-                    i, j = int(u), int(v)
-                    a, b = u-i, v-j
-                    grid = self.relief
-                    relief = ((1-b)*((1-a)*grid[j, i]+a*grid[j, (i+1)%cols])
-                              + b*((1-a)*grid[(j+1)%rows, i]+a*grid[(j+1)%rows, (i+1)%cols]))
-                    noise += float(relief) - .5
+                noise += self.ground_relief(x, y)
                 return size * .05 * strength * noise
             if self.space == "outdoors":
                 distance = (x*x + y*y)**.5 / size
                 slope = min(1, max(0, (distance - 2.2) / 4))
                 hills = fractal(Vector((x / (4*size), y / (4*size), self.variation + 8)), .95, 2, 3)
-                return size * (.09 * noise + slope * .60 * hills)
+                relief = self.ground_relief(x, y) * min(.055, .024 * size) * (1 - slope)
+                return size * (.09 * noise + slope * .60 * hills) + relief
             return size * .07 * noise
         if self.pad is not None:
             half_x, half_y, top = self.pad
@@ -443,13 +449,16 @@ class Layout:
         obj.location = x, y, self.elevation(x, y)
         if support is not None:
             obj.location.z = support
-        elif self.stage == "woodland" and model.contacts:
+        elif model.contacts and (self.stage == "woodland" or self.space == "outdoors"):
             rotation = Matrix.Rotation(angle, 3, "Z")
             points = [rotation @ point * scale for point in model.contacts]
             # The stem and legs can be offset from the bounding-box centre.
             # Match the actual contact patch to the relief under this pose.
-            obj.location.z = max(self.elevation(x + p.x, y + p.y) - p.z for p in points)
-            obj.location.z -= (.105 if name in FUNGI_SCANS else .035) * dimensions.z
+            contacts = [self.elevation(x + p.x, y + p.y) - p.z for p in points]
+            if self.space == "outdoors":
+                obj.location.z = float(np.median(contacts)) - .12 * dimensions.z
+            else:
+                obj.location.z = max(contacts) - (.105 if name in FUNGI_SCANS else .035) * dimensions.z
         elif self.space in {"outdoors", "ground"} and self.stage != "woodland":
             obj.location.z -= min(dimensions.z * 0.13, dimensions.xy.length * 0.05)
         obj.scale = (scale,) * 3
@@ -509,10 +518,11 @@ def surface(scene, name, vertices, faces, material, tile, axes=(0, 1)):
 def ground(layout, material, tile):
     width = layout.scale
     if layout.space in {"outdoors", "ground"}:
-        step = .04 if layout.stage == "woodland" else .069
-        axis = [-45, *[step * index for index in range(-75, 101)], 65]
         if layout.space == "outdoors":
-            axis = [*range(-48, -6, 3), *axis[1:-1], *range(8, 64, 3)]
+            axis = [*range(-48, -6, 3), *[.051 * index for index in range(-102, 137)], *range(8, 64, 3)]
+        else:
+            step = .04 if layout.stage == "woodland" else .069
+            axis = [-45, *[step * index for index in range(-75, 101)], 65]
         n = len(axis)
         vertices = [(x * width, y * width, layout.elevation(x * width, y * width)) for y in axis for x in axis]
         faces = [(j * n + i, j * n + i + 1, (j + 1) * n + i + 1, (j + 1) * n + i)
