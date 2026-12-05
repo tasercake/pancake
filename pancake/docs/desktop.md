@@ -31,10 +31,16 @@ photo.
 
 ## Browse sources and adjust the workspace
 
-The filmstrip shows source frames in processing order. Click a thumbnail to
-inspect that frame, or use the arrow keys with the viewer focused. The current
-frame has an outlined thumbnail and a numbered marker. Use **Files** to
-reveal the full source list or manage the selection.
+The filmstrip shows source frames in processing order. Hover over a thumbnail
+for a temporary preview, or click to keep that frame in the viewer. The viewer
+returns to the previous image 100 ms after you move off the thumbnails. Use the
+arrow keys to step through frames.
+
+Click to select one frame, Shift-click to select a range, or Ctrl-click
+(Command-click on macOS) to add or remove individual frames. Shift-click back
+toward the anchor to shorten a range. To deselect a block, toggle off one end
+and Shift-click the other. Use **Files** to see the full list and remove the
+selected frames.
 
 Pancake Stacker starts in the graphite theme. In **Preferences**, you can choose the
 light theme or enter an accent as a six-digit color such as `#dabb91`. Pancake Stacker

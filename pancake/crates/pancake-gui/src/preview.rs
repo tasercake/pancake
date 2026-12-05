@@ -9,12 +9,13 @@ use pancake::image_io::RgbImage;
 use pancake::runtime::SelectedRuntime;
 use slint::wgpu_30::wgpu;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+use slint_interpreter::{Struct, Value};
 
 /// A decoded display raster is bounded separately from authoritative pixels.
 const MAX_PREVIEW_AXIS: usize = 2_048;
 
 /// Downsample into a bounded color preview, retaining native geometry metadata.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Preview {
     /// Pixel raster consumed only by the renderer.
     pub picture: Image,
@@ -31,12 +32,17 @@ impl Preview {
     ///
     /// Returns an error if the frame's geometry or sample access is inconsistent.
     pub fn new(frame: &RgbImage) -> Result<Self, String> {
-        let raster = sample_raster(frame, MAX_PREVIEW_AXIS)?;
-        Ok(Self {
-            picture: Image::from_rgba8(raster),
-            width: display_dimension(frame.width())?,
-            height: display_dimension(frame.height())?,
-        })
+        Ok(PreviewRaster::viewer(frame)?.into_preview())
+    }
+
+    /// Represent the display samples and their native geometry in the workspace.
+    pub(super) fn into_source(self) -> Value {
+        let fields = [
+            ("picture".into(), self.picture.into()),
+            ("width".into(), self.width.into()),
+            ("height".into(), self.height.into()),
+        ];
+        Value::Struct(fields.into_iter().collect::<Struct>())
     }
 }
 
@@ -71,26 +77,50 @@ pub(super) fn effect_raster(
     ))
 }
 
-/// One bounded filmstrip raster, transferable to the native event thread.
-#[derive(Debug)]
-pub(super) struct Thumbnail {
+/// Source samples and native geometry, transferable to the Slint event thread.
+#[derive(Clone, Debug)]
+pub(super) struct PreviewRaster {
     /// Oriented display samples with no connection to renderer resources.
     raster: SharedPixelBuffer<Rgba8Pixel>,
+    /// Native source width.
+    width: u32,
+    /// Native source height.
+    height: u32,
 }
 
-impl Thumbnail {
-    /// Downsample the full-precision decoded frame for the filmstrip.
+impl PreviewRaster {
+    /// Sample a source for the filmstrip and immediate viewer fallback.
     /// # Errors
     /// Returns a sample or source geometry mismatch.
-    pub(super) fn new(frame: &RgbImage) -> Result<Self, String> {
+    pub(super) fn thumbnail(frame: &RgbImage) -> Result<Self, String> {
+        Self::new(frame, 160)
+    }
+
+    /// Sample a source at the viewer's normal quality.
+    /// # Errors
+    /// Returns a sample or source geometry mismatch.
+    pub(super) fn viewer(frame: &RgbImage) -> Result<Self, String> {
+        Self::new(frame, MAX_PREVIEW_AXIS)
+    }
+
+    /// Keep the geometry fixed when a thumbnail is replaced by a sharper image.
+    /// # Errors
+    /// Returns a sample or source geometry mismatch.
+    fn new(frame: &RgbImage, max_axis: usize) -> Result<Self, String> {
         Ok(Self {
-            raster: sample_raster(frame, 160)?,
+            raster: sample_raster(frame, max_axis)?,
+            width: display_dimension(frame.width())?,
+            height: display_dimension(frame.height())?,
         })
     }
 
     /// Attach the native renderer image on the view thread.
-    pub(super) fn into_image(self) -> Image {
-        Image::from_rgba8(self.raster)
+    pub(super) fn into_preview(self) -> Preview {
+        Preview {
+            picture: Image::from_rgba8(self.raster),
+            width: self.width,
+            height: self.height,
+        }
     }
 }
 

@@ -22,6 +22,8 @@ use slint_interpreter::{ComponentInstance, Value};
 use super::preferences::{Accent, Preferences, Store, Theme};
 use super::sponsor::{PROMPT_ID, Prompt};
 
+mod filmstrip;
+
 /// Count successful stacks across launches and preserve each prompt's opt-out independently.
 /// # Errors
 /// Returns a temporary profile or persistence failure.

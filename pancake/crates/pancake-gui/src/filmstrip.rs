@@ -10,13 +10,16 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 use pancake::image_io::decode;
-use slint::{ComponentHandle as _, Image, Model as _, ModelRc, VecModel, Weak};
+use slint::{ComponentHandle as _, Model as _, ModelRc, VecModel, Weak};
 use slint_interpreter::{ComponentInstance, Value};
 
-use super::preview::Thumbnail;
+use super::preview::{Preview, PreviewRaster};
+use viewer::SourceViewer;
 
+pub mod selection;
 #[cfg(test)]
 mod tests;
+mod viewer;
 
 /// One neighboring group fits normal desktop widths and high-DPI thumbnails.
 const BAND_SIZE: usize = 24;
@@ -28,13 +31,15 @@ const MAX_BAND: usize = 96;
 /// Visible thumbnail model and its coalescing decode thread.
 pub struct Filmstrip {
     /// Indexed placeholders and current downsampled images on the UI thread.
-    model: Rc<VecModel<Image>>,
+    model: Rc<VecModel<Value>>,
     /// Exact sources behind the current model's ordinals.
     paths: Vec<PathBuf>,
     /// Decoding is limited to this nearby viewport band.
     visible: Range<usize>,
     /// Generation invalidation and single in-flight pending selection.
     mailbox: Arc<Mailbox>,
+    /// Priority decoder for clicks and hover previews.
+    viewer: SourceViewer,
 }
 
 impl Filmstrip {
@@ -44,6 +49,7 @@ impl Filmstrip {
     pub fn new(window: &ComponentInstance) -> Result<Self, Box<dyn Error>> {
         let model = Rc::new(VecModel::default());
         window.set_property("thumbnails", ModelRc::from(Rc::clone(&model)).into())?;
+        let viewer = SourceViewer::new(window)?;
         let mailbox = Arc::new(Mailbox::default());
         let receiver = Arc::clone(&mailbox);
         let weak = window.as_weak();
@@ -55,26 +61,34 @@ impl Filmstrip {
             paths: Vec::new(),
             visible: 0..0,
             mailbox,
+            viewer,
         })
     }
 
     /// Change the thumbnail ordinals only when actual inputs have changed.
     /// # Errors
     /// Returns a worker coordination error.
-    pub fn update_sources(&mut self, paths: &[PathBuf]) -> Result<(), &'static str> {
+    pub fn update_sources(
+        &mut self,
+        window: &ComponentInstance,
+        paths: &[PathBuf],
+    ) -> Result<bool, Box<dyn Error>> {
         if paths == self.paths {
-            return Ok(());
+            return Ok(false);
         }
-        self.reset()?;
+        self.reset(window)?;
         self.paths = paths.to_vec();
-        self.model.set_vec(vec![Image::default(); paths.len()]);
-        self.request(0, 0)
+        self.model
+            .set_vec(vec![Preview::default().into_source(); paths.len()]);
+        self.request(0, 0)?;
+        Ok(true)
     }
 
     /// Invalidate in-flight images when the current workspace is replaced.
     /// # Errors
     /// Returns a worker coordination error.
-    pub fn reset(&mut self) -> Result<(), &'static str> {
+    pub fn reset(&mut self, window: &ComponentInstance) -> Result<(), Box<dyn Error>> {
+        self.viewer.reset(window)?;
         self.mailbox.submit(Vec::new())?;
         self.paths.clear();
         self.visible = 0..0;
@@ -82,15 +96,42 @@ impl Filmstrip {
         Ok(())
     }
 
-    /// Focus a frame already selected in the viewer or through a keyboard action.
+    /// Commit an active frame and keep its filmstrip region ready.
     /// # Errors
     /// Returns a worker coordination error.
-    pub fn focus(&mut self, index: usize) -> Result<(), &'static str> {
-        if self.visible.contains(&index) {
-            Ok(())
-        } else {
-            self.request(index, self.visible.len().saturating_sub(BAND_STEP))
+    pub fn focus(
+        &mut self,
+        window: &ComponentInstance,
+        index: usize,
+    ) -> Result<(), Box<dyn Error>> {
+        let path = self.paths.get(index).ok_or("Source no longer exists.")?;
+        self.viewer.select(window, i32::try_from(index)?, path)?;
+        if !self.visible.contains(&index) {
+            self.request(index, self.visible.len().saturating_sub(BAND_STEP))?;
         }
+        Ok(())
+    }
+
+    /// Show or restore a temporary image without changing source membership.
+    /// # Errors
+    /// Returns a workspace binding or preview queue error.
+    pub(super) fn hover(
+        &self,
+        window: &ComponentInstance,
+        index: i32,
+    ) -> Result<(), Box<dyn Error>> {
+        let frame = usize::try_from(index)
+            .ok()
+            .and_then(|ordinal| self.paths.get(ordinal))
+            .map(|path| (index, path.as_path()));
+        self.viewer.hover(window, frame)
+    }
+
+    /// Leave the source viewer when showing a retained result.
+    /// # Errors
+    /// Returns a workspace binding or preview queue error.
+    pub(super) fn clear_view(&self, window: &ComponentInstance) -> Result<(), Box<dyn Error>> {
+        self.viewer.clear(window)
     }
 
     /// Request the current viewport band, retaining its already decoded images.
@@ -101,19 +142,20 @@ impl Filmstrip {
         if band == self.visible {
             return Ok(());
         }
+        let empty = Preview::default().into_source();
         for ordinal in self
             .visible
             .clone()
             .filter(|ordinal| !band.contains(ordinal))
         {
-            self.model.set_row_data(ordinal, Image::default());
+            self.model.set_row_data(ordinal, empty.clone());
         }
         let missing = band
             .clone()
             .filter(|&ordinal| {
                 self.model
                     .row_data(ordinal)
-                    .is_none_or(|item| item.size().width == 0)
+                    .is_none_or(|item| item == empty)
             })
             .filter_map(|ordinal| self.paths.get(ordinal).map(|path| (ordinal, path.clone())))
             .collect();
@@ -229,7 +271,8 @@ fn decode_requests(mailbox: &Arc<Mailbox>, weak: &Weak<ComponentInstance>) {
             if mailbox.revision() != request.revision {
                 break;
             }
-            let Ok(thumbnail) = decode(&path).and_then(|frame| Thumbnail::new(&frame)) else {
+            let Ok(thumbnail) = decode(&path).and_then(|frame| PreviewRaster::thumbnail(&frame))
+            else {
                 continue;
             };
             let delivery = Arc::clone(mailbox);
@@ -238,7 +281,7 @@ fn decode_requests(mailbox: &Arc<Mailbox>, weak: &Weak<ComponentInstance>) {
                     if request.revision == delivery.revision()
                         && let Ok(Value::Model(model)) = window.get_property("thumbnails")
                     {
-                        model.set_row_data(ordinal, thumbnail.into_image().into());
+                        model.set_row_data(ordinal, thumbnail.into_preview().into_source());
                     }
                 })
                 .is_err()

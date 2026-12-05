@@ -62,11 +62,6 @@ impl Sources {
         Ok(())
     }
 
-    /// Remove every source after a workspace transition.
-    pub fn clear(&mut self) {
-        self.files.clear();
-    }
-
     /// Remove one displayed entry by its ordinal.
     ///
     /// # Errors
@@ -77,6 +72,27 @@ impl Sources {
             return Err("The source selection changed.".into());
         }
         let _removed = self.files.remove(index);
+        Ok(())
+    }
+
+    /// Remove a set of visible ordinals in a single pass.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a stale ordinal before changing any source.
+    pub fn remove_selected(&mut self, indices: &BTreeSet<usize>) -> Result<(), String> {
+        if indices
+            .last()
+            .is_some_and(|&index| index >= self.files.len())
+        {
+            return Err("The source selection changed.".into());
+        }
+        let mut index = 0_usize;
+        self.files.retain(|_| {
+            let keep = !indices.contains(&index);
+            index = index.saturating_add(1);
+            keep
+        });
         Ok(())
     }
 }

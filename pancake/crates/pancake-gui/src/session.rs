@@ -18,6 +18,7 @@ use slint::{
 use slint_interpreter::{ComponentInstance, Value};
 
 use super::filmstrip::Filmstrip;
+use super::filmstrip::selection::{Selection, SelectionMode};
 use super::history::RecentFolders;
 use super::panel::{self, Picker};
 use super::preview::{Cache, ImageKey, Preview, effect_image};
@@ -51,6 +52,8 @@ struct Session {
     previews: Cache,
     /// Bounded indexed filmstrip, decoded independently of the result viewer.
     filmstrip: Filmstrip,
+    /// Source selection shared by the filmstrip and the source list.
+    source_selection: Selection,
     /// User transition awaiting an explicit confirmation.
     pending: Option<Transition>,
     /// One native file panel and state captured by its invoking action.
@@ -185,40 +188,37 @@ impl Session {
             .iter()
             .map(|result| SharedString::from(method_label(result.stack.settings().method)))
             .collect::<Vec<_>>();
-        self.filmstrip.update_sources(self.sources.paths())?;
+        if self
+            .filmstrip
+            .update_sources(window, self.sources.paths())?
+        {
+            self.source_selection.reset(window, names.len())?;
+        }
         window.set_property("frames", ModelRc::new(VecModel::from(names)).into())?;
         window.set_property("results", ModelRc::new(VecModel::from(results)).into())?;
         Ok(())
     }
 
-    /// Present a real decoded source without changing the viewer transform.
+    /// Commit a source and its selection, with preview pixels delivered independently.
     ///
     /// # Errors
     ///
-    /// Returns a missing source, decode, geometry, or dynamic binding error.
-    fn show_source(&mut self, window: &ComponentInstance, index: usize) -> UiResult {
-        let path = self
-            .sources
-            .paths()
-            .get(index)
-            .ok_or("Source no longer exists.")?;
-        let preview = self
-            .previews
-            .get(ImageKey::source(path)?, || Preview::new(&decode(path)?))?;
-        configure_image(window, &preview)?;
-        window.set_property("base-width", preview.width.into())?;
-        window.set_property("base-height", preview.height.into())?;
-        window.set_property("preview-x", 0_i32.into())?;
-        window.set_property("preview-y", 0_i32.into())?;
+    /// Returns a missing source, worker coordination, or dynamic binding error.
+    fn show_source(
+        &mut self,
+        window: &ComponentInstance,
+        index: usize,
+        mode: SelectionMode,
+    ) -> UiResult {
+        self.filmstrip.focus(window, index)?;
+        self.source_selection.activate(window, index, mode)?;
         window.set_property("selected-result-method", SharedString::default().into())?;
         window.set_property("selected-result", (-1_i32).into())?;
-        window.set_property("selected-source", i32::try_from(index)?.into())?;
         window.set_property("result-can-crop", false.into())?;
         window.set_property("result-cropped", false.into())?;
         window.set_property("compare", false.into())?;
         self.reset_result_view(window, false)?;
         self.selected = None;
-        self.filmstrip.focus(index)?;
         Ok(())
     }
 
@@ -245,7 +245,7 @@ impl Session {
             "selected-result-method",
             SharedString::from(method_id(result.stack.settings().method)).into(),
         )?;
-        window.set_property("selected-source", (-1_i32).into())?;
+        self.filmstrip.clear_view(window)?;
         window.set_property("selected-result", i32::try_from(index)?.into())?;
         window.set_property("result-can-crop", result.can_crop().into())?;
         window.set_property("result-cropped", (crop != canvas).into())?;
@@ -546,6 +546,7 @@ pub fn configure(
         sponsor: sponsor::Prompt::new(profile, sponsor::PROMPT_ID),
         previews,
         filmstrip: Filmstrip::new(window)?,
+        source_selection: Selection::new(window)?,
         pending: None,
         file_panel: None,
         #[cfg(target_os = "linux")]
@@ -563,7 +564,7 @@ pub fn configure(
     }
     session.refresh_lists(window)?;
     if !session.sources.paths().is_empty() {
-        if let Err(error) = session.show_source(window, 0) {
+        if let Err(error) = session.show_source(window, 0, SelectionMode::Single) {
             show_error(window, &error.to_string());
         } else if remember_startup {
             remember_inputs(&mut session, window, paths)?;
@@ -578,6 +579,8 @@ pub fn configure(
         ("import-files", import_files),
         ("import-folder", import_folder),
         ("remove-sources", remove_sources),
+        ("remove-selected-sources", remove_selected_sources),
+        ("toggle-all-sources", toggle_all_sources),
         ("stack", start),
         ("pause", pause),
         ("resume", resume),
@@ -602,7 +605,7 @@ pub fn configure(
     for &(name, action) in actions {
         register(window, &session, name, action)?;
     }
-    register_thumbnail_scroll(window, &session)?;
+    register_filmstrip_events(window, &session)?;
     let wiggle_session = Rc::clone(&session);
     let wiggle_window = window.as_weak();
     window.set_callback("render-wiggle", move |_| {
@@ -673,20 +676,34 @@ fn register(
     Ok(())
 }
 
-/// Translate a real visible filmstrip change into one background request.
+/// Translate viewport and pointer changes into background requests.
 /// # Errors
 /// Returns an invalid callback name or signature.
-fn register_thumbnail_scroll(
+fn register_filmstrip_events(
     window: &ComponentInstance,
     session: &Rc<RefCell<Session>>,
 ) -> UiResult {
     let weak = window.as_weak();
-    let session = Rc::clone(session);
+    let scroll_session = Rc::clone(session);
     window.set_callback("thumbnail-range", move |args| {
         if let Some(window) = weak.upgrade()
             // Updating the source model can also change the viewport synchronously.
-            && let Ok(mut active) = session.try_borrow_mut()
+            && let Ok(mut active) = scroll_session.try_borrow_mut()
             && let Err(error) = request_thumbnail_band(&mut active, args)
+        {
+            show_error(&window, &error.to_string());
+        }
+        Value::Void
+    })?;
+    let weak = window.as_weak();
+    let session = Rc::clone(session);
+    window.set_callback("hover-source", move |args| {
+        if let [Value::Number(index)] = args
+            && let Some(window) = weak.upgrade()
+            && let Ok(active) = session.try_borrow()
+            && let Err(error) = i32::try_from(Value::Number(*index))
+                .map_err(|_| "Invalid hover position.".into())
+                .and_then(|index| active.filmstrip.hover(&window, index))
         {
             show_error(&window, &error.to_string());
         }
@@ -709,9 +726,17 @@ fn request_thumbnail_band(session: &mut Session, args: &[Value]) -> UiResult {
 ///
 /// # Errors
 ///
-/// Returns invalid input, decoding, or view errors.
+/// Returns invalid input, worker coordination, or view errors.
 fn select_source(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
-    session.show_source(window, ordinal(args.first())?)
+    let [index, Value::Bool(shift), Value::Bool(toggle)] = args else {
+        return Err("Invalid source activation.".into());
+    };
+    let mode = match (shift, toggle) {
+        (true, _) => SelectionMode::Range { additive: *toggle },
+        (false, true) => SelectionMode::Toggle,
+        (false, false) => SelectionMode::Single,
+    };
+    session.show_source(window, ordinal(Some(index))?, mode)
 }
 
 /// Only an actual retained result ordinal can change the view.
@@ -771,30 +796,54 @@ fn add_sources(session: &mut Session, window: &ComponentInstance, files: &[PathB
     }
     session.sources.add(files)?;
     session.refresh_lists(window)?;
-    session.show_source(window, 0)?;
+    session.show_source(window, 0, SelectionMode::Single)?;
     show_error(window, "");
     Ok(())
 }
 
-/// Discard selected sources and clear empty source presentation.
+/// Remove the specific source targeted by its context command.
 ///
 /// # Errors
 ///
 /// Returns display-binding errors.
 fn remove_sources(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
-    let argument = args.first().cloned().ok_or("Missing removal selection.")?;
-    let ordinal = i32::try_from(argument).map_err(|_| "Removal selection must be an integer.")?;
-    if ordinal == -1_i32 {
-        session.sources.clear();
-    } else {
-        session.sources.remove(usize::try_from(ordinal)?)?;
+    session.sources.remove(ordinal(args.first())?)?;
+    after_source_removal(session, window)
+}
+
+/// Remove exactly the frames in the shared selection.
+/// # Errors
+/// Returns a stale selection or preview binding error.
+fn remove_selected_sources(
+    session: &mut Session,
+    window: &ComponentInstance,
+    _: &[Value],
+) -> UiResult {
+    let indices = session.source_selection.indices();
+    if indices.is_empty() {
+        return Ok(());
     }
+    session.sources.remove_selected(indices)?;
+    after_source_removal(session, window)
+}
+
+/// Toggle all sources without changing the viewed frame.
+/// # Errors
+/// Returns a selection count or workspace binding error.
+fn toggle_all_sources(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
+    session.source_selection.toggle_all(window)
+}
+
+/// Rebind shifted ordinals and show the first remaining source, if any.
+/// # Errors
+/// Returns a decoder coordination or workspace binding error.
+fn after_source_removal(session: &mut Session, window: &ComponentInstance) -> UiResult {
     session.refresh_lists(window)?;
     if session.sources.paths().is_empty() {
         session.selected = None;
         clear_image(window)?;
     } else {
-        session.show_source(window, 0)?;
+        session.show_source(window, 0, SelectionMode::Single)?;
     }
     Ok(())
 }
@@ -1251,7 +1300,8 @@ fn apply_transition(
         new_sources.add(&files)?;
         session.history.remember(&folder)?;
     }
-    session.filmstrip.reset()?;
+    session.filmstrip.reset(window)?;
+    session.source_selection.reset(window, 0)?;
     session.sources = new_sources;
     session.selected = None;
     session.results.clear();
@@ -1262,7 +1312,7 @@ fn apply_transition(
     session.refresh_lists(window)?;
     render_recent(window, &session.history)?;
     if !session.sources.paths().is_empty() {
-        session.show_source(window, 0)?;
+        session.show_source(window, 0, SelectionMode::Single)?;
     }
     Ok(())
 }

@@ -53,8 +53,12 @@ fn thumbnail_samples_a_real_wide_frame_with_bounded_storage() -> Result<(), Stri
         }
     }
     let frame = RgbImage::new(width, height, samples)?;
-    let thumbnail = super::Thumbnail::new(&frame)?.into_image();
+    let thumbnail = super::PreviewRaster::thumbnail(&frame)?.into_preview();
+    if (thumbnail.width, thumbnail.height) != (480, 240) {
+        return Err("A thumbnail must retain the native viewer geometry.".into());
+    }
     let raster = thumbnail
+        .picture
         .to_rgba8()
         .ok_or("Missing filmstrip thumbnail raster.")?;
     let first = raster

@@ -485,14 +485,53 @@ component Parameter inherits HorizontalLayout {
     }
 }
 
+struct SourcePhoto {
+    picture: image,
+    width: int,
+    height: int,
+}
+
+// Slint maps Command on macOS to the control modifier.
+component SourcePointer inherits TouchArea {
+    callback activate(bool, bool);
+    callback context();
+    callback preview(bool);
+    property <bool> shift;
+    property <bool> toggle;
+    property <bool> previewing;
+
+    clicked => { root.activate(root.shift, root.toggle); }
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down {
+            if event.button == PointerEventButton.left {
+                root.shift = event.modifiers.shift;
+                root.toggle = event.modifiers.control;
+            } else if event.button == PointerEventButton.right {
+                root.context();
+            }
+        }
+        if event.kind == PointerEventKind.move && event.touch-finger-id == 0 && !root.pressed && !root.previewing {
+            root.previewing = true;
+            root.preview(true);
+        }
+    }
+    changed has-hover => {
+        if !root.has-hover && root.previewing {
+            root.previewing = false;
+            root.preview(false);
+        }
+    }
+}
+
 component FrameTile inherits Rectangle {
     in property <image> photo;
     in property <string> filename;
     in property <string> number;
     in property <bool> current;
     in property <bool> selected;
-    callback activate();
+    callback activate(bool, bool);
     callback context();
+    callback preview(bool);
 
     width: 101px;
     height: 92px;
@@ -500,7 +539,7 @@ component FrameTile inherits Rectangle {
     accessible-label: root.filename;
     accessible-checkable: true;
     accessible-checked: root.selected;
-    accessible-action-default => { root.activate(); }
+    accessible-action-default => { root.activate(false, false); }
 
     Rectangle {
         y: 0px;
@@ -534,9 +573,14 @@ component FrameTile inherits Rectangle {
             y: 2px;
             width: 34px;
             height: 20px;
-            background: Desk.accent;
+            background: root.selected ? Desk.accent : Desk.field;
             border-radius: 3px;
-            DeskText { text: root.number; horizontal-alignment: center; font-weight: 600; color: Desk.on-accent; }
+            DeskText {
+                text: root.number;
+                horizontal-alignment: center;
+                font-weight: 600;
+                color: root.selected ? Desk.on-accent : Desk.foreground;
+            }
         }
     }
     DeskText {
@@ -548,30 +592,28 @@ component FrameTile inherits Rectangle {
         color: root.current ? Desk.foreground : Desk.secondary;
         horizontal-alignment: center;
     }
-    TouchArea {
-        clicked => { root.activate(); }
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                root.context();
-            }
-        }
+    SourcePointer {
+        activate(shift, toggle) => { root.activate(shift, toggle); }
+        context => { root.context(); }
+        preview(inside) => { root.preview(inside); }
     }
 }
 
 component SourceStrip inherits Rectangle {
     in property <[string]> frames;
-    in property <[image]> thumbnails;
+    in property <[SourcePhoto]> thumbnails;
     in property <int> selected-index;
-    in property <bool> all-selected;
+    in property <[bool]> selected-frames;
     in property <bool> list-open;
     property <length> stride: 109px;
     private property <image> placeholder;
     out property <int> first-visible: max(0, floor(-strip.content-x / root.stride));
     out property <int> visible-count: ceil(strip.visible-width / root.stride) + 1;
 
-    callback select-frame(int);
+    callback select-frame(int, bool, bool);
+    callback preview-frame(int, bool);
     callback frame-menu(int);
-    callback move-selection(int);
+    callback move-selection(int, bool, bool);
     callback toggle-list();
     callback range-changed(int, int);
 
@@ -628,14 +670,14 @@ component SourceStrip inherits Rectangle {
                     accessible-id: "viewer.previous";
                     accessible-label: "Previous source";
                     enabled: root.frames.length > 0;
-                    clicked => { root.move-selection(-1); }
+                    clicked => { root.move-selection(-1, false, false); }
                 }
                 ViewCommand {
                     text: "›";
                     accessible-id: "viewer.next";
                     accessible-label: "Next source";
                     enabled: root.frames.length > 0;
-                    clicked => { root.move-selection(1); }
+                    clicked => { root.move-selection(1, false, false); }
                 }
             }
         }
@@ -644,11 +686,12 @@ component SourceStrip inherits Rectangle {
             horizontal-stretch: 1;
             key-pressed(event) => {
                 if event.text == Key.LeftArrow || event.text == Key.RightArrow {
-                    root.move-selection(event.text == Key.LeftArrow ? -1 : 1);
+                    root.move-selection(event.text == Key.LeftArrow ? -1 : 1,
+                        event.modifiers.shift, event.modifiers.shift && event.modifiers.control);
                     return accept;
                 }
                 if (event.text == Key.Space || event.text == Key.Return) && root.selected-index >= 0 {
-                    root.select-frame(root.selected-index);
+                    root.select-frame(root.selected-index, event.modifiers.shift, event.modifiers.control);
                     return accept;
                 }
                 return reject;
@@ -662,14 +705,15 @@ component SourceStrip inherits Rectangle {
                 for name[index] in root.frames: FrameTile {
                     x: index * root.stride;
                     y: 0px;
-                    photo: index < root.thumbnails.length ? root.thumbnails[index] : root.placeholder;
+                    photo: index < root.thumbnails.length ? root.thumbnails[index].picture : root.placeholder;
                     filename: name;
                     number: index + 1 < 10 ? "00\{index + 1}" : index + 1 < 100 ? "0\{index + 1}" : "\{index + 1}";
                     current: root.selected-index == index;
-                    selected: root.all-selected || self.current;
+                    selected: index < root.selected-frames.length && root.selected-frames[index];
                     accessible-id: "frame.\{index}";
-                    activate => { strip-keys.focus(); root.select-frame(index); }
+                    activate(shift, toggle) => { strip-keys.focus(); root.select-frame(index, shift, toggle); }
                     context => { root.frame-menu(index); }
+                    preview(inside) => { root.preview-frame(index, inside); }
                 }
 
                 if root.frames.length == 0: DeskText {
@@ -691,6 +735,7 @@ component SourceStrip inherits Rectangle {
 // Read-only native state and rendered geometry share the same bindings.
 component ViewCanvas inherits Rectangle {
     in property <image> primary-image;
+    in property <bool> source-open;
     in property <int> image-width;
     in property <int> image-height;
     in property <int> image-x;
@@ -807,7 +852,7 @@ component ViewCanvas inherits Rectangle {
     if !root.has-image: Text {
         width: parent.width;
         y: (parent.height - self.height) / 2;
-        text: "Open files to start a stack";
+        text: root.source-open ? "No preview" : "Open files to start a stack";
         font-family: Desk.action-face;
         color: #c2c2c2;
         horizontal-alignment: center;
@@ -895,7 +940,9 @@ export component Workspace inherits Window {
 
     // These models hold actual files and finished results provided by the host.
     in property <[string]> frames;
-    in property <[image]> thumbnails;
+    in property <[SourcePhoto]> thumbnails;
+    in property <[bool]> selected-frames;
+    in property <int> selection-count;
     in property <[string]> results;
     in property <[string]> recent-folders;
     in property <bool> result-can-crop;
@@ -923,6 +970,9 @@ export component Workspace inherits Window {
     in property <int> base-height: preview-height;
     in property <image> comparison-preview;
     in property <int> selected-source: -1;
+    in property <SourcePhoto> source-preview;
+    in property <int> hovered-source: -1;
+    in property <SourcePhoto> hover-preview;
     in property <string> selected-result-method;
     in property <int> selected-result: -1;
     in property <bool> has-result-depth;
@@ -931,16 +981,26 @@ export component Workspace inherits Window {
     in-out property <float> wiggle-magnitude: 3;
     in-out property <float> wiggle-speed: 1;
     in-out property <float> wiggle-pivot: 50;
-    out property <bool> result-controls-visible: root.selected-result >= 0 && !root.compare && !root.capturing-view;
+    out property <bool> result-controls-visible: root.selected-result >= 0 && !root.compare && !root.capturing-view && !root.showing-hover;
     private property <int> wiggle-frame: root.result-controls-visible && root.result-view == 2
         ? floor(mod(animation-tick(), 3600s) / 40ms) : -1;
     changed wiggle-frame => { if root.wiggle-frame >= 0 { root.render-wiggle(); } }
-    property <bool> has-preview: root.preview-width > 0 && root.preview-height > 0;
+    private property <SourcePhoto> empty-photo;
+    private property <SourcePhoto> selected-photo: root.source-preview.width > 0
+        ? root.source-preview : root.thumbnail(root.selected-source);
+    private property <SourcePhoto> hover-photo: root.hover-preview.width > 0
+        ? root.hover-preview : root.thumbnail(root.hovered-source);
+    private property <bool> showing-hover: !root.capturing-view && root.hovered-source >= 0 && root.hover-photo.width > 0;
+    private property <bool> showing-source: root.showing-hover || root.selected-source >= 0;
+    private property <SourcePhoto> viewed-photo: root.showing-hover ? root.hover-photo : root.selected-photo;
+    property <bool> has-preview: root.selected-source >= 0
+        ? root.selected-photo.width > 0 : root.preview-width > 0 && root.preview-height > 0;
 
     callback save-preferences(string, string);
     callback save-accent(string);
     callback thumbnail-range(int, int);
-    callback select-source(int);
+    callback select-source(int, bool, bool);
+    callback hover-source(int);
     callback select-result(int);
     callback select-result-view(int);
     callback render-wiggle();
@@ -952,6 +1012,8 @@ export component Workspace inherits Window {
     callback reveal-source(int);
     callback import-folder();
     callback remove-sources(int);
+    callback remove-selected-sources();
+    callback toggle-all-sources();
     callback pause();
     callback resume();
     callback cancel();
@@ -975,7 +1037,7 @@ export component Workspace inherits Window {
     property <bool> inspector-visible: true;
     property <bool> advanced-visible: false;
     in-out property <bool> compare: false;
-    property <bool> all-selected: false;
+    property <bool> all-selected: root.frames.length > 0 && root.selection-count == root.frames.length;
     property <int> export-format-index: 2;
     property <int> export-depth-index: 1;
 
@@ -1002,15 +1064,39 @@ export component Workspace inherits Window {
         root.update-theme();
     }
 
-    function select-frame(index: int) {
-        root.all-selected = false;
-        root.compare = false;
-        root.select-source(index);
+    function thumbnail(index: int) -> SourcePhoto {
+        return index >= 0 && index < root.thumbnails.length ? root.thumbnails[index] : root.empty-photo;
     }
 
-    function change-source(step: int) {
+    function change-source(step: int, shift: bool, toggle: bool) {
         if root.frames.length > 0 {
-            root.select-source(max(0, min(root.frames.length - 1, root.selected-source + step)));
+            root.select-source(max(0, min(root.frames.length - 1, root.selected-source + step)), shift, toggle);
+        }
+    }
+
+    // Match Stackroom's immediate entry and 100 ms exit delay.
+    hover-restore := Timer {
+        interval: 100ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.hover-source(-1);
+        }
+    }
+
+    function preview-frame(index: int, inside: bool) {
+        if inside {
+            hover-restore.running = false;
+            root.hover-source(index);
+        } else if index == root.hovered-source {
+            hover-restore.running = true;
+        }
+    }
+
+    changed page => {
+        if root.page != "workspace" && root.hovered-source >= 0 {
+            hover-restore.running = false;
+            root.hover-source(-1);
         }
     }
 
@@ -1242,16 +1328,13 @@ export component Workspace inherits Window {
                                 enabled: root.frames.length > 0 && !root.running;
                                 checkable: true;
                                 checked: root.all-selected;
-                                clicked => { root.all-selected = !root.all-selected; }
+                                clicked => { root.toggle-all-sources(); }
                             }
                             ViewCommand {
                                 text: "Remove";
                                 accessible-id: "frames.remove_selected";
-                                enabled: root.frames.length > 0 && (root.all-selected || root.selected-source >= 0) && !root.running;
-                                clicked => {
-                                    root.remove-sources(root.all-selected ? -1 : root.selected-source);
-                                    root.all-selected = false;
-                                }
+                                enabled: root.selection-count > 0 && !root.running;
+                                clicked => { root.remove-selected-sources(); }
                             }
                         }
                         ScrollView {
@@ -1262,14 +1345,14 @@ export component Workspace inherits Window {
                                 for name[index] in root.frames: Rectangle {
                                     height: 32px;
                                     border-radius: 4px;
-                                    property <bool> chosen: root.all-selected || root.selected-source == index;
+                                    property <bool> chosen: index < root.selected-frames.length && root.selected-frames[index];
                                     background: self.chosen ? Desk.accent : Desk.field;
                                     accessible-id: "source-list.\{index}";
                                     accessible-role: button;
                                     accessible-label: name;
                                     accessible-checkable: true;
                                     accessible-checked: self.chosen;
-                                    accessible-action-default => { root.select-frame(index); }
+                                    accessible-action-default => { root.select-source(index, false, false); }
                                     DeskText {
                                         x: 8px;
                                         width: parent.width - 16px;
@@ -1279,13 +1362,9 @@ export component Workspace inherits Window {
                                         overflow: elide;
                                         accessible-role: none;
                                     }
-                                    TouchArea {
-                                        clicked => { root.select-frame(index); }
-                                        pointer-event(event) => {
-                                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                                                root.source-menu(index);
-                                            }
-                                        }
+                                    SourcePointer {
+                                        activate(shift, toggle) => { root.select-source(index, shift, toggle); }
+                                        context => { root.source-menu(index); }
                                     }
                                 }
                             }
@@ -1298,19 +1377,20 @@ export component Workspace inherits Window {
                     canvas := ViewCanvas {
                         width: parent.width;
                         height: parent.height;
-                        primary-image: root.preview;
-                        image-width: root.preview-width;
-                        image-height: root.preview-height;
-                        image-x: root.preview-x;
-                        image-y: root.preview-y;
-                        frame-width: root.base-width;
-                        frame-height: root.base-height;
+                        primary-image: root.showing-source ? root.viewed-photo.picture : root.preview;
+                        source-open: root.selected-source >= 0;
+                        image-width: root.showing-source ? root.viewed-photo.width : root.preview-width;
+                        image-height: root.showing-source ? root.viewed-photo.height : root.preview-height;
+                        image-x: root.showing-source ? 0 : root.preview-x;
+                        image-y: root.showing-source ? 0 : root.preview-y;
+                        frame-width: root.showing-source ? root.viewed-photo.width : root.base-width;
+                        frame-height: root.showing-source ? root.viewed-photo.height : root.base-height;
                         comparison-image: root.comparison-preview;
-                        comparing: root.compare;
-                        cropped: root.result-cropped;
+                        comparing: root.compare && !root.showing-hover;
+                        cropped: root.result-cropped && !root.showing-hover;
                         selected-source: root.selected-source;
                         result-method: root.selected-result-method;
-                        next-source(step) => { root.change-source(step); }
+                        next-source(step) => { root.change-source(step, false, false); }
                     }
                     if root.result-controls-visible: ResultViews {
                         x: max(0px, parent.width - self.width - 12px);
@@ -1535,11 +1615,12 @@ export component Workspace inherits Window {
                 frames: root.frames;
                 thumbnails: root.thumbnails;
                 selected-index: root.selected-source;
-                all-selected: root.all-selected;
+                selected-frames: root.selected-frames;
                 list-open: root.sidebar-visible;
-                select-frame(index) => { root.select-frame(index); }
+                select-frame(index, shift, toggle) => { root.select-source(index, shift, toggle); }
+                preview-frame(index, inside) => { root.preview-frame(index, inside); }
                 frame-menu(index) => { root.source-menu(index); }
-                move-selection(step) => { root.change-source(step); }
+                move-selection(step, shift, toggle) => { root.change-source(step, shift, toggle); }
                 toggle-list => { root.sidebar-visible = !root.sidebar-visible; }
                 range-changed(first, count) => { root.thumbnail-range(first, count); }
             }
