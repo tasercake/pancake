@@ -9,6 +9,8 @@ repository = "https://github.com/tasercake/focus-stacking"
 keywords = ["photography", "focus-stacking", "image-processing"]
 categories = ["multimedia::images"]
 publish = false
+# Keep the resource script in the source tree for the dependency audit.
+build = "src/windows_resources.rs"
 
 [dependencies]
 pancake = { version = "=0.1.0", path = "../.." }
