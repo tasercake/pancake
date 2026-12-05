@@ -45,11 +45,19 @@ impl ImageShape {
     /// # Errors
     /// Returns an error for the wrong sample count or a nonfinite sample.
     pub(super) fn validate(self, samples: &[f32]) -> Result<(), String> {
-        if samples.len() != self.samples {
-            return Err("sample count does not match packed RGB dimensions".to_owned());
-        }
+        self.validate_count(samples.len())?;
         if samples.iter().any(|sample| !sample.is_finite()) {
             return Err("image contains a nonfinite sample".to_owned());
+        }
+        Ok(())
+    }
+
+    /// Match the packed layout of samples already known to be finite.
+    /// # Errors
+    /// Returns an error for a mismatched sample count.
+    pub(super) fn validate_count(self, count: usize) -> Result<(), String> {
+        if count != self.samples {
+            return Err("sample count does not match packed RGB dimensions".to_owned());
         }
         Ok(())
     }

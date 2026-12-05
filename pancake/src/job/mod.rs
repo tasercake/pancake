@@ -4,6 +4,8 @@
 mod browser;
 #[cfg(not(target_family = "wasm"))]
 mod events;
+#[cfg(not(target_family = "wasm"))]
+mod inputs;
 mod lifecycle;
 mod live;
 mod registration;
@@ -21,7 +23,7 @@ use crate::registration::{Affine, Bounds};
 use crate::runtime::Backend;
 #[cfg(not(target_family = "wasm"))]
 use crate::{
-    config::{DevicePreference, JobConfig},
+    config::{AlignmentMode, AlignmentReference, DevicePreference, JobConfig, Method},
     image_io::{decode, prepare_export},
     runtime::{RuntimeOverride, SelectedRuntime, select_runtime},
 };
@@ -352,28 +354,34 @@ fn execute(
     let first = decode(initial)?;
     control.checkpoint_position(Stage::Prepare, Some(Activity::default()))?;
     let runtime = choose_runtime(config.settings(), options)?;
-    let mut frames = stream::Frames {
-        count: config.inputs().len(),
-        load: async |index: usize| {
-            let path = config
-                .inputs()
-                .get(index)
-                .ok_or("stack input index out of range")?;
-            decode(path)
-        },
-    };
-    let product = cubecl::future::block_on(stream::process(
-        config.settings(),
-        &mut frames,
-        first,
-        &runtime,
-        stream::Resources {
-            bytes: options.working_bytes,
-            preview_depth: options.preview_depth,
-        },
-        control,
-        stream::Updates::new(progress, preview),
-    ))?;
+    let settings = config.settings();
+    // Overlap file input with fusion for large, sequential Parfait jobs.
+    let read_ahead = settings.method == Method::Parfait
+        && settings.slab_size == 0
+        && (settings.alignment == AlignmentMode::Off
+            || settings.alignment_reference != AlignmentReference::Middle)
+        && config.inputs().len() > 2
+        && first.samples().len() >= 512 * 1024
+        && options.working_bytes >= JOB_WORKING_BYTES
+        && std::thread::available_parallelism().is_ok_and(|lanes| lanes.get() > 1);
+    let product = inputs::with_loader(config.inputs(), read_ahead, |sources| {
+        let mut frames = stream::Frames {
+            count: config.inputs().len(),
+            load: async |index| sources.load(index),
+        };
+        cubecl::future::block_on(stream::process(
+            config.settings(),
+            &mut frames,
+            first,
+            &runtime,
+            stream::Resources {
+                bytes: options.working_bytes,
+                preview_depth: options.preview_depth,
+            },
+            control,
+            stream::Updates::new(progress, preview),
+        ))
+    })?;
     runtime.synchronize().map_err(|error| error.to_string())?;
 
     let settings = *config.settings();

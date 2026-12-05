@@ -3,6 +3,7 @@
 mod export;
 mod npy;
 mod raw;
+mod strips;
 mod tiled;
 
 pub use export::{ExportFormat, PreparedExport, encode_bytes, export, prepare_export};
@@ -256,11 +257,17 @@ fn decode_raster(
     stream: &mut (impl BufRead + Seek),
     format: Option<ImageFormat>,
 ) -> Result<RgbImage, String> {
+    let is_tiff = format == Some(ImageFormat::Tiff);
+    if is_tiff {
+        if let Some(frame) = strips::decode(stream)? {
+            return Ok(frame);
+        }
+        stream.rewind().map_err(|error| error.to_string())?;
+    }
     let mut reader = ImageReader::new(&mut *stream);
     if let Some(format) = format {
         reader.set_format(format);
     }
-    let is_tiff = format == Some(ImageFormat::Tiff);
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_AXIS);
     limits.max_image_height = Some(MAX_AXIS);
