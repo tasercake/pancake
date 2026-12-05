@@ -18,6 +18,14 @@ keep your source photos and results on the computer.
    download the file. **Save view…** saves the viewer as a PNG. **Batch export…**
    downloads a ZIP containing the JPEG, 16-bit PNG, and 16-bit TIFF.
 
+Hover over a thumbnail for a temporary preview. The viewer returns to the
+previous image 100 ms after you move off the thumbnails. Click to keep a frame
+in the viewer. Ready thumbnails appear while the sharper preview loads.
+
+Shift-click to select a range. Ctrl-click (Command-click on macOS) adds or
+removes one frame. To deselect a block, toggle off one end and Shift-click
+the other. Open **Source files** to remove the selected frames.
+
 Use **Settings** to change the theme or accent. **Recent folders** can reopen a
 folder when the browser supports persistent directory handles and grants access.
 

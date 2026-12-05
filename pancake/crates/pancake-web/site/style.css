@@ -161,6 +161,7 @@ button.primary:focus-visible, #sponsor-link:focus-visible { outline-color: var(-
     cursor: default;
 }
 .result-views .commands { justify-content: center; flex-wrap: wrap; }
+.viewer[data-hovering="true"] :is(.result-views, #source-placeholder) { display: none; }
 .wiggle-settings { display: grid; gap: 4px; padding-top: 6px; }
 .wiggle-settings label { display: grid; min-width: 0; }
 .wiggle-settings label span { display: flex; justify-content: space-between; gap: 8px; }
@@ -307,9 +308,13 @@ button.primary:focus-visible, #sponsor-link:focus-visible { outline-color: var(-
     justify-self: center;
     padding: 0 10px;
     border-radius: 3px;
+    background: var(--field);
+    color: var(--foreground);
+    font-weight: 600;
+}
+.frame-tile[aria-current="true"][aria-pressed="true"] .frame-number {
     background: var(--accent);
     color: var(--on-accent);
-    font-weight: 600;
 }
 .no-frames { align-content: center; min-height: 82px; color: var(--secondary); }
 .page { padding: 20px; display: grid; gap: 12px; justify-items: start; }

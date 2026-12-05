@@ -1,4 +1,5 @@
 import { filesFromDrop, filesInFolders, loadFolders, openFolderHistory, plainFiles, saveFolders } from "./local-files.js";
+import { createSourcePreviews, makePicture, release } from "./source-previews.js";
 import { createViewer } from "./viewer.js";
 
 const byId = (id) => document.getElementById(id);
@@ -22,13 +23,16 @@ const frameExtension = /\.(?:jpe?g|png|tiff?|bmp|exr|dng|cr3|npy)$/i;
 const fileTypes = { tiff: "image/tiff", png: "image/png", jpg: "image/jpeg", exr: "image/x-exr" };
 const zoomControls = ["zoom-fit", "zoom-actual", "zoom-out", "zoom-in"];
 const viewer = createViewer(byId("viewer"), moveSelection, updateControls);
+const sourcePreviews = createSourcePreviews(viewer, worker, byId("source-placeholder"), showError);
 
 let sequence = 0;
 let frames = [];
 let results = [];
 let selectedSource = null;
 let selectedResult = null;
-let allSelected = false;
+let selectedFrames = new Set();
+let selectionAnchor = null;
+let rangeBase = null;
 let compare = false;
 let resultView = "stack";
 let effectId = 0;
@@ -36,7 +40,6 @@ let effectPending = null;
 let effectAnimation = 0;
 let lastEffectTime = null;
 let effectTurn = 0;
-let preview = null;
 let job = null;
 let operation = null;
 let ready = false;
@@ -85,21 +88,13 @@ function updateControls() {
     byId("cancel").disabled = !job || job.state === "Cancelling";
     byId("cancel").hidden = !job;
     byId("select-all").disabled = locked || !hasSources;
-    byId("remove-frame").disabled = locked || !(allSelected || selectedSource);
+    byId("remove-frame").disabled = locked || selectedFrames.size === 0;
     byId("previous").disabled = !hasSources;
     byId("next").disabled = !hasSources;
     byId("cropped").hidden = !hasResult || (
         selectedResult.picture.width === selectedResult.picture.baseWidth &&
         selectedResult.picture.height === selectedResult.picture.baseHeight
     );
-}
-
-function release(picture) {
-    if (picture) URL.revokeObjectURL(picture.url);
-}
-
-function makePicture({ bytes, geometry }, label) {
-    return { ...geometry, label, url: URL.createObjectURL(new Blob([bytes], { type: "image/png" })) };
 }
 
 function workspaceHasUnsavedResults(event) {
@@ -157,6 +152,14 @@ function renderSources() {
         const number = document.createElement("span");
         number.className = "frame-number";
         number.textContent = String(index + 1).padStart(3, "0");
+        button.addEventListener("pointerenter", (event) => {
+            if (event.pointerType !== "touch" && !event.buttons) {
+                sourcePreviews.hover(frame === selectedSource ? null : frame);
+            }
+        });
+        button.addEventListener("pointerleave", (event) => {
+            if (event.pointerType !== "touch") sourcePreviews.leave(frame);
+        });
         button.append(photo, number);
         tile.append(button);
         strip.append(tile);
@@ -181,16 +184,17 @@ function renderSources() {
 function renderSelections() {
     for (const list of [frameList, sourceList]) {
         for (const button of list.querySelectorAll("button")) {
-            const current = Number(button.dataset.frame) === selectedSource?.id;
+            const id = Number(button.dataset.frame);
+            const current = id === selectedSource?.id;
             button.setAttribute("aria-current", String(current));
-            button.setAttribute("aria-pressed", String(allSelected || current));
+            button.setAttribute("aria-pressed", String(selectedFrames.has(id)));
             if (list === frameList) button.tabIndex = current || (!selectedSource && button === list.firstElementChild?.firstElementChild) ? 0 : -1;
         }
     }
     for (const button of resultList.querySelectorAll("button")) {
         button.setAttribute("aria-pressed", String(Number(button.dataset.result) === selectedResult?.id));
     }
-    byId("select-all").setAttribute("aria-pressed", String(allSelected));
+    byId("select-all").setAttribute("aria-pressed", String(frames.length > 0 && selectedFrames.size === frames.length));
     byId("selected-source").textContent = selectedSource?.file.name || "No source selected";
     byId("selected-source").title = selectedSource?.file.name || "";
 }
@@ -209,27 +213,46 @@ function renderResults() {
 }
 
 function setSourcePreview(file) {
-    if (preview?.file === file) return;
-    viewer.setImage("source", null);
-    release(preview?.picture);
-    preview = file ? { id: ++sequence, file } : null;
-    byId("source-placeholder").hidden = !file || compare;
-    if (preview) {
-        byId("source-placeholder").textContent = "Loading source preview";
-        worker.postMessage({ type: "preview", id: preview.id, file });
+    const frame = frames.find((entry) => entry.file === file);
+    sourcePreviews.select(file ?? undefined, frame?.thumbnail, compare);
+}
+
+function updateSourceSelection(frame, modifiers) {
+    const toggle = modifiers?.ctrlKey || modifiers?.metaKey;
+    if (frame && modifiers?.shiftKey) {
+        // Rebuild from the original anchor so extending and contracting are reversible.
+        selectionAnchor ??= { frame, include: true };
+        rangeBase ??= new Set(selectedFrames);
+        const first = frames.indexOf(selectionAnchor.frame);
+        const last = frames.indexOf(frame);
+        const range = frames.slice(Math.min(first, last), Math.max(first, last) + 1);
+        selectedFrames = new Set(toggle || !selectionAnchor.include ? rangeBase : []);
+        for (const { id } of range) {
+            if (selectionAnchor.include) selectedFrames.add(id);
+            else selectedFrames.delete(id);
+        }
+    } else {
+        if (frame && toggle) {
+            if (!selectedFrames.delete(frame.id)) selectedFrames.add(frame.id);
+        } else {
+            selectedFrames = new Set(frame ? [frame.id] : []);
+        }
+        selectionAnchor = frame ? { frame, include: selectedFrames.has(frame.id) } : null;
+        rangeBase = null;
     }
 }
 
-function selectSource(frame) {
+function selectSource(frame, modifiers) {
+    updateSourceSelection(frame, modifiers);
     selectedSource = frame;
     selectedResult = null;
-    allSelected = false;
     compare = false;
     setResultView("stack");
     viewer.setMode("source");
     viewer.setImage("result", null);
     byId("welcome").hidden = Boolean(frame);
     setSourcePreview(frame?.file);
+    sourcePreviews.hover(null);
     renderSelections();
     updateControls();
     frameList.querySelector(`[data-frame="${frame?.id}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -238,7 +261,7 @@ function selectSource(frame) {
 function selectResult(result) {
     selectedResult = result;
     selectedSource = null;
-    allSelected = false;
+    sourcePreviews.hover(null);
     compare = false;
     setResultView("stack");
     viewer.setMode("result");
@@ -251,6 +274,7 @@ function selectResult(result) {
 
 function setCompare(enabled) {
     if (enabled && !selectedResult) return;
+    sourcePreviews.hover(null);
     compare = enabled;
     setResultView("stack");
     if (selectedResult) viewer.setMode(compare ? "compare" : "result");
@@ -317,10 +341,10 @@ for (const [control, suffix] of [["magnitude", "%"], ["speed", "×"], ["pivot", 
     });
 }
 
-function moveSelection(step) {
+function moveSelection(step, modifiers) {
     if (!frames.length) return;
     const index = selectedSource ? frames.indexOf(selectedSource) + step : 0;
-    selectSource(frames[Math.min(frames.length - 1, Math.max(0, index))]);
+    selectSource(frames[Math.min(frames.length - 1, Math.max(0, index))], modifiers);
 }
 
 function prepareSources(records, current) {
@@ -349,9 +373,11 @@ function removeSources(removed) {
     worker.postMessage({ type: "drop-thumbnails", ids: removed.map(({ id }) => id) });
     const dropped = new Set(removed);
     applySources(frames.filter((frame) => !dropped.has(frame)));
+    for (const frame of removed) sourcePreviews.forget(frame.file);
 }
 
 function resetWorkspace(next = []) {
+    sourcePreviews.reset();
     for (const frame of frames) release(frame.thumbnail);
     for (const entry of results) release(entry.picture);
     results = [];
@@ -363,6 +389,7 @@ function resetWorkspace(next = []) {
 }
 
 function requestTransition(next, replacing) {
+    sourcePreviews.hover(null);
     const unsaved = results.some((entry) => !entry.saved);
     if (!unsaved && (!replacing || !frames.length)) {
         resetWorkspace(next);
@@ -393,14 +420,14 @@ byId("save-before-new").addEventListener("click", () => {
 
 function selectFromList(event) {
     const frame = frames.find(({ id }) => id === Number(event.target.closest("[data-frame]")?.dataset.frame));
-    if (frame) selectSource(frame);
+    if (frame) selectSource(frame, event);
 }
 for (const list of [frameList, sourceList]) {
     list.addEventListener("click", selectFromList);
     list.addEventListener("keydown", (event) => {
         if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
         event.preventDefault();
-        moveSelection(["ArrowLeft", "ArrowUp"].includes(event.key) ? -1 : 1);
+        moveSelection(["ArrowLeft", "ArrowUp"].includes(event.key) ? -1 : 1, event.shiftKey ? event : undefined);
         list.querySelector(`[data-frame="${selectedSource?.id}"]`)?.focus();
     });
     list.addEventListener("contextmenu", (event) => {
@@ -423,12 +450,14 @@ byId("remove-source").addEventListener("click", () => {
     byId("source-panel").focus();
 });
 byId("select-all").addEventListener("click", () => {
-    allSelected = !allSelected;
+    selectedFrames = new Set(selectedFrames.size === frames.length ? [] : frames.map(({ id }) => id));
+    selectionAnchor = null;
+    rangeBase = null;
     renderSelections();
     updateControls();
 });
 byId("remove-frame").addEventListener("click", () => {
-    if (!working()) removeSources(allSelected ? frames : [selectedSource]);
+    if (!working() && selectedFrames.size) removeSources(frames.filter(({ id }) => selectedFrames.has(id)));
 });
 byId("previous").addEventListener("click", () => moveSelection(-1));
 byId("next").addEventListener("click", () => moveSelection(1));
@@ -703,6 +732,7 @@ exportSettings.addEventListener("change", () => updateExportFormat("page"));
 const pages = ["export", "preferences", "about"];
 function showPage(page, anchor) {
     closePopup(false);
+    sourcePreviews.hover(null);
     returnFocus = anchor;
     byId("workspace").hidden = true;
     for (const name of pages) byId(`${name}-page`).hidden = name !== page;
@@ -878,24 +908,15 @@ worker.addEventListener("message", ({ data }) => {
             const frame = frames.find((entry) => entry.id === id);
             if (frame) {
                 release(frame.thumbnail);
-                frame.thumbnail = makePicture(data, frame.file.name);
+                frame.thumbnail = { ...makePicture(data, frame.file.name), file: frame.file };
                 renderThumbnail(frame);
+                sourcePreviews.thumbnail(frame);
             }
             break;
         }
         case "preview":
-            if (preview?.id === id) {
-                preview.picture = makePicture(data, preview.file.name);
-                viewer.setImage("source", preview.picture);
-                byId("source-placeholder").hidden = true;
-                updateControls();
-            }
-            break;
         case "preview-error":
-            if (preview?.id === id) {
-                byId("source-placeholder").hidden = true;
-                showError(message);
-            }
+            void sourcePreviews.receive(data);
             break;
         case "progress":
             if (job?.id === id) jobStatus(job.state, data);

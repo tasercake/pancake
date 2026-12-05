@@ -7,8 +7,8 @@ const retained = new Map();
 let retainedBytes = 0;
 let active = null;
 let previewing = null;
-let queuedPreview = null;
 let effectScene = null;
+const previews = new Map();
 const thumbnails = new Map();
 
 const wasm = init().then(() => postMessage({ type: "version", version: app_version() }));
@@ -21,8 +21,15 @@ engine.then(
 self.addEventListener("message", ({ data }) => {
     switch (data.type) {
         case "preview":
-            queuedPreview = data;
+            if (previewing?.request.type === "preview" && previewing.request.id === data.id) {
+                previews.delete(data.target);
+            } else {
+                previews.set(data.target, data);
+            }
             decodeNextPreview();
+            break;
+        case "drop-preview":
+            previews.delete(data.target);
             break;
         case "thumbnail":
             thumbnails.set(data.id, data);
@@ -55,7 +62,7 @@ self.addEventListener("message", ({ data }) => {
             retained.clear();
             retainedBytes = 0;
             thumbnails.clear();
-            queuedPreview = null;
+            previews.clear();
             releaseEffect();
             break;
     }
@@ -71,13 +78,18 @@ function sendBytes(message, bytes) {
 
 function decodeNextPreview() {
     if (active || previewing) return;
-    const request = queuedPreview || thumbnails.values().next().value;
+    const request = previews.get("source") || previews.get("hover") || thumbnails.values().next().value;
     if (!request) return;
-    if (queuedPreview) queuedPreview = null;
-    else thumbnails.delete(request.id);
+    if (request.type === "preview") {
+        for (const [target, queued] of previews) {
+            if (queued.id === request.id) previews.delete(target);
+        }
+    } else {
+        thumbnails.delete(request.id);
+    }
 
     const { id, file, type } = request;
-    previewing = wasm.then(async () => {
+    const done = wasm.then(async () => {
         const preview = await preview_file(file, type === "thumbnail");
         try {
             const [width, height] = preview.dimensions();
@@ -92,6 +104,7 @@ function decodeNextPreview() {
         previewing = null;
         decodeNextPreview();
     });
+    previewing = { request, done };
 }
 
 async function control(action, request) {
@@ -127,7 +140,7 @@ async function stack({ id, files, settings }) {
     const request = { id, task: null, cancelled: false, pauseRequested: false };
     active = request;
     try {
-        await previewing;
+        await previewing?.done;
         const stacker = await engine;
         if (request.cancelled) {
             postMessage({ type: "cancelled", id });

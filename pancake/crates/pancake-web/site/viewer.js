@@ -1,12 +1,14 @@
 // One first-frame coordinate space for the result, source and comparison divider.
 export function createViewer(viewer, changeSource, changeView) {
-    const source = viewer.querySelector("#source-image");
+    let source = viewer.querySelector("#source-image");
+    let hover = viewer.querySelector("#hover-image");
     const result = viewer.querySelector("#result-image");
     const effect = viewer.querySelector("#effect-image");
     const tools = viewer.querySelector("#result-views");
     const layer = viewer.querySelector("#source-layer");
     const divider = viewer.querySelector("#split");
     const pictures = new Map();
+    const pending = new Map();
     let mode = "source";
     let detail = 0;
     let center = null;
@@ -14,21 +16,29 @@ export function createViewer(viewer, changeSource, changeView) {
     let gesture = null;
     let geometry;
 
-    function draw() {
+    function layout(display) {
         const width = viewer.clientWidth;
         const height = viewer.clientHeight;
-        const base = pictures.get(mode === "source" ? source : result);
+        const base = pictures.get(display === "source" ? source : display === "hover" ? hover : result);
         const fit = base ? Math.min(4, width / base.baseWidth, height / base.baseHeight) : 1;
         const zoom = Math.max(fit, detail);
         const x = width / 2 - (detail > fit && center ? center.x : (base?.baseWidth || 0) / 2) * zoom;
         const y = height / 2 - (detail > fit && center ? center.y : (base?.baseHeight || 0) / 2) * zoom;
-        const comparing = mode === "compare" && hasPixels(source) && hasPixels(result);
-        geometry = { width, height, base, fit, zoom, x, y, comparing };
+        const comparing = display === "compare" && hasPixels(source) && hasPixels(result);
+        return { width, height, base, fit, zoom, x, y, comparing, display };
+    }
+
+    function draw() {
+        const hovering = hasPixels(hover);
+        geometry = layout(hovering ? "hover" : mode);
+        const { base, fit, height, comparing, display } = geometry;
         viewer.dataset.mode = comparing ? "compare" : detail > fit && base ? "pan" : "fit";
+        viewer.dataset.hovering = String(hovering);
         viewer.style.setProperty("--viewer-height", `${height}px`);
-        source.hidden = !(mode === "source" || comparing) || !hasPixels(source);
-        effect.hidden = mode !== "result" || !pictures.has(effect);
-        result.hidden = mode === "source" || !hasPixels(result) || !effect.hidden;
+        source.hidden = !(display === "source" || comparing) || !hasPixels(source);
+        hover.hidden = !hovering;
+        effect.hidden = display !== "result" || !pictures.has(effect);
+        result.hidden = hovering || display === "source" || !hasPixels(result) || !effect.hidden;
         layer.style.clipPath = comparing ? `inset(0 ${(1 - split) * 100}% 0 0)` : "none";
         divider.hidden = !comparing;
         divider.style.left = `${split * 100}%`;
@@ -42,14 +52,14 @@ export function createViewer(viewer, changeSource, changeView) {
         }
     }
 
-    function imageBox(image, picture) {
+    function imageBox(image, picture, view = geometry) {
         // The desktop stretches the first original over the full result canvas.
-        const compareSource = image === source && mode === "compare" && geometry.base;
+        const compareSource = image === source && view.display === "compare" && view.base;
         return {
-            x: geometry.x + (compareSource ? 0 : picture.x * geometry.zoom),
-            y: geometry.y + (compareSource ? 0 : picture.y * geometry.zoom),
-            width: (compareSource ? geometry.base.baseWidth : picture.width) * geometry.zoom,
-            height: (compareSource ? geometry.base.baseHeight : picture.height) * geometry.zoom,
+            x: view.x + (compareSource ? 0 : picture.x * view.zoom),
+            y: view.y + (compareSource ? 0 : picture.y * view.zoom),
+            width: (compareSource ? view.base.baseWidth : picture.width) * view.zoom,
+            height: (compareSource ? view.base.baseHeight : picture.height) * view.zoom,
         };
     }
 
@@ -58,7 +68,11 @@ export function createViewer(viewer, changeSource, changeView) {
     }
 
     function setImage(name, picture) {
-        const image = name === "source" ? source : result;
+        if (name !== "result") {
+            setSourceImage(name, picture);
+            return;
+        }
+        const image = result;
         if (picture) {
             pictures.set(image, picture);
             if (image.src !== picture.url) image.src = picture.url;
@@ -68,6 +82,46 @@ export function createViewer(viewer, changeSource, changeView) {
             image.removeAttribute("src");
         }
         draw();
+    }
+
+    function setSourceImage(name, picture) {
+        const previous = name === "source" ? source : hover;
+        const current = pictures.get(previous) || null;
+        const staged = pending.get(name);
+        if (staged?.picture === picture) return;
+        pending.delete(name);
+        staged?.image.removeAttribute("src");
+        if (current === picture) return;
+        if (!picture || current?.file !== picture.file) {
+            pictures.delete(previous);
+            previous.removeAttribute("src");
+            draw();
+        }
+        if (!picture) return;
+
+        // Keep the thumbnail in place until the actual replacement can paint.
+        const image = new Image();
+        image.id = previous.id;
+        image.alt = picture.label;
+        image.draggable = false;
+        const candidate = { image, picture };
+        pending.set(name, candidate);
+        image.src = picture.url;
+        const show = () => {
+            if (pending.get(name) !== candidate) return;
+            pending.delete(name);
+            pictures.delete(previous);
+            pictures.set(image, picture);
+            previous.replaceWith(image);
+            if (name === "source") source = image;
+            else hover = image;
+            draw();
+            changeView();
+        };
+        if (image.complete && image.naturalWidth) show();
+        else image.decode().then(show, () => {
+            if (pending.get(name) === candidate) pending.delete(name);
+        });
     }
 
     function setEffect(frame, label) {
@@ -106,10 +160,8 @@ export function createViewer(viewer, changeSource, changeView) {
     }
 
     new ResizeObserver(draw).observe(viewer);
-    for (const image of [source, result]) {
-        image.addEventListener("load", () => { draw(); changeView(); });
-        image.addEventListener("error", () => { draw(); changeView(); });
-    }
+    result.addEventListener("load", () => { draw(); changeView(); });
+    result.addEventListener("error", () => { draw(); changeView(); });
     viewer.addEventListener("keydown", (event) => {
         if (tools.contains(event.target)) return;
         if (event.target === divider) {
@@ -161,8 +213,8 @@ export function createViewer(viewer, changeSource, changeView) {
     viewer.addEventListener("lostpointercapture", () => { gesture = null; });
 
     function saveView() {
-        draw();
-        const { width, height, comparing } = geometry;
+        const view = layout(mode);
+        const { width, height, comparing } = view;
         if ((!hasPixels(source) && !hasPixels(result)) || !width || !height) {
             throw new Error("Open a source or result before saving the view.");
         }
@@ -176,19 +228,19 @@ export function createViewer(viewer, changeSource, changeView) {
         context.fillStyle = getComputedStyle(viewer).backgroundColor;
         context.fillRect(0, 0, width, height);
         function paint(image) {
-            if (image.hidden) return;
-            const box = imageBox(image, pictures.get(image));
+            const box = imageBox(image, pictures.get(image), view);
             context.drawImage(image, box.x, box.y, box.width, box.height);
         }
-        paint(result);
-        paint(effect);
+        if (mode !== "source" && hasPixels(result)) {
+            paint(mode === "result" && pictures.has(effect) ? effect : result);
+        }
         if (comparing) {
             context.save();
             context.beginPath();
             context.rect(0, 0, width * split, height);
             context.clip();
         }
-        paint(source);
+        if ((mode === "source" || comparing) && hasPixels(source)) paint(source);
         if (comparing) {
             context.restore();
             context.fillStyle = "#101010";
