@@ -14,6 +14,10 @@ from .layout import METADATA, local_source
 from .lazy import SceneCatalog
 
 DATASET_INFINIGEN_DEFOCUS: Final = "D29"
+DATASET_MICROSPLAT: Final = "D30"
+DATASET_BLB: Final = "D31"
+DATASET_ZEDD: Final = "D32"
+DATASET_PROCEDURAL: Final = "procedural"
 DATASET_ALL: Final = "all"
 
 
@@ -75,7 +79,7 @@ class Dataset:
 
 
 def load_dataset(datasets: str | Iterable[str], *, download: bool = True) -> Dataset:
-    """Open one or more built-in datasets, downloading any missing originals."""
+    """Open built-in datasets. Generated scenes must already exist on disk."""
     configured = read_config(DEFAULT_CONFIG)
     policies = {source["id"]: source for source in configured["datasets"]}
     selected = {datasets} if isinstance(datasets, str) else set(datasets)
@@ -83,11 +87,17 @@ def load_dataset(datasets: str | Iterable[str], *, download: bool = True) -> Dat
         raise ValueError("Select at least one dataset")
     if unknown := selected - policies.keys() - {DATASET_ALL}:
         raise ValueError(f"Unknown built-in datasets: {', '.join(sorted(unknown))}")
-    if DATASET_ALL in selected:
-        selected = set(policies)
-
     root = data_root(DEFAULT_CONFIG, configured.get("defaults", {}))
+    generated = {key for key, policy in policies.items() if policy.get("provider") == "generated"}
+    if DATASET_ALL in selected:
+        selected.remove(DATASET_ALL)
+        selected.update(policies.keys() - generated)
+        selected.update(key for key in generated if local_source(root, key, pins=policies[key]) is not None)
     missing = sorted(key for key in selected if local_source(root, key, pins=policies[key]) is None)
+    if missing_generated := generated.intersection(missing):
+        names = ", ".join(sorted(missing_generated))
+        raise FileNotFoundError(f"Generated datasets {names} are missing or incomplete in {root}. "
+                                "Run 'bokehforge data generate' first.")
     if missing:
         names = ", ".join(missing)
         if not download:

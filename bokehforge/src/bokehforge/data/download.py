@@ -265,9 +265,12 @@ def download_datasets(*, datasets=None, config=DEFAULT_CONFIG, root=None, lock=N
     if workers < 1 or retries < 1 or reserve_gib < 0:
         raise ValueError("workers/retries must be positive and reserve must be nonnegative")
     sources = {d["id"]: d for d in configured["datasets"] if d.get("layout") not in RETIRED_LAYOUTS}
-    selected = set(datasets or sources)
+    downloadable = {key for key, policy in sources.items() if policy.get("provider") != "generated"}
+    selected = set(datasets or defaults.get("datasets", downloadable))
     if unknown := selected - sources.keys():
         raise ValueError(f"Unknown dataset IDs: {sorted(unknown)}")
+    if generated := selected - downloadable:
+        raise ValueError(f"Generate {', '.join(sorted(generated))} with 'bokehforge data generate'.")
     with data_run(root, "download") as (out, err):
         if probe_url:
             with session() as client, client.get(probe_url, stream=True, timeout=(20, 90)) as response:

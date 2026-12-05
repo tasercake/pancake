@@ -1,0 +1,231 @@
+from io import BytesIO
+import json
+
+import imagecodecs
+import numpy as np
+import pytest
+import tifffile
+
+from bokehforge import DATASET_PROCEDURAL, FusionPairDataset, SceneCatalog, load_dataset
+from bokehforge.data import generate
+from bokehforge.data._photo_assets import _exports, _select, _usable_model
+
+
+def test_materialized_generation_feeds_read_only_loaders(tmp_path, monkeypatch):
+    root = tmp_path / "datasets"
+    monkeypatch.setenv("BOKEHFORGE_DATA_ROOT", str(root))
+    with pytest.raises(FileNotFoundError, match="bokehforge data generate"):
+        load_dataset(DATASET_PROCEDURAL)
+    assert not root.exists()
+
+    expected = np.full((6, 9, 3), [0.12, 0.37, 1.4], dtype=np.float32)
+    rendered = []
+
+    def render(_executable, _threads, request, _log, _out):
+        spec = json.loads(request.read_text())
+        scene, = spec["scenes"]
+        rendered.append(scene)
+        directory = request.parent / "frames" / scene
+        directory.mkdir(parents=True)
+        files = []
+        for index, filename in enumerate(("frame_00000.exr", "frame_00001.exr", "reference.exr", "depth.npy")):
+            if filename == "depth.npy":
+                np.save(directory / filename, expected[:, :, 0])
+            else:
+                (directory / filename).write_bytes(imagecodecs.exr_encode(expected + index))
+            meta = {"path": f"{scene}/{filename}", "scene_id": scene,
+                    "source_family": spec["scenes"][scene]["source_family"]}
+            if filename.startswith("frame"):
+                files.append({**meta, "role": "frame", "focus_distance_m": 0.12 + 0.01 * index,
+                              "aperture_f_number": 4.0})
+            else:
+                files.append({**meta, "role": "depth" if filename == "depth.npy" else "reference"})
+        (request.parent / "rendered.json").write_text(json.dumps(
+            {"files": files, "scenes": {scene: {"capture_mode": "fixed camera",
+                                               "sweep_size": spec["scenes"][scene]["sweep_size"]}}},
+        ))
+
+    monkeypatch.setattr(generate, "_render", render)
+    monkeypatch.setattr(generate.shutil, "which", lambda executable: executable)
+    monkeypatch.setattr(generate, "prepare_assets", lambda cache, scenes, width, out: (scenes, {}))
+    args = ["--root", str(root), "--scenario", "tabletop", "--width", "96", "--samples", "4", "--max-frames", "2"]
+    assert generate.main(args) == 0
+    before = set(root.rglob("*"))
+    catalog = SceneCatalog(root, datasets=DATASET_PROCEDURAL)
+    scene = catalog.scene(catalog.scene_ids[0])
+    pair = FusionPairDataset(catalog, output="tiff")[0]
+    sample, = load_dataset(DATASET_PROCEDURAL)
+    assert len(rendered) == 1 and before == set(root.rglob("*"))
+    assert scene.metadata["capture"]["capture_mode"] == "fixed camera"
+    assert scene.metadata["reference_type"] == "rendered_all_in_focus"
+    assert len(scene.reference_ids) == 1 and not catalog.quarantine[DATASET_PROCEDURAL]
+    assert [catalog.frame(f).metadata["focus_distance_m"] for f in scene.frame_ids] == [0.12, 0.13]
+    assert np.array_equal(sample.frames[0], expected)
+    assert np.array_equal(sample.reference, expected + 2)
+    assert np.array_equal(tifffile.imread(BytesIO(pair["reference"])), sample.reference)
+
+    assert generate.main(args) == 0
+    assert len(rendered) == 1
+
+    assert generate.main([*args, "--width", "144"]) == 0
+    updated = SceneCatalog(root, datasets=DATASET_PROCEDURAL)
+    assert set(updated.scene_ids) > set(catalog.scene_ids)
+    assert len({updated.scene(s).metadata["leakage_group_id"] for s in updated.scene_ids}) == 1
+
+    manifest = root / "raw" / DATASET_PROCEDURAL / "download-manifest.json"
+    snapshot = manifest.read_bytes()
+
+    def fail(*_args):
+        raise RuntimeError("Blender stopped before finishing the render")
+
+    monkeypatch.setattr(generate, "_render", fail)
+    with pytest.raises(RuntimeError, match="Blender stopped"):
+        generate.main([*args, "--seed", "7"])
+    assert manifest.read_bytes() == snapshot
+
+
+def test_seed_ranges_append_and_skip_published_scenes(tmp_path, monkeypatch):
+    batches = []
+    resolutions = []
+    interrupted_seed = None
+
+    def render(_executable, _threads, request, _log, _out):
+        spec = json.loads(request.read_text())
+        scenes = spec["scenes"]
+        batches.append({entry["seed"] for entry in scenes.values()})
+        resolutions.append((spec["width"], spec["height"], spec["max_frames"]))
+        if interrupted_seed in batches[-1]:
+            raise RuntimeError("Blender was interrupted")
+        files = []
+        for scene in scenes:
+            member = f"{scene}/reference.exr"
+            path = request.parent / "frames" / member
+            path.parent.mkdir(parents=True)
+            path.write_bytes(scene.encode())
+            files.append({"path": member, "role": "reference", "scene_id": scene})
+        (request.parent / "rendered.json").write_text(json.dumps({"files": files, "scenes": scenes}))
+
+    monkeypatch.setattr(generate, "_render", render)
+    monkeypatch.setattr(generate.shutil, "which", lambda executable: executable)
+    monkeypatch.setattr(generate, "prepare_assets", lambda cache, scenes, width, out: (scenes, {}))
+    args = ["--root", str(tmp_path), "--width", "96"]
+    assert generate.main([*args, "--seed", "400", "--count", "13"]) == 0
+    assert generate.main([*args, "--seed", "409", "--count", "6"]) == 0
+    assert batches == [{seed} for seed in range(400, 415)]
+    assert generate.main([*args, "--seed", "400", "--count", "15"]) == 0
+    assert len(batches) == 15
+    assert resolutions == [(96, 54, 150)] * 15
+    assert generate.main(["--root", str(tmp_path), "--seed", "400"]) == 0
+    assert resolutions[-1] == (3840, 2160, 150)
+
+    interrupted_seed = 416
+    more = [*args, "--seed", "415", "--count", "3"]
+    with pytest.raises(RuntimeError, match="Blender was interrupted"):
+        generate.main(more)
+    assert batches[-2:] == [{415}, {416}]
+    interrupted_seed = None
+    assert generate.main(more) == 0
+    assert batches[-2:] == [{416}, {417}]
+
+
+@pytest.mark.parametrize("old_mode", ["axial rail", "fixed camera"])
+def test_old_sweep_rerenders_under_the_frame_cap(tmp_path, monkeypatch, old_mode):
+    legacy = "photo/rail-macro/9/w96h54-s40"
+    rendered = []
+
+    def render(_executable, _threads, request, _log, _out):
+        (name, spec), = json.loads(request.read_text())["scenes"].items()
+        rendered.append(spec["scenario"])
+        output = request.parent / "frames"
+        reference = output / "frame.exr"
+        reference.parent.mkdir()
+        reference.write_bytes(b"fixed")
+        (request.parent / "rendered.json").write_text(json.dumps({
+            "scenes": {name: {"capture_mode": "fixed camera", "sweep_size": spec["sweep_size"]}},
+            "files": [{"path": "frame.exr", "role": "frame", "scene_id": name, "focus_distance_m": .25}],
+        }))
+
+    root = tmp_path / "raw" / DATASET_PROCEDURAL
+    root.mkdir(parents=True)
+    (root / "old.exr").write_bytes(b"rail")
+    manifest = root / "download-manifest.json"
+    manifest.write_text(json.dumps({
+        "scenes": {legacy: {"capture_mode": old_mode, "frame_count": 509}},
+        "files": [{"path": "old.exr", "scene_id": legacy, "role": "frame", "size": 4,
+                   "sha256": generate.digest(root / "old.exr"),
+                   **({"rail_offset_m": -.01} if old_mode == "axial rail" else {})}],
+    }))
+    monkeypatch.setattr(generate, "_render", render)
+    monkeypatch.setattr(generate.shutil, "which", lambda executable: executable)
+    monkeypatch.setattr(generate, "prepare_assets", lambda cache, scenes, width, out: (scenes, {}))
+    args = ["--root", str(tmp_path), "--width", "96", "--scenario", "rail-macro", "--seed", "9", "--max-frames", "2"]
+    assert generate.main(args) == 0
+    assert generate.main(args) == 0
+    assert rendered == ["detail-macro"]
+    result = json.loads(manifest.read_text())
+    assert result["scenes"] == {legacy: {"capture_mode": "fixed camera", "sweep_size": 2}}
+    frame, = result["files"]
+    assert frame["focus_distance_m"] == .25
+    assert "rail_offset_m" not in frame
+
+
+@pytest.mark.parametrize("maximum", ["1", "151"])
+def test_generate_rejects_out_of_range_max_frames(maximum):
+    with pytest.raises(SystemExit) as exc:
+        generate.main(["--max-frames", maximum])
+    assert exc.value.code == 2
+
+
+def test_poly_haven_material_accepts_colorway_exports():
+    def export(name):
+        return {"2k": {"jpg": {"url": f"https://cdn.polyhaven.com/{name}.jpg"}}}
+
+    maps = {"col_2": export("cool"), "col_1": export("warm"), "nor_gl": export("normal"), "Rough": export("rough")}
+    paths, files = _exports(maps, "surface", "textile", "4k")
+    assert paths == {"color": "warm.jpg", "normal": "normal.jpg", "roughness": "rough.jpg"}
+    assert set(files) == set(paths.values())
+
+
+def test_close_studio_excludes_aerial_texture_for_its_support():
+    catalogs = {
+        "model": {},
+        "surface": {
+            "fabric_leather_01": {"dimensions": [400, 400]},
+            "rocky_terrain_02": {"dimensions": [90_000, 90_000]},
+            "wood_table_worn": {"dimensions": [550, 550]},
+        },
+        "light": {},
+    }
+    style = _select({"scenario": "detail-macro", "seed": 669763143}, catalogs)
+    assert style["surface"] in {"fabric_leather_01", "wood_table_worn"}
+
+
+def test_poly_haven_uses_native_8k_model_exports_when_available():
+    formats = {level: {"gltf": {"url": f"https://cdn.polyhaven.com/model_{level}.gltf"}}
+               for level in ("2k", "4k", "8k")}
+    metadata = {"gltf": formats}
+    assert _exports(metadata, "model", "classic_laptop", "8k")[0] == {"asset": "model_8k.gltf"}
+    assert _exports(metadata, "model", "classic_laptop", "4k")[0] == {"asset": "model_4k.gltf"}
+    del formats["8k"]
+    assert _exports(metadata, "model", "classic_laptop", "8k")[0] == {"asset": "model_4k.gltf"}
+
+
+def test_poly_haven_opacity_models_use_the_native_mask_and_bypass_jpeg_exports(tmp_path):
+    metadata = {
+        "opacity": {},
+        "blend": {"4k": {"blend": {"url": "https://cdn.polyhaven.com/plant.blend"}}},
+    }
+    paths, _ = _exports(metadata, "model", "wildflower", "4k")
+    assert paths == {"asset": "plant.blend"}
+
+    gltf = tmp_path / "plant.gltf"
+    structure = {
+        "materials": [{"alphaMode": "BLEND", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+        "textures": [{"source": 0}],
+        "images": [{"mimeType": "image/jpeg"}],
+    }
+    gltf.write_text(json.dumps(structure))
+    assert not _usable_model("wildflower", gltf)
+    structure["images"][0]["mimeType"] = "image/png"
+    gltf.write_text(json.dumps(structure))
+    assert _usable_model("wildflower", gltf)

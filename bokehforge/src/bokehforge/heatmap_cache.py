@@ -99,10 +99,12 @@ class HeatmapCache:
             item["id"]: item for item in sources
             if item.get("provider") != "disabled" and item.get("layout") not in RETIRED_LAYOUTS
         }
-        self.revisions = {
-            key: sha256(json.dumps([_RENDER_VERSION, INSPECTION_MAP_VERSION, source], sort_keys=True).encode()).hexdigest()[:20]
-            for key, source in self.sources.items()
-        }
+        self.revisions = {}
+        for key, source in self.sources.items():
+            identity = [_RENDER_VERSION, INSPECTION_MAP_VERSION, source]
+            if source.get("provider") == "generated":
+                identity.append(local_source(root, key, pins=source))
+            self.revisions[key] = sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:20]
 
     def path(self, dataset, profile):
         return self.directory / profile / f"{dataset}-{self.revisions[dataset]}.sqlite3"
@@ -126,6 +128,8 @@ class HeatmapCache:
         source = self.sources[dataset]
         name = source["name"]
         if local_source(self.root, dataset, pins=source) is None:
+            if source.get("provider") == "generated":
+                raise FileNotFoundError(f"Run 'bokehforge data generate' to create {name} first.")
             report(f"Preparing download for {name}")
             files = {}
             lock = Lock()

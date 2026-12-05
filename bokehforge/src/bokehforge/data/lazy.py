@@ -17,7 +17,7 @@ from zipfile import ZipFile
 import numpy as np
 
 from ._canonical import (
-    ARCHIVES, CAMERA_RAW, IMAGES, RETIRED_LAYOUTS, TIFF_IMAGES, decode, encode_tiff,
+    ARCHIVES, CAMERA_RAW, FOCUS_FIELDS, IMAGES, RETIRED_LAYOUTS, TIFF_IMAGES, decode, encode_tiff,
     leakage_groups, plan_scenes, runtime_recipe, scene_metadata,
 )
 from ._config import DEFAULT_CONFIG, read_config
@@ -254,7 +254,7 @@ class SceneCatalog:
         scene_id = metadata["scene_id"]
         for item in items:
             original = item["original"]
-            focus = {key: item[key] for key in ("aperture_f_number", "focus_distance_m") if key in item}
+            focus = {key: item[key] for key in FOCUS_FIELDS if key in item}
             for page in range(original.pages):
                 ordinal = len(ids)
                 frame_id = f"{scene_id}/{role}/{ordinal:06d}.tif"

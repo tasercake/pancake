@@ -1286,9 +1286,11 @@ function paintSourceCaption() {
   const reference = frameIndex === undefined;
   $("source-title").textContent = reference ? "Reference" : "Source frame";
   const metadata = $("source-meta");
-  metadata.textContent = reference ? frame.name : frame.focus_distance_m === undefined
-    ? `Frame ${frameIndex + 1} / ${details.frames.length}`
-    : `${number.format(frame.focus_distance_m)} m · ƒ/${number.format(frame.aperture_f_number)}`;
+  const focal = frame.focus_distance_m === undefined ? `Frame ${frameIndex + 1} / ${details.frames.length}`
+    : `${number.format(frame.focus_distance_m)} m`;
+  const aperture = frame.aperture_f_number === undefined ? "" : `ƒ/${number.format(frame.aperture_f_number)}`;
+  const rail = frame.rail_offset_m === undefined ? "" : `${number.format(frame.rail_offset_m * 1000)} mm rail`;
+  metadata.textContent = reference ? frame.name : [focal, aperture, rail].filter(Boolean).join(" · ");
   metadata.title = metadata.textContent;
 }
 

@@ -79,6 +79,10 @@ def local_sources(args, progress):
         pins = policy if config == DEFAULT_CONFIG and args.lock is None else None
         if local_source(args.root, dataset_id, snapshot=source, pins=pins):
             present[dataset_id] = source.get("name") or policy.get("name") or dataset_id
+        elif policy.get("provider") == "generated":
+            if args.dataset:
+                raise FileNotFoundError(f"Dataset {dataset_id} is missing or incomplete in {args.root}. "
+                                        "Run 'bokehforge data generate' first.")
         else:
             missing[dataset_id] = policy.get("name") or dataset_id
     return present, missing

@@ -64,6 +64,10 @@ _COMPATIBLE_RECIPE_CODE = (
     ("5a57e04da5c8b1b5df6ff571104826812fee7fc678c6a5caa21c6d49844f8c54",
      "9b1b4ac560112b38254a3ff44d9a072dbd0a3865608c2d81aa20a7933592f85a",
      "473e4a8473d1422e9d94638e1c4b18e35984c822c40edddab84c08bff0ee154d"),
+    # New dataset layouts and EXR support preserve existing PNG and TIFF frames.
+    ("64439c4205e3a278db010927a7b8937ebb24f1dfbfbc780c0b4dc50fcc370c88",
+     "e4b9521f17877f379701b2e171f03ec1cc0f2304e7d1d1ce0a89f3f5f2c0b75d",
+     "473e4a8473d1422e9d94638e1c4b18e35984c822c40edddab84c08bff0ee154d"),
 )
 
 

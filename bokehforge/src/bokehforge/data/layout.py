@@ -12,8 +12,12 @@ METADATA = ".bokehforge"
 
 
 def matches_pins(source, policy):
+    if policy.get("provider") == "generated":
+        return source.get("provider") == "generated"
     if source.get("revision") != policy.get("revision"):
         return False
+    if "files" not in policy:
+        return all(source.get(key) == policy.get(key) for key in ("provider", "repository", "include"))
     return {item["path"]: item.get("sha256") for item in source.get("files", ())} == {
         item["path"]: item.get("sha256") for item in policy["files"]
     }

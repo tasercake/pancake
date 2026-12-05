@@ -12,8 +12,9 @@ import pytest
     (["review", "--help"], ["bokehforge review", "Stackroom", "--root", "--store", "--host", "--no-attention"]),
     (["heatmaps", "--help"], ["bokehforge heatmaps", "--host", "--port"]),
     (["bench", "--help"], ["bokehforge bench", "--algorithm", "--candidate-dir", "--no-attention"]),
-    (["data", "--help"], ["download"]),
+    (["data", "--help"], ["download", "generate"]),
     (["data", "download", "--help"], ["bokehforge data download", "--dataset"]),
+    (["data", "generate", "--help"], ["bokehforge data generate", "--seed", "--count", "--asset-cache", "--device"]),
 ])
 def test_cli_exposes_data_commands(arguments, expected):
     result = subprocess.run([sys.executable, "-m", "bokehforge", *arguments], capture_output=True, text=True)
