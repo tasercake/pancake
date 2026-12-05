@@ -3,6 +3,7 @@
 mod export;
 mod npy;
 mod raw;
+mod strips;
 mod tiled;
 
 pub use export::{ExportFormat, PreparedExport, encode_bytes, export, prepare_export};
@@ -168,7 +169,18 @@ impl RgbImage {
 /// Returns a source-path diagnostic for unsupported, malformed, nonfinite or
 /// oversized images and for filesystem errors.
 pub fn decode(path: &Path) -> Result<RgbImage, String> {
-    decode_file(path).map_err(|error| format!("could not decode input {}: {error}", path.display()))
+    decode_with_strip_buffer(path, &mut Vec::new())
+}
+
+/// Decode an original, keeping an eligible TIFF's integer allocation for a later original.
+/// # Errors
+/// Returns the same named input errors as one-shot decoding.
+pub(crate) fn decode_with_strip_buffer(
+    path: &Path,
+    strip_buffer: &mut Vec<u16>,
+) -> Result<RgbImage, String> {
+    decode_file(path, strip_buffer)
+        .map_err(|error| format!("could not decode input {}: {error}", path.display()))
 }
 
 /// Decode one owned source without a filesystem.
@@ -200,7 +212,7 @@ fn decode_owned(path: &Path, bytes: Vec<u8>) -> Result<RgbImage, String> {
         _ => {
             let mut stream = Cursor::new(bytes);
             let format = detect_raster(&mut stream)?;
-            decode_raster(&mut stream, format)
+            decode_raster(&mut stream, format, &mut Vec::new())
         }
     }
 }
@@ -210,10 +222,16 @@ fn decode_owned(path: &Path, bytes: Vec<u8>) -> Result<RgbImage, String> {
 /// # Errors
 ///
 /// Returns regular-file, filesystem, or format-specific errors.
-fn decode_file(path: &Path) -> Result<RgbImage, String> {
+fn decode_file(path: &Path, strip_buffer: &mut Vec<u16>) -> Result<RgbImage, String> {
     let input = open_regular(path)?;
-    let extension = path.extension().and_then(OsStr::to_str);
-    match extension.map(str::to_ascii_lowercase).as_deref() {
+    let extension = path
+        .extension()
+        .and_then(OsStr::to_str)
+        .map(str::to_ascii_lowercase);
+    if matches!(extension.as_deref(), Some("dng" | "cr3" | "npy")) {
+        *strip_buffer = Vec::new();
+    }
+    match extension.as_deref() {
         Some("dng" | "cr3") => raw::decode(input, path),
         Some("npy") => npy::decode(BufReader::new(input)),
         _ => {
@@ -221,11 +239,12 @@ fn decode_file(path: &Path) -> Result<RgbImage, String> {
             let format = detect_raster(&mut stream)?;
             if format == Some(ImageFormat::Tiff) {
                 if let Some(frame) = tiled::decode(stream.get_ref())? {
+                    *strip_buffer = Vec::new();
                     return Ok(frame);
                 }
                 stream.rewind().map_err(|error| error.to_string())?;
             }
-            decode_raster(&mut stream, format)
+            decode_raster(&mut stream, format, strip_buffer)
         }
     }
 }
@@ -284,7 +303,15 @@ fn detect_raster(stream: &mut (impl BufRead + Seek)) -> Result<Option<ImageForma
 fn decode_raster(
     stream: &mut (impl BufRead + Seek),
     format: Option<ImageFormat>,
+    strip_buffer: &mut Vec<u16>,
 ) -> Result<RgbImage, String> {
+    if format == Some(ImageFormat::Tiff) {
+        if let Some(frame) = strips::decode(stream, strip_buffer)? {
+            return Ok(frame);
+        }
+        stream.rewind().map_err(|error| error.to_string())?;
+    }
+    *strip_buffer = Vec::new();
     let (image, profile) = read_raster(stream, format)?;
     raster_to_rgb(image, format, profile)
 }

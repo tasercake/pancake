@@ -4,6 +4,8 @@
 mod browser;
 #[cfg(not(target_family = "wasm"))]
 mod events;
+#[cfg(not(target_family = "wasm"))]
+mod inputs;
 mod lifecycle;
 mod live;
 mod registration;
@@ -353,35 +355,33 @@ fn execute(
         .ok_or("stack requires a first input")?;
     let first = decode(initial)?;
     control.checkpoint_position(Stage::Prepare, Some(Activity::default()))?;
-    let runtime = choose_runtime(config.settings(), options).map_err(|message| {
-        if config.settings().device == DevicePreference::Cpu {
+    let settings = config.settings();
+    let runtime = choose_runtime(settings, options).map_err(|message| {
+        if settings.device == DevicePreference::Cpu {
             JobError::Failed(message)
         } else {
             JobError::Runtime(message)
         }
     })?;
-    let mut frames = stream::Frames {
-        count: config.inputs().len(),
-        load: async |index: usize| {
-            let path = config
-                .inputs()
-                .get(index)
-                .ok_or("stack input index out of range")?;
-            decode(path)
-        },
-    };
-    let product = cubecl::future::block_on(stream::process(
-        config.settings(),
-        &mut frames,
-        first,
-        &runtime,
-        stream::Resources {
-            bytes: options.working_bytes,
-            preview_depth: options.preview_depth,
-        },
-        control,
-        stream::Updates::new(progress, preview),
-    ))?;
+    let readers = inputs::reader_count(settings, &first, config.inputs().len(), options);
+    let product = inputs::with_loader(config.inputs(), readers, |sources| {
+        let mut frames = stream::Frames {
+            count: config.inputs().len(),
+            load: async |index| sources.load(index),
+        };
+        cubecl::future::block_on(stream::process(
+            settings,
+            &mut frames,
+            first,
+            &runtime,
+            stream::Resources {
+                bytes: options.working_bytes,
+                preview_depth: options.preview_depth,
+            },
+            control,
+            stream::Updates::new(progress, preview),
+        ))
+    })?;
     runtime.synchronize().map_err(|error| error.to_string())?;
 
     let settings = *config.settings();

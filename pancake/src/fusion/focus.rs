@@ -127,10 +127,12 @@ impl FocusAccumulator {
     /// Returns a sample validation or runtime error. A failed runtime
     /// submission invalidates the accumulator.
     pub fn add_frame(&mut self, samples: &[f32]) -> Result<(), String> {
+        self.shape.validate(samples)?;
         cubecl::future::block_on(self.add_normalized_frame(Cow::Borrowed(samples), None))
     }
 
-    /// Use host samples or the current frame's existing registration input.
+    /// Use validated host samples or the current frame's existing registration input.
+    /// The job obtains finite samples from RGB import or checked device readback.
     /// Transfer an owned raster directly to the compute runtime when available.
     ///
     /// # Errors
@@ -145,7 +147,7 @@ impl FocusAccumulator {
         resident: Option<ResidentRgb>,
     ) -> Result<(), String> {
         if resident.is_none() {
-            self.shape.validate(&samples)?;
+            self.shape.validate_count(samples.len())?;
         }
         let previous = self.state.as_mut().map_err(|error| error.clone())?;
         let first = previous.is_none();
