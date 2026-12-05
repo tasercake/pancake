@@ -224,10 +224,7 @@
     <dialog id="sponsor-dialog" aria-labelledby="sponsor-title" aria-describedby="sponsor-copy">
         <h2 id="sponsor-title"></h2>
         <div id="sponsor-copy"></div>
-        <label class="check"><input id="sponsor-opt-out" type="checkbox"><span id="sponsor-opt-out-label"></span></label>
-        <p id="sponsor-error" role="alert" hidden>Could not save your preference in this browser.</p>
-        <form class="commands" method="dialog">
-            <button id="sponsor-later" type="submit" autofocus></button>
+        <div class="commands sponsor-primary">
             <a id="sponsor-link" class="primary" target="_blank" rel="noopener noreferrer">
                 <!-- GitHub Octicons heart-16. See OCTICONS-LICENSE.txt. -->
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
@@ -235,6 +232,11 @@
                 </svg>
                 <span id="sponsor-link-label"></span>
             </a>
+        </div>
+        <p id="sponsor-error" role="alert" hidden>Could not save your preference in this browser.</p>
+        <form class="commands sponsor-footer" method="dialog">
+            <label class="check"><input id="sponsor-opt-out" type="checkbox"><span id="sponsor-opt-out-label"></span></label>
+            <button id="sponsor-later" type="submit" autofocus></button>
         </form>
     </dialog>
 </body>

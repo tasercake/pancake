@@ -98,7 +98,7 @@
     "title": "Thank you for using Pancake Stacker",
     "message": "If Pancake has helped you make one photo you're proud of, please consider supporting its development with a small contribution.\n\nI'm a solo developer and I built Pancake for the love of the game.\n\nYour support gives me more time to add features, fix bugs, and improve Pancake for everyone ❤️",
     "opt_out": "Don't bug me again",
-    "later": "Not now",
+    "later": "Close",
     "action": "Sponsor on GitHub",
     "url": "https://github.com/sponsors/tasercake"
   }

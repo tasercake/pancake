@@ -499,7 +499,7 @@ test("the viewer imports dropped folders recursively without a picker", { timeou
     assert.deepEqual(failures, []);
 });
 
-test("the sponsor dialog uses matching action typography", { timeout: 15_000 }, async (t) => {
+test("the sponsor dialog centers its message and places its controls", { timeout: 15_000 }, async (t) => {
     const { evaluate } = await openBrowser(t, "window.Worker = class extends EventTarget { postMessage() {} };");
     await evaluate('id("sponsor-dialog").showModal()');
     const labels = ["sponsor-title", "sponsor-copy", "sponsor-opt-out-label", "sponsor-later", "sponsor-link"];
@@ -512,6 +512,35 @@ test("the sponsor dialog uses matching action typography", { timeout: 15_000 }, 
             return [fontSize, fontWeight];
         })
     `), [["13px", "600"], ["13px", "600"]]);
+    const layout = await evaluate(`
+        document.fonts.ready.then(() => {
+            const dialog = id("sponsor-dialog");
+            const copy = id("sponsor-copy");
+            const close = id("sponsor-later");
+            const box = dialog.getBoundingClientRect();
+            const sponsor = id("sponsor-link").getBoundingClientRect();
+            const checkbox = id("sponsor-opt-out").labels[0].getBoundingClientRect();
+            const closeBox = close.getBoundingClientRect();
+            const styles = getComputedStyle(dialog);
+            const inset = Number.parseFloat(styles.paddingLeft) + Number.parseFloat(styles.borderLeftWidth);
+            const gap = sponsor.top - copy.getBoundingClientRect().bottom;
+            const near = (first, second) => Math.abs(first - second) < 1;
+            return {
+                centeredText: [id("sponsor-title"), ...copy.children].every(node => getComputedStyle(node).textAlign === "center"),
+                sponsorCentered: near(sponsor.left + sponsor.width / 2, box.left + box.width / 2),
+                sponsorBelowCopy: gap >= 0 && gap <= 12,
+                checkboxAtLeft: near(checkbox.left, box.left + inset),
+                closeAtRight: near(closeBox.right, box.right - inset),
+                bottomRow: checkbox.top > sponsor.bottom && near(checkbox.top, closeBox.top) &&
+                    near(closeBox.bottom, box.bottom - inset),
+                closeLabel: close.textContent,
+            };
+        })
+    `);
+    assert.deepEqual(layout, {
+        centeredText: true, sponsorCentered: true, sponsorBelowCopy: true,
+        checkboxAtLeft: true, closeAtRight: true, bottomRow: true, closeLabel: "Close",
+    });
 });
 
 test("the sponsor prompt counts successful stacks and remembers an opt-out across reloads", { timeout: 40_000 }, async (t) => {

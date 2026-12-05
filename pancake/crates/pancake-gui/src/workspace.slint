@@ -1918,40 +1918,47 @@ export component Workspace inherits Window {
                     SectionLabel {
                         text: SharedUi.sponsor-title;
                         font-family: Desk.action-face;
+                        horizontal-alignment: center;
                     }
                     DeskText {
                         text: SharedUi.sponsor-message;
                         wrap: word-wrap;
                         font-family: Desk.action-face;
                         font-size: 14px;
-                    }
-                    DeskCheck {
-                        text: SharedUi.sponsor-opt-out;
-                        font-family: Desk.action-face;
-                        accessible-id: "sponsor.opt_out";
-                        checked <=> root.sponsor-opt-out;
-                    }
-                    if root.error-message != "": DeskText {
-                        text: root.error-message;
-                        wrap: word-wrap;
-                        font-family: Desk.action-face;
+                        horizontal-alignment: center;
                     }
                     HorizontalLayout {
-                        alignment: end;
-                        spacing: 8px;
-                        sponsor-later := ViewCommand {
-                            text: SharedUi.sponsor-later;
-                            font-family: Desk.action-face;
-                            font-weight: 600;
-                            accessible-id: "sponsor.later";
-                            clicked => { root.dismiss-sponsor(); }
-                        }
+                        alignment: center;
                         ViewCommand {
                             text: SharedUi.sponsor-action;
                             glyph: Glyph.heart;
                             accessible-id: "sponsor.open";
                             primary: true;
                             clicked => { root.open-sponsor(); }
+                        }
+                    }
+                    if root.error-message != "": DeskText {
+                        text: root.error-message;
+                        wrap: word-wrap;
+                        font-family: Desk.action-face;
+                        horizontal-alignment: center;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        DeskCheck {
+                            text: SharedUi.sponsor-opt-out;
+                            font-family: Desk.action-face;
+                            horizontal-stretch: 0;
+                            accessible-id: "sponsor.opt_out";
+                            checked <=> root.sponsor-opt-out;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        sponsor-later := ViewCommand {
+                            text: SharedUi.sponsor-later;
+                            font-family: Desk.action-face;
+                            font-weight: 600;
+                            accessible-id: "sponsor.later";
+                            clicked => { root.dismiss-sponsor(); }
                         }
                     }
                 }
