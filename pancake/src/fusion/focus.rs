@@ -1,12 +1,12 @@
 //! Streaming weighted-average and sharpest-source focus fusion.
 
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 use cubecl::{prelude::*, std::tensor::TensorHandle};
 
 use crate::registration::ResidentRgb;
 
-use super::buffers::{ImageShape, elementwise, empty, read_image, upload};
+use super::buffers::{ImageShape, elementwise, empty, read_image, upload, upload_owned};
 
 mod parfait;
 
@@ -73,9 +73,9 @@ impl FocusAccumulator {
     ///
     /// The worst-case focus working set is at most 68 image bytes per pixel
     /// (caller frame, staging, RGB result, four single-channel arrays, and
-    /// retained frame), plus space for Gaussian coefficients. Parfait adds one
-    /// contextual f32 plane and a wider stencil. Runtime pools and
-    /// compiler overhead are outside this logical budget.
+    /// retained frame), plus space for Gaussian coefficients. The Parfait budget
+    /// reserves a contextual plane and accounts for the wider stencil. Runtime
+    /// pools and compiler overhead are outside this logical budget.
     ///
     /// # Errors
     /// Returns an error for invalid dimensions, a kernel size outside 1–63 or
@@ -124,10 +124,11 @@ impl FocusAccumulator {
     /// Returns a sample validation or runtime error. A failed runtime
     /// submission invalidates the accumulator.
     pub fn add_frame(&mut self, samples: &[f32]) -> Result<(), String> {
-        cubecl::future::block_on(self.add_normalized_frame(samples, None))
+        cubecl::future::block_on(self.add_normalized_frame(Cow::Borrowed(samples), None))
     }
 
-    /// Use validated host samples or the current frame's existing registration input.
+    /// Use host samples or the current frame's existing registration input.
+    /// Transfer an owned raster directly to the compute runtime when available.
     ///
     /// # Errors
     /// Returns a sample, layout, device ownership, or runtime completion error.
@@ -137,11 +138,11 @@ impl FocusAccumulator {
     )]
     pub(crate) async fn add_normalized_frame(
         &mut self,
-        samples: &[f32],
+        samples: Cow<'_, [f32]>,
         resident: Option<ResidentRgb>,
     ) -> Result<(), String> {
         if resident.is_none() {
-            self.shape.validate(samples)?;
+            self.shape.validate(&samples)?;
         }
         let previous = self.state.as_mut().map_err(|error| error.clone())?;
         let first = previous.is_none();
@@ -162,7 +163,7 @@ impl FocusAccumulator {
                 self.method,
             )
         });
-        let frame = resident.unwrap_or_else(|| upload(&state.client, samples));
+        let frame = resident.unwrap_or_else(|| upload_owned(&state.client, samples.into_owned()));
         if let Err(error) = state
             .process(self.shape, &frame, self.method, self.kernel_size, first)
             .await
@@ -196,7 +197,7 @@ impl FocusState {
     fn new(client: Client, shape: ImageShape, window: u16, method: FocusMethod) -> Self {
         let coefficients = upload(&client, &gaussian_coefficients(window));
         let context =
-            (method == FocusMethod::Parfait).then(|| parfait::Context::new(&client, shape, window));
+            (method == FocusMethod::Parfait).then(|| parfait::Context::new(&client, window));
         Self {
             coefficients,
             context,

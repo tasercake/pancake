@@ -69,6 +69,15 @@ pub(super) fn upload(client: &Client, samples: &[f32]) -> TensorHandle {
     )
 }
 
+/// Transfer a packed plane using the sample allocation as the owned upload buffer.
+pub(super) fn upload_owned(client: &Client, samples: Vec<f32>) -> TensorHandle {
+    TensorHandle::new_contiguous(
+        [samples.len()],
+        client.create(Bytes::from_elems(samples)),
+        f32::cube_type(),
+    )
+}
+
 /// Launch geometry shared by the checked per-pixel and per-channel kernels.
 pub(super) fn elementwise(client: &Client, count: usize) -> (CubeCount, CubeDim) {
     let dim = CubeDim::new(client, count);

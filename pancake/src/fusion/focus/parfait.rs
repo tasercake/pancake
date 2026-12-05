@@ -2,15 +2,15 @@
 
 use cubecl::{prelude::*, std::tensor::TensorHandle};
 
-use super::{FocusState, ImageShape, aggregate, elementwise, empty, reflect, upload};
+use super::{FocusState, ImageShape, elementwise, reflect, upload};
 
-/// Extra scratch for Parfait's broad evidence footprint.
+mod filter;
+
+/// Coefficients and radius of Parfait's broad evidence footprint.
 #[derive(Debug)]
 pub(super) struct Context {
     /// Normalized taper that extends reliable focus evidence through a defocus skirt.
     coefficients: TensorHandle,
-    /// Broad evidence after both filter passes.
-    evidence: TensorHandle,
     /// Radius of the wide stencil in pixels.
     radius: usize,
 }
@@ -24,13 +24,12 @@ impl Context {
         capped.saturating_mul(2).saturating_add(1)
     }
 
-    /// Allocate the additional reusable plane and upload its separable stencil.
-    pub(super) fn new(client: &Client, shape: ImageShape, local_window: u16) -> Self {
+    /// Upload the reusable contextual stencil.
+    pub(super) fn new(client: &Client, local_window: u16) -> Self {
         let window = Self::width(local_window);
         let radius = window / 2;
         Self {
             coefficients: upload(client, &context_coefficients(window)),
-            evidence: empty(client, shape.area),
             radius: usize::from(radius),
         }
     }
@@ -52,38 +51,39 @@ impl Context {
             dim,
             frame.clone().into_arg(),
             state.energy.clone().into_arg(),
-            self.evidence.clone().into_arg(),
             shape.width,
             shape.height,
         );
-        state.filter(shape, local_radius, false, false);
-        aggregate::launch(
+        filter::direct::launch(
             client,
             groups.clone(),
             dim,
-            self.evidence.clone().into_arg(),
-            self.coefficients.clone().into_arg(),
-            state.luma.clone().into_arg(),
+            state.energy.clone().into_arg(),
+            state.coefficients.clone().into_arg(),
+            state.weights.clone().into_arg(),
             shape.width,
             shape.height,
-            self.radius,
-            1,
-            0,
-            0,
+            local_radius,
+            true,
+            false,
         );
-        aggregate::launch(
+        filter::launch(
             client,
-            groups.clone(),
-            dim,
-            state.luma.clone().into_arg(),
-            self.coefficients.clone().into_arg(),
-            self.evidence.clone().into_arg(),
-            shape.width,
-            shape.height,
+            shape,
+            &state.energy,
+            &self.coefficients,
+            &state.luma,
             self.radius,
-            0,
-            0,
-            0,
+            true,
+        );
+        filter::launch(
+            client,
+            shape,
+            &state.luma,
+            &self.coefficients,
+            &state.energy,
+            self.radius,
+            false,
         );
         composite::launch(
             client,
@@ -91,13 +91,15 @@ impl Context {
             dim,
             frame.clone().into_arg(),
             state.weights.clone().into_arg(),
-            self.evidence.clone().into_arg(),
+            state.coefficients.clone().into_arg(),
+            state.energy.clone().into_arg(),
             state.scores.clone().into_arg(),
             state.image.clone().into_arg(),
             shape.width,
             shape.height,
             self.radius / 2,
             u32::from(first),
+            local_radius,
         );
     }
 }
@@ -126,8 +128,17 @@ fn context_coefficients(window: u16) -> Vec<f32> {
 #[cube(expand_only)]
 fn signal(frame: &Tensor<f32>, index: usize) -> f32 {
     let sample = frame[index];
-    let unit = f32::max(-1.0, f32::min(sample, 1.0));
-    unit * (2.0 - 1.0 / f32::max(sample.abs(), 1.0))
+    let magnitude = sample.abs();
+    if magnitude > 1.0 {
+        let compressed = 2.0 - 1.0 / magnitude;
+        if sample < 0.0 {
+            -compressed
+        } else {
+            compressed
+        }
+    } else {
+        sample
+    }
 }
 
 /// Pool signed gradients across three parallel scan lines before taking energy.
@@ -198,28 +209,36 @@ fn supported_line_energy(frame: &Tensor<f32>, pixel: usize, length: usize, chann
     span * span
 }
 
+/// Reflect the two immediate neighbors of a valid coordinate.
+#[cube(expand_only)]
+fn adjacent(site: usize, count: usize) -> (usize, usize) {
+    let before = site.saturating_sub(1);
+    let after = site + 1;
+    let left = if site > 0 {
+        before
+    } else {
+        usize::min(1, count - 1)
+    };
+    let right = if after < count { after } else { before };
+    (left, right)
+}
+
 /// Use both adjacent differences to retain one-pixel texture and chromatic edges.
 /// Cap the directional energy by the contrast after dropping each channel's
 /// minimum and maximum. A point cannot carry focus into its surroundings.
 #[cube(launch, expand_only)]
-fn coherent_energy(
-    frame: &Tensor<f32>,
-    energy: &mut Tensor<f32>,
-    context_seed: &mut Tensor<f32>,
-    width: usize,
-    height: usize,
-) {
+fn coherent_energy(frame: &Tensor<f32>, energy: &mut Tensor<f32>, width: usize, height: usize) {
     let pixel = ABSOLUTE_POS;
     if pixel >= energy.len() {
         terminate!();
     }
     let x = pixel % width;
     let y = pixel / width;
-    let left = reflect(x, 0, 1, width);
-    let right = reflect(x, 2, 1, width);
-    let top = reflect(y, 0, 1, height) * width;
+    let (left, right) = adjacent(x, width);
+    let (top, bottom) = adjacent(y, height);
+    let top = top * width;
     let middle = y * width;
-    let bottom = reflect(y, 2, 1, height) * width;
+    let bottom = bottom * width;
     let mut total = 0.0_f32;
     let mut supported = 0.0_f32;
     for channel in 0..3 {
@@ -266,7 +285,6 @@ fn coherent_energy(
     }
     let trusted = 0.5 * f32::min(total, supported);
     energy[pixel] = trusted;
-    context_seed[pixel] = trusted * trusted * trusted;
 }
 
 /// Sample the variation over a wider neighborhood in frame-relative RGB.
@@ -337,6 +355,7 @@ fn between(previous: f32, current: f32, fraction: f32) -> f32 {
 fn composite(
     source: &Tensor<f32>,
     local: &Tensor<f32>,
+    coefficients: &Tensor<f32>,
     context: &Tensor<f32>,
     totals: &mut Tensor<f32>,
     output: &mut Tensor<f32>,
@@ -344,12 +363,22 @@ fn composite(
     height: usize,
     distance: usize,
     first: u32,
+    radius: usize,
 ) {
     let pixel = ABSOLUTE_POS;
     if pixel >= local.len() {
         terminate!();
     }
-    let fine = local[pixel];
+    let fine = filter::direct_sum(
+        local,
+        coefficients,
+        pixel,
+        width,
+        height,
+        radius,
+        false,
+        false,
+    );
     let strength = fine * fine * fine + 4.0 * context[pixel];
     // Use a five-code contrast reference for weak evidence so low-contrast
     // repeated detail can still outweigh the fallback.
@@ -359,10 +388,21 @@ fn composite(
     // Favor clean backgrounds while keeping a contribution from every frame.
     // This avoids choosing one flat tone across a weakly textured surface.
     let coarse_contrast = 6.0_f32 / 255.0_f32;
-    let variation = coarse_variation(source, pixel, width, height, distance);
-    let falloff = 1.0 + variation / (coarse_contrast * coarse_contrast);
-    let quiet = 0.08 + 0.92 / (falloff * falloff);
-    let weight = strength * strength + floor * floor * quiet;
+    let adjustment = floor * floor;
+    // Keep this bound's square separate from the weight expression below so
+    // the latter can use the backend's original multiply-add contraction.
+    let magnitude = strength.abs();
+    let base = magnitude * magnitude;
+    // The fallback factor is at most one. A probe is unnecessary when even
+    // its largest adjustment rounds away with either form of the multiply-add.
+    let weight = if base.abs() + adjustment == base && fma(strength, strength, adjustment) == base {
+        base
+    } else {
+        let variation = coarse_variation(source, pixel, width, height, distance);
+        let falloff = 1.0 + variation / (coarse_contrast * coarse_contrast);
+        let quiet = 0.08 + 0.92 / (falloff * falloff);
+        strength * strength + floor * floor * quiet
+    };
     let offset = pixel * 3;
     if first != 0 {
         totals[pixel] = weight;

@@ -1,6 +1,6 @@
 //! Bounded streaming from ordered sources to one full-precision numerical result.
 
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 use crate::config::{AlignmentMode, JobSettings, Method};
 use crate::fusion::advanced::{
@@ -160,13 +160,17 @@ impl Accumulator {
     )]
     async fn add_frame(
         &mut self,
-        samples: &[f32],
+        samples: Vec<f32>,
         resident: Option<ResidentRgb>,
     ) -> Result<(), String> {
         match self {
-            Self::Focus(accumulator) => accumulator.add_normalized_frame(samples, resident).await,
+            Self::Focus(accumulator) => {
+                accumulator
+                    .add_normalized_frame(Cow::Owned(samples), resident)
+                    .await
+            }
             Self::Advanced(accumulator) => {
-                accumulator.add_normalized_frame(samples, resident).await
+                accumulator.add_normalized_frame(&samples, resident).await
             }
         }
     }
@@ -272,8 +276,7 @@ pub(super) async fn process(
                 )
                 .await?;
             control.checkpoint(Stage::Fuse)?;
-            accumulator.add_frame(&pixels, resident).await?;
-            drop(pixels);
+            accumulator.add_frame(pixels, resident).await?;
             if index == control.snapshot()?.completed {
                 control.complete_frame()?;
                 progress(control.snapshot()?);
@@ -283,7 +286,7 @@ pub(super) async fn process(
         let result = accumulator.finish().await?;
         if let Some(accumulator) = &mut final_accumulator {
             control.checkpoint(Stage::Fuse)?;
-            accumulator.add_frame(&result, None).await?;
+            accumulator.add_frame(result, None).await?;
         } else {
             single_slab_result = Some(result);
         }

@@ -6,6 +6,8 @@
   contracts, errors, boundaries, cancellation, and resource limits.
 - Inherit workspace lints in each new crate. Commit the lockfile. Never weaken
   lints, coverage, tool pins, or dependency policy merely to pass a check.
+- Keep Parfait optimizations in the shared `CubeCL` kernels and portable
+  launch code. Preserve each backend's float32 output bits.
 - Unsafe Rust is forbidden. Future FFI needs an explicit boundary design and
   reviewed policy change. Use checked arithmetic/conversions and safe access.
 - No unwrap/expect, panic, TODO, unimplemented code, or debug prints, including
