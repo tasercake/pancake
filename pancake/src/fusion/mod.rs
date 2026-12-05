@@ -6,6 +6,7 @@ pub mod advanced;
 mod buffers;
 mod focus;
 mod resize;
+mod tensor;
 
 pub use focus::sharpness_async;
 pub use focus::{FocusAccumulator, FocusMethod, sharpness};

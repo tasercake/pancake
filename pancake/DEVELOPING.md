@@ -137,6 +137,11 @@ commands also expose `coverage`, `branches`, `deps`, `guardrails`, and
 the [Miri host contract](docs/archive/p0-miri-host-boundary.md), and
 [dependency policy](docs/dependency-policy.md) apply when their gates run.
 
+Miri runs the workspace's library tests, including Parfait's host-side tile
+geometry. The bit-exact comparison of the direct and tiled filters with the
+original aggregation runs in `cpu_parfait_filter`, a native integration test
+that uses the real CubeCL CPU runtime.
+
 Full workspace mutation analysis is an explicit local or dedicated-runner
 operation. Start with an affected file or shard and keep the full CPU suite for
 each mutant, for example
