@@ -1212,6 +1212,52 @@ test("the Wiggle worker renders the native-sized crop independently of WebGPU", 
     assert.deepEqual(actual, [7, 2050, 2, 16_400, 255]);
 });
 
+test("the Wiggle worker keeps the center fixed as the camera changes perspective", { timeout: 30_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t);
+    const frames = await evaluate(`
+        (async () => {
+            const worker = new Worker("./wiggle-worker.js", { type: "module" });
+            const width = 101;
+            const height = 81;
+            const center = 40 * width + 50;
+            const image = new Uint8Array(width * height * 4);
+            for (let index = 3; index < image.length; index += 4) image[index] = 255;
+            image[4 * center + 1] = 255;
+            for (let y = 38; y <= 42; y++) {
+                for (let x = 81; x <= 85; x++) image[4 * (y * width + x)] = 255;
+            }
+            const geometry = JSON.stringify({ canvas: [width, height], crop: [0, 0, width, height], grid: [1, 1] });
+            const samples = new Float32Array([0.5]);
+            function draw(id, turn, scene = {}, transfer = []) {
+                return new Promise((resolve, reject) => {
+                    worker.addEventListener("message", ({ data }) => {
+                        if (data.type !== "result-effect") reject(new Error(data.message));
+                        else resolve([
+                            data.width, data.height, data.bytes[4 * center + 1],
+                            Array.from({ length: width }, (_, x) => data.bytes[4 * (40 * width + x)])
+                                .findIndex(red => red > 128),
+                        ]);
+                    }, { once: true });
+                    worker.addEventListener("error", event => reject(new Error(event.message)), { once: true });
+                    worker.postMessage({ type: "render", id, turn, magnitude: 0.1, pivot: 0.5, ...scene }, transfer);
+                });
+            }
+            try {
+                const right = await draw(1, 0, { geometry, colors: image, samples }, [image.buffer, samples.buffer]);
+                return [right, await draw(2, 0.5)];
+            } finally {
+                worker.terminate();
+            }
+        })()
+    `);
+    for (const [width, height, pivot, feature] of frames) {
+        assert.deepEqual([width, height], [101, 81]);
+        assert.ok(pivot >= 248, "the center focus point stays put");
+        assert.ok(feature > 70, "native detail stays visible");
+    }
+    assert.ok(frames[0][3] >= frames[1][3] + 2, "off-axis detail changes perspective on the pivot plane");
+});
+
 // Hold detailed responses while Chromium paints the real filmstrip and viewer.
 const filmstripWorker = fixtureWorker;
 

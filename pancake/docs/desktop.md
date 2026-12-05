@@ -30,12 +30,12 @@ depth, with the first focus plane in white and the last in black. For a
 natural sense of depth, load the bracket in order from nearest to farthest
 focus.
 
-**Wiggle** renders circular movement at the result's full pixel dimensions
-around a fixed depth plane. Adjust
-**Magnitude** for the amount of movement, **Speed** for how quickly it loops,
-and **Pivot depth** for the plane that stays fixed. A pivot of 0% anchors the
-first focus plane and 100% anchors the last. **Export** saves the fused
-photo.
+**Wiggle** renders a circular camera move at the result's full pixel dimensions.
+**Magnitude** adjusts the amount of movement and **Speed** adjusts how quickly
+it loops. **Pivot depth** sets the depth the camera keeps centered. A pivot of
+0% looks at the first focus plane and 100% looks at the last. The motion
+preview estimates newly exposed background from visible parts of the photo.
+**Export** saves the fused photo.
 
 ## Browse sources and adjust the workspace
 

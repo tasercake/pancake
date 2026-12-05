@@ -3,22 +3,52 @@
 use super::{DepthMap, offset, preview_size, sample_axis};
 use crate::registration::Bounds;
 
-/// Keep the focus measurement's physical footprint as the depth lattice is refined.
-const FOCUS_EDGE: usize = 384;
+/// Keep the focus measurement local enough to distinguish narrow foreground detail.
+const FOCUS_EDGE: usize = 512;
 
-/// Give uncertain colors a broader spatial prior from the observed focal surface.
-const REGIONAL_WEIGHT: f32 = 0.028;
+/// Give partially textured regions nearby context when no local peak wins.
+const REGIONAL_WEIGHT: f32 = 0.14;
 
-/// Retain a neutral plane when even the wider neighborhood has little evidence.
-const NEUTRAL_WEIGHT: f32 = 0.006;
+/// Keep isolated regions without focus evidence stable.
+const NEUTRAL_WEIGHT: f32 = 0.012;
 
-/// Best focus peak, competing score and adjacent samples for interpolation.
+/// An anchor must be supported by the source sweep before bridging a gap.
+const ANCHOR_CONFIDENCE: f32 = 0.46;
+
+/// Bound how far a surface can be extended between reliable observations.
+const MAX_BRIDGE: usize = 96;
+
+/// Limit the depth change across an unsupported interval.
+const BRIDGE_DEPTH_SPAN: f32 = 0.16;
+
+/// Overlapping focus bands used to find a spatially coherent diffuse surface.
+const FOCUS_BANDS: u16 = 8;
+
+/// Evidence from one focus trace before the surrounding surface is considered.
+struct Focus {
+    /// Relative focus position, including sub-frame peak interpolation.
+    depth: f32,
+    /// Reliability of this pixel's individual trace.
+    confidence: f32,
+    /// Texture available to connect this pixel with a regional surface.
+    texture: f32,
+    /// Weaker evidence that can vote for a surface across a broad neighborhood.
+    vote: f32,
+}
+
+/// Strongest focus peak, adjacent samples and the baseline from the entire sweep.
 #[derive(Debug, Clone, Copy, Default)]
 struct Peak {
     /// Maximum score.
     best: f32,
-    /// Highest nonwinning score.
-    second: f32,
+    /// Sum over all frames.
+    total: f32,
+    /// Total variation of the focus trace, including repeated fluctuations.
+    variation: f32,
+    /// First measurement in the focus sweep.
+    first: f32,
+    /// Latest measurement in the focus sweep.
+    end: f32,
     /// Neighbor before the peak.
     left: f32,
     /// Neighbor after the peak.
@@ -30,44 +60,55 @@ struct Peak {
 impl Peak {
     /// Keep the earlier frame on a tie and retain the neighbors of the winner.
     fn observe(&mut self, index: u16, previous: f32, score: f32) {
-        if score > self.best {
-            *self = Self {
-                best: score,
-                second: self.best,
-                left: previous,
-                right: 0.0,
-                index,
-            };
+        self.total += score;
+        self.end = score;
+        if index == 0 {
+            self.first = score;
         } else {
-            self.second = self.second.max(score);
-            if index == self.index.saturating_add(1) {
-                self.right = score;
-            }
+            self.variation += (score - previous).abs();
+        }
+        if score > self.best {
+            self.best = score;
+            self.left = previous;
+            self.right = 0.0;
+            self.index = index;
+        } else if index == self.index.saturating_add(1) {
+            self.right = score;
         }
     }
 
     /// Estimate fractional depth, peak confidence and local texture support.
-    fn estimate(self, last: u16) -> [f32; 3] {
-        // A weak response needs support from its surroundings even when it
-        // happens to win by a large relative margin.
-        let contrast = ((self.best - 0.54) / 0.96).clamp(0.0, 1.0);
-        let confidence = contrast
-            * contrast
-            * ((self.best - self.second) / self.best.max(0.0001)).clamp(0.0, 1.0);
+    fn estimate(self, last: u16) -> Focus {
+        let baseline = (self.total - self.best) / f32::from(last);
+        let prominence = ((0.9 - baseline / self.best.max(0.0001)) / 0.45).clamp(0.0, 1.0);
+        let persistence = self.left.max(self.right) / self.best.max(0.0001);
+        let contrast = ((self.best - 0.075) / 0.31).clamp(0.0, 1.0);
+        let repeated = ((persistence - 0.34) / 0.28).clamp(0.0, 1.0);
+        let strong = ((self.best - 0.69) / 1.05).clamp(0.0, 1.0);
+        let excursion = (self.best - self.first) + (self.best - self.end);
+        let coherence = (excursion / self.variation.max(0.0001)).clamp(0.0, 1.0);
+        let stable = ((coherence - 0.28) / 0.55).clamp(0.0, 1.0);
+        // A dim repeated peak is evidence. An equally dim isolated flash or
+        // coding fluctuation cannot anchor a new layer.
+        let unique = if last < 4 {
+            strong
+        } else {
+            strong * persistence.mul_add(0.55, 0.45)
+        };
+        let sustained = if last < 4 { unique } else { unique * coherence };
+        let confidence = prominence * (contrast * repeated * stable * stable).max(sustained);
         let curvature = (self.best - self.left) + (self.best - self.right);
         let adjustment = if self.index > 0 && self.index < last && curvature > 0.0001 {
             ((self.right - self.left) / (2.0 * curvature)).clamp(-0.5, 0.5)
         } else {
             0.0
         };
-        // A flat patch supplies little basis for choosing which nearby
-        // surface it belongs to. Let it return to neutral as texture vanishes.
-        let support = ((self.best - 0.42) / 0.32).clamp(0.0, 1.0);
-        [
-            (f32::from(self.index) + adjustment) / f32::from(last),
+        Focus {
+            depth: (f32::from(self.index) + adjustment) / f32::from(last),
             confidence,
-            support,
-        ]
+            texture: ((self.best - 0.09) / 0.63).clamp(0.0, 1.0),
+            vote: prominence * (contrast * repeated).max(unique),
+        }
     }
 }
 
@@ -104,7 +145,7 @@ impl DepthEstimator {
         let [width, height] = preview_size(canvas);
         width
             .saturating_mul(height)
-            .saturating_mul(size_of::<Peak>().saturating_add(size_of::<[f32; 11]>()))
+            .saturating_mul(size_of::<Peak>().saturating_add(size_of::<[f32; 16]>()))
             .saturating_add(
                 width
                     .saturating_add(height)
@@ -205,7 +246,7 @@ impl DepthEstimator {
             return Err("Depth estimation did not receive every original frame.".into());
         }
         let pixels = rgb_grid(self.canvas, fused)?;
-        let evidence = self
+        let mut evidence = self
             .peaks
             .into_iter()
             .map(|peak| peak.estimate(self.count.saturating_sub(1)))
@@ -216,29 +257,62 @@ impl DepthEstimator {
                 *value = luma_at(pixels, self.canvas.width(), x, y);
             }
         }
-        let mut smoothed = evidence
-            .iter()
-            .map(|&[depth, weight, _]| [depth * weight, weight])
-            .collect::<Vec<_>>();
+        let mut smoothed = weighted_depth(&evidence);
+        if self.count > 3 {
+            spread(&mut smoothed, self.size, Some(&guide), 0.93);
+            for (focus, [sum, weight]) in evidence.iter_mut().zip(&smoothed) {
+                if *weight > 0.012 {
+                    let deviation = (focus.depth - sum / weight).abs();
+                    let disagreement = ((deviation - 0.06) / 0.24).clamp(0.0, 1.0);
+                    focus.confidence *= disagreement.mul_add(-0.94, 1.0);
+                }
+            }
+            smoothed = weighted_depth(&evidence);
+        }
         let mut regional = smoothed.clone();
         spread(&mut regional, self.size, None, 0.975);
-        spread(&mut smoothed, self.size, Some(&guide), 0.88);
+        spread(&mut smoothed, self.size, Some(&guide), 0.93);
+        let mut bridged = bridge_surfaces(&evidence, self.size);
+        spread(&mut bridged, self.size, Some(&guide), 0.87);
+        let diffuse = diffuse_surfaces(&evidence, self.size);
         let values = evidence
             .into_iter()
             .zip(smoothed)
             .zip(regional)
+            .zip(bridged)
+            .zip(diffuse)
             .map(
                 |(
-                    ([depth, certainty, support], [sum, weight]),
-                    [regional_sum, regional_weight],
+                    (
+                        ((focus, [sum, weight]), [regional_sum, regional_weight]),
+                        [bridge_sum, bridge_weight],
+                    ),
+                    [diffuse_sum, diffuse_weight],
                 )| {
-                    let plane_depth = 0.5_f32.mul_add(NEUTRAL_WEIGHT, regional_sum)
-                        / (regional_weight + NEUTRAL_WEIGHT);
-                    let prior = support.mul_add(plane_depth - 0.5, 0.5);
-                    let nearby_depth = prior.mul_add(REGIONAL_WEIGHT, support * sum)
-                        / support.mul_add(weight, REGIONAL_WEIGHT);
+                    let Focus {
+                        depth,
+                        confidence,
+                        texture,
+                        vote: _,
+                    } = focus;
+                    let regional_strength = REGIONAL_WEIGHT * texture * texture;
+                    let uncertainty = 1.0 - confidence;
+                    let diffuse_strength = (2.0 * texture).min(1.0) * uncertainty * uncertainty;
+                    let inferred_sum = diffuse_strength.mul_add(diffuse_sum, bridge_sum);
+                    let inferred_weight = diffuse_strength.mul_add(diffuse_weight, bridge_weight);
+                    let numerator = texture.mul_add(
+                        sum,
+                        regional_strength
+                            .mul_add(regional_sum, 0.5_f32.mul_add(NEUTRAL_WEIGHT, inferred_sum)),
+                    );
+                    let denominator = texture.mul_add(
+                        weight,
+                        regional_strength
+                            .mul_add(regional_weight, inferred_weight + NEUTRAL_WEIGHT),
+                    );
+                    let nearby_depth = numerator / denominator;
                     nearby_depth
-                        .mul_add(1.0 - certainty, depth * certainty)
+                        .mul_add(uncertainty, depth * confidence)
                         .clamp(0.0, 1.0)
                 },
             )
@@ -248,6 +322,112 @@ impl DepthEstimator {
             size: self.size,
             values,
         })
+    }
+}
+
+/// Premultiply the focus position so spatial filters also carry its confidence.
+fn weighted_depth(evidence: &[Focus]) -> Vec<[f32; 2]> {
+    evidence
+        .iter()
+        .map(|focus| [focus.depth * focus.confidence, focus.confidence])
+        .collect()
+}
+
+/// Keep weak evidence only when many nearby traces agree on the same depth band.
+fn diffuse_surfaces(evidence: &[Focus], size: [usize; 2]) -> Vec<[f32; 2]> {
+    let mut result = vec![[0.0_f32; 3]; evidence.len()];
+    let mut band = vec![[0.0; 2]; evidence.len()];
+    for index in 0..=FOCUS_BANDS {
+        for (smoothed, focus) in band.iter_mut().zip(evidence) {
+            let distance = f32::from(FOCUS_BANDS)
+                .mul_add(focus.depth, -f32::from(index))
+                .abs();
+            let weight = focus.vote * (1.0 - distance).max(0.0);
+            *smoothed = [focus.depth * weight, weight];
+        }
+        spread(&mut band, size, None, 0.982);
+        for ([sum, best, total], &[distance_sum, weight]) in result.iter_mut().zip(&band) {
+            *total += weight;
+            if weight > *best {
+                *sum = distance_sum;
+                *best = weight;
+            }
+        }
+    }
+    result
+        .into_iter()
+        .map(|[sum, weight, total]| {
+            let share = weight / total.max(0.0001);
+            let agreement = ((share - 0.28) / 0.35).clamp(0.0, 1.0);
+            let support = 0.4 * agreement;
+            [sum * support, weight * support]
+        })
+        .collect()
+}
+
+/// Extend a surface through the uncertain intervals enclosed by reliable focus.
+fn bridge_surfaces(evidence: &[Focus], [width, height]: [usize; 2]) -> Vec<[f32; 2]> {
+    let mut bridges = vec![[0.0, 0.0]; evidence.len()];
+    for y in 0..height {
+        bridge_line(evidence, &mut bridges, width, y, false);
+    }
+    for x in 0..width {
+        bridge_line(evidence, &mut bridges, height, x, true);
+    }
+    bridges
+}
+
+/// Let two agreeing anchors support a gap, without extending an isolated subject
+/// past its silhouette into an open, untextured region.
+fn bridge_line(
+    evidence: &[Focus],
+    bridges: &mut [[f32; 2]],
+    length: usize,
+    line: usize,
+    vertical: bool,
+) {
+    let width = if vertical {
+        evidence.len().checked_div(length).unwrap_or(0)
+    } else {
+        length
+    };
+    let at = |along| {
+        if vertical {
+            offset(width, line, along)
+        } else {
+            offset(width, along, line)
+        }
+    };
+    let mut anchor: Option<(usize, f32, f32)> = None;
+    for current in 0..length {
+        let Some(&Focus {
+            depth, confidence, ..
+        }) = evidence.get(at(current))
+        else {
+            continue;
+        };
+        if confidence < ANCHOR_CONFIDENCE {
+            continue;
+        }
+        if let Some((previous, start_depth, start_confidence)) =
+            anchor.replace((current, depth, confidence))
+        {
+            let span = current.saturating_sub(previous);
+            if !(2..=MAX_BRIDGE).contains(&span) || (start_depth - depth).abs() > BRIDGE_DEPTH_SPAN
+            {
+                continue;
+            }
+            let weight = 0.32 * confidence.min(start_confidence);
+            for between in previous.saturating_add(1)..current {
+                if let Some([sum, total]) = bridges.get_mut(at(between)) {
+                    let progress =
+                        super::coord(between.saturating_sub(previous)) / super::coord(span);
+                    let interpolated = (depth - start_depth).mul_add(progress, start_depth);
+                    *sum = interpolated.mul_add(weight, *sum);
+                    *total += weight;
+                }
+            }
+        }
     }
 }
 

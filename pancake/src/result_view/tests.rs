@@ -27,8 +27,9 @@ fn wiggle_moves_native_detail_at_full_crop_resolution() -> Result<(), String> {
     let pixels = scene.wiggle(Wiggle::new(0.0, 0.0625, 0.75)?)?;
     if scene.dimensions() != [768, 12]
         || pixels.len() != 768 * 12
-        || pixels.get(6 * 768 + 586) != Some(&[255, 0, 0, 255])
-        || pixels.get(6 * 768 + 585) != Some(&[0, 0, 0, 255])
+        || pixels.get(6 * 768 + 583).is_none_or(|pixel| pixel[0] < 128)
+        || pixels.get(6 * 768 + 581) != Some(&[0, 0, 0, 255])
+        || pixels.get(6 * 768 + 584) != Some(&[0, 0, 0, 255])
     {
         return Err("The moving crop lost its full-size dimensions or single-pixel detail.".into());
     }
@@ -90,13 +91,13 @@ fn circular_reprojection_preserves_the_selected_depth_at_both_axes() -> Result<(
         .get_mut((10 * 21 + 8) * 3)
         .ok_or("Missing red sample")? = 1.0;
     *samples
-        .get_mut((10 * 21 + 15) * 3 + 1)
+        .get_mut((10 * 21 + 10) * 3 + 1)
         .ok_or("Missing green sample")? = 1.0;
     let scene: Scene = depth.scene(&RgbImage::new(21, 21, samples)?, bounds)?;
     for (turn, position) in [(0.0, 10 * 21 + 7), (0.25, 9 * 21 + 8)] {
         let view = scene.wiggle(Wiggle::new(turn, 0.1, 0.5)?)?;
-        if view.get(position) != Some(&[255, 0, 0, 255])
-            || view.get(10 * 21 + 15) != Some(&[0, 255, 0, 255])
+        if view.get(position).is_none_or(|pixel| pixel[0] < 128)
+            || view.get(10 * 21 + 10).is_none_or(|pixel| pixel[1] < 240)
         {
             return Err("Circular motion moved the pivot or misplaced a foreground sample.".into());
         }
@@ -152,8 +153,14 @@ fn wiggle_handles_overlap_and_disocclusion() -> Result<(), String> {
     };
     let scene = depth.scene(&RgbImage::new(21, 1, samples)?, canvas)?;
     let rendered = scene.wiggle(Wiggle::new(0.0, 0.1, 0.0)?)?;
-    if rendered.get(8) != Some(&near) || rendered.get(14) != Some(&far) {
-        return Err("Reprojection lost the near edge or stretched it into a hole.".into());
+    if rendered.get(10) != Some(&near)
+        || rendered.get(8).is_none_or(|pixel| pixel[0] < 128)
+        || rendered.get(14) != Some(&far)
+    {
+        return Err(format!(
+            "Reprojection lost the near edge or stretched it into a hole: {:?}",
+            rendered.get(7..16)
+        ));
     }
     if scene.wiggle(Wiggle::new(0.5, 0.0, 0.9)?)? != scene.colors
         || Wiggle::new(0.0, 0.2, 0.5).is_ok()
@@ -242,7 +249,7 @@ fn wiggle_interpolates_subpixel_motion() -> Result<(), String> {
     let image = RgbImage::new(20, 10, rgb)?;
     let output = depth
         .scene(&image, canvas)?
-        .wiggle(Wiggle::new(0.0, 0.05, 0.5)?)?;
+        .wiggle(Wiggle::new(0.0, 0.0625, 0.5)?)?;
     for x in [10, 11] {
         if !output
             .get(5 * 20 + x)
@@ -407,6 +414,341 @@ fn depth_preview_uses_requested_crop_resolution() -> Result<(), String> {
         .is_ok()
     {
         return Err("The depth preview accepted a crop outside the original canvas.".into());
+    }
+    Ok(())
+}
+
+/// Repeatable, dim focus detail should retain its position in a long sweep.
+/// # Errors
+/// Returns a checked raster or an incorrect depth for a dim textured surface.
+#[test]
+fn dim_repeatable_focus_stays_off_the_neutral_plane() -> Result<(), String> {
+    let canvas = Bounds::new(0, 0, 48, 40)?;
+    let mut estimator = DepthEstimator::new(canvas, 9)?;
+    let mut fused = Vec::new();
+    for (index, contrast) in [
+        0.002, 0.004, 0.006, 0.004, 0.002, 0.001, 0.001, 0.001, 0.001,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let pixels: Vec<_> = (0_usize..48 * 40)
+            .flat_map(|pixel| {
+                let sign = if (pixel + pixel / 48).is_multiple_of(2) {
+                    1.0
+                } else {
+                    -1.0
+                };
+                [f32::mul_add(sign, contrast, 0.07); 3]
+            })
+            .collect();
+        estimator.add_frame(index, &pixels)?;
+        if index == 2 {
+            fused = pixels;
+        }
+    }
+    let (_, preview) = estimator
+        .finish(&fused)?
+        .preview(Bounds::new(0, 0, 48, 40)?)?;
+    let level = preview.get(20 * 48 + 24).ok_or("Missing shadow depth.")?;
+    if !(171..=211).contains(&level[0]) {
+        return Err(format!(
+            "Persistent focus in shadow moved toward the middle: {level:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Texture that gets steadily sharper through the final frame belongs near the sweep endpoint.
+/// # Errors
+/// Returns a checked raster or an estimate that loses the supported endpoint.
+#[test]
+fn weak_focus_ramping_up_to_the_endpoint_stays_far() -> Result<(), String> {
+    let canvas = Bounds::new(0, 0, 48, 40)?;
+    let mut estimator = DepthEstimator::new(canvas, 9)?;
+    let mut fused = Vec::new();
+    for (index, contrast) in [
+        0.001, 0.001, 0.001, 0.001, 0.0014, 0.002, 0.003, 0.0045, 0.006,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let pixels: Vec<_> = (0_usize..48 * 40)
+            .flat_map(|pixel| {
+                let sign = if (pixel + pixel / 48).is_multiple_of(2) {
+                    1.0
+                } else {
+                    -1.0
+                };
+                [f32::mul_add(sign, contrast, 0.37); 3]
+            })
+            .collect();
+        estimator.add_frame(index, &pixels)?;
+        fused = pixels;
+    }
+    let (_, preview) = estimator.finish(&fused)?.preview(canvas)?;
+    let level = preview.get(20 * 48 + 24).ok_or("Missing endpoint depth.")?;
+    if level[0] > 33 {
+        return Err(format!(
+            "The last focus plane moved toward the middle: {level:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// A look-at orbit holds the on-axis pivot while nearby points change perspective.
+/// # Errors
+/// Returns a checked raster or an incorrect stationary plane.
+#[test]
+fn only_the_on_axis_pivot_stays_fixed_during_perspective_rotation() -> Result<(), String> {
+    let canvas = Bounds::new(0, 0, 101, 81)?;
+    let samples = (0_usize..101 * 81)
+        .flat_map(|pixel| {
+            let x = pixel % 101;
+            let y = pixel / 101;
+            if (38..=42).contains(&y) && (81..=85).contains(&x) {
+                [1.0, 0.0, 0.0]
+            } else if x == 50 && y == 40 {
+                [0.0, 1.0, 0.0]
+            } else {
+                [0.0; 3]
+            }
+        })
+        .collect();
+    let scene = DepthMap::from_grid(canvas, [1, 1], vec![0.5])?
+        .scene(&RgbImage::new(101, 81, samples)?, canvas)?;
+    let row_for = |turn| -> Result<Vec<usize>, String> {
+        let frame = scene.wiggle(Wiggle::new(turn, 0.1, 0.5)?)?;
+        let row = frame.get(40 * 101..41 * 101).ok_or("Missing pivot row.")?;
+        if row.get(50).is_none_or(|pixel| pixel[1] < 248) {
+            return Err("The selected center pivot moved.".into());
+        }
+        Ok(row
+            .iter()
+            .enumerate()
+            .filter(|(_, pixel)| pixel[0] > 128)
+            .map(|(x, _)| x)
+            .collect())
+    };
+    let right = row_for(0.0)?;
+    let left = row_for(0.5)?;
+    if right
+        .first()
+        .zip(left.first())
+        .is_none_or(|(a, b)| *a < b.saturating_add(2))
+    {
+        return Err(format!(
+            "The pivot plane stayed rigidly translated: {right:?}, {left:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Opposing phases reveal the same reconstructed reference-space background.
+/// # Errors
+/// Returns a render or background visibility mismatch.
+#[test]
+fn two_views_reveal_one_background_behind_a_thin_subject() -> Result<(), String> {
+    let canvas = Bounds::new(0, 0, 129, 97)?;
+    let foreground = |x, y| (62..=66).contains(&x) && (16..=80).contains(&y);
+    let samples = (0_u16..97)
+        .flat_map(|y| {
+            (0_u16..129).flat_map(move |x| {
+                if foreground(x, y) {
+                    [1.0, 0.0, 0.0]
+                } else {
+                    [0.0, if x < 64 { 0.30 } else { 0.66 }, f32::from(y) / 106.0]
+                }
+            })
+        })
+        .collect();
+    let values = (0_u16..97)
+        .flat_map(|y| (0_u16..129).map(move |x| if foreground(x, y) { 0.0 } else { 1.0 }))
+        .collect();
+    let scene = DepthMap::from_grid(canvas, [129, 97], values)?
+        .scene(&RgbImage::new(129, 97, samples)?, canvas)?;
+    let clockwise = scene.wiggle(Wiggle::new(0.0, 0.095, 1.0)?)?;
+    let counter = scene.wiggle(Wiggle::new(0.5, 0.095, 1.0)?)?;
+    for y in [36, 48, 60] {
+        let a = clockwise
+            .get(y * 129 + 64)
+            .ok_or("Missing first revealed patch.")?;
+        let b = counter
+            .get(y * 129 + 64)
+            .ok_or("Missing second revealed patch.")?;
+        if a[0] > 5
+            || b[0] > 5
+            || !(113..=132).contains(&a[1])
+            || a[1].abs_diff(b[1]) > 5
+            || a[2].abs_diff(b[2]) > 5
+        {
+            return Err(format!(
+                "The reconstructed background changed sides: {a:?} and {b:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A low-detail patch enclosed by reliable samples belongs to their surface.
+/// # Errors
+/// Returns a checked raster or a spurious depth discontinuity inside a surface.
+#[test]
+fn weak_patch_keeps_the_surrounding_noncentral_depth() -> Result<(), String> {
+    let canvas = Bounds::new(0, 0, 90, 64)?;
+    let mut estimator = DepthEstimator::new(canvas, 9)?;
+    let mut fused = Vec::new();
+    for (index, contrast) in [0.02, 0.14, 0.30, 0.17, 0.06, 0.01, 0.01, 0.01, 0.01]
+        .into_iter()
+        .enumerate()
+    {
+        let pixels = (0_usize..90 * 64)
+            .flat_map(|index| {
+                let x = index % 90;
+                let y = index / 90;
+                let value = if (24..66).contains(&x) && (15..49).contains(&y) {
+                    0.18
+                } else if (x + y).is_multiple_of(2) {
+                    0.62 + contrast
+                } else {
+                    0.62 - contrast
+                };
+                [value; 3]
+            })
+            .collect::<Vec<_>>();
+        estimator.add_frame(index, &pixels)?;
+        if index == 2 {
+            fused = pixels;
+        }
+    }
+    let (_, preview) = estimator.finish(&fused)?.preview(canvas)?;
+    let patch = preview.get(32 * 90 + 45).ok_or("Missing shaded patch.")?;
+    if !(172..=211).contains(&patch[0]) {
+        return Err(format!(
+            "Missing evidence created an isolated mid-depth patch: {patch:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// A rippling weak signal should not split an otherwise coherent focus surface.
+/// # Errors
+/// Returns a checked raster or a false localized depth discontinuity.
+#[test]
+fn unstable_weak_curves_do_not_dimple_a_supported_surface() -> Result<(), String> {
+    let canvas = Bounds::new(0, 0, 84, 64)?;
+    let mut estimate = DepthEstimator::new(canvas, 15)?;
+    let mut fused = Vec::new();
+    for (frame, smooth) in [
+        0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.002, 0.003, 0.005, 0.009, 0.006, 0.003,
+        0.002, 0.001,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let unstable = [
+            0.001, 0.009, 0.012, 0.002, 0.006, 0.002, 0.006, 0.001, 0.006, 0.002, 0.008, 0.002,
+            0.006, 0.002, 0.001,
+        ];
+        let contrast = *unstable.get(frame).ok_or("Missing unstable focus trace.")?;
+        let pixels = (0_usize..84 * 64)
+            .flat_map(|pixel| {
+                let x = pixel % 84;
+                let y = pixel / 84;
+                let strength = if (32..52).contains(&x) && (20..44).contains(&y) {
+                    contrast
+                } else {
+                    smooth
+                };
+                let sign: f32 = if (x + y).is_multiple_of(2) { 1.0 } else { -1.0 };
+                [sign.mul_add(strength, 0.23); 3]
+            })
+            .collect::<Vec<_>>();
+        estimate.add_frame(frame, &pixels)?;
+        if frame == 10 {
+            fused = pixels;
+        }
+    }
+    let (_, preview) = estimate.finish(&fused)?.preview(canvas)?;
+    let clipped = preview.get(32 * 84 + 42).ok_or("Missing patch depth.")?;
+    let surface = preview
+        .get(32 * 84 + 68)
+        .ok_or("Missing stable surface depth.")?;
+    if clipped[0].abs_diff(surface[0]) > 32 {
+        return Err(format!(
+            "Unstable detail pulled the surface forward: {clipped:?} vs {surface:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// A subpixel foreground edge should share coverage with a visible rear surface.
+/// # Errors
+/// Returns a checked raster or an opaque one-pixel fringe.
+#[test]
+fn a_fractional_antenna_edge_does_not_become_an_opaque_fringe() -> Result<(), String> {
+    let canvas = Bounds::new(0, 0, 65, 33)?;
+    let colors = (0_usize..65 * 33)
+        .map(|pixel| {
+            if pixel % 65 == 32 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            }
+        })
+        .collect();
+    let values = (0_usize..65 * 33)
+        .map(|pixel| if pixel % 65 == 32 { 0.0 } else { 0.75 })
+        .collect();
+    let scene = DepthMap::from_grid(canvas, [65, 33], values)?.scene_from_colors(canvas, colors)?;
+    let frame = scene.wiggle(Wiggle::new(0.0, 0.039, 0.75)?)?;
+    let Some(row) = frame.get(16 * 65..17 * 65) else {
+        return Err("Missing antenna row.".into());
+    };
+    if !row.iter().any(|pixel| pixel[0] > 30 && pixel[2] > 30) {
+        return Err("The fractional foreground edge became fully opaque.".into());
+    }
+    Ok(())
+}
+
+/// A broad surface can have a repeatable endpoint despite noisy local traces.
+/// # Errors
+/// Returns a checked raster or a background incorrectly anchored to the pivot.
+#[test]
+fn spatial_agreement_recovers_a_noisy_late_surface() -> Result<(), String> {
+    let canvas = Bounds::new(0, 0, 84, 64)?;
+    let mut estimate = DepthEstimator::new(canvas, 33)?;
+    let mut fused = Vec::new();
+    for frame in 0_usize..33 {
+        let pixels = (0_usize..84 * 64)
+            .flat_map(|pixel| {
+                let x = pixel % 84;
+                let y = pixel / 84;
+                let contrast = match frame {
+                    29 => 0.0030,
+                    30 => 0.0040,
+                    31 => 0.0054,
+                    32 => 0.0070,
+                    _ if (frame + x / 12 + y / 12).is_multiple_of(2) => 0.0022,
+                    _ => 0.0009,
+                };
+                let sign: f32 = if (x + y).is_multiple_of(2) { 1.0 } else { -1.0 };
+                [sign.mul_add(contrast, 0.32); 3]
+            })
+            .collect::<Vec<_>>();
+        estimate.add_frame(frame, &pixels)?;
+        if frame == 32 {
+            fused = pixels;
+        }
+    }
+    let (_, preview) = estimate.finish(&fused)?.preview(canvas)?;
+    let surface = preview
+        .get(32 * 84 + 42)
+        .ok_or("Missing diffuse surface.")?;
+    if surface[0] > 51 {
+        return Err(format!(
+            "The supported late surface remained near the pivot: {surface:?}"
+        ));
     }
     Ok(())
 }

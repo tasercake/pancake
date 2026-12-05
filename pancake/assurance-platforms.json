@@ -79,10 +79,10 @@
     "src/runtime/mod.rs": "341768362e7f0cea18cc065cd9152189be43d9bca5424a45526023de1fe1e1bc",
     "src/runtime/portable.rs": "abc9d55c33609ebc1b4add22935422f55391695eb92dae186d6435fd9fea5ac6",
     "src/tests.rs": "c50f65f08d4f5a50aad6a48823be4684a459838d6d69200f53eec91f700fa88f",
-    "src/result_view/depth.rs": "498a96983e7032dd71385e152d9ffb44193fcf631de8a5a4bce24cf91f813e14",
-    "src/result_view/mod.rs": "67173ec12dc8424358ca02adb05a0e391d829310158b2ee0638f5840b5442d9f",
-    "src/result_view/tests.rs": "0fa238a184325dc01f9dc403c162dd70109068727a099a90890e66451645d256",
-    "src/result_view/wiggle.rs": "a81210a4379c9895bf21c7e23daa56a0b28972e1e126ec4521fac4118afe5a23",
+    "src/result_view/depth.rs": "886d3f301ea57d2b7ccc02607451c87c589b7a6026fadbdeec9aa1c88204b862",
+    "src/result_view/mod.rs": "ef869fa2ec617adf115223f1b384c85899d3c5caec38711e1bbe31285abdd972",
+    "src/result_view/tests.rs": "aecbb9b6bcdf73622bbfedb605b3ce8f759d231fb30de094ab8ad8ec5183f42b",
+    "src/result_view/wiggle.rs": "e30fbe4484ad5bb9fcab92369e18e5a6edbe0dd52357040c750b7fe05392b1f9",
     "crates/pancake-gui/src/wiggle.rs": "c06c2492397e6263f651f1b525dd4f7a1bd12e28438f180302a260fba27dfdda",
     "crates/pancake-gui/src/filmstrip/selection.rs": "14158a49e5abf8ab86bbc652e37d9b38dddd247359261d7a2daf3a06bb92e970",
     "crates/pancake-gui/src/filmstrip/viewer.rs": "58e2914ebe871734509cb02c5888b96124fcc74dcc1569971eac2d3ad253192c",
@@ -90,7 +90,7 @@
     "src/fusion/preview.rs": "70cff97454053f64fa4a78d55b57ec2e1e4210a95c98c20ff03b7143b3e9d786",
     "src/job/live.rs": "89599ce399f68a4b749a9e198a612e8f900f74181444e8844bccd03d17f5c84b",
     "src/config/order.rs": "eda9ad7a2b2c24c580548fa7dd000843d267c4dc7722a8267775cbb02774f06c",
-    "src/result_view/fill.rs": "3d2df138e2cfb431c4867c1e4d174b0441188acef93eadf813c06a6d2a566e91",
+    "src/result_view/fill.rs": "cd937f9cb6b373c69e157a15603367651aec42c0db5f5b0b79787eb6a3b8de3b",
     "src/result_view/refine.rs": "50128fc0c428b04092028432d9b448254821e9938a5b3a90aefd3b0912386d0d",
     "crates/pancake-gui/src/contract.rs": "7e1f40e8cfa499ba812c6c132078df88d67ce863527496d79d8783fd14d45973",
     "src/preview.rs": "f34a37eb969bfcdd0956a0c708d9d69316180b91e4de2039831858ac157607a5",
@@ -103,7 +103,8 @@
     "crates/pancake-ui/src/viewer.rs": "3907cf34386cc95fadaa70377a33e510597a30825c6d7ca09c1138225c504873",
     "crates/pancake-ui/src/workflow.rs": "12b1376c34e780bfa9525c60bc2f6b68584bed25bb4f290763563ea278f5d9c4",
     "crates/pancake-gui/src/view_policy.rs": "e89c88cc6d432215cedd3503b73a43341d9d38bcb063f440bda11f4016d3e434",
-    "src/preview/resize.rs": "cf5b3d2ed77a91a89036c66624fba3f6450f3a628936f879285c7cd5654a61f0"
+    "src/preview/resize.rs": "cf5b3d2ed77a91a89036c66624fba3f6450f3a628936f879285c7cd5654a61f0",
+    "src/result_view/orbit.rs": "e30ad4c8927e97aa46dc67db1c75c248fec6c4f2196ce3537ca9a18547923b89"
   },
   "linux_limit": "Headless package graphs omit Slint and its eager Xlib constructor. GTK/rfd/Slint are GUI-only dependencies. The Linux local gate plan still reports required Darwin Miri.",
   "reopen": "Any changed or new production source or dependency resolution requires review. New OS-specific authored code invalidates cross-host coverage unless separately qualified. Required CI must execute canonical macOS Miri; a Linux local all result cannot substitute."

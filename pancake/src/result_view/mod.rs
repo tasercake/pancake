@@ -2,6 +2,7 @@
 
 mod depth;
 mod fill;
+mod orbit;
 mod refine;
 mod wiggle;
 
@@ -14,7 +15,7 @@ pub use wiggle::Wiggle;
 use crate::{image_io::RgbImage, registration::Bounds};
 
 /// Longest edge of the predicted depth grid and its grayscale preview.
-const EDGE: usize = 768;
+const EDGE: usize = 1_024;
 
 /// An unsigned normalized depth code preserves subpixel displacements at preview size.
 const DEPTH_MAX: u16 = u16::MAX.saturating_sub(1);
@@ -93,11 +94,13 @@ impl DepthMap {
         let depth_range = depth.iter().fold([DEPTH_MAX, 0], |[near, far], &value| {
             [near.min(value), far.max(value)]
         });
+        let backdrop = fill::Backdrop::new(fill::Reference::new(size, &colors, &depth))?;
         Ok(Scene {
             size,
             colors,
             depth,
             depth_range,
+            backdrop,
         })
     }
 
@@ -199,6 +202,8 @@ pub struct Scene {
     depth: Vec<u16>,
     /// Depth extrema used to limit each stripe's source search.
     depth_range: [u16; 2],
+    /// Background samples held in a common reference view across the orbit.
+    backdrop: fill::Backdrop,
 }
 
 impl Scene {
