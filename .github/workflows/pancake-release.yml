@@ -108,7 +108,7 @@ jobs:
           mkdir -p "$output"
           python3 -B scripts/release_plan.py prepare "$plan" "$GH_REPO" > "$plan/prepared.txt"
           version=$(python3 -B scripts/release_support.py version)
-          git add -- Cargo.toml Cargo.lock assurance-platforms.json \
+          git add -- Cargo.toml Cargo.lock assurance-platforms.json dependency-policy.json \
             crates/pancake-cli/Cargo.toml crates/pancake-gui/Cargo.toml crates/pancake-web/Cargo.toml
           timestamp=$(git show -s --format=%cI "$GITHUB_SHA")
           GIT_AUTHOR_DATE="$timestamp" GIT_COMMITTER_DATE="$timestamp" \

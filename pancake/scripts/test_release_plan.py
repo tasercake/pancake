@@ -164,6 +164,22 @@ class ReleasePlanTests(unittest.TestCase):
                     for name in RELEASE_PACKAGES
                 ) + '\n[[package]]\nname = "external"\nversion = "0.1.0"\n'
                 lock.write_text(old_lock)
+                ledger = source / "dependency-policy.json"
+                original_reviews = {
+                    "schema_version": 1,
+                    "duplicate_exceptions": [{
+                        "name": "getrandom",
+                        "version": "0.4.3",
+                        "parents": [
+                            {"name": "pancake", "version": "0.1.0", "requirement": "=0.4.3"},
+                            {"name": "external", "version": "0.1.0", "requirement": "^0.4"},
+                        ],
+                        "reviewed_on": "2026-11-17",
+                        "expires_on": "2027-02-15",
+                    }],
+                    "advisory_exceptions": [],
+                }
+                ledger.write_text(json.dumps(original_reviews))
                 receipt = source / "assurance-platforms.json"
                 old_receipt = {
                     "schema_version": 1, "canonical_miri_host": "Darwin", "required_ci_job": "nightly",
@@ -179,6 +195,7 @@ class ReleasePlanTests(unittest.TestCase):
                             prepare_source(source, "0.2.0-rc.1")
                         self.assertEqual(lock.read_text(), old_lock)
                         self.assertEqual(json.loads(receipt.read_text()), old_receipt)
+                        self.assertEqual(json.loads(ledger.read_text()), original_reviews)
                         self.assertIn('version = "0.1.0"\n', manifest.read_text())
                     else:
                         prepare_source(source, "0.2.0-rc.1")
@@ -187,6 +204,8 @@ class ReleasePlanTests(unittest.TestCase):
                         self.assertIn('version = "0.2.0-rc.1"', manifest.read_text())
                         for name in RELEASE_PACKAGES:
                             self.assertIn(f'name = "{name}"\nversion = "0.2.0-rc.1"\n', lock.read_text())
+                        original_reviews["duplicate_exceptions"][0]["parents"][0]["version"] = "0.2.0-rc.1"
+                        self.assertEqual(json.loads(ledger.read_text()), original_reviews)
 
 
 if __name__ == "__main__":

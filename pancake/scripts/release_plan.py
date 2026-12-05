@@ -267,7 +267,7 @@ def update_manifests(source, version):
 
 
 def prepare_source(source, version):
-    """Carry the reviewed assurance hashes across a version-only Cargo change."""
+    """Carry dependency and assurance reviews across a version-only Cargo change."""
     policy = validate_assurance(source)
     previous = release_version(source)
     lock = source / "Cargo.lock"
@@ -279,9 +279,17 @@ def prepare_source(source, version):
             raise ValueError(f"Missing reviewed workspace package {name} in Cargo.lock")
         expected_lock = expected_lock.replace(before, after, 1)
 
+    ledger = source / "dependency-policy.json"
+    reviews = json.loads(ledger.read_text(encoding="utf-8"))
+    for entry in (*reviews["duplicate_exceptions"], *reviews["advisory_exceptions"]):
+        for parent in entry["parents"]:
+            if parent["name"] in RELEASE_CRATES and parent["version"] == previous:
+                parent["version"] = version
+
     expected = update_manifests(source, version)
     # Every downstream Cargo invocation uses --locked to verify the candidate graph.
     lock.write_text(expected_lock, encoding="utf-8")
+    ledger.write_text(json.dumps(reviews, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     expected[lock] = expected_lock
     for path, content in expected.items():
         actual = path.read_bytes()
