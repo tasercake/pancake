@@ -1,15 +1,54 @@
 //! Ordered native file input with bounded read-ahead.
 
+use std::num::NonZero;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::{self, Scope, ScopedJoinHandle};
 
-use crate::image_io::{RgbImage, decode_with_strip_buffer};
+use crate::config::{AlignmentMode, AlignmentReference, JobSettings, Method};
+use crate::image_io::{RgbImage, SampleEncoding, decode_with_strip_buffer};
 
-use super::JobError;
+use super::{JOB_WORKING_BYTES, JobError, Options};
 
 #[cfg(test)]
 mod tests;
+
+/// Overlap input with fusion for large, sequential Parfait jobs.
+pub(super) fn reader_count(
+    settings: &JobSettings,
+    first: &RgbImage,
+    input_count: usize,
+    options: &Options,
+) -> usize {
+    if settings.method != Method::Parfait
+        || settings.slab_size != 0
+        || (settings.alignment != AlignmentMode::Off
+            && settings.alignment_reference == AlignmentReference::Middle)
+        || input_count <= 2
+        || first.samples().len() < 512 * 1024
+        || options.working_bytes < JOB_WORKING_BYTES
+    {
+        return 0;
+    }
+    let host_threads = thread::available_parallelism().map_or(1, NonZero::get);
+    if host_threads < 2 {
+        return 0;
+    }
+    // Estimate RGB16 scratch and working raster at the first frame's size.
+    // Keep this staging within a quarter of the job budget per parallel reader.
+    let sample_bytes = size_of::<u16>().saturating_add(size_of::<f32>());
+    let buffered_bytes = first.samples().len().saturating_mul(sample_bytes);
+    if settings.alignment == AlignmentMode::Off
+        && !options.preview_depth
+        && first.sample_encoding() == SampleEncoding::U16
+        && buffered_bytes <= options.working_bytes / 4
+        && host_threads >= 4
+    {
+        2
+    } else {
+        1
+    }
+}
 
 /// Requests and results for one scoped file decode worker.
 struct ReadAhead {
