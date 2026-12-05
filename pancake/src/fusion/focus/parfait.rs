@@ -2,6 +2,8 @@
 
 use cubecl::{prelude::*, std::tensor::TensorHandle};
 
+use filter::context_coefficients;
+
 use super::{FocusState, ImageShape, elementwise, reflect, upload};
 
 mod filter;
@@ -69,7 +71,7 @@ impl Context {
         );
         filter::launch(
             client,
-            shape,
+            [shape.width, shape.height],
             &state.energy,
             &self.coefficients,
             &state.luma,
@@ -78,7 +80,7 @@ impl Context {
         );
         filter::launch(
             client,
-            shape,
+            [shape.width, shape.height],
             &state.luma,
             &self.coefficients,
             &state.energy,
@@ -102,25 +104,6 @@ impl Context {
             local_radius,
         );
     }
-}
-
-/// Taper a Gaussian to zero with a flat slope at both finite endpoints.
-/// The taper keeps a strong edge from imposing a rectangular boundary where
-/// its contextual support ends.
-fn context_coefficients(window: u16) -> Vec<f32> {
-    let radius = f32::from(window / 2);
-    let mut coefficients = (0..window)
-        .map(|tap| {
-            let offset = (f32::from(tap) - radius) / radius;
-            let gaussian = (-0.5 * (offset / 0.46).powi(2)).exp();
-            gaussian * offset.mul_add(-offset, 1.0).powi(4)
-        })
-        .collect::<Vec<_>>();
-    let total = coefficients.iter().sum::<f32>();
-    for coefficient in &mut coefficients {
-        *coefficient /= total;
-    }
-    coefficients
 }
 
 /// Bound out-of-range values in the focus signal while leaving normal code values linear.

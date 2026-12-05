@@ -2,11 +2,20 @@
 
 use cubecl::prelude::Client;
 
-use crate::fusion::buffers::{ImageShape, elementwise, empty, read_image, upload};
-use crate::fusion::focus::{aggregate, gaussian_coefficients};
+// Compile the private production kernels in this native integration target
+// so the bit-exact test stays off the library's host-only Miri path.
+#[path = "../src/fusion/focus/convolution.rs"]
+mod convolution;
+#[path = "../src/fusion/focus/parfait/filter.rs"]
+mod filter;
+#[path = "../src/fusion/tensor.rs"]
+mod tensor;
 
-use super::super::context_coefficients;
-use super::{direct, launch};
+use convolution::{aggregate, gaussian_coefficients, reflect};
+use filter::{context_coefficients, direct, launch};
+use pancake as _;
+use tensor::{elementwise, empty, read_image, upload, upload_owned};
+use wgpu as _;
 
 /// Cover complete and partial tiles, repeated reflection, and singleton axes.
 /// # Errors
@@ -14,14 +23,13 @@ use super::{direct, launch};
 #[test]
 fn gaussian_passes_match_legacy_aggregation() -> Result<(), String> {
     let client = cubecl::Device::Cpu(cubecl::cpu::CpuDevice).client();
-    for (extent, local, context) in [
-        ([263, 69], 3_u16, 161_u16),
+    for ([width, height], local, context) in [
+        ([263_usize, 69_usize], 3_u16, 161_u16),
         ([15, 17], 5, 129),
         ([1, 5], 1, 97),
         ([9, 1], 63, 161),
     ] {
-        let shape = ImageShape::new(extent)?;
-        let samples = (0..shape.area)
+        let samples = (0..width.saturating_mul(height))
             .map(|pixel| {
                 let code = pixel.wrapping_mul(29_891).wrapping_add(19_769) % 65_521;
                 u16::try_from(code).map(|code| f32::from(code) / 65_535.0)
@@ -30,14 +38,14 @@ fn gaussian_passes_match_legacy_aggregation() -> Result<(), String> {
             .map_err(|error| error.to_string())?;
         compare_passes(
             &client,
-            shape,
+            [width, height],
             &samples,
             &gaussian_coefficients(local),
             false,
         )?;
         compare_passes(
             &client,
-            shape,
+            [width, height],
             &samples,
             &context_coefficients(context),
             true,
@@ -51,11 +59,12 @@ fn gaussian_passes_match_legacy_aggregation() -> Result<(), String> {
 /// Returns an error when an output fails or rounds to a different sample.
 fn compare_passes(
     client: &Client,
-    shape: ImageShape,
+    [width, height]: [usize; 2],
     samples: &[f32],
     coefficients: &[f32],
     contextual: bool,
 ) -> Result<(), String> {
+    let area = samples.len();
     let radius = coefficients.len() / 2;
     let coefficients = upload(client, coefficients);
     let input = upload(client, samples);
@@ -66,13 +75,13 @@ fn compare_passes(
                 .iter()
                 .map(|&value| value * value * value)
                 .collect::<Vec<_>>();
-            upload(client, &cubes)
+            upload_owned(client, cubes)
         } else {
             input.clone()
         };
-        let expected = empty(client, shape.area);
-        let actual = empty(client, shape.area);
-        let (groups, dim) = elementwise(client, shape.area);
+        let expected = empty(client, area);
+        let actual = empty(client, area);
+        let (groups, dim) = elementwise(client, area);
         aggregate::launch(
             client,
             groups.clone(),
@@ -80,8 +89,8 @@ fn compare_passes(
             baseline_input.into_arg(),
             coefficients.clone().into_arg(),
             expected.clone().into_arg(),
-            shape.width,
-            shape.height,
+            width,
+            height,
             radius,
             u32::from(horizontal),
             0,
@@ -94,28 +103,28 @@ fn compare_passes(
             input.clone().into_arg(),
             coefficients.clone().into_arg(),
             actual.clone().into_arg(),
-            shape.width,
-            shape.height,
+            width,
+            height,
             radius,
             horizontal,
             cube_input,
         );
-        let expected = cubecl::future::block_on(read_image(client, expected, shape.area))?;
-        let direct = cubecl::future::block_on(read_image(client, actual, shape.area))?;
-        compare_bits(&expected, &direct, shape, radius, horizontal)?;
+        let expected = cubecl::future::block_on(read_image(client, expected, area))?;
+        let direct = cubecl::future::block_on(read_image(client, actual, area))?;
+        compare_bits(&expected, &direct, [width, height], radius, horizontal)?;
         if contextual {
-            let tiled = empty(client, shape.area);
+            let tiled = empty(client, area);
             launch(
                 client,
-                shape,
+                [width, height],
                 &input,
                 &coefficients,
                 &tiled,
                 radius,
                 horizontal,
             );
-            let tiled = cubecl::future::block_on(read_image(client, tiled, shape.area))?;
-            compare_bits(&expected, &tiled, shape, radius, horizontal)?;
+            let tiled = cubecl::future::block_on(read_image(client, tiled, area))?;
+            compare_bits(&expected, &tiled, [width, height], radius, horizontal)?;
         }
     }
     Ok(())
@@ -127,14 +136,14 @@ fn compare_passes(
 fn compare_bits(
     expected: &[f32],
     actual: &[f32],
-    shape: ImageShape,
+    extent: [usize; 2],
     radius: usize,
     horizontal: bool,
 ) -> Result<(), String> {
     for (index, (&old, &new)) in expected.iter().zip(actual).enumerate() {
         if old.to_bits() != new.to_bits() {
             return Err(format!(
-                "{shape:?}, radius {radius}, horizontal {horizontal}, pixel {index}: {old} became {new}"
+                "{extent:?}, radius {radius}, horizontal {horizontal}, pixel {index}: {old} became {new}"
             ));
         }
     }

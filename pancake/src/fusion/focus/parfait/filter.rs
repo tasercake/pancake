@@ -2,7 +2,7 @@
 
 use cubecl::{prelude::*, std::tensor::TensorHandle};
 
-use super::{ImageShape, elementwise, reflect};
+use super::{elementwise, reflect};
 
 use kernels::convolve;
 pub(super) use kernels::direct;
@@ -84,9 +84,10 @@ impl Tile {
 
 /// Apply one contextual pass. The horizontal pass cubes the trusted energy
 /// while loading its halo. The vertical pass reads the horizontal result.
+/// The caller supplies the dimensions of its validated image.
 pub(super) fn launch(
     client: &Client,
-    shape: ImageShape,
+    [width, height]: [usize; 2],
     input: &TensorHandle,
     coefficients: &TensorHandle,
     output: &TensorHandle,
@@ -100,7 +101,7 @@ pub(super) fn launch(
         || (dim.x > limits.max_cube_dim.0 || dim.y > limits.max_cube_dim.1)
         || tile.storage().saturating_mul(size_of::<f32>()) > limits.max_shared_memory_size
     {
-        let (groups, dim) = elementwise(client, shape.area);
+        let (groups, dim) = elementwise(client, width.saturating_mul(height));
         direct::launch(
             client,
             groups,
@@ -108,17 +109,17 @@ pub(super) fn launch(
             input.clone().into_arg(),
             coefficients.clone().into_arg(),
             output.clone().into_arg(),
-            shape.width,
-            shape.height,
+            width,
+            height,
             radius,
             horizontal,
             horizontal,
         );
         return;
     }
-    let (width, height) = tile.output_size();
-    let tiles_x = shape.width.div_ceil(width);
-    let tiles = tiles_x.saturating_mul(shape.height.div_ceil(height));
+    let (tile_width, tile_height) = tile.output_size();
+    let tiles_x = width.div_ceil(tile_width);
+    let tiles = tiles_x.saturating_mul(height.div_ceil(tile_height));
     let groups = cubecl::calculate_cube_count_elemwise(client, tiles, CubeDim::new_single());
     convolve::launch(
         client,
@@ -127,11 +128,30 @@ pub(super) fn launch(
         input.clone().into_arg(),
         coefficients.clone().into_arg(),
         output.clone().into_arg(),
-        shape.width,
-        shape.height,
+        width,
+        height,
         tiles_x,
         tile,
     );
+}
+
+/// Taper a Gaussian to zero with a flat slope at both finite endpoints.
+/// The taper keeps a strong edge from imposing a rectangular boundary where
+/// its contextual support ends.
+pub(super) fn context_coefficients(window: u16) -> Vec<f32> {
+    let radius = f32::from(window / 2);
+    let mut coefficients = (0..window)
+        .map(|tap| {
+            let offset = (f32::from(tap) - radius) / radius;
+            let gaussian = (-0.5 * (offset / 0.46).powi(2)).exp();
+            gaussian * offset.mul_add(-offset, 1.0).powi(4)
+        })
+        .collect::<Vec<_>>();
+    let total = coefficients.iter().sum::<f32>();
+    for coefficient in &mut coefficients {
+        *coefficient /= total;
+    }
+    coefficients
 }
 
 /// Read fine evidence or derive the broad seed at the original float precision.
@@ -343,4 +363,29 @@ mod kernels {
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::Tile;
+
+    /// Check output rectangles, reflected halos and the rounded shared pitch.
+    /// # Errors
+    /// Returns the first tile whose geometry differs from the launch contract.
+    #[test]
+    fn tile_geometry_covers_the_output_and_halo() -> Result<(), String> {
+        for (tile, output, extent, span, storage) in [
+            (Tile::new(true, 65), (256, 4), 386, 49, 1568),
+            (Tile::new(false, 65), (16, 64), 194, 25, 3200),
+            (Tile::new(true, 0), (256, 4), 256, 32, 1024),
+        ] {
+            let actual = (
+                tile.output_size(),
+                tile.extent(),
+                tile.span(),
+                tile.storage(),
+            );
+            if actual != (output, extent, span, storage) {
+                return Err(format!("incorrect geometry for {tile:?}: {actual:?}"));
+            }
+        }
+        Ok(())
+    }
+}
