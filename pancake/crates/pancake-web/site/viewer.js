@@ -307,44 +307,6 @@ export function createViewer(viewer, changeSource, changeView, changeViewport) {
     });
     viewer.addEventListener("lostpointercapture", () => { gesture = null; });
 
-    function saveView() {
-        const view = layout(mode);
-        const { width, height, comparing } = view;
-        if ((!view.base && !hasPixels(hover)) || !width || !height) {
-            throw new Error("Open a source or result before saving the view.");
-        }
-        const scale = devicePixelRatio;
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.round(width * scale);
-        canvas.height = Math.round(height * scale);
-        const context = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
-        if (!context) throw new Error("The browser could not capture the viewer.");
-        context.scale(scale, scale);
-        context.fillStyle = getComputedStyle(viewer).backgroundColor;
-        context.fillRect(0, 0, width, height);
-        function paint(image) {
-            const box = imageBox(pictures.get(image), view);
-            context.drawImage(image, box.x, box.y, box.width, box.height);
-        }
-        if (view.base) paint(activeImage());
-        if (comparing) {
-            context.save();
-            context.beginPath();
-            context.rect(0, 0, width * split, height);
-            context.clip();
-        }
-        if (comparing) paint(source);
-        if (comparing) {
-            context.restore();
-            drawDivider(height);
-            context.drawImage(dividerArt, width * split - rules.handle_inset, 0, rules.handle_width, height);
-        }
-        return new Promise((resolve, reject) => canvas.toBlob((blob) => {
-            if (blob) resolve(blob);
-            else reject(new Error("The browser could not encode the viewer."));
-        }, "image/png"));
-    }
-
     draw();
     return {
         setImage,
@@ -357,6 +319,5 @@ export function createViewer(viewer, changeSource, changeView, changeViewport) {
         hasImage() { return Boolean(geometry.base); },
         hasLive() { return hasRaster(live); },
         viewport() { return viewport; },
-        saveView,
     };
 }

@@ -31,7 +31,7 @@ class ReleaseWebTests(unittest.TestCase):
         self.site.mkdir()
         for name in (
             "index.html", "app.js", "style.css", "viewer.js", "local-files.js", "source-previews.js", "workspace.json",
-            "worker.js", "wiggle-worker.js", "zip.js", "engine.js", "engine_bg.wasm", "ui.js", "ui_bg.wasm",
+            "worker.js", "wiggle-worker.js", "engine.js", "engine_bg.wasm", "ui.js", "ui_bg.wasm",
             "OCTICONS-LICENSE.txt",
         ):
             (self.site / name).write_text(name)

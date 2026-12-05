@@ -21,8 +21,7 @@ If a draft is too small, the current image stays on screen while stacking contin
 4. Click **Export**, choose a format and bit depth, then click **Continue…**.
    Choose a destination if your browser provides a save dialog. Otherwise,
    Pancake requests a download and keeps the result protected until you choose
-   to discard it. **Save view…** saves the viewer as a PNG. **Batch export…**
-   delivers a ZIP containing the JPEG, 16-bit PNG, and 16-bit TIFF.
+   to discard it.
 
 Hover over a thumbnail for a temporary preview, or click to keep that frame
 in the viewer. Each thumbnail's hit area extends to the midpoint of the

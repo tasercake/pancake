@@ -5,7 +5,7 @@ use std::error::Error;
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
-use pancake::config::{BitDepth, Method};
+use pancake::config::Method;
 use serde::Deserialize;
 
 /// An ordered workspace choice with a stable processing identifier.
@@ -63,24 +63,6 @@ pub struct Format {
     pub bit_depth: bool,
 }
 
-/// One file in the batch export recipe.
-#[derive(Debug, Deserialize)]
-pub struct BatchFile {
-    /// Format ID from the output chooser.
-    pub id: String,
-    /// Integer sample precision.
-    pub depth: u32,
-}
-
-impl BatchFile {
-    /// Translate the recipe's precision to the shared encoder's type.
-    /// # Errors
-    /// Returns an unsupported batch precision.
-    pub fn bit_depth(&self) -> Result<BitDepth, &'static str> {
-        self.depth.to_string().parse()
-    }
-}
-
 /// Copy and persistence identity for the active funding prompt.
 #[derive(Debug, Deserialize)]
 pub struct Sponsor {
@@ -115,8 +97,6 @@ pub struct Contract {
     parameters: Vec<Parameter>,
     /// Export choices in inspector order.
     pub formats: Vec<Format>,
-    /// Export files used by the batch action.
-    pub batch: Vec<BatchFile>,
     /// Supported source file suffixes.
     pub source_extensions: Vec<String>,
     /// Total unique sources that fit in a workspace.
@@ -181,16 +161,6 @@ impl Contract {
             .iter()
             .find(|entry| entry.id.parse::<Method>() == Ok(method))
             .ok_or("The workspace is missing a stacking method.")
-    }
-
-    /// Resolve an export ID to its shared label and suffix.
-    /// # Errors
-    /// Returns an unknown export format.
-    pub fn format(&self, id: &str) -> Result<&Format, &'static str> {
-        self.formats
-            .iter()
-            .find(|format| format.id == id)
-            .ok_or("The workspace is missing an export format.")
     }
 
     /// Project the shared data as bindings for the bundled Slint layout.

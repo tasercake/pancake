@@ -65,22 +65,18 @@ fn viewport_caps_fit_and_requires_samples_on_both_axes() -> Result<(), &'static 
 /// Returns an action availability mismatch.
 #[test]
 fn live_and_retained_actions_follow_displayed_state() -> Result<(), &'static str> {
-    let running = actions(2, 1, true, true, true, true, true);
-    let held = actions(2, 1, true, true, true, false, true);
-    let result = actions(2, 1, true, true, true, false, false);
+    let running = actions(2, 1, true, true, true);
+    let held = actions(2, 1, true, false, true);
+    let result = actions(2, 1, true, false, false);
     if running.edit
         || running.start
-        || running.save_view
         || running.export
-        || !held.save_view
         || held.compare
         || held.export
-        || held.crop
         || held.result_views
         || !result.start
         || !result.compare
         || !result.export
-        || !result.crop
         || !result.result_views
         || live_action(LiveMode::Follow, false, false) != LiveAction::Wait
         || live_action(LiveMode::Follow, true, false) != LiveAction::Hold

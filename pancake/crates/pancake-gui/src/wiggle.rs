@@ -4,9 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 
-use pancake::image_io::RgbImage;
 use pancake::job::StackResult;
-use pancake::registration::Bounds;
 use pancake::result_view::{Scene, Wiggle};
 use slint::{ComponentHandle as _, Image, Rgba8Pixel, SharedPixelBuffer, Weak};
 use slint_interpreter::ComponentInstance;
@@ -22,15 +20,13 @@ pub(super) struct WiggleFrames {
     delivery: Arc<Delivery>,
 }
 
-/// The result frame and crop remain alive until the active render completes.
+/// The stack result remains alive until the active render completes.
 #[derive(Debug)]
 struct Frame {
     /// Current view revision at submission.
     revision: u64,
     /// Original result and its estimated depth.
     stack: Arc<StackResult>,
-    /// Optional exact manual crop selected for display.
-    crop: Option<(Bounds, Arc<RgbImage>)>,
     /// Phase, motion magnitude and pivot.
     view: Wiggle,
 }
@@ -77,19 +73,13 @@ impl WiggleFrames {
     /// # Errors
     ///
     /// Returns a disconnected renderer error.
-    pub(super) fn request(
-        &self,
-        stack: Arc<StackResult>,
-        crop: Option<(Bounds, Arc<RgbImage>)>,
-        view: Wiggle,
-    ) -> Result<(), String> {
+    pub(super) fn request(&self, stack: Arc<StackResult>, view: Wiggle) -> Result<(), String> {
         if self.delivery.busy.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
         let frame = Frame {
             revision: self.delivery.revision.load(Ordering::Acquire),
             stack,
-            crop,
             view,
         };
         if self.requests.send(Some(frame)).is_err() {
@@ -148,11 +138,8 @@ fn render(
             .stack
             .depth()
             .ok_or("No depth estimate is available.")?;
-        let (bounds, image) = frame.crop.as_ref().map_or_else(
-            || (frame.stack.crop(), frame.stack.image()),
-            |(bounds, image)| (*bounds, image.as_ref()),
-        );
-        *cached = Some((frame.revision, depth.scene(image, bounds)?));
+        let scene = depth.scene(frame.stack.image(), frame.stack.crop())?;
+        *cached = Some((frame.revision, scene));
     }
     let (_, scene) = cached.as_ref().ok_or("The wiggle scene is unavailable.")?;
     effect_raster(scene.dimensions(), &scene.wiggle(frame.view)?)

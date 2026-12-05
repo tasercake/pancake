@@ -200,8 +200,8 @@ pub enum ImageKey {
         /// Current byte count.
         bytes: u64,
     },
-    /// Retained stack ordinal paired with its manual-crop revision.
-    Result(usize, bool),
+    /// Retained stack ordinal.
+    Result(usize),
 }
 
 impl ImageKey {

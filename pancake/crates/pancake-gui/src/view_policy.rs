@@ -21,8 +21,6 @@ fn commands(args: &[Value]) -> Value {
         count,
         selection,
         Value::Bool(result),
-        Value::Bool(preview),
-        Value::Bool(crop),
         Value::Bool(running),
         Value::Bool(live),
     ] = args
@@ -33,8 +31,6 @@ fn commands(args: &[Value]) -> Value {
         usize::try_from(count.clone()).unwrap_or_default(),
         usize::try_from(selection.clone()).unwrap_or_default(),
         *result,
-        *preview,
-        *crop,
         *running,
         *live,
     );
@@ -44,8 +40,6 @@ fn commands(args: &[Value]) -> Value {
             ("start", actions.start),
             ("compare", actions.compare),
             ("export", actions.export),
-            ("crop", actions.crop),
-            ("save-view", actions.save_view),
             ("select-all", actions.select_all),
             ("remove", actions.remove),
             ("result-views", actions.result_views),

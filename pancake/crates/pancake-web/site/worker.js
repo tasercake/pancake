@@ -1,6 +1,4 @@
 import init, { BrowserStacker, app_version, preview_file, source_order } from "./engine.js";
-import { zipImages } from "./zip.js";
-import contract from "./workspace.json" with { type: "json" };
 
 // Leave room for the shared stack working set, preview conversion and exports.
 const maxRetainedBytes = 512 * 1024 * 1024;
@@ -86,9 +84,7 @@ self.addEventListener("message", ({ data }) => {
         case "cancel":
             if (active?.id === data.id) control(data.type, active);
             break;
-        case "crop":
         case "export":
-        case "batch":
             if (!active) deliver(data);
             break;
         case "result-preview":
@@ -316,20 +312,6 @@ function deliver({ type, id, result, extension, depth, viewport: size = viewport
         if (!image) throw new Error("Select a retained result first.");
         if (type === "result-preview") {
             sendBytes({ type, id, result, viewport: size, geometry: JSON.parse(image.geometry()) }, image.preview(...size));
-        } else if (type === "crop") {
-            const { cropBytes } = JSON.parse(image.geometry());
-            if (!cropBytes) throw new Error("This result has no aligned margins to crop.");
-            checkRetention(cropBytes);
-            const bytes = image.crop(...size);
-            if (wiggle?.result === result) releaseEffect();
-            retainedBytes += cropBytes;
-            sendBytes({ type: "cropped", id, viewport: size, geometry: JSON.parse(image.geometry()) }, bytes);
-        } else if (type === "batch") {
-            const archive = zipImages(contract.batch.map(({ id, depth }) => {
-                const format = contract.formats.find(format => format.id === id);
-                return { name: `Pancake Stacker.${format.extension}`, bytes: image.export(id, String(depth)) };
-            }));
-            postMessage({ type: "batch", id, blob: archive });
         } else {
             sendBytes({ type: "export", id, extension }, image.export(extension, depth));
         }

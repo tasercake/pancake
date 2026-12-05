@@ -15,21 +15,21 @@ fn retains_no_more_than_four_display_images() -> Result<(), String> {
     let raster = RgbImage::new(1, 1, vec![0.2, 0.4, 0.6])?;
     let viewport = [1200, 1000];
     for index in 0_usize..4 {
-        let _preview = cache.get(ImageKey::Result(index, false), viewport, || {
+        let _preview = cache.get(ImageKey::Result(index), viewport, || {
             Preview::new(&raster, viewport)
         })?;
     }
-    let _preview = cache.get(ImageKey::Result(0, false), viewport, || {
+    let _preview = cache.get(ImageKey::Result(0), viewport, || {
         Err("new preview for cached result".into())
     })?;
-    let _preview = cache.get(ImageKey::Result(4, false), viewport, || {
+    let _preview = cache.get(ImageKey::Result(4), viewport, || {
         Preview::new(&raster, viewport)
     })?;
-    let _preview = cache.get(ImageKey::Result(0, false), viewport, || {
+    let _preview = cache.get(ImageKey::Result(0), viewport, || {
         Err("evicted recently used preview".into())
     })?;
     if cache
-        .get(ImageKey::Result(1, false), viewport, || {
+        .get(ImageKey::Result(1), viewport, || {
             Err("preview was evicted".into())
         })
         .is_ok()
@@ -51,7 +51,7 @@ fn cached_preview_grows_to_cover_both_physical_axes() -> Result<(), String> {
         ([240, 220], [330, 220]),
         ([1200, 1000], [600, 400]),
     ] {
-        let preview = cache.get(ImageKey::Result(0, false), viewport, || {
+        let preview = cache.get(ImageKey::Result(0), viewport, || {
             Preview::new(&frame, viewport)
         })?;
         let size = preview.picture.size();

@@ -13,7 +13,6 @@ use preferences::{Accent, Preferences, Store};
 
 pub mod branding;
 pub mod contract;
-pub mod delivery;
 pub mod desktop_menu;
 pub mod filmstrip;
 pub mod history;

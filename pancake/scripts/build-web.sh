@@ -23,7 +23,7 @@ wasm-bindgen --target web --no-typescript --remove-name-section --out-name ui --
 
 mkdir -p "$distribution/fonts" "$distribution/examples"
 install -m 644 "$bindings"/{engine.js,engine_bg.wasm,ui.js,ui_bg.wasm} "$distribution/"
-install -m 644 crates/pancake-web/site/{index.html,app.js,worker.js,wiggle-worker.js,style.css,viewer.js,source-previews.js,local-files.js,zip.js} "$distribution/"
+install -m 644 crates/pancake-web/site/{index.html,app.js,worker.js,wiggle-worker.js,style.css,viewer.js,source-previews.js,local-files.js} "$distribution/"
 install -m 644 workspace.json "$distribution/"
 install -m 644 crates/pancake-gui/assets/fonts/{*.ttf,*-OFL.txt} "$distribution/fonts/"
 install -m 644 ../assets/pancake-stacker-{icon,wordmark}.png "$distribution/"

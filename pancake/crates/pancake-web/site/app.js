@@ -127,8 +127,7 @@ function updateControls() {
     const hasSources = frames.length > 0;
     const hasImage = viewer.hasImage();
     const controls = actions(
-        frames.length, selection.count(), Boolean(selectedResult), hasImage,
-        Boolean(selectedResult?.picture.cropBytes), working(), Boolean(liveView),
+        frames.length, selection.count(), Boolean(selectedResult), working(), Boolean(liveView),
     );
     for (const id of ["file-menu", "new", "open-files", "menu-open-files", "open-folder", "example"]) {
         byId(id).disabled = !controls.edit;
@@ -136,15 +135,11 @@ function updateControls() {
     for (const field of ["method", "alignment", "auto_crop"]) {
         settings.elements[field].disabled = !controls.edit;
     }
-    for (const id of ["export", "batch-export"]) byId(id).disabled = !controls.export;
+    byId("export").disabled = !controls.export;
     for (const id of zoomControls) byId(id).disabled = !hasImage;
     byId("output-depth").disabled = !hasBitDepth(byId("output-format").value);
     byId("compare-view").disabled = !controls.compare || comparePending;
-    byId("crop").disabled = !controls.crop;
-    byId("save-view").disabled = !controls.save_view;
-    byId("view").disabled = !hasImage;
     resultViews.hidden = !controls.result_views || compare;
-    byId("view").setAttribute("aria-pressed", String(hasImage && !compare));
     byId("compare-view").setAttribute("aria-pressed", String(compare));
     byId("start").disabled = !controls.start || !ready;
     byId("job-controls").hidden = !job;
@@ -745,7 +740,6 @@ resultList.addEventListener("click", (event) => {
     if (result) selectResult(result);
 });
 byId("compare-view").addEventListener("click", () => setCompare(!compare));
-byId("view").addEventListener("click", () => setCompare(false));
 for (const [id, zoom] of [
     ["zoom-fit", viewer.fit], ["zoom-actual", viewer.zoomActual],
     ["zoom-out", () => viewer.zoomBy(1 / contract.viewer.zoom_step)], ["zoom-in", () => viewer.zoomBy(contract.viewer.zoom_step)],
@@ -1041,19 +1035,20 @@ for (const id of ["close-export", "preferences-done", "about-done"]) {
     byId(id).addEventListener("click", showWorkspace);
 }
 
-async function startOperation(type, details, message, name) {
+async function startExport(extension, depth) {
     if (working() || !selectedResult) return;
     showError("");
-    const current = { id: ++sequence, type, result: selectedResult, name };
+    const name = `pancake.${formats.get(extension).extension}`;
+    const current = { id: ++sequence, result: selectedResult, name };
     operation = current;
-    status(message);
+    status("Preparing export…");
     updateControls();
     try {
-        if (name && window.showSaveFilePicker) {
+        if (window.showSaveFilePicker) {
             current.destination = await chooseDestination(name, current.result.sourceHandles);
         }
         if (operation === current) {
-            worker.postMessage({ type, id: current.id, result: current.result.id, ...details });
+            worker.postMessage({ type: "export", id: current.id, result: current.result.id, extension, depth });
         }
     } catch (error) {
         finishPublication(current, error);
@@ -1064,11 +1059,8 @@ exportSettings.addEventListener("submit", (event) => {
     const extension = exportSettings.elements.format.value;
     const depth = hasBitDepth(extension) ? exportSettings.elements.depth.value : "8";
     showWorkspace();
-    startOperation("export", { extension, depth }, "Preparing export…",
-        `pancake.${formats.get(extension).extension}`);
+    startExport(extension, depth);
 });
-byId("batch-export").addEventListener("click", () => startOperation("batch", {}, "Preparing batch…", "Pancake Stacker.zip"));
-byId("crop").addEventListener("click", () => startOperation("crop", {}, "Cropping result…"));
 
 async function chooseDestination(name, originals) {
     const handle = await window.showSaveFilePicker({ suggestedName: name, id: "pancake-exports" });
@@ -1105,10 +1097,8 @@ async function publishFile(current, blob) {
         await writer.abort().catch(() => {});
         throw error;
     }
-    if (current.result) {
-        current.result.saved = true;
-        updateUnsavedPrompt();
-    }
+    current.result.saved = true;
+    updateUnsavedPrompt();
     status(`Exported ${current.destination.name || current.name}.`);
 }
 
@@ -1123,26 +1113,6 @@ function finishPublication(current, error) {
     updateControls();
 }
 
-byId("save-view").addEventListener("click", async () => {
-    if (working()) return;
-    const current = { type: "viewport", name: "Viewport.png" };
-    operation = current;
-    updateControls();
-    try {
-        // Read the current canvas before a system picker obscures it.
-        const picture = viewer.saveView();
-        const destination = window.showSaveFilePicker
-            ? chooseDestination(current.name, frames.map(frame => frame.handle).filter(Boolean))
-            : null;
-        const [blob, handle] = await Promise.all([picture, destination]);
-        current.destination = handle;
-        await publishFile(current, blob);
-    } catch (error) {
-        finishPublication(current, error);
-        return;
-    }
-    finishPublication(current);
-});
 byId("dismiss").addEventListener("click", () => showError(""));
 
 function saveSponsorOptOut(event) {
@@ -1210,28 +1180,15 @@ function completeJob(data) {
 
 async function completeOperation(data) {
     const current = operation;
-    const entry = current.result;
-    if (data.type === "cropped") {
-        resultPreview = null;
-        const previous = entry.picture;
-        entry.picture = makePicture(data, "Stacked result");
-        entry.saved = false;
-        updateUnsavedPrompt();
-        if (selectedResult === entry) selectResult(entry);
-        release(previous);
-        status("Cropped");
-    } else if (data.type === "operation-error") {
-        status("Action failed");
-        showError(data.message);
-    } else {
-        const batch = data.type === "batch";
-        const extension = data.extension;
-        try {
-            await publishFile(current, batch ? data.blob : new Blob([data.bytes], { type: formats.get(extension).mime }));
-        } catch (error) {
-            finishPublication(current, error);
-            return;
-        }
+    if (data.type === "operation-error") {
+        finishPublication(current, new Error(data.message));
+        return;
+    }
+    try {
+        await publishFile(current, new Blob([data.bytes], { type: formats.get(data.extension).mime }));
+    } catch (error) {
+        finishPublication(current, error);
+        return;
     }
     finishPublication(current);
 }
@@ -1353,9 +1310,7 @@ worker.addEventListener("message", ({ data }) => {
                 updateControls();
             }
             break;
-        case "cropped":
         case "export":
-        case "batch":
         case "operation-error":
             if (operation?.id === id) completeOperation(data);
             break;

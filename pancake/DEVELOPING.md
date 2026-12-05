@@ -67,8 +67,8 @@ requires. Set `PANCAKE_CHROME_VISIBLE=1` to see the test window. Set
 `PANCAKE_NATIVE_CLI` to a built CLI to compare 16-bit pixels with
 the native CPU result. The check also exercises source loading, registration,
 all six methods, pause and cancellation, result retention, comparison, and
-actual TIFF, viewport PNG, and batch ZIP downloads. The browser CI job runs the
-workspace, preview codec, and Wiggle worker checks in Chromium with
+actual TIFF downloads. The browser CI job runs the workspace, preview codec,
+and Wiggle worker checks in Chromium with
 `node --test --test-skip-pattern='on a hardware WebGPU adapter' scripts/test-web.mjs`.
 The desktop CI job runs `cargo test --locked --release -p pancake-gui` with
 Slint's software renderer.

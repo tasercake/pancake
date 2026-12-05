@@ -19,10 +19,6 @@ pub struct Actions {
     pub compare: bool,
     /// The selected retained result can be exported.
     pub export: bool,
-    /// The selected result has removable aligned margins.
-    pub crop: bool,
-    /// The displayed viewport can be saved.
-    pub save_view: bool,
     /// Source selection can be edited in the source list.
     pub select_all: bool,
     /// At least one selected source can be removed.
@@ -35,10 +31,6 @@ pub struct Actions {
 #[cfg_attr(target_family = "wasm", wasm_bindgen)]
 #[must_use]
 #[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "The Slint and Wasm callbacks supply independent workspace properties"
-)]
-#[expect(
     clippy::missing_const_for_fn,
     reason = "This signature is also exposed through wasm-bindgen"
 )]
@@ -46,8 +38,6 @@ pub fn actions(
     sources: usize,
     selection: usize,
     has_result: bool,
-    has_preview: bool,
-    can_crop: bool,
     running: bool,
     live: bool,
 ) -> Actions {
@@ -59,8 +49,6 @@ pub fn actions(
         start: sources > 1 && !running,
         compare: has_sources && result_views,
         export,
-        crop: export && can_crop,
-        save_view: has_preview && !running,
         select_all: has_sources && !running,
         remove: selection > 0 && !running,
         result_views,

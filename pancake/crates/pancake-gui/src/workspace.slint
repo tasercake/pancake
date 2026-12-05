@@ -17,7 +17,7 @@ component Rule inherits Rectangle {
     background: Desk.divider;
 }
 
-enum Glyph { none, folder, list, compare, export, crop, chevron, heart }
+enum Glyph { none, folder, list, compare, export, chevron, heart }
 
 component IconLine inherits Path {
     width: 16px;
@@ -41,7 +41,6 @@ component ToolIcon inherits Rectangle {
     if root.glyph == Glyph.list: IconLine { stroke: root.ink; commands: Desk.icon-list; }
     if root.glyph == Glyph.compare: IconLine { stroke: root.ink; commands: Desk.icon-compare; }
     if root.glyph == Glyph.export: IconLine { stroke: root.ink; commands: Desk.icon-export; }
-    if root.glyph == Glyph.crop: IconLine { stroke: root.ink; commands: Desk.icon-crop; }
     if root.glyph == Glyph.chevron: IconLine { stroke: root.ink; commands: Desk.icon-chevron; }
     // GitHub Octicons heart-16. See ../licenses/octicons.txt.
     if root.glyph == Glyph.heart: Path {
@@ -492,15 +491,13 @@ struct WorkspaceActions {
     start: bool,
     compare: bool,
     export: bool,
-    crop: bool,
-    save-view: bool,
     select-all: bool,
     remove: bool,
     result-views: bool,
 }
 
 export global WorkspacePolicy {
-    pure callback command-state(int, int, bool, bool, bool, bool, bool) -> WorkspaceActions;
+    pure callback command-state(int, int, bool, bool, bool) -> WorkspaceActions;
     pure callback covers-raster(int, int, int, int, int, int) -> bool;
     pure callback fit(float, float, float, float, float, float) -> float;
     pure callback source-step(int, int, int) -> int;
@@ -1041,7 +1038,6 @@ export component Workspace inherits Window {
     in property <int> selection-count;
     in property <[string]> results;
     in property <[string]> recent-folders;
-    in property <bool> result-can-crop;
     in property <bool> result-cropped;
     in property <string> prompt;
     in property <bool> prompt-has-unsaved;
@@ -1085,12 +1081,11 @@ export component Workspace inherits Window {
     in property <int> selected-result: -1;
     in property <bool> has-result-depth;
     in property <int> result-view: 0;
-    in property <bool> capturing-view;
     out property <PreviewViewport> preview-viewport;
     in-out property <float> wiggle-magnitude: SharedUi.wiggle-magnitude;
     in-out property <float> wiggle-speed: SharedUi.wiggle-speed;
     in-out property <float> wiggle-pivot: SharedUi.wiggle-pivot;
-    out property <bool> result-controls-visible: root.actions.result-views && !root.compare && !root.capturing-view && !root.showing-hover;
+    out property <bool> result-controls-visible: root.actions.result-views && !root.compare && !root.showing-hover;
     private property <int> wiggle-frame: root.result-controls-visible && root.result-view == 2
         ? floor(mod(animation-tick(), 3600s) / (SharedUi.wiggle-interval-ms * 1ms)) : -1;
     changed wiggle-frame => { if root.wiggle-frame >= 0 { root.render-wiggle(); } }
@@ -1098,7 +1093,7 @@ export component Workspace inherits Window {
     private property <SourcePhoto> selected-photo:
         PreviewQuality.covers(root.source-preview.picture, root.source-preview.width, root.source-preview.height, root.preview-viewport)
             ? root.source-preview : root.empty-photo;
-    private property <bool> showing-hover: root.live-mode == "" && !root.capturing-view && root.hovered-source >= 0
+    private property <bool> showing-hover: root.live-mode == "" && root.hovered-source >= 0
         && PreviewQuality.covers(root.hover-preview.picture, root.hover-preview.width, root.hover-preview.height, root.preview-viewport);
     private property <bool> showing-live: (root.live-mode == "follow" || root.live-mode == "hold")
         && PreviewQuality.covers(root.live-picture, root.live-width, root.live-height, root.preview-viewport);
@@ -1138,9 +1133,6 @@ export component Workspace inherits Window {
     callback cancel-transition();
     callback export-before-transition();
     callback compare-preview();
-    callback crop-result();
-    callback export-batch();
-    callback export-viewport(float, float, float, float);
     callback stack();
     callback export-save(int, int);
 
@@ -1152,8 +1144,7 @@ export component Workspace inherits Window {
     property <bool> sidebar-visible: false;
     property <bool> advanced-visible: false;
     private property <WorkspaceActions> actions: WorkspacePolicy.command-state(
-        root.frames.length, root.selection-count, root.selected-result >= 0, root.has-preview,
-        root.result-can-crop, root.running, root.live-mode != "");
+        root.frames.length, root.selection-count, root.selected-result >= 0, root.running, root.live-mode != "");
     in-out property <bool> compare: false;
     property <bool> all-selected: root.frames.length > 0 && root.selection-count == root.frames.length;
     property <int> export-format-index: SharedUi.default-format;
@@ -1619,46 +1610,6 @@ export component Workspace inherits Window {
                                         enabled: SharedUi.format-bit-depth[root.export-format-index];
                                         accessible-id: "output.depth";
                                         accessible-label: "Output bit depth";
-                                    }
-                                }
-                                HorizontalLayout {
-                                    spacing: 4px;
-                                    ViewCommand {
-                                        text: SharedUi.text-crop;
-                                        glyph: Glyph.crop;
-                                        accessible-id: "result.crop";
-                                        enabled: root.actions.crop;
-                                        clicked => { root.crop-result(); }
-                                    }
-                                    ViewCommand {
-                                        text: SharedUi.text-save-view;
-                                        accessible-id: "export.viewport";
-                                        enabled: root.actions.save-view;
-                                        clicked => {
-                                            root.export-viewport(
-                                                canvas.absolute-position.x / 1px,
-                                                canvas.absolute-position.y / 1px,
-                                                canvas.width / 1px,
-                                                canvas.height / 1px,
-                                            );
-                                        }
-                                    }
-                                }
-                                HorizontalLayout {
-                                    spacing: 4px;
-                                    ViewCommand {
-                                        text: SharedUi.text-view;
-                                        accessible-id: "mode.view";
-                                        checkable: true;
-                                        checked: root.has-preview && !root.compare;
-                                        enabled: root.has-preview;
-                                        clicked => { root.compare = false; }
-                                    }
-                                    ViewCommand {
-                                        text: SharedUi.text-batch-export;
-                                        accessible-id: "export.batch";
-                                        enabled: root.actions.export;
-                                        clicked => { root.export-batch(); }
                                     }
                                 }
                                 if root.result-cropped: DeskText {

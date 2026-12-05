@@ -145,11 +145,7 @@ impl BrowserStacker {
                 .await
             }
             .map_err(js_error)?;
-            Ok(BrowserImage {
-                result,
-                manual: None,
-            }
-            .into())
+            Ok(BrowserImage { result }.into())
         });
         Ok(StackTask { control, done })
     }
@@ -206,8 +202,6 @@ impl StackTask {
 pub struct BrowserImage {
     /// Geometry and numerical data from the shared stack engine.
     result: StackResult,
-    /// Optional exact post-stack crop used for subsequent preview and export.
-    manual: Option<RgbImage>,
 }
 
 #[wasm_bindgen]
@@ -216,21 +210,11 @@ impl BrowserImage {
     #[must_use]
     pub fn geometry(&self) -> String {
         let canvas = self.result.canvas();
-        let crop = self.bounds();
-        let crop_bytes = self
-            .result
-            .safe_crop()
-            .filter(|&bounds| self.manual.is_none() && bounds != crop)
-            .map_or(0, |bounds| {
-                bounds
-                    .width()
-                    .saturating_mul(bounds.height())
-                    .saturating_mul(size_of::<[f32; 3]>())
-            });
+        let crop = self.result.crop();
         serde_json::json!({
             "width": crop.width(), "height": crop.height(),
             "baseWidth": canvas.width(), "baseHeight": canvas.height(),
-            "x": crop.x(), "y": crop.y(), "cropBytes": crop_bytes,
+            "x": crop.x(), "y": crop.y(),
             "depthBytes": self.result.depth().map_or(0, DepthMap::retained_bytes),
         })
         .to_string()
@@ -248,7 +232,7 @@ impl BrowserImage {
             .ok_or_else(|| js_error("No depth estimate is available."))?;
         let (grid, samples) = depth.grid();
         let canvas = self.result.canvas();
-        let crop = self.bounds();
+        let crop = self.result.crop();
         let geometry = WiggleGeometry {
             canvas: [canvas.width(), canvas.height()],
             crop: [crop.x(), crop.y(), crop.width(), crop.height()],
@@ -256,7 +240,7 @@ impl BrowserImage {
         };
         Ok(WiggleSource {
             geometry: serde_json::to_string(&geometry).map_err(js_error)?,
-            colors: scene_colors(self.image())
+            colors: scene_colors(self.result.image())
                 .map_err(js_error)?
                 .into_flattened(),
             samples: samples.to_vec(),
@@ -273,13 +257,14 @@ impl BrowserImage {
             .result
             .depth()
             .ok_or_else(|| js_error("No depth estimate is available."))?;
-        let [width, height] = viewport_size(self.image(), [width, height]).map_err(js_error)?;
+        let [width, height] =
+            viewport_size(self.result.image(), [width, height]).map_err(js_error)?;
         let [width, height] = [
             usize::try_from(width).map_err(js_error)?,
             usize::try_from(height).map_err(js_error)?,
         ];
         let pixels = depth
-            .preview_at(self.bounds(), [width, height])
+            .preview_at(self.result.crop(), [width, height])
             .map_err(js_error)?;
         Ok(BrowserPreview {
             width,
@@ -294,23 +279,7 @@ impl BrowserImage {
     ///
     /// Returns invalid geometry, resampling or encoding errors.
     pub fn preview(&self, width: u32, height: u32) -> Result<Vec<u8>, JsValue> {
-        display_png(self.image(), [width, height]).map_err(js_error)
-    }
-
-    /// Retain the exact crop only after its preview can be displayed.
-    ///
-    /// # Errors
-    ///
-    /// Returns a crop, preview or encoding error.
-    pub fn crop(&mut self, width: u32, height: u32) -> Result<Vec<u8>, JsValue> {
-        let image = self
-            .result
-            .manually_cropped()
-            .map_err(js_error)?
-            .ok_or_else(|| js_error("This result has no aligned margins to crop."))?;
-        let bytes = display_png(&image, [width, height]).map_err(js_error)?;
-        self.manual = Some(image);
-        Ok(bytes)
+        display_png(self.result.image(), [width, height]).map_err(js_error)
     }
 
     /// Encode the full-resolution result with the shared export settings.
@@ -326,7 +295,13 @@ impl BrowserImage {
             _ => return Err(js_error("unsupported export format")),
         };
         let depth = depth.parse::<BitDepth>().map_err(js_error)?;
-        encode_bytes(self.image(), format, depth, self.result.settings().quality).map_err(js_error)
+        encode_bytes(
+            self.result.image(),
+            format,
+            depth,
+            self.result.settings().quality,
+        )
+        .map_err(js_error)
     }
 }
 
@@ -423,21 +398,6 @@ impl BrowserScene {
             .wiggle(view)
             .map(Vec::into_flattened)
             .map_err(js_error)
-    }
-}
-
-impl BrowserImage {
-    /// Locate the active exact crop in the registered canvas.
-    fn bounds(&self) -> Bounds {
-        self.result
-            .safe_crop()
-            .filter(|_| self.manual.is_some())
-            .unwrap_or_else(|| self.result.crop())
-    }
-
-    /// Read the full-precision image in the active crop revision.
-    fn image(&self) -> &RgbImage {
-        self.manual.as_ref().unwrap_or_else(|| self.result.image())
     }
 }
 

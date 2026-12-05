@@ -66,7 +66,7 @@ neighborhood. **Hybrid** is available in the method list for earlier workflows.
 | --- | --- |
 | A small shift between frames | Set **Alignment** to **Translation** and stack again. |
 | The subject changes size slightly as you refocus | Try **Breathing** alignment. |
-| Uneven edges after alignment | Enable **Crop aligned margins** before stacking, or use **Crop** on the result when available. |
+| Uneven edges after alignment | Enable **Crop aligned margins** before stacking. |
 | Different brightness across a bracket with the same focus | Choose **Exposure fusion** to blend the bracket. |
 | A GPU processing error | Open **Preferences**, set **Processing device** to **CPU**, and try again. |
 

@@ -8,12 +8,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pancake::config::{BitDepth, DevicePreference, JobConfig, JobSettings};
-use pancake::image_io::{RgbImage, decode, export};
+use pancake::image_io::{decode, export};
 use pancake::job::{
     Generation, JobSnapshot, JobState, LivePreview, Options, StackResult, StackWorker,
 };
 use pancake::preview::viewport_size;
-use pancake::registration::Bounds;
 use pancake::result_view::{DepthMap, Wiggle};
 use pancake_ui::{LiveAction, LiveMode, confirmation, live_action};
 use slint::{
@@ -29,7 +28,7 @@ use super::preview::{Cache, ImageKey, Preview, covers, effect_image};
 use super::show_error;
 use super::sources::{Sources, folder_files};
 use super::wiggle::WiggleFrames;
-use super::{contract, delivery, desktop_menu, sponsor};
+use super::{contract, desktop_menu, sponsor};
 
 /// Recoverable native application errors.
 type UiResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -148,40 +147,13 @@ impl LiveView {
     }
 }
 
-/// Immutable job delivery and optional same-sample crop.
+/// Immutable stack result and its export state.
 #[derive(Debug)]
 struct Retained {
     /// Original complete computation.
     stack: Arc<StackResult>,
-    /// Independently retained manual crop, when applied.
-    manual: Option<(Bounds, Arc<RgbImage>)>,
-    /// Whether this image representation has been written successfully.
+    /// Whether the result has been written successfully.
     saved: bool,
-}
-
-impl Retained {
-    /// Current result pixels without transport or display quantization.
-    fn image(&self) -> &RgbImage {
-        self.manual
-            .as_ref()
-            .map_or_else(|| self.stack.image(), |(_, image)| image.as_ref())
-    }
-
-    /// Current rectangle in the full result canvas.
-    fn bounds(&self) -> Bounds {
-        self.manual
-            .as_ref()
-            .map_or_else(|| self.stack.crop(), |(bounds, _)| *bounds)
-    }
-
-    /// Only offer a distinct, valid crop that has not already been applied.
-    fn can_crop(&self) -> bool {
-        self.manual.is_none()
-            && self
-                .stack
-                .safe_crop()
-                .is_some_and(|bounds| bounds != self.stack.crop())
-    }
 }
 
 /// User-reversible workspace transition.
@@ -221,10 +193,6 @@ enum FileRequest {
         /// Integer sample precision used by the shared encoder.
         depth: BitDepth,
     },
-    /// Publish these three formats to a chosen directory.
-    Batch(usize),
-    /// Publish the viewport pixels captured before opening the native dialog.
-    Viewport(Box<RgbImage>),
 }
 
 /// A native popup result associated with the actual selection context.
@@ -295,7 +263,6 @@ impl Session {
             .activate(window, index, shift, toggle)?;
         window.set_property("selected-result-method", SharedString::default().into())?;
         window.set_property("selected-result", (-1_i32).into())?;
-        window.set_property("result-can-crop", false.into())?;
         window.set_property("result-cropped", false.into())?;
         window.set_property("compare", false.into())?;
         self.reset_result_view(window, false)?;
@@ -312,7 +279,7 @@ impl Session {
         self.show_stacked_preview(window, index)?;
         let result = self.results.get(index).ok_or("Result no longer exists.")?;
         let canvas = result.stack.canvas();
-        let crop = result.bounds();
+        let crop = result.stack.crop();
         window.set_property("preview-x", u32::try_from(crop.x())?.into())?;
         window.set_property("preview-y", u32::try_from(crop.y())?.into())?;
         window.set_property("base-width", u32::try_from(canvas.width())?.into())?;
@@ -329,7 +296,6 @@ impl Session {
         )?;
         self.filmstrip.clear_view(window)?;
         window.set_property("selected-result", i32::try_from(index)?.into())?;
-        window.set_property("result-can-crop", result.can_crop().into())?;
         window.set_property("result-cropped", (crop != canvas).into())?;
         window.set_property("compare", false.into())?;
         self.reset_result_view(window, result.stack.depth().is_some())?;
@@ -343,10 +309,9 @@ impl Session {
     fn show_stacked_preview(&mut self, window: &ComponentInstance, index: usize) -> UiResult {
         let result = self.results.get(index).ok_or("Result no longer exists.")?;
         let viewport = self.filmstrip.viewport();
-        let key = ImageKey::Result(index, result.manual.is_some());
-        let preview = self
-            .previews
-            .get(key, viewport, || Preview::new(result.image(), viewport))?;
+        let preview = self.previews.get(ImageKey::Result(index), viewport, || {
+            Preview::new(result.stack.image(), viewport)
+        })?;
         configure_image(window, &preview)
     }
 
@@ -359,9 +324,9 @@ impl Session {
             .stack
             .depth()
             .ok_or("No depth estimate is available.")?;
-        let [width, height] = viewport_size(result.image(), self.filmstrip.viewport())?;
+        let [width, height] = viewport_size(result.stack.image(), self.filmstrip.viewport())?;
         let size = [usize::try_from(width)?, usize::try_from(height)?];
-        let pixels = depth.preview_at(result.bounds(), size)?;
+        let pixels = depth.preview_at(result.stack.crop(), size)?;
         window.set_property("preview", effect_image(size, &pixels)?.into())?;
         Ok(())
     }
@@ -414,7 +379,6 @@ impl Session {
         let index = self.results.len();
         self.results.push(Retained {
             stack: Arc::new(result),
-            manual: None,
             saved: false,
         });
         self.retained_bytes = retained;
@@ -659,24 +623,6 @@ impl Session {
             }
             FileRequest::OpenFolder => import_chosen_folder(self, window, first),
             FileRequest::Save { index, depth } => publish_result(self, index, depth, first),
-            FileRequest::Batch(index) => {
-                let result = self
-                    .results
-                    .get_mut(index)
-                    .ok_or("The selected result was removed.")?;
-                delivery::batch(
-                    first,
-                    result.image(),
-                    result.stack.sources(),
-                    result.stack.settings().quality,
-                )?;
-                result.saved = true;
-                Ok(())
-            }
-            FileRequest::Viewport(image) => {
-                export(first, &image, BitDepth::Eight, 95, self.sources.paths())?;
-                Ok(())
-            }
         }
     }
 }
@@ -804,9 +750,6 @@ pub fn configure(
         ("resume", resume),
         ("cancel", cancel),
         ("export-save", save),
-        ("export-batch", save_batch),
-        ("export-viewport", save_viewport),
-        ("crop-result", crop_result),
         ("compare-preview", compare_preview),
         ("close-request", close),
         ("dismiss-sponsor", dismiss_sponsor),
@@ -1401,69 +1344,12 @@ fn publish_result(
         .ok_or("The selected result was removed.")?;
     export(
         destination,
-        result.image(),
+        result.stack.image(),
         depth,
         result.stack.settings().quality,
         result.stack.sources(),
     )?;
     result.saved = true;
-    Ok(())
-}
-
-/// Request a destination for all batch integer formats.
-///
-/// # Errors
-///
-/// Returns native chooser or result selection errors.
-fn save_batch(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
-    let index = session.selected.ok_or("No computed result is selected.")?;
-    session.open_file_panel(window, Picker::Folder, FileRequest::Batch(index))
-}
-
-/// Capture the live viewport before a native panel covers the canvas.
-///
-/// # Errors
-///
-/// Returns native selection or renderer snapshot errors.
-fn save_viewport(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
-    window.set_property("capturing-view", true.into())?;
-    let visible = delivery::viewport(window, args);
-    window.set_property("capturing-view", false.into())?;
-    let visible = Box::new(visible?);
-    session.open_file_panel(
-        window,
-        Picker::Save("Viewport.png".to_owned()),
-        FileRequest::Viewport(visible),
-    )
-}
-
-/// Retain an exact cropped subset without discarding the original result.
-///
-/// # Errors
-///
-/// Returns shared crop, retention limit, or display errors.
-fn crop_result(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
-    let index = session.selected.ok_or("No computed result is selected.")?;
-    let result = session
-        .results
-        .get_mut(index)
-        .ok_or("The selected result was removed.")?;
-    if result.can_crop()
-        && let (Some(bounds), Some(image)) =
-            (result.stack.safe_crop(), result.stack.manually_cropped()?)
-    {
-        let retained = session
-            .retained_bytes
-            .checked_add(size_of_val(image.samples()))
-            .ok_or("Retained crop size overflowed.")?;
-        if retained > 2_147_483_648 {
-            return Err("The cropped result would exceed the workspace's 2 GiB limit.".into());
-        }
-        result.manual = Some((bounds, Arc::new(image)));
-        result.saved = false;
-        session.retained_bytes = retained;
-        session.show_result(window, index)?;
-    }
     Ok(())
 }
 
@@ -1561,9 +1447,7 @@ fn render_wiggle(session: &mut Session, window: &ComponentInstance) -> UiResult 
         elapsed.mul_add(speed, turn).fract()
     });
     let view = Wiggle::new(turn, magnitude / 100.0, pivot / 100.0)?;
-    session
-        .wiggle
-        .request(Arc::clone(&result.stack), result.manual.clone(), view)?;
+    session.wiggle.request(Arc::clone(&result.stack), view)?;
     session.orbit = Some((now, turn));
     Ok(())
 }
@@ -1735,7 +1619,6 @@ fn clear_image(window: &ComponentInstance) -> UiResult {
     window.set_property("preview-height", 0_i32.into())?;
     window.set_property("selected-source", (-1_i32).into())?;
     window.set_property("selected-result", (-1_i32).into())?;
-    window.set_property("result-can-crop", false.into())?;
     window.set_property("result-cropped", false.into())?;
     window.set_property("compare", false.into())?;
     Ok(())

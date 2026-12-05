@@ -9,7 +9,6 @@ import { extname, join, resolve, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { crc32 } from "node:zlib";
 
 const workspace = fileURLToPath(new URL("../", import.meta.url));
 const distribution = join(workspace, "target", "web");
@@ -125,31 +124,6 @@ function tiff16Contents(bytes) {
     ));
     assert.equal(samples.length, width * height * 3);
     return { width, height, samples };
-}
-
-function zipContents(archive) {
-    const end = archive.length - 22;
-    assert.equal(archive.readUInt32LE(end), 0x06054b50);
-    const count = archive.readUInt16LE(end + 10);
-    let directory = archive.readUInt32LE(end + 16);
-    const entries = new Map();
-    for (let index = 0; index < count; index++) {
-        assert.equal(archive.readUInt32LE(directory), 0x02014b50);
-        const crc = archive.readUInt32LE(directory + 16);
-        const size = archive.readUInt32LE(directory + 20);
-        const nameLength = archive.readUInt16LE(directory + 28);
-        const local = archive.readUInt32LE(directory + 42);
-        const name = archive.toString("utf8", directory + 46, directory + 46 + nameLength);
-        assert.equal(archive.readUInt32LE(local), 0x04034b50);
-        assert.equal(archive.toString("utf8", local + 30, local + 30 + nameLength), name);
-        const start = local + 30 + nameLength;
-        const bytes = archive.subarray(start, start + size);
-        assert.equal(crc32(bytes), crc);
-        entries.set(name, bytes);
-        directory += 46 + nameLength;
-    }
-    assert.equal(directory, end);
-    return entries;
 }
 
 async function openBrowser(t, setupScript) {
@@ -403,24 +377,6 @@ test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeou
         await writeFile(process.env.PANCAKE_WEB_SCREENSHOT, Buffer.from(screenshot.data, "base64"));
     }
 
-    const viewportDownload = tools.event("Browser.downloadProgress", (entry) => entry.state === "completed");
-    const [viewerWidth, viewerHeight] = await evaluate(`
-        id("save-view").click();
-        [id("viewer").clientWidth * devicePixelRatio, id("viewer").clientHeight * devicePixelRatio]
-    `);
-    const viewBytes = await readFile(join(profile, (await viewportDownload).guid));
-    assert.equal(viewBytes.toString("ascii", 12, 16), "IHDR");
-    assert.deepEqual([viewBytes.readUInt32BE(16), viewBytes.readUInt32BE(20)], [viewerWidth, viewerHeight]);
-
-    const batchDownload = tools.event("Browser.downloadProgress", (entry) => entry.state === "completed");
-    await evaluate('id("batch-export").click()');
-    const archive = await readFile(join(profile, (await batchDownload).guid));
-    const entries = zipContents(archive);
-    assert.deepEqual([...entries.keys()], ["Pancake Stacker.jpg", "Pancake Stacker.png", "Pancake Stacker.tif"]);
-    assert.deepEqual(tiff16Contents(entries.get("Pancake Stacker.tif")), raster);
-    assert.equal(entries.get("Pancake Stacker.jpg").readUInt16BE(), 0xffd8);
-    assert.equal(entries.get("Pancake Stacker.png").toString("ascii", 12, 16), "IHDR");
-
     await evaluate(`
         (async () => {
             id("new").click();
@@ -440,10 +396,12 @@ test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeou
         })()
     `);
     const [uncroppedWidth, uncroppedHeight] = await stack("parfait", "translation");
-    assert.ok(await evaluate('!id("crop").disabled'), "registered images offer their exact common crop");
-    await evaluate('id("crop").click(); until(() => !id("cropped").hidden)');
+    await evaluate('id("settings").elements.auto_crop.click()');
+    await stack("parfait", "translation");
+    assert.equal(await evaluate('id("cropped").hidden'), false);
     const cropped = await exportTiff();
     assert.ok(cropped.width < uncroppedWidth && cropped.height <= uncroppedHeight, "the TIFF uses the cropped dimensions");
+    await evaluate('id("settings").elements.auto_crop.click()');
 
     const { root } = await page("DOM.getDocument");
     const { nodeId } = await page("DOM.querySelector", { nodeId: root.nodeId, selector: "#files" });
@@ -566,7 +524,7 @@ test("the sponsor prompt counts successful stacks and remembers an opt-out acros
                     const { id } = this.stack;
                     if (type === "result") {
                         const bytes = new Uint8Array(await fetch("./examples/focus-far.png").then(response => response.arrayBuffer()));
-                        const geometry = { width: 960, height: 640, baseWidth: 960, baseHeight: 640, x: 0, y: 0, cropBytes: 0 };
+                        const geometry = { width: 960, height: 640, baseWidth: 960, baseHeight: 640, x: 0, y: 0 };
                         reply({ type, id, bytes, geometry });
                     } else {
                         reply({ type, id, message: "Fixture stack failed" });
@@ -676,7 +634,7 @@ test("the live stacking view holds an image and pins an original while progress 
             });
             const active = id("frame-list").querySelector('[data-active="true"]')?.dataset.frame;
             send(1, 31);
-            const activeView = !id("view").disabled;
+            const canZoom = !id("zoom-actual").disabled;
             id("hold-preview").click();
             send(2, 79);
             const held = current();
@@ -689,14 +647,14 @@ test("the live stacking view holds an image and pins an original while progress 
             id("back-to-live").click();
             reply({ type: "cancelled", id: request.id });
             send(2, 199);
-            return [active, held, live, pinned, hidden, id("live-controls").hidden, id("live-image").hidden, activeView];
+            return [active, held, live, pinned, hidden, id("live-controls").hidden, id("live-image").hidden, canZoom];
         })()
     `);
     assert.ok(watched[0], "the filmstrip marks the processing frame");
     assert.deepEqual(watched.slice(1, 3), [31, 79], "hold and back to live use distinct checkpoints");
     assert.match(watched[3], /Pinned/);
     assert.deepEqual(watched.slice(4, 7), [true, true, true], "pinning and cancellation gate live imagery");
-    assert.equal(watched[7], true, "View stays enabled for a displayed live composite");
+    assert.equal(watched[7], true, "Zoom stays enabled for a displayed live composite");
     assert.deepEqual(failures, []);
 });
 
@@ -722,6 +680,9 @@ test("the browser workspace preserves desktop inspection and session controls", 
     assert.deepEqual(await evaluate(`
         [...document.querySelectorAll(".command-bar button")].map(button => button.textContent.trim())
     `), ["File", "New", "Open files…", "Compare", "Export", "Fit", "1:1", "−", "+", "Settings", "About"]);
+    assert.deepEqual(await evaluate(`
+        ["crop", "save-view", "view", "batch-export"].filter(name => id(name))
+    `), [], "the removed output commands are absent");
     assert.ok(await evaluate(`
         id("inspector").checkVisibility() &&
         id("inspector").getBoundingClientRect().left >= id("viewer").getBoundingClientRect().right
@@ -753,7 +714,7 @@ test("the browser workspace preserves desktop inspection and session controls", 
         window.picture = async (type, request, geometry) => reply({
             type, id: request.id, bytes: new Uint8Array(await sample), geometry,
         });
-        window.geometry = { width: 960, height: 640, baseWidth: 960, baseHeight: 640, x: 0, y: 0, cropBytes: 0, depthBytes: 12 };
+        window.geometry = { width: 960, height: 640, baseWidth: 960, baseHeight: 640, x: 0, y: 0, depthBytes: 12 };
         picture("preview", requests.findLast(request => request.type === "preview"), geometry);
     `);
     await evaluate('until(() => !id("zoom-actual").disabled)');
@@ -772,7 +733,7 @@ test("the browser workspace preserves desktop inspection and session controls", 
                 reply({ type: "job-state", id: start.id, snapshot: { status: "Paused", can_resume: true } });
                 if (id("resume").disabled) throw new Error("Pause must be acknowledged before resume.");
                 id("resume").click();
-                await picture("result", start, { ...geometry, cropBytes: 2400 });
+                await picture("result", start, geometry);
             })()
         `);
         await evaluate('until(() => !id("export").disabled)');
@@ -840,12 +801,10 @@ test("the browser workspace preserves desktop inspection and session controls", 
         id("split").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     `);
     assert.ok(await evaluate('Number(id("split").getAttribute("aria-valuenow")) > 50'));
-    await evaluate(`
-        id("crop").click();
-        const request = requests.findLast(entry => entry.type === "crop");
-        picture("cropped", request, { ...geometry, width: 900, height: 580, x: 30, y: 30 });
-    `);
-    await evaluate('until(() => !id("cropped").hidden)');
+    await evaluate('id("compare-view").click()');
+    assert.deepEqual(await evaluate(`
+        [id("compare-view").getAttribute("aria-pressed"), id("split").hidden, id("result-image").hidden]
+    `), ["false", true, false], "Compare returns to the stacked image");
 
     await evaluate(`
         id("new").click();
@@ -895,13 +854,13 @@ const fixtureWorker = `
         const preview = new OffscreenCanvas(960, 640);
         preview.getContext("2d").fillRect(0, 0, 960, 640);
         window.bytes = new Uint8Array(await (await preview.convertToBlob()).arrayBuffer());
-        window.geometry = { width: 960, height: 640, x: 0, y: 0, baseWidth: 960, baseHeight: 640, cropBytes: 0 };
+        window.geometry = { width: 960, height: 640, x: 0, y: 0, baseWidth: 960, baseHeight: 640 };
     };
     window.stackFixture = async depthBytes => {
         id("start").click();
         const stack = requests.findLast(request => request.type === "stack");
         reply({ type: "result", id: stack.id, bytes, geometry: { ...geometry, depthBytes } });
-        await until(() => !id("view").disabled);
+        await until(() => !id("zoom-actual").disabled);
     };
 `;
 
@@ -1082,10 +1041,9 @@ test("workspace parity keeps the active view until Compare has pixels", { timeou
         `);
         assert.ok(Math.abs(ratio - 1.04) < 0.001, `Expected 4% zoom, got ${ratio}`);
     });
-    await t.test("View and a failed comparison preserve the selected inspection mode", async () => {
+    await t.test("a failed comparison preserves the selected inspection mode", async () => {
         const view = await evaluate(`
             id("result-view-depth").click();
-            id("view").click();
             id("compare-view").click();
             const request = requests.findLast(entry => entry.type === "preview");
             reply({ type: "preview-error", id: request.id, message: "Source could not be decoded." });
@@ -1195,19 +1153,6 @@ test("the browser codec keeps native preview samples for an image wider than the
         })()
     `);
     assert.deepEqual(actual, [1025, 1, 255, 0, 0, 255]);
-});
-
-test("workspace parity captures viewport pixels at device scale", { timeout: 15_000 }, async (t) => {
-    const { evaluate, page, tools, profile } = await openBrowser(t, fixtureWorker);
-    await page("Emulation.setDeviceMetricsOverride", { width: 1500, height: 660, deviceScaleFactor: 4, mobile: false });
-    await evaluate("loadBracket().then(() => stackFixture(12))");
-    const dimensions = await evaluate('[id("viewer").clientWidth * devicePixelRatio, id("viewer").clientHeight * devicePixelRatio]');
-    assert.ok(dimensions[0] > 4096);
-    const download = tools.event("Browser.downloadProgress", event => event.state === "completed");
-    await evaluate('id("save-view").click()');
-    const { guid } = await download;
-    const png = await readFile(join(profile, guid));
-    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], dimensions);
 });
 
 test("the Wiggle worker renders the native-sized crop independently of WebGPU", { timeout: 30_000 }, async (t) => {
