@@ -211,13 +211,7 @@ fn decode_owned(path: &Path, bytes: Vec<u8>) -> Result<RgbImage, String> {
 ///
 /// Returns regular-file, filesystem, or format-specific errors.
 fn decode_file(path: &Path) -> Result<RgbImage, String> {
-    if !fs::metadata(path)
-        .map_err(|error| error.to_string())?
-        .is_file()
-    {
-        return Err("expected a regular image file".to_owned());
-    }
-    let input = File::open(path).map_err(|error| error.to_string())?;
+    let input = open_regular(path)?;
     let extension = path.extension().and_then(OsStr::to_str);
     match extension.map(str::to_ascii_lowercase).as_deref() {
         Some("dng" | "cr3") => raw::decode(input, path),
@@ -234,6 +228,41 @@ fn decode_file(path: &Path) -> Result<RgbImage, String> {
             decode_raster(&mut stream, format)
         }
     }
+}
+
+/// Read ordinary JPEGs for display without expanding their byte samples to float.
+/// # Errors
+/// Returns a file, image limit, orientation, or JPEG decoding error.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn display_jpeg(path: &Path) -> Result<Option<image::RgbImage>, String> {
+    if !path
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("jpg") || extension.eq_ignore_ascii_case("jpeg")
+        })
+    {
+        return Ok(None);
+    }
+    let mut stream = BufReader::new(open_regular(path)?);
+    if detect_raster(&mut stream)? != Some(ImageFormat::Jpeg) {
+        return Ok(None);
+    }
+    let (jpeg, _) = read_raster(&mut stream, Some(ImageFormat::Jpeg))?;
+    Ok(Some(jpeg.into_rgb8()))
+}
+
+/// Open an image only after rejecting special files.
+/// # Errors
+/// Returns an inaccessible, nonregular, or unreadable file.
+fn open_regular(path: &Path) -> Result<File, String> {
+    if !fs::metadata(path)
+        .map_err(|error| error.to_string())?
+        .is_file()
+    {
+        return Err("expected a regular image file".to_owned());
+    }
+    File::open(path).map_err(|error| error.to_string())
 }
 
 /// Sniff a raster format without advancing its seekable input.
@@ -256,6 +285,17 @@ fn decode_raster(
     stream: &mut (impl BufRead + Seek),
     format: Option<ImageFormat>,
 ) -> Result<RgbImage, String> {
+    let (image, profile) = read_raster(stream, format)?;
+    raster_to_rgb(image, format, profile)
+}
+
+/// Apply the same decoder limits and orientation to display and stack inputs.
+/// # Errors
+/// Returns a codec, image limit, orientation, or profile error.
+fn read_raster(
+    stream: &mut (impl BufRead + Seek),
+    format: Option<ImageFormat>,
+) -> Result<(DynamicImage, Option<Vec<u8>>), String> {
     let mut reader = ImageReader::new(&mut *stream);
     if let Some(format) = format {
         reader.set_format(format);
@@ -291,7 +331,7 @@ fn decode_raster(
     } else {
         profile
     };
-    raster_to_rgb(image, format, profile)
+    Ok((image, profile))
 }
 
 /// Read optional TIFF ICC metadata using the native directory's bounded byte API.

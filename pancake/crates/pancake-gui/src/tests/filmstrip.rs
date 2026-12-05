@@ -214,10 +214,14 @@ fn exercise_previews() -> Result<(), Box<dyn Error>> {
     let Value::Model(thumbnails) = workspace.get_property("thumbnails")? else {
         return Err("No filmstrip photos were published.".into());
     };
-    let thumbnail = thumbnails
+    let Value::Struct(mut thumbnail) = thumbnails
         .row_data(1)
-        .ok_or("The second thumbnail is missing.")?;
-    workspace.set_property("hover-preview", thumbnail)?;
+        .ok_or("The second thumbnail is missing.")?
+    else {
+        return Err("Expected a real thumbnail raster.".into());
+    };
+    thumbnail.set_field("index".into(), 1_i32.into());
+    workspace.set_property("hover-preview", Value::Struct(thumbnail))?;
     workspace.set_property("hovered-source", 1_i32.into())?;
     check_view(&workspace, &adapter, COLORS[0_usize])?;
     workspace.set_property("hovered-source", (-1_i32).into())?;
@@ -228,16 +232,41 @@ fn exercise_previews() -> Result<(), Box<dyn Error>> {
     })?;
     check_view(&workspace, &adapter, COLORS[1_usize])?;
     check_selection(&workspace, &[0])?;
+
+    // Keep worker publications queued while the pointer moves to another tile.
+    hover(&workspace, TILES[2_usize])?;
+    check_view(&workspace, &adapter, COLORS[1_usize])?;
+    check_filename(&workspace, "1.png")?;
+    hover(&workspace, TILES[3_usize])?;
+    check_view(&workspace, &adapter, COLORS[1_usize])?;
+    until(&receive, || {
+        let name = workspace.get_property("viewed-source-name")?;
+        if name == Value::String("2.png".into()) {
+            return Err("A superseded hover replaced the visible preview.".into());
+        }
+        Ok(name == Value::String("3.png".into()))
+    })?;
+    check_view(&workspace, &adapter, COLORS[3_usize])?;
+    check_selection(&workspace, &[0])?;
     hover(&workspace, CANVAS)?;
     time.set(Duration::from_millis(99));
     slint::platform::update_timers_and_animations();
-    check_view(&workspace, &adapter, COLORS[1_usize])?;
+    check_view(&workspace, &adapter, COLORS[3_usize])?;
+    check_filename(&workspace, "3.png")?;
     time.set(Duration::from_millis(100));
     slint::platform::update_timers_and_animations();
     check_view(&workspace, &adapter, COLORS[0_usize])?;
+    check_filename(&workspace, "0.png")?;
 
+    hover(&workspace, TILES[1_usize])?;
+    until(&receive, || {
+        Ok(workspace.get_property("viewed-source-name")? == Value::String("1.png".into()))
+    })?;
     click(&workspace, 2, &[])?;
     check_selection(&workspace, &[2])?;
+    if picture_width(&workspace.get_property("source-preview")?)? != 0 {
+        return Err("The click promoted the held hover image for a different source.".into());
+    }
     until(&receive, || {
         Ok(picture_width(&workspace.get_property("source-preview")?)? == SOURCE_WIDTH)
     })?;
@@ -258,6 +287,17 @@ fn exercise_previews() -> Result<(), Box<dyn Error>> {
     exercise_close_during_stack(&workspace, &receive)?;
     exercise_preview_resize(&workspace, &adapter, &receive, profile.path())?;
     workspace.hide()?;
+    Ok(())
+}
+
+/// Verify the inspector names the image actually painted by the viewer.
+/// # Errors
+/// Returns a binding error or a misleading filename.
+fn check_filename(workspace: &ComponentInstance, expected: &str) -> Result<(), Box<dyn Error>> {
+    let actual = workspace.get_property("viewed-source-name")?;
+    if actual != Value::String(expected.into()) {
+        return Err(format!("Expected the viewer filename {expected}, got {actual:?}.").into());
+    }
     Ok(())
 }
 

@@ -479,6 +479,7 @@ struct SourcePhoto {
     picture: image,
     width: int,
     height: int,
+    index: int,
 }
 
 struct PreviewViewport {
@@ -1094,12 +1095,16 @@ export component Workspace inherits Window {
         PreviewQuality.covers(root.source-preview.picture, root.source-preview.width, root.source-preview.height, root.preview-viewport)
             ? root.source-preview : root.empty-photo;
     private property <bool> showing-hover: root.live-mode == "" && root.hovered-source >= 0
+        && root.hover-preview.index >= 0
         && PreviewQuality.covers(root.hover-preview.picture, root.hover-preview.width, root.hover-preview.height, root.preview-viewport);
     private property <bool> showing-live: (root.live-mode == "follow" || root.live-mode == "hold")
         && PreviewQuality.covers(root.live-picture, root.live-width, root.live-height, root.preview-viewport);
     private property <bool> showing-result: PreviewQuality.covers(root.preview, root.preview-width, root.preview-height, root.preview-viewport);
     private property <bool> showing-source: !root.showing-live && (root.showing-hover || root.selected-source >= 0);
     private property <SourcePhoto> viewed-photo: root.showing-hover ? root.hover-preview : root.selected-photo;
+    private property <int> viewed-source-index: root.showing-hover ? root.hover-preview.index : root.selected-source;
+    out property <string> viewed-source-name: root.viewed-source-index >= 0 && root.viewed-source-index < root.frames.length
+        ? root.frames[root.viewed-source-index] : "No source selected";
     property <bool> has-preview: root.showing-live || (root.showing-source ? root.viewed-photo.width > 0 : root.showing-result);
 
     callback save-preferences(string, string);
@@ -1618,10 +1623,9 @@ export component Workspace inherits Window {
                                     color: Desk.secondary;
                                 }
                                 Rule {}
-                                SectionLabel { text: "Source"; }
+                                SectionLabel { text: root.showing-hover ? "Hover preview" : "Source"; }
                                 DeskText {
-                                    text: root.selected-source >= 0 && root.selected-source < root.frames.length
-                                        ? root.frames[root.selected-source] : "No source selected";
+                                    text: root.viewed-source-name;
                                     horizontal-stretch: 1;
                                     overflow: elide;
                                     font-weight: 600;

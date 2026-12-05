@@ -1,13 +1,16 @@
 //! Display samples shared by the desktop and browser workspaces.
 
-use image::{ImageBuffer, Rgb, imageops::FilterType};
+#[cfg(not(target_family = "wasm"))]
+use std::path::Path;
 
 use crate::image_io::RgbImage;
+
+mod resize;
 
 /// The raster resolutions used for source and result inspection.
 #[derive(Clone, Copy, Debug)]
 pub enum Quality {
-    /// Smallest raster for the filmstrip and its immediate viewer fallback.
+    /// Small raster for the filmstrip.
     Thumbnail,
     /// Detailed raster for the viewer.
     Viewer,
@@ -25,6 +28,35 @@ pub struct Raster {
 }
 
 impl Raster {
+    /// Read a file at viewer quality while retaining its original oriented dimensions.
+    /// JPEG display can use the decoder's byte samples directly. Computation
+    /// and export still use the original full-precision decoder.
+    /// # Errors
+    /// Returns a source decode, dimension, or display allocation error.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn source(path: &Path, viewport: [u32; 2]) -> Result<(Self, [u32; 2]), String> {
+        if let Some(jpeg) = crate::image_io::display_jpeg(path)
+            .map_err(|error| format!("could not decode input {}: {error}", path.display()))?
+        {
+            let native = [jpeg.width(), jpeg.height()];
+            let size = dimensions(fit_viewport(native, viewport)?)?;
+            let source_size = dimensions(native)?;
+            let source = jpeg.as_raw().as_chunks::<3>().0;
+            if source_size == size {
+                let mut pixels = Vec::new();
+                pixels
+                    .try_reserve_exact(source.len())
+                    .map_err(|error| error.to_string())?;
+                pixels.extend(source.iter().map(|&[r, g, b]| [r, g, b, 255]));
+                return Ok((Self { size, pixels }, native));
+            }
+            return Ok((resize::sample(source, source_size, size, 1.0)?, native));
+        }
+        let image = crate::image_io::decode(path)?;
+        let native = native_dimensions(&image)?;
+        Ok((Self::sample(&image, Quality::Viewport(viewport))?, native))
+    }
+
     /// Quantize the source's display code values on the desktop's sample grid.
     ///
     /// The display raster carries no source ICC tag. Full-resolution exports
@@ -47,23 +79,12 @@ impl Raster {
     /// # Errors
     /// Returns invalid dimensions or an allocation error.
     fn for_viewport(image: &RgbImage, viewport: [u32; 2]) -> Result<Self, String> {
-        let [width, height] = [
-            u32::try_from(image.width()).map_err(|error| error.to_string())?,
-            u32::try_from(image.height()).map_err(|error| error.to_string())?,
-        ];
-        let [columns, rows] = viewport_size(image, viewport)?;
-        if [columns, rows] == [width, height] {
+        let source = [image.width(), image.height()];
+        let size = dimensions(viewport_size(image, viewport)?)?;
+        if size == source {
             return Self::from_samples(image.width(), image.height(), image.samples(), 1);
         }
-        let pixels = ImageBuffer::<Rgb<f32>, _>::from_raw(width, height, image.samples())
-            .ok_or("Invalid source preview geometry.")?;
-        let fitted = image::imageops::resize(&pixels, columns, rows, FilterType::Triangle);
-        Self::from_samples(
-            usize::try_from(columns).map_err(|error| error.to_string())?,
-            usize::try_from(rows).map_err(|error| error.to_string())?,
-            fitted.as_raw(),
-            1,
-        )
+        resize::sample(image.samples().as_chunks::<3>().0, source, size, 255.0)
     }
 
     /// Quantize complete RGB pixels to opaque display samples.
@@ -121,12 +142,37 @@ impl Raster {
 /// Preserve aspect ratio while covering both display axes without enlarging the source.
 /// # Errors
 /// Returns image or display dimensions that cannot be represented.
-pub fn viewport_size(
-    image: &RgbImage,
+pub fn viewport_size(image: &RgbImage, viewport: [u32; 2]) -> Result<[u32; 2], String> {
+    fit_viewport(native_dimensions(image)?, viewport)
+}
+
+/// Read the original dimensions using the viewer's numeric representation.
+/// # Errors
+/// Returns an unrepresentable axis.
+fn native_dimensions(image: &RgbImage) -> Result<[u32; 2], String> {
+    Ok([
+        u32::try_from(image.width()).map_err(|error| error.to_string())?,
+        u32::try_from(image.height()).map_err(|error| error.to_string())?,
+    ])
+}
+
+/// Convert display dimensions into checked buffer dimensions.
+/// # Errors
+/// Returns an unrepresentable axis.
+fn dimensions([width, height]: [u32; 2]) -> Result<[usize; 2], String> {
+    Ok([
+        usize::try_from(width).map_err(|error| error.to_string())?,
+        usize::try_from(height).map_err(|error| error.to_string())?,
+    ])
+}
+
+/// Resize either decoded representation to cover both physical viewport axes.
+/// # Errors
+/// Returns an unrepresentable aspect-preserving dimension.
+fn fit_viewport(
+    [width, height]: [u32; 2],
     [view_width, view_height]: [u32; 2],
 ) -> Result<[u32; 2], String> {
-    let width = u32::try_from(image.width()).map_err(|error| error.to_string())?;
-    let height = u32::try_from(image.height()).map_err(|error| error.to_string())?;
     let min_width = view_width.clamp(1, width);
     let min_height = view_height.clamp(1, height);
     let aspect = |axis: u32, required: u32, other: u32| {
@@ -168,7 +214,60 @@ fn channel(sample: f32) -> Result<u8, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Quality, Raster, RgbImage};
+    use image::{ImageBuffer, Rgb, imageops::FilterType};
+
+    use super::{Quality, Raster, RgbImage, viewport_size};
+
+    /// Native filtering retains the reference triangle weights, including odd and narrow axes.
+    /// # Errors
+    /// Returns a fixture, sample shape, or display pixel mismatch.
+    #[test]
+    fn viewport_filter_matches_triangle_reference() -> Result<(), String> {
+        let tones = [
+            0.0_f32, 0.17, 1.0, 0.04, 0.97, 0.42, 0.7, 0.38, 0.5, 0.57, 0.21,
+        ];
+        for [width, height] in [[53_u32, 73], [11, 5], [1, 45], [63, 1]] {
+            let width_usize = usize::try_from(width).map_err(|error| error.to_string())?;
+            let height_usize = usize::try_from(height).map_err(|error| error.to_string())?;
+            let count = width_usize.saturating_mul(height_usize).saturating_mul(3);
+            let image = RgbImage::new(
+                width_usize,
+                height_usize,
+                tones.into_iter().cycle().take(count).collect(),
+            )?;
+            let input = ImageBuffer::<Rgb<f32>, _>::from_raw(width, height, image.samples())
+                .ok_or("Invalid reference raster.")?;
+            for extent in [[1, 1], [11, 13], [32, 23], [1200, 1000]] {
+                let [columns, rows] = viewport_size(&image, extent)?;
+                let reference =
+                    image::imageops::resize(&input, columns, rows, FilterType::Triangle);
+                let reference = Raster::from_samples(
+                    usize::try_from(columns).map_err(|error| error.to_string())?,
+                    usize::try_from(rows).map_err(|error| error.to_string())?,
+                    reference.as_raw(),
+                    1,
+                )?;
+                let actual = Raster::sample(&image, Quality::Viewport(extent))?;
+                if actual.size != reference.size
+                    || actual
+                        .pixels
+                        .iter()
+                        .zip(&reference.pixels)
+                        .any(|(actual, expected)| {
+                            actual
+                                .iter()
+                                .zip(expected)
+                                .any(|(&a, &b)| a.abs_diff(b) > 1)
+                        })
+                {
+                    return Err(format!(
+                        "Triangle samples differ for {width}×{height} at {extent:?}."
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
 
     /// A wide source keeps the same pixels and dimensions after PNG transport.
     /// # Errors

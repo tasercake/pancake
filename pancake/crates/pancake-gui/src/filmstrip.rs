@@ -104,7 +104,7 @@ impl Filmstrip {
         let path = self.paths.get(index).ok_or("Source no longer exists.")?;
         self.viewer
             .select(window, i32::try_from(index)?, path, self.viewport)?;
-        self.viewer.warm(&self.paths, index, self.viewport)?;
+        self.viewer.warm(&self.paths, index, self.viewport, false)?;
         self.follow(index)
     }
 
@@ -126,11 +126,7 @@ impl Filmstrip {
         window: &ComponentInstance,
         index: i32,
     ) -> Result<(), Box<dyn Error>> {
-        let frame = usize::try_from(index)
-            .ok()
-            .and_then(|ordinal| self.paths.get(ordinal))
-            .map(|path| (index, path.as_path()));
-        self.viewer.hover(window, frame, self.viewport)
+        self.viewer.hover(window, index, &self.paths, self.viewport)
     }
 
     /// Physical canvas size shared by source and result previews.

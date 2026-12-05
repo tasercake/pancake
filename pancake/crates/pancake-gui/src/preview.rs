@@ -79,10 +79,16 @@ impl Preview {
 
     /// Represent the display samples and their native geometry in the workspace.
     pub(super) fn into_source(self) -> Value {
+        self.with_index(-1)
+    }
+
+    /// Publish the pixels and the source ordinal that produced them together.
+    pub(super) fn with_index(self, index: i32) -> Value {
         let fields = [
             ("picture".into(), self.picture.into()),
             ("width".into(), self.width.into()),
             ("height".into(), self.height.into()),
+            ("index".into(), index.into()),
         ];
         Value::Struct(fields.into_iter().collect::<Struct>())
     }
@@ -145,15 +151,33 @@ impl PreviewRaster {
         Self::new(frame, Quality::Viewport(viewport))
     }
 
+    /// Decode a file for viewing, preserving its physical extent and native geometry.
+    /// # Errors
+    /// Returns a decode, display buffer, or source geometry error.
+    pub(super) fn source(path: &Path, viewport: [u32; 2]) -> Result<Self, String> {
+        let (raster, [width, height]) = Raster::source(path, viewport)?;
+        Self::from_raster(&raster, width, height)
+    }
+
     /// Keep the original geometry separately from the sampled raster.
     /// # Errors
     /// Returns a sample or source geometry mismatch.
     fn new(frame: &RgbImage, quality: Quality) -> Result<Self, String> {
-        let raster = Raster::sample(frame, quality)?;
+        Self::from_raster(
+            &Raster::sample(frame, quality)?,
+            display_dimension(frame.width())?,
+            display_dimension(frame.height())?,
+        )
+    }
+
+    /// Transfer display samples into the pixel buffer passed to Slint.
+    /// # Errors
+    /// Returns an inconsistent or unrepresentable display raster.
+    fn from_raster(raster: &Raster, width: u32, height: u32) -> Result<Self, String> {
         Ok(Self {
             raster: effect_raster(raster.size, &raster.pixels)?,
-            width: display_dimension(frame.width())?,
-            height: display_dimension(frame.height())?,
+            width,
+            height,
         })
     }
 
