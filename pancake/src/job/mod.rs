@@ -24,7 +24,7 @@ use crate::runtime::Backend;
 #[cfg(not(target_family = "wasm"))]
 use crate::{
     config::{AlignmentMode, AlignmentReference, DevicePreference, JobConfig, Method},
-    image_io::{decode, prepare_export},
+    image_io::{SampleEncoding, decode, prepare_export},
     runtime::{RuntimeOverride, SelectedRuntime, select_runtime},
 };
 
@@ -364,6 +364,7 @@ fn execute(
         }
     })?;
     // Overlap file input with fusion for large, sequential Parfait jobs.
+    let host_threads = std::thread::available_parallelism().map_or(1, |lanes| lanes.get());
     let read_ahead = settings.method == Method::Parfait
         && settings.slab_size == 0
         && (settings.alignment == AlignmentMode::Off
@@ -371,8 +372,25 @@ fn execute(
         && config.inputs().len() > 2
         && first.samples().len() >= 512 * 1024
         && options.working_bytes >= JOB_WORKING_BYTES
-        && std::thread::available_parallelism().is_ok_and(|lanes| lanes.get() > 1);
-    let product = inputs::with_loader(config.inputs(), read_ahead, |sources| {
+        && host_threads > 1;
+    let readers = if read_ahead {
+        // Bound the extra RGB16 scratch and working raster by a quarter of the
+        // job budget per reader. Leave the second reader for unregistered jobs
+        // with spare host threads and no live depth estimation.
+        let buffered_bytes = first
+            .samples()
+            .len()
+            .saturating_mul(size_of::<u16>() + size_of::<f32>());
+        let parallel = settings.alignment == AlignmentMode::Off
+            && !options.preview_depth
+            && first.sample_encoding() == SampleEncoding::U16
+            && buffered_bytes <= options.working_bytes / 4
+            && host_threads >= 4;
+        1 + usize::from(parallel)
+    } else {
+        0
+    };
+    let product = inputs::with_loader(config.inputs(), readers, |sources| {
         let mut frames = stream::Frames {
             count: config.inputs().len(),
             load: async |index| sources.load(index),

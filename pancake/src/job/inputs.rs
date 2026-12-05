@@ -1,4 +1,4 @@
-//! Ordered file input and one in-flight native decode.
+//! Ordered native file input with bounded read-ahead.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -17,6 +17,8 @@ struct ReadAhead {
     requests: SyncSender<usize>,
     /// Return the result in request order, including any decode error.
     ready: Receiver<Result<RgbImage, String>>,
+    /// Original requested but not yet taken by the job.
+    pending: Option<usize>,
 }
 
 impl ReadAhead {
@@ -38,7 +40,14 @@ impl ReadAhead {
                 }
             })
             .ok()?;
-        Some((Self { requests, ready }, worker))
+        Some((
+            Self {
+                requests,
+                ready,
+                pending: None,
+            },
+            worker,
+        ))
     }
 }
 
@@ -46,23 +55,25 @@ impl ReadAhead {
 pub(super) struct Originals<'a> {
     /// Stable input order supplied by the request.
     paths: &'a [PathBuf],
-    /// Optional background decode separate from the owning compute stream.
-    worker: Option<ReadAhead>,
-    /// Original requested but not yet taken by the job.
-    pending: Option<usize>,
+    /// Each reader owns at most one pending source and its reusable decode buffer.
+    readers: Vec<ReadAhead>,
 }
 
 impl Originals<'_> {
+    /// Assign each source to a reader in round-robin order.
+    fn reader(&mut self, index: usize) -> Option<&mut ReadAhead> {
+        let slot = index.checked_rem(self.readers.len())?;
+        self.readers.get_mut(slot)
+    }
+
     /// Queue one source after the preceding request has been consumed.
     fn prefetch(&mut self, index: usize) {
-        if self.pending.is_none()
-            && index < self.paths.len()
-            && self
-                .worker
-                .as_ref()
-                .is_some_and(|worker| worker.requests.send(index).is_ok())
+        if index < self.paths.len()
+            && let Some(reader) = self.reader(index)
+            && reader.pending.is_none()
+            && reader.requests.send(index).is_ok()
         {
-            self.pending = Some(index);
+            reader.pending = Some(index);
         }
     }
 
@@ -70,17 +81,17 @@ impl Originals<'_> {
     /// # Errors
     /// Returns an invalid index, decode error, or unexpected worker shutdown.
     pub(super) fn load(&mut self, index: usize) -> Result<RgbImage, String> {
-        let frame = match &self.worker {
-            Some(worker) if self.pending == Some(index) => {
-                self.pending = None;
-                worker
+        let frame = match self.reader(index) {
+            Some(reader) if reader.pending == Some(index) => {
+                reader.pending = None;
+                reader
                     .ready
                     .recv()
                     .map_err(|_| "prefetched file decoder stopped")?
             }
             _ => read(self.paths, index, &mut Vec::new()),
         }?;
-        self.prefetch(index.saturating_add(1));
+        self.prefetch(index.saturating_add(self.readers.len()));
         Ok(frame)
     }
 }
@@ -95,30 +106,30 @@ fn read(paths: &[PathBuf], index: usize, strip_buffer: &mut Vec<u16>) -> Result<
     )
 }
 
-/// Run with at most one additional decoded or decoding file, joining on every exit.
+/// Run with at most one additional original per reader, joining on every exit.
 /// # Errors
 /// Returns the job error or an unexpected worker failure after successful processing.
 pub(super) fn with_loader<T>(
     paths: &[PathBuf],
-    read_ahead: bool,
+    readers: usize,
     run: impl FnOnce(&mut Originals<'_>) -> Result<T, JobError>,
 ) -> Result<T, JobError> {
     thread::scope(|scope| {
-        let (worker, handle) = read_ahead
-            .then(|| ReadAhead::start(scope, paths))
-            .flatten()
+        let (readers, handles): (Vec<_>, Vec<_>) = (0..readers)
+            .filter_map(|_| ReadAhead::start(scope, paths))
             .unzip();
-        let mut originals = Originals {
-            paths,
-            worker,
-            pending: None,
-        };
-        originals.prefetch(1);
+        let mut originals = Originals { paths, readers };
+        for index in 1..=originals.readers.len() {
+            originals.prefetch(index);
+        }
         let outcome = run(&mut originals);
         drop(originals);
-        let joined = handle.map_or(Ok(()), |worker| {
-            worker.join().map_err(|_| "input decoder worker failed")
-        });
+        let mut joined = Ok(());
+        for handle in handles {
+            if handle.join().is_err() {
+                joined = Err("input decoder worker failed");
+            }
+        }
         outcome.and_then(|result| {
             joined?;
             Ok(result)
