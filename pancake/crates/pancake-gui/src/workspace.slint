@@ -476,9 +476,11 @@ component Parameter inherits HorizontalLayout {
 }
 
 struct SourcePhoto {
+    failed: bool,
     picture: image,
     width: int,
     height: int,
+    index: int,
 }
 
 struct PreviewViewport {
@@ -497,6 +499,7 @@ struct WorkspaceActions {
 }
 
 export global WorkspacePolicy {
+    pure callback follow-start(int, int) -> int;
     pure callback command-state(int, int, bool, bool, bool) -> WorkspaceActions;
     pure callback covers-raster(int, int, int, int, int, int) -> bool;
     pure callback fit(float, float, float, float, float, float) -> float;
@@ -543,6 +546,7 @@ component SourcePointer inherits TouchArea {
 
 component FrameTile inherits Rectangle {
     in property <image> photo;
+    in property <bool> load-failed;
     in property <string> filename;
     in property <string> number;
     in property <bool> current;
@@ -558,7 +562,7 @@ component FrameTile inherits Rectangle {
     width: root.left-target + root.tile-width + root.right-target;
     height: SharedUi.filmstrip-tile-height * 1px;
     accessible-role: button;
-    accessible-label: root.working ? "{root.filename}, working" : root.filename;
+    accessible-label: root.working ? "\{root.filename}, working" : root.filename;
     accessible-checkable: true;
     accessible-checked: root.selected;
     accessible-action-default => { root.activate(false, false); }
@@ -586,7 +590,7 @@ component FrameTile inherits Rectangle {
             width: parent.width;
             height: parent.height;
             color: #c2c2c2;
-            text: SharedUi.text-no-preview;
+            text: root.load-failed ? SharedUi.text-no-preview : SharedUi.text-loading-thumbnail;
             font-family: Desk.action-face;
             font-size: 12px;
             horizontal-alignment: center;
@@ -619,7 +623,7 @@ component FrameTile inherits Rectangle {
         y: 74px;
         height: 18px;
         width: root.tile-width;
-        text: root.working ? "{root.number}  Working" : root.number;
+        text: root.working ? "\{root.number}  Working" : root.number;
         font-weight: root.current || root.working ? 600 : 400;
         color: root.working ? Desk.accent : root.current ? Desk.foreground : Desk.secondary;
         horizontal-alignment: center;
@@ -638,6 +642,7 @@ component SourceStrip inherits Rectangle {
     in property <[bool]> selected-frames;
     in property <int> working-index: -1;
     in property <bool> follow-working;
+    in property <bool> reveal-request;
     in property <bool> list-open;
     private property <length> tile-width: SharedUi.filmstrip-tile-width * 1px;
     private property <length> half-gap: SharedUi.filmstrip-half-gap * 1px;
@@ -645,6 +650,12 @@ component SourceStrip inherits Rectangle {
     private property <image> placeholder;
     out property <int> first-visible: max(0, floor(-strip.content-x / root.stride));
     out property <int> visible-count: ceil(strip.visible-width / root.stride) + 1;
+    private property <int> working-start: WorkspacePolicy.follow-start(root.working-index, root.visible-count);
+    private property <bool> working-thumbnails-ready: root.working-index >= 0
+        && root.working-index < root.thumbnails.length
+        && root.thumbnail-ready(root.working-index)
+        && root.thumbnail-ready(root.working-start)
+        && root.thumbnail-ready(floor((root.working-start + root.working-index) / 2));
 
     callback select-frame(int, bool, bool);
     callback preview-frame(int, bool);
@@ -661,13 +672,29 @@ component SourceStrip inherits Rectangle {
     accessible-label: "Source frames";
 
     changed first-visible => { root.range-changed(root.first-visible, root.visible-count); }
-    changed visible-count => { root.range-changed(root.first-visible, root.visible-count); }
+    changed visible-count => {
+        if root.follow-working { root.reveal-working(); }
+        else { root.reveal(root.selected-index); }
+        root.range-changed(root.first-visible, root.visible-count);
+    }
     changed selected-index => { root.reveal(root.selected-index); }
-    changed working-index => { if root.follow-working { root.reveal(root.working-index); } }
-    changed follow-working => { if root.follow-working { root.reveal(root.working-index); } }
+    changed reveal-request => { root.reveal(root.selected-index); }
+    changed working-index => { root.reveal-working(); }
+    changed follow-working => { root.reveal-working(); }
+    changed working-thumbnails-ready => { root.reveal-working(); }
 
-    function reveal(index: int) {
-        if index >= 0 {
+    pure function thumbnail-ready(index: int) -> bool {
+        return root.thumbnails[index].picture.width > 0 || root.thumbnails[index].failed;
+    }
+
+    function reveal-working() {
+        if root.follow-working && root.working-thumbnails-ready && !strip-pointer.has-hover {
+            root.reveal(root.working-index);
+        }
+    }
+
+    public function reveal(index: int) {
+        if index >= 0 && strip.visible-width >= root.stride {
             let start = index * root.stride;
             let end = start + root.stride;
             if start < -strip.content-x {
@@ -737,35 +764,39 @@ component SourceStrip inherits Rectangle {
                 return reject;
             }
 
-            strip := ScrollView {
-                content-width: max(self.visible-width, root.frames.length * root.stride);
-                content-height: self.visible-height;
-                vertical-scrollbar-policy: always-off;
+            strip-pointer := TouchArea {
+                changed has-hover => { if !self.has-hover { root.reveal-working(); } }
+                strip := ScrollView {
+                    content-width: max(self.visible-width, root.frames.length * root.stride);
+                    content-height: self.visible-height;
+                    vertical-scrollbar-policy: always-off;
 
-                for name[index] in root.frames: FrameTile {
-                    // Leave the visible gap intact and split its input area at the midpoint.
-                    x: index * root.stride - self.left-target;
-                    y: 0px;
-                    tile-width: root.tile-width;
-                    left-target: index > 0 ? root.half-gap : 0px;
-                    right-target: index + 1 < root.frames.length ? root.half-gap : 0px;
-                    photo: index < root.thumbnails.length ? root.thumbnails[index].picture : root.placeholder;
-                    filename: name;
-                    number: index + 1 < 10 ? "00\{index + 1}" : index + 1 < 100 ? "0\{index + 1}" : "\{index + 1}";
-                    current: root.selected-index == index;
-                    selected: index < root.selected-frames.length && root.selected-frames[index];
-                    working: root.working-index == index;
-                    accessible-id: "frame.\{index}";
-                    activate(shift, toggle) => { strip-keys.focus(); root.select-frame(index, shift, toggle); }
-                    context => { root.frame-menu(index); }
-                    preview(inside) => { root.preview-frame(index, inside); }
-                }
+                    for name[index] in root.frames: FrameTile {
+                        // Leave the visible gap intact and split its input area at the midpoint.
+                        x: index * root.stride - self.left-target;
+                        y: 0px;
+                        tile-width: root.tile-width;
+                        left-target: index > 0 ? root.half-gap : 0px;
+                        right-target: index + 1 < root.frames.length ? root.half-gap : 0px;
+                        photo: index < root.thumbnails.length ? root.thumbnails[index].picture : root.placeholder;
+                        load-failed: index < root.thumbnails.length && root.thumbnails[index].failed;
+                        filename: name;
+                        number: index + 1 < 10 ? "00\{index + 1}" : index + 1 < 100 ? "0\{index + 1}" : "\{index + 1}";
+                        current: root.selected-index == index;
+                        selected: index < root.selected-frames.length && root.selected-frames[index];
+                        working: root.working-index == index;
+                        accessible-id: "frame.\{index}";
+                        activate(shift, toggle) => { strip-keys.focus(); root.select-frame(index, shift, toggle); }
+                        context => { root.frame-menu(index); }
+                        preview(inside) => { root.preview-frame(index, inside); }
+                    }
 
-                if root.frames.length == 0: DeskText {
-                    width: parent.width;
-                    height: 82px;
-                    text: "No source frames";
-                    color: Desk.secondary;
+                    if root.frames.length == 0: DeskText {
+                        width: parent.width;
+                        height: 82px;
+                        text: "No source frames";
+                        color: Desk.secondary;
+                    }
                 }
             }
             if self.has-focus: Rectangle {
@@ -781,6 +812,9 @@ component SourceStrip inherits Rectangle {
 component ViewCanvas inherits Rectangle {
     in property <image> primary-image;
     in property <bool> source-open;
+    in property <string> loading-label: SharedUi.text-no-preview;
+    in property <bool> fit-only;
+    in property <bool> live-preview;
     in property <int> image-width;
     in property <int> image-height;
     in property <int> image-x;
@@ -802,16 +836,19 @@ component ViewCanvas inherits Rectangle {
         width: ceil(root.width / root.physical-pixel),
         height: ceil(root.height / root.physical-pixel),
     };
-    property <bool> has-image: PreviewQuality.covers(root.primary-image, root.image-width, root.image-height, root.viewport);
+    property <bool> has-image: root.live-preview || PreviewQuality.covers(root.primary-image, root.image-width, root.image-height, root.viewport);
     property <bool> comparing: root.compare && root.has-image
         && PreviewQuality.covers(root.comparison-image, root.comparison-width, root.comparison-height, root.viewport);
     property <float> max-scale: SharedUi.max-scale;
+    private property <float> live-pixel-scale: WorkspacePolicy.fit(
+        root.primary-image.width, root.primary-image.height, root.image-width, root.image-height, 1, 1);
     property <float> fit-scale: root.has-image
-        ? WorkspacePolicy.fit(root.width / 1px, root.height / 1px, root.frame-width, root.frame-height, root.actual-scale, root.max-scale)
+        ? WorkspacePolicy.fit(root.width / 1px, root.height / 1px, root.frame-width, root.frame-height, root.actual-scale,
+            root.fit-only ? root.actual-scale * root.live-pixel-scale : root.max-scale)
         : root.actual-scale;
     // A zero detail scale keeps the image fitted as the viewer changes size.
     property <float> detail-scale: 0;
-    property <bool> fit-mode: root.detail-scale <= root.fit-scale;
+    property <bool> fit-mode: root.fit-only || root.detail-scale <= root.fit-scale;
     out property <float> zoom: root.fit-mode ? root.fit-scale : root.detail-scale;
     property <float> manual-x: 0;
     property <float> manual-y: 0;
@@ -838,7 +875,7 @@ component ViewCanvas inherits Rectangle {
         + "\"cropped\":\{root.cropped ? "true" : "false"}}";
 
     public function fit-image() {
-        root.detail-scale = 0;
+        if !root.fit-only { root.detail-scale = 0; }
         root.focus-viewer();
     }
 
@@ -847,6 +884,7 @@ component ViewCanvas inherits Rectangle {
     }
 
     public function set-zoom(scale: float) {
+        if root.fit-only { return; }
         let bounded-scale = min(root.max-scale, scale);
         root.manual-x = root.center-x;
         root.manual-y = root.center-y;
@@ -945,7 +983,7 @@ component ViewCanvas inherits Rectangle {
     if !root.has-image: Text {
         width: parent.width;
         y: (parent.height - self.height) / 2;
-        text: root.source-open ? SharedUi.text-no-preview : "Open files to start a stack";
+        text: root.source-open ? root.loading-label : "Open files to start a stack";
         font-family: Desk.action-face;
         color: #c2c2c2;
         horizontal-alignment: center;
@@ -1041,8 +1079,10 @@ export component Workspace inherits Window {
     in property <bool> result-cropped;
     in property <string> prompt;
     in property <bool> prompt-has-unsaved;
+    in property <bool> sponsor-available;
     in property <bool> sponsor-open;
     in-out property <bool> sponsor-opt-out;
+    callback preview-sponsor();
     callback dismiss-sponsor();
     callback open-sponsor();
     in-out property <bool> file-open: false;
@@ -1054,11 +1094,20 @@ export component Workspace inherits Window {
     in property <string> stack-status: "Idle";
     in property <string> stack-details: "{}";
     in property <string> blend-count;
+    in property <string> elapsed-time;
+    in property <bool> retry-cpu-available;
+    in property <string> error-details;
+    private property <bool> error-expanded;
+    changed error-message => { root.error-expanded = false; }
+    callback retry-cpu();
     in property <int> frames-blended;
     in property <int> frames-total;
     in property <int> working-frame: -1;
     in property <string> live-mode;
     in property <string> live-caption;
+    in property <bool> live-finished;
+    out property <string> live-action-label: root.live-finished ? SharedUi.text-show-finished-stack
+        : root.live-mode == "follow" ? SharedUi.text-hold-preview : SharedUi.text-back-to-live;
     in property <image> live-picture;
     in property <int> live-width;
     in property <int> live-height;
@@ -1075,6 +1124,7 @@ export component Workspace inherits Window {
     in property <int> comparison-height: base-height;
     in property <int> selected-source: -1;
     in property <SourcePhoto> source-preview;
+    in property <bool> source-preview-failed;
     in property <int> hovered-source: -1;
     in property <SourcePhoto> hover-preview;
     in property <string> selected-result-method;
@@ -1094,17 +1144,28 @@ export component Workspace inherits Window {
         PreviewQuality.covers(root.source-preview.picture, root.source-preview.width, root.source-preview.height, root.preview-viewport)
             ? root.source-preview : root.empty-photo;
     private property <bool> showing-hover: root.live-mode == "" && root.hovered-source >= 0
+        && root.hover-preview.index >= 0
         && PreviewQuality.covers(root.hover-preview.picture, root.hover-preview.width, root.hover-preview.height, root.preview-viewport);
     private property <bool> showing-live: (root.live-mode == "follow" || root.live-mode == "hold")
-        && PreviewQuality.covers(root.live-picture, root.live-width, root.live-height, root.preview-viewport);
+        && root.live-picture.width > 0;
+    private property <bool> fit-live: root.showing-live
+        && (root.live-picture.width < root.live-width || root.live-picture.height < root.live-height);
+    private property <string> source-name: root.selected-source >= 0 && root.selected-source < root.frames.length
+        ? root.frames[root.selected-source] : "";
     private property <bool> showing-result: PreviewQuality.covers(root.preview, root.preview-width, root.preview-height, root.preview-viewport);
     private property <bool> showing-source: !root.showing-live && (root.showing-hover || root.selected-source >= 0);
     private property <SourcePhoto> viewed-photo: root.showing-hover ? root.hover-preview : root.selected-photo;
+    private property <int> viewed-source-index: root.showing-hover ? root.hover-preview.index : root.selected-source;
+    out property <string> viewed-source-name: root.viewed-source-index >= 0 && root.viewed-source-index < root.frames.length
+        ? root.frames[root.viewed-source-index] : "No source selected";
     property <bool> has-preview: root.showing-live || (root.showing-source ? root.viewed-photo.width > 0 : root.showing-result);
 
     callback save-preferences(string, string);
     callback save-accent(string);
     callback thumbnail-range(int, int);
+    private property <bool> reveal-source-request;
+    callback reveal-selected-source();
+    reveal-selected-source => { root.reveal-source-request = !root.reveal-source-request; }
     callback resize-preview();
     callback select-source(int, bool, bool);
     callback hover-source(int);
@@ -1285,21 +1346,21 @@ export component Workspace inherits Window {
                     ViewCommand {
                         text: "1:1";
                         accessible-id: "viewer.actual";
-                        enabled: root.has-preview;
+                        enabled: root.has-preview && !root.fit-live;
                         clicked => { canvas.set-zoom(canvas.actual-scale); }
                     }
                     ViewCommand {
                         text: "−";
                         accessible-id: "viewer.zoom_out";
                         accessible-label: "Zoom out";
-                        enabled: root.has-preview;
+                        enabled: root.has-preview && !root.fit-live;
                         clicked => { canvas.set-zoom(canvas.zoom / SharedUi.zoom-step); }
                     }
                     ViewCommand {
                         text: "+";
                         accessible-id: "viewer.zoom_in";
                         accessible-label: "Zoom in";
-                        enabled: root.has-preview;
+                        enabled: root.has-preview && !root.fit-live;
                         clicked => { canvas.set-zoom(canvas.zoom * SharedUi.zoom-step); }
                     }
                     Rectangle { width: 1px; background: Desk.divider; }
@@ -1466,64 +1527,74 @@ export component Workspace inherits Window {
                     }
                 }
                 if root.sidebar-visible: Rectangle { width: 1px; background: Desk.divider; }
-                Rectangle {
+                VerticalLayout {
                     horizontal-stretch: 1;
-                    canvas := ViewCanvas {
-                        width: parent.width;
-                        height: parent.height;
-                        init => { root.preview-viewport = self.viewport; }
-                        changed viewport => { root.preview-viewport = self.viewport; }
-                        primary-image: root.showing-live ? root.live-picture : root.showing-source ? root.viewed-photo.picture : root.preview;
-                        source-open: (root.selected-source >= 0 || root.selected-result >= 0) && !root.showing-live;
-                        image-width: root.showing-live ? root.live-width : root.showing-source ? root.viewed-photo.width : root.preview-width;
-                        image-height: root.showing-live ? root.live-height : root.showing-source ? root.viewed-photo.height : root.preview-height;
-                        image-x: root.showing-live || root.showing-source ? 0 : root.preview-x;
-                        image-y: root.showing-live || root.showing-source ? 0 : root.preview-y;
-                        frame-width: root.showing-live ? root.live-width : root.showing-source ? root.viewed-photo.width : root.base-width;
-                        frame-height: root.showing-live ? root.live-height : root.showing-source ? root.viewed-photo.height : root.base-height;
-                        comparison-image: root.comparison-preview;
-                        comparison-width: root.comparison-width;
-                        comparison-height: root.comparison-height;
-                        compare: root.compare && !root.showing-hover && root.live-mode == "";
-                        cropped: root.result-cropped && !root.showing-hover && !root.showing-live;
-                        selected-source: root.showing-live ? -1 : root.selected-source;
-                        result-method: root.selected-result-method;
-                        next-source(step) => { root.change-source(step, false, false); }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        canvas := ViewCanvas {
+                            width: parent.width;
+                            height: parent.height;
+                            init => { root.preview-viewport = self.viewport; }
+                            changed viewport => { root.preview-viewport = self.viewport; }
+                            primary-image: root.showing-live ? root.live-picture : root.showing-source ? root.viewed-photo.picture : root.preview;
+                            live-preview: root.showing-live;
+                            fit-only: root.fit-live;
+                            loading-label: root.showing-source && !root.source-preview-failed
+                                ? SharedUi.text-loading-source : SharedUi.text-no-preview;
+                            source-open: (root.selected-source >= 0 || root.selected-result >= 0) && !root.showing-live;
+                            image-width: root.showing-live ? root.live-width : root.showing-source ? root.viewed-photo.width : root.preview-width;
+                            image-height: root.showing-live ? root.live-height : root.showing-source ? root.viewed-photo.height : root.preview-height;
+                            image-x: root.showing-live || root.showing-source ? 0 : root.preview-x;
+                            image-y: root.showing-live || root.showing-source ? 0 : root.preview-y;
+                            frame-width: root.showing-live ? root.live-width : root.showing-source ? root.viewed-photo.width : root.base-width;
+                            frame-height: root.showing-live ? root.live-height : root.showing-source ? root.viewed-photo.height : root.base-height;
+                            comparison-image: root.comparison-preview;
+                            comparison-width: root.comparison-width;
+                            comparison-height: root.comparison-height;
+                            compare: root.compare && !root.showing-hover && root.live-mode == "";
+                            cropped: root.result-cropped && !root.showing-hover && !root.showing-live;
+                            selected-source: root.showing-live ? -1 : root.selected-source;
+                            result-method: root.selected-result-method;
+                            next-source(step) => { root.change-source(step, false, false); }
+                        }
+                        if root.result-controls-visible: ResultViews {
+                            x: max(0px, parent.width - self.width - 12px);
+                            y: 12px;
+                            mode: root.result-view;
+                            has-depth: root.has-result-depth;
+                            magnitude <=> root.wiggle-magnitude;
+                            speed <=> root.wiggle-speed;
+                            pivot <=> root.wiggle-pivot;
+                            select(mode) => { root.select-result-view(mode); }
+                        }
                     }
-                    if root.live-mode != "": Rectangle {
-                        x: 12px;
-                        y: parent.height - self.height - 12px;
-                        width: max(0px, parent.width - 24px);
-                        height: 42px;
+                    if root.frames.length > 0 || root.selected-result >= 0: Rectangle {
+                        height: SharedUi.viewer-status-height * 1px;
                         background: Desk.pane;
-                        border-width: 1px;
-                        border-color: Desk.divider;
-                        border-radius: 4px;
+                        Rule { width: parent.width; y: 0px; }
                         HorizontalLayout {
-                            padding: 6px;
+                            padding-left: 12px;
+                            padding-right: 12px;
                             spacing: 8px;
                             DeskText {
                                 horizontal-stretch: 1;
                                 overflow: elide;
-                                text: root.live-mode == "follow" && !root.showing-live ? SharedUi.text-waiting-preview : root.live-caption;
+                                color: Desk.secondary;
+                                text: root.live-mode == "" ? (root.showing-hover ? "Hover preview · \{root.viewed-source-name}"
+                                    : root.source-name != "" ? "Source · \{root.source-name}"
+                                    : root.selected-result-method != "" ? "\{root.selected-result-method} stack" : "")
+                                    : root.live-mode == "follow" && !root.showing-live ? SharedUi.text-waiting-preview
+                                    : root.fit-live ? "\{root.live-caption} · \{SharedUi.text-fit-only}" : root.live-caption;
                                 accessible-label: self.text;
                             }
-                            if root.live-mode != "follow" || root.showing-live: ViewCommand {
-                                text: root.live-mode == "follow" ? SharedUi.text-hold-preview : SharedUi.text-back-to-live;
+                            if root.live-mode != "" && (root.live-mode != "follow" || root.showing-live): ViewCommand {
+                                height: 30px;
+                                text: root.live-action-label;
+                                primary: root.live-finished;
                                 accessible-id: "viewer.live-action";
                                 clicked => { root.live-view-action(); }
                             }
                         }
-                    }
-                    if root.result-controls-visible: ResultViews {
-                        x: max(0px, parent.width - self.width - 12px);
-                        y: 12px;
-                        mode: root.result-view;
-                        has-depth: root.has-result-depth;
-                        magnitude <=> root.wiggle-magnitude;
-                        speed <=> root.wiggle-speed;
-                        pivot <=> root.wiggle-pivot;
-                        select(mode) => { root.select-result-view(mode); }
                     }
                 }
                 Rectangle { width: 1px; background: Desk.divider; }
@@ -1618,10 +1689,9 @@ export component Workspace inherits Window {
                                     color: Desk.secondary;
                                 }
                                 Rule {}
-                                SectionLabel { text: "Source"; }
+                                SectionLabel { text: root.showing-hover ? "Hover preview" : "Source"; }
                                 DeskText {
-                                    text: root.selected-source >= 0 && root.selected-source < root.frames.length
-                                        ? root.frames[root.selected-source] : "No source selected";
+                                    text: root.viewed-source-name;
                                     horizontal-stretch: 1;
                                     overflow: elide;
                                     font-weight: 600;
@@ -1645,30 +1715,53 @@ export component Workspace inherits Window {
                         }
                         Rule {}
                         VerticalLayout {
+                            vertical-stretch: 0;
+                            alignment: start;
                             padding: 12px;
                             spacing: 6px;
-                            DeskText {
-                                text: root.stack-status;
-                                color: Desk.secondary;
-                                accessible-id: "stack.status";
-                                accessible-label: root.stack-status;
-                                accessible-description: root.stack-details;
+                            HorizontalLayout {
+                                height: 18px;
+                                spacing: 8px;
+                                DeskText {
+                                    horizontal-stretch: 1;
+                                    text: root.stack-status;
+                                    accessible-id: "stack.status";
+                                    accessible-label: root.stack-status;
+                                    accessible-description: root.stack-details;
+                                    overflow: elide;
+                                }
+                                if root.running: DeskText {
+                                    text: root.elapsed-time;
+                                    color: Desk.secondary;
+                                    accessible-label: "Elapsed \{root.elapsed-time}";
+                                }
+                            }
+                            if root.running: DeskText {
+                                height: 18px;
+                                text: root.working-frame >= 0 && root.working-frame < root.frames.length
+                                    ? "Frame \{root.working-frame + 1} · \{root.frames[root.working-frame]}" : root.blend-count;
+                                accessible-id: "stack.active-source";
+                                accessible-label: self.text;
                                 overflow: elide;
+                                color: Desk.secondary;
                             }
                             if root.running: Rectangle {
                                 height: 4px;
                                 background: Desk.divider;
                                 Rectangle {
+                                    x: 0px;
                                     width: parent.width * root.frames-blended / max(1, root.frames-total);
                                     background: Desk.accent;
                                 }
                             }
                             if root.running: DeskText {
-                                text: root.blend-count;
+                                height: 18px;
+                                text: root.working-frame >= 0 ? root.blend-count : "";
                                 color: Desk.secondary;
                                 overflow: elide;
                             }
                             if root.running: HorizontalLayout {
+                                height: 30px;
                                 spacing: 4px;
                                 if !root.can-resume: ViewCommand { text: "Pause"; accessible-id: "stack.pause"; enabled: root.can-pause; clicked => { root.pause(); } }
                                 if root.can-resume: ViewCommand { text: "Resume"; accessible-id: "stack.resume"; clicked => { root.resume(); } }
@@ -1676,10 +1769,16 @@ export component Workspace inherits Window {
                             }
                             if !root.running: ViewCommand {
                                 text: SharedUi.text-start-stack;
-                                primary: true;
+                                primary: !root.live-finished;
                                 accessible-id: "stack.start";
                                 enabled: root.actions.start;
                                 clicked => { root.stack(); }
+                            }
+                            if root.sponsor-available && !root.running && !root.live-finished: ViewCommand {
+                                text: SharedUi.text-sponsor-notice;
+                                flat: true;
+                                accessible-id: "sponsor.notice";
+                                clicked => { root.preview-sponsor(); }
                             }
                         }
                     }
@@ -1690,20 +1789,38 @@ export component Workspace inherits Window {
                 accessible-id: "dialog.error";
                 accessible-role: groupbox;
                 accessible-label: "Pancake Stacker error";
-                HorizontalLayout {
+                VerticalLayout {
                     padding: 10px;
-                    spacing: 8px;
-                    DeskText {
-                        text: root.error-message;
-                        font-family: Desk.action-face;
-                        wrap: word-wrap;
-                        horizontal-stretch: 1;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        DeskText {
+                            text: root.error-message;
+                            font-family: Desk.action-face;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                        if root.retry-cpu-available && !root.running: ViewCommand {
+                            text: "Retry on CPU";
+                            primary: true;
+                            accessible-id: "stack.retry-cpu";
+                            clicked => { root.retry-cpu(); }
+                        }
+                        if root.error-details != "": ViewCommand {
+                            text: root.error-expanded ? "Hide details" : "Details";
+                            accessible-id: "dialog.error-details";
+                            clicked => { root.error-expanded = !root.error-expanded; }
+                        }
+                        ViewCommand {
+                            text: "Dismiss";
+                            accessible-id: "dialog.accept";
+                            clicked => { root.error-message = ""; }
+                        }
                     }
-                    ViewCommand {
-                        text: "Dismiss";
-                        primary: true;
-                        accessible-id: "dialog.accept";
-                        clicked => { root.error-message = ""; }
+                    if root.error-expanded: DeskText {
+                        text: root.error-details;
+                        wrap: word-wrap;
+                        color: Desk.secondary;
                     }
                 }
             }
@@ -1714,6 +1831,7 @@ export component Workspace inherits Window {
                 selected-frames: root.selected-frames;
                 working-index: root.working-frame;
                 follow-working: root.live-mode == "follow";
+                reveal-request: root.reveal-source-request;
                 list-open: root.sidebar-visible;
                 select-frame(index, shift, toggle) => { root.select-source(index, shift, toggle); }
                 preview-frame(index, inside) => { root.preview-frame(index, inside); }

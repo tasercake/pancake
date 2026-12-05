@@ -32,9 +32,12 @@ class ReleaseWebTests(unittest.TestCase):
         for name in (
             "index.html", "app.js", "style.css", "viewer.js", "local-files.js", "source-previews.js", "workspace.json",
             "worker.js", "wiggle-worker.js", "engine.js", "engine_bg.wasm", "ui.js", "ui_bg.wasm",
-            "OCTICONS-LICENSE.txt",
+            "LICENSE.txt", "RAWLER-LICENSE.txt", "OCTICONS-LICENSE.txt", "source.html", "dependency-notices.zip",
+            "fonts/IBMPlexMono-OFL.txt", "fonts/SpaceGrotesk-OFL.txt",
         ):
-            (self.site / name).write_text(name)
+            path = self.site / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(name)
 
     def git(self, checkout, *args):
         return subprocess.check_output(["git", *args], cwd=checkout, text=True).strip()
@@ -48,7 +51,6 @@ class ReleaseWebTests(unittest.TestCase):
 
     def test_updates_only_the_public_tree_and_removes_retired_files(self):
         old_file = self.site / "fonts" / "retired.ttf"
-        old_file.parent.mkdir()
         old_file.write_text("old font")
         source = self.git(self.checkout, "rev-parse", "HEAD")
         self.run_release("--publish", "0.9.0")
@@ -101,6 +103,17 @@ class ReleaseWebTests(unittest.TestCase):
         result = self.run_release("--publish", "0.9.0", check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("worker.js is missing or empty", result.stderr)
+        self.assertEqual(self.git(self.origin, "branch", "--list", "pancake-web-release"), "")
+
+    def test_browser_release_requires_source_and_notices(self):
+        for name in ("source.html", "dependency-notices.zip"):
+            with self.subTest(name=name):
+                path = self.site / name
+                path.unlink()
+                result = self.run_release("--publish", "0.9.0", check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{name} is missing or empty", result.stderr)
+                path.write_text(name)
         self.assertEqual(self.git(self.origin, "branch", "--list", "pancake-web-release"), "")
 
     def test_incomplete_workspace_contract_cannot_be_published(self):

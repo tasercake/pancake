@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 
 from release_support import VERSION_PATTERN
 
-from package_notices import GUI_FONT_NOTICES, file_sha256
+from package_notices import FONT_NOTICE_DIRECTORY, GUI_FONT_NOTICES, file_sha256
 
 
 TARGET = "aarch64-apple-darwin"
@@ -199,7 +199,7 @@ def build_package(source, output, identifier, build_number, *, target_dir=None, 
         font_notices = resources / "font-notices"
         font_notices.mkdir(parents=True)
         for relative in GUI_FONT_NOTICES:
-            original = source / "crates/pancake-gui" / relative
+            original = source.parent / FONT_NOTICE_DIRECTORY / relative.name
             staged = font_notices / relative.name
             shutil.copyfile(original, staged)
             if file_sha256(staged) != file_sha256(original):

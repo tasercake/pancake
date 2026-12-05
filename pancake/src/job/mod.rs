@@ -219,6 +219,8 @@ impl StackResult {
 pub enum JobError {
     /// Cancellation won a safe boundary before result publication.
     Cancelled,
+    /// The requested compute device could not be initialized.
+    Runtime(String),
     /// A complete result could not be produced or published.
     Failed(String),
 }
@@ -228,7 +230,7 @@ impl Display for JobError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Cancelled => formatter.write_str("stack cancelled"),
-            Self::Failed(message) => formatter.write_str(message),
+            Self::Failed(message) | Self::Runtime(message) => formatter.write_str(message),
         }
     }
 }
@@ -322,7 +324,7 @@ fn settle<T>(control: &JobControl, outcome: Result<T, JobError>) -> Result<T, Jo
     match &outcome {
         Ok(_) => control.finish(true)?,
         Err(JobError::Cancelled) => control.settle_cancelled()?,
-        Err(JobError::Failed(_)) => control.finish(false)?,
+        Err(_) => control.finish(false)?,
     }
     outcome
 }
@@ -353,8 +355,14 @@ fn execute(
         .ok_or("stack requires a first input")?;
     let first = decode(initial)?;
     control.checkpoint_position(Stage::Prepare, Some(Activity::default()))?;
-    let runtime = choose_runtime(config.settings(), options)?;
     let settings = config.settings();
+    let runtime = choose_runtime(settings, options).map_err(|message| {
+        if settings.device == DevicePreference::Cpu {
+            JobError::Failed(message)
+        } else {
+            JobError::Runtime(message)
+        }
+    })?;
     // Overlap file input with fusion for large, sequential Parfait jobs.
     let read_ahead = settings.method == Method::Parfait
         && settings.slab_size == 0
@@ -370,7 +378,7 @@ fn execute(
             load: async |index| sources.load(index),
         };
         cubecl::future::block_on(stream::process(
-            config.settings(),
+            settings,
             &mut frames,
             first,
             &runtime,

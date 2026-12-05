@@ -35,6 +35,8 @@ const WINDOW: &str = include_str!("workspace.slint");
 
 /// Reports recoverable failures in the actual workspace.
 pub(crate) fn show_error(window: &ComponentInstance, message: &str) {
+    let _reset_retry = window.set_property("retry-cpu-available", false.into());
+    let _reset_details = window.set_property("error-details", SharedString::default().into());
     if let Err(error) = window.set_property("error-message", SharedString::from(message).into()) {
         let _written = writeln!(io::stderr().lock(), "{message}: {error}");
     }

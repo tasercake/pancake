@@ -109,7 +109,7 @@ jobs:
           cargo install wasm-bindgen-cli --version "=$PANCAKE_WASM_BINDGEN_VERSION" \
             --locked --root target/tools
       - run: bash scripts/check.sh web-lint
-      - run: bash scripts/build-web.sh
+      - run: bash scripts/build-web.sh --release
       - name: Verify the Cloudflare Pages bundle
         run: python3 -B scripts/release_web.py target/web
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0

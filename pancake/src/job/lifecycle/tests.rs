@@ -1,6 +1,6 @@
 //! Check control requests at the same boundary observed by a real worker.
 
-use super::{Generation, JobControl, JobState, Stage, Stop};
+use super::{Activity, Generation, JobControl, JobState, Stage, Stop};
 use std::thread;
 use std::time::Duration;
 
@@ -299,4 +299,33 @@ fn last_boundary_observes_cancellation() -> Result<(), String> {
             && snapshot.cancel_acknowledged.is_some(),
         "final boundary did not observe cancellation before publication",
     )
+}
+
+/// A frame can change without alternating the visible lifecycle status or marking paused work.
+/// # Errors
+/// Returns a lifecycle error or an incorrect graphical readout.
+#[test]
+fn workspace_keeps_one_label_across_frame_stages() -> Result<(), String> {
+    let control = JobControl::new(Generation::from_counter(1), 3)?;
+    let position = Some(Activity {
+        frame: Some(1),
+        slab: None,
+    });
+    for stage in [Stage::Decode, Stage::Register, Stage::Fuse] {
+        control
+            .checkpoint_position(stage, position)
+            .map_err(|error| error.to_string())?;
+        let snapshot = control.snapshot()?;
+        if snapshot.workspace_label() != "Stacking…"
+            || snapshot.presentation().get("frame") != Some(&serde_json::json!(1_usize))
+        {
+            return Err("Frame activity must be separate from the stable stack label.".to_owned());
+        }
+    }
+    let _requested = control.pause()?;
+    let snapshot = control.snapshot()?;
+    if snapshot.presentation().get("frame") != Some(&serde_json::Value::Null) {
+        return Err("Pausing work still advertised an active thumbnail.".to_owned());
+    }
+    Ok(())
 }

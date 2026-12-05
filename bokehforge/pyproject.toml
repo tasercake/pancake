@@ -3,7 +3,14 @@ name = "bokehforge"
 version = "0.1.0"
 description = "A measurement-first workbench for sharp focus stacks."
 readme = "README.md"
-license-files = ["notices/llvm/*"]
+license = "GPL-3.0-or-later"
+license-files = [
+  "LICENSE",
+  "notices/MPL-2.0.txt",
+  "notices/llvm/*LICENSE*",
+  "notices/llvm/Support-NOTICE.TXT",
+  "notices/llvm/PROVENANCE.txt",
+]
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "numpy>=2.2,<3",
@@ -68,7 +75,8 @@ cache-keys = [
   { file = "rust-toolchain.toml" },
   { file = ".cargo/config.toml" },
   { file = "rust/**/*.rs" },
-  { file = "notices/llvm/*" },
+  { file = "LICENSE" },
+  { file = "notices/**/*" },
   { file = "src/bokehforge/__init__.py" },
 ]
 

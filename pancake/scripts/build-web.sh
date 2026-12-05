@@ -25,10 +25,17 @@ mkdir -p "$distribution/fonts" "$distribution/examples"
 install -m 644 "$bindings"/{engine.js,engine_bg.wasm,ui.js,ui_bg.wasm} "$distribution/"
 install -m 644 crates/pancake-web/site/{index.html,app.js,worker.js,wiggle-worker.js,style.css,viewer.js,source-previews.js,local-files.js} "$distribution/"
 install -m 644 workspace.json "$distribution/"
-install -m 644 crates/pancake-gui/assets/fonts/{*.ttf,*-OFL.txt} "$distribution/fonts/"
+install -m 644 crates/pancake-gui/assets/fonts/*.ttf "$distribution/fonts/"
+install -m 644 ../bokehforge/src/bokehforge/review/static/fonts/*-OFL.txt "$distribution/fonts/"
 install -m 644 ../assets/pancake-stacker-{icon,wordmark}.png "$distribution/"
 install -m 644 ../assets/quickstart/focus-{far,near}.png "$distribution/examples/"
 install -m 644 ../LICENSE "$distribution/LICENSE.txt"
 install -m 644 vendor/rawler-0.8.0/LICENSE "$distribution/RAWLER-LICENSE.txt"
 install -m 644 crates/pancake-gui/licenses/octicons.txt "$distribution/OCTICONS-LICENSE.txt"
+if [[ ${1:-} == --release ]]; then
+    # Notice collection also reads metadata for the native build-script host.
+    host=$(rustc -vV | sed -n 's/^host: //p')
+    cargo fetch --locked --target wasm32-unknown-unknown --target "$host"
+fi
+python3 -B scripts/release_support.py browser-licenses "$distribution" "$@"
 printf 'Browser distribution written to %s\n' "$distribution"

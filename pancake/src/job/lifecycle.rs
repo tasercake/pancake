@@ -134,8 +134,23 @@ impl JobSnapshot {
     pub fn workspace_label(self) -> String {
         if matches!(self.state, JobState::Completed | JobState::Failed) {
             "Finalizing stack…".to_owned()
+        } else if self.active_frame().is_some() {
+            "Stacking…".to_owned()
         } else {
             self.progress_label()
+        }
+    }
+
+    /// Source currently processing, excluding checkpoints with no active work.
+    #[must_use]
+    pub const fn active_frame(self) -> Option<usize> {
+        if matches!(self.state, JobState::Running)
+            && !self.stop_requested
+            && matches!(self.stage, Stage::Decode | Stage::Register | Stage::Fuse)
+        {
+            self.activity.frame
+        } else {
+            None
         }
     }
 
@@ -159,7 +174,7 @@ impl JobSnapshot {
             "stage": format!("{:?}", self.stage),
             "completed": self.completed,
             "total": self.total,
-            "frame": self.activity.frame,
+            "frame": self.active_frame(),
             "slab": self.activity.slab,
             "pause_acknowledged": self.pause_acknowledged.is_some(),
             "cancel_acknowledged": self.cancel_acknowledged.is_some(),

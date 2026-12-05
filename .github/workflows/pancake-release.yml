@@ -267,7 +267,7 @@ jobs:
             printf 'Expected one CubeCL LLVM link output and one rlib.\n' >&2
             exit 1
           fi
-          llvm_version=$(python -c 'import json; print(json.load(open("notices/llvm/manifest.json"))["wrapper_version"])')
+          llvm_version=$(python -c 'import json; print(json.load(open("../bokehforge/notices/llvm/manifest.json"))["wrapper_version"])')
           archive="$HOME/.cache/tracel/tracel-llvm-${llvm_version}-linux-x64"
           installed="${XDG_DATA_HOME:-$HOME/.local/share}/tracel/tracel-llvm-$llvm_version"
           python -B scripts/package_native_llvm.py --source "$PWD" --release "$release" \

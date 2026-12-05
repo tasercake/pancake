@@ -24,7 +24,7 @@ Select **prerelease** or **stable**, then click **Run workflow**. Actions assign
 
 Every mode also builds the same candidate for the browser and uploads it as the `pancake-browser` Actions artifact.
 
-Release notes start with a download table for the three platforms and a checksum link. The changelog links the complete set of included changes. Copilot adds focused highlights and recommends a version bump. The workflow reserves a new tag, continues an open release-candidate series, and uses a minor bump for breaking changes during initial `0.x` development. Git and conventional commit markers provide the fallback when Copilot is unavailable. Any change that failed verification stops publication.
+Release notes start with downloads, matching source, and checksums. The changelog links the complete set of included changes. Copilot adds focused highlights and recommends a version bump. The workflow reserves a new tag, continues an open release-candidate series, and uses a minor bump for breaking changes during initial `0.x` development. Git and conventional commit markers provide the fallback when Copilot is unavailable. Any change that failed verification stops publication.
 
 If publication is interrupted after the draft is staged, use **Re-run failed jobs** on the same Actions run to reuse its checked artifacts and tag. The publisher verifies asset checksums before making the draft public.
 
@@ -35,6 +35,20 @@ gh workflow run pancake-release.yml --ref main -f mode=build-only
 gh workflow run pancake-release.yml --ref main -f mode=prerelease
 gh workflow run pancake-release.yml --ref main -f mode=stable
 ```
+
+## Corresponding source
+
+Use the **Source archive** next to the desktop downloads, or **File → Source and licenses** in the browser app. The archive is pinned to the build commit and includes the patched crates and build scripts. From its `pancake/` directory, download the exact registry sources named by its lockfile.
+
+```sh
+cargo vendor --locked registry-sources
+```
+
+Follow the [desktop and browser build instructions](../DEVELOPING.md) from that same source tree. For matching release builds, use the [release workflow](../../.github/workflows/pancake-release.yml). Native builds embed [LLVM source at the pinned commit](https://github.com/llvm/llvm-project/tree/ea7d852a70e8bdfaf601d6626a760f9771b2c4b4) using [Tracel's 23.1.0-4 build scripts](https://github.com/tracel-ai/tracel-llvm/tree/v23.1.0-4). The macOS job also builds [Zstandard 1.5.7](https://github.com/meta/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz). The release workflow and [LLVM manifest](../../bokehforge/notices/llvm/manifest.json) record the pins.
+
+The combined Slint desktop build uses Slint's GPLv3 grant. Include the packaged notices when sharing binaries and keep the source links beside each download. To prepare a static browser bundle for distribution, use `bash scripts/build-web.sh --release` from the committed source tree.
+
+[v0.1.0](https://github.com/tasercake/pancake/releases/tag/v0.1.0) and [v0.2.0](https://github.com/tasercake/pancake/releases/tag/v0.2.0) used Rawler under LGPL 2.1. To rebuild with a modified Rawler, use the matching release source and locked registry sources. For v0.2.0, edit `pancake/vendor/rawler-0.8.0/` and rerun the release build. For v0.1.0, make a writable copy of [Rawler 0.8.0](https://static.crates.io/crates/rawler/rawler-0.8.0.crate) and point the `[patch.crates-io]` table in `pancake/Cargo.toml` at it before rebuilding. Cargo updates the lockfile for that local substitution.
 
 ## Host the browser app on Cloudflare Pages
 

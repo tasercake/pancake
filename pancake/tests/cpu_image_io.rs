@@ -56,6 +56,48 @@ fn require(condition: bool, diagnostic: &str) -> TestResult {
     }
 }
 
+/// Display decoding respects JPEG orientation, physical dimensions, and original code values.
+/// # Errors
+/// Returns a file, codec, raster geometry, or sample mismatch.
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn file_preview_matches_the_oriented_jpeg() -> TestResult {
+    use image::codecs::jpeg::JpegEncoder;
+    use pancake::preview::{Quality, Raster};
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("oriented.JPG");
+    let mut encoder = JpegEncoder::new_with_quality(File::create(&path)?, 94);
+    encoder.set_exif_metadata(vec![
+        0x49, 0x49, 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
+    ])?;
+    let raw = (0_u8..=255).cycle().take(53 * 73 * 3).collect::<Vec<_>>();
+    encoder.write_image(&raw, 53, 73, ExtendedColorType::Rgb8)?;
+    let image = decode(&path)?;
+    for extent in [[33, 24], [1200, 1000]] {
+        let (display, axes) = Raster::source(&path, extent)?;
+        let reference = Raster::sample(&image, Quality::Viewport(extent))?;
+        if axes != [73, 53]
+            || display.size != reference.size
+            || display
+                .pixels
+                .iter()
+                .zip(&reference.pixels)
+                .any(|(actual, expected)| {
+                    actual
+                        .iter()
+                        .zip(expected)
+                        .any(|(&a, &b)| a.abs_diff(b) > 1)
+                })
+        {
+            return Err(
+                format!("JPEG viewer preview changed the oriented image at {extent:?}.").into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Byte-backed inputs preserve the same orientation, ICC and working samples as file inputs.
 ///
 /// # Errors

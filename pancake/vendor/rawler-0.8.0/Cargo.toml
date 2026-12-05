@@ -32,7 +32,7 @@ keywords = [
     "raw",
 ]
 categories = ["multimedia::images"]
-license = "LGPL-2.1"
+license = "GPL-3.0-only"
 repository = "https://github.com/dnglab/dnglab"
 resolver = "2"
 

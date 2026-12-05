@@ -8,9 +8,10 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZipFile
 
-from package_notices import file_sha256, stage_notices
-from release_support import debian_version, main, package_windows, release_version, smoke_stack
+from package_notices import FONT_NOTICE_DIRECTORY, LLVM_NOTICE_DIRECTORY, file_sha256, stage_notices
+from release_support import browser_licenses, debian_version, main, package_windows, release_version, smoke_stack
 from test_package_linux import FONT_LICENSES, _workspace
 
 
@@ -85,9 +86,10 @@ class ReleaseSupportTests(unittest.TestCase):
             source, _ = _workspace(root)
             with (source / "Cargo.toml").open("a") as manifest:
                 manifest.write('\n[features]\nfixture = []\n')
-            blake3 = source / "notices/llvm/BLAKE3-LICENSE"
-            blake3.write_text("Fixture BLAKE3 license.\n")
-            subprocess.run(["git", "add", "--", blake3], cwd=source, check=True)
+            llvm = root / LLVM_NOTICE_DIRECTORY
+            (llvm / "BLAKE3-LICENSE").write_text("Fixture BLAKE3 license.\n")
+            (llvm / "Support-NOTICE.TXT").write_text("Fixture LLVM support notice.\n")
+            subprocess.run(["git", "add", "--", llvm], cwd=source, check=True)
             subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=test@localhost",
                             "commit", "-qam", "Declare fixture feature"], cwd=source, check=True)
             payload = root / "payload"
@@ -104,7 +106,34 @@ class ReleaseSupportTests(unittest.TestCase):
                 relative = f"pancake-gui-0.1.0/assets/fonts/{name}"
                 self.assertIn(relative, {item["file"] for item in gui["notices"]})
                 self.assertEqual((payload / "dependency-notices" / relative).read_bytes(),
-                                 (source / "crates/gui/assets/fonts" / name).read_bytes())
+                                 (root / FONT_NOTICE_DIRECTORY / name).read_bytes())
+
+    def test_browser_source_page_and_archive_use_the_same_locked_build(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, revision = _workspace(root)
+            site = root / "web"
+            site.mkdir()
+            args = ("pancake-cli", "pancake-gui")
+            with (patch("release_support.SOURCE", source), patch("release_support.WEB_ROOTS", args),
+                  patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/repo"})):
+                browser_licenses(site, True)
+                page = (site / "source.html").read_text()
+                self.assertIn(f"https://github.com/owner/repo/archive/{revision}.tar.gz", page)
+                self.assertIn('href="dependency-notices.zip"', page)
+                archive = site / "dependency-notices.zip"
+                with ZipFile(archive) as bundle:
+                    inventory = json.loads(bundle.read("dependency-notices/inventory.json"))
+                    self.assertEqual(inventory["source_commit"], revision)
+                    self.assertEqual(inventory["target"], "wasm32-unknown-unknown")
+                    self.assertEqual(bundle.read("dependency-notices/pancake-0.1.0/LICENSE"),
+                                     (root / "LICENSE").read_bytes())
+                first = archive.read_bytes()
+                browser_licenses(site, True)
+                self.assertEqual(archive.read_bytes(), first)
+                browser_licenses(site, False)
+                self.assertFalse(archive.exists())
+                self.assertNotIn('href="dependency-notices.zip"', (site / "source.html").read_text())
 
     def test_notice_staging_rejects_an_uncommitted_project_license(self):
         with tempfile.TemporaryDirectory() as temporary:

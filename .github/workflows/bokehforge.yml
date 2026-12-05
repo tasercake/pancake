@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - bokehforge/**
+      - LICENSE
       - .github/workflows/bokehforge.yml
 
 permissions:
@@ -74,7 +75,11 @@ jobs:
               libraries = subprocess.check_output(["ldd", _rust.__file__], text=True)
               for name in ("libLLVM", "libcuda.so", "libnvrtc", "libonnxruntime"):
                   assert name not in libraries, libraries
-          license_files = {file.name for file in distribution("bokehforge").files
+          package = distribution("bokehforge")
+          assert package.metadata["License-Expression"] == "GPL-3.0-or-later"
+          project_license = next(file for file in package.files if file.parts[-2:] == ("licenses", "LICENSE"))
+          assert package.locate_file(project_license).read_bytes() == Path("../LICENSE").read_bytes()
+          license_files = {file.name for file in package.files
                            if file.parent.name == "llvm" and "licenses" in file.parts}
           assert {"LICENSE.TXT", "BLAKE3-LICENSE", "Support-NOTICE.TXT", "PROVENANCE.txt"} <= license_files
           assert files("bokehforge").joinpath("heatmaps.html").is_file()

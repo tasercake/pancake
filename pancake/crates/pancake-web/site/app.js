@@ -1,10 +1,10 @@
 import { filesFromDrop, filesInFolders, loadFolders, openFolderHistory, plainFiles, saveFolders } from "./local-files.js";
 import { createSourcePreviews, makePicture, release } from "./source-previews.js";
-import { coversViewport, createViewer } from "./viewer.js";
+import { coversViewport, createViewer, validLivePreview } from "./viewer.js";
 import contract from "./workspace.json" with { type: "json" };
 import initUi, {
     SourceSelection, accent as normalizeAccent, accent_colors,
-    actions, confirmation, integer, live_action, neighboring_sources, source_step,
+    actions, confirmation, elapsed_label, follow_start, integer, live_action, neighboring_sources, source_step,
     sponsor_next, thumbnail_band,
 } from "./ui.js";
 
@@ -41,6 +41,7 @@ let selectedSource = null;
 let selectedResult = null;
 let resultPreview = null;
 let thumbnailFrames = new Set();
+const stripPresses = new Set();
 let compare = false;
 let comparePending = false;
 let resultView = "stack";
@@ -56,6 +57,7 @@ let operation = null;
 let sourceOrder = null;
 let ready = false;
 let deviceStatus = "Preparing WebGPU";
+let sponsorAvailable = false;
 let downloadUrl = null;
 let transition = null;
 let contextFrame = null;
@@ -118,8 +120,12 @@ function status(message) {
     statusLine.title = message;
 }
 
-function showError(message) {
+function showError(message, details = "", canRetry = false) {
     byId("error").textContent = message;
+    byId("error-details").textContent = details;
+    byId("error-diagnostics").open = false;
+    byId("error-diagnostics").hidden = !details;
+    byId("retry-device").hidden = !canRetry;
     byId("error-panel").hidden = !message;
 }
 
@@ -136,15 +142,18 @@ function updateControls() {
         settings.elements[field].disabled = !controls.edit;
     }
     byId("export").disabled = !controls.export;
-    for (const id of zoomControls) byId(id).disabled = !hasImage;
+    for (const id of zoomControls) byId(id).disabled = !hasImage || (id !== "zoom-fit" && viewer.fitOnly());
     byId("output-depth").disabled = !hasBitDepth(byId("output-format").value);
     byId("compare-view").disabled = !controls.compare || comparePending;
     resultViews.hidden = !controls.result_views || compare;
     byId("compare-view").setAttribute("aria-pressed", String(compare));
     byId("start").disabled = !controls.start || !ready;
+    byId("start").classList.toggle("primary", !liveView?.result);
+    byId("sponsor-notice").hidden = !sponsorAvailable || working() || Boolean(liveView?.result);
     byId("job-controls").hidden = !job;
     byId("workspace").toggleAttribute("data-stacking", Boolean(job));
     byId("stack-progress").hidden = !job;
+    byId("elapsed-time").hidden = !job;
     byId("pause").disabled = !job?.snapshot?.can_pause;
     byId("resume").disabled = !job?.snapshot?.can_resume;
     byId("resume").hidden = !job?.snapshot?.can_resume;
@@ -164,42 +173,86 @@ function updateControls() {
 }
 
 function updateLiveControls() {
-    byId("live-controls").hidden = !liveView;
+    byId("live-controls").hidden = !liveView && frames.length === 0 && !selectedResult;
     const action = liveView ? live_action(liveView.mode, viewer.hasLive(), Boolean(liveView.result)) : "wait";
     byId("hold-preview").hidden = action !== "hold";
-    byId("back-to-live").hidden = action !== "follow" && action !== "finish";
-    if (!liveView) return;
-    const { mode, pinnedLabel, shown } = liveView;
-    const message = mode === "inspect" ? pinnedLabel : mode === "hold"
-        ? `Held · ${shown}` : viewer.hasLive() ? shown : contract.labels.waiting_preview;
-    byId("live-caption").textContent = message;
+    const back = byId("back-to-live");
+    back.hidden = action !== "follow" && action !== "finish";
+    back.textContent = action === "finish" ? contract.labels.show_finished_stack : contract.labels.back_to_live;
+    back.classList.toggle("primary", action === "finish");
+    const caption = byId("live-caption");
+    let message;
+    if (liveView) {
+        const { mode, pinnedLabel, shown } = liveView;
+        message = mode === "inspect" ? pinnedLabel : mode === "hold"
+            ? `Held · ${shown}` : viewer.hasLive() ? shown : contract.labels.waiting_preview;
+        if (viewer.fitOnly()) message += ` · ${contract.labels.fit_only}`;
+    } else {
+        message = selectedSource ? `Source · ${selectedSource.file.name}`
+            : selectedResult ? `${selectedResult.method} stack` : "";
+    }
+    caption.textContent = message;
+    caption.title = message;
+}
+
+function tileFor(frame) {
+    return frame && frameList.querySelector(`[data-frame="${frame.id}"]`);
+}
+
+function revealTile(tile) {
+    if (!tile) return;
+    const strip = frameList.getBoundingClientRect();
+    const bounds = tile.getBoundingClientRect();
+    if (bounds.left < strip.left) frameList.scrollLeft += bounds.left - strip.left;
+    else if (bounds.right > strip.right) frameList.scrollLeft += bounds.right - strip.right;
+}
+
+function filmstripExtent() {
+    const stride = contract.layout.filmstrip_tile_width + 2 * contract.layout.filmstrip_half_gap;
+    return { stride, visible: Math.ceil(frameList.clientWidth / stride) + 1 };
+}
+
+function workingStart(visible) {
+    return follow_start(frames.indexOf(activeFrame), visible);
+}
+
+function followWorkingFrame() {
+    if (!activeFrame || liveView?.mode !== "follow" || stripPresses.size || frameList.matches(":hover")) return;
+    const { visible } = filmstripExtent();
+    const first = workingStart(visible);
+    const target = frames.indexOf(activeFrame);
+    const ready = frames.slice(first, target + 1).every(frame => frame.thumbnail || frame.thumbnailFailed);
+    if (ready) revealTile(tileFor(activeFrame));
 }
 
 function updateActiveFrame() {
-    const next = frames[job?.snapshot?.frame] ?? null;
+    const snapshot = job?.snapshot;
+    const next = snapshot?.state === "Running" ? frames[snapshot.frame] ?? null : null;
+    const readout = byId("working-source");
+    readout.hidden = !next;
     if (next === activeFrame) return;
+    if (next) {
+        const label = `Frame ${snapshot.frame + 1} · ${next.file.name}`;
+        readout.textContent = label;
+        readout.title = label;
+    }
     for (const frame of [activeFrame, next]) {
-        if (!frame) continue;
-        const tile = frameList.querySelector(`[data-frame="${frame.id}"]`);
+        const tile = tileFor(frame);
         if (!tile) continue;
         const working = frame === next;
         tile.dataset.active = String(working);
         tile.querySelector(".frame-activity").hidden = !working;
         tile.setAttribute("aria-label", working ? `${tile.dataset.label}, working` : tile.dataset.label);
-        if (working && liveView?.mode === "follow") {
-            const strip = frameList.getBoundingClientRect();
-            const bounds = tile.getBoundingClientRect();
-            if (bounds.left < strip.left) frameList.scrollLeft += bounds.left - strip.left;
-            else if (bounds.right > strip.right) frameList.scrollLeft += bounds.right - strip.right;
-        }
     }
     activeFrame = next;
+    syncThumbnailBand();
+    followWorkingFrame();
 }
 
 function showLiveComposite() {
     if (liveView?.mode !== "follow" || !liveView.latest) return;
     const frame = liveView.latest;
-    if (!coversViewport(frame.geometry, [frame.previewWidth, frame.previewHeight], viewer.viewport())) {
+    if (!validLivePreview(frame.geometry, frame.previewWidth, frame.previewHeight)) {
         updateLiveControls();
         return;
     }
@@ -240,17 +293,21 @@ function makeButton(label) {
 
 function syncThumbnailBand() {
     if (!frameList.clientWidth) return;
-    const stride = contract.layout.filmstrip_tile_width + 2 * contract.layout.filmstrip_half_gap;
+    const { stride, visible } = filmstripExtent();
     const first = Math.floor(frameList.scrollLeft / stride);
-    const visible = Math.ceil(frameList.clientWidth / stride) + 1;
     const [start, end] = thumbnail_band(first, frames.length, visible);
     const next = new Set(frames.slice(start, end));
+    if (activeFrame) {
+        const [workingFirst, workingEnd] = thumbnail_band(workingStart(visible), frames.length, visible);
+        for (const frame of frames.slice(workingFirst, workingEnd)) next.add(frame);
+    }
     const dropped = [];
     for (const frame of thumbnailFrames) {
         if (next.has(frame)) continue;
         dropped.push(frame.id);
         release(frame.thumbnail);
         frame.thumbnail = null;
+        frame.thumbnailFailed = false;
         renderThumbnail(frame);
     }
     if (dropped.length) worker.postMessage({ type: "drop-thumbnails", ids: dropped });
@@ -262,12 +319,17 @@ function syncThumbnailBand() {
 
 frameList.addEventListener("scroll", syncThumbnailBand, { passive: true });
 new ResizeObserver(syncThumbnailBand).observe(frameList);
+frameList.addEventListener("pointerleave", followWorkingFrame);
+frameList.addEventListener("pointerdown", event => stripPresses.add(event.pointerId));
+for (const type of ["pointerup", "pointercancel"]) {
+    window.addEventListener(type, event => stripPresses.delete(event.pointerId));
+}
 
 function renderThumbnail(frame) {
     const tile = frameList.querySelector(`[data-frame="${frame.id}"] .frame-photo`);
     if (!tile) return;
     if (!frame.thumbnail) {
-        tile.textContent = contract.labels.no_preview;
+        tile.textContent = frame.thumbnailFailed ? contract.labels.no_preview : contract.labels.loading_thumbnail;
         return;
     }
     const image = new Image();
@@ -292,7 +354,7 @@ function renderSources() {
         button.setAttribute("aria-label", button.dataset.label);
         const photo = document.createElement("span");
         photo.className = "frame-photo";
-        photo.textContent = contract.labels.no_preview;
+        photo.textContent = contract.labels.loading_thumbnail;
         const number = document.createElement("span");
         number.className = "frame-number";
         number.textContent = String(index + 1).padStart(3, "0");
@@ -410,7 +472,7 @@ function selectSource(frame, modifiers, inspect = true) {
     sourcePreviews.prefetch(index < 0 ? [] : Array.from(neighboring_sources(index, frames.length), neighbor => frames[neighbor].file));
     renderSelections();
     updateControls();
-    frameList.querySelector(`[data-frame="${frame?.id}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    revealTile(tileFor(frame));
 }
 
 function selectResult(result, inspect = true) {
@@ -931,6 +993,9 @@ function renderJobStatus(snapshot) {
     bar.max = snapshot.total ?? frames.length;
     bar.value = snapshot.completed ?? 0;
     byId("blend-count").textContent = snapshot.blend_count ?? "";
+    const elapsed = elapsed_label(Math.floor((performance.now() - job.started) / 1000));
+    byId("elapsed-time").textContent = elapsed;
+    byId("elapsed-time").setAttribute("aria-label", `Elapsed ${elapsed}`);
     updateActiveFrame();
     updateControls();
 }
@@ -961,7 +1026,7 @@ settings.addEventListener("submit", (event) => {
         previousSource: selectedSource, previousResult: selectedResult,
     };
     job = {
-        id: ++sequence, firstFile: frames[0].file,
+        id: ++sequence, firstFile: frames[0].file, started: performance.now(),
         method: settings.elements.method.selectedOptions[0].textContent,
         sourceHandles: frames.map(frame => frame.handle).filter(Boolean),
     };
@@ -984,6 +1049,7 @@ byId("back-to-live").addEventListener("click", () => {
         if (liveView.latest) showLiveComposite();
         else if (liveView.previousResult) selectResult(liveView.previousResult, false);
         else if (liveView.previousSource) selectSource(liveView.previousSource, undefined, false);
+        followWorkingFrame();
         updateLiveControls();
     }
     byId(byId("hold-preview").hidden ? "viewer" : "hold-preview").focus();
@@ -1114,6 +1180,22 @@ function finishPublication(current, error) {
 }
 
 byId("dismiss").addEventListener("click", () => showError(""));
+byId("retry-device").addEventListener("click", () => {
+    showError("");
+    setDevice("pending", "Preparing WebGPU");
+    status(deviceStatus);
+    worker.postMessage({ type: "retry-device" });
+});
+byId("sponsor-notice").addEventListener("click", () => {
+    closePopup(false);
+    sponsorOptOut.checked = false;
+    byId("sponsor-error").hidden = true;
+    sponsorDialog.showModal();
+});
+sponsorDialog.addEventListener("close", () => {
+    sponsorAvailable = false;
+    updateControls();
+});
 
 function saveSponsorOptOut(event) {
     if (!sponsorOptOut.checked) return;
@@ -1144,10 +1226,8 @@ function recordSponsorCompletion() {
         const next = sponsor_next(localStorage.getItem(sponsorPromptKey) ?? "0", contract.sponsor.threshold);
         localStorage.setItem(sponsorPromptKey, String(next));
         if (next === 0 && localStorage.getItem(sponsorOptOutKey) === null) {
-            closePopup(false);
-            sponsorOptOut.checked = false;
-            byId("sponsor-error").hidden = true;
-            sponsorDialog.showModal();
+            sponsorAvailable = true;
+            updateControls();
         }
     } catch { /* Skip the request when browser storage is unavailable. */ }
 }
@@ -1215,15 +1295,18 @@ worker.addEventListener("message", ({ data }) => {
         case "unavailable":
             setDevice("unavailable", "WebGPU unavailable");
             status(deviceStatus);
-            showError(message);
+            showError("Pancake couldn’t start WebGPU. Retry here or open Pancake in a WebGPU-capable browser.", message, true);
             updateControls();
             break;
-        case "thumbnail": {
+        case "thumbnail":
+        case "thumbnail-error": {
             const frame = frames.find((entry) => entry.id === id);
             if (thumbnailFrames.has(frame)) {
                 release(frame.thumbnail);
-                frame.thumbnail = { ...makePicture(data, frame.file.name), file: frame.file };
+                frame.thumbnailFailed = type === "thumbnail-error";
+                frame.thumbnail = frame.thumbnailFailed ? null : { ...makePicture(data, frame.file.name), file: frame.file };
                 renderThumbnail(frame);
+                followWorkingFrame();
             }
             break;
         }

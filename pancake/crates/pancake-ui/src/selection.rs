@@ -133,6 +133,17 @@ pub fn neighboring_sources(index: usize, count: usize) -> Vec<usize> {
         .collect()
 }
 
+/// First thumbnail needed to reveal a working source with its recent neighbors.
+#[cfg_attr(target_family = "wasm", wasm_bindgen)]
+#[must_use]
+#[expect(
+    clippy::missing_const_for_fn,
+    reason = "This signature is also exposed through wasm-bindgen"
+)]
+pub fn follow_start(frame: usize, visible: usize) -> usize {
+    frame.saturating_sub(visible.saturating_sub(2))
+}
+
 /// Half-open thumbnail band around the visible filmstrip, coalesced by group.
 #[must_use]
 pub fn thumbnail_band(first: usize, count: usize, visible: usize) -> std::ops::Range<usize> {

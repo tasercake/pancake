@@ -7,8 +7,8 @@ use crate::result_view::byte;
 use super::buffers::{ImageShape, read_image};
 use super::resize::axis_pass;
 
-/// Longest edge of the display raster, keeping one RGBA payload at most 1 MiB.
-const EDGE: usize = 512;
+/// Longest live edge, keeping one RGBA payload at most 6.25 MiB.
+const EDGE: usize = 1280;
 
 /// Packed display pixels with the same aspect as the registered canvas.
 #[derive(Debug)]

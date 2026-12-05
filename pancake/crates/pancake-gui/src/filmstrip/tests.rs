@@ -28,21 +28,29 @@ fn visible_band_is_bounded_and_contains_the_first_visible_frame() -> Result<(), 
     Ok(())
 }
 
-/// The decode thread consumes only the latest request after rapid navigation.
+/// Moving the strip must keep a valid in-flight decode, and replacing files revokes it.
 /// # Errors
 /// Returns synchronization or stale-queue errors.
 #[test]
-fn pending_requests_coalesce_and_cancel_without_reusing_an_ordinal() -> Result<(), &'static str> {
+fn movement_preserves_an_in_flight_decode_for_the_current_catalog() -> Result<(), &'static str> {
     let mailbox = Mailbox::default();
-    mailbox.submit(vec![(0, PathBuf::from("replaced.tif"))])?;
-    let prior = mailbox.revision();
-    mailbox.submit(vec![(0, PathBuf::from("current.tif"))])?;
-    let next = mailbox.receive().ok_or("No new filmstrip request.")?;
-    if next.revision == prior || next.frames != [(0, PathBuf::from("current.tif"))] {
-        return Err("The stale source with a reused ordinal was retained.");
+    mailbox.submit([0..4, 8..12], vec![(3, PathBuf::from("frame3.tif"))])?;
+    let current = mailbox.receive().ok_or("No initial filmstrip request.")?;
+    mailbox.submit([2..6, 10..15], vec![(10, PathBuf::from("frame10.tif"))])?;
+    if !mailbox.accepts(current.revision, 3) || mailbox.accepts(current.revision, 0) {
+        return Err("Moving the strip rejected a useful thumbnail or accepted an evicted one.");
+    }
+    let next = mailbox.receive().ok_or("No current filmstrip request.")?;
+    if next.ordinal != 10 || next.revision != current.revision {
+        return Err("Scrolling must keep the source catalog and prioritize the new band.");
+    }
+    mailbox.reset()?;
+    mailbox.submit([0..4, 0..0], vec![(3, PathBuf::from("replacement.tif"))])?;
+    if mailbox.accepts(current.revision, 3) {
+        return Err("A thumbnail from a replaced catalog was accepted for a reused ordinal.");
     }
     mailbox.close();
-    if mailbox.receive().is_some() || mailbox.revision() == next.revision {
+    if mailbox.receive().is_some() {
         return Err("Closing a filmstrip must invalidate undelivered work.");
     }
     Ok(())

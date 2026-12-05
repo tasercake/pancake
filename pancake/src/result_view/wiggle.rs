@@ -2,10 +2,10 @@
 
 #[cfg(not(target_family = "wasm"))]
 use rayon::prelude::*;
-use std::f32::consts::TAU;
 
-use super::fill::{self, Projected};
-use super::{DEPTH_MAX, Scene, byte, coord};
+use super::fill::{self, Projected, Reference};
+use super::orbit::{Orbit, Plane};
+use super::{Scene, byte, coord};
 
 /// Bound the number of floating-point accumulators in one output stripe.
 const STRIPE_PIXELS: usize = 512 * 1024;
@@ -24,7 +24,7 @@ pub struct Wiggle {
     turn: f32,
     /// Displacement across the full depth range, relative to the long edge.
     magnitude: f32,
-    /// Depth plane that stays fixed.
+    /// Depth of the point held at the frame center.
     pivot: f32,
 }
 
@@ -60,8 +60,8 @@ impl Scene {
             return Ok(output);
         }
 
-        let [width, height] = self.size;
-        let motion = Motion::new(view, width.max(height), self.depth_range);
+        let [width, _] = self.size;
+        let motion = Motion::new(view, self.size, self.depth_range);
         let stripe_rows = STRIPE_PIXELS.div_ceil(width);
         let stripe_pixels = stripe_rows.saturating_mul(width);
         let mut projected = Vec::new();
@@ -90,12 +90,32 @@ impl Scene {
         }
 
         fill::disocclusions(&mut projected, self.size)?;
-        output.extend(
-            projected
-                .into_iter()
-                .zip(&self.colors)
-                .map(|(sample, &original)| sample.color().unwrap_or(original)),
-        );
+        let reference = Reference::new(self.size, &self.colors, &self.depth);
+        output.resize(self.colors.len(), [0; 4]);
+        fill::for_rows(&mut output, width, |(y, row)| {
+            let start = y.saturating_mul(width);
+            let end = start.saturating_add(width);
+            if let (Some(samples), Some(colors)) =
+                (projected.get(start..end), self.colors.get(start..end))
+            {
+                for (x, ((pixel, sample), &original)) in
+                    row.iter_mut().zip(samples).zip(colors).enumerate()
+                {
+                    *pixel = sample
+                        .reconstruction()
+                        .and_then(|depth| {
+                            let source = motion
+                                .orbit
+                                .unproject([coord(x), coord(y)], motion.orbit.plane(depth));
+                            self.backdrop
+                                .color(reference, source, depth)
+                                .map(|color| sample.composite(color))
+                        })
+                        .or_else(|| sample.color())
+                        .unwrap_or(original);
+                }
+            }
+        });
         Ok(output)
     }
 
@@ -109,10 +129,8 @@ impl Scene {
             .checked_div(width)
             .ok_or("Wiggle canvas has no columns.")?;
         let bottom = top.saturating_add(rows);
-        let first = top.saturating_add_signed(motion.y_max.saturating_neg());
-        let end = bottom
-            .saturating_add_signed(motion.y_min.saturating_neg())
-            .min(height);
+        let first = top.saturating_sub(motion.margin);
+        let end = bottom.saturating_add(motion.margin).min(height);
         let mut sums = Vec::new();
         sums.try_reserve_exact(output.len())
             .map_err(|error| error.to_string())?;
@@ -125,13 +143,15 @@ impl Scene {
             .skip(first)
             .take(end.saturating_sub(first));
         for (y, (depths, colors)) in rows {
+            let y = coord(y);
             for (x, (&depth, &color)) in depths.iter().zip(colors).enumerate() {
-                if let Some(&[dx, dy]) = motion
-                    .steps
+                if let Some(&plane) = motion
+                    .planes
                     .get(usize::from(depth.saturating_sub(motion.first_depth)))
                 {
-                    let xs = dx.taps(x);
-                    for (ty, wy) in dy.taps(y).into_iter().flatten() {
+                    let [tx, ty] = motion.orbit.project([coord(x), y], plane);
+                    let xs = Taps::new(tx).samples();
+                    for (ty, wy) in Taps::new(ty).samples().into_iter().flatten() {
                         let Some(row) = ty.checked_sub(top).and_then(|dy| {
                             let begin = dy.saturating_mul(width);
                             sums.get_mut(begin..begin.saturating_add(width))
@@ -154,77 +174,65 @@ impl Scene {
     }
 }
 
-/// Motion taps for each quantized depth, shared by the output stripes.
+/// The camera and compact transform table shared by the output stripes.
 struct Motion {
-    /// Horizontal and vertical taps indexed by depth code.
-    steps: Vec<[Shift; 2]>,
-    /// Depth code at the start of the displacement table.
+    /// Perspective projection at this animation phase.
+    orbit: Orbit,
+    /// Per-depth coefficients for the current pose.
+    planes: Vec<Plane>,
+    /// Depth code at the start of the table.
     first_depth: u16,
-    /// Minimum projected row offset.
-    y_min: isize,
-    /// Maximum projected row offset, including the second interpolation tap.
-    y_max: isize,
+    /// Conservative source-row search margin for every output stripe.
+    margin: usize,
 }
 
 impl Motion {
-    /// Precompute frame displacement so every native sample uses the same orbit.
-    fn new(view: Wiggle, edge: usize, [near, far]: [u16; 2]) -> Self {
-        let (sine, cosine) = (view.turn * TAU).sin_cos();
-        let amplitude = view.magnitude * coord(edge);
-        let amount = |depth| (f32::from(depth) / f32::from(DEPTH_MAX) - view.pivot) * amplitude;
-        let first = Shift::new(amount(near) * sine).whole;
-        let last = Shift::new(amount(far) * sine).whole;
-        let steps = (near..=far)
-            .map(|depth| {
-                let shift = amount(depth);
-                [Shift::new(shift * cosine), Shift::new(shift * sine)]
-            })
-            .collect();
+    /// Prepare the pose and its transform for every occupied depth code.
+    fn new(view: Wiggle, size: [usize; 2], [near, far]: [u16; 2]) -> Self {
+        let orbit = Orbit::new(size, view.turn, view.magnitude, view.pivot);
+        let margin = orbit.row_margin(orbit.plane(near), orbit.plane(far));
+        let planes = (near..=far).map(|depth| orbit.plane(depth)).collect();
         Self {
-            steps,
+            orbit,
+            planes,
             first_depth: near,
-            y_min: isize::from(first.min(last)),
-            y_max: isize::from(first.max(last)).saturating_add(1),
+            margin,
         }
     }
 }
 
-/// One axis of a subpixel displacement.
-#[derive(Clone, Copy)]
-struct Shift {
-    /// Integer offset of the first tap.
-    whole: i16,
+/// Two subpixel taps on one axis of the projection.
+struct Taps {
+    /// Integer coordinate of the first tap.
+    whole: i32,
     /// Coverage of the second tap.
     fraction: f32,
 }
 
-impl Shift {
-    /// Decompose a finite displacement into two linear interpolation taps.
+impl Taps {
+    /// Decompose one finite destination coordinate into two linear taps.
     #[expect(
         clippy::as_conversions,
-        reason = "Convert the floor of a fractional displacement to a signed tap offset"
-    )]
-    #[expect(
         clippy::cast_possible_truncation,
-        reason = "A legal displacement is bounded to a tenth of the image extent"
+        reason = "The image extent and bounded perspective keep coordinates well within i32"
     )]
-    fn new(amount: f32) -> Self {
-        let integer = amount.floor();
+    fn new(coordinate: f32) -> Self {
+        let integer = coordinate.floor();
         Self {
-            whole: integer as i16,
-            fraction: amount - integer,
+            whole: integer as i32,
+            fraction: coordinate - integer,
         }
     }
 
-    /// Skip zero-weight taps and coordinates that left the lower image edge.
+    /// Skip zero-weight taps and coordinates outside the lower image edge.
     #[inline]
-    fn taps(self, source: usize) -> [Option<(usize, f32)>; 2] {
-        let lower = source
-            .checked_add_signed(isize::from(self.whole))
+    fn samples(self) -> [Option<(usize, f32)>; 2] {
+        let lower = usize::try_from(self.whole)
+            .ok()
             .map(|pixel| (pixel, 1.0 - self.fraction));
         let upper = if self.fraction > f32::EPSILON {
-            source
-                .checked_add_signed(isize::from(self.whole).saturating_add(1))
+            usize::try_from(self.whole.saturating_add(1))
+                .ok()
                 .map(|pixel| (pixel, self.fraction))
         } else {
             None
@@ -234,7 +242,7 @@ impl Shift {
 }
 
 /// Accumulate coverage and color for the nearest surface reaching one pixel.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Splat {
     /// Weighted red, green and blue in display code values.
     channels: [f32; 3],
@@ -242,6 +250,19 @@ struct Splat {
     weight: f32,
     /// Nearest contributing depth code.
     depth: u16,
+    /// First rear surface, or a sentinel exceeding every valid depth.
+    rear: u16,
+}
+
+impl Default for Splat {
+    fn default() -> Self {
+        Self {
+            channels: [0.0; 3],
+            weight: 0.0,
+            depth: u16::MAX,
+            rear: u16::MAX,
+        }
+    }
 }
 
 impl Splat {
@@ -252,14 +273,17 @@ impl Splat {
         reason = "Separate operations let generic CPU builds avoid software FMA on every projection tap"
     )]
     fn add(&mut self, [r, g, b, _]: [u8; 4], depth: u16, weight: f32) {
-        if weight < MIN_COVERAGE
-            || (self.weight > 0.0 && depth.saturating_sub(self.depth) > LAYER_TOLERANCE)
-        {
+        if weight < MIN_COVERAGE {
             return;
         }
-        if self.weight <= 0.0 || self.depth.saturating_sub(depth) > LAYER_TOLERANCE {
+        if self.weight > 0.0 && depth.saturating_sub(self.depth) > LAYER_TOLERANCE {
+            self.rear = self.rear.min(depth);
+            return;
+        }
+        if self.depth.saturating_sub(depth) > LAYER_TOLERANCE {
             *self = Self {
                 depth,
+                rear: self.depth.min(self.rear),
                 ..Self::default()
             };
         }
@@ -280,6 +304,12 @@ impl Splat {
         }
         let scale = (255.0 * self.weight).recip();
         let [r, g, b] = self.channels.map(|channel| byte(channel * scale));
-        Projected::covered([r, g, b, 255], self.depth)
+        let color = [r, g, b, 255];
+        let coverage = byte(self.weight);
+        if self.rear < u16::MAX && coverage < 255 {
+            Projected::partially_covered(color, self.rear, coverage.max(2))
+        } else {
+            Projected::covered(color, self.depth)
+        }
     }
 }

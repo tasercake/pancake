@@ -46,7 +46,7 @@ python3 -m http.server 8070 --bind 127.0.0.1 --directory target/web
 ```
 
 Open [the local browser app](http://127.0.0.1:8070/) on a WebGPU-capable browser.
-Serve the contents of `target/web/` from an HTTPS origin to distribute the app.
+For distribution, run `bash scripts/build-web.sh --release` from committed source. Serve the contents of `target/web/` from an HTTPS origin.
 Serve `.wasm` as `application/wasm`. The bundle includes the worker, bindings,
 fonts, and sample frames. A browser needs only the static files.
 

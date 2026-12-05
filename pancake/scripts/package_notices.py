@@ -11,6 +11,10 @@ from pathlib import Path, PurePosixPath
 
 TARGET = "x86_64-unknown-linux-gnu"
 ROOTS = ("pancake-cli", "pancake-gui")
+WEB_ROOTS = ("pancake-web", "pancake-ui")
+LLVM_NOTICE_DIRECTORY = Path("bokehforge/notices/llvm")
+FONT_NOTICE_DIRECTORY = Path("bokehforge/src/bokehforge/review/static/fonts")
+MPL_LICENSE = Path("bokehforge/notices/MPL-2.0.txt")
 DOC_DIRECTORY = Path("usr/share/doc/pancake/dependency-notices")
 GUI_FONT_NOTICES = tuple(PurePosixPath("assets/fonts") / name
                          for name in ("IBMPlexMono-OFL.txt", "SpaceGrotesk-OFL.txt"))
@@ -40,21 +44,22 @@ def _validate_source(source, revision, lock_digest):
         raise ValueError("Notice source revision or Cargo.lock differs from the package identity")
     dirty = _command(source, "git", "status", "--porcelain=v1", "--untracked-files=all", "--",
                      "Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml", "crates", "vendor", "notices",
-                     ":(top)LICENSE")
+                     ":(top)LICENSE", f":(top){MPL_LICENSE.as_posix()}",
+                     *(f":(top){(FONT_NOTICE_DIRECTORY / path.name).as_posix()}" for path in GUI_FONT_NOTICES))
     if dirty:
         raise ValueError("Commit source and license changes before packaging notices")
     return Path(_command(source, "git", "rev-parse", "--show-toplevel").decode().strip())
 
 
-def _production_packages(source, target, features):
-    """Select the packages used to build the CLI and GUI using Cargo's build graph."""
+def _production_packages(source, target, features, roots):
+    """Select the packages used to build the requested release crates."""
     tree = ["cargo", "tree", "--locked", "--offline", "--target", target,
             "--edges", "normal,build", "--prefix", "none", "--format", "{p}"]
     feature_args = ("--features", features) if features else ()
     if features:
         tree.extend(("--workspace", *feature_args))
     else:
-        for name in ROOTS:
+        for name in roots:
             tree.extend(("-p", name))
     selected = set()
     for line in _command(source, *tree).decode().splitlines():
@@ -78,7 +83,7 @@ def _production_packages(source, target, features):
             if key in by_id:
                 raise ValueError(f"Ambiguous Cargo source record for {key[0]} {key[1]}")
             by_id[key] = package
-    if by_id.keys() != selected or not all(any(name == root for name, _ in selected) for root in ROOTS):
+    if by_id.keys() != selected or not set(roots).issubset(name for name, _ in selected):
         raise ValueError("Locked Cargo metadata differs from the release package graph")
     return tree, [by_id[key] for key in sorted(selected)]
 
@@ -127,22 +132,21 @@ def _local_notices(package, source, repository, revision, vendor_map):
     relative = crate.relative_to(repository).as_posix()
     vendored = crate.is_relative_to(source / "vendor")
     listing = _command(repository, "git", "ls-tree", "-r", "-z", revision, "--", relative)
-    font_notices = set(GUI_FONT_NOTICES) if package["name"] == "pancake-gui" else set()
     files = {}
     for entry in filter(None, listing.split(b"\0")):
         metadata, name = entry.split(b"\t", 1)
         mode, _, blob = metadata.decode().split()
         path = PurePosixPath(name.decode()).relative_to(relative)
-        font_notice = path in font_notices
         # The workspace root also contains sibling crates and the complete vendor tree.
         if (not vendored and len(path.parts) > 1 and path.parts[0].casefold() not in {"licenses", "licences"}
-                and not font_notice and str(path) != package["license_file"]):
+                and str(path) != package["license_file"]):
             continue
-        if mode in {"100644", "100755"} and (font_notice or _notice_path(path, package["license_file"])):
+        if mode in {"100644", "100755"} and _notice_path(path, package["license_file"]):
             files[path] = _command(repository, "git", "cat-file", "blob", blob)
-    missing = font_notices - files.keys()
-    if missing:
-        raise ValueError(f"Missing bundled font notices: {', '.join(str(path) for path in sorted(missing))}")
+    if package["name"] == "pancake-gui":
+        for path in GUI_FONT_NOTICES:
+            font_license = FONT_NOTICE_DIRECTORY / path.name
+            files[path] = _command(repository, "git", "cat-file", "blob", f"{revision}:{font_license.as_posix()}")
     provenance = {"commit": revision, "directory": relative}
     if crate == source and package["name"] == "pancake":
         files[PurePosixPath("LICENSE")] = _command(repository, "git", "cat-file", "blob", f"{revision}:LICENSE")
@@ -165,7 +169,7 @@ def bind_shared_project_license(entries):
     if shared is None:
         return
     for entry in entries:
-        if (entry["name"] in ROOTS and entry["source"] is None
+        if (entry["name"] in (*ROOTS, *WEB_ROOTS) and entry["source"] is None
                 and entry["declared_license"] == project["declared_license"]):
             entry["shared_project_license"] = shared
             if entry["status"] == "no_notice_in_source":
@@ -173,11 +177,11 @@ def bind_shared_project_license(entries):
 
 
 def stage_notices(payload, source, revision, lock_digest, *, target=TARGET, features=None,
-                  directory=DOC_DIRECTORY):
+                  directory=DOC_DIRECTORY, roots=ROOTS):
     """Copy all discovered notices and write an informational inventory."""
     source = source.resolve(strict=True)
     repository = _validate_source(source, revision, lock_digest)
-    graph_command, packages = _production_packages(source, target, features)
+    graph_command, packages = _production_packages(source, target, features, roots)
     locked = {(entry["name"], entry["version"]): entry
               for entry in tomllib.loads((source / "Cargo.lock").read_text())["package"]}
     vendor_path = source / "vendor/upstream-sources.json"
@@ -196,6 +200,14 @@ def stage_notices(payload, source, revision, lock_digest, *, target=TARGET, feat
             raise ValueError(f"Missing matching Cargo.lock source for {key[0]} {key[1]}")
         if origin and origin.startswith("registry+"):
             provenance, status, files = _registry_notices(package, record)
+            if key == ("buildid", "1.1.0") and status == "no_notice_in_source":
+                if package["license"] != "MPL-2.0":
+                    raise ValueError("The reviewed buildid license changed")
+                files[PurePosixPath(MPL_LICENSE.name)] = _command(
+                    repository, "git", "cat-file", "blob", f"{revision}:{MPL_LICENSE.as_posix()}",
+                )
+                provenance["notice_path"] = MPL_LICENSE.as_posix()
+                status = "present"
         elif origin is None:
             provenance, status, files = _local_notices(package, source, repository, revision, vendor_map)
         else:
@@ -221,7 +233,7 @@ def stage_notices(payload, source, revision, lock_digest, *, target=TARGET, feat
         "source_commit": revision,
         "cargo_lock_sha256": lock_digest,
         "target": target,
-        "roots": ROOTS,
+        "roots": roots,
         "features": features or "workspace defaults",
         "cargo_version": _command(source, "cargo", "--version").decode().strip(),
         "graph_command": graph_command,

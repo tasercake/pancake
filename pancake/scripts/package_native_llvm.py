@@ -10,11 +10,11 @@ import subprocess
 import sys
 import tomllib
 
-from package_notices import file_sha256
+from package_notices import LLVM_NOTICE_DIRECTORY, file_sha256
 
 BINARIES = ("pancake-cli", "pancake-gui")
 NATIVE_DOCS = Path("usr/share/doc/pancake/native-llvm")
-NOTICE_SOURCE = Path(__file__).resolve().parents[1] / "notices/llvm"
+NOTICE_SOURCE = Path(__file__).resolve().parents[2] / LLVM_NOTICE_DIRECTORY
 GIT_OBJECT = re.compile(r"[0-9a-f]{40}\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 ARCHIVE_NAME = re.compile(r"libLLVM[A-Za-z0-9_]+\.a")

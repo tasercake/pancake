@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
-use pancake::image_io::decode;
 use slint::{ComponentHandle as _, Weak};
 use slint_interpreter::{ComponentInstance, Value};
 
@@ -42,14 +41,17 @@ impl SourceViewer {
         path: &Path,
         size: [u32; 2],
     ) -> Result<(), Box<dyn Error>> {
-        let preview = if showing(window, "hovered-source", index) {
-            window.get_property("hover-preview")?
-        } else if showing(window, "selected-source", index) {
+        let hover = window.get_property("hover-preview")?;
+        let preview = if showing(window, "selected-source", index) {
             window.get_property("source-preview")?
+        } else if matches!(&hover, Value::Struct(photo) if photo.get_field("index") == Some(&index.into()))
+        {
+            hover
         } else {
             Preview::default().into_source()
         };
-        self.hover(window, None, size)?;
+        self.hover(window, -1, &[], size)?;
+        window.set_property("source-preview-failed", false.into())?;
         window.set_property("source-preview", preview)?;
         window.set_property("selected-source", index.into())?;
         self.0.submit(Target::Selected, Some((index, path)), size)?;
@@ -62,15 +64,29 @@ impl SourceViewer {
     pub(super) fn hover(
         &self,
         window: &ComponentInstance,
-        frame: Option<(i32, &Path)>,
+        index: i32,
+        paths: &[PathBuf],
         size: [u32; 2],
     ) -> Result<(), Box<dyn Error>> {
-        let frame = frame.filter(|(index, _)| !showing(window, "selected-source", *index));
+        let ordinal = usize::try_from(index).ok();
+        let frame = ordinal
+            .and_then(|ordinal| paths.get(ordinal))
+            .filter(|_| !showing(window, "selected-source", index))
+            .map(|path| (index, path.as_path()));
         let index = frame.map_or(-1_i32, |(index, _)| index);
-        if !showing(window, "hovered-source", index) {
-            window.set_property("hover-preview", Preview::default().into_source())?;
+        let previous = i32::try_from(window.get_property("hovered-source")?)
+            .map_err(|_| "Invalid hover ordinal.")?;
+        if index != previous {
+            if frame.is_none() {
+                window.set_property("hover-preview", Preview::default().into_source())?;
+            }
             window.set_property("hovered-source", index.into())?;
             self.0.submit(Target::Hover, frame, size)?;
+            if frame.is_some()
+                && let Some(ordinal) = ordinal
+            {
+                self.warm(paths, ordinal, size, index < previous)?;
+            }
         }
         Ok(())
     }
@@ -84,7 +100,7 @@ impl SourceViewer {
         paths: &[PathBuf],
         size: [u32; 2],
     ) -> Result<(), Box<dyn Error>> {
-        let mut selected = None;
+        let mut anchor = None;
         for (target, name) in [
             (Target::Selected, "selected-source"),
             (Target::Hover, "hovered-source"),
@@ -92,16 +108,14 @@ impl SourceViewer {
             let index = i32::try_from(window.get_property(name)?)
                 .map_err(|_| "Invalid preview ordinal.")?;
             let ordinal = usize::try_from(index).ok();
-            if matches!(target, Target::Selected) {
-                selected = ordinal;
-            }
+            anchor = ordinal.or(anchor);
             let frame = ordinal
                 .and_then(|ordinal| paths.get(ordinal))
                 .map(|path| (index, path.as_path()));
             self.0.submit(target, frame, size)?;
         }
-        if let Some(index) = selected {
-            self.warm(paths, index, size)?;
+        if let Some(index) = anchor {
+            self.warm(paths, index, size, false)?;
         }
         Ok(())
     }
@@ -114,8 +128,13 @@ impl SourceViewer {
         paths: &[PathBuf],
         index: usize,
         size: [u32; 2],
+        backward: bool,
     ) -> Result<(), &'static str> {
-        let neighbors = pancake_ui::neighboring_sources(index, paths.len())
+        let mut neighbors = pancake_ui::neighboring_sources(index, paths.len());
+        if backward {
+            neighbors.reverse();
+        }
+        let neighbors = neighbors
             .into_iter()
             .filter_map(|ordinal| paths.get(ordinal))
             .filter(|_| !size.contains(&0))
@@ -128,7 +147,7 @@ impl SourceViewer {
     /// # Errors
     /// Returns a workspace binding or preview queue error.
     pub(super) fn clear(&self, window: &ComponentInstance) -> Result<(), Box<dyn Error>> {
-        self.hover(window, None, [0; 2])?;
+        self.hover(window, -1, &[], [0; 2])?;
         self.0.submit(Target::Selected, None, [0; 2])?;
         self.0.warm(VecDeque::new())?;
         window.set_property("selected-source", (-1_i32).into())?;
@@ -323,7 +342,7 @@ fn load(
     if let Some(raster) = cache.get(&key, |raster| raster.covers(size)) {
         return Ok(raster);
     }
-    let raster = PreviewRaster::viewer(&decode(path)?, size)?;
+    let raster = PreviewRaster::source(path, size)?;
     cache.remember(key, raster.clone(), raster.pixels());
     Ok(raster)
 }
@@ -379,6 +398,7 @@ fn publish(
     preview: Result<PreviewRaster, String>,
 ) -> Result<(), Box<dyn Error>> {
     let (property, raster) = if showing(window, "selected-source", index) {
+        window.set_property("source-preview-failed", preview.is_err().into())?;
         ("source-preview", preview?)
     } else if showing(window, "hovered-source", index)
         && let Ok(raster) = preview
@@ -388,7 +408,7 @@ fn publish(
         return Ok(());
     };
     if raster.covers(viewport(window)?) {
-        window.set_property(property, raster.into_preview().into_source())?;
+        window.set_property(property, raster.into_preview().with_index(index))?;
     }
     Ok(())
 }

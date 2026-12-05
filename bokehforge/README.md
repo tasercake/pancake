@@ -18,6 +18,15 @@ The source build downloads and statically links the pinned Tracel LLVM 23.1.0-4 
 uv sync --frozen
 ```
 
+BokehForge's first-party code is licensed under the [GNU GPL, version 3 or later](LICENSE).
+Keep the matching source and dependency notices with any wheel you distribute.
+Inspection models and CUDA runtimes are obtained from their upstream publishers.
+
+The bundled mushroom cap masks adapt the texture atlases of
+[Mushroom - Boletus Edulis by DxDen1004](https://sketchfab.com/3d-models/mushroom-boletus-edulis-158cfa9cb5064e2886ebc6270c5c1528)
+and [Mushroom by Evan](https://sketchfab.com/3d-models/mushroom-ade09b61de8b4a7d9e850b710d3eb151).
+The masks are distributed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 ## Download data
 
 Download InfinigenDefocus (D29) by default. Select MicroSplat, BokehMe BLB, or ZEDD with `--dataset`. The loaders provide full-resolution float32 linear-sRGB pixels, optional TIFF bytes, and source provenance.

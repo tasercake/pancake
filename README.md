@@ -47,4 +47,4 @@ The repository also houses [BokehForge](bokehforge/), a companion toolkit for da
 
 ## License
 
-Pancake Stacker is licensed under the [GNU General Public License, version 3 or later](LICENSE).
+First-party code in Pancake Stacker and BokehForge is licensed under the [GNU General Public License, version 3 or later](LICENSE). [Corresponding source for Pancake releases](pancake/docs/releases.md#corresponding-source)

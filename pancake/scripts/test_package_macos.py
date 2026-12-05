@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from package_macos import _bundle_metadata, build_package, file_sha256
+from package_notices import FONT_NOTICE_DIRECTORY
 
 
 IDENTIFIER = "test.example.pancake"
@@ -72,7 +73,7 @@ class MacPackageTests(unittest.TestCase):
             crate = self.source / "crates" / name
             crate.mkdir(parents=True)
             (crate / "Cargo.toml").write_text(f'[package]\nname = "{name}"\nversion = "0.1.0"\n')
-        fonts = self.source / "crates/pancake-gui/assets/fonts"
+        fonts = self.root / FONT_NOTICE_DIRECTORY
         fonts.mkdir(parents=True)
         for name in FONT_LICENSES:
             (fonts / name).write_text(f"Original {name} font license.\n")
@@ -168,7 +169,7 @@ class MacPackageTests(unittest.TestCase):
                                          (self.notices / relative).read_bytes())
                 for name in FONT_LICENSES:
                     self.assertEqual((signed / "Contents/Resources/font-notices" / name).read_bytes(),
-                                     (self.source / "crates/pancake-gui/assets/fonts" / name).read_bytes())
+                                     (self.root / FONT_NOTICE_DIRECTORY / name).read_bytes())
                 signatures = signed / "Contents" / "_CodeSignature"
                 signatures.mkdir()
                 (signatures / "CodeResources").write_bytes(b"resources")
@@ -278,7 +279,7 @@ class MacPackageTests(unittest.TestCase):
                 self.assertEqual(binary.read_bytes(), name.encode())
                 self.assertEqual(item["source_sha256"], file_sha256(binary))
                 self.assertEqual((output / item["file"]).read_bytes(), f"{name} signed".encode())
-        self.assertEqual(set(self.root.iterdir()), {self.source, self.root / "assets", target, *outputs})
+        self.assertEqual(set(self.root.iterdir()), {self.source, self.root / "assets", self.root / "bokehforge", target, *outputs})
 
     def test_refuses_a_target_within_the_package_output(self):
         with self.assertRaisesRegex(ValueError, "outside the package output"):
@@ -304,7 +305,7 @@ class MacPackageTests(unittest.TestCase):
                 finally:
                     setattr(self, field, before)
                 self.assertFalse(self.output.exists())
-                self.assertEqual(set(self.root.iterdir()), {self.source, self.root / "assets"})
+                self.assertEqual(set(self.root.iterdir()), {self.source, self.root / "assets", self.root / "bokehforge"})
 
     def test_refuses_source_copy_mismatch_before_signing(self):
         def corrupt_copy(source, destination):

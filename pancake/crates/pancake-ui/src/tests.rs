@@ -106,3 +106,20 @@ fn prompts_follow_unsaved_results_and_committed_stacks() -> Result<(), &'static 
     }
     Ok(())
 }
+
+/// Bounded live pixels remain eligible even when the viewer is larger than the preview.
+/// # Errors
+/// Returns a live raster quality mismatch.
+#[test]
+fn live_raster_quality_tracks_the_canvas_aspect() -> Result<(), &'static str> {
+    if !crate::live_preview_ready(1_280, 960, 3_072, 2_304)
+        || !crate::live_preview_ready(96, 64, 96, 64)
+        || !crate::live_preview_ready(1_280, 26, 5_000, 100)
+        || crate::live_preview_ready(1, 1, 3_072, 2_304)
+        || crate::live_preview_ready(512, 1, 3_072, 2_304)
+        || crate::live_preview_ready(512, 512, 0, 2_304)
+    {
+        return Err("Live samples must represent the canvas without depending on window size.");
+    }
+    Ok(())
+}
