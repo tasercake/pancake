@@ -27,6 +27,9 @@ and keep the downloaded originals intact.
 Use [DESIGN.md](DESIGN.md) for shared visual and interaction rules across
 Pancake Stacker and Stackroom.
 
+- Use the same code for UI and functionality across native and browser wherever possible. Aim for identical appearance and behavior, with native as the reference.
+- Confine unavoidable platform-specific code to the smallest possible adapters and verify changes in both builds.
+
 ## Real-time data and events
 
 - Do not use polling or polling-like implementations for real-time data transfer,
