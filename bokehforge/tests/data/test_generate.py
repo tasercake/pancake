@@ -8,7 +8,7 @@ import tifffile
 
 from bokehforge import DATASET_PROCEDURAL, FusionPairDataset, SceneCatalog, load_dataset
 from bokehforge.data import generate
-from bokehforge.data._photo_assets import _exports, _usable_model
+from bokehforge.data._photo_assets import _exports, _select, _usable_model
 
 
 def test_materialized_generation_feeds_read_only_loaders(tmp_path, monkeypatch):
@@ -174,6 +174,20 @@ def test_poly_haven_material_accepts_colorway_exports():
     paths, files = _exports(maps, "surface", "textile", "4k")
     assert paths == {"color": "warm.jpg", "normal": "normal.jpg", "roughness": "rough.jpg"}
     assert set(files) == set(paths.values())
+
+
+def test_close_studio_excludes_aerial_texture_for_its_support():
+    catalogs = {
+        "model": {},
+        "surface": {
+            "fabric_leather_01": {"dimensions": [400, 400]},
+            "rocky_terrain_02": {"dimensions": [90_000, 90_000]},
+            "wood_table_worn": {"dimensions": [550, 550]},
+        },
+        "light": {},
+    }
+    style = _select({"scenario": "detail-macro", "seed": 669763143}, catalogs)
+    assert style["surface"] in {"fabric_leather_01", "wood_table_worn"}
 
 
 def test_poly_haven_uses_native_8k_model_exports_when_available():

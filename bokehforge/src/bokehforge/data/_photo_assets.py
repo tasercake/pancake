@@ -65,14 +65,16 @@ def _select(spec, catalogs):
     subject = rng.choice(_candidates(style, "subjects", models))
     surfaces = _candidates(style, "surfaces", materials)
     surface = rng.choice(surfaces)
-    # Forest categories include aerial scans that lose their scale and detail
-    # when compressed to a small specimen's support.
-    if style.get("stage") == "woodland":
+    # Large aerial scans lose their scale and detail on specimen supports.
+    support = "woodland ground" if style.get("stage") == "woodland" else None
+    if spec["scenario"] == "detail-macro":
+        support = "macro support"
+    if support:
         sizes_mm = {name: max(materials.get(name, {}).get("dimensions") or (), default=0) for name in surfaces}
         if sizes_mm[surface] > 4000:
             nearby = [name for name, size in sizes_mm.items() if 0 < size <= 4000]
             if nearby:
-                surface = Random(f"BokehForge woodland ground {spec['seed']}").choice(nearby)
+                surface = Random(f"BokehForge {support} {spec['seed']}").choice(nearby)
     light = rng.choice(_candidates(style, "lights", lighting))
     props = next((group["props"] for group in style.get("prop_groups", ()) if subject in group["subjects"]), None)
     if props is None:
