@@ -50,7 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         env!("CARGO_PKG_VERSION_PATCH")
     );
     let version_text = env!("CARGO_PKG_VERSION");
-    let script = include_str!("windows.rc");
+    let script = include_str!("../windows.rc");
     fs::write(
         out.join("windows.rc"),
         format!(
