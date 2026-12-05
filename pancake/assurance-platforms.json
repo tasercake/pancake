@@ -48,7 +48,7 @@
     "src/fusion/buffers.rs": "ac60e92224cfe960ac45c8e68d236d2be53a9f14eb9022b01195bbf52d9e4aef",
     "src/fusion/focus/parfait.rs": "b7be8e3a04aa6715c4e6ebf77ae71adf9f24ee13e305cc08c3c3f2a8143b4298",
     "src/fusion/focus/convolution.rs": "c9609c2b0e1c5b423b6a2b6194083ad9cc46112379a66c8a327f80b622cd06f0",
-    "src/fusion/focus/parfait/filter.rs": "d140250b3441b9e603957884fc379dcf2a7debd12bd09f792ccbb3245b35dca3",
+    "src/fusion/focus/parfait/filter.rs": "54586008825baffedd9859bbaf8ed31e069cbaec892fc7eb6c95527a036851c7",
     "src/fusion/focus.rs": "f3e9156da82f76734934f3c0dd685ada3c33179def1f76682b23081e0fc5b276",
     "src/fusion/mod.rs": "6ef762568ad0e2100d61a88a63369c8dda8b8e93550d77f9d02856f4f7760d34",
     "src/fusion/resize.rs": "3a473c6a4634ba58851a83db4c448150c49a6c5d0c3a979bb0d94d3ab77d44c5",

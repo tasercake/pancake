@@ -82,9 +82,10 @@ impl Tile {
     }
 }
 
-/// Apply one contextual pass. The horizontal pass cubes the trusted energy
-/// while loading its halo. The vertical pass reads the horizontal result.
-/// The caller supplies the dimensions of its validated image.
+/// Apply one contextual pass to a validated image.
+///
+/// The horizontal pass cubes the trusted energy while loading its halo.
+/// The vertical pass reads the horizontal result.
 pub(super) fn launch(
     client: &Client,
     [width, height]: [usize; 2],
