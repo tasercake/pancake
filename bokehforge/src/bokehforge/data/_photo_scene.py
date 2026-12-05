@@ -14,6 +14,7 @@ from mathutils.noise import fractal
 import numpy as np
 
 from _macro_models import build, finish
+from _scan_detail import DETAILS, add_scan_relief
 
 
 @dataclass(frozen=True)
@@ -50,7 +51,9 @@ VARIANT_MODELS = {
 FLAT_DISPLAY_ASSETS = {"decorative_book_set_01", "magnifying_glass_01", "sweet_potato"}
 FUNGI_SCANS = {"fly_agaric_scan", "porcini_scan", "woodland_mushroom_scan"}
 LOW_POLY_FUNGI = {"porcini_scan", "woodland_mushroom_scan"}
+UNLIT_SCANS = {"fly_agaric_scan", "hercules_beetle_scan"}
 CAKES = {"carrot_cake", "strawberry_chocolate_cake"}
+ELONGATED_DETAILS = {"wooden_spoon", "combination_wrench", "flathead_screwdriver"}
 HAND_TOOL_CATEGORIES = tuple("Tools & Equipment/Hand Tools/" + kind for kind in (
     "Hammers & Mallets", "Pliers & Grippers", "Saws & Cutting", "Screwdrivers", "Wrenches & Spanners",
 ))
@@ -70,7 +73,7 @@ class Model:
     variant: str
     meshes: frozenset
     contacts: tuple = ()
-    flower_crown: tuple[Vector, float] | None = None
+    detail_feature: tuple[Vector, float] | None = None
 
     @property
     def dimensions(self):
@@ -120,6 +123,23 @@ def minimum_roughness(graph, roughness, value):
         roughness.default_value = max(value, roughness.default_value)
 
 
+def lit_scan_shader(graph):
+    """Light an opaque, single-atlas scan using its existing mapped color."""
+    emission = next((node for node in graph.nodes if node.type == "EMISSION"), None)
+    output = next((node for node in graph.nodes if node.type == "OUTPUT_MATERIAL" and node.is_active_output), None)
+    if emission is None or output is None:
+        return None
+    color = emission.inputs["Color"]
+    shader = graph.nodes.new("ShaderNodeBsdfPrincipled")
+    shader.inputs["Base Color"].default_value = color.default_value
+    shader.inputs["Roughness"].default_value = .63
+    shader.inputs["Specular IOR Level"].default_value = .30
+    if color.is_linked:
+        graph.links.new(color.links[0].from_socket, shader.inputs["Base Color"])
+    graph.links.new(shader.outputs["BSDF"], output.inputs["Surface"])
+    return shader
+
+
 def refine_scan(name, meshes):
     """Keep the scan's color, while restoring its surface response in close-up."""
     if name in LOW_POLY_FUNGI:
@@ -132,16 +152,20 @@ def refine_scan(name, meshes):
             obj.modifiers.remove(subdivision)
             obj.data = smooth_mesh
             smooth_mesh.polygons.foreach_set("use_smooth", np.ones(len(smooth_mesh.polygons), dtype=np.bool_))
-    if name not in FUNGI_SCANS and name not in {"rock_07", "flight_feather_mesh"}:
+    if name not in FUNGI_SCANS and name not in DETAILS and name not in {"rock_07", "flight_feather_mesh"}:
         return
     materials = {slot.material for obj in meshes for slot in obj.material_slots if slot.material}
     for material in materials:
         graph = material.node_tree
         shader = next((node for node in graph.nodes if node.type == "BSDF_PRINCIPLED"), None)
+        if shader is None and name in UNLIT_SCANS:
+            shader = lit_scan_shader(graph)
         if shader is None:
             continue
-        minimum = .72 if name in FUNGI_SCANS else .60
-        minimum_roughness(graph, shader.inputs["Roughness"], minimum)
+        if name in FUNGI_SCANS:
+            minimum_roughness(graph, shader.inputs["Roughness"], .72)
+        elif name in {"rock_07", "flight_feather_mesh"}:
+            minimum_roughness(graph, shader.inputs["Roughness"], .60)
         if name == "flight_feather_mesh":
             shader.inputs["Specular IOR Level"].default_value = .23
         if name in FUNGI_SCANS:
@@ -160,6 +184,7 @@ def refine_scan(name, meshes):
             graph.links.new(position.outputs["Position"], noise.inputs["Vector"])
             graph.links.new(noise.outputs["Fac"], bump.inputs["Height"])
             graph.links.new(bump.outputs["Normal"], normal)
+        add_scan_relief(name, material, shader)
 
 
 class Assets:
@@ -180,7 +205,10 @@ class Assets:
         path = Path(self.paths[name]["asset"])
         if path.suffix == ".blend":
             with bpy.data.libraries.load(str(path), link=True) as (source, imported):
-                collection_name = next((label for label in (f"{name}_LOD0", name) if label in source.collections), None)
+                labels = (f"{name}_LOD0", name)
+                if name == "jacaranda_tree":
+                    labels = (f"{name}_LOD1", *labels)
+                collection_name = next((label for label in labels if label in source.collections), None)
                 if collection_name is None and source.collections:
                     collection_name = min(source.collections, key=len)
                 if collection_name is None:
@@ -295,8 +323,9 @@ class Assets:
         boulder = category.startswith("Nature/Rocks & Stone/") and "Boulder" in category
         needs_contacts = name in FUNGI_SCANS or name in CAKES or name.endswith("beetle_scan") or boulder
         wildflower = category.startswith("Nature/Plants/Wildflowers") or name.startswith("flower_")
-        contacts, crowns = [], []
-        if needs_contacts or wildflower:
+        elongated = name in ELONGATED_DETAILS
+        contacts, features = [], []
+        if needs_contacts or wildflower or elongated:
             for obj, transform in transforms:
                 xyz = np.empty(len(obj.data.vertices) * 3, np.float32)
                 obj.data.vertices.foreach_get("co", xyz)
@@ -308,12 +337,37 @@ class Assets:
                         subset = nearby[np.linspace(0, len(nearby) - 1, min(96, len(nearby)), dtype=int)]
                         contacts.extend(Vector(row) - collection.instance_offset for row in subset)
                 if wildflower:
-                    crowns.append(xyz[xyz[:, 2] >= lower.z + .64*(upper.z - lower.z)])
-        crown = None
-        if crowns and any(points.size for points in crowns):
-            low, high = np.quantile(np.concatenate(crowns), (.10, .90), axis=0)
-            crown = Vector((low + high) / 2) - collection.instance_offset, float(max(high - low))
-        return Model(collection, lower, upper, str(index), meshes, tuple(contacts), crown)
+                    xyz = xyz[xyz[:, 2] >= lower.z + .64*(upper.z - lower.z)]
+                if (wildflower or elongated) and xyz.size:
+                    features.append(xyz)
+        feature = None
+        if features:
+            points = np.concatenate(features)
+            if elongated:
+                # A broad end exposes the bowl, jaw or handle. Centring the
+                # full mesh would often show only an unrecognizable shaft.
+                dimensions = upper - lower
+                axis = int(dimensions.y > dimensions.x)
+                edge = points[:, axis]
+                length = np.ptp(edge)
+                margin = .27 * length
+                ends = (points[edge <= edge.min() + margin], points[edge >= edge.max() - margin])
+                end = max(range(len(ends)), key=lambda index: np.ptp(ends[index][:, 1 - axis]))
+                points = ends[end]
+            low, high = np.quantile(points, (.10, .90), axis=0)
+            center, extent = (low + high) / 2, float(max(high - low))
+            if name == "flathead_screwdriver":
+                center[axis] += (.12 if end == 0 else -.12) * length
+                extent = max(extent, .20 * length)
+            feature = Vector(center) - collection.instance_offset, extent
+        elif name == "procedural:cloth":
+            for obj, transform in transforms:
+                anchor = obj.get("seam_anchor_m")
+                if anchor is not None:
+                    center = transform @ Vector(anchor) - collection.instance_offset
+                    feature = center, min((upper - lower).xy)
+                    break
+        return Model(collection, lower, upper, str(index), meshes, tuple(contacts), feature)
 
     def tile(self, name, fallback=(.1, .1)):
         return self.paths[name].get("tile_m", fallback)
@@ -426,6 +480,7 @@ class Layout:
     def __init__(self, scene, assets, rng, scale, style):
         self.scene, self.assets, self.rng = scene, assets, rng
         self.scale, self.space, self.stage = scale, style["space"], style["stage"]
+        self.theme = style["theme"]
         self.fabric = style["fabric"]
         self.placed = []
         self.models = {}
@@ -609,6 +664,17 @@ def prepare_stage(layout):
         label = "Fabric display pad"
     else:
         material = finish("Anti-static rubber", rng.choice(((.035,.069,.052), (.063,.065,.061), (.033,.055,.068))), .69)
+        graph = material.node_tree
+        position = graph.nodes.new("ShaderNodeNewGeometry")
+        noise = graph.nodes.new("ShaderNodeTexNoise")
+        noise.inputs["Scale"].default_value = 2700
+        noise.inputs["Detail"].default_value = 2
+        bump = graph.nodes.new("ShaderNodeBump")
+        bump.inputs["Distance"].default_value = .000035
+        bump.inputs["Strength"].default_value = .36
+        graph.links.new(position.outputs["Position"], noise.inputs["Vector"])
+        graph.links.new(noise.outputs["Fac"], bump.inputs["Height"])
+        graph.links.new(bump.outputs["Normal"], graph.nodes.get("Principled BSDF").inputs["Normal"])
         tile = (.12,.12)
         label = "Bench mat"
         z *= .25
@@ -620,7 +686,20 @@ def prepare_stage(layout):
     layout.pad = (x, y, z)
 
 
-def build_backdrop(layout, yaw, wall):
+def studio_table(layout, material, yaw):
+    size = max(layout.scale, .14)
+    span, rear = 5.5 * size, 2.55 * size
+    top = surface(layout.scene, "Studio table top", [(-span, -14*size, 0), (span, -14*size, 0),
+                  (span, rear, 0), (-span, rear, 0)], [(0, 1, 2, 3)], material, layout.tile)
+    top.rotation_euler.z = yaw
+    thickness = top.modifiers.new("Table edge", "SOLIDIFY")
+    thickness.thickness = min(.055, max(.022, .09*size))
+    bevel = top.modifiers.new("Rounded tabletop edge", "BEVEL")
+    bevel.width, bevel.segments = .18 * thickness.thickness, 4
+    return -max(.49, .81*size)
+
+
+def build_backdrop(layout, yaw, wall, studio_floor=None):
     size = max(layout.scale, .14)
     half = size * 13
     distance = size * 2.65
@@ -633,7 +712,10 @@ def build_backdrop(layout, yaw, wall):
         palettes = ((.18,.19,.20), (.32,.27,.22), (.21,.24,.22), (.45,.43,.40))
         seamless = finish("Studio backdrop", palettes[int(abs(layout.variation)) % len(palettes)], .84)
         r = .82*size
-        curve = [(distance + r*sin(t*pi/32), .002*size + r*(1-cos(t*pi/32))) for t in range(17)]
+        base = .002*size if studio_floor is None else studio_floor
+        curve = [(distance + r*sin(t*pi/32), base + r*(1-cos(t*pi/32))) for t in range(17)]
+        if studio_floor is not None:
+            curve.insert(0, (-32*size, base))
         curve.append((distance+r, size*8))
         vertices = [(x, y, z) for y,z in curve for x in (-half,half)]
         faces = [(i, i+1, i+3, i+2) for i in range(0, len(vertices)-2, 2)]
@@ -870,7 +952,12 @@ def illumination(scene, assets, name, layout, target, right, front, rng):
             rim.z += width * 1.4
             area(scene, "Fill card", rim, target, width**2 * rng.uniform(6, 15), width * rng.uniform(1.3, 2.2),
                  (0.88, 0.94, 1.0), rectangle=True)
-        elif layout.space == "table":
+            if layout.stage == "display":
+                reflector = target - front*width*1.15 + right*width*.32
+                reflector.z += width*1.6
+                area(scene, "Diffuse jewelry fill", reflector, target, 8*width**2, width*2.8, (1, .98, .93),
+                     rectangle=True)
+        elif layout.space == "table" or layout.theme == "studio-product":
             bounce = target - front*width*1.55
             bounce.z += width*1.7
             area(scene, "Tabletop bounce", bounce, target, width**2 * 13, width*2.1, (.96,.93,.88),
@@ -966,8 +1053,12 @@ def compose(scene, assets, style, rng, width, height):
     if space != "room":
         terrain = (assets.terrain_material(material, style["foreground"], layout.scale)
                    if style["foreground"] else assets.material(material))
-        ground(layout, terrain, layout.tile)
-        build_backdrop(layout, yaw, style["wall"])
+        if style["theme"] == "studio-product":
+            floor = studio_table(layout, terrain, yaw)
+            build_backdrop(layout, yaw, style["wall"], studio_floor=floor)
+        else:
+            ground(layout, terrain, layout.tile)
+            build_backdrop(layout, yaw, style["wall"])
     prepare_stage(layout)
     props = style["props"]
     angle = rng.uniform(-.61, .61)
@@ -1017,10 +1108,10 @@ def compose(scene, assets, style, rng, width, height):
     aspect = width / height
     extent = projected_extent(hero, right, up, aspect)
     distance = max(.05, extent * focal / (profile.sensor_mm * fill))
-    if layout.stage == "textile":
-        seam = Matrix.Rotation(hero.rotation, 3, "Z") @ Vector((-.23 * hero.dimensions.x, 0, 0))
-        aim += seam
-        distance *= rng.uniform(.60,.77)
+    if layout.stage == "textile" and model.detail_feature is not None:
+        center, _ = model.detail_feature
+        aim = hero.position + Matrix.Rotation(hero.rotation, 3, "Z") @ center * hero.scale
+        distance *= rng.uniform(.64,.82)
     elif layout.stage == "natural-history":
         distance *= rng.uniform(.56,.79)
     elif layout.stage == "display":
@@ -1031,13 +1122,25 @@ def compose(scene, assets, style, rng, width, height):
         distance *= .83
     if profile.close_focus or (layout.stage == "workbench" and subject != "vintage_video_camera"):
         working = focal / (1000 * rng.uniform(.36, .65))
+        if layout.stage == "textile" and model.detail_feature is not None:
+            _, span = model.detail_feature
+            working = max(working, .63 * span * hero.scale * focal / profile.sensor_mm)
+        if layout.stage == "workbench" and subject in {"classic_laptop", "circuit_board"}:
+            # Retain a recognizable section of the entire keyboard or PCB
+            # while letting the lens and sensor vary the tightness of the view.
+            fraction = .74 if subject == "classic_laptop" else .61
+            working = max(working, fraction * max(hero.dimensions.xy) * focal / profile.sensor_mm)
         if working < distance:
             if subject == "classic_laptop":
-                aim = hero.position - front * hero.dimensions.y * .21
-                aim.z += hero.dimensions.z * .12
+                aim = hero.position - front * hero.dimensions.y * .16
+                aim.z += hero.dimensions.z * .15
             else:
                 aim += right * min(hero.dimensions.x*.12, working*.08) * rng.choice((-1,1))
             distance = min(distance, working + subject_clearance(hero, aim, backward))
+    if style["theme"] == "detail-macro" and subject in ELONGATED_DETAILS and model.detail_feature is not None:
+        center, extent = model.detail_feature
+        aim = hero.position + Matrix.Rotation(hero.rotation, 3, "Z") @ center * hero.scale
+        distance = max(distance, extent * hero.scale * focal / (profile.sensor_mm * .57))
     whole_subject = (space == "ground" or layout.stage in {"display", "natural-history"}
                      or subject == "vintage_video_camera")
     if whole_subject:
@@ -1067,10 +1170,10 @@ def compose(scene, assets, style, rng, width, height):
         hits, location, orientation = visible_pose(scene, camera_data, model, hero, aspect, target, direction, working)
         if hits > subject_hits:
             subject_hits, aim, position, rotation = hits, target, location, orientation
-    if space == "ground" and not layout.stage and model.flower_crown is not None and subject_hits < 14:
+    if space == "ground" and not layout.stage and model.detail_feature is not None and subject_hits < 20:
         # The plant's full bounds may be mostly stem and empty space. Frame
         # the upper mesh instead and keep the candidate with more visible plant.
-        center, extent = model.flower_crown
+        center, extent = model.detail_feature
         target = hero.position + Matrix.Rotation(hero.rotation, 3, "Z") @ center * hero.scale
         minimum_working_distance = focal / (1000 * .36)
         for angle, fill in ((34, .72), (53, .87)):

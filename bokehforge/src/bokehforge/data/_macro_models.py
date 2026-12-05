@@ -73,6 +73,7 @@ def weave(material, tile, rng):
     repeat = 4
     size = 256
     u, v = np.meshgrid(np.arange(size) * repeat / size, np.arange(size) * repeat / size)
+    u, v = u + .035*np.sin(tau*v/repeat), v + .050*np.sin(tau*u/repeat + .6)
     i, j = np.floor(u + .5), np.floor(v + .5)
     crest_u = np.sqrt(np.maximum(0, 1 - ((u - i) / .49)**2))
     crest_v = np.sqrt(np.maximum(0, 1 - ((v - j) / .49)**2))
@@ -90,6 +91,7 @@ def weave(material, tile, rng):
 
     graph = fabric.node_tree
     shader = graph.nodes.get("Principled BSDF")
+    shader.inputs["Sheen Weight"].default_value *= .67
     normal = shader.inputs["Normal"]
     coords = graph.nodes.new("ShaderNodeTexCoord")
     scale = graph.nodes.new("ShaderNodeVectorMath")
@@ -98,8 +100,8 @@ def weave(material, tile, rng):
     yarn = graph.nodes.new("ShaderNodeTexImage")
     yarn.image = image
     relief = graph.nodes.new("ShaderNodeBump")
-    relief.inputs["Strength"].default_value = .42
-    relief.inputs["Distance"].default_value = spacing * .38
+    relief.inputs["Strength"].default_value = .28
+    relief.inputs["Distance"].default_value = spacing * .22
     if normal.is_linked:
         graph.links.new(normal.links[0].from_socket, relief.inputs["Normal"])
     graph.links.new(coords.outputs["UV"], scale.inputs[0])
@@ -113,11 +115,18 @@ def cloth(rng, material, tile):
     length, breadth = rng.uniform(0.075, 0.125), rng.uniform(0.05, 0.095)
     wave, phase = rng.uniform(0.002, 0.007), rng.uniform(-1, 1)
     skew = rng.uniform(-0.1, 0.12)
+    fold_center = rng.uniform(-.30, .26)
+    seam_center = -.44 if rng.random() < .55 else rng.uniform(-.22, .16)
+    curl_side, curl_height = rng.choice((-1, 1)), rng.uniform(.001, .0035)
 
     def point(u, v):
-        x, y = u * length, v * breadth
-        fold = max(0, 1 - ((u + 0.22 + skew * v) * 3.0)**2)
+        x = u * length * (1 + .052*sin(tau*(v + phase)))
+        y = v * breadth * (1 + .041*sin(tau*(u - phase)))
+        fold = max(0, 1 - ((u - fold_center + skew*v) * 3.0)**2)
+        hem = max(0, 1 - ((u - seam_center) * 12.5)**2)**2
         z = wave * (0.50 + 0.48 * sin(tau * (v * 0.85 + u * 0.28) + phase)) + 1.15 * wave * fold**3
+        z += hem * (.00067 + .00019*sin(tau*v*17))
+        z += curl_height * max(0, 2*curl_side*v)**5 * (.64 + .36*sin(pi*u))
         return x + skew * y, y, z
 
     columns, rows = 81, 61
@@ -127,11 +136,12 @@ def cloth(rng, material, tile):
     vertices = [point(u, v) for u, v in grid]
     uv = [(u * length / tile[0] + .5, v * breadth / tile[1] + .5) for u, v in grid]
     swatch = mesh("Draped swatch", vertices, faces, weave(material, tile, rng), uv=uv, smooth=True)
+    swatch["seam_anchor_m"] = point(seam_center, rng.uniform(-.12, .12))
     thickness = swatch.modifiers.new("Cloth thickness", "SOLIDIFY")
     thickness.thickness = .00036
     thread = finish("Cotton thread", rng.choice(((.29, .20, .11), (.55, .48, .34), (.14, .10, .075))), .68, sheen=.42)
     stitches = []
-    for seam in (-.46, -.428):
+    for seam in (seam_center - .016, seam_center + .016):
         for j in range(31):
             u = seam + rng.uniform(-.0025, .0025)
             start = -.46 + .029 * j + rng.uniform(-.001, .001)
@@ -145,26 +155,37 @@ def cloth(rng, material, tile):
                     points.append((x + gauge*.68*cos(angle), y,
                                    z + gauge*(3.9*sin(pi*t) - 1.1 + .68*sin(angle))))
                 stitches.append((points, [gauge*.73] * len(points)))
-    for j in range(130):
+    for _ in range(130):
         u = rng.uniform(-.497, .497)
         v = rng.choice((-.5, .5))
         x, y, z = point(u, v)
-        tip = (x + rng.uniform(-.001, .001), y + v * rng.uniform(.001, .006), z - rng.uniform(.0003, .001))
-        stitches.append(([(x, y, z), tip], [.000065, .000021]))
+        side = rng.uniform(-.0013, .0013)
+        reach = v * rng.uniform(.0007, .0048)
+        middle = (x + .31*side, y + .61*reach, z + rng.uniform(-.00018, .00039))
+        tip = (x + side, y + reach, z - rng.uniform(.00017, .00081))
+        radius = rng.uniform(.000023, .000047)
+        stitches.append(([(x, y, z), middle, tip], [radius, .68*radius, .19*radius]))
     return swatch, strands("Stitch plies and frayed yarn", stitches, thread, sides=8)
 
 
-def feather(rng):
-    length = rng.uniform(.082, .152)
-    bend, spread = rng.uniform(-.09, .09), rng.uniform(.12, .21)
-    palette = rng.choice((
+def feather(rng, *, contour=False):
+    length = rng.uniform(.046, .090) if contour else rng.uniform(.082, .152)
+    bend = rng.uniform(-.09, .09)
+    spread = rng.uniform(.18, .25) if contour else rng.uniform(.12, .21)
+    widening = rng.uniform(.89, 1.02) if contour else rng.uniform(.63, .78)
+    palettes = (
         ((.25, .13, .054), (.087, .045, .024), (.50, .37, .20)),
         ((.052, .102, .128), (.018, .030, .048), (.16, .24, .24)),
         ((.29, .27, .23), (.105, .088, .075), (.47, .40, .29)),
-    ))
+    )
+    if contour:
+        palettes += (((.40, .19, .073), (.18, .082, .034), (.67, .44, .23)),
+                     ((.42, .37, .30), (.21, .18, .14), (.67, .61, .50)))
+    palette = rng.choice(palettes)
+    arch = rng.uniform(.047, .089) if contour else rng.uniform(.039, .066)
 
     def shaft(t):
-        return Vector((bend * t**2 * length, (t - 0.50) * length, length * (.018 + .058 * sin(pi * t))))
+        return Vector((bend * t**2 * length, (t - 0.50) * length, length * (.018 + arch * sin(pi * t))))
 
     def barb(start, end, width, u):
         return start + u * end + Vector((0, u * (1-u) * width * -.43, .13 * sin(pi * u) * width))
@@ -179,23 +200,28 @@ def feather(rng):
     vanes = [[], [], []]
     hooklets = [[], [], []]
     web_vertices, web_faces, web_colors = [], [], []
+    first_barb = .066 if contour else .105
+    band_frequency, band_phase = rng.uniform(26, 52), rng.uniform(-pi, pi)
+    count = rng.randrange(170, 216) if contour else rng.randrange(231, 283)
     for side in (-1, 1):
         start_index = len(web_vertices)
-        count = 260
-        spacing = length * .888 / count
+        spacing = length * (.99 - first_barb) / count
         for i in range(count):
-            t = .105 + .888 * i / count
-            profile = sin(pi * ((t - .105) / .896))**.57
-            fullness = .69 if side < 0 else 1
-            width = length * spread * profile * fullness * rng.uniform(.94, 1.04)
+            t = first_barb + (.99 - first_barb) * (i + rng.uniform(.04, .24)) / count
+            profile = sin(pi * ((t - first_barb) / (1 - first_barb)))**.57
+            fullness = widening if side < 0 else 1
+            width = length * spread * profile * fullness * rng.uniform(.89, 1.06)
             end = Vector((side * width, (.038 + spread * .27) * profile * length, -.12 * width))
             start = shaft(t)
             points = [barb(start, end, width, u) for u in (0, .14, .28, .42, .56, .70, .84, 1)]
-            band = sin(t * 41 + side * .65 + rng.uniform(-.30, .30))
+            band = sin(t * band_frequency + band_phase + side * .65 + rng.uniform(-.32, .32))
             index = 1 if band > .55 else (2 if t < .23 and rng.random() < .50 else 0)
             radius = length * rng.uniform(.00039, .00068)
             vanes[index].append((points, [radius * value for value in (1, 1, .93, .87, .75, .61, .4, .08)]))
-            web_edge = .83 + .025*sin(t*73) if t > .24 else .64 + .1*sin(t*37)
+            if contour and t < .26:
+                web_edge = .48 + .12*sin(t*37)
+            else:
+                web_edge = .83 + .025*sin(t*73) if t > .24 else .64 + .1*sin(t*37)
             web_vertices.extend(barb(start, end, width, u) - Vector((0, 0, radius*1.9))
                                 for u in (0, web_edge*.36, web_edge*.68, web_edge))
             if i:
@@ -298,8 +324,8 @@ def electronics(name, rng):
 def build(name, rng, material=None, tile=None):
     if name == "cloth":
         return cloth(rng, material, tile)
-    if name == "feather":
-        return feather(rng)
+    if name in {"feather", "contour-feather"}:
+        return feather(rng, contour=name == "contour-feather")
     if name in {"ring", "stud"}:
         return jewelry(name, rng)
     if name in {"button", "thread"}:

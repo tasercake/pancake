@@ -15,12 +15,17 @@ CONTEXTS = json.loads((DIRECTORY / "photographic_assets.json").read_text(encodin
 SPECIMENS = json.loads((DIRECTORY / "photographic_subjects.json").read_text(encoding="utf-8"))
 POLY_HAVEN = "https://api.polyhaven.com"
 MODEL_FIELDS = ("props", "details", "backdrops", "vegetation", "litter", "wall_decor")
+DETAILED_EXPORTS = {
+    "model": {"classic_laptop", "lambis_shell", "moon_rock_01", "moon_rock_02", "moon_rock_05", "moon_rock_06"},
+    "surface": {"denim_fabric_05", "denim_fabric_06", "fabric_pattern_05", "fabric_pattern_07"},
+}
+BACKDROP_TREES = {"pine_sapling_small", "fir_sapling", "jacaranda_tree"}
+EXPORT_LEVELS = ("1k", "2k", "4k", "8k")
 NATIVE_MODELS = {
     "wine_bottles_01", "magnifying_glass_01", "circuit_board", "brass_candleholders", "celandine_01", "fern_02",
     "anthurium_botany_01", "calathea_orbifolia_01", "grass_bermuda_01", "grass_medium_01", "grass_medium_02",
     "dandelion_01", "moss_01", "hanging_picture_frame_01", "hanging_picture_frame_02", "hanging_picture_frame_03",
-    "pine_sapling_small", "fir_sapling", "jacaranda_tree",
-}
+} | BACKDROP_TREES
 
 
 def _client():
@@ -58,7 +63,16 @@ def _select(spec, catalogs):
     style = {**base, **theme}
     models, materials, lighting = (catalogs[kind] for kind in ("model", "surface", "light"))
     subject = rng.choice(_candidates(style, "subjects", models))
-    surface = rng.choice(_candidates(style, "surfaces", materials))
+    surfaces = _candidates(style, "surfaces", materials)
+    surface = rng.choice(surfaces)
+    # Forest categories include aerial scans that lose their scale and detail
+    # when compressed to a small specimen's support.
+    if style.get("stage") == "woodland":
+        sizes_mm = {name: max(materials.get(name, {}).get("dimensions") or (), default=0) for name in surfaces}
+        if sizes_mm[surface] > 4000:
+            nearby = [name for name, size in sizes_mm.items() if 0 < size <= 4000]
+            if nearby:
+                surface = Random(f"BokehForge woodland ground {spec['seed']}").choice(nearby)
     light = rng.choice(_candidates(style, "lights", lighting))
     props = next((group["props"] for group in style.get("prop_groups", ()) if subject in group["subjects"]), None)
     if props is None:
@@ -91,8 +105,7 @@ def _select(spec, catalogs):
 
 
 def _resolution(data, quality):
-    preferred = ("4k", "2k", "1k") if quality == "4k" else ("2k", "1k")
-    for resolution in preferred:
+    for resolution in reversed(EXPORT_LEVELS[:EXPORT_LEVELS.index(quality) + 1]):
         if resolution in data:
             return data[resolution]
     raise ValueError(f"No supported export at {quality} or below")
@@ -195,8 +208,13 @@ def prepare_assets(cache, scenes, width, out):
     print(f"Preparing {len(work)} selected models, materials, and lights", file=out, flush=True)
 
     def prepare(kind, name):
+        asset_quality = quality
+        if kind == "model" and name in BACKDROP_TREES:
+            asset_quality = "2k"
+        elif width >= 3840 and name in DETAILED_EXPORTS.get(kind, ()):
+            asset_quality = "8k"
         try:
-            files = _fetch_asset(cache, kind, name, quality)
+            files = _fetch_asset(cache, kind, name, asset_quality)
         except (KeyError, OSError, RuntimeError, ValueError, requests.RequestException) as exc:
             raise RuntimeError(f"Could not prepare {kind} {name}: {exc}") from exc
         if name in SPECIMENS:

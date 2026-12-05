@@ -190,8 +190,8 @@
   "feathers": {
     "space": "studio",
     "stage": "natural-history",
-    "subjects": ["procedural:feather", "flight_feather_mesh"],
-    "props": ["procedural:feather", "bark_debris_01", "moss_01"],
+    "subjects": ["procedural:feather", "procedural:contour-feather"],
+    "props": ["bark_debris_01", "moss_01", "namaqualand_stones_01"],
     "surfaces": ["dark_wood", "fabric_leather_02", "wood_table_worn"],
     "lights": ["studio_small_03", "studio_small_08", "photo_studio_loft_hall"],
     "cameras": ["crop-macro", "macro", "close-focus-crop"]

@@ -57,6 +57,8 @@ Blender reuses render data across the focal frames of each scene. The command st
 
 The generator queries Poly Haven catalogs for models and materials that fit the scene, then downloads the chosen assets and HDR panoramas. It also fetches selected models from Objaverse and DISC3D. Textiles include scanned fabric with modeled folds and stitches. Feather variants include geometry for the shaft, barbs, and fine filaments. Use `--asset-cache` to share assets and the catalog snapshots across data roots.
 
+At 4K, selected shell, rock, laptop, and fabric assets use native 8K maps where available. Selected fungal and beetle scans keep their mapped pigment and use tiled microrelief. Each mushroom cap mask follows its source UVs so the stem and gills keep their own surface finish.
+
 Renders default to **3840 × 2160**. Set `--width 480` for a 480 × 270 preview, or set `--height` to choose another aspect ratio. Blender selects an available Cycles GPU. Use `--device cpu` to render on CPU or `--device gpu` to require a GPU. `--samples` sets the focal-frame sample ceiling.
 
 Cycles renders a sharp reference with depth of field and motion blur disabled. Its full-resolution camera-space Z pass records the first visible surface at each pixel. The generator brackets the nearest and farthest visible depths, adds distant focus when the HDRI is visible, and chooses enough slices to keep modeled defocus within one output pixel. Wider apertures, higher resolutions, and greater depth spans can require many slices at 4K. `--max-frames` is an optional render budget. A scene that exceeds the budget reports how many slices it needs and is left unpublished.

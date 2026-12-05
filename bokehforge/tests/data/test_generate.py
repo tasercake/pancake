@@ -176,6 +176,16 @@ def test_poly_haven_material_accepts_colorway_exports():
     assert set(files) == set(paths.values())
 
 
+def test_poly_haven_uses_native_8k_model_exports_when_available():
+    formats = {level: {"gltf": {"url": f"https://cdn.polyhaven.com/model_{level}.gltf"}}
+               for level in ("2k", "4k", "8k")}
+    metadata = {"gltf": formats}
+    assert _exports(metadata, "model", "classic_laptop", "8k")[0] == {"asset": "model_8k.gltf"}
+    assert _exports(metadata, "model", "classic_laptop", "4k")[0] == {"asset": "model_4k.gltf"}
+    del formats["8k"]
+    assert _exports(metadata, "model", "classic_laptop", "8k")[0] == {"asset": "model_4k.gltf"}
+
+
 def test_poly_haven_opacity_models_use_the_native_mask_and_bypass_jpeg_exports(tmp_path):
     metadata = {
         "opacity": {},
