@@ -39,9 +39,10 @@ def _validate_source(source, revision, lock_digest):
     if actual != revision or file_sha256(source / "Cargo.lock") != lock_digest:
         raise ValueError("Notice source revision or Cargo.lock differs from the package identity")
     dirty = _command(source, "git", "status", "--porcelain=v1", "--untracked-files=all", "--",
-                     "Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml", "crates", "vendor", "LICENSE", "notices")
+                     "Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml", "crates", "vendor", "notices",
+                     ":(top)LICENSE")
     if dirty:
-        raise ValueError("Commit Cargo graph and vendored source changes before packaging notices")
+        raise ValueError("Commit source and license changes before packaging notices")
     return Path(_command(source, "git", "rev-parse", "--show-toplevel").decode().strip())
 
 
@@ -143,6 +144,9 @@ def _local_notices(package, source, repository, revision, vendor_map):
     if missing:
         raise ValueError(f"Missing bundled font notices: {', '.join(str(path) for path in sorted(missing))}")
     provenance = {"commit": revision, "directory": relative}
+    if crate == source and package["name"] == "pancake":
+        files[PurePosixPath("LICENSE")] = _command(repository, "git", "cat-file", "blob", f"{revision}:LICENSE")
+        provenance["license_path"] = "LICENSE"
     if vendored:
         provenance["upstream_patch"] = vendor_map.get((package["name"], package["version"], crate.name))
     return provenance, "present" if files else "no_notice_in_source", files

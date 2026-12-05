@@ -9,8 +9,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from package_notices import file_sha256, stage_notices, verify_notices
-from release_support import debian_version, package_windows, release_version, smoke_stack
+from package_notices import file_sha256, stage_notices
+from release_support import debian_version, main, package_windows, release_version, smoke_stack
 from test_package_linux import FONT_LICENSES, _workspace
 
 
@@ -85,22 +85,34 @@ class ReleaseSupportTests(unittest.TestCase):
             source, _ = _workspace(root)
             with (source / "Cargo.toml").open("a") as manifest:
                 manifest.write('\n[features]\nfixture = []\n')
+            blake3 = source / "notices/llvm/BLAKE3-LICENSE"
+            blake3.write_text("Fixture BLAKE3 license.\n")
+            subprocess.run(["git", "add", "--", blake3], cwd=source, check=True)
             subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=test@localhost",
                             "commit", "-qam", "Declare fixture feature"], cwd=source, check=True)
-            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
-            receipt = stage_notices(root / "payload", source, revision, file_sha256(source / "Cargo.lock"),
-                                    target="x86_64-pc-windows-msvc", features="pancake/fixture",
-                                    directory=Path("dependency-notices"))
-            verify_notices(root / "payload", receipt)
-            inventory = json.loads((root / "payload" / receipt["file"]).read_text())
+            payload = root / "payload"
+            args = ["release_support.py", "notices", str(payload), "x86_64-pc-windows-msvc",
+                    "--features", "pancake/fixture"]
+            with patch("release_support.SOURCE", source), patch("sys.argv", args):
+                main()
+            self.assertEqual((payload / "LICENSE").read_bytes(), (root / "LICENSE").read_bytes())
+            inventory = json.loads((payload / "dependency-notices/inventory.json").read_text())
             self.assertEqual(inventory["target"], "x86_64-pc-windows-msvc")
             self.assertEqual(inventory["features"], "pancake/fixture")
             gui = next(package for package in inventory["packages"] if package["name"] == "pancake-gui")
             for name in FONT_LICENSES:
                 relative = f"pancake-gui-0.1.0/assets/fonts/{name}"
                 self.assertIn(relative, {item["file"] for item in gui["notices"]})
-                self.assertEqual((root / "payload/dependency-notices" / relative).read_bytes(),
+                self.assertEqual((payload / "dependency-notices" / relative).read_bytes(),
                                  (source / "crates/gui/assets/fonts" / name).read_bytes())
+
+    def test_notice_staging_rejects_an_uncommitted_project_license(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, revision = _workspace(root)
+            (root / "LICENSE").write_text("Uncommitted license text.\n")
+            with self.assertRaisesRegex(ValueError, "before packaging notices"):
+                stage_notices(root / "payload", source, revision, file_sha256(source / "Cargo.lock"))
 
     def test_macos_release_linker_uses_the_static_zstd_at_the_same_link_position(self):
         linker = Path(__file__).with_name("macos-release-linker.sh")

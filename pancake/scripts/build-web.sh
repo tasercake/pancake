@@ -25,6 +25,6 @@ install -m 644 crates/pancake-web/site/{index.html,app.js,worker.js,style.css,vi
 install -m 644 crates/pancake-gui/assets/fonts/{*.ttf,*-OFL.txt} "$distribution/fonts/"
 install -m 644 ../assets/pancake-stacker-{icon,wordmark}.png "$distribution/"
 install -m 644 ../assets/quickstart/focus-{far,near}.png "$distribution/examples/"
-install -m 644 LICENSE "$distribution/LICENSE.txt"
+install -m 644 ../LICENSE "$distribution/LICENSE.txt"
 install -m 644 vendor/rawler-0.8.0/LICENSE "$distribution/RAWLER-LICENSE.txt"
 printf 'Browser distribution written to %s\n' "$distribution"

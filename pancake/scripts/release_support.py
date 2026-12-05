@@ -85,7 +85,7 @@ def main():
         receipt = stage_notices(args.payload, SOURCE, revision, lock_digest, target=args.target,
                                 features=args.features, directory=Path("dependency-notices"))
         verify_notices(args.payload, receipt)
-        shutil.copy2(SOURCE / "LICENSE", args.payload)
+        shutil.copy2(SOURCE.parent / "LICENSE", args.payload)
         native = args.payload / "native-llvm"
         native.mkdir()
         for name in ("LICENSE.TXT", "BLAKE3-LICENSE"):

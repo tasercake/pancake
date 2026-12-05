@@ -35,7 +35,7 @@ def _workspace(root):
     )
     (source / "src").mkdir()
     (source / "src/lib.rs").touch()
-    (source / "LICENSE").write_text("Fixture first-party notice.\n")
+    (root / "LICENSE").write_text("Fixture first-party notice.\n")
     native = source / "notices/llvm"
     native.mkdir(parents=True)
     native_license = native / "LICENSE.TXT"
@@ -80,8 +80,8 @@ def _workspace(root):
                 (fonts / name).write_text(f"Original {name} font license.\n")
         (directory / "Cargo.toml").write_text(manifest)
     subprocess.run(["cargo", "generate-lockfile", "--offline", "--quiet"], cwd=source, check=True)
-    subprocess.run(["git", "init", "--quiet"], cwd=source, check=True)
-    subprocess.run(["git", "add", "."], cwd=source, check=True)
+    subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+    subprocess.run(["git", "add", "--", "LICENSE", source.name], cwd=root, check=True)
     subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=test@localhost",
                     "commit", "--quiet", "-m", "Pin fixture source"], cwd=source, check=True)
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
@@ -146,8 +146,9 @@ class LinuxPackageTests(unittest.TestCase):
             self.assertEqual(set(items), {"pancake", "pancake-cli", "pancake-gui", "fixture-dep"})
             shared = items["pancake"]["notices"]
             self.assertEqual(len(shared), 1)
+            self.assertEqual(items["pancake"]["provenance"]["license_path"], "LICENSE")
             self.assertEqual((inventory.parent / shared[0]["file"]).read_bytes(),
-                             (source_root / "LICENSE").read_bytes())
+                             (root / "LICENSE").read_bytes())
             self.assertEqual(items["pancake-cli"]["status"], "covered_by_shared_project_notice")
             self.assertEqual(items["pancake-cli"]["shared_project_license"], shared[0])
             self.assertFalse(items["pancake-cli"]["notices"])
