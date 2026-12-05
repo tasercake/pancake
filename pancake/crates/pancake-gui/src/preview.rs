@@ -40,7 +40,7 @@ impl Preview {
     }
 }
 
-/// Transfer bounded diagnostic pixels to Slint without changing viewer geometry.
+/// Transfer diagnostic pixels to Slint without changing viewer geometry.
 ///
 /// # Errors
 ///
@@ -49,12 +49,26 @@ pub(super) fn effect_image(
     [width, height]: [usize; 2],
     pixels: &[[u8; 4]],
 ) -> Result<Image, String> {
-    let mut raster =
-        SharedPixelBuffer::<Rgba8Pixel>::new(display_dimension(width)?, display_dimension(height)?);
-    for (target, &[red, green, blue, alpha]) in raster.make_mut_slice().iter_mut().zip(pixels) {
-        *target = Rgba8Pixel::new(red, green, blue, alpha);
+    effect_raster([width, height], pixels).map(Image::from_rgba8)
+}
+
+/// Copy a checked raster into storage transferable to Slint's event thread.
+///
+/// # Errors
+///
+/// Returns an invalid length or an unsupported display dimension.
+pub(super) fn effect_raster(
+    [width, height]: [usize; 2],
+    pixels: &[[u8; 4]],
+) -> Result<SharedPixelBuffer<Rgba8Pixel>, String> {
+    if width.checked_mul(height) != Some(pixels.len()) {
+        return Err("Result view raster does not match its dimensions.".into());
     }
-    Ok(Image::from_rgba8(raster))
+    Ok(SharedPixelBuffer::clone_from_slice(
+        pixels.as_flattened(),
+        display_dimension(width)?,
+        display_dimension(height)?,
+    ))
 }
 
 /// One bounded filmstrip raster, transferable to the native event thread.

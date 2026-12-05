@@ -4,6 +4,37 @@ use crate::{image_io::RgbImage, registration::Bounds};
 
 use super::{DepthEstimator, DepthMap, Scene, Wiggle};
 
+/// Full-size motion preserves a single native pixel in the selected crop.
+///
+/// # Errors
+///
+/// Returns a raster or native geometry mismatch.
+#[test]
+fn wiggle_moves_native_detail_at_full_crop_resolution() -> Result<(), String> {
+    let canvas = Bounds::new(0, 0, 832, 20)?;
+    let crop = Bounds::new(32, 4, 768, 12)?;
+    let mut samples = vec![0.0; 768 * 12 * 3];
+    *samples
+        .get_mut((6 * 768 + 401) * 3)
+        .ok_or("Missing red sample")? = 1.0;
+    let image = RgbImage::new(768, 12, samples)?;
+    let depth = DepthMap {
+        canvas,
+        size: [2, 2],
+        values: vec![0.75, 0.25, 0.75, 0.25],
+    };
+    let scene = depth.scene(&image, crop)?;
+    let pixels = scene.wiggle(Wiggle::new(0.0, 0.0625, 0.75)?)?;
+    if scene.dimensions() != [768, 12]
+        || pixels.len() != 768 * 12
+        || pixels.get(6 * 768 + 377) != Some(&[255, 0, 0, 255])
+        || pixels.get(6 * 768 + 376) != Some(&[0, 0, 0, 255])
+    {
+        return Err("The moving crop lost its full-size dimensions or single-pixel detail.".into());
+    }
+    Ok(())
+}
+
 /// Independently focus the two halves of the image at opposite ends of the bracket.
 ///
 /// # Errors
@@ -32,10 +63,8 @@ fn ordered_focus_evidence_survives_the_result_crop() -> Result<(), String> {
     }
     let depth = estimate.finish(&vec![0.5; 24 * 16 * 3])?;
     let crop = Bounds::new(12, 0, 10, 12)?;
-    let image = RgbImage::new(crop.width(), crop.height(), vec![0.5; 10 * 12 * 3])?;
-    let scene = depth.scene(&image, crop)?;
-    let grayscale = scene.depth_pixels();
-    if scene.dimensions() != [10, 12] || grayscale.get(54).is_none_or(|pixel| pixel[0] >= 40) {
+    let (size, grayscale) = depth.preview(crop)?;
+    if size != [10, 12] || grayscale.get(54).is_none_or(|pixel| pixel[0] >= 40) {
         return Err("The far half did not stay dark after cropping to the right.".into());
     }
     Ok(())
@@ -65,7 +94,7 @@ fn circular_reprojection_preserves_the_selected_depth_at_both_axes() -> Result<(
         .ok_or("Missing green sample")? = 1.0;
     let scene: Scene = depth.scene(&RgbImage::new(21, 21, samples)?, bounds)?;
     for (turn, position) in [(0.0, 10 * 21 + 7), (0.25, 9 * 21 + 8)] {
-        let view = scene.wiggle(Wiggle::new(turn, 0.1, 0.5)?);
+        let view = scene.wiggle(Wiggle::new(turn, 0.1, 0.5)?)?;
         if view.get(position) != Some(&[255, 0, 0, 255])
             || view.get(10 * 21 + 15) != Some(&[0, 255, 0, 255])
         {
@@ -87,12 +116,8 @@ fn uniform_bracket_stays_on_the_middle_plane() -> Result<(), String> {
     estimate.add_frame(0, &[0.2; 8 * 6 * 3])?;
     estimate.add_frame(1, &[0.7; 8 * 6 * 3])?;
     let image = RgbImage::new(8, 6, vec![0.2; 8 * 6 * 3])?;
-    let scene = estimate.finish(image.samples())?.scene(&image, canvas)?;
-    if scene
-        .depth_pixels()
-        .iter()
-        .any(|&p| p != [128, 128, 128, 255])
-    {
+    let (_, pixels) = estimate.finish(image.samples())?.preview(canvas)?;
+    if pixels.iter().any(|&p| p != [128, 128, 128, 255]) {
         return Err("A flat bracket predicted spurious depth.".into());
     }
     Ok(())
@@ -107,20 +132,30 @@ fn uniform_bracket_stays_on_the_middle_plane() -> Result<(), String> {
 fn wiggle_handles_overlap_and_disocclusion() -> Result<(), String> {
     let far = [0, 255, 0, 255];
     let near = [255, 0, 0, 255];
-    let scene = Scene {
+    let canvas = Bounds::new(0, 0, 21, 1)?;
+    let foreground = 8_usize..=12;
+    let samples = (0_usize..21)
+        .flat_map(|x| {
+            if foreground.contains(&x) {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            }
+        })
+        .collect();
+    let depth = DepthMap {
+        canvas,
         size: [21, 1],
-        colors: (0_usize..21)
-            .map(|x| if (8..=12).contains(&x) { near } else { far })
-            .collect(),
-        depths: (0_usize..21)
-            .map(|x| if (8..=12).contains(&x) { 0.0 } else { 1.0 })
+        values: (0_usize..21)
+            .map(|x| if foreground.contains(&x) { 0.0 } else { 1.0 })
             .collect(),
     };
-    let rendered = scene.wiggle(Wiggle::new(0.0, 0.1, 0.0)?);
+    let scene = depth.scene(&RgbImage::new(21, 1, samples)?, canvas)?;
+    let rendered = scene.wiggle(Wiggle::new(0.0, 0.1, 0.0)?)?;
     if rendered.get(8) != Some(&near) || rendered.get(14) != Some(&far) {
         return Err("Reprojection lost the near edge or stretched it into a hole.".into());
     }
-    if scene.wiggle(Wiggle::new(0.5, 0.0, 0.9)?) != scene.colors
+    if scene.wiggle(Wiggle::new(0.5, 0.0, 0.9)?)? != scene.colors
         || Wiggle::new(0.0, 0.2, 0.5).is_ok()
         || Wiggle::new(0.0, 0.05, f32::NAN).is_ok()
     {

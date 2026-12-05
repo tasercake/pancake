@@ -47,6 +47,9 @@ self.addEventListener("message", ({ data }) => {
         case "result-effect":
             renderEffect(data);
             break;
+        case "clear-result-effect":
+            releaseEffect();
+            break;
         case "clear":
             for (const image of retained.values()) image.free();
             retained.clear();
@@ -176,14 +179,23 @@ function renderEffect({ id, result, mode, turn, magnitude, pivot }) {
     try {
         const image = retained.get(result);
         if (!image) throw new Error("Select a retained result first.");
+        if (mode === "depth") {
+            const preview = image.depth_preview();
+            try {
+                const [width, height] = preview.dimensions();
+                sendBytes({ type: "result-effect", id, width, height }, preview.take_bytes());
+            } finally {
+                preview.free();
+            }
+            return;
+        }
         if (effectScene?.result !== result) {
             releaseEffect();
             effectScene = { result, scene: image.scene() };
         }
         const { scene } = effectScene;
         const [width, height] = scene.dimensions();
-        const bytes = mode === "depth" ? scene.depth() : scene.wiggle(turn, magnitude, pivot);
-        sendBytes({ type: "result-effect", id, width, height }, bytes);
+        sendBytes({ type: "result-effect", id, width, height }, scene.wiggle(turn, magnitude, pivot));
     } catch (error) {
         postMessage({ type: "result-effect-error", id, message: diagnostic(error) });
     }

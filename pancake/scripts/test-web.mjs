@@ -296,6 +296,10 @@ test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeou
             id("result-view-wiggle").click();
             await until(() => !id("effect-image").hidden);
             const canvas = id("effect-image");
+            const photo = id("result-image");
+            if (canvas.width !== photo.naturalWidth || canvas.height !== photo.naturalHeight) {
+                throw new Error("Wiggle must render at the full size of the retained result.");
+            }
             const initial = canvas.toDataURL();
             const context = canvas.getContext("2d");
             await new Promise(resolve => {
@@ -602,11 +606,31 @@ test("the browser workspace preserves desktop inspection and session controls", 
         [lastMotion.magnitude, lastMotion.pivot, id("wiggle-settings").hidden]
     `);
     assert.deepEqual(motion, [0.06, 0.2, false]);
-    await evaluate(`
-        id("result-view-stack").click();
-        effectReply(lastMotion, 200);
+    const displayed = await evaluate(`
+        (async () => {
+            id("result-view-stack").click();
+            id("result-view-wiggle").click();
+            await new Promise(requestAnimationFrame);
+            if (requests.findLast(request => request.type === "result-effect") !== lastMotion) {
+                throw new Error("A new full-size frame was requested before the prior frame completed.");
+            }
+            effectReply(lastMotion, 200);
+            if (!id("effect-image").hidden) throw new Error("A stale wiggle frame became visible.");
+            await new Promise(requestAnimationFrame);
+            const current = requests.findLast(request => request.type === "result-effect");
+            if (current.id === lastMotion.id) throw new Error("The new selection did not start rendering.");
+            const { width, height } = geometry;
+            reply({
+                type: "result-effect", id: current.id, width, height,
+                bytes: new Uint8Array(width * height * 4).fill(255),
+            });
+            const image = id("effect-image");
+            const dimensions = [image.width, image.height, image.hidden];
+            id("result-view-stack").click();
+            return [...dimensions, image.width, image.height];
+        })()
     `);
-    assert.equal(await evaluate('id("effect-image").hidden'), true, "late wiggle frames must stay hidden");
+    assert.deepEqual(displayed, [960, 640, false, 0, 0]);
     await evaluate(`
         id("result-list").querySelector("button").click();
         id("compare-view").click();

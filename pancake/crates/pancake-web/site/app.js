@@ -32,6 +32,7 @@ let allSelected = false;
 let compare = false;
 let resultView = "stack";
 let effectId = 0;
+let effectPending = null;
 let effectAnimation = 0;
 let lastEffectTime = null;
 let effectTurn = 0;
@@ -258,9 +259,11 @@ function setCompare(enabled) {
 }
 
 function setResultView(mode) {
+    if (resultView === "wiggle" && mode !== "wiggle") worker.postMessage({ type: "clear-result-effect" });
     resultView = mode;
     effectId = ++sequence;
     cancelAnimationFrame(effectAnimation);
+    effectAnimation = 0;
     lastEffectTime = null;
     effectTurn = 0;
     viewer.setEffect(null);
@@ -269,14 +272,21 @@ function setResultView(mode) {
     for (const button of resultViews.querySelectorAll("[data-view]")) {
         button.setAttribute("aria-pressed", String(button.dataset.view === mode));
     }
-    if (mode === "depth") {
-        worker.postMessage({ type: "result-effect", id: effectId, result: selectedResult.id, mode });
-    } else if (mode === "wiggle") {
+    requestResultEffect();
+}
+
+function requestResultEffect() {
+    if (effectPending !== null || effectAnimation || !selectedResult) return;
+    if (resultView === "depth") {
+        effectPending = effectId;
+        worker.postMessage({ type: "result-effect", id: effectId, result: selectedResult.id, mode: resultView });
+    } else if (resultView === "wiggle") {
         effectAnimation = requestAnimationFrame(renderWiggle);
     }
 }
 
 function renderWiggle(now) {
+    effectAnimation = 0;
     if (lastEffectTime !== null && now - lastEffectTime < 1000 / 30) {
         effectAnimation = requestAnimationFrame(renderWiggle);
         return;
@@ -286,6 +296,7 @@ function renderWiggle(now) {
         effectTurn = (effectTurn + Math.min(0.2, (now - lastEffectTime) / 1000) * speed) % 1;
     }
     lastEffectTime = now;
+    effectPending = effectId;
     worker.postMessage({
         type: "result-effect", id: effectId, result: selectedResult.id, mode: resultView,
         turn: effectTurn, magnitude: byId("wiggle-magnitude").valueAsNumber / 100,
@@ -893,15 +904,30 @@ worker.addEventListener("message", ({ data }) => {
             if (job?.id === id) completeJob(data);
             break;
         case "result-effect":
-            if (id === effectId && resultView !== "stack") {
-                viewer.setEffect(data, resultView === "depth" ? "Predicted depth map" : "Depth-based wiggle");
-                if (resultView === "wiggle") effectAnimation = requestAnimationFrame(renderWiggle);
+            if (id === effectPending) {
+                effectPending = null;
+                if (id !== effectId) {
+                    requestResultEffect();
+                } else {
+                    try {
+                        viewer.setEffect(data, resultView === "depth" ? "Predicted depth map" : "Depth-based wiggle");
+                        if (resultView === "wiggle") requestResultEffect();
+                    } catch (error) {
+                        setResultView("stack");
+                        showError(error.message);
+                    }
+                }
             }
             break;
         case "result-effect-error":
-            if (id === effectId) {
-                setResultView("stack");
-                showError(message);
+            if (id === effectPending) {
+                effectPending = null;
+                if (id === effectId) {
+                    setResultView("stack");
+                    showError(message);
+                } else {
+                    requestResultEffect();
+                }
             }
             break;
         case "cancelled":
@@ -925,6 +951,8 @@ worker.addEventListener("error", (event) => {
     setDevice("unavailable", "Worker unavailable");
     operation = null;
     job = null;
+    effectPending = null;
+    setResultView("stack");
     status(deviceStatus);
     showError(event.message || "The browser worker could not start.");
     updateControls();

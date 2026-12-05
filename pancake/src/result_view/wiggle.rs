@@ -1,6 +1,7 @@
 //! Render a circular depth shear while keeping one depth plane fixed.
 
 use std::f32::consts::TAU;
+use std::ops::Range;
 
 use super::{Scene, offset};
 
@@ -34,34 +35,47 @@ impl Wiggle {
 }
 
 impl Scene {
-    /// Return a depth-tested RGBA view, filling disocclusions from the farther edge.
-    #[must_use]
-    pub fn wiggle(&self, view: Wiggle) -> Vec<[u8; 4]> {
+    /// Render a full-size RGBA view, filling disocclusions from the farther edge.
+    ///
+    /// # Errors
+    ///
+    /// Returns an allocation error for the native-size raster or its depth buffer.
+    pub fn wiggle(&self, view: Wiggle) -> Result<Vec<[u8; 4]>, String> {
+        let mut output = Vec::new();
+        output
+            .try_reserve_exact(self.colors.len())
+            .map_err(|error| error.to_string())?;
         if view.magnitude <= f32::EPSILON {
-            return self.colors.clone();
+            output.extend_from_slice(&self.colors);
+            return Ok(output);
         }
         let [width, height] = self.size;
         let (sine, cosine) = (view.turn * TAU).sin_cos();
         let magnitude = view.magnitude * coord(width.max(height));
-        let mut depth = vec![f32::INFINITY; self.depths.len()];
-        let mut output = vec![[0; 4]; self.depths.len()];
-        let depth_rows = self.depths.chunks_exact(width);
-        let color_rows = self.colors.chunks_exact(width);
-        for (row, (depth_row, color_row)) in depth_rows.zip(color_rows).enumerate() {
-            let y = coord(row);
-            for (column, (&z, &color)) in depth_row.iter().zip(color_row).enumerate() {
-                let shift = (z - view.pivot) * magnitude;
-                let dx = shift.mul_add(cosine, coord(column));
-                let dy = shift.mul_add(sine, y);
-                if let (Some(x), Some(y)) = (pixel(dx, width), pixel(dy, height)) {
-                    let destination = offset(width, x, y);
-                    if let (Some(visible), Some(sample)) =
-                        (depth.get_mut(destination), output.get_mut(destination))
-                        && z < *visible
-                    {
-                        *visible = z;
-                        *sample = color;
-                    }
+        let mut depth = Vec::new();
+        depth
+            .try_reserve_exact(self.colors.len())
+            .map_err(|error| error.to_string())?;
+        depth.resize(self.colors.len(), f32::INFINITY);
+        output.resize(self.colors.len(), [0; 4]);
+        for tile in &self.tiles {
+            let shift = (tile.depth - view.pivot) * magnitude;
+            let (dx, dy) = (pixel_shift(shift * cosine), pixel_shift(shift * sine));
+            let (columns, source_columns) = translated(&tile.horizontal, dx, width);
+            let (rows, source_rows) = translated(&tile.vertical, dy, height);
+            if columns.is_empty() {
+                continue;
+            }
+            for (row, source_row) in rows.zip(source_rows) {
+                let target = scanline(width, row, &columns);
+                let source = scanline(width, source_row, &source_columns);
+                if let (Some(colors), Some(z), Some(original)) = (
+                    output.get_mut(target.clone()),
+                    depth.get_mut(target),
+                    self.colors.get(source),
+                ) {
+                    colors.copy_from_slice(original);
+                    z.fill(tile.depth);
                 }
             }
         }
@@ -72,27 +86,39 @@ impl Scene {
             self.size,
             cosine.abs() >= sine.abs(),
         );
-        output
+        Ok(output)
     }
 }
 
-/// Bounded preview coordinates are exactly representable as floats.
+/// The supported image axes are at most 32,768 pixels.
 fn coord(value: usize) -> f32 {
     f32::from(u16::try_from(value).unwrap_or(u16::MAX))
 }
 
-/// Round a projected coordinate, clipping samples outside the output.
+/// Round the displacement once for the whole tile.
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "The rounded coordinate is checked against the small preview axis before conversion"
+    reason = "The finite shift is at most a tenth of a supported image axis"
 )]
-fn pixel(value: f32, length: usize) -> Option<usize> {
-    let rounded = value.round();
-    (0.0..coord(length))
-        .contains(&rounded)
-        .then_some(rounded as usize)
+fn pixel_shift(value: f32) -> isize {
+    (value + 0.5).floor() as isize
+}
+
+/// Clip the translated range and return the corresponding original positions.
+fn translated(source: &Range<usize>, shift: isize, limit: usize) -> (Range<usize>, Range<usize>) {
+    let start = source.start.saturating_add_signed(shift).min(limit);
+    let end = source.end.saturating_add_signed(shift).min(limit);
+    let inverse = shift.saturating_neg();
+    (
+        start..end,
+        start.saturating_add_signed(inverse)..end.saturating_add_signed(inverse),
+    )
+}
+
+/// Address one horizontal span in a native raster.
+const fn scanline(width: usize, row: usize, columns: &Range<usize>) -> Range<usize> {
+    offset(width, columns.start, row)..offset(width, columns.end, row)
 }
 
 /// Traverse along the major motion axis and extend the farther side of each gap.

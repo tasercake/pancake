@@ -9,9 +9,11 @@ mod tests;
 pub(crate) use depth::DepthEstimator;
 pub use wiggle::Wiggle;
 
+use std::ops::Range;
+
 use crate::{image_io::RgbImage, registration::Bounds};
 
-/// Longest edge of a depth raster or an animated frame.
+/// Longest edge of the predicted depth grid and its grayscale preview.
 const EDGE: usize = 384;
 
 /// Relative focus depth in the first-frame canvas.
@@ -34,23 +36,56 @@ impl DepthMap {
         size_of_val(self.values.as_slice())
     }
 
-    /// Pair the exact result crop with its depth samples for display.
+    /// Prepare the exact result crop at its native color resolution.
     ///
     /// # Errors
     ///
-    /// Returns inconsistent raster or crop geometry.
+    /// Returns inconsistent geometry or an allocation error.
     pub fn scene(&self, image: &RgbImage, crop: Bounds) -> Result<Scene, String> {
-        if [crop.width(), crop.height()] != [image.width(), image.height()]
-            || crop.x().saturating_add(crop.width()) > self.canvas.width()
-            || crop.y().saturating_add(crop.height()) > self.canvas.height()
-        {
-            return Err("Result depth does not cover the image crop.".into());
+        self.check_crop(crop)?;
+        let size = [crop.width(), crop.height()];
+        if size != [image.width(), image.height()] {
+            return Err("Result image dimensions do not match the depth crop.".into());
         }
-        let size = preview_size(crop);
-        let area = size[0].saturating_mul(size[1]);
-        let mut colors = Vec::with_capacity(area);
-        let mut depths = Vec::with_capacity(area);
         let rgb = image.samples().as_chunks::<3>().0;
+        let mut colors = Vec::new();
+        colors
+            .try_reserve_exact(rgb.len())
+            .map_err(|error| error.to_string())?;
+        colors.extend(
+            rgb.iter()
+                .map(|&[red, green, blue]| [byte(red), byte(green), byte(blue), 255]),
+        );
+        let columns = depth_spans(crop.x(), crop.width(), self.canvas.width(), self.size[0]);
+        let rows = depth_spans(crop.y(), crop.height(), self.canvas.height(), self.size[1]);
+        let mut tiles = Vec::with_capacity(columns.len().saturating_mul(rows.len()));
+        for (dy, vertical) in rows {
+            for (dx, horizontal) in &columns {
+                tiles.push(DepthTile {
+                    horizontal: horizontal.clone(),
+                    vertical: vertical.clone(),
+                    depth: self.sample(*dx, dy)?,
+                });
+            }
+        }
+        // Draw the near surfaces last so a translated tile can be copied a row at a time.
+        tiles.sort_unstable_by(|left, right| right.depth.total_cmp(&left.depth));
+        Ok(Scene {
+            size,
+            colors,
+            tiles,
+        })
+    }
+
+    /// Sample the depth map as a bounded grayscale raster of the same crop.
+    ///
+    /// # Errors
+    ///
+    /// Returns a crop outside the canvas or an inconsistent depth grid.
+    pub fn preview(&self, crop: Bounds) -> Result<([usize; 2], Vec<[u8; 4]>), String> {
+        self.check_crop(crop)?;
+        let size = preview_size(crop);
+        let mut pixels = Vec::with_capacity(size[0].saturating_mul(size[1]));
         for y in 0..size[1] {
             let sy = sample_axis(y, size[1], crop.height());
             let dy = scale_axis(
@@ -65,34 +100,60 @@ impl DepthMap {
                     self.canvas.width(),
                     self.size[0],
                 );
-                let &[red, green, blue] = rgb
-                    .get(offset(image.width(), sx, sy))
-                    .ok_or("Result is missing an RGB sample.")?;
-                let depth = self
-                    .values
-                    .get(offset(self.size[0], dx, dy))
-                    .ok_or("Result is missing a depth sample.")?;
-                colors.push([byte(red), byte(green), byte(blue), 255]);
-                depths.push(*depth);
+                let gray = byte(1.0 - self.sample(dx, dy)?);
+                pixels.push([gray, gray, gray, 255]);
             }
         }
-        Ok(Scene {
-            size,
-            colors,
-            depths,
-        })
+        Ok((size, pixels))
+    }
+
+    /// Reject a crop outside the original registered canvas.
+    ///
+    /// # Errors
+    ///
+    /// Returns an inconsistent crop origin or extent.
+    fn check_crop(&self, crop: Bounds) -> Result<(), String> {
+        if crop.x().saturating_add(crop.width()) > self.canvas.width()
+            || crop.y().saturating_add(crop.height()) > self.canvas.height()
+        {
+            return Err("Result depth does not cover the image crop.".into());
+        }
+        Ok(())
+    }
+
+    /// Read one sample from the original depth grid.
+    ///
+    /// # Errors
+    ///
+    /// Returns an inconsistent depth grid.
+    fn sample(&self, x: usize, y: usize) -> Result<f32, String> {
+        self.values
+            .get(offset(self.size[0], x, y))
+            .copied()
+            .ok_or_else(|| "Result is missing a depth sample.".into())
     }
 }
 
-/// Display-only color and relative depth in one matching crop.
+/// Native-size display color and compact depth geometry for one result crop.
 #[derive(Debug)]
 pub struct Scene {
-    /// Width and height of the preview raster.
+    /// Native width and height of the cropped result.
     size: [usize; 2],
     /// Original RGBA display samples.
     colors: Vec<[u8; 4]>,
-    /// Relative depth paired with each color sample.
-    depths: Vec<f32>,
+    /// Rectangles sharing a focus-depth sample, ordered from far to near.
+    tiles: Vec<DepthTile>,
+}
+
+/// One bounded depth sample covering a rectangle at native resolution.
+#[derive(Debug)]
+struct DepthTile {
+    /// Source columns in the cropped result.
+    horizontal: Range<usize>,
+    /// Source rows in the cropped result.
+    vertical: Range<usize>,
+    /// Relative focus depth of the rectangle.
+    depth: f32,
 }
 
 impl Scene {
@@ -101,18 +162,28 @@ impl Scene {
     pub const fn dimensions(&self) -> [usize; 2] {
         self.size
     }
+}
 
-    /// Display depth in grayscale, with the first focus plane white.
-    #[must_use]
-    pub fn depth_pixels(&self) -> Vec<[u8; 4]> {
-        self.depths
-            .iter()
-            .map(|&depth| {
-                let gray = byte(1.0 - depth);
-                [gray, gray, gray, 255]
-            })
-            .collect()
+/// Group consecutive native coordinates that use the same depth sample.
+fn depth_spans(
+    start: usize,
+    length: usize,
+    canvas: usize,
+    grid: usize,
+) -> Vec<(usize, Range<usize>)> {
+    let mut spans: Vec<(usize, Range<usize>)> = Vec::with_capacity(grid.min(length));
+    for pixel in 0..length {
+        let sample = scale_axis(start.saturating_add(pixel), canvas, grid);
+        let end = pixel.saturating_add(1);
+        if let Some((previous, range)) = spans.last_mut()
+            && *previous == sample
+        {
+            range.end = end;
+        } else {
+            spans.push((sample, pixel..end));
+        }
     }
+    spans
 }
 
 /// Keep the aspect ratio to within one pixel while bounding all allocations.

@@ -73,19 +73,23 @@ export function createViewer(viewer, changeSource, changeView) {
     function setEffect(frame, label) {
         if (!frame) {
             pictures.delete(effect);
+            effect.width = 0;
+            effect.height = 0;
             draw();
             return;
         }
         const picture = pictures.get(result);
+        if (effect.width !== frame.width) effect.width = frame.width;
+        if (effect.height !== frame.height) effect.height = frame.height;
+        const context = effect.getContext("2d");
+        if (!context) throw new Error("The browser could not create the result view at its full size.");
+        const pixels = new Uint8ClampedArray(frame.bytes.buffer, frame.bytes.byteOffset, frame.bytes.length);
+        context.putImageData(new ImageData(pixels, frame.width, frame.height), 0, 0);
         if (pictures.get(effect) !== picture) {
             pictures.set(effect, picture);
             effect.setAttribute("aria-label", label);
             draw();
         }
-        if (effect.width !== frame.width) effect.width = frame.width;
-        if (effect.height !== frame.height) effect.height = frame.height;
-        const pixels = new Uint8ClampedArray(frame.bytes.buffer, frame.bytes.byteOffset, frame.bytes.length);
-        effect.getContext("2d").putImageData(new ImageData(pixels, frame.width, frame.height), 0, 0);
     }
 
     function setZoom(scale) {

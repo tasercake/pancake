@@ -174,11 +174,7 @@ impl BrowserImage {
     #[must_use]
     pub fn geometry(&self) -> String {
         let canvas = self.result.canvas();
-        let crop = self
-            .result
-            .safe_crop()
-            .filter(|&bounds| self.manual.is_some() && bounds != self.result.crop())
-            .unwrap_or_else(|| self.result.crop());
+        let crop = self.bounds();
         let crop_bytes = self
             .result
             .safe_crop()
@@ -198,23 +194,36 @@ impl BrowserImage {
         .to_string()
     }
 
-    /// Pair the active crop with its display-resolution depth.
+    /// Pair native-size result color with the active crop's depth estimate.
     ///
     /// # Errors
     ///
-    /// Returns an unavailable depth estimate or mismatched crop.
+    /// Returns an unavailable depth estimate, mismatched crop or allocation error.
     pub fn scene(&self) -> Result<BrowserScene, JsValue> {
         let depth = self
             .result
             .depth()
             .ok_or_else(|| js_error("No depth estimate is available."))?;
-        let crop = self
-            .result
-            .safe_crop()
-            .filter(|_| self.manual.is_some())
-            .unwrap_or_else(|| self.result.crop());
-        let scene = depth.scene(self.image(), crop).map_err(js_error)?;
+        let scene = depth.scene(self.image(), self.bounds()).map_err(js_error)?;
         Ok(BrowserScene(scene))
+    }
+
+    /// Build a separate bounded grayscale raster without preparing the wiggle scene.
+    ///
+    /// # Errors
+    ///
+    /// Returns an unavailable depth estimate or mismatched crop.
+    pub fn depth_preview(&self) -> Result<BrowserPreview, JsValue> {
+        let depth = self
+            .result
+            .depth()
+            .ok_or_else(|| js_error("No depth estimate is available."))?;
+        let ([width, height], pixels) = depth.preview(self.bounds()).map_err(js_error)?;
+        Ok(BrowserPreview {
+            width,
+            height,
+            bytes: pixels.into_flattened(),
+        })
     }
 
     /// Build a display-sized PNG while retaining the original output.
@@ -272,39 +281,44 @@ impl BrowserScene {
         self.0.dimensions().to_vec()
     }
 
-    /// Transfer the depth map as grayscale RGBA.
-    #[must_use]
-    pub fn depth(&self) -> Vec<u8> {
-        self.0.depth_pixels().into_iter().flatten().collect()
-    }
-
-    /// Transfer a single circular view in display RGBA.
+    /// Transfer a full-size circular view in display RGBA.
     ///
     /// # Errors
     ///
-    /// Returns parameters outside the animation's valid range.
+    /// Returns invalid parameters or a native raster allocation error.
     pub fn wiggle(&self, turn: f32, magnitude: f32, pivot: f32) -> Result<Vec<u8>, JsValue> {
         let view = Wiggle::new(turn, magnitude, pivot).map_err(js_error)?;
-        Ok(self.0.wiggle(view).into_iter().flatten().collect())
+        self.0
+            .wiggle(view)
+            .map(Vec::into_flattened)
+            .map_err(js_error)
     }
 }
 
 impl BrowserImage {
+    /// Locate the active exact crop in the registered canvas.
+    fn bounds(&self) -> pancake::registration::Bounds {
+        self.result
+            .safe_crop()
+            .filter(|_| self.manual.is_some())
+            .unwrap_or_else(|| self.result.crop())
+    }
+
     /// Read the full-precision image in the active crop revision.
     fn image(&self) -> &RgbImage {
         self.manual.as_ref().unwrap_or_else(|| self.result.image())
     }
 }
 
-/// One bounded display PNG and its original source dimensions.
+/// One bounded display raster and the dimensions used to position it.
 #[wasm_bindgen]
 #[derive(Debug)]
 pub struct BrowserPreview {
-    /// Encoded raster transferred once to the browser page.
+    /// Encoded source preview or raw grayscale RGBA transferred once.
     bytes: Vec<u8>,
-    /// Width of the original oriented input.
+    /// Width of the represented image.
     width: usize,
-    /// Height of the original oriented input.
+    /// Height of the represented image.
     height: usize,
 }
 

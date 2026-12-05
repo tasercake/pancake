@@ -22,7 +22,8 @@ depth, with the first focus plane in white and the last in black. For a
 natural sense of depth, load the bracket in order from nearest to farthest
 focus.
 
-**Wiggle** previews a circular movement around a fixed depth plane. Adjust
+**Wiggle** renders circular movement at the result's full pixel dimensions
+around a fixed depth plane. Adjust
 **Magnitude** for the amount of movement, **Speed** for how quickly it loops,
 and **Pivot depth** for the plane that stays fixed. A pivot of 0% anchors the
 first focus plane and 100% anchors the last. **Export** saves the fused

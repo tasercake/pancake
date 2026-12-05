@@ -4,13 +4,14 @@ use std::cell::RefCell;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pancake::config::{AlignmentMode, BitDepth, DevicePreference, JobConfig, JobSettings, Method};
 use pancake::image_io::{RgbImage, decode, export};
 use pancake::job::{Generation, JobSnapshot, JobState, Options, StackResult, StackWorker};
 use pancake::registration::Bounds;
-use pancake::result_view::{DepthMap, Scene, Wiggle};
+use pancake::result_view::{DepthMap, Wiggle};
 use slint::{
     CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
@@ -22,6 +23,7 @@ use super::panel::{self, Picker};
 use super::preview::{Cache, ImageKey, Preview, effect_image};
 use super::show_error;
 use super::sources::{Sources, folder_files};
+use super::wiggle::WiggleFrames;
 use super::{delivery, desktop_menu, sponsor};
 
 /// Recoverable native application errors.
@@ -63,8 +65,8 @@ struct Session {
     selected: Option<usize>,
     /// Sum of retained full-precision RGB and preview depth bytes.
     retained_bytes: usize,
-    /// Bounded color and depth for the currently selected result and crop.
-    scene: Option<Scene>,
+    /// Background renderer for the selected full-resolution result.
+    wiggle: WiggleFrames,
     /// Previous render time and phase in turns for the live wiggle.
     orbit: Option<(Instant, f32)>,
 }
@@ -73,9 +75,9 @@ struct Session {
 #[derive(Debug)]
 struct Retained {
     /// Original complete computation.
-    stack: StackResult,
+    stack: Arc<StackResult>,
     /// Independently retained manual crop, when applied.
-    manual: Option<(Bounds, RgbImage)>,
+    manual: Option<(Bounds, Arc<RgbImage>)>,
     /// Whether this image representation has been written successfully.
     saved: bool,
 }
@@ -85,7 +87,7 @@ impl Retained {
     fn image(&self) -> &RgbImage {
         self.manual
             .as_ref()
-            .map_or_else(|| self.stack.image(), |(_, image)| image)
+            .map_or_else(|| self.stack.image(), |(_, image)| image.as_ref())
     }
 
     /// Current rectangle in the full result canvas.
@@ -259,7 +261,7 @@ impl Session {
     ///
     /// Returns a workspace binding error.
     fn reset_result_view(&mut self, window: &ComponentInstance, has_depth: bool) -> UiResult {
-        self.scene = None;
+        self.wiggle.reset();
         self.orbit = None;
         window.set_property("result-view", 0_i32.into())?;
         window.set_property("has-result-depth", has_depth.into())?;
@@ -284,7 +286,7 @@ impl Session {
         }
         let index = self.results.len();
         self.results.push(Retained {
-            stack: result,
+            stack: Arc::new(result),
             manual: None,
             saved: false,
         });
@@ -552,7 +554,7 @@ pub fn configure(
         pointer: panel::PointerHandoff::install(window),
         selected: None,
         retained_bytes: 0,
-        scene: None,
+        wiggle: WiggleFrames::new(window)?,
         orbit: None,
     };
     render_recent(window, &session.history)?;
@@ -1022,7 +1024,7 @@ fn crop_result(session: &mut Session, window: &ComponentInstance, _: &[Value]) -
         if retained > 2_147_483_648 {
             return Err("The cropped result would exceed the workspace's 2 GiB limit.".into());
         }
-        result.manual = Some((bounds, image));
+        result.manual = Some((bounds, Arc::new(image)));
         result.saved = false;
         session.retained_bytes = retained;
         session.show_result(window, index)?;
@@ -1072,39 +1074,44 @@ fn select_result_view(
     if mode > 2 {
         return Err("Unknown result view.".into());
     }
-    if session.scene.is_none() {
-        let result = session
-            .results
-            .get(index)
-            .ok_or("Result no longer exists.")?;
-        let depth = result
-            .stack
-            .depth()
-            .ok_or("No depth estimate is available.")?;
-        session.scene = Some(depth.scene(result.image(), result.bounds())?);
+    let mode_value = i32::try_from(mode)?;
+    if value::<i32>(window, "result-view")? == mode_value {
+        return Ok(());
     }
-    let scene = session
-        .scene
-        .as_ref()
-        .ok_or("No preview scene is available.")?;
-    session.orbit = None;
+    let result = session
+        .results
+        .get(index)
+        .ok_or("Result no longer exists.")?;
+    let depth = result
+        .stack
+        .depth()
+        .ok_or("No depth estimate is available.")?;
     if mode == 1 {
-        let image = effect_image(scene.dimensions(), &scene.depth_pixels())?;
-        window.set_property("preview", image.into())?;
+        session.wiggle.reset();
+        session.orbit = None;
+        let (size, pixels) = depth.preview(result.bounds())?;
+        window.set_property("preview", effect_image(size, &pixels)?.into())?;
     } else {
+        session.show_result(window, index)?;
         render_wiggle(session, window)?;
     }
-    window.set_property("result-view", i32::try_from(mode)?.into())?;
+    window.set_property("result-view", mode_value.into())?;
     Ok(())
 }
 
-/// Render the next animation frame on Slint's presentation cadence.
+/// Request the next frame on Slint's presentation cadence.
 ///
 /// # Errors
 ///
-/// Returns an invalid control value or display conversion error.
+/// Returns an invalid control value or a disconnected worker error.
 fn render_wiggle(session: &mut Session, window: &ComponentInstance) -> UiResult {
-    let Some(scene) = &session.scene else {
+    if session.wiggle.busy() {
+        return Ok(());
+    }
+    let Some(result) = session
+        .selected
+        .and_then(|index| session.results.get(index))
+    else {
         return Ok(());
     };
     let speed: f32 = value(window, "wiggle-speed")?;
@@ -1119,8 +1126,9 @@ fn render_wiggle(session: &mut Session, window: &ComponentInstance) -> UiResult 
         elapsed.mul_add(speed, turn).fract()
     });
     let view = Wiggle::new(turn, magnitude / 100.0, pivot / 100.0)?;
-    let image = effect_image(scene.dimensions(), &scene.wiggle(view))?;
-    window.set_property("preview", image.into())?;
+    session
+        .wiggle
+        .request(Arc::clone(&result.stack), result.manual.clone(), view)?;
     session.orbit = Some((now, turn));
     Ok(())
 }
