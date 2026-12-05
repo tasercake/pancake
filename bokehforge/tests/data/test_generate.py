@@ -41,13 +41,14 @@ def test_materialized_generation_feeds_read_only_loaders(tmp_path, monkeypatch):
             else:
                 files.append({**meta, "role": "depth" if filename == "depth.npy" else "reference"})
         (request.parent / "rendered.json").write_text(json.dumps(
-            {"files": files, "scenes": {scene: {"capture_mode": "fixed camera"}}},
+            {"files": files, "scenes": {scene: {"capture_mode": "fixed camera",
+                                               "sweep_size": spec["scenes"][scene]["sweep_size"]}}},
         ))
 
     monkeypatch.setattr(generate, "_render", render)
     monkeypatch.setattr(generate.shutil, "which", lambda executable: executable)
     monkeypatch.setattr(generate, "prepare_assets", lambda cache, scenes, width, out: (scenes, {}))
-    args = ["--root", str(root), "--scenario", "tabletop", "--width", "96", "--samples", "4"]
+    args = ["--root", str(root), "--scenario", "tabletop", "--width", "96", "--samples", "4", "--max-frames", "2"]
     assert generate.main(args) == 0
     before = set(root.rglob("*"))
     catalog = SceneCatalog(root, datasets=DATASET_PROCEDURAL)
@@ -113,9 +114,9 @@ def test_seed_ranges_append_and_skip_published_scenes(tmp_path, monkeypatch):
     assert batches == [{seed} for seed in range(400, 415)]
     assert generate.main([*args, "--seed", "400", "--count", "15"]) == 0
     assert len(batches) == 15
-    assert resolutions == [(96, 54, None)] * 15
+    assert resolutions == [(96, 54, 150)] * 15
     assert generate.main(["--root", str(tmp_path), "--seed", "400"]) == 0
-    assert resolutions[-1] == (3840, 2160, None)
+    assert resolutions[-1] == (3840, 2160, 150)
 
     interrupted_seed = 416
     more = [*args, "--seed", "415", "--count", "3"]
@@ -127,7 +128,8 @@ def test_seed_ranges_append_and_skip_published_scenes(tmp_path, monkeypatch):
     assert batches[-2:] == [{416}, {417}]
 
 
-def test_an_existing_generated_rail_scene_is_rerendered(tmp_path, monkeypatch):
+@pytest.mark.parametrize("old_mode", ["axial rail", "fixed camera"])
+def test_old_sweep_rerenders_under_the_frame_cap(tmp_path, monkeypatch, old_mode):
     legacy = "photo/rail-macro/9/w96h54-s40"
     rendered = []
 
@@ -139,7 +141,7 @@ def test_an_existing_generated_rail_scene_is_rerendered(tmp_path, monkeypatch):
         reference.parent.mkdir()
         reference.write_bytes(b"fixed")
         (request.parent / "rendered.json").write_text(json.dumps({
-            "scenes": {name: {"capture_mode": "fixed camera"}},
+            "scenes": {name: {"capture_mode": "fixed camera", "sweep_size": spec["sweep_size"]}},
             "files": [{"path": "frame.exr", "role": "frame", "scene_id": name, "focus_distance_m": .25}],
         }))
 
@@ -148,22 +150,30 @@ def test_an_existing_generated_rail_scene_is_rerendered(tmp_path, monkeypatch):
     (root / "old.exr").write_bytes(b"rail")
     manifest = root / "download-manifest.json"
     manifest.write_text(json.dumps({
-        "scenes": {legacy: {"capture_mode": "axial rail"}},
+        "scenes": {legacy: {"capture_mode": old_mode, "frame_count": 509}},
         "files": [{"path": "old.exr", "scene_id": legacy, "role": "frame", "size": 4,
-                   "sha256": generate.digest(root / "old.exr"), "rail_offset_m": -.01}],
+                   "sha256": generate.digest(root / "old.exr"),
+                   **({"rail_offset_m": -.01} if old_mode == "axial rail" else {})}],
     }))
     monkeypatch.setattr(generate, "_render", render)
     monkeypatch.setattr(generate.shutil, "which", lambda executable: executable)
     monkeypatch.setattr(generate, "prepare_assets", lambda cache, scenes, width, out: (scenes, {}))
-    args = ["--root", str(tmp_path), "--width", "96", "--scenario", "rail-macro", "--seed", "9"]
+    args = ["--root", str(tmp_path), "--width", "96", "--scenario", "rail-macro", "--seed", "9", "--max-frames", "2"]
     assert generate.main(args) == 0
     assert generate.main(args) == 0
     assert rendered == ["detail-macro"]
     result = json.loads(manifest.read_text())
-    assert result["scenes"] == {legacy: {"capture_mode": "fixed camera"}}
+    assert result["scenes"] == {legacy: {"capture_mode": "fixed camera", "sweep_size": 2}}
     frame, = result["files"]
     assert frame["focus_distance_m"] == .25
     assert "rail_offset_m" not in frame
+
+
+@pytest.mark.parametrize("maximum", ["1", "151"])
+def test_generate_rejects_out_of_range_max_frames(maximum):
+    with pytest.raises(SystemExit) as exc:
+        generate.main(["--max-frames", maximum])
+    assert exc.value.code == 2
 
 
 def test_poly_haven_material_accepts_colorway_exports():

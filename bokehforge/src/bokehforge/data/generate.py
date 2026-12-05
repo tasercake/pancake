@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 from ._config import DEFAULT_CONFIG, data_root, read_config
 from ._files import digest, safe_path
+from ._focus_sweep import MAX_SWEEP_FRAMES, MIN_SWEEP_FRAMES, sample_sweep_size
 from ._photo_assets import CONTEXTS, prepare_assets
 from .datasets import DATASET_PROCEDURAL
 from .download import save_json
@@ -68,6 +69,7 @@ def generate_dataset(root, *, scenarios, seed, count, width, height, samples, ma
                      asset_cache):
     source = next(item for item in read_config(DEFAULT_CONFIG)["datasets"] if item["id"] == DATASET_PROCEDURAL)
     raw = safe_path(root / "raw", DATASET_PROCEDURAL)
+    max_frames = MAX_SWEEP_FRAMES if max_frames is None else max_frames
     wanted = {}
     # Keep the same seeded draw order for contexts named in previous releases.
     previous_names = {current: old for old, current in PREVIOUS_SCENARIOS.items()}
@@ -77,7 +79,10 @@ def generate_dataset(root, *, scenarios, seed, count, width, height, samples, ma
         scenario = Random(f"BokehForge photographic context {scene_seed}").choice(scenarios)
         family = f"photo/{previous_names.get(scenario, scenario)}/{scene_seed}"
         scene = f"{family}/w{width}h{height}-s{samples}"
-        wanted[scene] = {"scenario": scenario, "seed": scene_seed, "source_family": family}
+        wanted[scene] = {
+            "scenario": scenario, "seed": scene_seed, "source_family": family,
+            "sweep_size": sample_sweep_size(scene_seed, scenario, max_frames),
+        }
     with data_run(root, "generate") as (out, _):
         manifest = raw / "download-manifest.json"
         previous = json.loads(manifest.read_text()) if manifest.is_file() else {}
@@ -86,6 +91,9 @@ def generate_dataset(root, *, scenarios, seed, count, width, height, samples, ma
             indexed.setdefault(file.get("scene_id"), []).append(file)
         for scene in tuple(wanted):
             files = indexed.get(scene, ())
+            capture = previous.get("scenes", {}).get(scene, {})
+            if capture.get("sweep_size") != wanted[scene]["sweep_size"]:
+                continue
             if files and all("rail_offset_m" not in file and (path := safe_path(raw, file["path"])).is_file()
                              and path.stat().st_size == file["size"] and digest(path) == file["sha256"] for file in files):
                 del wanted[scene]
@@ -125,7 +133,8 @@ def main(argv=None):
     parser.add_argument("--width", type=int, default=3840, help="Image width in pixels (default: %(default)s)")
     parser.add_argument("--height", type=int, help="Image height in pixels (default: 16:9, or 2160 at 4K)")
     parser.add_argument("--samples", type=int, default=40, help="Cycles samples per pixel (default: %(default)s)")
-    parser.add_argument("--max-frames", type=int, help="Abort if a new sweep requires more slices than this limit")
+    parser.add_argument("--max-frames", type=int, default=MAX_SWEEP_FRAMES,
+                        help="Upper bound on the sampled sweep size (2–150, default: %(default)s)")
     parser.add_argument("--device", choices=("auto", "gpu", "cpu"), default="auto", help="Cycles compute device")
     parser.add_argument("--asset-cache", type=Path, help="Poly Haven cache (default: inside the dataset directory)")
     parser.add_argument("--threads", type=int, help="Blender render threads (default: Blender's automatic setting)")
@@ -134,8 +143,10 @@ def main(argv=None):
     if min(args.count, args.samples) < 1 or (args.threads is not None and args.threads < 1):
         parser.error("--count, --samples, and --threads must be positive")
     height = args.height if args.height is not None else round(args.width * 9 / 16)
-    if min(args.width, height) < 16 or (args.max_frames is not None and args.max_frames < 2):
-        parser.error("image dimensions must be at least 16 and --max-frames must be at least 2")
+    if min(args.width, height) < 16:
+        parser.error("image dimensions must be at least 16")
+    if not MIN_SWEEP_FRAMES <= args.max_frames <= MAX_SWEEP_FRAMES:
+        parser.error(f"--max-frames must be {MIN_SWEEP_FRAMES} to {MAX_SWEEP_FRAMES}")
     root = args.root.expanduser().resolve() if args.root is not None else data_root()
     asset_cache = args.asset_cache.expanduser().resolve() if args.asset_cache else root / METADATA / "photo-assets"
     return generate_dataset(root, scenarios=args.scenarios or CONTEXTS, seed=args.seed, count=args.count,

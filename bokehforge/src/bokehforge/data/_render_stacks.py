@@ -11,8 +11,12 @@ import numpy as np
 
 # Blender runs this file as a script in its own Python environment.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _focus_sweep import plan_focus_sweep
+from _focus_sweep import MAX_SWEEP_FRAMES, MIN_SWEEP_FRAMES, fit_focus_sweep
 from _photo_scene import Assets, compose
+
+
+PREFERRED_MAX_FSTOP = 32
+MIN_SENSOR_WIDTH_MM = 3.6
 
 
 def configure_device(scene, choice):
@@ -38,20 +42,26 @@ def configure_device(scene, choice):
     return "CPU"
 
 
+def pixels(path):
+    image = bpy.data.images.load(str(path))
+    try:
+        width, height = image.size
+        rgba = np.empty(width * height * 4, np.float32)
+        image.pixels.foreach_get(rgba)
+        return rgba.reshape(height, width, 4)
+    finally:
+        bpy.data.images.remove(image)
+
+
 def meter_exposure(scene, path, rng):
-    """Meter a sharp proxy and apply the same exposure to the entire stack."""
+    """Meter exposure and get a coarse depth range before the native capture."""
     scene.render.resolution_percentage = max(1, min(100, round(25600 / scene.render.resolution_x)))
     scene.cycles.samples = 10
-    scene.render.filepath = str(path)
-    bpy.ops.render.render(write_still=True)
-    proxy = bpy.data.images.load(str(path))
-    width, height = proxy.size
-    rgba = np.empty(width * height * 4, np.float32)
-    proxy.pixels.foreach_get(rgba)
-    bpy.data.images.remove(proxy)
+    depth = render_depth(scene, path)
+    rgb = pixels(path)[:, :, :3]
+    height, width, _ = rgb.shape
     path.unlink()
     scene.render.resolution_percentage = 100
-    rgb = rgba.reshape(height, width, 4)[:, :, :3]
     center = rgb[height // 6:height * 5 // 6, width // 7:width * 6 // 7]
     luminance = center @ np.array((0.2126, 0.7152, 0.0722), np.float32)
     middle = np.median(luminance)
@@ -64,16 +74,15 @@ def meter_exposure(scene, path, rng):
     for obj in scene.objects:
         if obj.type == "LIGHT":
             obj.data.energy *= gain
-    return gain
+    return gain, depth
 
 
-def sharp_reference(scene, directory, samples):
-    """Write the pinhole beauty and one full-precision camera-space Z pass."""
-    scene.camera.data.dof.use_dof = False
+def render_depth(scene, path):
+    """Render the beauty image and return its first-hit camera-space depth."""
     view_layer = bpy.context.view_layer
     view_layer.use_pass_z = True
     view_layer.pass_alpha_threshold = 0.01
-    folder = directory / ".passes"
+    folder = path.parent / ".passes"
     folder.mkdir()
     modern = bpy.app.version >= (5, 0, 0)
     if modern:
@@ -103,34 +112,38 @@ def sharp_reference(scene, directory, samples):
     depth_out.format.exr_codec = "ZIP"
     tree.links.new(layers.outputs["Depth"], depth_out.inputs[0])
 
-    scene.cycles.samples = max(samples, 128 if scene.render.resolution_x >= 1920 else 64)
-    threshold = scene.cycles.adaptive_threshold
-    scene.cycles.adaptive_threshold = 0.006
-    reference = directory / "reference.exr"
-    scene.render.filepath = str(reference)
-    bpy.ops.render.render(write_still=True)
-    scene.cycles.adaptive_threshold = threshold
-    view_layer.use_pass_z = False
-    if modern:
-        scene.compositing_node_group = None
-        bpy.data.node_groups.remove(tree)
-    else:
-        scene.use_nodes = False
+    scene.render.filepath = str(path)
+    try:
+        bpy.ops.render.render(write_still=True)
+    finally:
+        view_layer.use_pass_z = False
+        if modern:
+            scene.compositing_node_group = None
+            bpy.data.node_groups.remove(tree)
+        else:
+            scene.use_nodes = False
 
     (depth_file,) = folder.glob("*.exr")
-    image = bpy.data.images.load(str(depth_file))
-    width, height = image.size
-    if (width, height) != (scene.render.resolution_x, scene.render.resolution_y):
-        raise ValueError("Reference and Z pass resolutions do not match")
-    rgba = np.empty(width * height * 4, dtype=np.float32)
-    image.pixels.foreach_get(rgba)
-    bpy.data.images.remove(image)
+    depth = pixels(depth_file)[::-1, :, 0].copy()
     depth_file.unlink()
     folder.rmdir()
     # Blender exposes image pixels bottom-up. Align the sidecar with the RGB
     # frame arrays and store missed rays as infinity for downstream analysis.
-    depth = rgba.reshape(height, width, 4)[::-1, :, 0].copy()
     depth[~np.isfinite(depth) | (depth <= 0) | (depth > scene.camera.data.clip_end)] = np.inf
+    return depth
+
+
+def sharp_reference(scene, directory, samples):
+    """Write the pinhole beauty and one full-precision camera-space Z pass."""
+    scene.camera.data.dof.use_dof = False
+    scene.cycles.samples = max(samples, 128 if scene.render.resolution_x >= 1920 else 64)
+    threshold = scene.cycles.adaptive_threshold
+    scene.cycles.adaptive_threshold = 0.006
+    reference = directory / "reference.exr"
+    depth = render_depth(scene, reference)
+    scene.cycles.adaptive_threshold = threshold
+    if depth.shape != (scene.render.resolution_y, scene.render.resolution_x):
+        raise ValueError("Reference and Z pass resolutions do not match")
     published_depth = directory / "depth.npy"
     np.save(published_depth, depth, allow_pickle=False)
     return reference, published_depth, depth
@@ -140,9 +153,12 @@ def render(scene, scene_id, spec, style, assets, request, device, output):
     started = perf_counter()
     rng = Random(f"BokehForge photographic scene {spec['seed']} {spec['scenario']}")
     width, height = request["width"], request["height"]
-    camera, profile, aperture, capture = compose(scene, assets, style, rng, width, height)
+    count = spec["sweep_size"]
+    if not MIN_SWEEP_FRAMES <= count <= min(MAX_SWEEP_FRAMES, request["max_frames"]):
+        raise ValueError("The sampled focus sweep falls outside the requested frame limits")
+    camera, _, preferred_aperture, capture = compose(scene, assets, style, rng, width, height)
     camera_data = camera.data
-    camera_data.dof.aperture_fstop = aperture
+    camera_data.dof.aperture_fstop = preferred_aperture
     scene.render.use_persistent_data = True
     scene.cycles.seed = rng.randrange(1 << 20)
     directory = output / scene_id
@@ -151,17 +167,26 @@ def render(scene, scene_id, spec, style, assets, request, device, output):
     base = {"scene_id": scene_id, "source_family": spec["source_family"]}
     render_started = perf_counter()
     camera_data.dof.use_dof = False
-    exposure = meter_exposure(scene, directory / ".meter.exr", rng)
+    exposure, meter_depth = meter_exposure(scene, directory / ".meter.exr", rng)
+    optics = {
+        "clip_end": camera_data.clip_end, "width": width, "focal_mm": camera_data.lens,
+        "sensor_mm": camera_data.sensor_width, "aperture": preferred_aperture,
+        "aperture_ratio": camera_data.dof.aperture_ratio, "frame_count": count,
+    }
+    if np.isfinite(meter_depth).any():
+        _, estimated_aperture = fit_focus_sweep(meter_depth, **optics)
+        # A smaller format with an equivalent lens keeps the same framing
+        # and gives short stacks more depth of field at ordinary f-stops.
+        scale = min(1, max(PREFERRED_MAX_FSTOP / estimated_aperture,
+                           MIN_SENSOR_WIDTH_MM / camera_data.sensor_width, 1 / camera_data.lens))
+        if scale < 1:
+            camera_data.lens *= scale
+            camera_data.sensor_width *= scale
+            optics.update(focal_mm=camera_data.lens, sensor_mm=camera_data.sensor_width)
     reference, depth_file, depth = sharp_reference(scene, directory, request["samples"])
-    sweep = plan_focus_sweep(depth, clip_end=camera_data.clip_end, width=width, focal_mm=camera_data.lens,
-                            sensor_mm=profile.sensor_mm, aperture=aperture,
-                            aperture_ratio=camera_data.dof.aperture_ratio)
-    count = len(sweep.planes_m)
-    if request["max_frames"] is not None and count > request["max_frames"]:
-        message = (f"Cannot render {scene_id}: full focus coverage needs {count} slices, exceeding --max-frames "
-                   f"{request['max_frames']}. Increase the limit or reduce the render size.")
-        print(message, flush=True)
-        raise ValueError(message)
+    sweep, aperture = fit_focus_sweep(depth, **optics)
+    camera_data.dof.aperture_fstop = aperture
+    aperture = float(camera_data.dof.aperture_fstop)
     print(f"Rendering scene {scene_id} · {capture['subject']} · {count} frames · {device}", flush=True)
     records = [{**base, "path": path.relative_to(output).as_posix(), "role": role}
                for path, role in ((reference, "reference"), (depth_file, "depth"))]
@@ -183,6 +208,7 @@ def render(scene, scene_id, spec, style, assets, request, device, output):
         infinite_background=sweep.infinite_background, blur_limit_px=1.0, frame_count=count,
         depth_pass="camera-space Z in metres", reference_dof=False, aperture_f_number=aperture,
         aperture_ratio=camera_data.dof.aperture_ratio, width_px=width, height_px=height,
+        sensor_width_mm=camera_data.sensor_width, focal_length_mm=camera_data.lens,
         renderer=device, exposure_gain=exposure,
         setup_seconds=round(render_started - started, 3), render_seconds=round(done - render_started, 3),
     )

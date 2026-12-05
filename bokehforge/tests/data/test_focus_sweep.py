@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from bokehforge.data._focus_sweep import plan_focus_sweep
+from bokehforge.data._focus_sweep import SWEEP_SIZES, SWEEP_WEIGHTS, fit_focus_sweep, plan_focus_sweep, sample_sweep_size
 
 
 def assert_coverage(depth, sweep, *, width, aperture):
@@ -42,3 +42,39 @@ def test_close_focus_bracket_covers_the_reference_depths_at_one_pose():
     assert sweep.planes_m[0] == pytest.approx(0.12)
     assert sweep.planes_m[-1] == pytest.approx(0.22)
     assert_coverage(depth, sweep, width=3840, aperture=8)
+
+
+def test_seeded_sweep_sizes_span_the_supported_range_and_peak_at_15():
+    assert SWEEP_SIZES == tuple(range(2, 151))
+    assert all(weight > 0 for weight in SWEEP_WEIGHTS)
+    assert SWEEP_SIZES[np.argmax(SWEEP_WEIGHTS)] == 15
+    assert sample_sweep_size(713, "insects", max_frames=2) == 2
+    assert 2 <= sample_sweep_size(713, "insects", max_frames=9) <= 9
+
+
+@pytest.mark.parametrize("count", [2, 15, 150])
+@pytest.mark.parametrize("sky", [False, True])
+def test_fitted_aperture_covers_a_macro_scene_at_the_requested_count(count, sky):
+    depth = 1 / np.linspace(1 / .07, 1 / 7.2, 8001, dtype=np.float32)
+    if sky:
+        depth = np.r_[depth, np.inf]
+    sweep, aperture = fit_focus_sweep(depth, clip_end=100, width=3840, focal_mm=90, sensor_mm=36,
+                                      aperture=8, frame_count=count)
+    assert sweep.geometry_range_m == pytest.approx((.07, 7.2))
+    assert sweep.planes_m[0] == pytest.approx(.07)
+    assert (sweep.planes_m[-1] > 100) if sky else (sweep.planes_m[-1] == pytest.approx(7.2))
+    actual = np.asarray(sweep.planes_m, dtype=np.float32)
+    assert len(actual) == count and np.all(np.diff(actual) > 0)
+    scale = 90**2 * 3840 / (36 * 1000 * np.float32(aperture))
+    blur = np.min(abs(1 / depth[:, None] - 1 / actual[None, :]), axis=1) * scale
+    assert blur.max() <= 1
+
+
+@pytest.mark.parametrize("count", [2, 150])
+def test_fitted_sweep_keeps_distinct_float32_positions_on_a_flat_surface(count):
+    depth = np.full(10, .2, dtype=np.float32)
+    sweep, aperture = fit_focus_sweep(depth, clip_end=100, width=3840, focal_mm=90, sensor_mm=36,
+                                      aperture=8, frame_count=count)
+    assert len(np.unique(np.asarray(sweep.planes_m, dtype=np.float32))) == count
+    assert sweep.geometry_range_m == pytest.approx((.2, .2))
+    assert_coverage(depth, sweep, width=3840, aperture=aperture)
