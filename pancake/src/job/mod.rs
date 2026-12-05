@@ -217,6 +217,8 @@ impl StackResult {
 pub enum JobError {
     /// Cancellation won a safe boundary before result publication.
     Cancelled,
+    /// The requested compute device could not be initialized.
+    Runtime(String),
     /// A complete result could not be produced or published.
     Failed(String),
 }
@@ -226,7 +228,7 @@ impl Display for JobError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Cancelled => formatter.write_str("stack cancelled"),
-            Self::Failed(message) => formatter.write_str(message),
+            Self::Failed(message) | Self::Runtime(message) => formatter.write_str(message),
         }
     }
 }
@@ -320,7 +322,7 @@ fn settle<T>(control: &JobControl, outcome: Result<T, JobError>) -> Result<T, Jo
     match &outcome {
         Ok(_) => control.finish(true)?,
         Err(JobError::Cancelled) => control.settle_cancelled()?,
-        Err(JobError::Failed(_)) => control.finish(false)?,
+        Err(_) => control.finish(false)?,
     }
     outcome
 }
@@ -351,7 +353,13 @@ fn execute(
         .ok_or("stack requires a first input")?;
     let first = decode(initial)?;
     control.checkpoint_position(Stage::Prepare, Some(Activity::default()))?;
-    let runtime = choose_runtime(config.settings(), options)?;
+    let runtime = choose_runtime(config.settings(), options).map_err(|message| {
+        if config.settings().device == DevicePreference::Cpu {
+            JobError::Failed(message)
+        } else {
+            JobError::Runtime(message)
+        }
+    })?;
     let mut frames = stream::Frames {
         count: config.inputs().len(),
         load: async |index: usize| {

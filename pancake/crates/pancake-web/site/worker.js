@@ -18,11 +18,16 @@ const sourceOnly = new URL(import.meta.url).searchParams.has("sources");
 const wasm = init().then(() => {
     if (!sourceOnly) postMessage({ type: "version", version: app_version() });
 });
-const engine = sourceOnly ? null : wasm.then(() => BrowserStacker.open());
-engine?.then(
-    (stacker) => postMessage({ type: "ready", maxBufferBytes: stacker.max_buffer_bytes }),
-    (error) => postMessage({ type: "unavailable", message: diagnostic(error) }),
-);
+let engine = sourceOnly ? null : openDevice();
+
+function openDevice() {
+    const opening = wasm.then(() => BrowserStacker.open());
+    opening.then(
+        (stacker) => postMessage({ type: "ready", maxBufferBytes: stacker.max_buffer_bytes }),
+        (error) => postMessage({ type: "unavailable", message: diagnostic(error) }),
+    );
+    return opening;
+}
 
 self.addEventListener("message", ({ data }) => {
     switch (data.type) {
@@ -64,11 +69,19 @@ self.addEventListener("message", ({ data }) => {
             sourceInspector?.postMessage(data);
             break;
         case "thumbnail":
+            if (!sourceOnly) {
+                inspectSource(data);
+                break;
+            }
             thumbnails.set(data.id, data);
             decodeNextPreview();
             break;
         case "drop-thumbnails":
             for (const id of data.ids) thumbnails.delete(id);
+            sourceInspector?.postMessage(data);
+            break;
+        case "retry-device":
+            if (!sourceOnly && !active) engine = openDevice();
             break;
         case "stack":
             if (engine && !active) void stack(data);
@@ -123,13 +136,13 @@ function inspectSource(request) {
         if (!sourceInspector) {
             sourceInspector = new Worker(new URL("./worker.js?sources", import.meta.url), { type: "module" });
             sourceInspector.addEventListener("message", ({ data }) => {
-                if (data.type === "preview") sendBytes(data, data.bytes);
-                else if (data.type === "preview-error") postMessage(data);
+                if (data.type === "preview" || data.type === "thumbnail") sendBytes(data, data.bytes);
+                else if (data.type === "preview-error" || data.type === "thumbnail-error") postMessage(data);
             });
         }
         sourceInspector.postMessage(request);
     } catch (error) {
-        postMessage({ type: "preview-error", id: request.id, message: diagnostic(error) });
+        postMessage({ type: `${request.type}-error`, id: request.id, message: diagnostic(error) });
     }
 }
 
@@ -166,7 +179,7 @@ function decodeNextPreview() {
             preview.free();
         }
     }).catch((error) => {
-        if (type === "preview") postMessage({ type: "preview-error", id, message: diagnostic(error) });
+        postMessage({ type: `${type}-error`, id, message: diagnostic(error) });
     }).finally(() => {
         previewing = null;
         decodeNextPreview();

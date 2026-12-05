@@ -84,7 +84,13 @@ impl Preview {
 
     /// Publish the pixels and the source ordinal that produced them together.
     pub(super) fn with_index(self, index: i32) -> Value {
+        self.into_source_state(index, false)
+    }
+
+    /// Publish a raster or a definitive thumbnail decode failure.
+    pub(super) fn into_source_state(self, index: i32, failed: bool) -> Value {
         let fields = [
+            ("failed".into(), failed.into()),
             ("picture".into(), self.picture.into()),
             ("width".into(), self.width.into()),
             ("height".into(), self.height.into()),

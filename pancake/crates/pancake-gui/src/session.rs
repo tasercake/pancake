@@ -10,11 +10,13 @@ use std::time::{Duration, Instant};
 use pancake::config::{BitDepth, DevicePreference, JobConfig, JobSettings};
 use pancake::image_io::{decode, export};
 use pancake::job::{
-    Generation, JobSnapshot, JobState, LivePreview, Options, StackResult, StackWorker,
+    Generation, JobError, JobSnapshot, JobState, LivePreview, Options, StackResult, StackWorker,
 };
 use pancake::preview::viewport_size;
 use pancake::result_view::{DepthMap, Wiggle};
-use pancake_ui::{LiveAction, LiveMode, confirmation, live_action};
+use pancake_ui::{
+    LiveAction, LiveMode, confirmation, elapsed_label, live_action, live_preview_ready,
+};
 use slint::{
     CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, Timer, VecModel, Weak,
 };
@@ -45,6 +47,8 @@ struct Session {
     worker: StackWorker,
     /// Active worker generation until acknowledged or consumed.
     generation: Option<Generation>,
+    /// Settings for a recoverable accelerator startup failure.
+    cpu_retry: Option<JobSettings>,
     /// Live presentation can remain pinned after the numerical job finishes.
     live: Option<LiveView>,
     /// Full-precision result ownership independent of any rendered preview.
@@ -93,6 +97,10 @@ enum PreviousView {
 /// One replayable live view with at most one pending raster.
 #[derive(Debug)]
 struct LiveView {
+    /// Start time for event-driven elapsed progress.
+    started: Instant,
+    /// Immutable settings for this attempted stack.
+    settings: JobSettings,
     /// Controls presentation independently of the active job.
     mode: LiveMode,
     /// Original selection, useful before the first blend or after a failure.
@@ -106,25 +114,21 @@ struct LiveView {
 }
 
 impl LiveView {
-    /// Present the latest composite when its samples cover the current viewer.
+    /// Present the latest complete, bounded watching raster.
     ///
     /// # Errors
     /// Returns a raster, geometry, or native binding error.
-    fn show_latest(&mut self, window: &ComponentInstance, viewport: [u32; 2]) -> UiResult {
+    fn show_latest(&mut self, window: &ComponentInstance) -> UiResult {
         if let Some(preview) = &self.latest {
             let [columns, rows] = preview.size;
             let native = [
                 u32::try_from(preview.canvas.width())?,
                 u32::try_from(preview.canvas.height())?,
             ];
-            if !covers(
-                [u32::try_from(columns)?, u32::try_from(rows)?],
-                native,
-                viewport,
-            ) {
+            let [width, height] = native;
+            if !live_preview_ready(u32::try_from(columns)?, u32::try_from(rows)?, width, height) {
                 return Ok(());
             }
-            let [width, height] = native;
             let picture = effect_image(preview.size, &preview.pixels)?;
             window.set_property("live-picture", picture.into())?;
             window.set_property("live-width", width.into())?;
@@ -240,6 +244,8 @@ impl Session {
             .update_sources(window, self.sources.paths())?
         {
             self.source_selection.reset(window, names.len())?;
+            self.cpu_retry = None;
+            window.set_property("retry-cpu-available", false.into())?;
         }
         window.set_property("frames", ModelRc::new(VecModel::from(names)).into())?;
         window.set_property("results", ModelRc::new(VecModel::from(results)).into())?;
@@ -398,7 +404,12 @@ impl Session {
         if self.generation != Some(snapshot.generation) {
             return Ok(());
         }
-        render_status(window, snapshot)?;
+        let elapsed = self
+            .live
+            .as_ref()
+            .map_or(Duration::ZERO, |live| live.started.elapsed());
+        self.filmstrip.track(snapshot.active_frame())?;
+        render_status(window, snapshot, elapsed)?;
         if snapshot.state == JobState::Idle {
             self.settle(window)?;
             self.restore_live_view(window)?;
@@ -410,10 +421,7 @@ impl Session {
             {
                 Ok(index) => index,
                 Err(error) => {
-                    self.restore_live_view(window)?;
-                    window
-                        .set_property("stack-status", SharedString::from("Stack failed").into())?;
-                    return Err(error);
+                    return self.stack_failed(window, error);
                 }
             };
             self.refresh_lists(window)?;
@@ -423,28 +431,52 @@ impl Session {
                 live.finished = Some(index);
                 // The final result is retained. The held pixels can stay on screen.
                 live.latest = None;
+                window.set_property("live-finished", true.into())?;
             } else {
                 self.clear_live_view(window)?;
                 self.show_result(window, index)?;
             }
             window.set_property("stack-status", SharedString::from("Stack complete").into())?;
             if !cfg!(debug_assertions) && self.sponsor.completed().unwrap_or(false) {
-                window.set_property("sponsor-opt-out", false.into())?;
-                window.set_property("sponsor-open", true.into())?;
+                window.set_property("sponsor-available", true.into())?;
             }
-        } else if let Some(live) = &mut self.live {
-            if let Some(preview) = update.preview {
-                live.latest = Some(preview);
-                if live.mode == LiveMode::Follow {
-                    live.show_latest(window, self.filmstrip.viewport())?;
-                }
-            }
-            if live.mode == LiveMode::Follow
-                && let Some(frame) = snapshot.activity.frame
-            {
-                self.filmstrip.follow(frame)?;
+        } else if let Some(live) = &mut self.live
+            && let Some(preview) = update.preview
+        {
+            live.latest = Some(preview);
+            if live.mode == LiveMode::Follow {
+                live.show_latest(window)?;
             }
         }
+        Ok(())
+    }
+
+    /// Restore the prior image and offer an explicit CPU retry for GPU setup errors.
+    /// # Errors
+    /// Returns the job failure if no CPU recovery applies, or a workspace binding error.
+    fn stack_failed(&mut self, window: &ComponentInstance, error: Box<dyn Error>) -> UiResult {
+        self.cpu_retry = self
+            .live
+            .as_ref()
+            .map(|live| live.settings)
+            .filter(|settings| {
+                settings.device != DevicePreference::Cpu
+                    && matches!(error.downcast_ref::<JobError>(), Some(JobError::Runtime(_)))
+            });
+        self.restore_live_view(window)?;
+        window.set_property("stack-status", SharedString::from("Stack failed").into())?;
+        if self.cpu_retry.is_none() {
+            return Err(error);
+        }
+        show_error(
+            window,
+            "Pancake couldn’t start the GPU. You can retry this stack on the CPU.",
+        );
+        window.set_property(
+            "error-details",
+            SharedString::from(error.to_string()).into(),
+        )?;
+        window.set_property("retry-cpu-available", true.into())?;
         Ok(())
     }
 
@@ -481,6 +513,7 @@ impl Session {
     /// Returns a native view binding error.
     fn clear_live_view(&mut self, window: &ComponentInstance) -> UiResult {
         self.live = None;
+        window.set_property("live-finished", false.into())?;
         window.set_property("live-mode", SharedString::default().into())?;
         window.set_property("live-picture", Image::default().into())?;
         window.set_property("live-width", 0_i32.into())?;
@@ -506,7 +539,11 @@ impl Session {
     /// Returns a source, result, or native view binding error.
     fn restore_previous(&mut self, window: &ComponentInstance, previous: PreviousView) -> UiResult {
         match previous {
-            PreviousView::Source(index) => self.show_source(window, index, false, false),
+            PreviousView::Source(index) => {
+                self.show_source(window, index, false, false)?;
+                let _revealed = window.invoke("reveal-selected-source", &[])?;
+                Ok(())
+            }
             PreviousView::Result(index) => self.show_result(window, index),
             PreviousView::Empty => {
                 self.filmstrip.clear_view(window)?;
@@ -644,10 +681,9 @@ fn configure_image(window: &ComponentInstance, preview: &Preview) -> UiResult {
 /// # Errors
 ///
 /// Returns dynamic status/button binding errors.
-fn render_status(window: &ComponentInstance, snapshot: JobSnapshot) -> UiResult {
+fn render_status(window: &ComponentInstance, snapshot: JobSnapshot, elapsed: Duration) -> UiResult {
     let active = snapshot
-        .activity
-        .frame
+        .active_frame()
         .map(i32::try_from)
         .transpose()?
         .unwrap_or(-1_i32);
@@ -658,6 +694,11 @@ fn render_status(window: &ComponentInstance, snapshot: JobSnapshot) -> UiResult 
     window.set_property(
         "blend-count",
         SharedString::from(snapshot.blend_count()).into(),
+    )?;
+    let seconds = u32::try_from(elapsed.as_secs()).unwrap_or(u32::MAX);
+    window.set_property(
+        "elapsed-time",
+        SharedString::from(elapsed_label(seconds)).into(),
     )?;
     window.set_property("frames-blended", i32::try_from(snapshot.completed)?.into())?;
     window.set_property("frames-total", i32::try_from(snapshot.total)?.into())?;
@@ -702,6 +743,7 @@ pub fn configure(
         sources: Sources::default(),
         worker: stack_worker(window, options)?,
         generation: None,
+        cpu_retry: None,
         live: None,
         results: Vec::new(),
         history: RecentFolders::open(profile)?,
@@ -744,6 +786,7 @@ pub fn configure(
         ("remove-selected-sources", remove_selected_sources),
         ("toggle-all-sources", toggle_all_sources),
         ("stack", start),
+        ("retry-cpu", retry_cpu),
         ("live-view-action", live_view_action),
         ("desktop-action-ready", Session::receive_desktop_action),
         ("pause", pause),
@@ -752,6 +795,7 @@ pub fn configure(
         ("export-save", save),
         ("compare-preview", compare_preview),
         ("close-request", close),
+        ("preview-sponsor", preview_sponsor),
         ("dismiss-sponsor", dismiss_sponsor),
         ("open-sponsor", open_sponsor),
         ("new-request", new),
@@ -941,11 +985,6 @@ fn resize_previews(session: &mut Session, window: &ComponentInstance) -> UiResul
         {
             configure_comparison(window, session.comparison(index)?)?;
         }
-    }
-    if let Some(live) = &mut session.live
-        && live.mode == LiveMode::Follow
-    {
-        live.show_latest(window, viewport)?;
     }
     Ok(())
 }
@@ -1200,14 +1239,49 @@ fn ordinal(argument: Option<&Value>) -> UiResult<usize> {
 ///
 /// Returns stack settings, inputs or worker errors.
 fn start(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
-    let config = JobConfig::new(session.sources.paths(), None, settings(window)?)?;
+    launch(session, window, settings(window)?, false)
+}
+
+/// Retain the failed request's settings for one explicitly requested CPU stack.
+/// # Errors
+/// Returns an invalid source, unavailable retry, or worker startup error.
+fn retry_cpu(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
+    let Some(mut settings) = session
+        .cpu_retry
+        .filter(|_| value::<bool>(window, "retry-cpu-available").is_ok_and(|available| available))
+    else {
+        return Ok(());
+    };
+    settings.device = DevicePreference::Cpu;
+    settings.gpu_id = None;
+    launch(session, window, settings, true)
+}
+
+/// Launch a validated job and bind its initial progress state.
+/// # Errors
+/// Returns configuration, worker or workspace binding errors.
+fn launch(
+    session: &mut Session,
+    window: &ComponentInstance,
+    settings: JobSettings,
+    retry: bool,
+) -> UiResult {
+    let config = JobConfig::new(session.sources.paths(), None, settings)?;
     if let Some(finished) = session.live.as_ref().and_then(|live| live.finished) {
         session.clear_live_view(window)?;
         session.show_result(window, finished)?;
     }
     let previous = session.previous_view(window)?;
-    session.generation = Some(session.worker.start(config)?);
+    let generation = if retry {
+        session.worker.retry_on_cpu(config)?
+    } else {
+        session.worker.start(config)?
+    };
+    session.generation = Some(generation);
+    session.cpu_retry = None;
     let mut live = LiveView {
+        started: Instant::now(),
+        settings,
         mode: LiveMode::Follow,
         previous,
         latest: None,
@@ -1220,10 +1294,10 @@ fn start(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiRe
     window.set_property("compare", false.into())?;
     window.set_property(
         "live-caption",
-        SharedString::from("Waiting for first preview").into(),
+        SharedString::from(contract::load()?.label("waiting_preview")?).into(),
     )?;
     if let Some(snapshot) = session.worker.snapshot()? {
-        render_status(window, snapshot)?;
+        render_status(window, snapshot, Duration::ZERO)?;
     }
     show_error(window, "");
     window.set_property("running", true.into())?;
@@ -1254,11 +1328,11 @@ fn live_view_action(session: &mut Session, window: &ComponentInstance, _: &[Valu
         LiveAction::Follow => {
             live.set_mode(window, LiveMode::Follow)?;
             if live.latest.is_some() {
-                live.show_latest(window, session.filmstrip.viewport())?;
+                live.show_latest(window)?;
             } else {
                 window.set_property(
                     "live-caption",
-                    SharedString::from("Waiting for first preview").into(),
+                    SharedString::from(contract::load()?.label("waiting_preview")?).into(),
                 )?;
                 let previous = live.previous;
                 session.restore_previous(window, previous)?;
@@ -1462,11 +1536,25 @@ fn close(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiRe
     transition(session, window, Transition::Close)
 }
 
+/// Open the optional funding prompt only when its in-workspace action is chosen.
+/// # Errors
+/// Returns a workspace binding error.
+fn preview_sponsor(_: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
+    window.set_property("sponsor-opt-out", false.into())?;
+    window.set_property("sponsor-open", true.into())?;
+    Ok(())
+}
+
 /// Apply the opt-out before dismissing the request by any desktop action.
 /// # Errors
 /// Returns binding or persistence errors.
 fn dismiss_sponsor(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
-    session.sponsor.dismiss(window)
+    let shown = value::<bool>(window, "sponsor-open")?;
+    session.sponsor.dismiss(window)?;
+    if shown {
+        window.set_property("sponsor-available", false.into())?;
+    }
+    Ok(())
 }
 
 /// Dismiss the request and open GitHub Sponsors after an explicit click.

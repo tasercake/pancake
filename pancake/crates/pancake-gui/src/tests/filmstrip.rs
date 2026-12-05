@@ -168,12 +168,105 @@ fn exercise_live_stack(
     {
         return Err("Stack completion displaced the pinned source.".into());
     }
+    if workspace.get_property("live-action-label")? != Value::String("Show finished stack".into())
+        || workspace.get_property("live-finished")? != Value::Bool(true)
+    {
+        return Err("A finished stack must be identifiable while its source stays pinned.".into());
+    }
     drop(workspace.invoke("live-view-action", &[])?);
     if workspace.get_property("selected-result")? != 0_i32.into()
         || workspace.get_property("live-mode")? != Value::String("".into())
     {
-        return Err("Back to live did not present the completed stack.".into());
+        return Err("Show finished stack did not present the completed stack.".into());
     }
+    Ok(())
+}
+
+/// Place the pointer over a tile, then publish a much later active frame.
+/// # Errors
+/// Returns a misrouted click or an offscreen renderer error.
+fn exercise_stable_filmstrip_target(
+    adapter: &MinimalSoftwareWindow,
+    receive: &Receiver<Event>,
+) -> Result<(), Box<dyn Error>> {
+    let profile = tempfile::tempdir()?;
+    let mut paths = fixtures(profile.path())?;
+    let first = paths.first().ok_or("Missing first input.")?.clone();
+    for index in 4_i32..18_i32 {
+        let path = profile.path().join(format!("{index}.png"));
+        let _copied = std::fs::copy(&first, &path)?;
+        paths.push(path);
+    }
+    adapter.set_size(PhysicalSize::new(
+        u32::try_from(WIDTH)?,
+        u32::try_from(HEIGHT)?,
+    ));
+    crate::branding::register_fonts()?;
+    let workspace = create_workspace()?;
+    session::configure(
+        &workspace,
+        &paths,
+        profile.path(),
+        Options::default(),
+        false,
+    )?;
+    workspace.show()?;
+    let _painted = render(adapter)?;
+    until(receive, || {
+        let Value::Model(photos) = workspace.get_property("thumbnails")? else {
+            return Err("No filmstrip photos were published.".into());
+        };
+        Ok(photos
+            .iter()
+            .all(|photo| picture_width(&photo).is_ok_and(|width| width > 0)))
+    })?;
+    hover(&workspace, TILES[1_usize])?;
+    workspace.set_property("live-mode", Value::String("follow".into()))?;
+    workspace.set_property("working-frame", 16_i32.into())?;
+    slint::platform::update_timers_and_animations();
+    let _painted = render(adapter)?;
+    click(&workspace, 1, &[])?;
+    check_selection(&workspace, &[1])?;
+    workspace.hide()?;
+    Ok(())
+}
+
+/// Fail an explicitly requested, unlinked runtime, then reuse the imported originals.
+/// # Errors
+/// Returns an input, runtime, or recovery contract error.
+fn exercise_cpu_retry(
+    adapter: &MinimalSoftwareWindow,
+    receive: &Receiver<Event>,
+) -> Result<(), Box<dyn Error>> {
+    let profile = tempfile::tempdir()?;
+    let workspace = open_with_options(
+        adapter,
+        profile.path(),
+        Options {
+            runtime: Some(pancake::runtime::RuntimeOverride::Hip),
+            ..Options::default()
+        },
+    )?;
+    workspace.set_property("device-index", 2_i32.into())?;
+    drop(workspace.invoke("stack", &[])?);
+    until(receive, || {
+        Ok(workspace.get_property("stack-status")? == Value::String("Stack failed".into()))
+    })?;
+    if workspace.get_property("retry-cpu-available")? != Value::Bool(true)
+        || workspace.get_property("error-details")? == Value::String("".into())
+    {
+        return Err("GPU initialization failure had no recovery action or diagnostics.".into());
+    }
+    drop(workspace.invoke("retry-cpu", &[])?);
+    until(receive, || {
+        Ok(workspace.get_property("stack-status")? == Value::String("Stack complete".into()))
+    })?;
+    if workspace.get_property("device-index")? != 2_i32.into()
+        || workspace.get_property("retry-cpu-available")? != Value::Bool(false)
+    {
+        return Err("The one-run retry changed the processing preference.".into());
+    }
+    workspace.hide()?;
     Ok(())
 }
 
@@ -286,8 +379,13 @@ fn exercise_previews() -> Result<(), Box<dyn Error>> {
     exercise_live_stack(&workspace, &receive)?;
     exercise_close_during_stack(&workspace, &receive)?;
     exercise_preview_resize(&workspace, &adapter, &receive, profile.path())?;
+    let _reset = workspace
+        .window()
+        .dispatch_event_with_result(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 })?;
     workspace.hide()?;
-    Ok(())
+    drop(workspace);
+    exercise_stable_filmstrip_target(&adapter, &receive)?;
+    exercise_cpu_retry(&adapter, &receive)
 }
 
 /// Verify the inspector names the image actually painted by the viewer.
@@ -414,6 +512,17 @@ fn open(
     adapter: &MinimalSoftwareWindow,
     profile: &Path,
 ) -> Result<ComponentInstance, Box<dyn Error>> {
+    open_with_options(adapter, profile, Options::default())
+}
+
+/// Open the real workspace with a specified compute policy.
+/// # Errors
+/// Returns an app, filesystem, or presentation error.
+fn open_with_options(
+    adapter: &MinimalSoftwareWindow,
+    profile: &Path,
+    options: Options,
+) -> Result<ComponentInstance, Box<dyn Error>> {
     adapter.set_size(PhysicalSize::new(
         u32::try_from(WIDTH)?,
         u32::try_from(HEIGHT)?,
@@ -421,7 +530,7 @@ fn open(
     crate::branding::register_fonts()?;
     let paths = fixtures(profile)?;
     let workspace = create_workspace()?;
-    session::configure(&workspace, &paths, profile, Options::default(), false)?;
+    session::configure(&workspace, &paths, profile, options, false)?;
     workspace.show()?;
     slint::platform::update_timers_and_animations();
     let _painted = render(adapter)?;

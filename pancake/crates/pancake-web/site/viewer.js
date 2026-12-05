@@ -1,5 +1,9 @@
 import contract from "./workspace.json" with { type: "json" };
-import { covers_viewport, fit_scale } from "./ui.js";
+import { covers_viewport, fit_scale, live_preview_ready } from "./ui.js";
+
+export function validLivePreview(picture, width, height) {
+    return live_preview_ready(width, height, picture.width, picture.height);
+}
 
 // A small original can supply only its native pixels. Larger originals must
 // cover both physical axes even when the displayed image is letterboxed.
@@ -47,16 +51,24 @@ export function createViewer(viewer, changeSource, changeView, changeViewport) {
         return display === "live" ? live : result;
     }
 
+    function fitOnly() {
+        const picture = pictures.get(live);
+        return mode === "live" && picture && (live.width < picture.width || live.height < picture.height);
+    }
+
     function layout(display) {
         const width = viewer.clientWidth;
         const height = viewer.clientHeight;
         const image = activeImage(display);
         const available = image === live || image === effect ? hasRaster(image) : hasPixels(image);
         const base = available ? pictures.get(image) : null;
-        const fit = fit_scale(width, height, base?.baseWidth || 0, base?.baseHeight || 0, 1 / devicePixelRatio, rules.max_scale);
-        const zoom = Math.max(fit, detail);
-        const x = width / 2 - (detail > fit && center ? center.x : (base?.baseWidth || 0) / 2) * zoom;
-        const y = height / 2 - (detail > fit && center ? center.y : (base?.baseHeight || 0) / 2) * zoom;
+        const actual = 1 / devicePixelRatio;
+        const limited = fitOnly();
+        const maximum = limited ? actual * fit_scale(live.width, live.height, base.width, base.height, 1, 1) : rules.max_scale;
+        const fit = fit_scale(width, height, base?.baseWidth || 0, base?.baseHeight || 0, actual, maximum);
+        const zoom = limited ? fit : Math.max(fit, detail);
+        const x = width / 2 - (zoom > fit && center ? center.x : (base?.baseWidth || 0) / 2) * zoom;
+        const y = height / 2 - (zoom > fit && center ? center.y : (base?.baseHeight || 0) / 2) * zoom;
         const comparing = display === "compare" && hasPixels(source) && hasPixels(result);
         return { width, height, base, fit, zoom, x, y, comparing, display };
     }
@@ -64,8 +76,8 @@ export function createViewer(viewer, changeSource, changeView, changeViewport) {
     function draw() {
         const hovering = mode !== "live" && hasPixels(hover);
         geometry = layout(hovering ? "hover" : mode);
-        const { base, fit, height, comparing, display } = geometry;
-        viewer.dataset.mode = comparing ? "compare" : detail > fit && base ? "pan" : "fit";
+        const { base, fit, zoom, height, comparing, display } = geometry;
+        viewer.dataset.mode = comparing ? "compare" : zoom > fit && base ? "pan" : "fit";
         viewer.dataset.hovering = String(hovering);
         source.hidden = !(display === "source" || comparing) || !hasPixels(source);
         hover.hidden = !hovering;
@@ -129,7 +141,9 @@ export function createViewer(viewer, changeSource, changeView, changeViewport) {
 
     function hasRaster(canvas) {
         const picture = pictures.get(canvas);
-        return Boolean(picture && coversViewport(picture, [canvas.width, canvas.height], viewport));
+        return Boolean(picture && (canvas === live
+            ? validLivePreview(picture, canvas.width, canvas.height)
+            : coversViewport(picture, [canvas.width, canvas.height], viewport)));
     }
 
     function setImage(name, picture) {
@@ -214,7 +228,7 @@ export function createViewer(viewer, changeSource, changeView, changeViewport) {
     }
 
     function setZoom(scale) {
-        if (!geometry.base) return;
+        if (!geometry.base || fitOnly()) return;
         const { width, height, x, y, zoom, fit } = geometry;
         center = { x: (width / 2 - x) / zoom, y: (height / 2 - y) / zoom };
         detail = scale <= fit ? 0 : Math.min(rules.max_scale, scale);
@@ -313,7 +327,8 @@ export function createViewer(viewer, changeSource, changeView, changeViewport) {
         setEffect(frame, label) { setRaster(effect, frame, frame?.width, frame?.height, pictures.get(result), label); },
         setLive(frame) { setRaster(live, frame, frame?.previewWidth, frame?.previewHeight, frame?.geometry, "Live stack preview"); },
         setMode(next) { mode = next; draw(); },
-        fit() { detail = 0; center = null; draw(); },
+        fitOnly,
+        fit() { if (!fitOnly()) { detail = 0; center = null; draw(); } },
         zoomActual() { setZoom(1 / devicePixelRatio); },
         zoomBy(factor) { setZoom(geometry.zoom * factor); },
         hasImage() { return Boolean(geometry.base); },

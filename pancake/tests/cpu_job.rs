@@ -25,7 +25,7 @@ fn graphical_worker_pushes_a_partial_composite_and_completion() -> Result<(), St
         directory.path().join("frame-b.png"),
     ];
     for (path, rgb) in inputs.iter().zip([[1.0, 0.5, 0.0], [0.0, 0.0, 1.0]]) {
-        let raster = RgbImage::new(640, 8, vec![rgb; 5_120].into_flattened())?;
+        let raster = RgbImage::new(1600, 8, vec![rgb; 12_800].into_flattened())?;
         export(path, &raster, BitDepth::Sixteen, 95, &[])?;
     }
     let settings = JobSettings {
@@ -59,7 +59,7 @@ fn graphical_worker_pushes_a_partial_composite_and_completion() -> Result<(), St
                 preview.snapshot.completed == 1
                     && preview.snapshot.completed <= update.snapshot.completed
                     && preview.canvas.width() == expected.canvas().width()
-                    && width == 512
+                    && width == 1_280
                     && height == 7
                     && width.checked_mul(height) == Some(preview.pixels.len())
                     && preview
@@ -71,7 +71,7 @@ fn graphical_worker_pushes_a_partial_composite_and_completion() -> Result<(), St
             seen_preview = true;
         }
         if let Some(result) = update.result {
-            break result?;
+            break result.map_err(|error| error.to_string())?;
         }
     };
     require(seen_preview, "watching missed the first composite")?;

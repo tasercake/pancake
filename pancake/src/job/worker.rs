@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use crate::config::JobConfig;
+use crate::config::{DevicePreference, JobConfig};
 
 use super::{
     Generation, JobControl, JobError, JobSnapshot, JobState, LivePreview, Options, StackResult,
@@ -20,6 +20,8 @@ struct Work {
     config: JobConfig,
     /// Observable worker state for this request only.
     control: JobControl,
+    /// This explicit CPU retry bypasses the default GPU runtime overrides.
+    cpu_retry: bool,
 }
 
 /// One finished stack or failure, keyed by the job that produced it.
@@ -28,7 +30,7 @@ struct Outcome {
     /// Identity accepted before the worker was contacted.
     generation: Generation,
     /// Owned successful result or recoverable error.
-    result: Result<StackResult, String>,
+    result: Result<StackResult, JobError>,
 }
 
 /// Latest state and any owned deliveries behind a graphical wake.
@@ -39,7 +41,7 @@ pub struct StackUpdate {
     /// Newest available partial image, if one was produced since the last wake.
     pub preview: Option<LivePreview>,
     /// Full result or error, transferred once on terminal delivery.
-    pub result: Option<Result<StackResult, String>>,
+    pub result: Option<Result<StackResult, JobError>>,
 }
 
 /// At most one queued frontend wake and one undisplayed preview.
@@ -158,6 +160,23 @@ impl StackWorker {
     ///
     /// Returns unavailable worker, active stack, outstanding result or overflow.
     pub fn start(&mut self, config: JobConfig) -> Result<Generation, String> {
+        self.enqueue(config, false)
+    }
+
+    /// Retry on the CPU for one request even when a runtime override was configured.
+    /// # Errors
+    /// Returns a non-CPU configuration or a worker submission error.
+    pub fn retry_on_cpu(&mut self, config: JobConfig) -> Result<Generation, String> {
+        if config.settings().device != DevicePreference::Cpu {
+            return Err("A CPU retry requires CPU processing settings.".to_owned());
+        }
+        self.enqueue(config, true)
+    }
+
+    /// Submit an immutable request with its selected runtime policy.
+    /// # Errors
+    /// Returns an unavailable worker, active stack, outstanding result or overflow.
+    fn enqueue(&mut self, config: JobConfig, cpu_retry: bool) -> Result<Generation, String> {
         if let Some(last) = self.snapshot()?
             && !(last.state == JobState::Idle || self.delivered)
         {
@@ -181,6 +200,7 @@ impl StackWorker {
             .try_send(Work {
                 config,
                 control: control.clone(),
+                cpu_retry,
             })
             .map_err(|error| error.to_string())?;
         self.counter = counter;
@@ -213,7 +233,7 @@ impl StackWorker {
         }
         // Read terminal delivery before the preview slot, then read status.
         // This pairs a ready result with all payloads published ahead of it.
-        let result = self.take_result(Generation::from_counter(self.counter))?;
+        let result = self.take_outcome(Generation::from_counter(self.counter))?;
         let preview = if let Some(updates) = &self.updates {
             updates
                 .preview
@@ -269,6 +289,18 @@ impl StackWorker {
         &mut self,
         generation: Generation,
     ) -> Result<Option<Result<StackResult, String>>, String> {
+        Ok(self
+            .take_outcome(generation)?
+            .map(|outcome| outcome.map_err(|error| error.to_string())))
+    }
+
+    /// Transfer a typed outcome to graphical callers for recoverable setup errors.
+    /// # Errors
+    /// Returns worker disconnection, synchronization or stale message errors.
+    fn take_outcome(
+        &mut self,
+        generation: Generation,
+    ) -> Result<Option<Result<StackResult, JobError>>, String> {
         if self.delivered || !self.is_current(generation)? {
             return Ok(None);
         }
@@ -354,12 +386,21 @@ fn serve(
         };
         let callback: &mut dyn FnMut(LivePreview) = &mut publish;
         let preview = updates.map(|_| callback);
-        let result = match run_observed(request.config, options, &request.control, |_| {}, preview)
-        {
-            Err(JobError::Cancelled) => continue,
-            Err(error) => Err(error.to_string()),
-            Ok(stack) => Ok(stack),
-        };
+        let retry_options = request.cpu_retry.then(|| Options {
+            runtime: None,
+            prepared_wgpu: None,
+            ..options.clone()
+        });
+        let result = run_observed(
+            request.config,
+            retry_options.as_ref().unwrap_or(options),
+            &request.control,
+            |_| {},
+            preview,
+        );
+        if matches!(result, Err(JobError::Cancelled)) {
+            continue;
+        }
         let outcome = Outcome {
             generation: initial.generation,
             result,
@@ -375,7 +416,7 @@ fn serve(
 
 #[cfg(test)]
 mod tests {
-    use super::{Generation, JobControl, Outcome, StackWorker, mpsc};
+    use super::{Generation, JobControl, JobError, Outcome, StackWorker, mpsc};
 
     /// A stale message cannot take ownership of a current generation's outcome.
     ///
@@ -399,7 +440,7 @@ mod tests {
         sender
             .try_send(Outcome {
                 generation: stale,
-                result: Err("older request failure".to_owned()),
+                result: Err(JobError::from("older request failure")),
             })
             .map_err(|error| error.to_string())?;
         if worker.take_result(stale)?.is_some() {
@@ -415,7 +456,7 @@ mod tests {
         sender
             .try_send(Outcome {
                 generation: current,
-                result: Err(expected.to_owned()),
+                result: Err(JobError::from(expected)),
             })
             .map_err(|error| error.to_string())?;
         let observed = worker.take_result(current)?;

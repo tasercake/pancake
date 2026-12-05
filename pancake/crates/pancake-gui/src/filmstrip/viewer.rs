@@ -51,6 +51,7 @@ impl SourceViewer {
             Preview::default().into_source()
         };
         self.hover(window, -1, &[], size)?;
+        window.set_property("source-preview-failed", false.into())?;
         window.set_property("source-preview", preview)?;
         window.set_property("selected-source", index.into())?;
         self.0.submit(Target::Selected, Some((index, path)), size)?;
@@ -397,6 +398,7 @@ fn publish(
     preview: Result<PreviewRaster, String>,
 ) -> Result<(), Box<dyn Error>> {
     let (property, raster) = if showing(window, "selected-source", index) {
+        window.set_property("source-preview-failed", preview.is_err().into())?;
         ("source-preview", preview?)
     } else if showing(window, "hovered-source", index)
         && let Ok(raster) = preview

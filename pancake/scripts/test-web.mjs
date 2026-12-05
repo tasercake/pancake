@@ -349,7 +349,8 @@ test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeou
         await stack(method, method === "hybrid" ? "translation" : "off");
         if (method === "depth_map") {
             await evaluate(`
-                until(() => id("sponsor-dialog").open).then(() => {
+                until(() => !id("sponsor-notice").hidden).then(() => {
+                    id("sponsor-notice").click();
                     id("sponsor-opt-out").click();
                     id("sponsor-later").click();
                 })
@@ -395,6 +396,7 @@ test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeou
             id("files").dispatchEvent(new Event("change"));
         })()
     `);
+    await evaluate('until(() => !id("start").disabled && id("frame-count").textContent === "2 frames")');
     const [uncroppedWidth, uncroppedHeight] = await stack("parfait", "translation");
     await evaluate('id("settings").elements.auto_crop.click()');
     await stack("parfait", "translation");
@@ -566,7 +568,8 @@ test("the sponsor prompt counts successful stacks and remembers an opt-out acros
     `;
     const { evaluate, page, tools, failures } = await openBrowser(t, setup);
     const key = "pancake-prompt:sponsor-after-five-stacks";
-    const showing = 'document.querySelector("#sponsor-dialog")?.open ?? false';
+    const showing = 'id("sponsor-dialog").open';
+    const offered = '!id("sponsor-notice").hidden';
     async function loadExamples() {
         await evaluate('id("file-menu").click(); id("example").click(); until(() => !id("start").disabled)');
     }
@@ -596,6 +599,9 @@ test("the sponsor prompt counts successful stacks and remembers an opt-out acros
     assert.equal(await evaluate(showing), false);
     await reload();
     await finish();
+    assert.equal(await evaluate(showing), false, "completion leaves the image unobstructed");
+    assert.equal(await evaluate(offered), true);
+    await evaluate('id("sponsor-notice").click()');
     assert.equal(await evaluate(showing), true);
     assert.equal(await evaluate('id("sponsor-opt-out").checked'), false);
     assert.equal(await evaluate('id("sponsor-link").href'), "https://github.com/sponsors/tasercake");
@@ -605,7 +611,9 @@ test("the sponsor prompt counts successful stacks and remembers an opt-out acros
         assert.equal(await evaluate(showing), false);
     }
     await finish();
-    assert.equal(await evaluate(showing), true);
+    assert.equal(await evaluate(showing), false);
+    assert.equal(await evaluate(offered), true);
+    await evaluate('id("sponsor-notice").click()');
     await evaluate('id("sponsor-opt-out").click()');
     await page("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     await page("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
@@ -644,12 +652,12 @@ test("the live stacking view holds an image and pins an original while progress 
         (async () => {
             id("start").click();
             const request = requests.findLast(entry => entry.type === "stack");
-            const geometry = { width: 192, height: 128, baseWidth: 192, baseHeight: 128, x: 0, y: 0 };
+            const geometry = { width: 3072, height: 2048, baseWidth: 3072, baseHeight: 2048, x: 0, y: 0 };
             const send = (completed, red) => {
-                const bytes = new Uint8Array(192 * 128 * 4);
+                const bytes = new Uint8Array(1536 * 1024 * 4);
                 bytes.set([red, 0, 0, 255]);
                 reply({
-                    type: "live-preview", id: request.id, completed, previewWidth: 192, previewHeight: 128,
+                    type: "live-preview", id: request.id, completed, previewWidth: 1536, previewHeight: 1024,
                     geometry, bytes,
                 });
             };
@@ -657,13 +665,18 @@ test("the live stacking view holds an image and pins an original while progress 
             reply({
                 type: "job-state", id: request.id,
                 snapshot: {
-                    frame: 1, completed: 1, total: 2, stage: "Fuse",
-                    status: "Blending frame 2 of 2", blend_count: "1 of 2 blended",
+                    frame: 1, completed: 1, total: 2, stage: "Fuse", state: "Running",
+                    status: "Stacking…", blend_count: "1 of 2 blended",
                 },
             });
             const active = id("frame-list").querySelector('[data-active="true"]')?.dataset.frame;
             send(1, 31);
             const canZoom = !id("zoom-actual").disabled;
+            const coversImage = id("live-controls").getBoundingClientRect().top < id("viewer").getBoundingClientRect().bottom;
+            const fitCaption = id("live-caption").textContent;
+            const sourceReadout = id("working-source")?.textContent ?? "";
+            reply({ type: "job-state", id: request.id, snapshot: { frame: 1, state: "Paused", status: "Paused" } });
+            const activeWhenPaused = Boolean(id("frame-list").querySelector('[data-active="true"]'));
             id("hold-preview").click();
             send(2, 79);
             const held = current();
@@ -676,14 +689,18 @@ test("the live stacking view holds an image and pins an original while progress 
             id("back-to-live").click();
             reply({ type: "cancelled", id: request.id });
             send(2, 199);
-            return [active, held, live, pinned, hidden, id("live-controls").hidden, id("live-image").hidden, canZoom];
+            return [active, held, live, pinned, hidden, id("live-image").hidden, canZoom, coversImage, fitCaption, sourceReadout, activeWhenPaused];
         })()
     `);
     assert.ok(watched[0], "the filmstrip marks the processing frame");
     assert.deepEqual(watched.slice(1, 3), [31, 79], "hold and back to live use distinct checkpoints");
     assert.match(watched[3], /Pinned/);
-    assert.deepEqual(watched.slice(4, 7), [true, true, true], "pinning and cancellation gate live imagery");
-    assert.equal(watched[7], true, "Zoom stays enabled for a displayed live composite");
+    assert.deepEqual(watched.slice(4, 6), [true, true], "pinning and cancellation gate live imagery");
+    assert.equal(watched[6], false, "a reduced live raster cannot promise actual size");
+    assert.equal(watched[7], false, "live controls stay below the photo canvas");
+    assert.match(watched[8], /Fit only/);
+    assert.match(watched[9], /Frame 2/);
+    assert.equal(watched[10], false, "paused work cannot mark a source as active");
     assert.deepEqual(failures, []);
 });
 
@@ -1329,6 +1346,63 @@ test("the browser viewer only navigates sources when it has a displayed image", 
         })
     `);
     assert.deepEqual(await evaluate("membership()"), [0]);
+});
+
+test("live filmstrip following waits for thumbnails and a stable pointer target", { timeout: 30_000 }, async (t) => {
+    const { evaluate, page, failures } = await openBrowser(t, filmstripWorker);
+    await evaluate(filmstripFixtures);
+    await evaluate(`(async () => {
+        await importFilmstrip(48);
+        await publishPicture("thumbnail", 1, 96, 64);
+        id("start").click();
+        const { id: job } = requests.findLast(entry => entry.type === "stack");
+        window.advanceStack = (frame) => reply({
+            type: "job-state", id: job, snapshot: { frame, state: "Running", completed: frame, total: 48, status: "Stacking…" },
+        });
+        advanceStack(30);
+    })()`);
+    assert.equal(await evaluate('id("frame-list").scrollLeft'), 0, "keep the decoded strip until the new thumbnails arrive");
+    assert.match(await evaluate('id("working-source").textContent'), /Frame 31/);
+    const { x, y } = await evaluate(`(() => {
+        const tile = tiles()[1].getBoundingClientRect();
+        return { x: tile.x + tile.width / 2, y: tile.y + tile.height / 2 };
+    })()`);
+    await page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await evaluate(`(async () => {
+        const requested = new Set(requests.filter(request => request.type === "thumbnail").map(request => request.id));
+        await Promise.all(tiles().map((tile, index) => requested.has(Number(tile.dataset.frame))
+            ? publishPicture("thumbnail", index, 96, 64) : null));
+    })()`);
+    assert.equal(await evaluate('id("frame-list").scrollLeft'), 0, "a ready follow update cannot move a hovered tile");
+    await page("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+    await page("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+    assert.equal(await evaluate('tiles()[1].getAttribute("aria-current")'), "true");
+    await page("Input.dispatchMouseEvent", { type: "mouseMoved", x: 10, y: 10 });
+    await evaluate('id("back-to-live").click()');
+    assert.ok(await evaluate('id("frame-list").scrollLeft > 0'), "Back to live reveals the now-ready work");
+    assert.deepEqual(failures, []);
+});
+
+test("the browser offers a retry when WebGPU setup fails", { timeout: 20_000 }, async (t) => {
+    const setup = `
+        window.Worker = class extends EventTarget {
+            constructor() {
+                super();
+                queueMicrotask(() => this.reply({ type: "unavailable", message: "Fixture device lost" }));
+            }
+            reply(data) { this.dispatchEvent(new MessageEvent("message", { data })); }
+            postMessage(data) {
+                if (data.type === "retry-device") this.reply({ type: "ready", maxBufferBytes: 268435456 });
+            }
+        };
+    `;
+    const { evaluate, failures } = await openBrowser(t, setup);
+    assert.ok(await evaluate('!id("retry-device").hidden && !id("error-diagnostics").hidden && !id("error-diagnostics").open'));
+    assert.match(await evaluate('id("error-details").textContent'), /Fixture device lost/);
+    await evaluate('id("retry-device").click()');
+    assert.equal(await evaluate('id("device").dataset.state'), "ready");
+    assert.ok(await evaluate('id("error-panel").hidden'));
+    assert.deepEqual(failures, []);
 });
 
 test("the browser filmstrip evicts distant thumbnails and decodes them when revisited", { timeout: 20_000 }, async (t) => {

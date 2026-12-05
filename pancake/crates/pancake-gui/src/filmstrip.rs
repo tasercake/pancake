@@ -1,16 +1,16 @@
 //! Asynchronous, bounded source previews for the desktop filmstrip.
 
+use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 use pancake::image_io::decode;
-use pancake_ui::{THUMBNAIL_GROUP, thumbnail_band as view_band};
+use pancake_ui::{follow_start, thumbnail_band as view_band};
 use slint::{ComponentHandle as _, Model as _, ModelRc, VecModel, Weak};
 use slint_interpreter::{ComponentInstance, Value};
 
@@ -30,6 +30,10 @@ pub struct Filmstrip {
     paths: Vec<PathBuf>,
     /// Decoding is limited to this nearby viewport band.
     visible: Range<usize>,
+    /// Prewarmed filmstrip band following the stack, even during inspection.
+    working: Range<usize>,
+    /// Unpadded count from the current strip viewport.
+    visible_count: usize,
     /// Generation invalidation and single in-flight pending selection.
     mailbox: Arc<Mailbox>,
     /// Priority decoder for clicks and hover previews.
@@ -56,6 +60,8 @@ impl Filmstrip {
             model,
             paths: Vec::new(),
             visible: 0..0,
+            working: 0..0,
+            visible_count: 0,
             mailbox,
             viewer,
             viewport: viewport(window)?,
@@ -77,7 +83,7 @@ impl Filmstrip {
         self.paths = paths.to_vec();
         self.model
             .set_vec(vec![Preview::default().into_source(); paths.len()]);
-        self.request(0, 0)?;
+        self.request(0, self.visible_count)?;
         Ok(true)
     }
 
@@ -86,9 +92,10 @@ impl Filmstrip {
     /// Returns a worker coordination error.
     pub fn reset(&mut self, window: &ComponentInstance) -> Result<(), Box<dyn Error>> {
         self.viewer.reset(window)?;
-        self.mailbox.submit(Vec::new())?;
+        self.mailbox.reset()?;
         self.paths.clear();
         self.visible = 0..0;
+        self.working = 0..0;
         self.model.set_vec(Vec::new());
         Ok(())
     }
@@ -105,17 +112,21 @@ impl Filmstrip {
         self.viewer
             .select(window, i32::try_from(index)?, path, self.viewport)?;
         self.viewer.warm(&self.paths, index, self.viewport, false)?;
-        self.follow(index)
-    }
-
-    /// Keep the working region ready without changing source selection.
-    /// # Errors
-    /// Returns a worker coordination error.
-    pub(super) fn follow(&mut self, index: usize) -> Result<(), Box<dyn Error>> {
         if !self.visible.contains(&index) {
-            self.request(index, self.visible.len().saturating_sub(THUMBNAIL_GROUP))?;
+            self.request(index, self.visible_count)?;
         }
         Ok(())
+    }
+
+    /// Stage the next follow position while keeping the current inspection band.
+    /// # Errors
+    /// Returns a worker coordination error.
+    pub(super) fn track(&mut self, index: Option<usize>) -> Result<(), &'static str> {
+        let working = index.map_or(0..0, |frame| {
+            let first = follow_start(frame, self.visible_count);
+            view_band(first, self.paths.len(), self.visible_count)
+        });
+        self.schedule(self.visible.clone(), working)
     }
 
     /// Show or restore a temporary image without changing source membership.
@@ -158,20 +169,33 @@ impl Filmstrip {
     /// # Errors
     /// Returns a worker coordination error.
     pub fn request(&mut self, first: usize, count: usize) -> Result<(), &'static str> {
-        let band = view_band(first, self.paths.len(), count);
-        if band == self.visible {
+        self.visible_count = count;
+        self.schedule(
+            view_band(first, self.paths.len(), count),
+            self.working.clone(),
+        )
+    }
+
+    /// Keep both bands available while coalescing changes to their decode order.
+    /// # Errors
+    /// Returns a worker coordination error.
+    fn schedule(
+        &mut self,
+        visible: Range<usize>,
+        working: Range<usize>,
+    ) -> Result<(), &'static str> {
+        if visible == self.visible && working == self.working {
             return Ok(());
         }
         let empty = Preview::default().into_source();
-        for ordinal in self
-            .visible
-            .clone()
-            .filter(|ordinal| !band.contains(ordinal))
-        {
-            self.model.set_row_data(ordinal, empty.clone());
+        for ordinal in self.visible.clone().chain(self.working.clone()) {
+            if !visible.contains(&ordinal) && !working.contains(&ordinal) {
+                self.model.set_row_data(ordinal, empty.clone());
+            }
         }
-        let missing = band
+        let missing = visible
             .clone()
+            .chain(working.clone().filter(|ordinal| !visible.contains(ordinal)))
             .filter(|&ordinal| {
                 self.model
                     .row_data(ordinal)
@@ -179,8 +203,10 @@ impl Filmstrip {
             })
             .filter_map(|ordinal| self.paths.get(ordinal).map(|path| (ordinal, path.clone())))
             .collect();
-        self.mailbox.submit(missing)?;
-        self.visible = band;
+        self.mailbox
+            .submit([visible.clone(), working.clone()], missing)?;
+        self.visible = visible;
+        self.working = working;
         Ok(())
     }
 }
@@ -201,56 +227,83 @@ impl Drop for Filmstrip {
     }
 }
 
-/// A clear request generation prevents a replaced path reusing an ordinal.
+/// One decode bound to its input catalog and ordinal.
 #[derive(Debug)]
 struct Request {
-    /// Only this revision may publish samples for these ordinals.
+    /// Only the same catalog may receive this sample.
     revision: u64,
-    /// A contiguous band's missing images.
-    frames: Vec<(usize, PathBuf)>,
+    /// Index in that catalog.
+    ordinal: usize,
+    /// Original file to decode.
+    path: PathBuf,
 }
 
-/// Publication queue, with one pending selection even during rapid scroll.
+/// Publication queue for the visible and upcoming filmstrip bands.
 #[derive(Debug, Default)]
 struct Mailbox {
     /// Pending work and closure state shared by both threads.
     state: Mutex<MailboxState>,
     /// Wake the worker when a new request or closure arrives.
     ready: Condvar,
-    /// Invalidate completed or pending samples without locking the UI callback.
-    revision: AtomicU64,
 }
 
-/// Synchronized pending request and shutdown flag.
+/// Synchronized current catalog, desired bands, and pending decodes.
 #[derive(Debug, Default)]
 struct MailboxState {
-    /// At most the newest decode request.
-    pending: Option<Request>,
+    /// Only catalog replacement invalidates the meaning of an ordinal.
+    revision: u64,
+    /// Visible inspection band and the prewarmed working band.
+    bands: [Range<usize>; 2],
+    /// Most recent set of missing images, in decode order.
+    frames: VecDeque<(usize, PathBuf)>,
     /// A destroyed workspace no longer accepts decodes.
     closed: bool,
 }
 
 impl Mailbox {
-    /// Get the revision accepted by the currently active view.
-    fn revision(&self) -> u64 {
-        self.revision.load(Ordering::Acquire)
+    /// Check whether a delivery still belongs to one of the requested bands.
+    fn accepts(&self, revision: u64, ordinal: usize) -> bool {
+        self.state.lock().is_ok_and(|state| {
+            !state.closed
+                && state.revision == revision
+                && state.bands.iter().any(|band| band.contains(&ordinal))
+        })
     }
 
-    /// Supersede older work, or just invalidate it when no frames are missing.
+    /// Revise the requested bands without aborting useful in-flight work.
     /// # Errors
     /// Returns a poisoned synchronization state error.
-    fn submit(&self, frames: Vec<(usize, PathBuf)>) -> Result<(), &'static str> {
+    fn submit(
+        &self,
+        bands: [Range<usize>; 2],
+        missing: Vec<(usize, PathBuf)>,
+    ) -> Result<(), &'static str> {
         let mut state = self
             .state
             .lock()
             .map_err(|_| "The filmstrip queue is unavailable.")?;
-        let revision = self.revision.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-        state.pending = (!frames.is_empty()).then_some(Request { revision, frames });
-        let available = state.pending.is_some();
+        state.bands = bands;
+        state.frames = missing.into();
+        let available = !state.frames.is_empty();
         drop(state);
         if available {
             self.ready.notify_one();
         }
+        Ok(())
+    }
+
+    /// Invalidate the old catalog and discard its queued paths.
+    /// # Errors
+    /// Returns a poisoned synchronization state error.
+    fn reset(&self) -> Result<(), &'static str> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "The filmstrip queue is unavailable.")?;
+        state.revision = state.revision.wrapping_add(1);
+        state.bands = [0..0, 0..0];
+        state.frames.clear();
+        drop(state);
         Ok(())
     }
 
@@ -259,16 +312,20 @@ impl Mailbox {
         let state = self.state.lock().ok()?;
         let mut state = self
             .ready
-            .wait_while(state, |state| !state.closed && state.pending.is_none())
+            .wait_while(state, |state| !state.closed && state.frames.is_empty())
             .ok()?;
-        state.pending.take()
+        let (ordinal, path) = state.frames.pop_front()?;
+        Some(Request {
+            revision: state.revision,
+            ordinal,
+            path,
+        })
     }
 
     /// Invalidate undelivered samples and wake the decoder for shutdown.
     fn close(&self) {
-        let _prior = self.revision.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut state) = self.state.lock() {
-            state.pending = None;
+            state.frames.clear();
             state.closed = true;
             self.ready.notify_one();
         }
@@ -277,28 +334,29 @@ impl Mailbox {
 
 /// Decode real source rasters one at a time and push each accepted thumbnail.
 fn decode_requests(mailbox: &Arc<Mailbox>, weak: &Weak<ComponentInstance>) {
-    while let Some(request) = mailbox.receive() {
-        for (ordinal, path) in request.frames {
-            if mailbox.revision() != request.revision {
-                break;
-            }
-            let Ok(thumbnail) = decode(&path).and_then(|frame| PreviewRaster::thumbnail(&frame))
-            else {
-                continue;
-            };
-            let delivery = Arc::clone(mailbox);
-            if weak
-                .upgrade_in_event_loop(move |window| {
-                    if request.revision == delivery.revision()
-                        && let Ok(Value::Model(model)) = window.get_property("thumbnails")
-                    {
-                        model.set_row_data(ordinal, thumbnail.into_preview().into_source());
-                    }
-                })
-                .is_err()
-            {
-                return;
-            }
+    while let Some(Request {
+        revision,
+        ordinal,
+        path,
+    }) = mailbox.receive()
+    {
+        let thumbnail = decode(&path).and_then(|frame| PreviewRaster::thumbnail(&frame));
+        let delivery = Arc::clone(mailbox);
+        if weak
+            .upgrade_in_event_loop(move |window| {
+                if delivery.accepts(revision, ordinal)
+                    && let Ok(Value::Model(model)) = window.get_property("thumbnails")
+                {
+                    let photo = thumbnail.map_or_else(
+                        |_| Preview::default().into_source_state(-1, true),
+                        |raster| raster.into_preview().into_source(),
+                    );
+                    model.set_row_data(ordinal, photo);
+                }
+            })
+            .is_err()
+        {
+            return;
         }
     }
 }

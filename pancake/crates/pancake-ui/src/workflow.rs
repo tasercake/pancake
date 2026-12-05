@@ -138,6 +138,15 @@ pub fn live_action_web(
     .into())
 }
 
+/// Format elapsed wall time for a progress display updated by job events.
+#[cfg_attr(target_family = "wasm", wasm_bindgen)]
+#[must_use]
+pub fn elapsed_label(seconds: u32) -> String {
+    let minutes = seconds / 60;
+    let seconds = seconds % 60;
+    format!("{minutes}:{seconds:02}")
+}
+
 /// Validate an unsigned integer field, including fields hidden by the chosen method.
 /// # Errors
 /// Returns an invalid number or one outside the supplied bounds.

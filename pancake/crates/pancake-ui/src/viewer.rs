@@ -22,6 +22,28 @@ pub fn covers_viewport(
         && raster_height >= image_height.min(view_height)
 }
 
+/// Accept a proportionate watching raster independently of the window's scale.
+#[cfg_attr(target_family = "wasm", wasm_bindgen)]
+#[must_use]
+pub fn live_preview_ready(
+    raster_width: u32,
+    raster_height: u32,
+    canvas_width: u32,
+    canvas_height: u32,
+) -> bool {
+    // A larger window can letterbox usable live samples. A small transport
+    // placeholder must never replace the source or last good composite.
+    let longest = canvas_width.max(canvas_height);
+    let minimum = u64::from(longest.min(512));
+    let longest = u64::from(longest);
+    canvas_width > 0
+        && canvas_height > 0
+        && u64::from(raster_width).saturating_mul(longest)
+            >= u64::from(canvas_width).saturating_mul(minimum)
+        && u64::from(raster_height).saturating_mul(longest)
+            >= u64::from(canvas_height).saturating_mul(minimum)
+}
+
 /// Fit the canvas in logical coordinates, up to one physical pixel per sample.
 #[cfg_attr(target_family = "wasm", wasm_bindgen)]
 #[must_use]

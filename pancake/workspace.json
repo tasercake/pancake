@@ -44,6 +44,11 @@
     "start_stack": "Start stack",
     "hold_preview": "Hold preview",
     "back_to_live": "Back to live",
+    "show_finished_stack": "Show finished stack",
+    "fit_only": "Fit only",
+    "loading_source": "Loading source preview…",
+    "loading_thumbnail": "Loading…",
+    "sponsor_notice": "Support Pancake",
     "waiting_preview": "Waiting for preview",
     "viewing_retained": "Viewing retained result",
     "no_preview": "No preview",
@@ -60,7 +65,8 @@
     "filmstrip_photo_height": 70,
     "filmstrip_tile_height": 92,
     "inspector_width": 256,
-    "source_panel_width": 208
+    "source_panel_width": 208,
+    "viewer_status_height": 42
   },
   "viewer": {
     "max_scale": 4, "zoom_step": 1.35, "wheel_step": 1.04,

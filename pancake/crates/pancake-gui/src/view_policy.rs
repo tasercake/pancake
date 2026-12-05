@@ -12,6 +12,7 @@ pub(super) fn connect(window: &ComponentInstance) -> Result<(), Box<dyn Error>> 
     window.set_global_callback("WorkspacePolicy", "covers-raster", covers)?;
     window.set_global_callback("WorkspacePolicy", "fit", fit)?;
     window.set_global_callback("WorkspacePolicy", "source-step", step)?;
+    window.set_global_callback("WorkspacePolicy", "follow-start", follow)?;
     Ok(())
 }
 
@@ -111,4 +112,17 @@ fn step(args: &[Value]) -> Value {
     .and_then(|index| i32::try_from(index).ok())
     .unwrap_or(-1)
     .into()
+}
+
+/// Resolve the earliest thumbnail in the common live-follow window.
+fn follow(args: &[Value]) -> Value {
+    let [frame, visible] = args else {
+        return 0_i32.into();
+    };
+    pancake_ui::follow_start(
+        usize::try_from(frame.clone()).unwrap_or_default(),
+        usize::try_from(visible.clone()).unwrap_or_default(),
+    )
+    .try_into()
+    .map_or_else(|_| 0_i32.into(), |start: i32| start.into())
 }
