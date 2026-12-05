@@ -355,6 +355,7 @@ dialog h2 { margin-bottom: 12px; }
 dialog::backdrop { background: #0008; }
 #sponsor-dialog { width: 460px; max-width: calc(100% - 24px); }
 #sponsor-copy { font: 400 14px/1.5 "Space Grotesk", system-ui, sans-serif; }
+#sponsor-copy p + p { margin-top: 10px; }
 #sponsor-dialog .check { margin-top: 8px; }
 #sponsor-dialog .commands { justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 #sponsor-link { text-decoration: none; }
