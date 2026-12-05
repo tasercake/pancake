@@ -458,6 +458,42 @@ fn observe_comparison(
     Ok(())
 }
 
+/// The stack inspector reserves space beside the viewer after a toolbar click.
+/// # Errors
+/// Returns a window, input, or inspector layout regression.
+#[test]
+fn toolbar_click_keeps_the_stack_inspector_visible() -> Result<(), Box<dyn Error>> {
+    run_offscreen_test(|| {
+        exercise_viewer(|workspace, adapter| {
+            let _shown = render(adapter)?;
+            let before = super::preview::viewport(workspace)?;
+            let [width, _] = before;
+            if width == 0 || width >= u32::try_from(WIDTH)? {
+                return Err("The stack inspector did not reserve space beside the viewer.".into());
+            }
+
+            // Click where the Stack toggle used to sit next to Open files.
+            let position = LogicalPosition::new(274.0, 22.0);
+            let window = workspace.window();
+            let _press = window.dispatch_event_with_result(WindowEvent::PointerPressed {
+                position,
+                button: PointerEventButton::Left,
+            })?;
+            let _release = window.dispatch_event_with_result(WindowEvent::PointerReleased {
+                position,
+                button: PointerEventButton::Left,
+            })?;
+            slint::platform::update_timers_and_animations();
+            if super::preview::viewport(workspace)? != before {
+                return Err(
+                    "A toolbar click changed the space reserved for the stack inspector.".into(),
+                );
+            }
+            Ok(())
+        })
+    })
+}
+
 /// Observe the real fit command without letting button decoration schedule more frames.
 /// # Errors
 /// Returns a window, input, or rendered-image regression.

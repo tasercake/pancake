@@ -717,7 +717,15 @@ test("the browser workspace preserves desktop inspection and session controls", 
     `), "the toolbar and filmstrip show the desktop glyphs");
     assert.deepEqual(await evaluate(`
         [...document.querySelectorAll(".command-bar button")].map(button => button.textContent.trim())
-    `), ["File", "New", "Open files…", "Stack", "Compare", "Export", "Fit", "1:1", "−", "+", "Settings", "About"]);
+    `), ["File", "New", "Open files…", "Compare", "Export", "Fit", "1:1", "−", "+", "Settings", "About"]);
+    assert.ok(await evaluate(`
+        id("inspector").checkVisibility() &&
+        id("inspector").getBoundingClientRect().left >= id("viewer").getBoundingClientRect().right
+    `), "the stack inspector is visible to the right of the viewer");
+    await evaluate('id("source-panel").click()');
+    assert.ok(await evaluate('id("sources").checkVisibility() && id("inspector").checkVisibility()'));
+    await evaluate('id("source-panel").click()');
+    assert.equal(await evaluate('id("sources").checkVisibility()'), false);
     await evaluate(`
         id("preferences").click();
         id("theme").value = "light";
@@ -849,6 +857,7 @@ test("the browser workspace preserves desktop inspection and session controls", 
 
     await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 720, deviceScaleFactor: 1, mobile: true });
     assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth"), "phone layout fits the viewport");
+    assert.ok(await evaluate('id("inspector").checkVisibility()'), "the inspector is visible on a phone");
     assert.deepEqual(failures, []);
 });
 

@@ -708,12 +708,11 @@ byId("remove-frame").addEventListener("click", () => {
 });
 byId("previous").addEventListener("click", () => moveSelection(-1));
 byId("next").addEventListener("click", () => moveSelection(1));
-for (const [button, panel] of [["source-panel", "sources"], ["stack-view", "inspector"]]) {
-    byId(button).addEventListener("click", () => {
-        byId(panel).hidden = !byId(panel).hidden;
-        byId(button).setAttribute("aria-pressed", String(!byId(panel).hidden));
-    });
-}
+byId("source-panel").addEventListener("click", ({ currentTarget }) => {
+    const sources = byId("sources");
+    sources.hidden = !sources.hidden;
+    currentTarget.setAttribute("aria-pressed", String(!sources.hidden));
+});
 resultList.addEventListener("click", (event) => {
     const result = results.find(({ id }) => id === Number(event.target.closest("[data-result]")?.dataset.result));
     if (result) selectResult(result);

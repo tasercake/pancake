@@ -17,7 +17,7 @@ component Rule inherits Rectangle {
     background: Desk.divider;
 }
 
-enum Glyph { none, folder, list, stack, compare, export, crop, chevron, heart }
+enum Glyph { none, folder, list, compare, export, crop, chevron, heart }
 
 component IconLine inherits Path {
     width: 16px;
@@ -39,7 +39,6 @@ component ToolIcon inherits Rectangle {
     accessible-role: none;
     if root.glyph == Glyph.folder: IconLine { stroke: root.ink; commands: Desk.icon-folder; }
     if root.glyph == Glyph.list: IconLine { stroke: root.ink; commands: Desk.icon-list; }
-    if root.glyph == Glyph.stack: IconLine { stroke: root.ink; commands: Desk.icon-stack; }
     if root.glyph == Glyph.compare: IconLine { stroke: root.ink; commands: Desk.icon-compare; }
     if root.glyph == Glyph.export: IconLine { stroke: root.ink; commands: Desk.icon-export; }
     if root.glyph == Glyph.crop: IconLine { stroke: root.ink; commands: Desk.icon-crop; }
@@ -1133,7 +1132,6 @@ export component Workspace inherits Window {
     property <[string]> method-ids: SharedUi.method-ids;
     in-out property <string> page: "workspace";
     property <bool> sidebar-visible: false;
-    property <bool> inspector-visible: true;
     property <bool> advanced-visible: false;
     in-out property <bool> compare: false;
     property <bool> all-selected: root.frames.length > 0 && root.selection-count == root.frames.length;
@@ -1245,16 +1243,6 @@ export component Workspace inherits Window {
                         clicked => { root.import-files(); }
                     }
                     Rectangle { width: 1px; background: Desk.divider; }
-                    ViewCommand {
-                        text: "Stack";
-                        flat: true;
-                        glyph: Glyph.stack;
-                        checkable: true;
-                        checked: root.inspector-visible;
-                        accessible-id: "layout.inspector";
-                        accessible-label: "Stack inspector";
-                        clicked => { root.inspector-visible = !root.inspector-visible; }
-                    }
                     ViewCommand {
                         text: "Compare";
                         flat: true;
@@ -1527,8 +1515,8 @@ export component Workspace inherits Window {
                         select(mode) => { root.select-result-view(mode); }
                     }
                 }
-                if root.inspector-visible: Rectangle { width: 1px; background: Desk.divider; }
-                if root.inspector-visible: Rectangle {
+                Rectangle { width: 1px; background: Desk.divider; }
+                Rectangle {
                     width: 256px;
                     background: Desk.pane;
                     accessible-role: groupbox;

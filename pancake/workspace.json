@@ -61,7 +61,6 @@
   "icons": {
     "folder": "M2 6 V20 H22 V8 H11 L8 5 H3 Z",
     "list": "M2 4 H22 V20 H2 Z M9 4 V20 M12 8 H19 M12 12 H19 M12 16 H19",
-    "stack": "M2 7 L12 2 L22 7 L12 12 Z M2 12 L12 17 L22 12 M2 17 L12 22 L22 17",
     "compare": "M2 4 H22 V20 H2 Z M12 4 V20",
     "export": "M11 4 H3 V21 H20 V12 M12 13 L22 3 M15 3 H22 V10",
     "crop": "M6 2 V18 H22 M2 6 H18 V22",
