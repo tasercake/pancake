@@ -240,6 +240,7 @@ async function openBrowser(t, setupScript) {
     `;
     await page("Page.addScriptToEvaluateOnNewDocument", { source: helpers });
     await evaluate(helpers);
+    await evaluate('until(() => !id("workspace").inert)');
     return { profile, tools, page, origin, evaluate, failures, network, diagnostics: () => stderr };
 }
 
@@ -594,6 +595,7 @@ test("the sponsor prompt counts successful stacks and remembers an opt-out acros
         const loaded = tools.event("Page.loadEventFired");
         await page("Page.reload");
         await loaded;
+        await evaluate('until(() => !id("workspace").inert)');
         await loadExamples();
     }
 
@@ -674,6 +676,7 @@ test("the live stacking view holds an image and pins an original while progress 
             });
             const active = id("frame-list").querySelector('[data-active="true"]')?.dataset.frame;
             send(1, 31);
+            const activeView = !id("view").disabled;
             id("hold-preview").click();
             send(2, 79);
             const held = current();
@@ -686,13 +689,14 @@ test("the live stacking view holds an image and pins an original while progress 
             id("back-to-live").click();
             reply({ type: "cancelled", id: request.id });
             send(2, 199);
-            return [active, held, live, pinned, hidden, id("live-controls").hidden, id("live-image").hidden];
+            return [active, held, live, pinned, hidden, id("live-controls").hidden, id("live-image").hidden, activeView];
         })()
     `);
     assert.ok(watched[0], "the filmstrip marks the processing frame");
     assert.deepEqual(watched.slice(1, 3), [31, 79], "hold and back to live use distinct checkpoints");
     assert.match(watched[3], /Pinned/);
-    assert.deepEqual(watched.slice(4), [true, true, true], "pinning and cancellation gate live imagery");
+    assert.deepEqual(watched.slice(4, 7), [true, true, true], "pinning and cancellation gate live imagery");
+    assert.equal(watched[7], true, "View stays enabled for a displayed live composite");
     assert.deepEqual(failures, []);
 });
 
@@ -1028,6 +1032,17 @@ test("workspace parity protects original files from the browser save picker", { 
 test("workspace parity validates hidden settings and rolls back uncommitted preferences", { timeout: 15_000 }, async (t) => {
     const { evaluate } = await openBrowser(t, fixtureWorker);
     await evaluate("loadBracket()");
+    await t.test("stack settings use the desktop integer syntax", async () => {
+        const submitted = await evaluate(`
+            const kernel = id("settings").elements.kernel_size;
+            kernel.value = "3e0";
+            id("start").click();
+            kernel.value = "3";
+            requests.some(request => request.type === "stack")
+        `);
+        assert.equal(submitted, false);
+        assert.match(await evaluate('id("error").textContent'), /kernel size/i);
+    });
     await t.test("a hidden blank numeric field blocks a stack", async () => {
         const submitted = await evaluate(`
             const options = id("settings").elements;
@@ -1129,6 +1144,31 @@ test("workspace parity retains the twelve most recent accessible folders", { tim
         })()
     `);
     assert.deepEqual(names, [Array.from({ length: 12 }, (_, index) => `folder-${13 - index}`), "13 frames"]);
+});
+
+test("cancelling a recent folder replacement leaves folder history and sources intact", { timeout: 15_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, fixtureWorker + `
+        window.showDirectoryPicker = () => Promise.resolve(window.directory);
+        FileSystemHandle.prototype.requestPermission = async () => "granted";
+    `);
+    const observed = await evaluate(`
+        (async () => {
+            const root = await navigator.storage.getDirectory();
+            for (const name of ["first", "second"]) {
+                window.directory = await root.getDirectoryHandle(name, { create: true });
+                await directory.getFileHandle(name + ".png", { create: true });
+                id("open-folder").click();
+                await until(() => !id("open-folder").disabled);
+            }
+            id("recent-folders").lastElementChild.click();
+            await until(() => id("discard-dialog").open);
+            id("keep-working").click();
+            await until(() => !id("open-folder").disabled);
+            return [...id("recent-folders").children].map(entry => entry.textContent)
+                .concat(id("frame-count").textContent);
+        })()
+    `);
+    assert.deepEqual(observed, ["second", "first", "2 frames"]);
 });
 
 test("the browser codec keeps native preview samples for an image wider than the preview limit", { timeout: 30_000 }, async (t) => {
@@ -1258,6 +1298,77 @@ test("the browser filmstrip selects and deselects frames with Shift, Ctrl, and C
     assert.equal(await evaluate('id("remove-frame").disabled'), true);
     assert.equal(await evaluate('tiles()[0].getAttribute("aria-current")'), "true", "the viewer still has a current frame");
     assert.deepEqual(failures, []);
+});
+
+test("the browser viewer only navigates sources when it has a displayed image", { timeout: 15_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, filmstripWorker);
+    await evaluate(filmstripFixtures);
+    await evaluate(`
+        importFilmstrip(3).then(() => {
+            id("viewer").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+        })
+    `);
+    assert.deepEqual(await evaluate("membership()"), [0]);
+});
+
+test("the browser filmstrip evicts distant thumbnails and decodes them when revisited", { timeout: 20_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, filmstripWorker);
+    await evaluate(filmstripFixtures);
+    await evaluate(`
+        importFilmstrip(48).then(() => publishPicture("thumbnail", 0, 96, 64))
+    `);
+    assert.ok(await evaluate(`
+        requests.findIndex(request => request.type === "preview")
+            < requests.findIndex(request => request.type === "thumbnail")
+    `), "the selected source's viewer decode takes priority over the thumbnail band");
+    assert.equal(await evaluate('Boolean(tiles()[0].querySelector("img"))'), true);
+    const evicted = await evaluate(`
+        (async () => {
+            const strip = id("frame-list");
+            strip.scrollLeft = strip.scrollWidth;
+            await new Promise(resolve => strip.addEventListener("scroll", resolve, { once: true }));
+            return !tiles()[0].querySelector("img");
+        })()
+    `);
+    assert.equal(evicted, true);
+    await evaluate(`
+        const first = Number(tiles()[0].dataset.frame);
+        id("frame-list").scrollLeft = 0;
+        until(() => requests.filter(request => request.type === "thumbnail" && request.id === first).length === 2)
+    `);
+});
+
+test("browser Fit preserves original physical pixels and Compare keeps each layer's geometry", { timeout: 20_000 }, async (t) => {
+    const { evaluate, page } = await openBrowser(t, fixtureWorker);
+    await page("Emulation.setDeviceMetricsOverride", { width: 1340, height: 850, deviceScaleFactor: 2, mobile: false });
+    const geometry = await evaluate(`
+        (async () => {
+            await loadBracket();
+            const picture = async (width, height) => {
+                const canvas = new OffscreenCanvas(width, height);
+                canvas.getContext("2d").fillRect(0, 0, width, height);
+                return new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
+            };
+            id("start").click();
+            const stack = requests.findLast(request => request.type === "stack");
+            reply({
+                type: "result", id: stack.id, bytes: await picture(80, 50),
+                geometry: { width: 80, height: 50, baseWidth: 100, baseHeight: 60, x: 10, y: 5 },
+            });
+            await until(() => !id("result-image").hidden);
+            id("compare-view").click();
+            const source = requests.findLast(request => request.type === "preview");
+            reply({
+                type: "preview", id: source.id, bytes: await picture(120, 80),
+                geometry: { width: 120, height: 80, baseWidth: 120, baseHeight: 80, x: 0, y: 0 },
+            });
+            await until(() => !id("split").hidden);
+            const result = id("result-image").getBoundingClientRect();
+            const original = id("source-image").getBoundingClientRect();
+            return [result.width, result.height, original.width, original.height, result.x - original.x];
+        })()
+    `);
+    assert.deepEqual(geometry, [40, 25, 60, 40, 5]);
 });
 
 test("the browser keeps thumbnails out of the viewer and restores after hover", { timeout: 20_000 }, async (t) => {

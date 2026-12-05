@@ -53,17 +53,8 @@ impl Prompt {
         if state == SUPPRESSED {
             return Ok(false);
         }
-        let completed = state
-            .parse::<u8>()
-            .ok()
-            .filter(|count| *count < threshold)
-            .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "Invalid prompt count."))?;
-        let incremented = completed.saturating_add(1);
-        let next = if incremented == threshold {
-            0
-        } else {
-            incremented
-        };
+        let next = pancake_ui::sponsor_next(&state, threshold)
+            .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
         self.write(&next.to_string())?;
         Ok(next == 0)
     }

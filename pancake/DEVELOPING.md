@@ -74,10 +74,16 @@ The desktop CI job runs `cargo test --locked --release -p pancake-gui` with
 Slint's software renderer.
 
 Use [workspace.json](workspace.json) for settings choices, export formats,
-viewer constants, and the shared palette and icons. Slint reads it when
-compiling the embedded workspace. The browser loads the same file from its
-static distribution. Both builds use the Rust display sampler and publish
-the shared stack lifecycle state through their own event loops.
+command labels, layout dimensions, and the shared palette and icons. Slint
+reads it when compiling the embedded workspace. The browser loads the same
+file from its static distribution.
+
+Implement shared workspace decisions in [pancake-ui](crates/pancake-ui/).
+Slint connects to it through Rust callbacks, and the browser loads a small
+Wasm module on its UI thread. The compute worker has its own module. Use the
+desktop behavior as the reference for changes to the shared viewer, selection,
+and commands. The desktop and Chromium tests exercise those decisions through
+each frontend's layout and event bindings.
 
 Browser-only bindings and device setup execute in this browser check. Shared
 computation and the native lifecycle also exercise the existing native lanes.

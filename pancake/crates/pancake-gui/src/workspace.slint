@@ -487,10 +487,28 @@ struct PreviewViewport {
     height: int,
 }
 
+struct WorkspaceActions {
+    edit: bool,
+    start: bool,
+    compare: bool,
+    export: bool,
+    crop: bool,
+    save-view: bool,
+    select-all: bool,
+    remove: bool,
+    result-views: bool,
+}
+
+export global WorkspacePolicy {
+    pure callback command-state(int, int, bool, bool, bool, bool, bool) -> WorkspaceActions;
+    pure callback covers-raster(int, int, int, int, int, int) -> bool;
+    pure callback fit(float, float, float, float, float, float) -> float;
+    pure callback source-step(int, int, int) -> int;
+}
+
 global PreviewQuality {
     pure public function covers(picture: image, width: int, height: int, viewport: PreviewViewport) -> bool {
-        return width > 0 && height > 0 && picture.width > 0 && picture.height > 0
-            && picture.width >= min(width, viewport.width) && picture.height >= min(height, viewport.height);
+        return WorkspacePolicy.covers-raster(picture.width, picture.height, width, height, viewport.width, viewport.height);
     }
 }
 
@@ -541,7 +559,7 @@ component FrameTile inherits Rectangle {
     callback preview(bool);
 
     width: root.left-target + root.tile-width + root.right-target;
-    height: 92px;
+    height: SharedUi.filmstrip-tile-height * 1px;
     accessible-role: button;
     accessible-label: root.working ? "{root.filename}, working" : root.filename;
     accessible-checkable: true;
@@ -552,7 +570,7 @@ component FrameTile inherits Rectangle {
         x: root.left-target;
         y: 0px;
         width: root.tile-width;
-        height: 70px;
+        height: SharedUi.filmstrip-photo-height * 1px;
         background: Desk.keyline;
         border-width: root.selected ? 2px : 1px;
         border-color: root.selected ? Desk.accent : Desk.boundary;
@@ -571,7 +589,7 @@ component FrameTile inherits Rectangle {
             width: parent.width;
             height: parent.height;
             color: #c2c2c2;
-            text: "No preview";
+            text: SharedUi.text-no-preview;
             font-family: Desk.action-face;
             font-size: 12px;
             horizontal-alignment: center;
@@ -624,8 +642,8 @@ component SourceStrip inherits Rectangle {
     in property <int> working-index: -1;
     in property <bool> follow-working;
     in property <bool> list-open;
-    private property <length> tile-width: 101px;
-    private property <length> half-gap: 4px;
+    private property <length> tile-width: SharedUi.filmstrip-tile-width * 1px;
+    private property <length> half-gap: SharedUi.filmstrip-half-gap * 1px;
     property <length> stride: root.tile-width + 2 * root.half-gap;
     private property <image> placeholder;
     out property <int> first-visible: max(0, floor(-strip.content-x / root.stride));
@@ -792,7 +810,7 @@ component ViewCanvas inherits Rectangle {
         && PreviewQuality.covers(root.comparison-image, root.comparison-width, root.comparison-height, root.viewport);
     property <float> max-scale: SharedUi.max-scale;
     property <float> fit-scale: root.has-image
-        ? min(root.max-scale, root.actual-scale, root.width / (root.frame-width * 1px), root.height / (root.frame-height * 1px))
+        ? WorkspacePolicy.fit(root.width / 1px, root.height / 1px, root.frame-width, root.frame-height, root.actual-scale, root.max-scale)
         : root.actual-scale;
     // A zero detail scale keeps the image fitted as the viewer changes size.
     property <float> detail-scale: 0;
@@ -930,7 +948,7 @@ component ViewCanvas inherits Rectangle {
     if !root.has-image: Text {
         width: parent.width;
         y: (parent.height - self.height) / 2;
-        text: root.source-open ? "No preview" : "Open files to start a stack";
+        text: root.source-open ? SharedUi.text-no-preview : "Open files to start a stack";
         font-family: Desk.action-face;
         color: #c2c2c2;
         horizontal-alignment: center;
@@ -1072,7 +1090,7 @@ export component Workspace inherits Window {
     in-out property <float> wiggle-magnitude: SharedUi.wiggle-magnitude;
     in-out property <float> wiggle-speed: SharedUi.wiggle-speed;
     in-out property <float> wiggle-pivot: SharedUi.wiggle-pivot;
-    out property <bool> result-controls-visible: root.selected-result >= 0 && root.live-mode == "" && !root.compare && !root.capturing-view && !root.showing-hover;
+    out property <bool> result-controls-visible: root.actions.result-views && !root.compare && !root.capturing-view && !root.showing-hover;
     private property <int> wiggle-frame: root.result-controls-visible && root.result-view == 2
         ? floor(mod(animation-tick(), 3600s) / (SharedUi.wiggle-interval-ms * 1ms)) : -1;
     changed wiggle-frame => { if root.wiggle-frame >= 0 { root.render-wiggle(); } }
@@ -1133,6 +1151,9 @@ export component Workspace inherits Window {
     in-out property <string> page: "workspace";
     property <bool> sidebar-visible: false;
     property <bool> advanced-visible: false;
+    private property <WorkspaceActions> actions: WorkspacePolicy.command-state(
+        root.frames.length, root.selection-count, root.selected-result >= 0, root.has-preview,
+        root.result-can-crop, root.running, root.live-mode != "");
     in-out property <bool> compare: false;
     property <bool> all-selected: root.frames.length > 0 && root.selection-count == root.frames.length;
     property <int> export-format-index: SharedUi.default-format;
@@ -1164,9 +1185,8 @@ export component Workspace inherits Window {
     changed preview-viewport => { root.resize-preview(); }
 
     function change-source(step: int, shift: bool, toggle: bool) {
-        if root.frames.length > 0 {
-            root.select-source(max(0, min(root.frames.length - 1, root.selected-source + step)), shift, toggle);
-        }
+        let index = WorkspacePolicy.source-step(root.selected-source, step, root.frames.length);
+        if index >= 0 { root.select-source(index, shift, toggle); }
     }
 
     // Match Stackroom's immediate entry and 100 ms exit delay.
@@ -1199,7 +1219,7 @@ export component Workspace inherits Window {
     MenuBar {
         visible: root.native-menu-bar;
         Menu {
-            title: "File";
+            title: SharedUi.text-file;
             MenuItem {
                 title: "Close window";
                 shortcut: @keys(Control + W);
@@ -1221,52 +1241,52 @@ export component Workspace inherits Window {
                     padding-bottom: 8px;
                     spacing: 4px;
                     ViewCommand {
-                        text: "File";
+                        text: SharedUi.text-file;
                         flat: true;
                         accessible-id: "file.menu";
-                        enabled: !root.running;
+                        enabled: root.actions.edit;
                         clicked => { root.file-menu(); }
                     }
                     ViewCommand {
-                        text: "New";
+                        text: SharedUi.text-new;
                         flat: true;
                         accessible-id: "workspace.new";
-                        enabled: !root.running;
+                        enabled: root.actions.edit;
                         clicked => { root.new-request(); }
                     }
                     ViewCommand {
-                        text: "Open files…";
+                        text: SharedUi.text-open-files;
                         glyph: Glyph.folder;
                         flat: true;
                         accessible-id: "import.files";
-                        enabled: !root.running;
+                        enabled: root.actions.edit;
                         clicked => { root.import-files(); }
                     }
                     Rectangle { width: 1px; background: Desk.divider; }
                     ViewCommand {
-                        text: "Compare";
+                        text: SharedUi.text-compare;
                         flat: true;
                         glyph: Glyph.compare;
                         checkable: true;
                         checked: root.compare;
                         accessible-id: "mode.compare";
-                        enabled: root.selected-result >= 0 && root.frames.length > 0 && root.live-mode == "";
+                        enabled: root.actions.compare;
                         clicked => {
                             if root.compare { root.compare = false; }
                             else { root.compare-preview(); }
                         }
                     }
                     ViewCommand {
-                        text: "Export";
+                        text: SharedUi.text-export;
                         flat: true;
                         glyph: Glyph.export;
                         accessible-id: "export.start";
-                        enabled: root.selected-result >= 0 && !root.running && root.live-mode == "";
+                        enabled: root.actions.export;
                         clicked => { root.page = "export"; }
                     }
                     Rectangle { horizontal-stretch: 1; }
                     ViewCommand {
-                        text: "Fit";
+                        text: SharedUi.text-fit;
                         accessible-id: "viewer.fit";
                         enabled: root.has-preview;
                         clicked => { canvas.fit-image(); }
@@ -1293,14 +1313,14 @@ export component Workspace inherits Window {
                     }
                     Rectangle { width: 1px; background: Desk.divider; }
                     ViewCommand {
-                        text: "Settings";
+                        text: SharedUi.text-settings;
                         flat: true;
                         accessible-label: "Preferences";
                         accessible-id: "settings.open";
                         clicked => { root.page = "preferences"; }
                     }
                     ViewCommand {
-                        text: "About";
+                        text: SharedUi.text-about;
                         flat: true;
                         accessible-id: "about.open";
                         clicked => { root.page = "about"; }
@@ -1315,24 +1335,24 @@ export component Workspace inherits Window {
                     SectionLabel {
                         font-family: Desk.action-face;
                         text: root.prompt == "replace"
-                            ? "Replace the current source frames?"
-                            : "Save your result before closing this workspace?";
+                            ? SharedUi.text-replace-workspace
+                            : SharedUi.text-save-workspace;
                     }
                     HorizontalLayout {
                         alignment: start;
                         spacing: 8px;
                         ViewCommand {
-                            text: "Keep working";
+                            text: SharedUi.text-keep-working;
                             accessible-id: "dialog.cancel";
                             clicked => { root.cancel-transition(); }
                         }
                         if root.prompt-has-unsaved && !root.running: ViewCommand {
-                            text: "Export…";
+                            text: SharedUi.text-export-before;
                             primary: true;
                             clicked => { root.export-before-transition(); }
                         }
                         ViewCommand {
-                            text: root.prompt == "replace" ? "Replace" : "Discard";
+                            text: root.prompt == "replace" ? SharedUi.text-replace : SharedUi.text-discard;
                             primary: !root.prompt-has-unsaved || root.running;
                             accessible-id: root.prompt == "replace"
                                 ? "dialog.replace"
@@ -1351,7 +1371,7 @@ export component Workspace inherits Window {
                     HorizontalLayout {
                         alignment: start;
                         spacing: 8px;
-                        ViewCommand { text: "Open files…"; clicked => { root.file-open = false; root.import-files(); } }
+                        ViewCommand { text: SharedUi.text-open-files; clicked => { root.file-open = false; root.import-files(); } }
                         ViewCommand {
                             text: "Open folder…";
                             accessible-id: "import.folder";
@@ -1395,7 +1415,7 @@ export component Workspace inherits Window {
             HorizontalLayout {
                 vertical-stretch: 1;
                 if root.sidebar-visible: Rectangle {
-                    width: 208px;
+                    width: SharedUi.source-panel-width * 1px;
                     background: Desk.pane;
                     accessible-role: groupbox;
                     accessible-label: "Source files";
@@ -1408,7 +1428,7 @@ export component Workspace inherits Window {
                             ViewCommand {
                                 text: "Select all";
                                 accessible-id: "frames.select_all";
-                                enabled: root.frames.length > 0 && !root.running;
+                                enabled: root.actions.select-all;
                                 checkable: true;
                                 checked: root.all-selected;
                                 clicked => { root.toggle-all-sources(); }
@@ -1416,7 +1436,7 @@ export component Workspace inherits Window {
                             ViewCommand {
                                 text: "Remove";
                                 accessible-id: "frames.remove_selected";
-                                enabled: root.selection-count > 0 && !root.running;
+                                enabled: root.actions.remove;
                                 clicked => { root.remove-selected-sources(); }
                             }
                         }
@@ -1494,11 +1514,11 @@ export component Workspace inherits Window {
                             DeskText {
                                 horizontal-stretch: 1;
                                 overflow: elide;
-                                text: root.live-mode == "follow" && !root.showing-live ? "Waiting for preview" : root.live-caption;
+                                text: root.live-mode == "follow" && !root.showing-live ? SharedUi.text-waiting-preview : root.live-caption;
                                 accessible-label: self.text;
                             }
                             if root.live-mode != "follow" || root.showing-live: ViewCommand {
-                                text: root.live-mode == "follow" ? "Hold preview" : "Back to live";
+                                text: root.live-mode == "follow" ? SharedUi.text-hold-preview : SharedUi.text-back-to-live;
                                 accessible-id: "viewer.live-action";
                                 clicked => { root.live-view-action(); }
                             }
@@ -1517,7 +1537,7 @@ export component Workspace inherits Window {
                 }
                 Rectangle { width: 1px; background: Desk.divider; }
                 Rectangle {
-                    width: 256px;
+                    width: SharedUi.inspector-width * 1px;
                     background: Desk.pane;
                     accessible-role: groupbox;
                     accessible-label: "Stack inspector";
@@ -1528,7 +1548,7 @@ export component Workspace inherits Window {
                                 padding: 12px;
                                 spacing: 6px;
                                 alignment: start;
-                                SectionLabel { text: "Stack"; }
+                                SectionLabel { text: SharedUi.text-stack; }
                                 HorizontalLayout {
                                     spacing: 8px;
                                     DeskText { text: "Method"; width: 80px; }
@@ -1536,7 +1556,7 @@ export component Workspace inherits Window {
                                         model: root.methods;
                                         choice-ids: root.method-ids;
                                         current-index <=> root.method-index;
-                                        enabled: !root.running;
+                                        enabled: root.actions.edit;
                                         accessible-id: "stack.method";
                                         accessible-label: "Stack method";
                                     }
@@ -1547,7 +1567,7 @@ export component Workspace inherits Window {
                                     DeskChoice {
                                         model: SharedUi.alignment-labels;
                                         current-index <=> root.alignment-index;
-                                        enabled: !root.running;
+                                        enabled: root.actions.edit;
                                         accessible-id: "alignment";
                                         accessible-label: "Alignment";
                                     }
@@ -1556,7 +1576,7 @@ export component Workspace inherits Window {
                                     text: "Crop aligned margins";
                                     accessible-id: "autocrop";
                                     checked <=> root.crop-enabled;
-                                    enabled: !root.running;
+                                    enabled: root.actions.edit;
                                 }
                                 DeskCheck {
                                     text: "Advanced settings";
@@ -1604,16 +1624,16 @@ export component Workspace inherits Window {
                                 HorizontalLayout {
                                     spacing: 4px;
                                     ViewCommand {
-                                        text: "Crop";
+                                        text: SharedUi.text-crop;
                                         glyph: Glyph.crop;
                                         accessible-id: "result.crop";
-                                        enabled: root.result-can-crop && !root.running && root.live-mode == "";
+                                        enabled: root.actions.crop;
                                         clicked => { root.crop-result(); }
                                     }
                                     ViewCommand {
-                                        text: "Save view…";
+                                        text: SharedUi.text-save-view;
                                         accessible-id: "export.viewport";
-                                        enabled: root.has-preview && !root.running;
+                                        enabled: root.actions.save-view;
                                         clicked => {
                                             root.export-viewport(
                                                 canvas.absolute-position.x / 1px,
@@ -1627,7 +1647,7 @@ export component Workspace inherits Window {
                                 HorizontalLayout {
                                     spacing: 4px;
                                     ViewCommand {
-                                        text: "View";
+                                        text: SharedUi.text-view;
                                         accessible-id: "mode.view";
                                         checkable: true;
                                         checked: root.has-preview && !root.compare;
@@ -1635,9 +1655,9 @@ export component Workspace inherits Window {
                                         clicked => { root.compare = false; }
                                     }
                                     ViewCommand {
-                                        text: "Batch export…";
+                                        text: SharedUi.text-batch-export;
                                         accessible-id: "export.batch";
-                                        enabled: root.selected-result >= 0 && !root.running && root.live-mode == "";
+                                        enabled: root.actions.export;
                                         clicked => { root.export-batch(); }
                                     }
                                 }
@@ -1704,10 +1724,10 @@ export component Workspace inherits Window {
                                 ViewCommand { text: "Stop"; accessible-id: "stack.stop"; enabled: root.can-cancel; clicked => { root.cancel(); } }
                             }
                             if !root.running: ViewCommand {
-                                text: "Start stack";
+                                text: SharedUi.text-start-stack;
                                 primary: true;
                                 accessible-id: "stack.start";
-                                enabled: root.frames.length > 1 && !root.running;
+                                enabled: root.actions.start;
                                 clicked => { root.stack(); }
                             }
                         }

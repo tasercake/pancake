@@ -1,0 +1,112 @@
+//! Exercise the workspace decisions independent of either rendering toolkit.
+
+use super::{
+    LiveAction, LiveMode, SourceSelection, actions, confirmation, covers_viewport, fit_scale,
+    live_action, neighboring_sources, source_step, sponsor_next, thumbnail_band,
+};
+
+/// A shrinking deselection restores membership outside its original anchor.
+/// # Errors
+/// Returns an invalid activation or selection regression.
+#[test]
+fn range_deselection_restores_outside_membership() -> Result<(), String> {
+    let mut selection = SourceSelection::new();
+    selection.reset(5);
+    selection.toggle_all();
+    selection.activate(1, false, true)?;
+    selection.activate(4, true, false)?;
+    selection.activate(2, true, true)?;
+    if selection.count() != 3 || ![0, 3, 4].into_iter().all(|index| selection.contains(index)) {
+        return Err("Contracting a deselection must restore frames outside its range.".into());
+    }
+    if selection.activate(5, false, false).is_ok() || selection.count() != 3 {
+        return Err("A stale source must leave the selection intact.".into());
+    }
+    Ok(())
+}
+
+/// Navigation, prefetch and thumbnail retention share real catalog boundaries.
+/// # Errors
+/// Returns a mismatch at an empty catalog, edge or oversized viewport.
+#[test]
+fn filmstrip_respects_collection_and_viewport_boundaries() -> Result<(), &'static str> {
+    if source_step(-1, 1, 0).is_some()
+        || source_step(-1, 1, 4) != Some(0)
+        || source_step(3, 1, 4) != Some(3)
+        || neighboring_sources(0, 3) != [1]
+        || neighboring_sources(1, 3) != [2, 0]
+        || thumbnail_band(0, 0, 0) != (0..0)
+        || thumbnail_band(usize::MAX, 28, usize::MAX) != (24..28)
+        || thumbnail_band(17, 200, 100) != (16..112)
+    {
+        return Err("The filmstrip must preserve ordered, bounded source ordinals.");
+    }
+    Ok(())
+}
+
+/// Viewer fit and raster readiness enforce independent physical axes.
+/// # Errors
+/// Returns a zoom or raster availability mismatch.
+#[test]
+fn viewport_caps_fit_and_requires_samples_on_both_axes() -> Result<(), &'static str> {
+    if fit_scale(600.0, 400.0, 120.0, 80.0, 0.5, 4.0).to_bits() != 0.5_f64.to_bits()
+        || fit_scale(600.0, 400.0, 120.0, 1600.0, 0.5, 4.0).to_bits() != 0.25_f64.to_bits()
+        || !covers_viewport(120, 80, 120, 80, 600, 400)
+        || covers_viewport(120, 79, 120, 80, 600, 400)
+        || covers_viewport(0, 0, 0, 0, 0, 0)
+    {
+        return Err("The viewer must preserve native pixels and reject unavailable rasters.");
+    }
+    Ok(())
+}
+
+/// Inspecting a live job admits viewer commands without exposing retained exports.
+/// # Errors
+/// Returns an action availability mismatch.
+#[test]
+fn live_and_retained_actions_follow_displayed_state() -> Result<(), &'static str> {
+    let running = actions(2, 1, true, true, true, true, true);
+    let held = actions(2, 1, true, true, true, false, true);
+    let result = actions(2, 1, true, true, true, false, false);
+    if running.edit
+        || running.start
+        || running.save_view
+        || running.export
+        || !held.save_view
+        || held.compare
+        || held.export
+        || held.crop
+        || held.result_views
+        || !result.start
+        || !result.compare
+        || !result.export
+        || !result.crop
+        || !result.result_views
+        || live_action(LiveMode::Follow, false, false) != LiveAction::Wait
+        || live_action(LiveMode::Follow, true, false) != LiveAction::Hold
+        || live_action(LiveMode::Inspect, true, false) != LiveAction::Follow
+        || live_action(LiveMode::Hold, true, true) != LiveAction::Finish
+    {
+        return Err("Live inspection and retained result controls must follow the visible state.");
+    }
+    Ok(())
+}
+
+/// Confirmation and sponsor decisions follow committed workspace state.
+/// # Errors
+/// Returns an incorrect transition or prompt count.
+#[test]
+fn prompts_follow_unsaved_results_and_committed_stacks() -> Result<(), &'static str> {
+    if confirmation(true, false, false)
+        || !confirmation(false, true, false)
+        || !confirmation(true, false, true)
+        || confirmation(false, false, true)
+        || sponsor_next("3", 5)? != 4
+        || sponsor_next("4", 5)? != 0
+        || sponsor_next("5", 5).is_ok()
+        || sponsor_next("4.0", 5).is_ok()
+    {
+        return Err("Unexpected workspace confirmation or sponsor cadence.");
+    }
+    Ok(())
+}

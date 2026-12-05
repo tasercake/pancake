@@ -127,6 +127,10 @@ pub struct Contract {
     pub history_limit: usize,
     /// Viewer geometry and input constants.
     viewer: BTreeMap<String, f64>,
+    /// Shared workspace command and status copy.
+    labels: BTreeMap<String, String>,
+    /// Shared logical dimensions for the desktop workspace.
+    layout: BTreeMap<String, u32>,
     /// Semantic colors ordered dark, then light.
     pub palette: BTreeMap<String, [String; 2]>,
     /// Matching tool glyph path commands.
@@ -147,6 +151,16 @@ pub fn load() -> Result<&'static Contract, &'static serde_json::Error> {
 }
 
 impl Contract {
+    /// Read a status label also used by the browser workspace.
+    /// # Errors
+    /// Returns a missing label in the bundled data.
+    pub fn label(&self, id: &str) -> Result<&str, &'static str> {
+        self.labels
+            .get(id)
+            .map(String::as_str)
+            .ok_or("The workspace is missing a label.")
+    }
+
     /// Validate a stack field using the same range and label as the browser.
     /// # Errors
     /// Returns an unknown setting or an invalid field value.
@@ -156,16 +170,7 @@ impl Contract {
             .iter()
             .find(|item| item.id == id)
             .ok_or("The workspace is missing a stack parameter.")?;
-        value
-            .parse::<u32>()
-            .ok()
-            .filter(|number| (parameter.min..=parameter.max).contains(number))
-            .ok_or_else(|| {
-                format!(
-                    "{} must be an integer from {} to {}.",
-                    parameter.label, parameter.min, parameter.max
-                )
-            })
+        pancake_ui::integer(value, &parameter.label, parameter.min, parameter.max)
     }
 
     /// Resolve a recorded stack method to the same choice used by the inspector.
@@ -208,6 +213,17 @@ impl Contract {
         source.push_str("}\nglobal SharedUi {\n");
         self.write_settings(&mut source)?;
         for (name, value) in &self.viewer {
+            write_property(&mut source, "float", &name.replace('_', "-"), value)?;
+        }
+        for (name, value) in &self.labels {
+            write_property(
+                &mut source,
+                "string",
+                &format!("text-{}", name.replace('_', "-")),
+                value,
+            )?;
+        }
+        for (name, value) in &self.layout {
             write_property(&mut source, "float", &name.replace('_', "-"), value)?;
         }
         for (name, value) in [

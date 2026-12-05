@@ -71,7 +71,8 @@ class ReleaseCacheTests(unittest.TestCase):
 
     def test_embedded_external_assets_invalidate_release_binaries(self):
         original = dependency_keys(self.root, self.source)
-        for name in ("assets/pancake-stacker-wordmark.png", "pancake/lightroom/Pancake.lrplugin/Info.lua"):
+        for name in ("assets/pancake-stacker-wordmark.png", "pancake/lightroom/Pancake.lrplugin/Info.lua",
+                     "pancake/workspace.json"):
             with self.subTest(name=name):
                 self.write(name, "New embedded content\n")
                 self.commit()

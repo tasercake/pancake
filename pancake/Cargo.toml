@@ -13,7 +13,7 @@ categories = ["multimedia::images"]
 publish = false
 
 [workspace]
-members = [".", "crates/pancake-cli", "crates/pancake-gui", "crates/pancake-web"]
+members = [".", "crates/pancake-cli", "crates/pancake-gui", "crates/pancake-ui", "crates/pancake-web"]
 exclude = ["vendor/*"]
 resolver = "3"
 

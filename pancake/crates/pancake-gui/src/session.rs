@@ -15,13 +15,14 @@ use pancake::job::{
 use pancake::preview::viewport_size;
 use pancake::registration::Bounds;
 use pancake::result_view::{DepthMap, Wiggle};
+use pancake_ui::{LiveAction, LiveMode, confirmation, live_action};
 use slint::{
     CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, Timer, VecModel, Weak,
 };
 use slint_interpreter::{ComponentInstance, Value};
 
 use super::filmstrip::Filmstrip;
-use super::filmstrip::selection::{Selection, SelectionMode};
+use super::filmstrip::selection::Selection;
 use super::history::RecentFolders;
 use super::panel::{self, Picker};
 use super::preview::{Cache, ImageKey, Preview, covers, effect_image};
@@ -79,17 +80,6 @@ struct Session {
     orbit: Option<(Instant, f32)>,
 }
 
-/// The photographer's choice is independent of the worker lifecycle.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum WatchMode {
-    /// Present the latest received composite.
-    Follow,
-    /// Keep the last displayed composite on the matte.
-    Hold,
-    /// Keep an explicitly selected original or retained result visible.
-    Inspect,
-}
-
 /// Workspace selection to restore after an aborted stack.
 #[derive(Clone, Copy, Debug)]
 enum PreviousView {
@@ -105,7 +95,7 @@ enum PreviousView {
 #[derive(Debug)]
 struct LiveView {
     /// Controls presentation independently of the active job.
-    mode: WatchMode,
+    mode: LiveMode,
     /// Original selection, useful before the first blend or after a failure.
     previous: PreviousView,
     /// Most recently delivered display sample.
@@ -151,14 +141,9 @@ impl LiveView {
     ///
     /// # Errors
     /// Returns a native binding error.
-    fn set_mode(&mut self, window: &ComponentInstance, mode: WatchMode) -> UiResult {
+    fn set_mode(&mut self, window: &ComponentInstance, mode: LiveMode) -> UiResult {
         self.mode = mode;
-        let name = match mode {
-            WatchMode::Follow => "follow",
-            WatchMode::Hold => "hold",
-            WatchMode::Inspect => "inspect",
-        };
-        window.set_property("live-mode", SharedString::from(name).into())?;
+        window.set_property("live-mode", SharedString::from(mode.name()).into())?;
         Ok(())
     }
 }
@@ -302,10 +287,12 @@ impl Session {
         &mut self,
         window: &ComponentInstance,
         index: usize,
-        mode: SelectionMode,
+        shift: bool,
+        toggle: bool,
     ) -> UiResult {
         self.filmstrip.focus(window, index)?;
-        self.source_selection.activate(window, index, mode)?;
+        self.source_selection
+            .activate(window, index, shift, toggle)?;
         window.set_property("selected-result-method", SharedString::default().into())?;
         window.set_property("selected-result", (-1_i32).into())?;
         window.set_property("result-can-crop", false.into())?;
@@ -467,7 +454,7 @@ impl Session {
             };
             self.refresh_lists(window)?;
             if let Some(live) = &mut self.live
-                && live.mode != WatchMode::Follow
+                && live.mode != LiveMode::Follow
             {
                 live.finished = Some(index);
                 // The final result is retained. The held pixels can stay on screen.
@@ -484,11 +471,11 @@ impl Session {
         } else if let Some(live) = &mut self.live {
             if let Some(preview) = update.preview {
                 live.latest = Some(preview);
-                if live.mode == WatchMode::Follow {
+                if live.mode == LiveMode::Follow {
                     live.show_latest(window, self.filmstrip.viewport())?;
                 }
             }
-            if live.mode == WatchMode::Follow
+            if live.mode == LiveMode::Follow
                 && let Some(frame) = snapshot.activity.frame
             {
                 self.filmstrip.follow(frame)?;
@@ -555,7 +542,7 @@ impl Session {
     /// Returns a source, result, or native view binding error.
     fn restore_previous(&mut self, window: &ComponentInstance, previous: PreviousView) -> UiResult {
         match previous {
-            PreviousView::Source(index) => self.show_source(window, index, SelectionMode::Single),
+            PreviousView::Source(index) => self.show_source(window, index, false, false),
             PreviousView::Result(index) => self.show_result(window, index),
             PreviousView::Empty => {
                 self.filmstrip.clear_view(window)?;
@@ -793,7 +780,7 @@ pub fn configure(
     }
     session.refresh_lists(window)?;
     if !session.sources.paths().is_empty() {
-        if let Err(error) = session.show_source(window, 0, SelectionMode::Single) {
+        if let Err(error) = session.show_source(window, 0, false, false) {
             show_error(window, &error.to_string());
         } else if remember_startup {
             remember_inputs(&mut session, window, paths)?;
@@ -1013,7 +1000,7 @@ fn resize_previews(session: &mut Session, window: &ComponentInstance) -> UiResul
         }
     }
     if let Some(live) = &mut session.live
-        && live.mode == WatchMode::Follow
+        && live.mode == LiveMode::Follow
     {
         live.show_latest(window, viewport)?;
     }
@@ -1055,15 +1042,10 @@ fn select_source(session: &mut Session, window: &ComponentInstance, args: &[Valu
     let [index, Value::Bool(shift), Value::Bool(toggle)] = args else {
         return Err("Invalid source activation.".into());
     };
-    let mode = match (shift, toggle) {
-        (true, _) => SelectionMode::Range { additive: *toggle },
-        (false, true) => SelectionMode::Toggle,
-        (false, false) => SelectionMode::Single,
-    };
     let index = ordinal(Some(index))?;
-    session.show_source(window, index, mode)?;
+    session.show_source(window, index, *shift, *toggle)?;
     if let Some(live) = &mut session.live {
-        live.set_mode(window, WatchMode::Inspect)?;
+        live.set_mode(window, LiveMode::Inspect)?;
         let path = session
             .sources
             .paths()
@@ -1092,10 +1074,10 @@ fn select_result(session: &mut Session, window: &ComponentInstance, args: &[Valu
     if session.generation.is_none() {
         session.clear_live_view(window)?;
     } else if let Some(live) = &mut session.live {
-        live.set_mode(window, WatchMode::Inspect)?;
+        live.set_mode(window, LiveMode::Inspect)?;
         window.set_property(
             "live-caption",
-            SharedString::from("Viewing retained result").into(),
+            SharedString::from(contract::load()?.label("viewing_retained")?).into(),
         )?;
     }
     Ok(())
@@ -1149,7 +1131,7 @@ fn add_sources(session: &mut Session, window: &ComponentInstance, files: &[PathB
     }
     session.sources.add(files)?;
     session.refresh_lists(window)?;
-    session.show_source(window, 0, SelectionMode::Single)?;
+    session.show_source(window, 0, false, false)?;
     show_error(window, "");
     Ok(())
 }
@@ -1196,7 +1178,7 @@ fn after_source_removal(session: &mut Session, window: &ComponentInstance) -> Ui
         session.selected = None;
         clear_image(window)?;
     } else {
-        session.show_source(window, 0, SelectionMode::Single)?;
+        session.show_source(window, 0, false, false)?;
     }
     Ok(())
 }
@@ -1283,13 +1265,13 @@ fn start(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiRe
     let previous = session.previous_view(window)?;
     session.generation = Some(session.worker.start(config)?);
     let mut live = LiveView {
-        mode: WatchMode::Follow,
+        mode: LiveMode::Follow,
         previous,
         latest: None,
         shown: None,
         finished: None,
     };
-    live.set_mode(window, WatchMode::Follow)?;
+    live.set_mode(window, LiveMode::Follow)?;
     session.live = Some(live);
     session.filmstrip.hover(window, -1)?;
     window.set_property("compare", false.into())?;
@@ -1313,29 +1295,31 @@ fn live_view_action(session: &mut Session, window: &ComponentInstance, _: &[Valu
     let Some(live) = &mut session.live else {
         return Ok(());
     };
-    if let Some(result) = live.finished {
-        session.clear_live_view(window)?;
-        return session.show_result(window, result);
-    }
-    if live.mode == WatchMode::Follow {
-        if let Some(shown) = live.shown.clone() {
-            live.set_mode(window, WatchMode::Hold)?;
-            window.set_property(
-                "live-caption",
-                SharedString::from(format!("Held · {shown}")).into(),
-            )?;
+    match live_action(live.mode, live.shown.is_some(), live.finished.is_some()) {
+        LiveAction::Wait => {}
+        LiveAction::Finish => {
+            let result = live.finished.ok_or("No finished stack is available.")?;
+            session.clear_live_view(window)?;
+            session.show_result(window, result)?;
         }
-    } else {
-        live.set_mode(window, WatchMode::Follow)?;
-        if live.latest.is_some() {
-            live.show_latest(window, session.filmstrip.viewport())?;
-        } else {
-            window.set_property(
-                "live-caption",
-                SharedString::from("Waiting for first preview").into(),
-            )?;
-            let previous = live.previous;
-            session.restore_previous(window, previous)?;
+        LiveAction::Hold => {
+            let shown = live.shown.as_ref().ok_or("No live frame is available.")?;
+            let caption = SharedString::from(format!("Held · {shown}"));
+            live.set_mode(window, LiveMode::Hold)?;
+            window.set_property("live-caption", caption.into())?;
+        }
+        LiveAction::Follow => {
+            live.set_mode(window, LiveMode::Follow)?;
+            if live.latest.is_some() {
+                live.show_latest(window, session.filmstrip.viewport())?;
+            } else {
+                window.set_property(
+                    "live-caption",
+                    SharedString::from("Waiting for first preview").into(),
+                )?;
+                let previous = live.previous;
+                session.restore_previous(window, previous)?;
+            }
         }
     }
     Ok(())
@@ -1670,13 +1654,16 @@ fn transition(session: &mut Session, window: &ComponentInstance, action: Transit
         return Err("Wait for the running stack to finish or stop it first.".into());
     }
     let unsaved = session.results.iter().any(|result| !result.saved);
-    let prompt = match action {
-        Transition::New if unsaved => Some("new"),
-        Transition::Close if unsaved => Some("close"),
-        Transition::Replace(_) if unsaved || !session.sources.paths().is_empty() => Some("replace"),
-        _ => None,
-    };
-    if let Some(prompt) = prompt {
+    if confirmation(
+        !session.sources.paths().is_empty(),
+        unsaved,
+        matches!(action, Transition::Replace(_)),
+    ) {
+        let prompt = match action {
+            Transition::New => "new",
+            Transition::Close => "close",
+            Transition::Replace(_) => "replace",
+        };
         session.pending = Some(action);
         window.set_property("prompt-has-unsaved", unsaved.into())?;
         set_prompt(window, prompt)
@@ -1731,7 +1718,7 @@ fn apply_transition(
     session.refresh_lists(window)?;
     render_recent(window, &session.history)?;
     if !session.sources.paths().is_empty() {
-        session.show_source(window, 0, SelectionMode::Single)?;
+        session.show_source(window, 0, false, false)?;
     }
     Ok(())
 }

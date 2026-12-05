@@ -205,7 +205,7 @@ button.primary:focus-visible, #sponsor-link:focus-visible { outline-color: var(-
 }
 .inspector, .source-panel { background: var(--pane); }
 .source-panel {
-    width: 208px;
+    width: calc(var(--source-panel-width) + 1px);
     flex: none;
     border-right: 1px solid var(--divider);
     padding: 12px;
@@ -228,7 +228,7 @@ button.primary:focus-visible, #sponsor-link:focus-visible { outline-color: var(-
 .source-list button[aria-pressed="true"]:focus-visible { outline-color: var(--on-accent); }
 .inspector {
     display: flex;
-    width: 257px;
+    width: calc(var(--inspector-width) + 1px);
     flex: none;
     flex-direction: column;
     border-left: 1px solid var(--divider);
@@ -284,11 +284,11 @@ button.primary:focus-visible, #sponsor-link:focus-visible { outline-color: var(-
 .frames { display: flex; overflow: auto hidden; scrollbar-width: thin; }
 .frames li { flex: none; }
 .frame-tile {
-    height: 92px;
+    height: var(--filmstrip-tile-height);
     display: grid;
-    grid-template-rows: 70px auto;
+    grid-template-rows: var(--filmstrip-photo-height) auto;
     gap: 3px;
-    padding: 0 4px;
+    padding: 0 var(--filmstrip-half-gap);
     border: 0;
     background: transparent;
     text-align: center;
@@ -298,8 +298,8 @@ button.primary:focus-visible, #sponsor-link:focus-visible { outline-color: var(-
 .frames li:last-child .frame-tile { padding-inline-end: 0; }
 .frame-tile[aria-pressed]::after { content: none; }
 .frame-photo {
-    width: 101px;
-    height: 70px;
+    width: var(--filmstrip-tile-width);
+    height: var(--filmstrip-photo-height);
     display: grid;
     place-items: center;
     border: 1px solid var(--boundary);

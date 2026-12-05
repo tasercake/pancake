@@ -5577,6 +5577,7 @@ dependencies = [
  "image",
  "num-traits",
  "pancake",
+ "pancake-ui",
  "rfd",
  "serde",
  "serde_json",
@@ -5585,6 +5586,13 @@ dependencies = [
  "spin_on",
  "tempfile",
  "x11rb",
+]
+
+[[package]]
+name = "pancake-ui"
+version = "0.1.0"
+dependencies = [
+ "wasm-bindgen",
 ]
 
 [[package]]

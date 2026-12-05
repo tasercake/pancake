@@ -1,9 +1,10 @@
 import contract from "./workspace.json" with { type: "json" };
+import { covers_viewport, fit_scale } from "./ui.js";
 
 // A small original can supply only its native pixels. Larger originals must
 // cover both physical axes even when the displayed image is letterboxed.
 export function coversViewport(picture, [width, height], [viewWidth, viewHeight]) {
-    return width >= Math.min(picture.width, viewWidth) && height >= Math.min(picture.height, viewHeight);
+    return covers_viewport(width, height, picture.width, picture.height, viewWidth, viewHeight);
 }
 
 // One first-frame coordinate space for the result, source and comparison divider.
@@ -28,6 +29,7 @@ export function createViewer(viewer, changeSource, changeView, changeViewport) {
     dividerArt.style.left = `calc(50% - ${rules.handle_inset}px)`;
     dividerArt.style.width = `${rules.handle_width}px`;
     let split = rules.split_start;
+    let dividerColor;
     let gesture = null;
     let geometry;
     let viewport = readViewport() || [1, 1];
@@ -41,14 +43,17 @@ export function createViewer(viewer, changeSource, changeView, changeViewport) {
     function activeImage(display = mode) {
         if (display === "source") return source;
         if (display === "hover") return hover;
+        if (display === "result" && hasRaster(effect)) return effect;
         return display === "live" ? live : result;
     }
 
     function layout(display) {
         const width = viewer.clientWidth;
         const height = viewer.clientHeight;
-        const base = pictures.get(activeImage(display));
-        const fit = base ? Math.min(rules.max_scale, width / base.baseWidth, height / base.baseHeight) : 1;
+        const image = activeImage(display);
+        const available = image === live || image === effect ? hasRaster(image) : hasPixels(image);
+        const base = available ? pictures.get(image) : null;
+        const fit = fit_scale(width, height, base?.baseWidth || 0, base?.baseHeight || 0, 1 / devicePixelRatio, rules.max_scale);
         const zoom = Math.max(fit, detail);
         const x = width / 2 - (detail > fit && center ? center.x : (base?.baseWidth || 0) / 2) * zoom;
         const y = height / 2 - (detail > fit && center ? center.y : (base?.baseHeight || 0) / 2) * zoom;
@@ -73,7 +78,7 @@ export function createViewer(viewer, changeSource, changeView, changeViewport) {
         divider.setAttribute("aria-valuenow", Math.round(split * 100));
         if (comparing) drawDivider(height);
         for (const [image, picture] of pictures) {
-            const box = imageBox(image, picture);
+            const box = imageBox(picture, geometry);
             Object.assign(image.style, {
                 left: `${box.x}px`, top: `${box.y}px`,
                 width: `${box.width}px`, height: `${box.height}px`,
@@ -85,7 +90,10 @@ export function createViewer(viewer, changeSource, changeView, changeViewport) {
         const scale = devicePixelRatio;
         const pixelWidth = Math.round(rules.handle_width * scale);
         const pixelHeight = Math.round(height * scale);
-        if (dividerArt.width === pixelWidth && dividerArt.height === pixelHeight) return;
+        const color = divider.matches(":focus-visible")
+            ? getComputedStyle(viewer).getPropertyValue("--accent").trim() : "#ffffff";
+        if (dividerArt.width === pixelWidth && dividerArt.height === pixelHeight && dividerColor === color) return;
+        dividerColor = color;
         dividerArt.width = pixelWidth;
         dividerArt.height = pixelHeight;
         dividerArt.style.height = `${height}px`;
@@ -99,19 +107,18 @@ export function createViewer(viewer, changeSource, changeView, changeViewport) {
         context.fillRect(0, 0, w, h);
         context.fillRect(0, height - h, w, h);
         context.fillStyle = "#ffffff";
-        context.fillRect(x + 1, 0, rules.divider_width - 2, height);
         context.fillRect(1, 1, w - 2, h - 2);
         context.fillRect(1, height - h + 1, w - 2, h - 2);
+        context.fillStyle = color;
+        context.fillRect(x + 1, h, rules.divider_width - 2, Math.max(0, height - 2 * h));
     }
 
-    function imageBox(image, picture, view = geometry) {
-        // The desktop stretches the first original over the full result canvas.
-        const compareSource = image === source && view.display === "compare" && view.base;
+    function imageBox(picture, view) {
         return {
-            x: view.x + (compareSource ? 0 : picture.x * view.zoom),
-            y: view.y + (compareSource ? 0 : picture.y * view.zoom),
-            width: (compareSource ? view.base.baseWidth : picture.width) * view.zoom,
-            height: (compareSource ? view.base.baseHeight : picture.height) * view.zoom,
+            x: view.x + picture.x * view.zoom,
+            y: view.y + picture.y * view.zoom,
+            width: picture.width * view.zoom,
+            height: picture.height * view.zoom,
         };
     }
 
@@ -154,6 +161,7 @@ export function createViewer(viewer, changeSource, changeView, changeViewport) {
             pictures.delete(previous);
             previous.removeAttribute("src");
             draw();
+            changeView();
         }
         if (!picture) return;
 
@@ -245,6 +253,8 @@ export function createViewer(viewer, changeSource, changeView, changeViewport) {
     watchDensity();
     result.addEventListener("load", () => { draw(); changeView(); });
     result.addEventListener("error", () => { draw(); changeView(); });
+    divider.addEventListener("focus", draw);
+    divider.addEventListener("blur", draw);
     viewer.addEventListener("keydown", (event) => {
         if (tools.contains(event.target) || event.target.closest("#live-controls")) return;
         if (event.target === divider) {
@@ -252,10 +262,12 @@ export function createViewer(viewer, changeSource, changeView, changeViewport) {
             event.preventDefault();
             if (event.key === "Home" || event.key === "End") moveDivider(event.key === "Home" ? 0 : 1);
             else moveDivider(split + (event.key === "ArrowLeft" ? -rules.split_step : rules.split_step));
+        } else if (!geometry.base) {
+            return;
         } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
             event.preventDefault();
             changeSource(event.key === "ArrowLeft" ? -1 : 1);
-        } else if (["+", "=", "-"].includes(event.key) && geometry.base) {
+        } else if (["+", "=", "-"].includes(event.key)) {
             event.preventDefault();
             setZoom(geometry.zoom * (event.key === "-" ? 1 / rules.zoom_step : rules.zoom_step));
         }
@@ -298,7 +310,7 @@ export function createViewer(viewer, changeSource, changeView, changeViewport) {
     function saveView() {
         const view = layout(mode);
         const { width, height, comparing } = view;
-        if ((!hasPixels(source) && !hasPixels(result) && !hasRaster(live)) || !width || !height) {
+        if ((!view.base && !hasPixels(hover)) || !width || !height) {
             throw new Error("Open a source or result before saving the view.");
         }
         const scale = devicePixelRatio;
@@ -311,21 +323,17 @@ export function createViewer(viewer, changeSource, changeView, changeViewport) {
         context.fillStyle = getComputedStyle(viewer).backgroundColor;
         context.fillRect(0, 0, width, height);
         function paint(image) {
-            const box = imageBox(image, pictures.get(image), view);
+            const box = imageBox(pictures.get(image), view);
             context.drawImage(image, box.x, box.y, box.width, box.height);
         }
-        if (mode === "live" && hasRaster(live)) {
-            paint(live);
-        } else if (mode !== "source" && hasPixels(result)) {
-            paint(mode === "result" && hasRaster(effect) ? effect : result);
-        }
+        if (view.base) paint(activeImage());
         if (comparing) {
             context.save();
             context.beginPath();
             context.rect(0, 0, width * split, height);
             context.clip();
         }
-        if ((mode === "source" || comparing) && hasPixels(source)) paint(source);
+        if (comparing) paint(source);
         if (comparing) {
             context.restore();
             drawDivider(height);
@@ -346,7 +354,7 @@ export function createViewer(viewer, changeSource, changeView, changeViewport) {
         fit() { detail = 0; center = null; draw(); },
         zoomActual() { setZoom(1 / devicePixelRatio); },
         zoomBy(factor) { setZoom(geometry.zoom * factor); },
-        hasImage() { return mode === "live" ? hasRaster(live) : hasPixels(activeImage()); },
+        hasImage() { return Boolean(geometry.base); },
         hasLive() { return hasRaster(live); },
         viewport() { return viewport; },
         saveView,

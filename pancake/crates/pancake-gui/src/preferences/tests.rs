@@ -174,7 +174,7 @@ fn accent_round_trips_and_invalid_values_recover_independently() -> Result<(), B
 /// Returns color parsing or self-contrast errors.
 #[test]
 fn accent_separates_from_fields_and_keeps_readable_foreground() -> Result<(), Box<dyn Error>> {
-    use super::{Accent, contrast};
+    use super::Accent;
     for requested in [
         "#000000", "#ffffff", "#ff0000", "#0000ff", "#0af08c", "#666666",
     ] {
@@ -182,7 +182,8 @@ fn accent_separates_from_fields_and_keeps_readable_foreground() -> Result<(), Bo
         for (theme, field) in [(Theme::Dark, [52; 3]), (Theme::Light, [233; 3])] {
             let (fill, ink) = accent.presentation(theme)?;
             verify(
-                contrast(fill, field) >= 4.5_f64 && contrast(fill, ink) >= 4.5_f64,
+                pancake_ui::contrast(fill, field) >= 4.5_f64
+                    && pancake_ui::contrast(fill, ink) >= 4.5_f64,
                 "the applied accent must contrast with fields and its text",
             )?;
         }

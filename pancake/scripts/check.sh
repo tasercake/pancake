@@ -121,7 +121,7 @@ case $gate in
     web-lint)
         dependency_policy
         CLIPPY_CONF_DIR="$root/target/dependency-policy/clippy" \
-            cargo clippy --locked -p pancake -p pancake-web --lib \
+            cargo clippy --locked -p pancake -p pancake-web -p pancake-ui --lib \
                 --target wasm32-unknown-unknown -- -D warnings
         ;;
     test | test-cpu | test-gui | test-release | test-full | gpu)

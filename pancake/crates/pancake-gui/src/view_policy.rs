@@ -1,0 +1,120 @@
+//! Bind Slint presentations to the shared workspace rules.
+
+use std::error::Error;
+
+use slint_interpreter::{ComponentInstance, Struct, Value};
+
+/// Install the pure functions used in declarative workspace bindings.
+/// # Errors
+/// Reports a callback missing from the bundled view.
+pub(super) fn connect(window: &ComponentInstance) -> Result<(), Box<dyn Error>> {
+    window.set_global_callback("WorkspacePolicy", "command-state", commands)?;
+    window.set_global_callback("WorkspacePolicy", "covers-raster", covers)?;
+    window.set_global_callback("WorkspacePolicy", "fit", fit)?;
+    window.set_global_callback("WorkspacePolicy", "source-step", step)?;
+    Ok(())
+}
+
+/// Publish the common command booleans as Slint's WorkspaceActions value.
+fn commands(args: &[Value]) -> Value {
+    let [
+        count,
+        selection,
+        Value::Bool(result),
+        Value::Bool(preview),
+        Value::Bool(crop),
+        Value::Bool(running),
+        Value::Bool(live),
+    ] = args
+    else {
+        return Struct::default().into();
+    };
+    let actions = pancake_ui::actions(
+        usize::try_from(count.clone()).unwrap_or_default(),
+        usize::try_from(selection.clone()).unwrap_or_default(),
+        *result,
+        *preview,
+        *crop,
+        *running,
+        *live,
+    );
+    Struct::from_iter(
+        [
+            ("edit", actions.edit),
+            ("start", actions.start),
+            ("compare", actions.compare),
+            ("export", actions.export),
+            ("crop", actions.crop),
+            ("save-view", actions.save_view),
+            ("select-all", actions.select_all),
+            ("remove", actions.remove),
+            ("result-views", actions.result_views),
+        ]
+        .map(|(name, enabled)| (name.to_owned(), enabled.into())),
+    )
+    .into()
+}
+
+/// Check that the actual renderer raster covers the viewport.
+fn covers(args: &[Value]) -> Value {
+    let [
+        width,
+        height,
+        image_width,
+        image_height,
+        view_width,
+        view_height,
+    ] = args
+    else {
+        return false.into();
+    };
+    let size = |value: &Value| u32::try_from(value.clone()).unwrap_or_default();
+    pancake_ui::covers_viewport(
+        size(width),
+        size(height),
+        size(image_width),
+        size(image_height),
+        size(view_width),
+        size(view_height),
+    )
+    .into()
+}
+
+/// Resolve fit zoom without enlarging small originals.
+fn fit(args: &[Value]) -> Value {
+    let [
+        Value::Number(width),
+        Value::Number(height),
+        Value::Number(frame_width),
+        Value::Number(frame_height),
+        Value::Number(actual),
+        Value::Number(maximum),
+    ] = args
+    else {
+        return 1_f64.into();
+    };
+    pancake_ui::fit_scale(
+        *width,
+        *height,
+        *frame_width,
+        *frame_height,
+        *actual,
+        *maximum,
+    )
+    .into()
+}
+
+/// Resolve arrow navigation against the actual source catalog.
+fn step(args: &[Value]) -> Value {
+    let [current, direction, count] = args else {
+        return (-1_i32).into();
+    };
+    pancake_ui::source_step(
+        i32::try_from(current.clone()).unwrap_or(-1),
+        i32::try_from(direction.clone()).unwrap_or_default(),
+        usize::try_from(count.clone()).unwrap_or_default(),
+    )
+    .and_then(|index| i32::try_from(index).ok())
+    .unwrap_or(-1)
+    .into()
+}

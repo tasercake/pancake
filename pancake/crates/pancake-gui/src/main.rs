@@ -25,6 +25,7 @@ pub mod preview;
 pub mod session;
 pub mod sources;
 pub mod sponsor;
+mod view_policy;
 pub mod wiggle;
 
 #[cfg(test)]
@@ -223,7 +224,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     #[cfg(target_os = "linux")]
     slint::set_xdg_app_id("pancake")?;
     branding::register_fonts()?;
-    let window = compile_workspace()?.create()?;
+    let window = create_workspace()?;
     window.set_property("native-menu-bar", cfg!(not(target_os = "linux")).into())?;
     window.set_property("app-icon", branding::app_icon()?.into())?;
     window.set_property("wordmark", branding::wordmark()?.into())?;
@@ -279,6 +280,15 @@ fn configure_backend(options: &mut pancake::job::Options) -> Result<(), Box<dyn 
             .select()?;
     }
     Ok(())
+}
+
+/// Instantiate the declarative view and connect it to the shared workspace decisions.
+/// # Errors
+/// Returns a component definition or callback binding error.
+fn create_workspace() -> Result<ComponentInstance, Box<dyn Error>> {
+    let window = compile_workspace()?.create()?;
+    view_policy::connect(&window)?;
+    Ok(window)
 }
 
 /// Compile the pinned toolkit widgets and embedded workspace as one component.

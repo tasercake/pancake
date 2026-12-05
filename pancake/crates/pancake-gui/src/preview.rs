@@ -33,13 +33,17 @@ pub(super) fn viewport(window: &ComponentInstance) -> Result<[u32; 2], String> {
 /// A raster covers each physical axis up to the original's resolution.
 pub(super) fn covers(
     [width, height]: [u32; 2],
-    [native_width, native_height]: [u32; 2],
+    [image_width, image_height]: [u32; 2],
     [view_width, view_height]: [u32; 2],
 ) -> bool {
-    width > 0
-        && height > 0
-        && width >= native_width.min(view_width)
-        && height >= native_height.min(view_height)
+    pancake_ui::covers_viewport(
+        width,
+        height,
+        image_width,
+        image_height,
+        view_width,
+        view_height,
+    )
 }
 
 /// Downsample into a bounded color preview, retaining native geometry metadata.

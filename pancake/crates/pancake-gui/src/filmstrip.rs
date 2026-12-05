@@ -10,6 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 use pancake::image_io::decode;
+use pancake_ui::{THUMBNAIL_GROUP, thumbnail_band as view_band};
 use slint::{ComponentHandle as _, Model as _, ModelRc, VecModel, Weak};
 use slint_interpreter::{ComponentInstance, Value};
 
@@ -20,13 +21,6 @@ pub mod selection;
 #[cfg(test)]
 mod tests;
 mod viewer;
-
-/// One neighboring group fits normal desktop widths and high-DPI thumbnails.
-const BAND_SIZE: usize = 24;
-/// Coalesce sub-tile and neighboring scroll events into the same request.
-const BAND_STEP: usize = 8;
-/// Cover an ultra-wide viewport without retaining hundreds of decoded tiles.
-const MAX_BAND: usize = 96;
 
 /// Visible thumbnail model and its coalescing decode thread.
 pub struct Filmstrip {
@@ -119,7 +113,7 @@ impl Filmstrip {
     /// Returns a worker coordination error.
     pub(super) fn follow(&mut self, index: usize) -> Result<(), Box<dyn Error>> {
         if !self.visible.contains(&index) {
-            self.request(index, self.visible.len().saturating_sub(BAND_STEP))?;
+            self.request(index, self.visible.len().saturating_sub(THUMBNAIL_GROUP))?;
         }
         Ok(())
     }
@@ -283,15 +277,6 @@ impl Mailbox {
             self.ready.notify_one();
         }
     }
-}
-
-/// Select a bounded band containing the first visible frame.
-fn view_band(first: usize, count: usize, viewport_count: usize) -> Range<usize> {
-    let start = (first.min(count.saturating_sub(1)) / BAND_STEP).saturating_mul(BAND_STEP);
-    let band_size = viewport_count
-        .saturating_add(BAND_STEP)
-        .clamp(BAND_SIZE, MAX_BAND);
-    start..start.saturating_add(band_size).min(count)
 }
 
 /// Decode real source rasters one at a time and push each accepted thumbnail.

@@ -2,8 +2,17 @@ import { filesFromDrop, filesInFolders, loadFolders, openFolderHistory, plainFil
 import { createSourcePreviews, makePicture, release } from "./source-previews.js";
 import { coversViewport, createViewer } from "./viewer.js";
 import contract from "./workspace.json" with { type: "json" };
+import initUi, {
+    SourceSelection, accent as normalizeAccent, accent_colors,
+    actions, confirmation, integer, live_action, neighboring_sources, source_step,
+    sponsor_next, thumbnail_band,
+} from "./ui.js";
 
 const byId = (id) => document.getElementById(id);
+await initUi().catch(error => {
+    byId("status").textContent = "Could not load the workspace.";
+    throw error;
+});
 const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
 const settings = byId("settings");
 const exportSettings = byId("export-settings");
@@ -23,6 +32,7 @@ const formats = new Map(contract.formats.map(format => [format.id, format]));
 const zoomControls = ["zoom-fit", "zoom-actual", "zoom-out", "zoom-in"];
 const viewer = createViewer(byId("viewer"), moveSelection, updateControls, viewportChanged);
 const sourcePreviews = createSourcePreviews(viewer, worker, byId("source-placeholder"), showError);
+const selection = new SourceSelection();
 
 let sequence = 0;
 let frames = [];
@@ -30,9 +40,7 @@ let results = [];
 let selectedSource = null;
 let selectedResult = null;
 let resultPreview = null;
-let selectedFrames = new Set();
-let selectionAnchor = null;
-let rangeBase = null;
+let thumbnailFrames = new Set();
 let compare = false;
 let comparePending = false;
 let resultView = "stack";
@@ -59,14 +67,20 @@ function initializeWorkspace() {
         select.replaceChildren(...values.map(({ id, label }) => new Option(label, id)));
         select.value = initial;
     }
+    for (const element of document.querySelectorAll("[data-label]")) {
+        element.textContent = contract.labels[element.dataset.label];
+    }
+    for (const [name, extent] of Object.entries(contract.layout)) {
+        document.documentElement.style.setProperty(`--${name.replaceAll("_", "-")}`, `${extent}px`);
+    }
     const defaults = contract.defaults;
     choices(settings.elements.method, contract.methods, defaults.method);
     choices(settings.elements.alignment, contract.alignments, defaults.alignment);
     settings.elements.auto_crop.checked = defaults.auto_crop;
-    for (const { id, label, default: value, min, max } of contract.parameters) {
+    for (const { id, label, default: value } of contract.parameters) {
         const input = settings.elements[id];
         input.parentElement.querySelector("span").textContent = label;
-        Object.assign(input, { value, min, max });
+        input.value = value;
     }
     choices(byId("output-format"), contract.formats, defaults.format);
     choices(exportSettings.elements.format, contract.formats, defaults.format);
@@ -110,24 +124,29 @@ function showError(message) {
 }
 
 function updateControls() {
-    const locked = working();
     const hasSources = frames.length > 0;
-    const hasResult = Boolean(selectedResult) && !liveView;
     const hasImage = viewer.hasImage();
-    for (const id of ["file-menu", "new", "open-files", "open-folder", "example", "stack-options", "output-format"]) {
-        byId(id).disabled = locked;
+    const controls = actions(
+        frames.length, selection.count(), Boolean(selectedResult), hasImage,
+        Boolean(selectedResult?.picture.cropBytes), working(), Boolean(liveView),
+    );
+    for (const id of ["file-menu", "new", "open-files", "menu-open-files", "open-folder", "example"]) {
+        byId(id).disabled = !controls.edit;
     }
-    for (const id of ["export", "batch-export"]) byId(id).disabled = locked || !hasResult;
+    for (const field of ["method", "alignment", "auto_crop"]) {
+        settings.elements[field].disabled = !controls.edit;
+    }
+    for (const id of ["export", "batch-export"]) byId(id).disabled = !controls.export;
     for (const id of zoomControls) byId(id).disabled = !hasImage;
-    byId("output-depth").disabled = locked || !hasBitDepth(byId("output-format").value);
-    byId("compare-view").disabled = !hasResult || !hasSources || comparePending;
-    byId("crop").disabled = locked || !hasResult || !selectedResult?.picture.cropBytes;
-    byId("save-view").disabled = locked || !hasImage;
-    byId("view").disabled = !hasImage || Boolean(liveView);
-    resultViews.hidden = !hasResult || compare;
+    byId("output-depth").disabled = !hasBitDepth(byId("output-format").value);
+    byId("compare-view").disabled = !controls.compare || comparePending;
+    byId("crop").disabled = !controls.crop;
+    byId("save-view").disabled = !controls.save_view;
+    byId("view").disabled = !hasImage;
+    resultViews.hidden = !controls.result_views || compare;
     byId("view").setAttribute("aria-pressed", String(hasImage && !compare));
     byId("compare-view").setAttribute("aria-pressed", String(compare));
-    byId("start").disabled = locked || !ready || frames.length < 2;
+    byId("start").disabled = !controls.start || !ready;
     byId("job-controls").hidden = !job;
     byId("workspace").toggleAttribute("data-stacking", Boolean(job));
     byId("stack-progress").hidden = !job;
@@ -137,26 +156,27 @@ function updateControls() {
     byId("pause").hidden = !byId("resume").hidden;
     byId("cancel").disabled = !job?.snapshot?.can_cancel;
     byId("cancel").hidden = !job;
-    byId("select-all").disabled = locked || !hasSources;
-    byId("remove-frame").disabled = locked || selectedFrames.size === 0;
+    byId("select-all").disabled = !controls.select_all;
+    byId("remove-frame").disabled = !controls.remove;
     byId("previous").disabled = !hasSources;
     byId("next").disabled = !hasSources;
-    byId("cropped").hidden = !hasResult || (
+    byId("cropped").hidden = !controls.result_views || (
         selectedResult.picture.width === selectedResult.picture.baseWidth &&
         selectedResult.picture.height === selectedResult.picture.baseHeight
     );
+    controls.free();
     updateLiveControls();
 }
 
 function updateLiveControls() {
     byId("live-controls").hidden = !liveView;
-    byId("hold-preview").hidden = liveView?.mode !== "follow" || !viewer.hasLive();
-    byId("back-to-live").hidden = !liveView || liveView.mode === "follow";
+    const action = liveView ? live_action(liveView.mode, viewer.hasLive(), Boolean(liveView.result)) : "wait";
+    byId("hold-preview").hidden = action !== "hold";
+    byId("back-to-live").hidden = action !== "follow" && action !== "finish";
     if (!liveView) return;
     const { mode, pinnedLabel, shown } = liveView;
-    const message = mode === "inspect" ? pinnedLabel : shown && viewer.hasLive()
-        ? mode === "hold" ? `Held · ${shown}` : shown
-        : liveView.latest ? "Waiting for a viewer-sized image" : "Waiting for first preview";
+    const message = mode === "inspect" ? pinnedLabel : mode === "hold"
+        ? `Held · ${shown}` : viewer.hasLive() ? shown : contract.labels.waiting_preview;
     byId("live-caption").textContent = message;
 }
 
@@ -223,19 +243,38 @@ function makeButton(label) {
     return button;
 }
 
-const thumbnails = new IntersectionObserver((entries) => {
-    for (const entry of entries) {
-        const frame = frames.find(({ id }) => id === Number(entry.target.dataset.frame));
-        if (entry.isIntersecting && frame && !frame.thumbnailRequested) {
-            frame.thumbnailRequested = true;
-            worker.postMessage({ type: "thumbnail", id: frame.id, file: frame.file });
-        }
+function syncThumbnailBand() {
+    if (!frameList.clientWidth) return;
+    const stride = contract.layout.filmstrip_tile_width + 2 * contract.layout.filmstrip_half_gap;
+    const first = Math.floor(frameList.scrollLeft / stride);
+    const visible = Math.ceil(frameList.clientWidth / stride) + 1;
+    const [start, end] = thumbnail_band(first, frames.length, visible);
+    const next = new Set(frames.slice(start, end));
+    const dropped = [];
+    for (const frame of thumbnailFrames) {
+        if (next.has(frame)) continue;
+        dropped.push(frame.id);
+        release(frame.thumbnail);
+        frame.thumbnail = null;
+        renderThumbnail(frame);
     }
-}, { root: frameList, rootMargin: "110px" });
+    if (dropped.length) worker.postMessage({ type: "drop-thumbnails", ids: dropped });
+    for (const frame of next) {
+        if (!thumbnailFrames.has(frame)) worker.postMessage({ type: "thumbnail", id: frame.id, file: frame.file });
+    }
+    thumbnailFrames = next;
+}
+
+frameList.addEventListener("scroll", syncThumbnailBand, { passive: true });
+new ResizeObserver(syncThumbnailBand).observe(frameList);
 
 function renderThumbnail(frame) {
     const tile = frameList.querySelector(`[data-frame="${frame.id}"] .frame-photo`);
-    if (!tile || !frame.thumbnail) return;
+    if (!tile) return;
+    if (!frame.thumbnail) {
+        tile.textContent = contract.labels.no_preview;
+        return;
+    }
     const image = new Image();
     image.alt = "";
     image.src = frame.thumbnail.url;
@@ -244,7 +283,6 @@ function renderThumbnail(frame) {
 }
 
 function renderSources() {
-    thumbnails.disconnect();
     const strip = document.createDocumentFragment();
     const list = document.createDocumentFragment();
     for (const [index, frame] of frames.entries()) {
@@ -253,12 +291,13 @@ function renderSources() {
         const button = makeButton("");
         button.className = "frame-tile";
         button.dataset.frame = frame.id;
+        button.dataset.ordinal = index;
         button.title = name;
         button.dataset.label = `Frame ${index + 1}, ${name}`;
         button.setAttribute("aria-label", button.dataset.label);
         const photo = document.createElement("span");
         photo.className = "frame-photo";
-        photo.textContent = "No preview";
+        photo.textContent = contract.labels.no_preview;
         const number = document.createElement("span");
         number.className = "frame-number";
         number.textContent = String(index + 1).padStart(3, "0");
@@ -283,6 +322,7 @@ function renderSources() {
         const item = document.createElement("li");
         const row = makeButton(name);
         row.dataset.frame = frame.id;
+        row.dataset.ordinal = index;
         row.title = name;
         item.append(row);
         list.append(item);
@@ -291,10 +331,6 @@ function renderSources() {
     sourceList.replaceChildren(list);
     byId("no-frames").hidden = frames.length > 0;
     byId("frame-count").textContent = `${frames.length} ${frames.length === 1 ? "frame" : "frames"}`;
-    for (const [index, button] of Array.from(frameList.querySelectorAll("button")).entries()) {
-        renderThumbnail(frames[index]);
-        thumbnails.observe(button);
-    }
 }
 
 function renderSelections() {
@@ -303,14 +339,14 @@ function renderSelections() {
             const id = Number(button.dataset.frame);
             const current = id === selectedSource?.id;
             button.setAttribute("aria-current", String(current));
-            button.setAttribute("aria-pressed", String(selectedFrames.has(id)));
+            button.setAttribute("aria-pressed", String(selection.contains(Number(button.dataset.ordinal))));
             if (list === frameList) button.tabIndex = current || (!selectedSource && button === list.firstElementChild?.firstElementChild) ? 0 : -1;
         }
     }
     for (const button of resultList.querySelectorAll("button")) {
         button.setAttribute("aria-pressed", String(Number(button.dataset.result) === selectedResult?.id));
     }
-    byId("select-all").setAttribute("aria-pressed", String(frames.length > 0 && selectedFrames.size === frames.length));
+    byId("select-all").setAttribute("aria-pressed", String(frames.length > 0 && selection.count() === frames.length));
     byId("selected-source").textContent = selectedSource?.file.name || "No source selected";
     byId("selected-source").title = selectedSource?.file.name || "";
 }
@@ -359,33 +395,9 @@ function viewportChanged(viewport) {
     }
 }
 
-function updateSourceSelection(frame, modifiers) {
-    const toggle = modifiers?.ctrlKey || modifiers?.metaKey;
-    if (frame && modifiers?.shiftKey) {
-        // Rebuild from the original anchor so extending and contracting are reversible.
-        selectionAnchor ??= { frame, include: true };
-        rangeBase ??= new Set(selectedFrames);
-        const first = frames.indexOf(selectionAnchor.frame);
-        const last = frames.indexOf(frame);
-        const range = frames.slice(Math.min(first, last), Math.max(first, last) + 1);
-        selectedFrames = new Set(toggle || !selectionAnchor.include ? rangeBase : []);
-        for (const { id } of range) {
-            if (selectionAnchor.include) selectedFrames.add(id);
-            else selectedFrames.delete(id);
-        }
-    } else {
-        if (frame && toggle) {
-            if (!selectedFrames.delete(frame.id)) selectedFrames.add(frame.id);
-        } else {
-            selectedFrames = new Set(frame ? [frame.id] : []);
-        }
-        selectionAnchor = frame ? { frame, include: selectedFrames.has(frame.id) } : null;
-        rangeBase = null;
-    }
-}
-
 function selectSource(frame, modifiers, inspect = true) {
-    updateSourceSelection(frame, modifiers);
+    const index = frames.indexOf(frame);
+    if (index >= 0) selection.activate(index, Boolean(modifiers?.shiftKey), Boolean(modifiers?.ctrlKey || modifiers?.metaKey));
     if (frame && liveView && inspect) {
         liveView.mode = "inspect";
         liveView.pinnedLabel = `Pinned · ${frame.file.name}`;
@@ -400,9 +412,7 @@ function selectSource(frame, modifiers, inspect = true) {
     byId("welcome").hidden = Boolean(frame);
     setSourcePreview(frame?.file);
     sourcePreviews.hover(null);
-    const index = frames.indexOf(frame);
-    sourcePreviews.prefetch(index < 0 ? [] : [frames[index + 1], frames[index - 1], frames[index + 2]]
-        .filter(Boolean).slice(0, 2).map(neighbor => neighbor.file));
+    sourcePreviews.prefetch(index < 0 ? [] : Array.from(neighboring_sources(index, frames.length), neighbor => frames[neighbor].file));
     renderSelections();
     updateControls();
     frameList.querySelector(`[data-frame="${frame?.id}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -411,7 +421,7 @@ function selectSource(frame, modifiers, inspect = true) {
 function selectResult(result, inspect = true) {
     if (liveView && job && inspect) {
         liveView.mode = "inspect";
-        liveView.pinnedLabel = `Viewing ${result.method} result`;
+        liveView.pinnedLabel = contract.labels.viewing_retained;
     } else if (liveView && !job) {
         endLiveView();
     }
@@ -425,6 +435,7 @@ function selectResult(result, inspect = true) {
     viewer.setImage("result", result.picture);
     refreshResultPreview();
     setSourcePreview(null);
+    sourcePreviews.prefetch([]);
     byId("welcome").hidden = true;
     renderSelections();
     updateControls();
@@ -483,7 +494,7 @@ function requestResultEffect() {
         worker.postMessage({
             type: "result-effect", id: effectId, result: selectedResult.id, mode: resultView, viewport: viewer.viewport(),
         });
-    } else if (resultView === "wiggle") {
+    } else if (resultView === "wiggle" && !liveView) {
         effectAnimation = requestAnimationFrame(renderWiggle);
     }
 }
@@ -523,9 +534,8 @@ for (const [control, suffix] of [["magnitude", "%"], ["speed", "×"], ["pivot", 
 }
 
 function moveSelection(step, modifiers) {
-    if (!frames.length) return;
-    const index = selectedSource ? frames.indexOf(selectedSource) + step : 0;
-    selectSource(frames[Math.min(frames.length - 1, Math.max(0, index))], modifiers);
+    const index = source_step(frames.indexOf(selectedSource), step, frames.length);
+    if (index !== undefined) selectSource(frames[index], modifiers);
 }
 
 function prepareSources(records, current) {
@@ -605,16 +615,17 @@ function supportedFile(name) {
 
 function applySources(next) {
     frames = next;
+    selection.reset(frames.length);
     renderSources();
     selectSource(frames[0] || null);
+    syncThumbnailBand();
+    for (const frame of thumbnailFrames) renderThumbnail(frame);
     showError("");
 }
 
 async function removeSources(removed) {
     const dropped = new Set(removed);
     const trimmed = await orderedSources(frames.filter((frame) => !dropped.has(frame)));
-    for (const frame of removed) release(frame.thumbnail);
-    worker.postMessage({ type: "drop-thumbnails", ids: removed.map(({ id }) => id) });
     applySources(trimmed);
     for (const frame of removed) sourcePreviews.forget(frame.file);
 }
@@ -623,7 +634,8 @@ function resetWorkspace(next = []) {
     sourcePreviews.reset();
     if (liveView) endLiveView();
     resultPreview = null;
-    for (const frame of frames) release(frame.thumbnail);
+    for (const frame of thumbnailFrames) release(frame.thumbnail);
+    thumbnailFrames.clear();
     for (const entry of results) release(entry.picture);
     results = [];
     worker.postMessage({ type: "clear" });
@@ -633,30 +645,41 @@ function resetWorkspace(next = []) {
     status(ready ? "Idle" : deviceStatus);
 }
 
-function requestTransition(next, replacing) {
+async function requestTransition(next, replacing, beforeCommit) {
     sourcePreviews.hover(null);
     const unsaved = results.some((entry) => !entry.saved);
-    if (!unsaved && (!replacing || !frames.length)) {
-        resetWorkspace(next);
-        return;
+    if (confirmation(frames.length > 0, unsaved, replacing)) {
+        byId("discard-title").textContent = contract.labels[replacing ? "replace_workspace" : "save_workspace"];
+        byId("discard").textContent = contract.labels[replacing ? "replace" : "discard"];
+        byId("discard").classList.toggle("primary", !unsaved);
+        byId("save-before-new").hidden = !unsaved;
+        const accepted = await new Promise(resolve => {
+            transition = resolve;
+            discardDialog.showModal();
+        });
+        if (!accepted) return;
     }
-    transition = next;
-    byId("discard-title").textContent = replacing ? "Replace the current source frames?" : "Discard unsaved results?";
-    byId("discard").textContent = replacing ? "Replace" : "Discard";
-    byId("save-before-new").hidden = !unsaved;
-    discardDialog.showModal();
+    if (beforeCommit) await beforeCommit();
+    resetWorkspace(next);
 }
 
-byId("new").addEventListener("click", () => requestTransition([], false));
-byId("keep-working").addEventListener("click", () => discardDialog.close());
-byId("discard").addEventListener("click", () => {
-    resetWorkspace(transition);
+function finishTransition(accepted) {
+    const resolve = transition;
+    transition = null;
     discardDialog.close();
+    resolve?.(accepted);
+}
+
+byId("new").addEventListener("click", () => { void requestTransition([], false); });
+byId("keep-working").addEventListener("click", () => finishTransition(false));
+byId("discard").addEventListener("click", () => finishTransition(true));
+discardDialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    finishTransition(false);
 });
-discardDialog.addEventListener("close", () => { transition = null; });
 byId("save-before-new").addEventListener("click", () => {
     const entry = results.find((result) => !result.saved);
-    discardDialog.close();
+    finishTransition(false);
     if (entry) {
         selectResult(entry);
         showPage("export", byId("new"));
@@ -670,6 +693,12 @@ function selectFromList(event) {
 for (const list of [frameList, sourceList]) {
     list.addEventListener("click", selectFromList);
     list.addEventListener("keydown", (event) => {
+        if (list === frameList && [" ", "Enter"].includes(event.key) && selectedSource
+            && (event.shiftKey || event.ctrlKey || event.metaKey)) {
+            event.preventDefault();
+            selectSource(selectedSource, event);
+            return;
+        }
         if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
         event.preventDefault();
         moveSelection(["ArrowLeft", "ArrowUp"].includes(event.key) ? -1 : 1, event.shiftKey ? event : undefined);
@@ -695,15 +724,13 @@ byId("remove-source").addEventListener("click", () => {
     byId("source-panel").focus();
 });
 byId("select-all").addEventListener("click", () => {
-    selectedFrames = new Set(selectedFrames.size === frames.length ? [] : frames.map(({ id }) => id));
-    selectionAnchor = null;
-    rangeBase = null;
+    selection.toggle_all();
     renderSelections();
     updateControls();
 });
 byId("remove-frame").addEventListener("click", () => {
-    if (!working() && selectedFrames.size) {
-        void editSources(() => removeSources(frames.filter(({ id }) => selectedFrames.has(id))));
+    if (!working() && selection.count()) {
+        void editSources(() => removeSources(frames.filter((_, index) => selection.contains(index))));
     }
 });
 byId("previous").addEventListener("click", () => moveSelection(-1));
@@ -854,9 +881,12 @@ function openFolder(recent) {
         }
         const records = await identifyFiles(await filesInFolders([handle], supportedFile));
         if (!records.length) throw new Error("The selected folder has no supported images.");
-        if (recent) requestTransition(await prepareSources(records, []), true);
-        else await importSources(records);
-        await rememberFolder(handle);
+        if (recent) {
+            await requestTransition(await prepareSources(records, []), true, () => rememberFolder(handle));
+        } else {
+            await importSources(records);
+            await rememberFolder(handle);
+        }
     });
 }
 byId("open-folder").addEventListener("click", () => openFolder());
@@ -916,14 +946,13 @@ settings.addEventListener("submit", (event) => {
     if (!ready || working() || frames.length < 2) return;
     const options = Object.fromEntries(new FormData(settings));
     // Hidden fields still belong to the job, including invalid values.
-    for (const { id, label, min, max } of contract.parameters) {
-        const input = settings.elements[id];
-        const value = input.valueAsNumber;
-        if (!Number.isInteger(value) || value < min || value > max) {
-            showError(`${label} must be an integer from ${min} to ${max}.`);
-            return;
+    try {
+        for (const { id, label, min, max } of contract.parameters) {
+            options[id] = integer(settings.elements[id].value, label, min, max);
         }
-        options[id] = value;
+    } catch (error) {
+        showError(String(error));
+        return;
     }
     options.auto_crop = settings.elements.auto_crop.checked;
     showError("");
@@ -931,7 +960,8 @@ settings.addEventListener("submit", (event) => {
     else if (liveView) endLiveView();
     sourcePreviews.hover(null);
     if (compare) setCompare(false);
-    else setResultView("stack");
+    cancelAnimationFrame(effectAnimation);
+    effectAnimation = 0;
     liveView = {
         mode: "follow", latest: null, shown: "", result: null,
         previousSource: selectedSource, previousResult: selectedResult,
@@ -946,7 +976,7 @@ settings.addEventListener("submit", (event) => {
 });
 
 byId("hold-preview").addEventListener("click", () => {
-    if (liveView?.mode !== "follow" || !liveView.shown) return;
+    if (!liveView || live_action(liveView.mode, viewer.hasLive(), Boolean(liveView.result)) !== "hold") return;
     liveView.mode = "hold";
     updateLiveControls();
     byId("back-to-live").focus();
@@ -1141,13 +1171,9 @@ window.addEventListener("pagehide", (event) => {
 function recordSponsorCompletion() {
     try {
         if (localStorage.getItem(sponsorOptOutKey) !== null) return;
-        const saved = localStorage.getItem(sponsorPromptKey) ?? "0";
-        const previous = Number(saved);
-        if (!/^\+?\d+$/.test(saved) || previous >= contract.sponsor.threshold) return;
-        const completed = previous + 1;
-        const due = completed === contract.sponsor.threshold;
-        localStorage.setItem(sponsorPromptKey, String(due ? 0 : completed));
-        if (due && localStorage.getItem(sponsorOptOutKey) === null) {
+        const next = sponsor_next(localStorage.getItem(sponsorPromptKey) ?? "0", contract.sponsor.threshold);
+        localStorage.setItem(sponsorPromptKey, String(next));
+        if (next === 0 && localStorage.getItem(sponsorOptOutKey) === null) {
             closePopup(false);
             sponsorOptOut.checked = false;
             byId("sponsor-error").hidden = true;
@@ -1237,7 +1263,7 @@ worker.addEventListener("message", ({ data }) => {
             break;
         case "thumbnail": {
             const frame = frames.find((entry) => entry.id === id);
-            if (frame) {
+            if (thumbnailFrames.has(frame)) {
                 release(frame.thumbnail);
                 frame.thumbnail = { ...makePicture(data, frame.file.name), file: frame.file };
                 renderThumbnail(frame);
@@ -1297,6 +1323,7 @@ worker.addEventListener("message", ({ data }) => {
                 } else {
                     try {
                         viewer.setEffect(data, resultView === "depth" ? "Predicted depth map" : "Depth-based wiggle");
+                        updateControls();
                         if (resultView === "wiggle") requestResultEffect();
                     } catch (error) {
                         setResultView("stack");
@@ -1358,14 +1385,6 @@ for (const button of document.querySelectorAll("[data-icon]")) {
 
 const theme = byId("theme");
 const accent = byId("accent");
-function luminance(channels) {
-    const [red, green, blue] = channels.map((channel) => {
-        const value = channel / 255;
-        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-    });
-    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-}
-
 function applyTheme(preference, hex) {
     const root = document.documentElement;
     root.dataset.theme = preference;
@@ -1375,19 +1394,9 @@ function applyTheme(preference, hex) {
     for (const [role, colors] of Object.entries(contract.palette)) {
         root.style.setProperty(`--${role}`, colors[variant]);
     }
-    const rgb = value => value.slice(1).match(/../g).map(channel => Number.parseInt(channel, 16));
-    const channels = rgb(hex);
-    const background = luminance(rgb(contract.palette.field[variant]));
-    const contrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-    const destination = light ? 0 : 255;
-    for (let step = 0; step <= 255; step++) {
-        const blended = channels.map((channel) => Math.round((channel * (255 - step) + destination * step) / 255));
-        const fill = luminance(blended);
-        if (contrast(background, fill) < 4.5) continue;
-        root.style.setProperty("--accent", `rgb(${blended.join(", ")})`);
-        root.style.setProperty("--on-accent", contrast(fill, 0) >= contrast(fill, 1) ? "#000" : "#fff");
-        break;
-    }
+    const colors = accent_colors(hex, contract.palette.field[variant], !light);
+    root.style.setProperty("--accent", `rgb(${colors.slice(0, 3).join(", ")})`);
+    root.style.setProperty("--on-accent", `rgb(${colors.slice(3).join(", ")})`);
     for (const icon of document.querySelectorAll(".glyph")) {
         const context = icon.getContext("2d", { willReadFrequently: true });
         if (!context) continue;
@@ -1408,7 +1417,15 @@ function getPreference(key, expression, fallback) {
     return fallback;
 }
 
-let chosenAccent = getPreference("pancake-accent", /^#[\da-f]{6}$/i, "#ffffff");
+function storedAccent() {
+    try {
+        return normalizeAccent(localStorage.getItem("pancake-accent") ?? "#ffffff");
+    } catch {
+        return "#ffffff";
+    }
+}
+
+let chosenAccent = storedAccent();
 let chosenTheme = getPreference("pancake-theme", /^(light|dark)$/, "dark");
 accent.value = chosenAccent;
 applyTheme(chosenTheme, chosenAccent);
@@ -1431,15 +1448,14 @@ function saveTheme(key, nextTheme, nextAccent) {
 theme.addEventListener("change", () => saveTheme("pancake-theme", theme.value, chosenAccent));
 byId("accent-form").addEventListener("submit", (event) => {
     event.preventDefault();
-    const value = accent.value.trim().toLowerCase();
-    const valid = /^#[\da-f]{6}$/.test(value);
-    byId("accent-error").hidden = valid;
-    if (!valid) {
-        byId("accent-error").textContent = "Enter an accent as #RRGGBB.";
-        return;
+    try {
+        saveTheme("pancake-accent", chosenTheme, normalizeAccent(accent.value));
+    } catch (error) {
+        byId("accent-error").textContent = String(error);
+        byId("accent-error").hidden = false;
     }
-    saveTheme("pancake-accent", chosenTheme, value);
 });
 
 worker.postMessage({ type: "preview-viewport", viewport: viewer.viewport() });
 updateControls();
+byId("workspace").inert = false;

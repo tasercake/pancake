@@ -11,26 +11,26 @@
     <script type="module" src="./app.js"></script>
 </head>
 <body>
-    <main id="workspace" class="workspace" aria-label="Pancake Stacker">
+    <main id="workspace" class="workspace" aria-label="Pancake Stacker" inert>
         <nav class="command-bar" aria-label="Workspace commands">
             <div class="commands">
-                <button id="file-menu" class="flat" type="button" aria-expanded="false" aria-controls="file-panel">File</button>
-                <button id="new" class="flat" type="button">New</button>
-                <button id="open-files" class="flat" type="button" data-icon="folder">Open files…</button>
+                <button id="file-menu" data-label="file" class="flat" type="button" aria-expanded="false" aria-controls="file-panel"></button>
+                <button id="new" data-label="new" class="flat" type="button"></button>
+                <button id="open-files" data-label="open_files" class="flat" type="button" data-icon="folder"></button>
             </div>
             <div class="commands">
-                <button id="compare-view" class="flat" type="button" aria-pressed="false" data-icon="compare" disabled>Compare</button>
-                <button id="export" class="flat" type="button" data-icon="export" disabled>Export</button>
+                <button id="compare-view" data-label="compare" class="flat" type="button" aria-pressed="false" data-icon="compare" disabled></button>
+                <button id="export" data-label="export" class="flat" type="button" data-icon="export" disabled></button>
             </div>
             <div class="commands zoom-commands" aria-label="Zoom">
-                <button id="zoom-fit" type="button" disabled>Fit</button>
+                <button id="zoom-fit" data-label="fit" type="button" disabled></button>
                 <button id="zoom-actual" type="button" aria-label="Actual size (1:1)" disabled>1:1</button>
                 <button id="zoom-out" type="button" aria-label="Zoom out" disabled>−</button>
                 <button id="zoom-in" type="button" aria-label="Zoom in" disabled>+</button>
             </div>
             <div class="commands">
-                <button id="preferences" class="flat" type="button" aria-label="Preferences">Settings</button>
-                <button id="about" class="flat" type="button">About</button>
+                <button id="preferences" data-label="settings" class="flat" type="button" aria-label="Preferences"></button>
+                <button id="about" data-label="about" class="flat" type="button"></button>
             </div>
         </nav>
         <div class="work-area">
@@ -57,8 +57,8 @@
                 </div>
                 <div id="live-controls" class="live-controls" role="group" aria-label="Live stack view" hidden>
                     <span id="live-caption"></span>
-                    <button id="hold-preview" type="button" hidden>Hold preview</button>
-                    <button id="back-to-live" type="button" hidden>Back to live</button>
+                    <button id="hold-preview" data-label="hold_preview" type="button" hidden></button>
+                    <button id="back-to-live" data-label="back_to_live" type="button" hidden></button>
                 </div>
                 <div id="result-views" class="result-views" role="group" aria-label="Result view" hidden>
                     <div class="commands">
@@ -83,7 +83,7 @@
                 <div class="inspection">
                     <form id="settings">
                         <fieldset id="stack-options">
-                            <h2>Stack</h2>
+                            <h2 data-label="stack"></h2>
                             <label class="field">Method
                                 <select name="method"></select>
                             </label>
@@ -93,9 +93,9 @@
                             <label class="check"><input name="auto_crop" type="checkbox"> Crop aligned margins</label>
                             <label class="check"><input id="advanced" type="checkbox" aria-controls="advanced-options"> Advanced settings</label>
                             <div id="advanced-options" hidden>
-                                <label id="kernel-field" class="parameter"><span></span><input name="kernel_size" type="number" required></label>
-                                <label id="pyramid-field" class="parameter" hidden><span></span><input name="pyramid_levels" type="number" required></label>
-                                <label id="scale-field" class="parameter" hidden><span></span><input name="scale_factor" type="number" required></label>
+                                <label id="kernel-field" class="parameter"><span></span><input name="kernel_size" type="text" inputmode="numeric"></label>
+                                <label id="pyramid-field" class="parameter" hidden><span></span><input name="pyramid_levels" type="text" inputmode="numeric"></label>
+                                <label id="scale-field" class="parameter" hidden><span></span><input name="scale_factor" type="text" inputmode="numeric"></label>
                             </div>
                         </fieldset>
                     </form>
@@ -109,10 +109,10 @@
                             <select id="output-depth"><option value="8">8-bit</option><option value="16" selected>16-bit</option></select>
                         </label>
                         <div class="output-actions">
-                            <button id="crop" type="button" data-icon="crop" disabled>Crop</button>
-                            <button id="save-view" type="button" disabled>Save view…</button>
-                            <button id="view" type="button" aria-pressed="false" disabled>View</button>
-                            <button id="batch-export" type="button" disabled>Batch export…</button>
+                            <button id="crop" data-label="crop" type="button" data-icon="crop" disabled></button>
+                            <button id="save-view" data-label="save_view" type="button" disabled></button>
+                            <button id="view" data-label="view" type="button" aria-pressed="false" disabled></button>
+                            <button id="batch-export" data-label="batch_export" type="button" disabled></button>
                         </div>
                         <p id="cropped" class="secondary" hidden>Cropped</p>
                     </section>
@@ -138,7 +138,7 @@
                         <button id="resume" type="button" disabled>Resume</button>
                         <button id="cancel" type="button" disabled>Stop</button>
                     </div>
-                    <button id="start" class="primary" form="settings" type="submit" disabled>Start stack</button>
+                    <button id="start" data-label="start_stack" class="primary" form="settings" type="submit" disabled></button>
                 </div>
             </aside>
         </div>
@@ -161,7 +161,7 @@
             <p id="no-frames" class="no-frames">No source frames</p>
         </section>
         <div id="file-panel" class="popup" aria-label="File" hidden>
-            <button id="menu-open-files" type="button">Open files…</button>
+            <button id="menu-open-files" data-label="open_files" type="button"></button>
             <button id="open-folder" type="button">Open folder…</button>
             <button id="example" type="button">Open sample frames</button>
             <hr>
@@ -220,11 +220,11 @@
         <div class="commands"><button id="about-done" class="primary" type="button">Done</button></div>
     </section>
     <dialog id="discard-dialog" aria-labelledby="discard-title">
-        <h2 id="discard-title">Discard unsaved results?</h2>
+        <h2 id="discard-title" data-label="save_workspace"></h2>
         <div class="commands">
-            <button id="keep-working" type="button" autofocus>Keep working</button>
-            <button id="save-before-new" type="button">Export…</button>
-            <button id="discard" class="primary" type="button">Discard</button>
+            <button id="keep-working" data-label="keep_working" type="button" autofocus></button>
+            <button id="save-before-new" data-label="export_before" class="primary" type="button"></button>
+            <button id="discard" data-label="discard" class="primary" type="button"></button>
         </div>
     </dialog>
     <dialog id="sponsor-dialog" aria-labelledby="sponsor-title" aria-describedby="sponsor-copy">

@@ -127,7 +127,7 @@ fn exercise_sponsor_dialog() -> Result<(), Box<dyn Error>> {
         u32::try_from(HEIGHT)?,
     ));
     super::branding::register_fonts()?;
-    let workspace = super::compile_workspace()?.create()?;
+    let workspace = super::create_workspace()?;
     let profile = tempfile::tempdir()?;
     let prompt = Prompt::active(profile.path())?;
     let weak = workspace.as_weak();
@@ -191,7 +191,7 @@ fn exercise_result_views() -> Result<(), Box<dyn Error>> {
         u32::try_from(HEIGHT)?,
     ));
     super::branding::register_fonts()?;
-    let workspace = super::compile_workspace()?.create()?;
+    let workspace = super::create_workspace()?;
     let selected = Rc::new(Cell::new(false));
     let action = Rc::clone(&selected);
     workspace.set_callback("select-result-view", move |args| {
@@ -330,7 +330,7 @@ fn exercise_comparison() -> Result<(), Box<dyn Error>> {
         u32::try_from(HEIGHT)?,
     ));
     super::branding::register_fonts()?;
-    let workspace = super::compile_workspace()?.create()?;
+    let workspace = super::create_workspace()?;
     workspace.set_property("device-index", 1_i32.into())?;
     if super::session::settings(&workspace)?.method != pancake::config::Method::Parfait {
         return Err("The stacking inspector did not select Parfait.".into());
@@ -547,6 +547,56 @@ fn viewer_fit_preserves_native_pixels_on_high_dpi() -> Result<(), Box<dyn Error>
     })
 }
 
+/// Preserve the original's independent dimensions beside a cropped result.
+/// # Errors
+/// Returns an offscreen rendering or comparison geometry mismatch.
+#[test]
+fn comparison_uses_original_geometry_on_high_dpi() -> Result<(), Box<dyn Error>> {
+    run_offscreen_test(|| {
+        exercise_viewer(|workspace, adapter| {
+            let mut crop = SharedPixelBuffer::new(80, 50);
+            crop.make_mut_slice().fill(RESULT);
+            let mut original = SharedPixelBuffer::new(120, 80);
+            original.make_mut_slice().fill(SOURCE);
+            for (property, dimension) in [
+                ("preview-width", 80_i32),
+                ("preview-height", 50),
+                ("preview-x", 10),
+                ("preview-y", 5),
+                ("base-width", 100),
+                ("base-height", 60),
+                ("comparison-width", 120),
+                ("comparison-height", 80),
+            ] {
+                workspace.set_property(property, dimension.into())?;
+            }
+            workspace.set_property("preview", Image::from_rgb8(crop).into())?;
+            workspace.set_property("comparison-preview", Image::from_rgb8(original).into())?;
+            workspace.set_property("compare", true.into())?;
+            let _scaled =
+                workspace
+                    .window()
+                    .dispatch_event_with_result(WindowEvent::ScaleFactorChanged {
+                        scale_factor: 2.0,
+                    })?;
+            adapter.set_size(PhysicalSize::new(
+                u32::try_from(WIDTH)?,
+                u32::try_from(HEIGHT)?,
+            ));
+            let rows = render(adapter)?;
+            let compared = rows.as_chunks::<WIDTH>().0;
+            let source_height = compared.iter().filter(|row| row.contains(&SOURCE)).count();
+            let result_height = compared.iter().filter(|row| row.contains(&RESULT)).count();
+            if [source_height, result_height] != [80, 50] {
+                return Err(format!(
+                    "Expected original and crop heights of 80 and 50 pixels, got {source_height} and {result_height}."
+                ).into());
+            }
+            Ok(())
+        })
+    })
+}
+
 /// Run a viewer exercise and verify that its workspace is released.
 /// # Errors
 /// Returns a window, input, or rendered-image regression.
@@ -561,7 +611,7 @@ fn exercise_viewer(
         u32::try_from(HEIGHT)?,
     ));
     super::branding::register_fonts()?;
-    let workspace = super::compile_workspace()?.create()?;
+    let workspace = super::create_workspace()?;
     workspace.set_property("native-menu-bar", false.into())?;
     let mut portrait = SharedPixelBuffer::new(40, 640);
     portrait.make_mut_slice().fill(RESULT);
@@ -786,7 +836,7 @@ fn exercise_preference_recovery() -> Result<(), Box<dyn Error>> {
     let platform_window = Rc::downgrade(&adapter);
     slint::platform::set_platform(Box::new(Offscreen(platform_window.clone(), None)))?;
     super::branding::register_fonts()?;
-    let workspace = super::compile_workspace()?.create()?;
+    let workspace = super::create_workspace()?;
     super::configure_preferences(&workspace, Store::new(profile.clone()))?;
     if !preference_error(&workspace)?.starts_with("Could not read preferences:")
         || workspace.get_property("theme-index")? != Value::from(1_i32)

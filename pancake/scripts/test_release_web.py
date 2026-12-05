@@ -31,7 +31,8 @@ class ReleaseWebTests(unittest.TestCase):
         self.site.mkdir()
         for name in (
             "index.html", "app.js", "style.css", "viewer.js", "local-files.js", "source-previews.js", "workspace.json",
-            "worker.js", "wiggle-worker.js", "zip.js", "engine.js", "engine_bg.wasm", "OCTICONS-LICENSE.txt",
+            "worker.js", "wiggle-worker.js", "zip.js", "engine.js", "engine_bg.wasm", "ui.js", "ui_bg.wasm",
+            "OCTICONS-LICENSE.txt",
         ):
             (self.site / name).write_text(name)
 
@@ -103,7 +104,7 @@ class ReleaseWebTests(unittest.TestCase):
         self.assertEqual(self.git(self.origin, "branch", "--list", "pancake-web-release"), "")
 
     def test_incomplete_workspace_contract_cannot_be_published(self):
-        for name in ("workspace.json", "wiggle-worker.js"):
+        for name in ("workspace.json", "wiggle-worker.js", "ui.js", "ui_bg.wasm"):
             with self.subTest(name=name):
                 path = self.site / name
                 path.unlink(missing_ok=True)

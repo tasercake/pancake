@@ -19,7 +19,7 @@ use slint::{
 use slint_interpreter::{ComponentInstance, Value};
 
 use super::{HEIGHT, Offscreen, WIDTH, check_pixel, render, run_offscreen_test};
-use crate::{compile_workspace, session};
+use crate::{create_workspace, session};
 
 /// Hit the centers of the first four filmstrip tiles at the test window size.
 const TILES: [LogicalPosition; 4] = [
@@ -380,7 +380,7 @@ fn open(
     ));
     crate::branding::register_fonts()?;
     let paths = fixtures(profile)?;
-    let workspace = compile_workspace()?.create()?;
+    let workspace = create_workspace()?;
     session::configure(&workspace, &paths, profile, Options::default(), false)?;
     workspace.show()?;
     slint::platform::update_timers_and_animations();

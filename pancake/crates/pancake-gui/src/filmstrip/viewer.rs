@@ -115,9 +115,8 @@ impl SourceViewer {
         index: usize,
         size: [u32; 2],
     ) -> Result<(), &'static str> {
-        let neighbors = [index.checked_add(1), index.checked_sub(1)]
+        let neighbors = pancake_ui::neighboring_sources(index, paths.len())
             .into_iter()
-            .flatten()
             .filter_map(|ordinal| paths.get(ordinal))
             .filter(|_| !size.contains(&0))
             .map(|path| (path.clone(), size))
