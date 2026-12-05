@@ -304,6 +304,7 @@ fn prepared_wgpu_respects_each_jobs_budget() -> Result<(), String> {
             working_bytes: 1,
             runtime: Some(RuntimeOverride::Wgpu),
             prepared_wgpu,
+            preview_depth: false,
             events_path: Some(events.clone()),
         };
         run(request()?, &options, |_| {})
@@ -329,6 +330,7 @@ fn prepared_wgpu_respects_each_jobs_budget() -> Result<(), String> {
             working_bytes: 1_048_576,
             prepared_wgpu: Some(prepared),
             runtime: Some(RuntimeOverride::Wgpu),
+            preview_depth: false,
             events_path: Some(events.clone()),
         },
         |_| {},

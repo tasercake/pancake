@@ -61,12 +61,14 @@ pub async fn run_browser(
         };
         control.checkpoint_async(Stage::Decode).await?;
         let first = (frames.load)(0).await?;
-        let product = stream::process(settings, &mut frames, first, runtime, WORKING_BYTES, control, progress).await?;
+        let resources = stream::Resources { bytes: WORKING_BYTES, preview_depth: true };
+        let product = stream::process(settings, &mut frames, first, runtime, resources, control, progress).await?;
         runtime.synchronize_async().await.map_err(|error| error.to_string())?;
         control.checkpoint_async(Stage::Fuse).await?;
         control.commit()?;
         Ok(StackResult {
             image: product.image,
+            depth: product.depth,
             settings: *settings,
             canvas: product.canvas,
             crop: product.crop,

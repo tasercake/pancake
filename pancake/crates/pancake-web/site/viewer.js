@@ -2,6 +2,8 @@
 export function createViewer(viewer, changeSource, changeView) {
     const source = viewer.querySelector("#source-image");
     const result = viewer.querySelector("#result-image");
+    const effect = viewer.querySelector("#effect-image");
+    const tools = viewer.querySelector("#result-views");
     const layer = viewer.querySelector("#source-layer");
     const divider = viewer.querySelector("#split");
     const pictures = new Map();
@@ -25,7 +27,8 @@ export function createViewer(viewer, changeSource, changeView) {
         viewer.dataset.mode = comparing ? "compare" : detail > fit && base ? "pan" : "fit";
         viewer.style.setProperty("--viewer-height", `${height}px`);
         source.hidden = !(mode === "source" || comparing) || !hasPixels(source);
-        result.hidden = mode === "source" || !hasPixels(result);
+        effect.hidden = mode !== "result" || !pictures.has(effect);
+        result.hidden = mode === "source" || !hasPixels(result) || !effect.hidden;
         layer.style.clipPath = comparing ? `inset(0 ${(1 - split) * 100}% 0 0)` : "none";
         divider.hidden = !comparing;
         divider.style.left = `${split * 100}%`;
@@ -67,6 +70,24 @@ export function createViewer(viewer, changeSource, changeView) {
         draw();
     }
 
+    function setEffect(frame, label) {
+        if (!frame) {
+            pictures.delete(effect);
+            draw();
+            return;
+        }
+        const picture = pictures.get(result);
+        if (pictures.get(effect) !== picture) {
+            pictures.set(effect, picture);
+            effect.setAttribute("aria-label", label);
+            draw();
+        }
+        if (effect.width !== frame.width) effect.width = frame.width;
+        if (effect.height !== frame.height) effect.height = frame.height;
+        const pixels = new Uint8ClampedArray(frame.bytes.buffer, frame.bytes.byteOffset, frame.bytes.length);
+        effect.getContext("2d").putImageData(new ImageData(pixels, frame.width, frame.height), 0, 0);
+    }
+
     function setZoom(scale) {
         if (!geometry.base) return;
         const { width, height, x, y, zoom, fit } = geometry;
@@ -86,6 +107,7 @@ export function createViewer(viewer, changeSource, changeView) {
         image.addEventListener("error", () => { draw(); changeView(); });
     }
     viewer.addEventListener("keydown", (event) => {
+        if (tools.contains(event.target)) return;
         if (event.target === divider) {
             if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
             event.preventDefault();
@@ -100,12 +122,14 @@ export function createViewer(viewer, changeSource, changeView) {
         }
     });
     viewer.addEventListener("wheel", (event) => {
+        if (tools.contains(event.target)) return;
         if (!geometry.base || event.ctrlKey || event.deltaY === 0) return;
         event.preventDefault();
         setZoom(geometry.zoom * (event.deltaY > 0 ? 1 / 1.18 : 1.18));
     }, { passive: false });
 
     viewer.addEventListener("pointerdown", (event) => {
+        if (tools.contains(event.target)) return;
         if (event.button !== 0 || !geometry.base || gesture) return;
         if (event.target !== divider) viewer.focus({ preventScroll: true });
         const { comparing, zoom, fit } = geometry;
@@ -153,6 +177,7 @@ export function createViewer(viewer, changeSource, changeView) {
             context.drawImage(image, box.x, box.y, box.width, box.height);
         }
         paint(result);
+        paint(effect);
         if (comparing) {
             context.save();
             context.beginPath();
@@ -178,6 +203,7 @@ export function createViewer(viewer, changeSource, changeView) {
     draw();
     return {
         setImage,
+        setEffect,
         setMode(next) { mode = next; draw(); },
         fit() { detail = 0; center = null; draw(); },
         zoomActual() { setZoom(1); },

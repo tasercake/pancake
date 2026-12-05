@@ -14,6 +14,20 @@ If you have no stack handy, save both sample frames ([near focus](../../assets/q
 
 ![Pancake Stacker workspace showing a finished Hybrid stack from the near and far sample frames](../../assets/quickstart/pancake-desktop.png)
 
+## Inspect result depth and motion
+
+Select a result and use the buttons in the upper-right corner of the viewer.
+**Stacked** shows the fused photo. **Depth map** shows predicted relative
+depth, with the first focus plane in white and the last in black. For a
+natural sense of depth, load the bracket in order from nearest to farthest
+focus.
+
+**Wiggle** previews a circular movement around a fixed depth plane. Adjust
+**Magnitude** for the amount of movement, **Speed** for how quickly it loops,
+and **Pivot depth** for the plane that stays fixed. A pivot of 0% anchors the
+first focus plane and 100% anchors the last. **Export** saves the fused
+photo.
+
 ## Browse sources and adjust the workspace
 
 The filmstrip shows source frames in processing order. Click a thumbnail to

@@ -46,12 +46,31 @@
             <div id="viewer" class="viewer" aria-label="Image viewer" tabindex="0">
                 <p id="welcome">Open files to start a stack</p>
                 <img id="result-image" alt="Stacked result" draggable="false" hidden>
+                <canvas id="effect-image" role="img" hidden></canvas>
                 <div id="source-layer" class="source-layer">
                     <img id="source-image" alt="" draggable="false" hidden>
                 </div>
                 <p id="source-placeholder" role="status" hidden></p>
                 <div id="split" class="split" role="slider" tabindex="0" aria-label="Comparison divider"
                     aria-valuemin="2" aria-valuemax="98" aria-valuenow="50" hidden></div>
+                <div id="result-views" class="result-views" role="group" aria-label="Result view" hidden>
+                    <div class="commands">
+                        <button id="result-view-stack" type="button" data-view="stack" aria-pressed="true">Stacked</button>
+                        <button id="result-view-depth" type="button" data-view="depth" aria-pressed="false">Depth map</button>
+                        <button id="result-view-wiggle" type="button" data-view="wiggle" aria-pressed="false">Wiggle</button>
+                    </div>
+                    <div id="wiggle-settings" class="wiggle-settings" hidden>
+                        <label><span>Magnitude <output id="wiggle-magnitude-value">3%</output></span>
+                            <input id="wiggle-magnitude" type="range" min="0" max="8" step="1" value="3">
+                        </label>
+                        <label><span>Speed <output id="wiggle-speed-value">1×</output></span>
+                            <input id="wiggle-speed" type="range" min="0.25" max="2" step="0.25" value="1">
+                        </label>
+                        <label><span>Pivot depth <output id="wiggle-pivot-value">50%</output></span>
+                            <input id="wiggle-pivot" type="range" min="0" max="100" step="1" value="50">
+                        </label>
+                    </div>
+                </div>
             </div>
             <aside id="inspector" class="inspector" aria-label="Stack inspector">
                 <div class="inspection">

@@ -271,6 +271,44 @@ test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeou
     }
 
     const [width, height] = await stack("parfait");
+    const depthSpan = await evaluate(`
+        (async () => {
+            id("result-view-depth").click();
+            await until(() => !id("effect-image").hidden);
+            const image = id("effect-image");
+            const { data } = image.getContext("2d").getImageData(0, 0, image.width, image.height);
+            let low = 255, high = 0;
+            for (let i = 0; i < data.length; i += 4) {
+                if (data[i] !== data[i + 1] || data[i] !== data[i + 2] || data[i + 3] !== 255) {
+                    throw new Error("The predicted depth preview must be opaque grayscale.");
+                }
+                low = Math.min(low, data[i]);
+                high = Math.max(high, data[i]);
+            }
+            return high - low;
+        })()
+    `);
+    assert.ok(depthSpan > 80, "near and far focus evidence should produce distinct depths");
+    await evaluate(`
+        (async () => {
+            id("result-view-wiggle").click();
+            await until(() => !id("effect-image").hidden);
+            const canvas = id("effect-image");
+            const initial = canvas.toDataURL();
+            const context = canvas.getContext("2d");
+            await new Promise(resolve => {
+                const paint = context.putImageData;
+                context.putImageData = (...args) => {
+                    paint.apply(context, args);
+                    if (canvas.toDataURL() !== initial) {
+                        context.putImageData = paint;
+                        resolve();
+                    }
+                };
+            });
+            id("result-view-stack").click();
+        })()
+    `);
     const raster = await exportTiff();
     assert.equal(raster.width, width);
     assert.equal(raster.height, height);
@@ -438,6 +476,7 @@ test("the browser workspace preserves desktop inspection and session controls", 
     await evaluate('until(() => !id("zoom-actual").disabled)');
     await evaluate('id("zoom-actual").click()');
     assert.equal(await evaluate('Number(id("source-image").style.width.replace("px", ""))'), 960);
+    assert.equal(await evaluate('id("result-views").hidden'), true);
 
     for (const method of ["parfait", "hybrid"]) {
         await evaluate(`
@@ -458,6 +497,34 @@ test("the browser workspace preserves desktop inspection and session controls", 
         ["pause", "resume", "pause", "resume"]);
     assert.deepEqual(await evaluate('[...id("result-list").querySelectorAll("button")].map(button => button.textContent)'),
         ["Parfait", "Hybrid"]);
+    await evaluate(`
+        window.effectReply = (request, channel) => reply({
+            type: "result-effect", id: request.id, width: 1, height: 1,
+            bytes: new Uint8Array([channel, channel, channel, 255]),
+        });
+        id("result-view-depth").click();
+        effectReply(requests.findLast(request => request.type === "result-effect"), 91);
+    `);
+    assert.equal(await evaluate('id("result-views").hidden'), false);
+    assert.equal(await evaluate('id("result-view-depth").getAttribute("aria-pressed")'), "true");
+    assert.equal(await evaluate('id("effect-image").getContext("2d").getImageData(0, 0, 1, 1).data[0]'), 91);
+    await evaluate(`
+        id("wiggle-magnitude").value = "6";
+        id("wiggle-speed").value = "1.5";
+        id("wiggle-pivot").value = "20";
+        id("result-view-wiggle").click();
+        new Promise(resolve => requestAnimationFrame(resolve));
+    `);
+    const motion = await evaluate(`
+        window.lastMotion = requests.findLast(request => request.type === "result-effect");
+        [lastMotion.magnitude, lastMotion.pivot, id("wiggle-settings").hidden]
+    `);
+    assert.deepEqual(motion, [0.06, 0.2, false]);
+    await evaluate(`
+        id("result-view-stack").click();
+        effectReply(lastMotion, 200);
+    `);
+    assert.equal(await evaluate('id("effect-image").hidden'), true, "late wiggle frames must stay hidden");
     await evaluate(`
         id("result-list").querySelector("button").click();
         id("compare-view").click();

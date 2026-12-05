@@ -4,12 +4,13 @@ use std::cell::RefCell;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pancake::config::{AlignmentMode, BitDepth, DevicePreference, JobConfig, JobSettings, Method};
 use pancake::image_io::{RgbImage, decode, export};
 use pancake::job::{Generation, JobSnapshot, JobState, Options, StackResult, StackWorker};
 use pancake::registration::Bounds;
+use pancake::result_view::{DepthMap, Scene, Wiggle};
 use slint::{
     CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
@@ -18,7 +19,7 @@ use slint_interpreter::{ComponentInstance, Value};
 use super::filmstrip::Filmstrip;
 use super::history::RecentFolders;
 use super::panel::{self, Picker};
-use super::preview::{Cache, ImageKey, Preview};
+use super::preview::{Cache, ImageKey, Preview, effect_image};
 use super::show_error;
 use super::sources::{Sources, folder_files};
 use super::{delivery, desktop_menu};
@@ -58,8 +59,12 @@ struct Session {
     pointer: panel::PointerHandoff,
     /// Active result ordinal when the viewer displays a result.
     selected: Option<usize>,
-    /// Sum of retained full-precision RGB bytes.
+    /// Sum of retained full-precision RGB and preview depth bytes.
     retained_bytes: usize,
+    /// Bounded color and depth for the currently selected result and crop.
+    scene: Option<Scene>,
+    /// Previous render time and phase in turns for the live wiggle.
+    orbit: Option<(Instant, f32)>,
 }
 
 /// Immutable job delivery and optional same-sample crop.
@@ -207,6 +212,7 @@ impl Session {
         window.set_property("result-can-crop", false.into())?;
         window.set_property("result-cropped", false.into())?;
         window.set_property("compare", false.into())?;
+        self.reset_result_view(window, false)?;
         self.selected = None;
         self.filmstrip.focus(index)?;
         Ok(())
@@ -240,7 +246,21 @@ impl Session {
         window.set_property("result-can-crop", result.can_crop().into())?;
         window.set_property("result-cropped", (crop != canvas).into())?;
         window.set_property("compare", false.into())?;
+        self.reset_result_view(window, result.stack.depth().is_some())?;
         self.selected = Some(index);
+        Ok(())
+    }
+
+    /// Restore the stacked view and invalidate depth tied to a prior selection.
+    ///
+    /// # Errors
+    ///
+    /// Returns a workspace binding error.
+    fn reset_result_view(&mut self, window: &ComponentInstance, has_depth: bool) -> UiResult {
+        self.scene = None;
+        self.orbit = None;
+        window.set_property("result-view", 0_i32.into())?;
+        window.set_property("has-result-depth", has_depth.into())?;
         Ok(())
     }
 
@@ -250,7 +270,9 @@ impl Session {
     ///
     /// Returns a retained-data limit or arithmetic error.
     fn retain(&mut self, result: StackResult) -> UiResult<usize> {
-        let bytes = size_of_val(result.image().samples());
+        let bytes = size_of_val(result.image().samples())
+            .checked_add(result.depth().map_or(0, DepthMap::retained_bytes))
+            .ok_or("Retained result size overflowed.")?;
         let retained = self
             .retained_bytes
             .checked_add(bytes)
@@ -502,10 +524,11 @@ pub fn configure(
     window: &ComponentInstance,
     paths: &[PathBuf],
     profile: &Path,
-    options: Options,
+    mut options: Options,
     remember_startup: bool,
 ) -> UiResult<Timer> {
     let previews = Cache::for_runtime(options.prepared_wgpu.as_ref());
+    options.preview_depth = true;
     let mut session = Session {
         sources: Sources::default(),
         worker: StackWorker::new(options)?,
@@ -522,6 +545,8 @@ pub fn configure(
         pointer: panel::PointerHandoff::install(window),
         selected: None,
         retained_bytes: 0,
+        scene: None,
+        orbit: None,
     };
     render_recent(window, &session.history)?;
     if let Err(error) = session.sources.add(paths) {
@@ -540,6 +565,7 @@ pub fn configure(
     let actions: &[(&str, Action)] = &[
         ("select-source", select_source),
         ("select-result", select_result),
+        ("select-result-view", select_result_view),
         ("import-files", import_files),
         ("import-folder", import_folder),
         ("remove-sources", remove_sources),
@@ -566,6 +592,20 @@ pub fn configure(
         register(window, &session, name, action)?;
     }
     register_thumbnail_scroll(window, &session)?;
+    let wiggle_session = Rc::clone(&session);
+    let wiggle_window = window.as_weak();
+    window.set_callback("render-wiggle", move |_| {
+        if let Some(window) = wiggle_window.upgrade()
+            && let Ok(mut active) = wiggle_session.try_borrow_mut()
+            && let Err(error) = render_wiggle(&mut active, &window)
+        {
+            if let Some(index) = active.selected {
+                let _restored = active.show_result(&window, index);
+            }
+            show_error(&window, &error.to_string());
+        }
+        Value::Void
+    })?;
     let close_session = Rc::clone(&session);
     let close_window = window.as_weak();
     window.window().on_close_requested(move || {
@@ -936,7 +976,10 @@ fn save_batch(session: &mut Session, window: &ComponentInstance, _: &[Value]) ->
 ///
 /// Returns native selection or renderer snapshot errors.
 fn save_viewport(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
-    let visible = Box::new(delivery::viewport(window, args)?);
+    window.set_property("capturing-view", true.into())?;
+    let visible = delivery::viewport(window, args);
+    window.set_property("capturing-view", false.into())?;
+    let visible = Box::new(visible?);
     session.open_file_panel(
         window,
         Picker::Save("Viewport.png"),
@@ -980,10 +1023,8 @@ fn crop_result(session: &mut Session, window: &ComponentInstance, _: &[Value]) -
 ///
 /// Returns unavailable sources, preview generation, or dynamic binding errors.
 fn compare_preview(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
-    let result = session
-        .selected
-        .and_then(|index| session.results.get(index))
-        .ok_or("No result is selected.")?;
+    let index = session.selected.ok_or("No result is selected.")?;
+    let result = session.results.get(index).ok_or("No result is selected.")?;
     let source = result
         .stack
         .sources()
@@ -992,8 +1033,82 @@ fn compare_preview(session: &mut Session, window: &ComponentInstance, _: &[Value
     let comparison = session
         .previews
         .get(ImageKey::source(source)?, || Preview::new(&decode(source)?))?;
+    if value::<i32>(window, "result-view")? != 0_i32 {
+        session.show_result(window, index)?;
+    }
     window.set_property("comparison-preview", comparison.picture.into())?;
     window.set_property("compare", true.into())?;
+    Ok(())
+}
+
+/// Display a diagnostic layer from the selected result's current crop.
+///
+/// # Errors
+///
+/// Returns an unavailable result, invalid mode, or display conversion error.
+fn select_result_view(
+    session: &mut Session,
+    window: &ComponentInstance,
+    args: &[Value],
+) -> UiResult {
+    let mode = ordinal(args.first())?;
+    let index = session.selected.ok_or("No result is selected.")?;
+    if mode == 0 {
+        return session.show_result(window, index);
+    }
+    if mode > 2 {
+        return Err("Unknown result view.".into());
+    }
+    if session.scene.is_none() {
+        let result = session
+            .results
+            .get(index)
+            .ok_or("Result no longer exists.")?;
+        let depth = result
+            .stack
+            .depth()
+            .ok_or("No depth estimate is available.")?;
+        session.scene = Some(depth.scene(result.image(), result.bounds())?);
+    }
+    let scene = session
+        .scene
+        .as_ref()
+        .ok_or("No preview scene is available.")?;
+    session.orbit = None;
+    if mode == 1 {
+        let image = effect_image(scene.dimensions(), &scene.depth_pixels())?;
+        window.set_property("preview", image.into())?;
+    } else {
+        render_wiggle(session, window)?;
+    }
+    window.set_property("result-view", i32::try_from(mode)?.into())?;
+    Ok(())
+}
+
+/// Render the next animation frame on Slint's presentation cadence.
+///
+/// # Errors
+///
+/// Returns an invalid control value or display conversion error.
+fn render_wiggle(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    let Some(scene) = &session.scene else {
+        return Ok(());
+    };
+    let speed: f32 = value(window, "wiggle-speed")?;
+    let magnitude: f32 = value(window, "wiggle-magnitude")?;
+    let pivot: f32 = value(window, "wiggle-pivot")?;
+    let now = Instant::now();
+    let turn = session.orbit.map_or(0.0, |(previous, turn)| {
+        let elapsed = now
+            .saturating_duration_since(previous)
+            .as_secs_f32()
+            .min(0.2);
+        elapsed.mul_add(speed, turn).fract()
+    });
+    let view = Wiggle::new(turn, magnitude / 100.0, pivot / 100.0)?;
+    let image = effect_image(scene.dimensions(), &scene.wiggle(view))?;
+    window.set_property("preview", image.into())?;
+    session.orbit = Some((now, turn));
     Ok(())
 }
 
@@ -1104,6 +1219,7 @@ fn apply_transition(
     session.results.clear();
     session.previews.clear();
     session.retained_bytes = 0;
+    session.reset_result_view(window, false)?;
     clear_image(window)?;
     session.refresh_lists(window)?;
     render_recent(window, &session.history)?;

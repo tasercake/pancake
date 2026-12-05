@@ -8,6 +8,7 @@ use js_sys::{Array, Function, Promise, Uint8Array};
 use pancake::config::{BitDepth, DevicePreference, JobSettings};
 use pancake::image_io::{ExportFormat, MAX_ENCODED_BYTES, RgbImage, decode_bytes, encode_bytes};
 use pancake::job::{Generation, JobControl, JobSnapshot, StackResult, run_browser};
+use pancake::result_view::{DepthMap, Scene, Wiggle};
 use pancake::runtime::{SelectedRuntime, prepare_browser_runtime};
 use serde::Deserialize;
 use wasm_bindgen::{JsCast, prelude::*};
@@ -192,8 +193,28 @@ impl BrowserImage {
             "width": crop.width(), "height": crop.height(),
             "baseWidth": canvas.width(), "baseHeight": canvas.height(),
             "x": crop.x(), "y": crop.y(), "cropBytes": crop_bytes,
+            "depthBytes": self.result.depth().map_or(0, DepthMap::retained_bytes),
         })
         .to_string()
+    }
+
+    /// Pair the active crop with its display-resolution depth.
+    ///
+    /// # Errors
+    ///
+    /// Returns an unavailable depth estimate or mismatched crop.
+    pub fn scene(&self) -> Result<BrowserScene, JsValue> {
+        let depth = self
+            .result
+            .depth()
+            .ok_or_else(|| js_error("No depth estimate is available."))?;
+        let crop = self
+            .result
+            .safe_crop()
+            .filter(|_| self.manual.is_some())
+            .unwrap_or_else(|| self.result.crop());
+        let scene = depth.scene(self.image(), crop).map_err(js_error)?;
+        Ok(BrowserScene(scene))
     }
 
     /// Build a display-sized PNG while retaining the original output.
@@ -235,6 +256,36 @@ impl BrowserImage {
         };
         let depth = depth.parse::<BitDepth>().map_err(js_error)?;
         encode_bytes(self.image(), format, depth, self.result.settings().quality).map_err(js_error)
+    }
+}
+
+/// Display-only color and depth owned by the browser worker.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct BrowserScene(Scene);
+
+#[wasm_bindgen]
+impl BrowserScene {
+    /// Width and height for the transferred display pixels.
+    #[must_use]
+    pub fn dimensions(&self) -> Vec<usize> {
+        self.0.dimensions().to_vec()
+    }
+
+    /// Transfer the depth map as grayscale RGBA.
+    #[must_use]
+    pub fn depth(&self) -> Vec<u8> {
+        self.0.depth_pixels().into_iter().flatten().collect()
+    }
+
+    /// Transfer a single circular view in display RGBA.
+    ///
+    /// # Errors
+    ///
+    /// Returns parameters outside the animation's valid range.
+    pub fn wiggle(&self, turn: f32, magnitude: f32, pivot: f32) -> Result<Vec<u8>, JsValue> {
+        let view = Wiggle::new(turn, magnitude, pivot).map_err(js_error)?;
+        Ok(self.0.wiggle(view).into_iter().flatten().collect())
     }
 }
 

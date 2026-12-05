@@ -48,6 +48,8 @@ pub struct Options {
     pub runtime: Option<RuntimeOverride>,
     /// Physical, qualified wgpu runtime shared with an existing renderer.
     pub prepared_wgpu: Option<SelectedRuntime>,
+    /// Estimate relative depth for graphical result inspection.
+    pub preview_depth: bool,
     /// Optional case-owned JSON Lines diagnostics destination.
     pub events_path: Option<PathBuf>,
 }
@@ -60,6 +62,7 @@ impl Default for Options {
             working_bytes: JOB_WORKING_BYTES,
             runtime: None,
             prepared_wgpu: None,
+            preview_depth: false,
             events_path: None,
         }
     }
@@ -95,6 +98,8 @@ impl Options {
 pub struct StackResult {
     /// Full-precision output in its actual cropped or uncropped canvas.
     image: RgbImage,
+    /// Optional display-sized focus depth in full canvas coordinates.
+    depth: Option<crate::result_view::DepthMap>,
     /// Ordered original sources and validated settings for this result.
     #[cfg(not(target_family = "wasm"))]
     config: JobConfig,
@@ -122,6 +127,12 @@ impl StackResult {
     #[must_use]
     pub const fn image(&self) -> &RgbImage {
         &self.image
+    }
+
+    /// Relative depth estimated from the ordered original frames, when requested.
+    #[must_use]
+    pub const fn depth(&self) -> Option<&crate::result_view::DepthMap> {
+        self.depth.as_ref()
     }
 
     /// Read the ordered originals used in the job.
@@ -327,7 +338,10 @@ fn execute(
         &mut frames,
         first,
         &runtime,
-        options.working_bytes,
+        stream::Resources {
+            bytes: options.working_bytes,
+            preview_depth: options.preview_depth,
+        },
         control,
         progress,
     ))?;
@@ -362,6 +376,7 @@ fn execute(
 
     Ok(StackResult {
         image: product.image,
+        depth: product.depth,
         config,
         canvas: product.canvas,
         crop: product.crop,

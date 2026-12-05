@@ -1,11 +1,13 @@
 //! Render the embedded workspace through Slint's pinned software renderer.
 
+use std::cell::Cell;
 use std::error::Error;
 use std::fs;
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Mutex;
 use std::thread;
+use std::time::Duration;
 
 use num_traits::ToPrimitive as _;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
@@ -40,7 +42,7 @@ fn run_offscreen_test(exercise: fn() -> Result<(), Box<dyn Error>>) -> Result<()
 }
 
 /// An offscreen window using the same renderer as the software desktop backend.
-struct Offscreen(Weak<MinimalSoftwareWindow>);
+struct Offscreen(Weak<MinimalSoftwareWindow>, Option<Rc<Cell<Duration>>>);
 
 impl Platform for Offscreen {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
@@ -48,6 +50,10 @@ impl Platform for Offscreen {
             PlatformError::Other("The offscreen window is no longer available.".into())
         })?;
         Ok(adapter)
+    }
+
+    fn duration_since_start(&self) -> Duration {
+        self.1.as_ref().map_or(Duration::ZERO, |time| time.get())
     }
 }
 
@@ -67,6 +73,101 @@ const SOURCE: Rgb8Pixel = Rgb8Pixel {
     g: 229,
     b: 91,
 };
+
+/// The view switcher is limited to results and calls the live mode action.
+///
+/// # Errors
+///
+/// Returns a workspace or input dispatch error.
+#[test]
+fn result_view_controls_follow_the_preview_selection() -> Result<(), Box<dyn Error>> {
+    run_offscreen_test(exercise_result_views)
+}
+
+/// Show a result and activate Depth map with a pointer on the floating group.
+///
+/// # Errors
+///
+/// Returns a workspace, input, or visibility mismatch.
+fn exercise_result_views() -> Result<(), Box<dyn Error>> {
+    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(Offscreen(
+        Rc::downgrade(&adapter),
+        Some(Rc::clone(&clock)),
+    )))?;
+    adapter.set_size(PhysicalSize::new(
+        u32::try_from(WIDTH)?,
+        u32::try_from(HEIGHT)?,
+    ));
+    super::branding::register_fonts()?;
+    let workspace = super::compile_workspace()?.create()?;
+    let selected = Rc::new(Cell::new(false));
+    let action = Rc::clone(&selected);
+    workspace.set_callback("select-result-view", move |args| {
+        action.set(
+            args.first()
+                .is_some_and(|value| i32::try_from(value.clone()) == Ok(1_i32)),
+        );
+        Value::Void
+    })?;
+    let frames = Rc::new(Cell::new(0_u32));
+    let painted = Rc::clone(&frames);
+    workspace.set_callback("render-wiggle", move |_| {
+        painted.set(painted.get().saturating_add(1));
+        Value::Void
+    })?;
+    workspace.show()?;
+    let visible = || {
+        workspace
+            .get_property("result-controls-visible")
+            .map(|value| value == Value::Bool(true))
+    };
+    if visible()? {
+        return Err("Result modes appeared without a selected result.".into());
+    }
+    workspace.set_property("preview", solid(RESULT).into())?;
+    workspace.set_property("preview-width", 320_i32.into())?;
+    workspace.set_property("preview-height", 40_i32.into())?;
+    workspace.set_property("selected-result", 0_i32.into())?;
+    workspace.set_property("has-result-depth", true.into())?;
+    let _shown = render(&adapter)?;
+    let window = workspace.window();
+    let point = LogicalPosition::new(781.0, 120.0);
+    let _press = window.dispatch_event_with_result(WindowEvent::PointerPressed {
+        position: point,
+        button: PointerEventButton::Left,
+    })?;
+    let _release = window.dispatch_event_with_result(WindowEvent::PointerReleased {
+        position: point,
+        button: PointerEventButton::Left,
+    })?;
+    if !visible()? || !selected.get() {
+        return Err(format!(
+            "The floating Depth map control did not select its view (visible {}, clicked {}).",
+            visible()?,
+            selected.get()
+        )
+        .into());
+    }
+    workspace.set_property("result-view", 2_i32.into())?;
+    slint::platform::update_timers_and_animations();
+    let initial = frames.get();
+    clock.set(Duration::from_millis(80));
+    slint::platform::update_timers_and_animations();
+    let animated = frames.get();
+    if animated <= initial {
+        return Err("Wiggle did not advance on the Slint animation clock.".into());
+    }
+    workspace.set_property("compare", true.into())?;
+    clock.set(Duration::from_millis(160));
+    slint::platform::update_timers_and_animations();
+    if visible()? || frames.get() != animated {
+        return Err("Result modes remained active during comparison.".into());
+    }
+    workspace.hide()?;
+    Ok(())
+}
 
 /// The image spans the canvas horizontally at fit zoom.
 fn solid(color: Rgb8Pixel) -> Image {
@@ -133,7 +234,7 @@ fn exercise_comparison() -> Result<(), Box<dyn Error>> {
     let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     // The window holds the Slint context, which owns this platform.
     let platform_window = Rc::downgrade(&adapter);
-    slint::platform::set_platform(Box::new(Offscreen(platform_window.clone())))?;
+    slint::platform::set_platform(Box::new(Offscreen(platform_window.clone(), None)))?;
     adapter.set_size(PhysicalSize::new(
         u32::try_from(WIDTH)?,
         u32::try_from(HEIGHT)?,
@@ -291,7 +392,7 @@ fn exercise_viewer(
 ) -> Result<(), Box<dyn Error>> {
     let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let platform_window = Rc::downgrade(&adapter);
-    slint::platform::set_platform(Box::new(Offscreen(platform_window.clone())))?;
+    slint::platform::set_platform(Box::new(Offscreen(platform_window.clone(), None)))?;
     adapter.set_size(PhysicalSize::new(
         u32::try_from(WIDTH)?,
         u32::try_from(HEIGHT)?,
@@ -517,7 +618,7 @@ fn exercise_preference_recovery() -> Result<(), Box<dyn Error>> {
 
     let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let platform_window = Rc::downgrade(&adapter);
-    slint::platform::set_platform(Box::new(Offscreen(platform_window.clone())))?;
+    slint::platform::set_platform(Box::new(Offscreen(platform_window.clone(), None)))?;
     super::branding::register_fonts()?;
     let workspace = super::compile_workspace()?.create()?;
     super::configure_preferences(&workspace, Store::new(profile.clone()))?;

@@ -9,6 +9,7 @@ use crate::fusion::advanced::{
 use crate::fusion::{FocusAccumulator, FocusMethod, sharpness_async};
 use crate::image_io::RgbImage;
 use crate::registration::{Bounds, ResidentRgb, symmetric_crop};
+use crate::result_view::{DepthEstimator, DepthMap};
 use crate::runtime::SelectedRuntime;
 
 use super::registration::{Alignment, SourceMap};
@@ -23,6 +24,15 @@ pub(super) struct Frames<Load> {
     pub(super) count: usize,
     /// Decode an original by its stable zero-based index.
     pub(super) load: Load,
+}
+
+/// Logical budget and optional display computation for this request.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Resources {
+    /// Available storage for registration, fusion and depth evidence.
+    pub(super) bytes: usize,
+    /// Whether to retain a bounded relative depth result.
+    pub(super) preview_depth: bool,
 }
 
 /// Geometry, budget partitions, and derived parameters for a stack.
@@ -56,7 +66,7 @@ impl Plan {
         settings: &JobSettings,
         count: usize,
         first: &RgbImage,
-        bytes: usize,
+        resources: Resources,
     ) -> Result<Self, String> {
         let [width, height] = [first.width(), first.height()];
         let (kernel_size, pyramid_levels, scale_factor) = if settings.auto {
@@ -82,6 +92,16 @@ impl Plan {
             },
             to_usize(settings.slab_overlap)?,
         )?;
+        let canvas = Bounds::new(0, 0, width, height)?;
+        let preview_bytes = if resources.preview_depth {
+            DepthEstimator::working_bytes(canvas)
+        } else {
+            0
+        };
+        let bytes = resources
+            .bytes
+            .checked_sub(preview_bytes)
+            .ok_or("depth preview working-data budget exceeded")?;
         let registration_bytes = bytes.div_ceil(4);
         let fusion_bytes = bytes.saturating_sub(registration_bytes);
         let accumulator_bytes = if slabs.len() > 1 {
@@ -90,7 +110,7 @@ impl Plan {
             fusion_bytes
         };
         Ok(Self {
-            canvas: Bounds::new(0, 0, width, height)?,
+            canvas,
             slabs,
             kernel_size,
             pyramid_levels,
@@ -193,6 +213,8 @@ impl Accumulator {
 pub(super) struct Product {
     /// Full-precision result after optional crop.
     pub(super) image: RgbImage,
+    /// Optional preview depth extracted in the original registered canvas.
+    pub(super) depth: Option<DepthMap>,
     /// Canvas shared by all normalized images.
     pub(super) canvas: Bounds,
     /// Bounds of the retained result within the original canvas.
@@ -219,12 +241,16 @@ pub(super) async fn process(
     frames: &mut Frames<impl AsyncFnMut(usize) -> Result<RgbImage, String>>,
     first: RgbImage,
     runtime: &SelectedRuntime,
-    bytes: usize,
+    resources: Resources,
     control: &JobControl,
     mut progress: impl FnMut(JobSnapshot),
 ) -> Result<Product, JobError> {
     let device = runtime.device();
-    let plan = Plan::new(settings, frames.count, &first, bytes)?;
+    let plan = Plan::new(settings, frames.count, &first, resources)?;
+    let mut depth = resources
+        .preview_depth
+        .then(|| DepthEstimator::new(plan.canvas, frames.count))
+        .transpose()?;
     let retain_input = matches!(
         settings.method,
         Method::Parfait | Method::Hybrid | Method::ExposureFusion | Method::WeightedAverage
@@ -276,6 +302,9 @@ pub(super) async fn process(
                 )
                 .await?;
             control.checkpoint_async(Stage::Fuse).await?;
+            if let Some(estimate) = &mut depth {
+                estimate.add_frame(index, &pixels)?;
+            }
             accumulator.add_frame(pixels, resident).await?;
             if index == control.snapshot()?.completed {
                 control.complete_frame()?;
@@ -297,11 +326,15 @@ pub(super) async fn process(
     } else {
         single_slab_result.ok_or("stack produced no fusion result")?
     };
+    let depth = depth
+        .map(|estimate| estimate.finish(&samples))
+        .transpose()?;
     let mut product = finish(
         device,
         &plan,
         alignment.into_transforms(),
         samples,
+        depth,
         settings,
         control,
     )
@@ -323,6 +356,7 @@ async fn finish(
     plan: &Plan,
     transforms: Vec<SourceMap>,
     mut samples: Vec<f32>,
+    depth: Option<DepthMap>,
     settings: &JobSettings,
     control: &JobControl,
 ) -> Result<Product, JobError> {
@@ -360,6 +394,7 @@ async fn finish(
     };
     Ok(Product {
         image,
+        depth,
         canvas,
         crop,
         safe_crop: valid,

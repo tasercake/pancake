@@ -148,7 +148,23 @@ button.primary:focus-visible { outline-color: var(--on-accent); }
 .viewer[data-mode="pan"] { cursor: grab; }
 .viewer[data-mode="compare"] { cursor: col-resize; }
 .viewer[data-mode="pan"]:active { cursor: grabbing; }
-.viewer img { position: absolute; max-width: none; pointer-events: none; }
+.viewer img, #effect-image { position: absolute; max-width: none; pointer-events: none; }
+.result-views {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    max-width: calc(100% - 24px);
+    padding: 8px;
+    border: 1px solid var(--boundary);
+    border-radius: 4px;
+    background: var(--pane);
+    cursor: default;
+}
+.result-views .commands { justify-content: center; flex-wrap: wrap; }
+.wiggle-settings { display: grid; gap: 4px; padding-top: 6px; }
+.wiggle-settings label { display: grid; min-width: 0; }
+.wiggle-settings label span { display: flex; justify-content: space-between; gap: 8px; }
+.wiggle-settings input { width: 100%; margin: 0; accent-color: var(--accent); }
 .viewer p {
     position: absolute;
     inset: 0;

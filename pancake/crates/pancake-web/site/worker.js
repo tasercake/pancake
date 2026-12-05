@@ -8,6 +8,7 @@ let retainedBytes = 0;
 let active = null;
 let previewing = null;
 let queuedPreview = null;
+let effectScene = null;
 const thumbnails = new Map();
 
 const wasm = init().then(() => postMessage({ type: "version", version: app_version() }));
@@ -43,12 +44,16 @@ self.addEventListener("message", ({ data }) => {
         case "batch":
             if (!active) deliver(data);
             break;
+        case "result-effect":
+            renderEffect(data);
+            break;
         case "clear":
             for (const image of retained.values()) image.free();
             retained.clear();
             retainedBytes = 0;
             thumbnails.clear();
             queuedPreview = null;
+            releaseEffect();
             break;
     }
 });
@@ -133,7 +138,7 @@ async function stack({ id, files, settings }) {
         // Commit ownership only after the stack fits and its preview is ready.
         try {
             const geometry = JSON.parse(image.geometry());
-            const size = geometry.width * geometry.height * 12;
+            const size = geometry.width * geometry.height * 12 + geometry.depthBytes;
             checkRetention(size);
             sendBytes({ type: "result", id, geometry, total: files.length }, image.preview());
             retained.set(id, image);
@@ -162,6 +167,28 @@ function checkRetention(additional) {
     }
 }
 
+function releaseEffect() {
+    effectScene?.scene.free();
+    effectScene = null;
+}
+
+function renderEffect({ id, result, mode, turn, magnitude, pivot }) {
+    try {
+        const image = retained.get(result);
+        if (!image) throw new Error("Select a retained result first.");
+        if (effectScene?.result !== result) {
+            releaseEffect();
+            effectScene = { result, scene: image.scene() };
+        }
+        const { scene } = effectScene;
+        const [width, height] = scene.dimensions();
+        const bytes = mode === "depth" ? scene.depth() : scene.wiggle(turn, magnitude, pivot);
+        sendBytes({ type: "result-effect", id, width, height }, bytes);
+    } catch (error) {
+        postMessage({ type: "result-effect-error", id, message: diagnostic(error) });
+    }
+}
+
 function deliver({ type, id, result, extension, depth }) {
     try {
         const image = retained.get(result);
@@ -171,6 +198,7 @@ function deliver({ type, id, result, extension, depth }) {
             if (!cropBytes) throw new Error("This result has no aligned margins to crop.");
             checkRetention(cropBytes);
             const bytes = image.crop();
+            if (effectScene?.result === result) releaseEffect();
             retainedBytes += cropBytes;
             sendBytes({ type: "cropped", id, geometry: JSON.parse(image.geometry()) }, bytes);
         } else if (type === "batch") {

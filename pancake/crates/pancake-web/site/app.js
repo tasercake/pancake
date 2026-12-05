@@ -8,6 +8,8 @@ const exportSettings = byId("export-settings");
 const frameList = byId("frame-list");
 const sourceList = byId("source-list");
 const resultList = byId("result-list");
+const resultViews = byId("result-views");
+const wiggleSettings = byId("wiggle-settings");
 const statusLine = byId("status");
 const discardDialog = byId("discard-dialog");
 const frameExtension = /\.(?:jpe?g|png|tiff?|bmp|exr|dng|cr3|npy)$/i;
@@ -22,6 +24,11 @@ let selectedSource = null;
 let selectedResult = null;
 let allSelected = false;
 let compare = false;
+let resultView = "stack";
+let effectId = 0;
+let effectAnimation = 0;
+let lastEffectTime = null;
+let effectTurn = 0;
 let preview = null;
 let job = null;
 let operation = null;
@@ -211,6 +218,7 @@ function selectSource(frame) {
     selectedResult = null;
     allSelected = false;
     compare = false;
+    setResultView("stack");
     viewer.setMode("source");
     viewer.setImage("result", null);
     byId("welcome").hidden = Boolean(frame);
@@ -225,6 +233,7 @@ function selectResult(result) {
     selectedSource = null;
     allSelected = false;
     compare = false;
+    setResultView("stack");
     viewer.setMode("result");
     viewer.setImage("result", result.picture);
     setSourcePreview(null);
@@ -236,9 +245,59 @@ function selectResult(result) {
 function setCompare(enabled) {
     if (enabled && !selectedResult) return;
     compare = enabled;
+    setResultView("stack");
     if (selectedResult) viewer.setMode(compare ? "compare" : "result");
     setSourcePreview(compare ? selectedResult.firstFile : selectedSource?.file);
     updateControls();
+}
+
+function setResultView(mode) {
+    resultView = mode;
+    effectId = ++sequence;
+    cancelAnimationFrame(effectAnimation);
+    lastEffectTime = null;
+    effectTurn = 0;
+    viewer.setEffect(null);
+    resultViews.hidden = !selectedResult || compare;
+    wiggleSettings.hidden = mode !== "wiggle";
+    for (const button of resultViews.querySelectorAll("[data-view]")) {
+        button.setAttribute("aria-pressed", String(button.dataset.view === mode));
+    }
+    if (mode === "depth") {
+        worker.postMessage({ type: "result-effect", id: effectId, result: selectedResult.id, mode });
+    } else if (mode === "wiggle") {
+        effectAnimation = requestAnimationFrame(renderWiggle);
+    }
+}
+
+function renderWiggle(now) {
+    if (lastEffectTime !== null && now - lastEffectTime < 1000 / 30) {
+        effectAnimation = requestAnimationFrame(renderWiggle);
+        return;
+    }
+    const speed = byId("wiggle-speed").valueAsNumber;
+    if (lastEffectTime !== null) {
+        effectTurn = (effectTurn + Math.min(0.2, (now - lastEffectTime) / 1000) * speed) % 1;
+    }
+    lastEffectTime = now;
+    worker.postMessage({
+        type: "result-effect", id: effectId, result: selectedResult.id, mode: resultView,
+        turn: effectTurn, magnitude: byId("wiggle-magnitude").valueAsNumber / 100,
+        pivot: byId("wiggle-pivot").valueAsNumber / 100,
+    });
+}
+
+resultViews.addEventListener("click", (event) => {
+    const mode = event.target.closest("[data-view]")?.dataset.view;
+    if (mode && mode !== resultView && selectedResult && !compare) setResultView(mode);
+});
+for (const [control, suffix] of [["magnitude", "%"], ["speed", "×"], ["pivot", "%"]]) {
+    const input = byId(`wiggle-${control}`);
+    input.addEventListener("input", () => {
+        const readout = `${input.value}${suffix}`;
+        byId(`wiggle-${control}-value`).value = readout;
+        input.setAttribute("aria-valuetext", readout);
+    });
 }
 
 function moveSelection(step) {
@@ -781,6 +840,18 @@ worker.addEventListener("message", ({ data }) => {
             break;
         case "result":
             if (job?.id === id) completeJob(data);
+            break;
+        case "result-effect":
+            if (id === effectId && resultView !== "stack") {
+                viewer.setEffect(data, resultView === "depth" ? "Predicted depth map" : "Depth-based wiggle");
+                if (resultView === "wiggle") effectAnimation = requestAnimationFrame(renderWiggle);
+            }
+            break;
+        case "result-effect-error":
+            if (id === effectId) {
+                setResultView("stack");
+                showError(message);
+            }
             break;
         case "cancelled":
         case "stack-error":

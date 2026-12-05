@@ -11,6 +11,47 @@ use pancake::job::{
 };
 use pancake::registration::Affine;
 
+/// Preview estimation shares the registered crop and preserves fusion pixels.
+///
+/// # Errors
+///
+/// Returns a setup, compute or preview contract error.
+#[test]
+fn depth_preview_is_optional_and_independent_of_rgb_fusion() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let inputs = sources(directory.path())?;
+    let settings = JobSettings {
+        alignment: AlignmentMode::Euclidean,
+        auto_crop: true,
+        device: DevicePreference::Cpu,
+        method: Method::Parfait,
+        ..JobSettings::default()
+    };
+    let execute = |preview_depth| {
+        run(
+            JobConfig::new(&inputs, None, settings)?,
+            &Options {
+                preview_depth,
+                ..Options::default()
+            },
+            |_| {},
+        )
+        .map_err(|error| error.to_string())
+    };
+    let ordinary = execute(false)?;
+    let result = execute(true)?;
+    let depth = result
+        .depth()
+        .ok_or("No requested preview depth was retained.")?;
+    let scene = depth.scene(result.image(), result.crop())?;
+    require(
+        ordinary.depth().is_none()
+            && ordinary.image().samples() == result.image().samples()
+            && scene.dimensions() == [result.crop().width(), result.crop().height()],
+        "Depth estimation changed fusion pixels or lost the aligned crop.",
+    )
+}
+
 /// A completed weighted stack preserves identity, publishes and then logs.
 ///
 /// # Errors
