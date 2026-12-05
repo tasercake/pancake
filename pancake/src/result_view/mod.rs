@@ -1,6 +1,8 @@
 //! Bounded depth-from-focus and circular parallax for result previews.
 
 mod depth;
+mod fill;
+mod refine;
 mod wiggle;
 
 #[cfg(test)]
@@ -9,12 +11,13 @@ mod tests;
 pub(crate) use depth::DepthEstimator;
 pub use wiggle::Wiggle;
 
-use std::ops::Range;
-
 use crate::{image_io::RgbImage, registration::Bounds};
 
 /// Longest edge of the predicted depth grid and its grayscale preview.
-const EDGE: usize = 384;
+const EDGE: usize = 768;
+
+/// An unsigned normalized depth code preserves subpixel displacements at preview size.
+const DEPTH_MAX: u16 = u16::MAX.saturating_sub(1);
 
 /// Relative focus depth in the first-frame canvas.
 ///
@@ -56,24 +59,15 @@ impl DepthMap {
             rgb.iter()
                 .map(|&[red, green, blue]| [byte(red), byte(green), byte(blue), 255]),
         );
-        let columns = depth_spans(crop.x(), crop.width(), self.canvas.width(), self.size[0]);
-        let rows = depth_spans(crop.y(), crop.height(), self.canvas.height(), self.size[1]);
-        let mut tiles = Vec::with_capacity(columns.len().saturating_mul(rows.len()));
-        for (dy, vertical) in rows {
-            for (dx, horizontal) in &columns {
-                tiles.push(DepthTile {
-                    horizontal: horizontal.clone(),
-                    vertical: vertical.clone(),
-                    depth: self.sample(*dx, dy)?,
-                });
-            }
-        }
-        // Draw the near surfaces last so a translated tile can be copied a row at a time.
-        tiles.sort_unstable_by(|left, right| right.depth.total_cmp(&left.depth));
+        let depth = refine::native_depth(self, crop, &colors)?;
+        let depth_range = depth.iter().fold([DEPTH_MAX, 0], |[near, far], &value| {
+            [near.min(value), far.max(value)]
+        });
         Ok(Scene {
             size,
             colors,
-            tiles,
+            depth,
+            depth_range,
         })
     }
 
@@ -141,19 +135,10 @@ pub struct Scene {
     size: [usize; 2],
     /// Original RGBA display samples.
     colors: Vec<[u8; 4]>,
-    /// Rectangles sharing a focus-depth sample, ordered from far to near.
-    tiles: Vec<DepthTile>,
-}
-
-/// One bounded depth sample covering a rectangle at native resolution.
-#[derive(Debug)]
-struct DepthTile {
-    /// Source columns in the cropped result.
-    horizontal: Range<usize>,
-    /// Source rows in the cropped result.
-    vertical: Range<usize>,
-    /// Relative focus depth of the rectangle.
-    depth: f32,
+    /// Relative depth refined against the fused color at every native pixel.
+    depth: Vec<u16>,
+    /// Depth extrema used to limit each stripe's source search.
+    depth_range: [u16; 2],
 }
 
 impl Scene {
@@ -162,28 +147,6 @@ impl Scene {
     pub const fn dimensions(&self) -> [usize; 2] {
         self.size
     }
-}
-
-/// Group consecutive native coordinates that use the same depth sample.
-fn depth_spans(
-    start: usize,
-    length: usize,
-    canvas: usize,
-    grid: usize,
-) -> Vec<(usize, Range<usize>)> {
-    let mut spans: Vec<(usize, Range<usize>)> = Vec::with_capacity(grid.min(length));
-    for pixel in 0..length {
-        let sample = scale_axis(start.saturating_add(pixel), canvas, grid);
-        let end = pixel.saturating_add(1);
-        if let Some((previous, range)) = spans.last_mut()
-            && *previous == sample
-        {
-            range.end = end;
-        } else {
-            spans.push((sample, pixel..end));
-        }
-    }
-    spans
 }
 
 /// Keep the aspect ratio to within one pixel while bounding all allocations.
@@ -221,4 +184,9 @@ const fn offset(width: usize, x: usize, y: usize) -> usize {
 )]
 pub(crate) fn byte(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Convert a bounded image coordinate or size to an exact floating sample position.
+fn coord(value: usize) -> f32 {
+    f32::from(u16::try_from(value).unwrap_or(u16::MAX))
 }

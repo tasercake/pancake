@@ -3,7 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+mod order;
 mod paths;
+
+pub use order::order_source_paths;
 
 /// Maximum unique source frames in one stack.
 pub(crate) const MAX_INPUT_COUNT: u32 = 4096;
@@ -269,7 +272,7 @@ impl JobSettings {
 /// Immutable request with validated settings and ordered unique input paths.
 #[derive(Debug)]
 pub struct JobConfig {
-    /// Canonical paths in sorted order.
+    /// Canonical paths in inferred capture order.
     inputs: Vec<PathBuf>,
     /// Optional destination for an immediate export.
     output: Option<PathBuf>,
@@ -295,7 +298,7 @@ impl JobConfig {
         let inputs = paths::resolve(input_patterns)?;
         if let Some(destination) = &output
             && let Ok(destination) = destination.canonicalize()
-            && inputs.binary_search(&destination).is_ok()
+            && inputs.contains(&destination)
         {
             return Err(format!("output {} is also an input", destination.display()));
         }

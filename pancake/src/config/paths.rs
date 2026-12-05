@@ -6,7 +6,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use super::MAX_INPUT_COUNT;
+use super::{MAX_INPUT_COUNT, order_source_paths};
 
 /// Maximum number of explicit paths and scanned directory entries in a job.
 const MAX_INPUT_ENTRIES: usize = 16_384;
@@ -37,7 +37,9 @@ pub(super) fn resolve(arguments: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
             files.len()
         ));
     }
-    Ok(files.into_iter().collect())
+    let mut files = files.into_iter().collect::<Vec<_>>();
+    order_source_paths(&mut files);
+    Ok(files)
 }
 
 /// Consume a unit of budget before doing any work on the entry.

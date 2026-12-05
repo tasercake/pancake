@@ -222,3 +222,68 @@ fn dangling_wildcard_input_is_reported() -> Result<(), Box<dyn Error>> {
     )?;
     rejection(&[directory.path().join("*.png")], "cannot access input")
 }
+
+/// Camera counters that wrap within a bracket keep the pre-wrap frames first.
+/// # Errors
+/// Returns fixture errors or an incorrect capture order.
+#[test]
+fn camera_counter_rollover_keeps_capture_order() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let names = [
+        "_B129997-2.jpg",
+        "_B129998-2.jpg",
+        "_B129999-2.jpg",
+        "_B120001-2.jpg",
+        "_B120003-2.jpg",
+    ];
+    let expected = names.map(|name| directory.path().join(name));
+    for path in &expected {
+        fs::write(path, b"frame")?;
+    }
+    let canonical = expected
+        .iter()
+        .map(|path| path.canonicalize())
+        .collect::<Result<Vec<_>, _>>()?;
+    let pattern = directory.path().join("*.jpg");
+    let job = JobConfig::new(&[pattern], None, JobSettings::default())?;
+    if job.inputs() != canonical {
+        return Err(format!("camera rollover changed capture order: {:?}", job.inputs()).into());
+    }
+    let alias = JobConfig::new(&expected, Some(expected[3].clone()), JobSettings::default());
+    if !alias
+        .err()
+        .is_some_and(|error| error.contains("also an input"))
+    {
+        return Err("a reordered source must still be rejected as an output destination".into());
+    }
+    Ok(())
+}
+
+/// Numeric indices in generated or renamed stacks sort by their value.
+/// # Errors
+/// Returns fixture errors or filename order different from numeric order.
+#[test]
+fn numeric_frame_names_keep_focus_order() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let expected = [
+        "slice-1.png",
+        "slice-2.png",
+        "slice-10.png",
+        "slice-111.png",
+    ]
+    .map(|name| directory.path().join(name));
+    for path in &expected {
+        fs::write(path, b"frame")?;
+    }
+    let canonical = expected
+        .iter()
+        .map(|path| path.canonicalize())
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut arguments = expected;
+    arguments.reverse();
+    let job = JobConfig::new(&arguments, None, JobSettings::default())?;
+    if job.inputs() != canonical {
+        return Err("numeric frame names did not follow the focus sweep".into());
+    }
+    Ok(())
+}

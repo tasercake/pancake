@@ -39,7 +39,11 @@ impl Peak {
 
     /// Estimate fractional depth and confidence, suppressing flat and tied profiles.
     fn estimate(self, last: u16) -> [f32; 2] {
-        let confidence = ((self.best - self.second) / self.best.max(0.0001)).clamp(0.0, 1.0);
+        // Nine modified-Laplacian responses below this floor can be
+        // explained by code-value noise. Favor strong, distinct focus peaks.
+        let contrast = ((self.best - 0.08) / 0.48).clamp(0.0, 1.0);
+        let confidence =
+            contrast * ((self.best - self.second) / self.best.max(0.0001)).clamp(0.0, 1.0);
         let curvature = (self.best - self.left) + (self.best - self.right);
         let adjustment = if self.index > 0 && self.index < last && curvature > 0.0001 {
             ((self.right - self.left) / (2.0 * curvature)).clamp(-0.5, 0.5)
@@ -211,13 +215,14 @@ impl DepthEstimator {
             .into_iter()
             .zip(smoothed)
             .map(|([depth, certainty], [sum, weight])| {
-                if weight < 0.0001 {
-                    0.5
-                } else {
-                    (sum / weight)
-                        .mul_add(1.0 - certainty, depth * certainty)
-                        .clamp(0.0, 1.0)
-                }
+                // Keep unsupported regions near neutral rather than letting a
+                // weak, faraway peak set their motion.
+                const NEUTRAL_WEIGHT: f32 = 0.08;
+                let neighboring_depth =
+                    (0.5_f32.mul_add(NEUTRAL_WEIGHT, sum)) / (weight + NEUTRAL_WEIGHT);
+                neighboring_depth
+                    .mul_add(1.0 - certainty, depth * certainty)
+                    .clamp(0.0, 1.0)
             })
             .collect();
         Ok(DepthMap {
