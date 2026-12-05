@@ -53,6 +53,8 @@ uv run --frozen bokehforge review --dataset procedural
 
 Each seed selects a subject, compatible props, support, material, lighting, and camera. Contexts cover outdoor scenes, interiors, tabletop food, studio products, flowers and foliage, workshops, insects, fungi, textiles, electronics, jewelry, and feathers. Repeat `--scenario` to restrict the draw. `--count` renders consecutive seeds, so a scene can be regenerated on its own with the same seed, asset cache, and options.
 
+Blender reuses render data across the focal frames of each scene. The command starts a fresh process for each seed, releasing the previous scene's geometry and textures, and publishes each completed stack as it goes. Rerun the same command to resume an interrupted batch.
+
 The generator queries Poly Haven catalogs for models and materials that fit the scene, then downloads the chosen assets and HDR panoramas. It also fetches selected models from Objaverse and DISC3D. Textiles include scanned fabric with modeled folds and stitches. Feather variants include geometry for the shaft, barbs, and fine filaments. Use `--asset-cache` to share assets and the catalog snapshots across data roots.
 
 Renders default to **3840 × 2160**. Set `--width 480` for a 480 × 270 preview, or set `--height` to choose another aspect ratio. Blender selects an available Cycles GPU. Use `--device cpu` to render on CPU or `--device gpu` to require a GPU. `--samples` sets the focal-frame sample ceiling.

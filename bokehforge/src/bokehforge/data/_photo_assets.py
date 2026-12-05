@@ -14,11 +14,12 @@ DIRECTORY = Path(__file__).parent
 CONTEXTS = json.loads((DIRECTORY / "photographic_assets.json").read_text(encoding="utf-8"))
 SPECIMENS = json.loads((DIRECTORY / "photographic_subjects.json").read_text(encoding="utf-8"))
 POLY_HAVEN = "https://api.polyhaven.com"
-MODEL_FIELDS = ("props", "details", "backdrops", "vegetation", "litter")
+MODEL_FIELDS = ("props", "details", "backdrops", "vegetation", "litter", "wall_decor")
 NATIVE_MODELS = {
     "wine_bottles_01", "magnifying_glass_01", "circuit_board", "brass_candleholders", "celandine_01", "fern_02",
     "anthurium_botany_01", "calathea_orbifolia_01", "grass_bermuda_01", "grass_medium_01", "grass_medium_02",
-    "dandelion_01", "moss_01",
+    "dandelion_01", "moss_01", "hanging_picture_frame_01", "hanging_picture_frame_02", "hanging_picture_frame_03",
+    "pine_sapling_small", "fir_sapling", "jacaranda_tree",
 }
 
 
@@ -57,10 +58,7 @@ def _select(spec, catalogs):
     style = {**base, **theme}
     models, materials, lighting = (catalogs[kind] for kind in ("model", "surface", "light"))
     subject = rng.choice(_candidates(style, "subjects", models))
-    surfaces = _candidates(style, "surfaces", materials)
-    if subject == "bench_vice_01":
-        surfaces = [name for name in surfaces if name != "concrete_floor_01"]
-    surface = rng.choice(surfaces)
+    surface = rng.choice(_candidates(style, "surfaces", materials))
     light = rng.choice(_candidates(style, "lights", lighting))
     props = next((group["props"] for group in style.get("prop_groups", ()) if subject in group["subjects"]), None)
     if props is None:
@@ -71,8 +69,19 @@ def _select(spec, catalogs):
     if selected["backdrops"]:
         group = selected["backdrops"]
         selected["backdrops"] = rng.sample(group, min(len(group), 2))
+    if style["space"] == "room":
+        room_rng = Random(f"BokehForge room furnishings {spec['seed']}")
+        for prefix in ("side_table_", "potted_plant_"):
+            compatible = [name for name in props if name.startswith(prefix)]
+            if all(not name.startswith(prefix) for name in selected["props"]):
+                selected["props"].append(room_rng.choice(compatible))
+        selected["wall_decor"] = [room_rng.choice(selected["wall_decor"])]
+        if "sofa" in subject:
+            selected["details"].append("throw_pillows_01")
+    foregrounds = style.get("foreground_surfaces", {}).get(surface, ())
     return {
         **selected, "subject": subject, "surface": surface, "light": light,
+        "foreground": rng.choice(foregrounds) if foregrounds else None,
         "wall": rng.choice(style["walls"]) if style.get("walls") else None,
         "fabric": rng.choice(_candidates(style, "fabrics", materials)) if "fabrics" in style else None,
         "space": style["space"], "cameras": style["cameras"], "stage": style.get("stage"),
@@ -179,7 +188,7 @@ def prepare_assets(cache, scenes, width, out):
     for style in styles.values():
         models = [style["subject"], *(name for field in MODEL_FIELDS for name in style[field])]
         work.update(("model", name) for name in models if not name.startswith("procedural:"))
-        work.update(("surface", style[key]) for key in ("surface", "wall", "fabric") if style[key] is not None)
+        work.update(("surface", style[key]) for key in ("surface", "foreground", "wall", "fabric") if style[key] is not None)
         work.add(("light", style["light"]))
 
     quality = "4k" if width >= 1920 else "2k"

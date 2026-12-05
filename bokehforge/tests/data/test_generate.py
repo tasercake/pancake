@@ -86,12 +86,15 @@ def test_materialized_generation_feeds_read_only_loaders(tmp_path, monkeypatch):
 def test_seed_ranges_append_and_skip_published_scenes(tmp_path, monkeypatch):
     batches = []
     resolutions = []
+    interrupted_seed = None
 
     def render(_executable, _threads, request, _log, _out):
         spec = json.loads(request.read_text())
         scenes = spec["scenes"]
         batches.append({entry["seed"] for entry in scenes.values()})
         resolutions.append((spec["width"], spec["height"], spec["max_frames"]))
+        if interrupted_seed in batches[-1]:
+            raise RuntimeError("Blender was interrupted")
         files = []
         for scene in scenes:
             member = f"{scene}/reference.exr"
@@ -107,12 +110,21 @@ def test_seed_ranges_append_and_skip_published_scenes(tmp_path, monkeypatch):
     args = ["--root", str(tmp_path), "--width", "96"]
     assert generate.main([*args, "--seed", "400", "--count", "13"]) == 0
     assert generate.main([*args, "--seed", "409", "--count", "6"]) == 0
-    assert batches == [set(range(400, 412)), {412}, {413, 414}]
+    assert batches == [{seed} for seed in range(400, 415)]
     assert generate.main([*args, "--seed", "400", "--count", "15"]) == 0
-    assert len(batches) == 3
-    assert resolutions == [(96, 54, None)] * 3
+    assert len(batches) == 15
+    assert resolutions == [(96, 54, None)] * 15
     assert generate.main(["--root", str(tmp_path), "--seed", "400"]) == 0
     assert resolutions[-1] == (3840, 2160, None)
+
+    interrupted_seed = 416
+    more = [*args, "--seed", "415", "--count", "3"]
+    with pytest.raises(RuntimeError, match="Blender was interrupted"):
+        generate.main(more)
+    assert batches[-2:] == [{415}, {416}]
+    interrupted_seed = None
+    assert generate.main(more) == 0
+    assert batches[-2:] == [{416}, {417}]
 
 
 def test_an_existing_generated_rail_scene_is_rerendered(tmp_path, monkeypatch):

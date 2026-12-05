@@ -2,7 +2,6 @@
 
 import argparse
 import json
-from itertools import batched
 from pathlib import Path
 from random import Random
 import shutil
@@ -103,17 +102,16 @@ def generate_dataset(root, *, scenarios, seed, count, width, height, samples, ma
         settings = {"width": width, "height": height, "samples": samples, "max_frames": max_frames, "device": device,
                     "assets": assets}
         print(f"Rendering {len(wanted)} focus stacks", file=out, flush=True)
-        batch_size = 1 if max(width, height) >= 1920 else 12
-        for batch in batched(wanted.items(), batch_size):
+        # Keep Cycles' render data for the focus sweep. End the process between
+        # scenes so unrelated meshes and decoded texture maps cannot accumulate.
+        for scene_id, spec in wanted.items():
             with TemporaryDirectory(prefix="render-", dir=root / METADATA / "work") as temporary:
                 stage = Path(temporary)
                 request = stage / "request.json"
-                scenes = dict(batch)
-                save_json(request, {**settings, "scenes": scenes,
-                                    "styles": {name: styles[name] for name in scenes}})
+                save_json(request, {**settings, "scenes": {scene_id: spec}, "styles": {scene_id: styles[scene_id]}})
                 _render(executable, threads, request, root / METADATA / "logs" / "generate-blender.log", out)
-                previous = _publish(raw, stage, source, previous, set(scenes))
-            print(f"Published {len(batch)} focus stacks in {raw}", file=out, flush=True)
+                previous = _publish(raw, stage, source, previous, {scene_id})
+            print(f"Published focus stack {scene_id} in {raw}", file=out, flush=True)
     return 0
 
 
