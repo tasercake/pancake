@@ -298,3 +298,83 @@ fn disocclusion_retains_background_variation() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A weak focus peak on a dark mark should not bend the surrounding surface.
+/// # Errors
+/// Returns invalid focus evidence or exaggerated depth on the mark.
+#[test]
+fn weak_pigment_detail_inherits_the_surrounding_plane() -> Result<(), String> {
+    let canvas = Bounds::new(0, 0, 72, 48)?;
+    let mut estimate = DepthEstimator::new(canvas, 3)?;
+    let mut fused = Vec::new();
+    for index in 0..3 {
+        let pixels = (0_usize..72 * 48)
+            .flat_map(|pixel| {
+                let x = pixel % 72;
+                let y = pixel / 72;
+                let dark_mark = (20..52).contains(&x) && (10..38).contains(&y);
+                let (albedo, contrast) = if dark_mark {
+                    (0.13, if index == 2 { 0.0085 } else { 0.0025 })
+                } else {
+                    (0.68, if index == 1 { 0.10 } else { 0.015 })
+                };
+                let sign: f32 = if x.saturating_add(y).is_multiple_of(2) {
+                    1.0
+                } else {
+                    -1.0
+                };
+                [sign.mul_add(contrast, albedo); 3]
+            })
+            .collect::<Vec<_>>();
+        estimate.add_frame(index, &pixels)?;
+        if index == 1 {
+            fused = pixels;
+        }
+    }
+    let (_, gray) = estimate.finish(&fused)?.preview(canvas)?;
+    let mark = gray
+        .get(24 * 72 + 36)
+        .ok_or("The center of the dark mark is missing.")?;
+    let &[luma, _, _, _] = mark;
+    if !(109..=147).contains(&luma) {
+        return Err(format!(
+            "the weak dark mark moved off the surrounding focus plane: {mark:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// A narrow subject should retain depth without pulling an unsupported backdrop forward.
+/// # Errors
+/// Returns invalid focus evidence or depth leakage into a flat backdrop.
+#[test]
+fn a_thin_subject_does_not_set_depth_for_the_flat_backdrop() -> Result<(), String> {
+    let canvas = Bounds::new(0, 0, 128, 64)?;
+    let foreground = (0_usize..128 * 64)
+        .flat_map(|index| {
+            let (x, y) = (index % 128, index / 128);
+            let contrast = if (58..70).contains(&x) {
+                if x.saturating_add(y).is_multiple_of(2) {
+                    0.24
+                } else {
+                    -0.24
+                }
+            } else {
+                0.0
+            };
+            [0.32 + contrast; 3]
+        })
+        .collect::<Vec<_>>();
+    let mut estimate = DepthEstimator::new(canvas, 2)?;
+    estimate.add_frame(0, &foreground)?;
+    estimate.add_frame(1, &vec![0.32; foreground.len()])?;
+    let (_, gray) = estimate.finish(&foreground)?.preview(canvas)?;
+    let &[subject, _, _, _] = gray.get(32 * 128 + 64).ok_or("Missing subject depth.")?;
+    let &[backdrop, _, _, _] = gray.get(32 * 128 + 94).ok_or("Missing backdrop depth.")?;
+    if subject < 185 || backdrop > 154 {
+        return Err(format!(
+            "the foreground attracted backdrop depth: {subject}, {backdrop}"
+        ));
+    }
+    Ok(())
+}
