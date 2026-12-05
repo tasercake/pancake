@@ -62,7 +62,7 @@ class MacPackageTests(unittest.TestCase):
     """Exercise real staging and Git provenance, with an explicit Apple-tool fixture."""
 
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.source = self.root / "source"
         self.output = self.root / "private-package"
         self.source.mkdir()
