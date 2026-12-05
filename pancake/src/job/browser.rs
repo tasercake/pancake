@@ -16,7 +16,7 @@ const WORKING_BYTES: usize = 3 * 1024 * 1024 * 1024;
 ///
 /// The loader decodes one original by index and may reopen it for overlapping
 /// slabs or a middle reference. Report progress only after completed device
-/// work. Browser callers may request cancellation through the job controller.
+/// work. Browser callers can pause, resume or stop at the same safe boundaries.
 ///
 /// # Errors
 ///
@@ -59,10 +59,11 @@ pub async fn run_browser(
                 Ok(image)
             },
         };
-        control.checkpoint(Stage::Decode)?;
+        control.checkpoint_async(Stage::Decode).await?;
         let first = (frames.load)(0).await?;
         let product = stream::process(settings, &mut frames, first, runtime, WORKING_BYTES, control, progress).await?;
         runtime.synchronize_async().await.map_err(|error| error.to_string())?;
+        control.checkpoint_async(Stage::Fuse).await?;
         control.commit()?;
         Ok(StackResult {
             image: product.image,

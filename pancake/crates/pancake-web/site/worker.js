@@ -1,11 +1,16 @@
-import init, { BrowserStacker, preview_file } from "./engine.js";
+import init, { BrowserStacker, app_version, preview_file } from "./engine.js";
+import { zipImages } from "./zip.js";
 
+// Leave room for the shared stack working set, preview conversion and exports.
+const maxRetainedBytes = 512 * 1024 * 1024;
+const retained = new Map();
+let retainedBytes = 0;
 let active = null;
-let retained = null;
 let previewing = null;
 let queuedPreview = null;
+const thumbnails = new Map();
 
-const wasm = init();
+const wasm = init().then(() => postMessage({ type: "version", version: app_version() }));
 const engine = wasm.then(() => BrowserStacker.open());
 engine.then(
     (stacker) => postMessage({ type: "ready", maxBufferBytes: stacker.max_buffer_bytes }),
@@ -18,20 +23,32 @@ self.addEventListener("message", ({ data }) => {
             queuedPreview = data;
             decodeNextPreview();
             break;
+        case "thumbnail":
+            thumbnails.set(data.id, data);
+            decodeNextPreview();
+            break;
+        case "drop-thumbnails":
+            for (const id of data.ids) thumbnails.delete(id);
+            break;
         case "stack":
             if (!active) void stack(data);
             break;
+        case "pause":
+        case "resume":
         case "cancel":
-            if (active?.id === data.id) {
-                active.cancelled = active.task ? active.task.cancel() : true;
-            }
+            if (active?.id === data.id) void control(data.type, active);
             break;
+        case "crop":
         case "export":
-            if (!active) encode(data);
+        case "batch":
+            if (!active) deliver(data);
             break;
         case "clear":
-            retained?.free();
-            retained = null;
+            for (const image of retained.values()) image.free();
+            retained.clear();
+            retainedBytes = 0;
+            thumbnails.clear();
+            queuedPreview = null;
             break;
     }
 });
@@ -45,20 +62,61 @@ function sendBytes(message, bytes) {
 }
 
 function decodeNextPreview() {
-    if (active || previewing || !queuedPreview) return;
-    const { id, file } = queuedPreview;
-    queuedPreview = null;
-    previewing = wasm.then(() => preview_file(file)).then(
-        (bytes) => sendBytes({ type: "preview", id }, bytes),
-        (error) => postMessage({ type: "preview-error", id, message: diagnostic(error) }),
-    ).finally(() => {
+    if (active || previewing) return;
+    const request = queuedPreview || thumbnails.values().next().value;
+    if (!request) return;
+    if (queuedPreview) queuedPreview = null;
+    else thumbnails.delete(request.id);
+
+    const { id, file, type } = request;
+    previewing = wasm.then(async () => {
+        const preview = await preview_file(file, type === "thumbnail");
+        try {
+            const [width, height] = preview.dimensions();
+            const geometry = { width, height, baseWidth: width, baseHeight: height, x: 0, y: 0 };
+            sendBytes({ type, id, geometry }, preview.take_bytes());
+        } finally {
+            preview.free();
+        }
+    }).catch((error) => {
+        if (type === "preview") postMessage({ type: "preview-error", id, message: diagnostic(error) });
+    }).finally(() => {
         previewing = null;
         decodeNextPreview();
     });
 }
 
+async function control(action, request) {
+    try {
+        switch (action) {
+            case "pause":
+                if (!request.task) {
+                    request.pauseRequested = true;
+                } else if (await request.task.pause() && active === request && !request.cancelled) {
+                    request.paused = true;
+                    postMessage({ type: "paused", id: request.id });
+                }
+                break;
+            case "resume":
+                if (request.task?.resume()) {
+                    request.paused = false;
+                    postMessage({ type: "resumed", id: request.id });
+                }
+                break;
+            case "cancel":
+                request.cancelled = request.task ? request.task.cancel() : true;
+                break;
+        }
+    } catch (error) {
+        postMessage({
+            type: "control-error", id: request.id,
+            state: request.paused ? "Paused" : "Running", message: diagnostic(error),
+        });
+    }
+}
+
 async function stack({ id, files, settings }) {
-    const request = { id, task: null, cancelled: false };
+    const request = { id, task: null, cancelled: false, pauseRequested: false };
     active = request;
     try {
         await previewing;
@@ -67,21 +125,23 @@ async function stack({ id, files, settings }) {
             postMessage({ type: "cancelled", id });
             return;
         }
-        request.task = stacker.start(files, JSON.stringify(settings), (completed, total) => {
-            postMessage({ type: "progress", id, completed, total });
+        request.task = stacker.start(files, JSON.stringify(settings), (completed, total, stage) => {
+            postMessage({ type: "progress", id, completed, total, stage });
         });
+        if (request.pauseRequested) void control("pause", request);
         const image = await request.task.done;
-        // Commit ownership only after a usable preview exists.
-        let bytes;
+        // Commit ownership only after the stack fits and its preview is ready.
         try {
-            bytes = image.preview();
+            const geometry = JSON.parse(image.geometry());
+            const size = geometry.width * geometry.height * 12;
+            checkRetention(size);
+            sendBytes({ type: "result", id, geometry, total: files.length }, image.preview());
+            retained.set(id, image);
+            retainedBytes += size;
         } catch (error) {
             image.free();
             throw error;
         }
-        retained?.free();
-        retained = image;
-        sendBytes({ type: "result", id, width: image.width, height: image.height }, bytes);
     } catch (error) {
         const message = diagnostic(error);
         if (request.cancelled && message === "stack cancelled") {
@@ -96,12 +156,34 @@ async function stack({ id, files, settings }) {
     }
 }
 
-function encode({ extension, depth, quality }) {
+function checkRetention(additional) {
+    if (retainedBytes + additional > maxRetainedBytes) {
+        throw new Error("The workspace can retain up to 512 MiB of results. Export any results you need, then start a new workspace.");
+    }
+}
+
+function deliver({ type, id, result, extension, depth }) {
     try {
-        if (!retained) throw new Error("Start a stack before exporting.");
-        const bytes = retained.export(extension, depth, quality);
-        sendBytes({ type: "export", extension }, bytes);
+        const image = retained.get(result);
+        if (!image) throw new Error("Select a retained result first.");
+        if (type === "crop") {
+            const { cropBytes } = JSON.parse(image.geometry());
+            if (!cropBytes) throw new Error("This result has no aligned margins to crop.");
+            checkRetention(cropBytes);
+            const bytes = image.crop();
+            retainedBytes += cropBytes;
+            sendBytes({ type: "cropped", id, geometry: JSON.parse(image.geometry()) }, bytes);
+        } else if (type === "batch") {
+            const archive = zipImages([
+                { name: "Pancake Stacker.jpg", bytes: image.export("jpg", "8") },
+                { name: "Pancake Stacker.png", bytes: image.export("png", "16") },
+                { name: "Pancake Stacker.tif", bytes: image.export("tiff", "16") },
+            ]);
+            postMessage({ type: "batch", id, blob: archive });
+        } else {
+            sendBytes({ type: "export", id, extension }, image.export(extension, depth));
+        }
     } catch (error) {
-        postMessage({ type: "export-error", message: diagnostic(error) });
+        postMessage({ type: "operation-error", id, message: diagnostic(error) });
     }
 }

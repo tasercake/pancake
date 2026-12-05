@@ -1,7 +1,13 @@
 //! Cooperative lifecycle for one stack job.
 
 use std::fmt::{self, Display};
+use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
+#[cfg(target_family = "wasm")]
+use std::{
+    future::poll_fn,
+    task::{Poll, Waker},
+};
 #[cfg(not(target_family = "wasm"))]
 use std::{sync::Condvar, time::Instant};
 #[cfg(target_family = "wasm")]
@@ -113,6 +119,12 @@ struct State {
     cancel_requested: bool,
     /// The result crossed the final safe boundary and may now be published.
     committed: bool,
+    /// Browser execution suspended at an acknowledged pause boundary.
+    #[cfg(target_family = "wasm")]
+    execution: Option<Waker>,
+    /// Browser observer waiting for acknowledgement or a terminal state.
+    #[cfg(target_family = "wasm")]
+    pause_observer: Option<Waker>,
 }
 
 impl State {
@@ -172,6 +184,10 @@ impl JobControl {
                     claimed: false,
                     cancel_requested: false,
                     committed: false,
+                    #[cfg(target_family = "wasm")]
+                    execution: None,
+                    #[cfg(target_family = "wasm")]
+                    pause_observer: None,
                 }),
                 #[cfg(not(target_family = "wasm"))]
                 changed: Condvar::new(),
@@ -211,7 +227,6 @@ impl JobControl {
     /// # Errors
     ///
     /// Returns an error if the lifecycle lock is poisoned.
-    #[cfg(not(target_family = "wasm"))]
     pub fn pause(&self) -> Result<bool, String> {
         let mut state = self.lock()?;
         if !state.controllable() || state.snapshot.state != JobState::Running {
@@ -228,15 +243,19 @@ impl JobControl {
     /// # Errors
     ///
     /// Returns an error if the lifecycle lock is poisoned.
-    #[cfg(not(target_family = "wasm"))]
     pub fn resume(&self) -> Result<bool, String> {
         let mut state = self.lock()?;
         if !state.controllable() || state.snapshot.state != JobState::Paused {
             return Ok(false);
         }
         state.snapshot.state = JobState::Running;
+        #[cfg(target_family = "wasm")]
+        let execution = state.execution.take();
         drop(state);
+        #[cfg(not(target_family = "wasm"))]
         self.shared.changed.notify_all();
+        #[cfg(target_family = "wasm")]
+        wake(execution);
         Ok(true)
     }
 
@@ -251,9 +270,16 @@ impl JobControl {
             return Ok(false);
         }
         state.cancel_requested = true;
+        #[cfg(target_family = "wasm")]
+        let (execution, observer) = (state.execution.take(), state.pause_observer.take());
         drop(state);
         #[cfg(not(target_family = "wasm"))]
         self.shared.changed.notify_all();
+        #[cfg(target_family = "wasm")]
+        {
+            wake(execution);
+            wake(observer);
+        }
         Ok(true)
     }
 
@@ -265,11 +291,67 @@ impl JobControl {
     /// # Errors
     ///
     /// Reports cancellation, a closed job or a synchronization failure.
+    #[cfg(not(target_family = "wasm"))]
     pub fn checkpoint(&self, stage: Stage) -> Result<(), Stop> {
         let mut locked = self.admit()?;
         locked.snapshot.stage = stage;
         drop(locked);
         Ok(())
+    }
+
+    /// Admit a stage from the asynchronous shared compute stream.
+    ///
+    /// Native execution uses the existing cooperative thread wait.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn checkpoint_async(&self, stage: Stage) -> impl Future<Output = Result<(), Stop>> {
+        std::future::ready(self.checkpoint(stage))
+    }
+
+    /// Admit a browser stage, yielding the worker event loop while paused.
+    ///
+    /// A stop or resume wakes the suspended operation without a timer.
+    #[cfg(target_family = "wasm")]
+    pub(super) fn checkpoint_async(&self, stage: Stage) -> impl Future<Output = Result<(), Stop>> {
+        poll_fn(move |context| {
+            let mut locked = self.shared.state.lock().map_err(|_| Stop::InvalidState)?;
+            if Self::running(&mut locked)? {
+                locked.snapshot.stage = stage;
+                return Poll::Ready(Ok(()));
+            }
+            let observer = if locked.snapshot.state == JobState::Pausing {
+                locked.snapshot.state = JobState::Paused;
+                locked.snapshot.pause_acknowledged = Some(Instant::now());
+                locked.pause_observer.take()
+            } else {
+                None
+            };
+            locked.execution = Some(context.waker().clone());
+            drop(locked);
+            wake(observer);
+            Poll::Pending
+        })
+    }
+
+    /// Wait for the browser job to reach its next safe pause boundary.
+    ///
+    /// Returns false if the job finishes or is cancelled first. The sole
+    /// observer is the controller that requested the pause.
+    ///
+    /// # Errors
+    ///
+    /// Returns a poisoned lifecycle lock error.
+    #[cfg(target_family = "wasm")]
+    pub fn pause_acknowledgement(&self) -> impl Future<Output = Result<bool, String>> {
+        poll_fn(|context| {
+            let mut state = self.lock()?;
+            if state.cancel_requested || state.snapshot.state != JobState::Pausing {
+                return Poll::Ready(Ok(
+                    !state.cancel_requested && state.snapshot.state == JobState::Paused
+                ));
+            }
+            state.pause_observer = Some(context.waker().clone());
+            Poll::Pending
+        })
     }
 
     /// Count one original frame that finished accumulation.
@@ -334,7 +416,11 @@ impl JobControl {
         } else {
             return Err("invalid stack completion transition".to_owned());
         }
+        #[cfg(target_family = "wasm")]
+        let observer = state.pause_observer.take();
         drop(state);
+        #[cfg(target_family = "wasm")]
+        wake(observer);
         Ok(())
     }
 
@@ -411,5 +497,13 @@ impl JobControl {
             return Err(Stop::Cancelled);
         }
         Ok(state.snapshot.state == JobState::Running)
+    }
+}
+
+/// Notify a browser future after the lifecycle mutex has been released.
+#[cfg(target_family = "wasm")]
+fn wake(waiter: Option<Waker>) {
+    if let Some(waiter) = waiter {
+        waiter.wake();
     }
 }

@@ -4,19 +4,28 @@ Open a [browser build](../DEVELOPING.md#build-and-verify-the-browser-app) in
 a recent browser with WebGPU available. Browser builds run on your device and
 keep your source photos and results on the computer.
 
-1. Click **Open files…** or drop at least two frames into the workspace. You can
-   also click **Open sample frames** to try the bundled pair.
-2. Leave **Parfait** selected for focus stacking, or choose **Exposure fusion**
-   for an exposure bracket. Use **Alignment** when frames shift between shots.
-3. Click **Start stack**. Choose any frame in the filmstrip and click **Compare**
-   to inspect that original alongside the finished image.
-4. Click **Export…**, then choose **TIFF** and **16-bit** for an image you can
-   edit further. The browser saves the file as a download.
+1. Click **Open files…**, choose **File → Open folder…**, or drop frames into
+   the viewer. Choose **File → Open sample frames** to try the bundled pair.
+2. In the **Stack** inspector, leave **Parfait** selected for focus stacking or
+   choose **Exposure fusion** for an exposure bracket. Use **Alignment** when
+   frames shift between shots, then click **Start stack**.
+3. Click **Compare** and drag the divider to inspect the first source beside
+   the result. Use **Fit**, **1:1**, or the zoom buttons to inspect details.
+   Click a thumbnail to inspect a source, or a retained result under **Results**
+   to return to that stack.
+4. Click **Export**, choose a format and bit depth, then click **Continue…** to
+   download the file. **Save view…** saves the viewer as a PNG. **Batch export…**
+   downloads a ZIP containing the JPEG, 16-bit PNG, and 16-bit TIFF.
+
+Use **Settings** to change the theme or accent. **Recent folders** can reopen a
+folder when the browser supports persistent directory handles and grants access.
 
 The browser build opens JPEG, PNG, TIFF, BMP, OpenEXR, NumPy arrays, and
 supported DNG and Canon CR3 files. It exports TIFF, PNG, JPEG, and OpenEXR.
 TIFF and PNG exports can use 16-bit samples.
 
 A working WebGPU adapter is required. A stack's supported resolution depends
-on the adapter's buffer limits, the chosen method, and working memory. Resize
-the source frames if the app reports a resource limit.
+on the adapter's buffer limits, the chosen method, and working memory. The workspace
+can retain up to 512 MiB of full-resolution results. Export results you want to
+keep before choosing **New**. Resize the source frames if a stack exceeds the
+adapter's buffer limit.

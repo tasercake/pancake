@@ -240,7 +240,7 @@ pub(super) async fn process(
     )
     .await?;
     let mut final_accumulator = if plan.slabs.len() > 1 {
-        control.checkpoint(Stage::Fuse)?;
+        control.checkpoint_async(Stage::Fuse).await?;
         Some(Accumulator::new(device, &plan, settings.method)?)
     } else {
         None
@@ -252,10 +252,10 @@ pub(super) async fn process(
     let mut grayscale_array = true;
     let mut single_slab_result = None;
     for slab in &plan.slabs {
-        control.checkpoint(Stage::Fuse)?;
+        control.checkpoint_async(Stage::Fuse).await?;
         let mut accumulator = Accumulator::new(device, &plan, settings.method)?;
         for index in slab.clone() {
-            control.checkpoint(Stage::Decode)?;
+            control.checkpoint_async(Stage::Decode).await?;
             let image = if let Some(first) = unused_first.take() {
                 first
             } else {
@@ -275,23 +275,23 @@ pub(super) async fn process(
                     retain_input,
                 )
                 .await?;
-            control.checkpoint(Stage::Fuse)?;
+            control.checkpoint_async(Stage::Fuse).await?;
             accumulator.add_frame(pixels, resident).await?;
             if index == control.snapshot()?.completed {
                 control.complete_frame()?;
                 progress(control.snapshot()?);
             }
         }
-        control.checkpoint(Stage::Fuse)?;
+        control.checkpoint_async(Stage::Fuse).await?;
         let result = accumulator.finish().await?;
         if let Some(accumulator) = &mut final_accumulator {
-            control.checkpoint(Stage::Fuse)?;
+            control.checkpoint_async(Stage::Fuse).await?;
             accumulator.add_frame(result, None).await?;
         } else {
             single_slab_result = Some(result);
         }
     }
-    control.checkpoint(Stage::Fuse)?;
+    control.checkpoint_async(Stage::Fuse).await?;
     let samples = if let Some(accumulator) = final_accumulator {
         accumulator.finish().await?
     } else {
@@ -344,7 +344,7 @@ async fn finish(
     };
     let image = RgbImage::new(crop.width(), crop.height(), samples)?;
     let quality = if settings.quality_report {
-        control.checkpoint(Stage::Fuse)?;
+        control.checkpoint_async(Stage::Fuse).await?;
         Some(
             sharpness_async(
                 device,

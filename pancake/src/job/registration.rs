@@ -82,9 +82,9 @@ impl Alignment {
         let proxy = if anchor == 0 {
             None
         } else {
-            control.checkpoint(Stage::Decode)?;
+            control.checkpoint_async(Stage::Decode).await?;
             let image = (frames.load)(anchor).await?;
-            control.checkpoint(Stage::Register)?;
+            control.checkpoint_async(Stage::Register).await?;
             let (proxy, _) =
                 make_proxy(device, &image, canvas, scale_factor, budget, false).await?;
             Some(proxy)
@@ -121,7 +121,7 @@ impl Alignment {
         control: &JobControl,
         retain_input: bool,
     ) -> Result<(Vec<f32>, Option<ResidentRgb>), JobError> {
-        control.checkpoint(Stage::Register)?;
+        control.checkpoint_async(Stage::Register).await?;
         let matching_canvas =
             image.width() == self.canvas.width() && image.height() == self.canvas.height();
         let (map, resident) = if let Some(previous) = self.transforms.get(index) {
@@ -147,7 +147,7 @@ impl Alignment {
             return Ok((image.into_samples(), resident));
         }
         drop(resident);
-        control.checkpoint(Stage::Register)?;
+        control.checkpoint_async(Stage::Register).await?;
         let samples = if self.model.is_some() {
             warp_async(device, frame(&image)?, map.original, self.canvas, budget).await?
         } else {
@@ -213,7 +213,7 @@ impl Alignment {
                     .proxy
                     .as_ref()
                     .ok_or("registration reference missing")?;
-                control.checkpoint(Stage::Register)?;
+                control.checkpoint_async(Stage::Register).await?;
                 let relative = estimate_pair_async(
                     device,
                     reference,

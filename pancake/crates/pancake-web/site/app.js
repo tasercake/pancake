@@ -1,425 +1,897 @@
+import { filesInFolder, loadFolders, openFolderHistory, saveFolders } from "./local-files.js";
+import { createViewer } from "./viewer.js";
+
 const byId = (id) => document.getElementById(id);
 const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
-const viewButtons = {
-    source: byId("source-view"),
-    result: byId("result-view"),
-    compare: byId("compare-view"),
-};
 const settings = byId("settings");
 const exportSettings = byId("export-settings");
-const exportDialog = byId("export-dialog");
 const frameList = byId("frame-list");
-const viewer = byId("viewer");
+const sourceList = byId("source-list");
+const resultList = byId("result-list");
+const statusLine = byId("status");
+const discardDialog = byId("discard-dialog");
 const frameExtension = /\.(?:jpe?g|png|tiff?|bmp|exr|dng|cr3|npy)$/i;
+const fileTypes = { tiff: "image/tiff", png: "image/png", jpg: "image/jpeg", exr: "image/x-exr" };
+const zoomControls = ["zoom-fit", "zoom-actual", "zoom-out", "zoom-in"];
+const viewer = createViewer(byId("viewer"), moveSelection, updateControls);
 
+let sequence = 0;
 let frames = [];
-let selected = 0;
-let resultUrl = null;
-let sourceUrl = null;
-let downloadUrl = null;
-let view = "source";
+let results = [];
+let selectedSource = null;
+let selectedResult = null;
+let allSelected = false;
+let compare = false;
+let preview = null;
 let job = null;
-let preparing = false;
-let exporting = false;
-let cancelPending = false;
+let operation = null;
 let ready = false;
-let requestId = 0;
-let previewId = 0;
+let deviceStatus = "Preparing WebGPU";
+let downloadUrl = null;
+let transition = null;
+let contextFrame = null;
+let popup = null;
+let returnFocus = null;
 
-function busy() {
-    return job !== null || preparing || exporting;
+function working() {
+    return job !== null || operation !== null;
 }
 
 function status(message) {
-    byId("status").textContent = message;
+    statusLine.textContent = message;
+    statusLine.title = message;
+}
+
+function showError(message) {
+    byId("error").textContent = message;
+    byId("error-panel").hidden = !message;
 }
 
 function updateControls() {
-    const locked = busy();
-    byId("open-files").disabled = locked;
-    byId("open-folder").disabled = locked;
-    byId("example").disabled = locked;
-    byId("stack-options").disabled = locked;
+    const locked = working();
+    const hasSources = frames.length > 0;
+    const hasResult = Boolean(selectedResult);
+    const hasImage = viewer.hasImage();
+    for (const id of ["file-menu", "new", "open-files", "open-folder", "example", "stack-options", "output-format"]) {
+        byId(id).disabled = locked;
+    }
+    for (const id of ["export", "batch-export"]) byId(id).disabled = locked || !hasResult;
+    for (const id of zoomControls) byId(id).disabled = !hasImage;
+    byId("output-depth").disabled = locked || !hasBitDepth(byId("output-format").value);
+    byId("compare-view").disabled = !hasResult || !hasSources;
+    byId("crop").disabled = locked || !selectedResult?.picture.cropBytes;
+    byId("save-view").disabled = locked || !hasImage;
+    byId("view").disabled = !hasImage;
+    byId("view").setAttribute("aria-pressed", String(hasImage && !compare));
+    byId("compare-view").setAttribute("aria-pressed", String(compare));
     byId("start").disabled = locked || !ready || frames.length < 2;
-    byId("cancel").hidden = job === null;
-    byId("cancel").disabled = cancelPending;
-    byId("export").disabled = locked || !resultUrl;
-    byId("move-left").disabled = locked || selected === 0;
-    byId("move-right").disabled = locked || selected >= frames.length - 1;
-    byId("remove-frame").disabled = locked || frames.length === 0;
-    viewButtons.source.disabled = frames.length === 0;
-    viewButtons.result.disabled = !resultUrl;
-    viewButtons.compare.disabled = !resultUrl || frames.length === 0;
+    byId("job-controls").hidden = !job;
+    byId("pause").disabled = job?.state !== "Running";
+    byId("resume").disabled = job?.state !== "Paused";
+    byId("cancel").disabled = !job || job.state === "Cancelling";
+    byId("cancel").hidden = !job;
+    byId("select-all").disabled = locked || !hasSources;
+    byId("remove-frame").disabled = locked || !(allSelected || selectedSource);
+    byId("previous").disabled = !hasSources;
+    byId("next").disabled = !hasSources;
+    byId("cropped").hidden = !hasResult || (
+        selectedResult.picture.width === selectedResult.picture.baseWidth &&
+        selectedResult.picture.height === selectedResult.picture.baseHeight
+    );
 }
 
-function setView(nextView) {
-    view = nextView;
-    byId("previews").dataset.view = view;
-    for (const [name, button] of Object.entries(viewButtons)) {
-        button.setAttribute("aria-pressed", String(name === view));
-    }
+function release(picture) {
+    if (picture) URL.revokeObjectURL(picture.url);
 }
 
-function release(url) {
-    if (url) URL.revokeObjectURL(url);
+function makePicture({ bytes, geometry }, label) {
+    return { ...geometry, label, url: URL.createObjectURL(new Blob([bytes], { type: "image/png" })) };
 }
 
-function clearResult() {
-    release(resultUrl);
-    resultUrl = null;
-    byId("result-image").removeAttribute("src");
-    worker.postMessage({ type: "clear" });
-    setView("source");
+function workspaceHasUnsavedResults(event) {
+    event.preventDefault();
+    event.returnValue = true;
 }
 
-function updateFilmstrip() {
-    const items = document.createDocumentFragment();
-    for (const [index, entry] of frames.entries()) {
-        const item = document.createElement("li");
-        const button = document.createElement("button");
-        button.type = "button";
-        button.title = entry.file.name;
-        button.dataset.index = index;
-        button.setAttribute("aria-current", String(index === selected));
-        button.setAttribute("aria-label", `Frame ${index + 1}, ${entry.file.name}`);
-        if (entry.thumbnail) {
-            const image = new Image();
-            image.src = entry.thumbnail;
-            image.alt = "";
-            image.loading = "lazy";
-            button.append(image);
+function updateUnsavedPrompt() {
+    if (results.some((entry) => !entry.saved)) window.addEventListener("beforeunload", workspaceHasUnsavedResults);
+    else window.removeEventListener("beforeunload", workspaceHasUnsavedResults);
+}
+
+function makeButton(label) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    return button;
+}
+
+const thumbnails = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+        const frame = frames.find(({ id }) => id === Number(entry.target.dataset.frame));
+        if (entry.isIntersecting && frame && !frame.thumbnailRequested) {
+            frame.thumbnailRequested = true;
+            worker.postMessage({ type: "thumbnail", id: frame.id, file: frame.file });
         }
+    }
+}, { root: frameList, rootMargin: "110px" });
+
+function renderThumbnail(frame) {
+    const tile = frameList.querySelector(`[data-frame="${frame.id}"] .frame-photo`);
+    if (!tile || !frame.thumbnail) return;
+    const image = new Image();
+    image.alt = "";
+    image.src = frame.thumbnail.url;
+    image.draggable = false;
+    tile.replaceChildren(image);
+}
+
+function renderSources() {
+    thumbnails.disconnect();
+    const strip = document.createDocumentFragment();
+    const list = document.createDocumentFragment();
+    for (const [index, frame] of frames.entries()) {
+        const name = frame.file.name;
+        const tile = document.createElement("li");
+        const button = makeButton("");
+        button.className = "frame-tile";
+        button.dataset.frame = frame.id;
+        button.title = name;
+        button.setAttribute("aria-label", `Frame ${index + 1}, ${name}`);
+        const photo = document.createElement("span");
+        photo.className = "frame-photo";
+        photo.textContent = "No preview";
         const number = document.createElement("span");
-        number.className = "frame-index";
-        number.textContent = String(index + 1).padStart(2, "0");
-        const name = document.createElement("span");
-        name.className = "frame-name";
-        name.textContent = entry.file.name;
-        button.append(number, name);
+        number.className = "frame-number";
+        number.textContent = String(index + 1).padStart(3, "0");
+        button.append(photo, number);
+        tile.append(button);
+        strip.append(tile);
+
+        const item = document.createElement("li");
+        const row = makeButton(name);
+        row.dataset.frame = frame.id;
+        row.title = name;
+        item.append(row);
+        list.append(item);
+    }
+    frameList.replaceChildren(strip);
+    sourceList.replaceChildren(list);
+    byId("no-frames").hidden = frames.length > 0;
+    byId("frame-count").textContent = `${frames.length} ${frames.length === 1 ? "frame" : "frames"}`;
+    for (const [index, button] of Array.from(frameList.querySelectorAll("button")).entries()) {
+        renderThumbnail(frames[index]);
+        thumbnails.observe(button);
+    }
+}
+
+function renderSelections() {
+    for (const list of [frameList, sourceList]) {
+        for (const button of list.querySelectorAll("button")) {
+            const current = Number(button.dataset.frame) === selectedSource?.id;
+            button.setAttribute("aria-current", String(current));
+            button.setAttribute("aria-pressed", String(allSelected || current));
+            if (list === frameList) button.tabIndex = current || (!selectedSource && button === list.firstElementChild?.firstElementChild) ? 0 : -1;
+        }
+    }
+    for (const button of resultList.querySelectorAll("button")) {
+        button.setAttribute("aria-pressed", String(Number(button.dataset.result) === selectedResult?.id));
+    }
+    byId("select-all").setAttribute("aria-pressed", String(allSelected));
+    byId("selected-source").textContent = selectedSource?.file.name || "No source selected";
+    byId("selected-source").title = selectedSource?.file.name || "";
+}
+
+function renderResults() {
+    resultList.replaceChildren(...results.map((entry) => {
+        const item = document.createElement("li");
+        const button = makeButton(entry.method);
+        button.dataset.result = entry.id;
         item.append(button);
-        items.append(item);
-    }
-    frameList.replaceChildren(items);
-    byId("frame-count").textContent = frames.length;
+        return item;
+    }));
+    byId("result-count").textContent = results.length;
+    byId("results").hidden = results.length === 0;
+    updateUnsavedPrompt();
 }
 
-function updateSource() {
-    const entry = frames[selected];
-    const image = byId("source-image");
-    const placeholder = byId("source-placeholder");
-    release(sourceUrl);
-    sourceUrl = null;
-    image.removeAttribute("src");
-    image.hidden = true;
-    placeholder.hidden = false;
-    placeholder.textContent = "Loading source preview";
-    byId("welcome").hidden = Boolean(entry);
-    byId("previews").hidden = !entry;
-    previewId = ++requestId;
-    if (entry) {
-        byId("source-caption").textContent = `Source · ${entry.file.name}`;
-        image.alt = entry.file.name;
-        worker.postMessage({ type: "preview", id: previewId, file: entry.file });
+function setSourcePreview(file) {
+    if (preview?.file === file) return;
+    viewer.setImage("source", null);
+    release(preview?.picture);
+    preview = file ? { id: ++sequence, file } : null;
+    byId("source-placeholder").hidden = !file || compare;
+    if (preview) {
+        byId("source-placeholder").textContent = "Loading source preview";
+        worker.postMessage({ type: "preview", id: preview.id, file });
     }
 }
 
-function applyFrames(files) {
-    if (files.length > 4096) {
-        status("Choose up to 4,096 source frames.");
+function selectSource(frame) {
+    selectedSource = frame;
+    selectedResult = null;
+    allSelected = false;
+    compare = false;
+    viewer.setMode("source");
+    viewer.setImage("result", null);
+    byId("welcome").hidden = Boolean(frame);
+    setSourcePreview(frame?.file);
+    renderSelections();
+    updateControls();
+    frameList.querySelector(`[data-frame="${frame?.id}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+function selectResult(result) {
+    selectedResult = result;
+    selectedSource = null;
+    allSelected = false;
+    compare = false;
+    viewer.setMode("result");
+    viewer.setImage("result", result.picture);
+    setSourcePreview(null);
+    byId("welcome").hidden = true;
+    renderSelections();
+    updateControls();
+}
+
+function setCompare(enabled) {
+    if (enabled && !selectedResult) return;
+    compare = enabled;
+    if (selectedResult) viewer.setMode(compare ? "compare" : "result");
+    setSourcePreview(compare ? selectedResult.firstFile : selectedSource?.file);
+    updateControls();
+}
+
+function moveSelection(step) {
+    if (!frames.length) return;
+    const index = selectedSource ? frames.indexOf(selectedSource) + step : 0;
+    selectSource(frames[Math.min(frames.length - 1, Math.max(0, index))]);
+}
+
+function prepareSources(records, current) {
+    if (records.length > 16384) throw new Error("The selection has too many files.");
+    const unique = new Map(current.map((frame) => [frame.key, frame]));
+    for (const { file, path } of records) {
+        if (!frameExtension.test(file.name)) throw new Error(`Unsupported image file: ${file.name}`);
+        const key = JSON.stringify([path, file.size, file.lastModified]);
+        if (!unique.has(key)) unique.set(key, { id: ++sequence, file, path, key });
+    }
+    if (unique.size > 4096) throw new Error("A workspace supports at most 4,096 sources.");
+    return [...unique.values()].sort((left, right) => (
+        left.path < right.path ? -1 : left.path > right.path ? 1 : 0
+    ));
+}
+
+function applySources(next) {
+    frames = next;
+    renderSources();
+    selectSource(frames[0] || null);
+    showError("");
+}
+
+function removeSources(removed) {
+    for (const frame of removed) release(frame.thumbnail);
+    worker.postMessage({ type: "drop-thumbnails", ids: removed.map(({ id }) => id) });
+    const dropped = new Set(removed);
+    applySources(frames.filter((frame) => !dropped.has(frame)));
+}
+
+function resetWorkspace(next = []) {
+    for (const frame of frames) release(frame.thumbnail);
+    for (const entry of results) release(entry.picture);
+    results = [];
+    worker.postMessage({ type: "clear" });
+    viewer.fit();
+    renderResults();
+    applySources(next);
+    status(ready ? "Idle" : deviceStatus);
+}
+
+function requestTransition(next, replacing) {
+    const unsaved = results.some((entry) => !entry.saved);
+    if (!unsaved && (!replacing || !frames.length)) {
+        resetWorkspace(next);
         return;
     }
-    for (const entry of frames) release(entry.thumbnail);
-    frames = [...files]
-        .sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true }))
-        .map((file) => ({
-            file,
-            thumbnail: file.size < 2_000_000 && ["image/jpeg", "image/png"].includes(file.type)
-                ? URL.createObjectURL(file)
-                : null,
-        }));
-    selected = 0;
-    clearResult();
-    updateFilmstrip();
-    updateSource();
-    updateControls();
-    status(frames.length < 2 ? "Add at least two source frames." : `${frames.length} frames ready.`);
+    transition = next;
+    byId("discard-title").textContent = replacing ? "Replace the current source frames?" : "Discard unsaved results?";
+    byId("discard").textContent = replacing ? "Replace" : "Discard";
+    byId("save-before-new").hidden = !unsaved;
+    discardDialog.showModal();
 }
 
-function selectFrame(index, focus = false) {
-    if (!frames[index] || index === selected) return;
-    selected = index;
-    if (view === "result") setView("source");
-    updateFilmstrip();
-    if (focus) frameList.querySelector(`[data-index="${index}"]`)?.focus();
-    updateSource();
-    updateControls();
-}
+byId("new").addEventListener("click", () => requestTransition([], false));
+byId("keep-working").addEventListener("click", () => discardDialog.close());
+byId("discard").addEventListener("click", () => {
+    resetWorkspace(transition);
+    discardDialog.close();
+});
+discardDialog.addEventListener("close", () => { transition = null; });
+byId("save-before-new").addEventListener("click", () => {
+    const entry = results.find((result) => !result.saved);
+    discardDialog.close();
+    if (entry) {
+        selectResult(entry);
+        showPage("export", byId("new"));
+    }
+});
 
-function moveFrame(offset) {
-    const index = selected + offset;
-    if (busy() || !frames[index]) return;
-    [frames[index], frames[selected]] = [frames[selected], frames[index]];
-    selected = index;
-    clearResult();
-    updateFilmstrip();
-    updateSource();
-    updateControls();
+function selectFromList(event) {
+    const frame = frames.find(({ id }) => id === Number(event.target.closest("[data-frame]")?.dataset.frame));
+    if (frame) selectSource(frame);
 }
-
-function removeFrame() {
-    if (busy() || !frames[selected]) return;
-    release(frames[selected].thumbnail);
-    frames.splice(selected, 1);
-    selected = Math.max(0, Math.min(selected, frames.length - 1));
-    clearResult();
-    updateFilmstrip();
-    updateSource();
-    updateControls();
-    status(`${frames.length} source frames.`);
+for (const list of [frameList, sourceList]) {
+    list.addEventListener("click", selectFromList);
+    list.addEventListener("keydown", (event) => {
+        if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+        event.preventDefault();
+        moveSelection(["ArrowLeft", "ArrowUp"].includes(event.key) ? -1 : 1);
+        list.querySelector(`[data-frame="${selectedSource?.id}"]`)?.focus();
+    });
+    list.addEventListener("contextmenu", (event) => {
+        const button = event.target.closest("[data-frame]");
+        if (!button || working()) return;
+        event.preventDefault();
+        contextFrame = frames.find(({ id }) => id === Number(button.dataset.frame));
+        openPopup(byId("source-menu"), button);
+        const menu = byId("source-menu");
+        const anchor = button.getBoundingClientRect();
+        const x = event.clientX || anchor.left;
+        const y = event.clientY || anchor.top;
+        menu.style.left = `${Math.min(x, innerWidth - menu.offsetWidth - 4)}px`;
+        menu.style.top = `${Math.min(y, innerHeight - menu.offsetHeight - 4)}px`;
+    });
 }
-
-for (const [button, input] of [["open-files", "files"], ["open-folder", "folder"]]) {
-    byId(button).addEventListener("click", () => byId(input).click());
-    byId(input).addEventListener("change", (event) => {
-        if (!busy() && event.target.files.length) {
-            const files = [...event.target.files];
-            const selectedFiles = input === "folder" ? files.filter((file) => frameExtension.test(file.name)) : files;
-            if (selectedFiles.length) applyFrames(selectedFiles);
-            else status("The selected folder has no supported images.");
-        }
-        event.target.value = "";
+byId("remove-source").addEventListener("click", () => {
+    closePopup(false);
+    if (contextFrame && !working()) removeSources([contextFrame]);
+    byId("source-panel").focus();
+});
+byId("select-all").addEventListener("click", () => {
+    allSelected = !allSelected;
+    renderSelections();
+    updateControls();
+});
+byId("remove-frame").addEventListener("click", () => {
+    if (!working()) removeSources(allSelected ? frames : [selectedSource]);
+});
+byId("previous").addEventListener("click", () => moveSelection(-1));
+byId("next").addEventListener("click", () => moveSelection(1));
+for (const [button, panel] of [["source-panel", "sources"], ["stack-view", "inspector"]]) {
+    byId(button).addEventListener("click", () => {
+        byId(panel).hidden = !byId(panel).hidden;
+        byId(button).setAttribute("aria-pressed", String(!byId(panel).hidden));
+    });
+}
+resultList.addEventListener("click", (event) => {
+    const result = results.find(({ id }) => id === Number(event.target.closest("[data-result]")?.dataset.result));
+    if (result) selectResult(result);
+});
+byId("compare-view").addEventListener("click", () => setCompare(!compare));
+byId("view").addEventListener("click", () => setCompare(false));
+for (const [id, zoom] of [
+    ["zoom-fit", viewer.fit], ["zoom-actual", viewer.zoomActual],
+    ["zoom-out", () => viewer.zoomBy(1 / 1.35)], ["zoom-in", () => viewer.zoomBy(1.35)],
+]) {
+    byId(id).addEventListener("click", () => {
+        zoom();
+        byId("viewer").focus({ preventScroll: true });
     });
 }
 
-viewer.addEventListener("dragover", (event) => {
-    if (!event.dataTransfer.types.includes("Files")) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = busy() ? "none" : "copy";
-    if (!busy()) viewer.classList.add("dragging");
+function openPopup(element, anchor) {
+    closePopup(false);
+    popup = { element, anchor };
+    element.hidden = false;
+    if (element === byId("file-panel")) anchor.setAttribute("aria-expanded", "true");
+    element.querySelector("button")?.focus();
+}
+
+function closePopup(restore) {
+    if (!popup) return;
+    const { element, anchor } = popup;
+    popup = null;
+    element.hidden = true;
+    if (element === byId("file-panel")) anchor.setAttribute("aria-expanded", "false");
+    if (restore) anchor.focus();
+}
+
+byId("file-menu").addEventListener("click", () => {
+    if (popup?.element === byId("file-panel")) closePopup(true);
+    else openPopup(byId("file-panel"), byId("file-menu"));
 });
-viewer.addEventListener("dragleave", (event) => {
-    if (!viewer.contains(event.relatedTarget)) viewer.classList.remove("dragging");
+document.addEventListener("pointerdown", (event) => {
+    if (popup && !popup.element.contains(event.target) && !popup.anchor.contains(event.target)) closePopup(false);
 });
-viewer.addEventListener("drop", (event) => {
-    event.preventDefault();
-    viewer.classList.remove("dragging");
-    if (!busy() && event.dataTransfer.files.length) applyFrames(event.dataTransfer.files);
+document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || discardDialog.open) return;
+    if (popup) closePopup(true);
+    else if (returnFocus) showWorkspace();
 });
 
-byId("example").addEventListener("click", async () => {
-    if (busy()) return;
-    preparing = true;
+function plainFiles(files) {
+    return [...files].map((file) => ({ file, path: file.webkitRelativePath || file.name }));
+}
+
+function importSources(records) {
+    try {
+        applySources(prepareSources(records, frames));
+    } catch (error) {
+        showError(error.message);
+    }
+}
+
+function openFiles() {
+    closePopup(true);
+    byId("files").click();
+}
+byId("open-files").addEventListener("click", openFiles);
+byId("menu-open-files").addEventListener("click", openFiles);
+for (const id of ["files", "folder"]) {
+    byId(id).addEventListener("change", (event) => {
+        const records = plainFiles(event.target.files);
+        event.target.value = "";
+        if (working() || !records.length) return;
+        if (id === "files") importSources(records);
+        else {
+            const supported = records.filter(({ file, path }) => (
+                frameExtension.test(file.name) && !path.split("/").some((part) => part.startsWith("."))
+            ));
+            if (supported.length) importSources(supported);
+            else showError("The selected folder has no supported images.");
+        }
+    });
+}
+
+const dropTarget = byId("viewer");
+dropTarget.addEventListener("dragover", (event) => {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = working() ? "none" : "copy";
+    if (!working()) dropTarget.classList.add("dragging");
+});
+dropTarget.addEventListener("dragleave", (event) => {
+    if (!dropTarget.contains(event.relatedTarget)) dropTarget.classList.remove("dragging");
+});
+dropTarget.addEventListener("drop", (event) => {
+    event.preventDefault();
+    dropTarget.classList.remove("dragging");
+    if (!working() && event.dataTransfer.files.length) importSources(plainFiles(event.dataTransfer.files));
+});
+
+let recentFolders = [];
+const folderHistory = typeof window.showDirectoryPicker === "function"
+    ? openFolderHistory().then(async (database) => {
+        recentFolders = await loadFolders(database);
+        renderHistory();
+        return database;
+    }).catch(() => null)
+    : Promise.resolve(null);
+
+function renderHistory() {
+    byId("recent-folders").replaceChildren(...recentFolders.map((handle) => {
+        const button = makeButton(handle.name);
+        button.addEventListener("click", () => openFolder(handle));
+        return button;
+    }));
+    byId("clear-recent").hidden = recentFolders.length === 0;
+    byId("no-recent").hidden = recentFolders.length > 0;
+}
+
+async function rememberFolder(handle) {
+    const database = await folderHistory;
+    if (!database) return;
+    const same = await Promise.all(recentFolders.map((entry) => entry.isSameEntry(handle)));
+    recentFolders = [handle, ...recentFolders.filter((_, index) => !same[index])].slice(0, 5);
+    await saveFolders(database, recentFolders);
+    renderHistory();
+}
+
+async function openFolder(recent) {
+    if (working()) return;
+    closePopup(true);
+    if (typeof window.showDirectoryPicker !== "function") {
+        byId("folder").click();
+        return;
+    }
+    operation = { type: "import" };
     updateControls();
-    status("Opening sample frames…");
+    try {
+        // A recent handle may require permission again after a browser restart.
+        const handle = recent || await window.showDirectoryPicker({ id: "pancake-sources", mode: "read" });
+        if (recent && await handle.requestPermission({ mode: "read" }) !== "granted") {
+            throw new Error("Permission to read this folder was declined.");
+        }
+        const records = await filesInFolder(handle, (name) => frameExtension.test(name));
+        if (!records.length) throw new Error("The selected folder has no supported images.");
+        if (recent) requestTransition(prepareSources(records, []), true);
+        else applySources(prepareSources(records, frames));
+        await rememberFolder(handle);
+    } catch (error) {
+        if (error.name !== "AbortError") showError(error.message);
+    } finally {
+        operation = null;
+        updateControls();
+    }
+}
+byId("open-folder").addEventListener("click", () => openFolder());
+byId("clear-recent").addEventListener("click", async () => {
+    try {
+        const database = await folderHistory;
+        if (database) await saveFolders(database, []);
+        recentFolders = [];
+        renderHistory();
+        byId("open-folder").focus();
+    } catch (error) {
+        showError(error.message);
+    }
+});
+byId("example").addEventListener("click", async () => {
+    if (working()) return;
+    closePopup(true);
+    operation = { type: "import" };
+    updateControls();
     try {
         const files = await Promise.all(["focus-far.png", "focus-near.png"].map(async (name) => {
             const response = await fetch(new URL(`./examples/${name}`, import.meta.url));
             if (!response.ok) throw new Error("Could not open the sample frames.");
-            return new File([await response.blob()], name, { type: "image/png" });
+            return { file: new File([await response.blob()], name, { type: "image/png", lastModified: 0 }), path: name };
         }));
-        applyFrames(files);
+        importSources(files);
     } catch (error) {
-        status(error.message);
+        showError(error.message);
     } finally {
-        preparing = false;
+        operation = null;
         updateControls();
     }
 });
 
-frameList.addEventListener("click", (event) => {
-    const frame = event.target.closest("[data-index]");
-    if (frame) selectFrame(Number(frame.dataset.index), true);
-});
-frameList.addEventListener("keydown", (event) => {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    event.preventDefault();
-    selectFrame(selected + (event.key === "ArrowLeft" ? -1 : 1), true);
-});
-byId("move-left").addEventListener("click", () => moveFrame(-1));
-byId("move-right").addEventListener("click", () => moveFrame(1));
-byId("remove-frame").addEventListener("click", removeFrame);
+function updateAdvanced() {
+    const method = settings.elements.method.value;
+    byId("advanced-options").hidden = !byId("advanced").checked;
+    byId("kernel-field").hidden = method === "exposure_fusion";
+    byId("pyramid-field").hidden = !["laplacian", "hybrid", "exposure_fusion"].includes(method);
+    byId("scale-field").hidden = !["laplacian", "hybrid"].includes(method);
+    for (const input of byId("advanced-options").querySelectorAll("input")) {
+        input.disabled = byId("advanced-options").hidden || input.parentElement.hidden;
+    }
+}
+settings.addEventListener("change", updateAdvanced);
+updateAdvanced();
 
-for (const [name, button] of Object.entries(viewButtons)) {
-    button.addEventListener("click", () => setView(name));
+function jobStatus(state, progress = {}) {
+    job.state = state;
+    for (const field of ["stage", "completed", "total"]) {
+        job[field] = progress[field] ?? job[field];
+    }
+    status(`${state} · ${job.stage} · ${job.completed} of ${job.total}`);
+    updateControls();
 }
 
 settings.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (!ready || busy() || frames.length < 2) return;
-    const options = {};
-    for (const field of settings.elements) {
-        if (!field.name) continue;
-        if (field.type === "checkbox") options[field.name] = field.checked;
-        else if (field.type === "number") options[field.name] = field.valueAsNumber;
-        else options[field.name] = field.value;
+    if (!ready || working() || frames.length < 2) return;
+    const options = Object.fromEntries(new FormData(settings));
+    // Keep chosen values when the inspector hides a method-specific field.
+    for (const name of ["kernel_size", "pyramid_levels", "scale_factor"]) {
+        const value = settings.elements[name].valueAsNumber;
+        if (Number.isFinite(value)) options[name] = value;
     }
-    job = ++requestId;
-    cancelPending = false;
-    const progress = byId("progress");
-    progress.max = frames.length;
-    progress.value = 0;
-    progress.hidden = false;
-    status("Preparing stack…");
-    updateControls();
-    worker.postMessage({ type: "stack", id: job, settings: options, files: frames.map(({ file }) => file) });
+    options.auto_crop = settings.elements.auto_crop.checked;
+    showError("");
+    job = {
+        id: ++sequence, firstFile: frames[0].file,
+        method: settings.elements.method.selectedOptions[0].textContent,
+        completed: 0, total: frames.length, stage: "Prepare",
+    };
+    jobStatus("Running");
+    worker.postMessage({ type: "stack", id: job.id, settings: options, files: frames.map(({ file }) => file) });
 });
-byId("cancel").addEventListener("click", () => {
-    if (job === null || cancelPending) return;
-    cancelPending = true;
-    status("Cancelling after the current step…");
-    updateControls();
-    worker.postMessage({ type: "cancel", id: job });
-});
-
-const exportFormat = exportSettings.elements.namedItem("format");
-function updateExportOptions() {
-    byId("depth-control").hidden = !["tiff", "png"].includes(exportFormat.value);
-    byId("quality-control").hidden = exportFormat.value !== "jpg";
+for (const [id, type, state] of [
+    ["pause", "pause", "Pausing"], ["resume", "resume", "Resuming"], ["cancel", "cancel", "Cancelling"],
+]) {
+    byId(id).addEventListener("click", () => {
+        if (!job) return;
+        jobStatus(state);
+        worker.postMessage({ type, id: job.id });
+    });
 }
-exportFormat.addEventListener("change", updateExportOptions);
-byId("export").addEventListener("click", () => {
-    updateExportOptions();
-    exportDialog.showModal();
-});
-byId("close-export").addEventListener("click", () => exportDialog.close());
-exportSettings.addEventListener("submit", (event) => {
-    event.preventDefault();
-    if (!resultUrl || busy()) return;
-    const extension = exportFormat.value;
-    const depth = ["tiff", "png"].includes(extension) ? exportSettings.elements.namedItem("depth").value : "8";
-    const quality = exportSettings.elements.namedItem("quality").valueAsNumber;
-    exportDialog.close();
-    exporting = true;
-    status("Encoding result…");
-    updateControls();
-    worker.postMessage({ type: "export", extension, depth, quality });
-});
 
-function finishJob(message) {
-    job = null;
-    cancelPending = false;
-    byId("progress").hidden = true;
+function hasBitDepth(format) {
+    return format === "tiff" || format === "png";
+}
+
+function updateExportFormat(source) {
+    const format = source === "page" ? exportSettings.elements.format.value : byId("output-format").value;
+    const depth = source === "page" ? exportSettings.elements.depth.value : byId("output-depth").value;
+    byId("output-format").value = exportSettings.elements.format.value = format;
+    byId("output-depth").value = exportSettings.elements.depth.value = depth;
+    exportSettings.elements.depth.disabled = !hasBitDepth(format);
+    updateControls();
+}
+
+for (const id of ["output-format", "output-depth"]) {
+    byId(id).addEventListener("change", () => updateExportFormat("inspector"));
+}
+exportSettings.addEventListener("change", () => updateExportFormat("page"));
+
+const pages = ["export", "preferences", "about"];
+function showPage(page, anchor) {
+    closePopup(false);
+    returnFocus = anchor;
+    byId("workspace").hidden = true;
+    for (const name of pages) byId(`${name}-page`).hidden = name !== page;
+    byId(`${page}-page`).querySelector("input, select, button")?.focus();
+}
+function showWorkspace() {
+    for (const name of pages) byId(`${name}-page`).hidden = true;
+    byId("workspace").hidden = false;
+    returnFocus?.focus({ preventScroll: true });
+    returnFocus = null;
+}
+for (const page of pages) {
+    byId(page).addEventListener("click", () => showPage(page, byId(page)));
+}
+for (const id of ["close-export", "preferences-done", "about-done"]) {
+    byId(id).addEventListener("click", showWorkspace);
+}
+
+function startOperation(type, details, message) {
+    if (working() || !selectedResult) return;
+    showError("");
+    operation = { id: ++sequence, type, result: selectedResult };
     status(message);
     updateControls();
+    worker.postMessage({ type, id: operation.id, result: selectedResult.id, ...details });
 }
+exportSettings.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const extension = exportSettings.elements.format.value;
+    const depth = hasBitDepth(extension) ? exportSettings.elements.depth.value : "8";
+    showWorkspace();
+    startOperation("export", { extension, depth }, "Encoding result…");
+});
+byId("batch-export").addEventListener("click", () => startOperation("batch", {}, "Encoding batch…"));
+byId("crop").addEventListener("click", () => startOperation("crop", {}, "Cropping result…"));
 
-function showPreview(bytes) {
-    release(sourceUrl);
-    sourceUrl = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
-    const image = byId("source-image");
-    image.src = sourceUrl;
-    image.hidden = false;
-    byId("source-placeholder").hidden = true;
-}
-
-function showResult({ bytes, width, height }) {
-    release(resultUrl);
-    resultUrl = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
-    byId("result-image").src = resultUrl;
-    byId("result-caption").textContent = `Result · ${width} × ${height}`;
-    setView("result");
-    finishJob(`Stack ready · ${width} × ${height} · WebGPU`);
-}
-
-function downloadResult({ bytes, extension }) {
-    const types = { tiff: "image/tiff", png: "image/png", jpg: "image/jpeg", exr: "image/x-exr" };
+function download(blob, name) {
+    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+    downloadUrl = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    release(downloadUrl);
-    downloadUrl = URL.createObjectURL(new Blob([bytes], { type: types[extension] }));
     link.href = downloadUrl;
-    link.download = `pancake-stack.${extension}`;
+    link.download = name;
     document.body.append(link);
     link.click();
     link.remove();
-    exporting = false;
-    status(`Exported ${link.download}.`);
+    status(`Exported ${name}.`);
+}
+
+byId("save-view").addEventListener("click", async () => {
+    if (working()) return;
+    operation = { type: "viewport" };
     updateControls();
+    try {
+        download(await viewer.saveView(), "Viewport.png");
+    } catch (error) {
+        showError(error.message);
+    } finally {
+        operation = null;
+        updateControls();
+    }
+});
+byId("dismiss").addEventListener("click", () => showError(""));
+
+function completeJob(data) {
+    const entry = {
+        id: job.id, method: job.method, firstFile: job.firstFile, saved: false,
+        picture: makePicture(data, "Stacked result"),
+    };
+    results.push(entry);
+    job = null;
+    renderResults();
+    selectResult(entry);
+    const total = data.total ?? frames.length;
+    status(`Completed · Publish · ${total} of ${total}`);
+}
+
+function completeOperation(data) {
+    const entry = operation.result;
+    operation = null;
+    if (data.type === "cropped") {
+        const previous = entry.picture;
+        entry.picture = makePicture(data, "Stacked result");
+        entry.saved = false;
+        updateUnsavedPrompt();
+        if (selectedResult === entry) selectResult(entry);
+        release(previous);
+        status("Cropped");
+    } else if (data.type === "operation-error") {
+        status("Action failed");
+        showError(data.message);
+    } else {
+        const batch = data.type === "batch";
+        const extension = data.extension;
+        download(batch ? data.blob : new Blob([data.bytes], { type: fileTypes[extension] }),
+            batch ? "Pancake Stacker.zip" : `Pancake Stacker.${extension === "tiff" ? "tif" : extension}`);
+        entry.saved = true;
+        updateUnsavedPrompt();
+    }
+    updateControls();
+}
+
+function setDevice(state, message) {
+    const device = byId("device");
+    device.dataset.state = state;
+    device.textContent = deviceStatus = message;
+    ready = state === "ready";
 }
 
 worker.addEventListener("message", ({ data }) => {
     const { type, id, message } = data;
     switch (type) {
+        case "version":
+            byId("version").textContent = data.version;
+            break;
         case "ready":
-            ready = true;
-            byId("device").dataset.state = "ready";
-            byId("device").textContent = "WebGPU ready";
+            setDevice("ready", "WebGPU");
             byId("device").title = `Maximum device buffer ${Math.floor(data.maxBufferBytes / 1048576)} MiB`;
+            if (!working()) status("Idle");
             updateControls();
             break;
         case "unavailable":
-            byId("device").dataset.state = "unavailable";
-            byId("device").textContent = "WebGPU unavailable";
-            byId("device").title = message;
-            status(message);
+            setDevice("unavailable", "WebGPU unavailable");
+            status(deviceStatus);
+            showError(message);
             updateControls();
             break;
-        case "preview":
-            if (id === previewId) showPreview(data.bytes);
-            break;
-        case "preview-error":
-            if (id === previewId) byId("source-placeholder").textContent = message;
-            break;
-        case "progress":
-            if (id === job) {
-                byId("progress").value = data.completed;
-                if (!cancelPending) status(`Stacked ${data.completed} of ${data.total} frames.`);
+        case "thumbnail": {
+            const frame = frames.find((entry) => entry.id === id);
+            if (frame) {
+                release(frame.thumbnail);
+                frame.thumbnail = makePicture(data, frame.file.name);
+                renderThumbnail(frame);
             }
             break;
+        }
+        case "preview":
+            if (preview?.id === id) {
+                preview.picture = makePicture(data, preview.file.name);
+                viewer.setImage("source", preview.picture);
+                byId("source-placeholder").hidden = true;
+                updateControls();
+            }
+            break;
+        case "preview-error":
+            if (preview?.id === id) {
+                byId("source-placeholder").hidden = true;
+                showError(message);
+            }
+            break;
+        case "progress":
+            if (job?.id === id) jobStatus(job.state, data);
+            break;
+        case "control-error":
+            if (job?.id === id) {
+                jobStatus(data.state);
+                showError(message);
+            }
+            break;
+        case "paused":
+        case "resumed":
+            if (job?.id === id && job.state !== "Cancelling") jobStatus(type === "paused" ? "Paused" : "Running", data);
+            break;
         case "result":
-            if (id === job) showResult(data);
+            if (job?.id === id) completeJob(data);
             break;
         case "cancelled":
-            if (id === job) finishJob("Stack cancelled.");
-            break;
         case "stack-error":
-            if (id === job) finishJob(message);
+            if (job?.id === id) {
+                job = null;
+                status(type === "cancelled" ? "Stack cancelled." : "Stack failed");
+                if (type === "stack-error") showError(message);
+                updateControls();
+            }
             break;
+        case "cropped":
         case "export":
-            downloadResult(data);
-            break;
-        case "export-error":
-            exporting = false;
-            status(message);
-            updateControls();
+        case "batch":
+        case "operation-error":
+            if (operation?.id === id) completeOperation(data);
             break;
     }
 });
 worker.addEventListener("error", (event) => {
-    ready = false;
-    exporting = false;
-    byId("device").dataset.state = "unavailable";
-    byId("device").textContent = "Worker unavailable";
-    finishJob(event.message || "The browser worker could not start.");
+    setDevice("unavailable", "Worker unavailable");
+    operation = null;
+    job = null;
+    status(deviceStatus);
+    showError(event.message || "The browser worker could not start.");
+    updateControls();
 });
 
-const accent = byId("accent");
-const accentKey = "pancake-accent";
-function luminance(colors) {
-    const linear = (value) => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4;
-    const [red, green, blue] = colors.map((value) => linear(value / 255));
-    return .2126 * red + .7152 * green + .0722 * blue;
+const glyphPaths = {
+    folder: "M2 6 V20 H22 V8 H11 L8 5 H3 Z",
+    list: "M2 4 H22 V20 H2 Z M9 4 V20 M12 8 H19 M12 12 H19 M12 16 H19",
+    stack: "M2 7 L12 2 L22 7 L12 12 Z M2 12 L12 17 L22 12 M2 17 L12 22 L22 17",
+    compare: "M2 4 H22 V20 H2 Z M12 4 V20",
+    export: "M11 4 H3 V21 H20 V12 M12 13 L22 3 M15 3 H22 V10",
+    crop: "M6 2 V18 H22 M2 6 H18 V22",
+};
+for (const button of document.querySelectorAll("[data-icon]")) {
+    const icon = document.createElement("canvas");
+    icon.width = icon.height = 48;
+    icon.className = "glyph";
+    icon.setAttribute("aria-hidden", "true");
+    button.prepend(icon);
 }
-function setAccent(value) {
-    const channels = value.slice(1).match(/../g).map((hex) => Number.parseInt(hex, 16));
-    const background = luminance([52, 52, 52]);
-    for (let step = 0; step <= 20; step++) {
-        const adjusted = channels.map((channel) => Math.round(channel + (255 - channel) * step / 20));
-        const lightness = luminance(adjusted);
-        if ((lightness + .05) / (background + .05) >= 4.5) {
-            document.documentElement.style.setProperty("--accent", `rgb(${adjusted.join(", ")})`);
-            document.documentElement.style.setProperty("--on-accent", lightness > .179 ? "black" : "white");
-            return;
-        }
+
+const theme = byId("theme");
+const accent = byId("accent");
+function luminance(channels) {
+    const [red, green, blue] = channels.map((channel) => {
+        const value = channel / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
+
+function applyTheme(preference, hex) {
+    const root = document.documentElement;
+    root.dataset.theme = preference;
+    theme.value = preference;
+    const light = preference === "light";
+    const channels = hex.slice(1).match(/../g).map((value) => Number.parseInt(value, 16));
+    const background = luminance(light ? [233, 233, 233] : [52, 52, 52]);
+    const destination = light ? 0 : 255;
+    for (let step = 0; step <= 255; step++) {
+        const blended = channels.map((channel) => Math.round((channel * (255 - step) + destination * step) / 255));
+        const fill = luminance(blended);
+        const contrast = (Math.max(background, fill) + 0.05) / (Math.min(background, fill) + 0.05);
+        if (contrast < 4.5) continue;
+        root.style.setProperty("--accent", `rgb(${blended.join(", ")})`);
+        root.style.setProperty("--on-accent", fill >= 0.17913 ? "#000" : "#fff");
+        break;
+    }
+    for (const icon of document.querySelectorAll(".glyph")) {
+        const context = icon.getContext("2d", { willReadFrequently: true });
+        if (!context) continue;
+        context.setTransform(2, 0, 0, 2, 0, 0);
+        context.clearRect(0, 0, 24, 24);
+        context.strokeStyle = light ? "#343434" : "#dedede";
+        context.lineWidth = 1.8;
+        context.stroke(new Path2D(glyphPaths[icon.parentElement.dataset.icon]));
     }
 }
-try {
-    const saved = localStorage.getItem(accentKey);
-    if (/^#[\da-f]{6}$/i.test(saved || "")) accent.value = saved;
-} catch { /* The default is usable when browser storage is disabled. */ }
-setAccent(accent.value);
-accent.addEventListener("input", () => {
-    setAccent(accent.value);
+
+function getPreference(key, expression, fallback) {
     try {
-        localStorage.setItem(accentKey, accent.value);
-    } catch { /* The active accent can still be used for this session. */ }
+        const saved = localStorage.getItem(key);
+        if (expression.test(saved || "")) return saved;
+    } catch { /* Browser storage may be disabled. */ }
+    return fallback;
+}
+
+let chosenAccent = getPreference("pancake-accent", /^#[\da-f]{6}$/i, "#ffffff");
+accent.value = chosenAccent;
+applyTheme(getPreference("pancake-theme", /^(light|dark)$/, "dark"), chosenAccent);
+function saveTheme() {
+    applyTheme(theme.value, chosenAccent);
+    try {
+        localStorage.setItem("pancake-accent", chosenAccent);
+        localStorage.setItem("pancake-theme", theme.value);
+    } catch { /* The current workspace still keeps the choices. */ }
+}
+theme.addEventListener("change", saveTheme);
+byId("accent-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const value = accent.value.trim().toLowerCase();
+    const valid = /^#[\da-f]{6}$/.test(value);
+    byId("accent-error").hidden = valid;
+    if (!valid) {
+        byId("accent-error").textContent = "Enter an accent as #RRGGBB.";
+        return;
+    }
+    accent.value = chosenAccent = value;
+    saveTheme();
 });
+
+updateControls();

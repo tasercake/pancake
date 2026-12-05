@@ -9,6 +9,7 @@ import { extname, join, resolve, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { crc32 } from "node:zlib";
 
 const workspace = fileURLToPath(new URL("../", import.meta.url));
 const distribution = join(workspace, "target", "web");
@@ -126,7 +127,32 @@ function tiff16Contents(bytes) {
     return { width, height, samples };
 }
 
-test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeout: 150_000 }, async (t) => {
+function zipContents(archive) {
+    const end = archive.length - 22;
+    assert.equal(archive.readUInt32LE(end), 0x06054b50);
+    const count = archive.readUInt16LE(end + 10);
+    let directory = archive.readUInt32LE(end + 16);
+    const entries = new Map();
+    for (let index = 0; index < count; index++) {
+        assert.equal(archive.readUInt32LE(directory), 0x02014b50);
+        const crc = archive.readUInt32LE(directory + 16);
+        const size = archive.readUInt32LE(directory + 20);
+        const nameLength = archive.readUInt16LE(directory + 28);
+        const local = archive.readUInt32LE(directory + 42);
+        const name = archive.toString("utf8", directory + 46, directory + 46 + nameLength);
+        assert.equal(archive.readUInt32LE(local), 0x04034b50);
+        assert.equal(archive.toString("utf8", local + 30, local + 30 + nameLength), name);
+        const start = local + 30 + nameLength;
+        const bytes = archive.subarray(start, start + size);
+        assert.equal(crc32(bytes), crc);
+        entries.set(name, bytes);
+        directory += 46 + nameLength;
+    }
+    assert.equal(directory, end);
+    return entries;
+}
+
+async function openBrowser(t, setupScript) {
     const profile = await mkdtemp(join(tmpdir(), "pancake-chrome-"));
     const server = await serve();
     const browser = spawn(process.env.PANCAKE_CHROME || "google-chrome", [
@@ -160,6 +186,7 @@ test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeou
     await page("Page.enable");
     await tools.call("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: profile, eventsEnabled: true });
     const origin = `http://127.0.0.1:${server.address().port}`;
+    if (setupScript) await page("Page.addScriptToEvaluateOnNewDocument", { source: setupScript });
     const loaded = tools.event("Page.loadEventFired");
     await page("Page.navigate", { url: origin });
     await loaded;
@@ -190,9 +217,14 @@ test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeou
             check();
         });
         window.id = (name) => document.getElementById(name);
-        until(() => id("device").dataset.state !== "loading");
     `);
-    assert.equal(await evaluate('id("device").dataset.state'), "ready", await evaluate('id("status").textContent') + stderr);
+    return { profile, tools, page, origin, evaluate, failures, network, diagnostics: () => stderr };
+}
+
+test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeout: 150_000 }, async (t) => {
+    const { profile, tools, page, origin, evaluate, failures, network, diagnostics } = await openBrowser(t);
+    await evaluate('until(() => id("device").dataset.state !== "loading")');
+    assert.equal(await evaluate('id("device").dataset.state'), "ready", await evaluate('id("status").textContent') + diagnostics());
     const adapter = await evaluate(`
         (async () => {
             const adapter = await navigator.gpu.requestAdapter({powerPreference: "high-performance"});
@@ -206,8 +238,8 @@ test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeou
     assert.ok(adapter && !adapter.fallback, "Chromium must expose hardware WebGPU");
     t.diagnostic(`WebGPU adapter: ${adapter.vendor} ${adapter.architecture}`);
 
-    await evaluate('id("example").click(); until(() => !id("start").disabled)');
-    assert.equal(await evaluate('Number(id("frame-count").textContent)'), 2);
+    await evaluate('id("file-menu").click(); id("example").click(); until(() => !id("start").disabled)');
+    assert.equal(await evaluate('id("frame-count").textContent'), "2 frames");
     await evaluate('until(() => !id("source-image").hidden).then(() => id("source-image").decode())');
 
     async function stack(method, alignment = "off") {
@@ -219,7 +251,7 @@ test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeou
                 id("start").click();
                 await until(() => id("cancel").hidden);
                 const status = id("status").textContent;
-                if (!status.startsWith("Stack ready")) throw new Error(status);
+                if (!status.startsWith("Completed")) throw new Error(id("error").textContent || status);
                 await id("result-image").decode();
                 return [id("result-image").naturalWidth, id("result-image").naturalHeight];
             })()
@@ -267,20 +299,72 @@ test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeou
         await stack(method, method === "hybrid" ? "translation" : "off");
     }
 
-    await evaluate('id("start").click(); id("cancel").click(); until(() => id("cancel").hidden)');
+    await evaluate('id("start").click(); id("pause").click(); until(() => !id("resume").disabled)');
+    assert.match(await evaluate('id("status").textContent'), /^Paused · /);
+    await evaluate('id("resume").click(); until(() => id("job-controls").hidden)');
+    assert.match(await evaluate('id("status").textContent'), /^Completed · /);
+    await evaluate('id("start").click(); id("pause").click(); until(() => !id("resume").disabled)');
+    await evaluate('id("cancel").click(); until(() => id("job-controls").hidden)');
     assert.equal(await evaluate('id("status").textContent'), "Stack cancelled.");
     await stack("parfait");
 
-    await evaluate('id("compare-view").click(); id("source-image").decode()');
-    assert.equal(await evaluate('id("previews").dataset.view'), "compare");
+    await evaluate('id("result-list").querySelector("button").click()');
+    assert.deepEqual(await exportTiff(), raster, "later stacks and cancellation preserve the first result");
+    await evaluate('id("compare-view").click(); until(() => !id("split").hidden)');
+    assert.equal(await evaluate('id("viewer").dataset.mode'), "compare");
     if (process.env.PANCAKE_WEB_SCREENSHOT) {
+        await page("Emulation.setDeviceMetricsOverride", { width: 1170, height: 730, deviceScaleFactor: 1, mobile: false });
+        await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
         const screenshot = await page("Page.captureScreenshot", { format: "png" });
         await writeFile(process.env.PANCAKE_WEB_SCREENSHOT, Buffer.from(screenshot.data, "base64"));
     }
 
+    const viewportDownload = tools.event("Browser.downloadProgress", (entry) => entry.state === "completed");
+    const [viewerWidth, viewerHeight] = await evaluate(`
+        id("save-view").click();
+        [id("viewer").clientWidth * devicePixelRatio, id("viewer").clientHeight * devicePixelRatio]
+    `);
+    const viewBytes = await readFile(join(profile, (await viewportDownload).guid));
+    assert.equal(viewBytes.toString("ascii", 12, 16), "IHDR");
+    assert.deepEqual([viewBytes.readUInt32BE(16), viewBytes.readUInt32BE(20)], [viewerWidth, viewerHeight]);
+
+    const batchDownload = tools.event("Browser.downloadProgress", (entry) => entry.state === "completed");
+    await evaluate('id("batch-export").click()');
+    const archive = await readFile(join(profile, (await batchDownload).guid));
+    const entries = zipContents(archive);
+    assert.deepEqual([...entries.keys()], ["Pancake Stacker.jpg", "Pancake Stacker.png", "Pancake Stacker.tif"]);
+    assert.deepEqual(tiff16Contents(entries.get("Pancake Stacker.tif")), raster);
+    assert.equal(entries.get("Pancake Stacker.jpg").readUInt16BE(), 0xffd8);
+    assert.equal(entries.get("Pancake Stacker.png").toString("ascii", 12, 16), "IHDR");
+
+    await evaluate(`
+        (async () => {
+            id("new").click();
+            if (id("discard-dialog").open) id("discard").click();
+            const original = await fetch("./examples/focus-far.png").then(response => response.blob());
+            const photo = await createImageBitmap(original);
+            const canvas = document.createElement("canvas");
+            canvas.width = photo.width;
+            canvas.height = photo.height;
+            canvas.getContext("2d", { willReadFrequently: true }).drawImage(photo, 18, 0);
+            const shifted = await new Promise(resolve => canvas.toBlob(resolve));
+            const input = new DataTransfer();
+            input.items.add(new File([original], "a.png", { type: "image/png" }));
+            input.items.add(new File([shifted], "b.png", { type: "image/png" }));
+            id("files").files = input.files;
+            id("files").dispatchEvent(new Event("change"));
+        })()
+    `);
+    const [uncroppedWidth, uncroppedHeight] = await stack("parfait", "translation");
+    assert.ok(await evaluate('!id("crop").disabled'), "registered images offer their exact common crop");
+    await evaluate('id("crop").click(); until(() => !id("cropped").hidden)');
+    const cropped = await exportTiff();
+    assert.ok(cropped.width < uncroppedWidth && cropped.height <= uncroppedHeight, "the TIFF uses the cropped dimensions");
+
     const { root } = await page("DOM.getDocument");
     const { nodeId } = await page("DOM.querySelector", { nodeId: root.nodeId, selector: "#files" });
     async function openFiles(files) {
+        await evaluate('id("new").click(); if (id("discard-dialog").open) id("discard").click()');
         await page("DOM.setFileInputFiles", { nodeId, files });
         await evaluate('until(() => !id("source-image").hidden).then(() => id("source-image").decode())');
     }
@@ -303,4 +387,107 @@ test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeou
     assert.ok(network.filter(({ url }) => url.startsWith("http")).every(({ method, url }) => (
         method === "GET" && url.startsWith(origin + "/")
     )), "browser processing made only local static-file requests");
+});
+
+test("the browser workspace preserves desktop inspection and session controls", { timeout: 40_000 }, async (t) => {
+    const setup = `
+        window.requests = [];
+        window.Worker = class extends EventTarget {
+            constructor() {
+                super();
+                window.reply = (data) => this.dispatchEvent(new MessageEvent("message", { data }));
+                queueMicrotask(() => reply({ type: "ready", maxBufferBytes: 268435456 }));
+            }
+            postMessage(data) { requests.push(data); }
+        };
+    `;
+    const { evaluate, page, failures } = await openBrowser(t, setup);
+    assert.ok(await evaluate(`
+        [...document.querySelectorAll(".glyph")].every(icon => {
+            const pixels = icon.getContext("2d").getImageData(0, 0, icon.width, icon.height).data;
+            return pixels.some((value, index) => index % 4 === 3 && value > 0);
+        })
+    `), "the toolbar and filmstrip show the desktop glyphs");
+    assert.deepEqual(await evaluate(`
+        [...document.querySelectorAll(".command-bar button")].map(button => button.textContent.trim())
+    `), ["File", "New", "Open files…", "Stack", "Compare", "Export", "Fit", "1:1", "−", "+", "Settings", "About"]);
+    await evaluate(`
+        id("preferences").click();
+        id("theme").value = "light";
+        id("theme").dispatchEvent(new Event("change"));
+        id("accent").value = "#fff9f0";
+        id("accent-apply").click();
+        id("preferences-done").click();
+    `);
+    assert.equal(await evaluate("document.documentElement.dataset.theme"), "light");
+    assert.equal(await evaluate('localStorage.getItem("pancake-accent")'), "#fff9f0");
+
+    await evaluate(`
+        id("file-menu").click(); id("example").click();
+        until(() => !id("start").disabled)
+    `);
+    assert.equal(await evaluate('id("frame-count").textContent'), "2 frames");
+    await evaluate(`
+        window.sample = fetch("./examples/focus-far.png").then(response => response.arrayBuffer());
+        window.picture = async (type, request, geometry) => reply({
+            type, id: request.id, bytes: new Uint8Array(await sample), geometry,
+        });
+        window.geometry = { width: 960, height: 640, baseWidth: 960, baseHeight: 640, x: 0, y: 0, cropBytes: 0 };
+        picture("preview", requests.find(request => request.type === "preview"), geometry);
+    `);
+    await evaluate('until(() => !id("zoom-actual").disabled)');
+    await evaluate('id("zoom-actual").click()');
+    assert.equal(await evaluate('Number(id("source-image").style.width.replace("px", ""))'), 960);
+
+    for (const method of ["parfait", "hybrid"]) {
+        await evaluate(`
+            (async () => {
+                id("settings").elements.method.value = ${JSON.stringify(method)};
+                id("start").click();
+                const start = requests.findLast(request => request.type === "stack");
+                id("pause").click();
+                reply({ type: "paused", id: start.id, stage: "Fuse", completed: 1, total: 2 });
+                if (id("resume").disabled) throw new Error("Pause must be acknowledged before resume.");
+                id("resume").click();
+                await picture("result", start, { ...geometry, cropBytes: 2400 });
+            })()
+        `);
+        await evaluate('until(() => !id("export").disabled)');
+    }
+    assert.deepEqual(await evaluate('requests.filter(request => ["pause", "resume"].includes(request.type)).map(request => request.type)'),
+        ["pause", "resume", "pause", "resume"]);
+    assert.deepEqual(await evaluate('[...id("result-list").querySelectorAll("button")].map(button => button.textContent)'),
+        ["Parfait", "Hybrid"]);
+    await evaluate(`
+        id("result-list").querySelector("button").click();
+        id("compare-view").click();
+        picture("preview", requests.findLast(request => request.type === "preview"), geometry);
+    `);
+    await evaluate('until(() => !id("split").hidden)');
+    await evaluate(`
+        id("split").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    `);
+    assert.ok(await evaluate('Number(id("split").getAttribute("aria-valuenow")) > 50'));
+    await evaluate(`
+        id("crop").click();
+        const request = requests.findLast(entry => entry.type === "crop");
+        picture("cropped", request, { ...geometry, width: 900, height: 580, x: 30, y: 30 });
+    `);
+    await evaluate('until(() => !id("cropped").hidden)');
+
+    await evaluate(`
+        id("new").click();
+        if (!id("discard-dialog").open) throw new Error("New must protect an unsaved result.");
+        id("keep-working").click();
+        if (id("discard-dialog").open) throw new Error("Keep working must dismiss the confirmation.");
+        id("new").click();
+        id("discard").click();
+    `);
+    assert.equal(await evaluate('id("result-list").childElementCount'), 0);
+    assert.equal(await evaluate('id("frame-count").textContent'), "0 frames");
+    assert.ok(await evaluate('requests.some(request => request.type === "clear")'));
+
+    await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 720, deviceScaleFactor: 1, mobile: true });
+    assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth"), "phone layout fits the viewport");
+    assert.deepEqual(failures, []);
 });
