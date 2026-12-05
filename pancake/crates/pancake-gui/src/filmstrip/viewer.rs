@@ -41,15 +41,7 @@ impl SourceViewer {
         path: &Path,
         size: [u32; 2],
     ) -> Result<(), Box<dyn Error>> {
-        let hover = window.get_property("hover-preview")?;
-        let preview = if showing(window, "selected-source", index) {
-            window.get_property("source-preview")?
-        } else if matches!(&hover, Value::Struct(photo) if photo.get_field("index") == Some(&index.into()))
-        {
-            hover
-        } else {
-            Preview::default().into_source()
-        };
+        let preview = pancake_workspace::presentation::preview_for_source(window, index)?;
         self.hover(window, -1, &[], size)?;
         window.set_property("source-preview-failed", false.into())?;
         window.set_property("source-preview", preview)?;

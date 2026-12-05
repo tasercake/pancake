@@ -377,6 +377,8 @@ component DeskChoice inherits Rectangle {
                 VerticalLayout {
                     padding: 4px;
                     spacing: 4px;
+                    accessible-role: groupbox;
+                    accessible-label: "Choices";
                     for option[index] in root.model: ViewCommand {
                         height: 30px;
                         horizontal-stretch: 1;
@@ -862,9 +864,10 @@ component ViewCanvas inherits Rectangle {
 
     clip: true;
     background: Desk.matte;
-    accessible-role: image;
+    accessible-role: groupbox;
     accessible-id: "viewer";
-    accessible-label: "Image viewer";
+    accessible-label: !root.has-image ? "Image viewer" : root.comparing ? "Image viewer, comparison"
+        : root.selected-source >= 0 ? "Image viewer, source preview" : "Image viewer, stack preview";
     accessible-description:
         "{\"has_image\":\{root.has-image ? "true" : "false"},"
         + "\"zoom\":\{root.zoom},\"center\":[\{root.center-x},\{root.center-y}],"
@@ -1040,8 +1043,8 @@ component ViewCanvas inherits Rectangle {
 export component Workspace inherits Window {
     title: "Pancake Stacker";
     icon: app-icon;
-    min-width: 850px;
-    min-height: 600px;
+    min-width: root.browser-host ? 350px : 850px;
+    min-height: root.browser-host ? 640px : 600px;
     preferred-width: 1170px;
     preferred-height: 730px;
     background: Desk.frame;
@@ -1054,6 +1057,13 @@ export component Workspace inherits Window {
     in property <bool> lightroom-installed;
     callback install-lightroom();
     in property <bool> native-menu-bar: true;
+    in property <bool> browser-host;
+    private property <bool> compact: root.browser-host && root.width < 850px;
+    in property <bool> compute-ready: true;
+    in property <bool> retry-device-available;
+    callback retry-device();
+    callback open-source-notices();
+    in property <bool> host-busy;
     in-out property <int> theme-index: 1;
     in-out property <string> accent-value: "#ffffff";
     in property <color> accent-surface: #ffffff;
@@ -1175,6 +1185,7 @@ export component Workspace inherits Window {
     callback select-result-view(int);
     callback render-wiggle();
     callback import-files();
+    callback import-samples();
     callback file-menu();
     callback open-recent(int);
     callback clear-recent();
@@ -1198,14 +1209,15 @@ export component Workspace inherits Window {
     callback export-save(int, int);
 
     property <[string]> themes: ["Light", "Dark"];
-    property <[string]> devices: ["Automatic", "CPU", "GPU"];
+    property <[string]> devices: root.browser-host ? ["WebGPU"] : ["Automatic", "CPU", "GPU"];
     property <[string]> methods: SharedUi.method-labels;
     property <[string]> method-ids: SharedUi.method-ids;
     in-out property <string> page: "workspace";
     property <bool> sidebar-visible: false;
     property <bool> advanced-visible: false;
     private property <WorkspaceActions> actions: WorkspacePolicy.command-state(
-        root.frames.length, root.selection-count, root.selected-result >= 0, root.running, root.live-mode != "");
+        root.frames.length, root.selection-count, root.selected-result >= 0,
+        root.running || root.host-busy, root.live-mode != "");
     in-out property <bool> compare: false;
     property <bool> all-selected: root.frames.length > 0 && root.selection-count == root.frames.length;
     property <int> export-format-index: SharedUi.default-format;
@@ -1228,6 +1240,15 @@ export component Workspace inherits Window {
         Desk.accent = root.accent-surface;
         Desk.on-accent = root.accent-ink;
         Palette.color-scheme = Desk.dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    public function dismiss-active() -> bool {
+        if root.prompt != "" { root.cancel-transition(); return true; }
+        if root.error-message != "" { root.error-message = ""; return true; }
+        if root.context-index >= 0 { root.context-index = -1; return true; }
+        if root.file-open { root.file-open = false; return true; }
+        if root.page != "workspace" { root.page = "workspace"; return true; }
+        return false;
     }
 
     init => {
@@ -1283,12 +1304,15 @@ export component Workspace inherits Window {
     VerticalLayout {
         if root.page == "workspace": VerticalLayout {
             Rectangle {
-                height: 46px;
+                height: root.compact ? 85px : 46px;
                 background: Desk.toolbar;
                 Rule { width: parent.width; y: parent.height - 1px; }
                 HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
+                    width: root.compact ? parent.width : parent.width - right-commands.width;
+                    height: 46px;
+                    alignment: start;
+                    padding-left: root.compact ? 4px : 10px;
+                    padding-right: root.compact ? 4px : 0px;
                     padding-top: 7px;
                     padding-bottom: 8px;
                     spacing: 4px;
@@ -1307,7 +1331,8 @@ export component Workspace inherits Window {
                         clicked => { root.new-request(); }
                     }
                     ViewCommand {
-                        text: SharedUi.text-open-files;
+                        text: root.compact ? "Open" : SharedUi.text-open-files;
+                        accessible-label: SharedUi.text-open-files;
                         glyph: Glyph.folder;
                         flat: true;
                         accessible-id: "import.files";
@@ -1316,7 +1341,8 @@ export component Workspace inherits Window {
                     }
                     Rectangle { width: 1px; background: Desk.divider; }
                     ViewCommand {
-                        text: SharedUi.text-compare;
+                        text: root.compact ? "" : SharedUi.text-compare;
+                        accessible-label: SharedUi.text-compare;
                         flat: true;
                         glyph: Glyph.compare;
                         checkable: true;
@@ -1336,7 +1362,18 @@ export component Workspace inherits Window {
                         enabled: root.actions.export;
                         clicked => { root.page = "export"; }
                     }
-                    Rectangle { horizontal-stretch: 1; }
+                }
+                right-commands := HorizontalLayout {
+                    x: root.compact ? 0px : parent.width - self.width;
+                    y: root.compact ? 39px : 0px;
+                    width: root.compact ? parent.width : self.preferred-width;
+                    height: 46px;
+                    alignment: root.compact ? start : end;
+                    padding-left: root.compact ? 4px : 0px;
+                    padding-right: root.compact ? 4px : 10px;
+                    padding-top: 7px;
+                    padding-bottom: 8px;
+                    spacing: 4px;
                     ViewCommand {
                         text: SharedUi.text-fit;
                         accessible-id: "viewer.fit";
@@ -1429,7 +1466,12 @@ export component Workspace inherits Window {
                             accessible-id: "import.folder";
                             clicked => { root.file-open = false; root.import-folder(); }
                         }
-                        ViewCommand { text: "Close menu"; clicked => { root.file-open = false; } }
+                        ViewCommand { text: root.compact ? "Close" : "Close menu"; clicked => { root.file-open = false; } }
+                    }
+                    if root.browser-host: ViewCommand {
+                        text: "Open sample frames";
+                        accessible-id: "import.samples";
+                        clicked => { root.file-open = false; root.import-samples(); }
                     }
                     SectionLabel { text: "Recent folders"; accessible-id: "recent.open"; }
                     if root.recent-folders.length == 0: ViewCommand {
@@ -1440,6 +1482,7 @@ export component Workspace inherits Window {
                     for title[index] in root.recent-folders: ViewCommand {
                         text: title;
                         flat: true;
+                        accessible-id: "recent.folder.\{index}";
                         clicked => { root.file-open = false; root.open-recent(index); }
                     }
                     if root.recent-folders.length > 0: ViewCommand {
@@ -1453,7 +1496,7 @@ export component Workspace inherits Window {
                 alignment: start;
                 padding: 8px;
                 spacing: 8px;
-                ViewCommand {
+                if !root.browser-host: ViewCommand {
                     text: "Reveal source";
                     accessible-id: "frames.reveal";
                     clicked => { root.reveal-source(root.context-index); root.context-index = -1; }
@@ -1464,10 +1507,15 @@ export component Workspace inherits Window {
                     clicked => { root.remove-sources(root.context-index); root.context-index = -1; }
                 }
             }
-            HorizontalLayout {
+            work-area := Rectangle {
                 vertical-stretch: 1;
+                property <length> source-width: root.sidebar-visible
+                    ? (root.compact ? 180px : SharedUi.source-panel-width * 1px) : 0px;
+                property <length> inspector-width: root.compact ? self.width : SharedUi.inspector-width * 1px;
+                property <length> viewer-height: root.compact ? self.height * 0.47 : self.height;
                 if root.sidebar-visible: Rectangle {
-                    width: SharedUi.source-panel-width * 1px;
+                    width: work-area.source-width;
+                    height: work-area.viewer-height;
                     background: Desk.pane;
                     accessible-role: groupbox;
                     accessible-label: "Source files";
@@ -1526,9 +1574,16 @@ export component Workspace inherits Window {
                         }
                     }
                 }
-                if root.sidebar-visible: Rectangle { width: 1px; background: Desk.divider; }
+                if root.sidebar-visible: Rectangle {
+                    x: work-area.source-width - 1px;
+                    width: 1px;
+                    height: work-area.viewer-height;
+                    background: Desk.divider;
+                }
                 VerticalLayout {
-                    horizontal-stretch: 1;
+                    x: work-area.source-width;
+                    width: max(0px, work-area.width - self.x - (root.compact ? 0px : work-area.inspector-width + 1px));
+                    height: work-area.viewer-height;
                     Rectangle {
                         vertical-stretch: 1;
                         canvas := ViewCanvas {
@@ -1577,6 +1632,7 @@ export component Workspace inherits Window {
                             padding-right: 12px;
                             spacing: 8px;
                             DeskText {
+                                accessible-id: "viewer.live-caption";
                                 horizontal-stretch: 1;
                                 overflow: elide;
                                 color: Desk.secondary;
@@ -1597,9 +1653,18 @@ export component Workspace inherits Window {
                         }
                     }
                 }
-                Rectangle { width: 1px; background: Desk.divider; }
                 Rectangle {
-                    width: SharedUi.inspector-width * 1px;
+                    x: root.compact ? 0px : parent.width - work-area.inspector-width - 1px;
+                    y: root.compact ? work-area.viewer-height - 1px : 0px;
+                    width: root.compact ? parent.width : 1px;
+                    height: root.compact ? 1px : parent.height;
+                    background: Desk.divider;
+                }
+                Rectangle {
+                    x: root.compact ? 0px : parent.width - work-area.inspector-width;
+                    y: root.compact ? work-area.viewer-height : 0px;
+                    width: work-area.inspector-width;
+                    height: parent.height - self.y;
                     background: Desk.pane;
                     accessible-role: groupbox;
                     accessible-label: "Stack inspector";
@@ -1728,6 +1793,7 @@ export component Workspace inherits Window {
                                     accessible-id: "stack.status";
                                     accessible-label: root.stack-status;
                                     accessible-description: root.stack-details;
+                                    accessible-live-region: polite;
                                     overflow: elide;
                                 }
                                 if root.running: DeskText {
@@ -1746,6 +1812,12 @@ export component Workspace inherits Window {
                                 color: Desk.secondary;
                             }
                             if root.running: Rectangle {
+                                accessible-id: "stack.progress";
+                                accessible-role: progress-indicator;
+                                accessible-label: "Frames blended";
+                                accessible-value: root.frames-blended;
+                                accessible-value-minimum: 0;
+                                accessible-value-maximum: root.frames-total;
                                 height: 4px;
                                 background: Desk.divider;
                                 Rectangle {
@@ -1771,8 +1843,13 @@ export component Workspace inherits Window {
                                 text: SharedUi.text-start-stack;
                                 primary: !root.live-finished;
                                 accessible-id: "stack.start";
-                                enabled: root.actions.start;
+                                enabled: root.actions.start && root.compute-ready;
                                 clicked => { root.stack(); }
+                            }
+                            if root.retry-device-available: ViewCommand {
+                                text: "Retry WebGPU";
+                                accessible-id: "stack.retry-device";
+                                clicked => { root.retry-device(); }
                             }
                             if root.sponsor-available && !root.running && !root.live-finished: ViewCommand {
                                 text: SharedUi.text-sponsor-notice;
@@ -1940,6 +2017,7 @@ export component Workspace inherits Window {
                     width: 205px;
                     accessible-id: "settings.device";
                     accessible-label: "Processing device";
+                    enabled: !root.browser-host;
                     model: root.devices;
                     current-index <=> root.device-index;
                     selected(_) => { root.save-preferences(root.themes[root.theme-index], root.devices[root.device-index]); }
@@ -1991,6 +2069,11 @@ export component Workspace inherits Window {
                 accessible-label: "Original Pancake Stacker wordmark";
             }
             DeskText { text: root.app-version; accessible-id: "about.version"; }
+            if root.browser-host: ViewCommand {
+                text: "Source and licenses";
+                accessible-id: "about.source";
+                clicked => { root.open-source-notices(); }
+            }
             DeskText { text: "Focus stacking and exposure fusion"; font-family: Desk.action-face; }
             HorizontalLayout {
                 alignment: start;
@@ -2007,7 +2090,7 @@ export component Workspace inherits Window {
     if root.sponsor-open: Rectangle { background: #0008; }
 
     sponsor-popup := PopupWindow {
-        width: 460px;
+        width: min(460px, root.width - 24px);
         height: sponsor-content.preferred-height;
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
@@ -2033,6 +2116,8 @@ export component Workspace inherits Window {
                 sponsor-content := VerticalLayout {
                     padding: 16px;
                     spacing: 10px;
+                    accessible-role: groupbox;
+                    accessible-label: SharedUi.sponsor-title;
                     SectionLabel {
                         text: SharedUi.sponsor-title;
                         font-family: Desk.action-face;

@@ -116,6 +116,8 @@ jobs:
         with:
           node-version: "24"
       - name: Verify browser workspace behavior in Chromium
+        env:
+          PANCAKE_CHROME_FLAGS: '["--enable-unsafe-swiftshader","--use-angle=swiftshader"]'
         run: node --test --test-skip-pattern='on a hardware WebGPU adapter' scripts/test-web.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

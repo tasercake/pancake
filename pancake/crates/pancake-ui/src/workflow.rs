@@ -1,10 +1,6 @@
 //! Workspace command availability and transitions.
 
-#[cfg(target_family = "wasm")]
-use wasm_bindgen::prelude::wasm_bindgen;
-
 /// Actions with the same preconditions in either workspace.
-#[cfg_attr(target_family = "wasm", wasm_bindgen)]
 #[derive(Debug)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -28,13 +24,8 @@ pub struct Actions {
 }
 
 /// Resolve shared actions from visible workspace state.
-#[cfg_attr(target_family = "wasm", wasm_bindgen)]
 #[must_use]
-#[expect(
-    clippy::missing_const_for_fn,
-    reason = "This signature is also exposed through wasm-bindgen"
-)]
-pub fn actions(
+pub const fn actions(
     sources: usize,
     selection: usize,
     has_result: bool,
@@ -56,13 +47,8 @@ pub fn actions(
 }
 
 /// Whether the user's choice needs explicit confirmation before replacing state.
-#[cfg_attr(target_family = "wasm", wasm_bindgen)]
 #[must_use]
-#[expect(
-    clippy::missing_const_for_fn,
-    reason = "This signature is also exposed through wasm-bindgen"
-)]
-pub fn confirmation(has_sources: bool, unsaved: bool, replacing: bool) -> bool {
+pub const fn confirmation(has_sources: bool, unsaved: bool, replacing: bool) -> bool {
     unsaved || (replacing && has_sources)
 }
 
@@ -115,31 +101,7 @@ pub const fn live_action(mode: LiveMode, has_frame: bool, finished: bool) -> Liv
     }
 }
 
-/// Adapt the stable live-view binding values to the browser's event handlers.
-/// # Errors
-/// Returns an unknown mode from the browser.
-#[cfg(target_family = "wasm")]
-#[wasm_bindgen(js_name = live_action)]
-pub fn live_action_web(
-    mode: &str,
-    has_frame: bool,
-    finished: bool,
-) -> Result<String, &'static str> {
-    let mode = [LiveMode::Follow, LiveMode::Hold, LiveMode::Inspect]
-        .into_iter()
-        .find(|value| value.name() == mode)
-        .ok_or("Unknown live view mode.")?;
-    Ok(match live_action(mode, has_frame, finished) {
-        LiveAction::Wait => "wait",
-        LiveAction::Hold => "hold",
-        LiveAction::Follow => "follow",
-        LiveAction::Finish => "finish",
-    }
-    .into())
-}
-
 /// Format elapsed wall time for a progress display updated by job events.
-#[cfg_attr(target_family = "wasm", wasm_bindgen)]
 #[must_use]
 pub fn elapsed_label(seconds: u32) -> String {
     let minutes = seconds / 60;
@@ -150,7 +112,6 @@ pub fn elapsed_label(seconds: u32) -> String {
 /// Validate an unsigned integer field, including fields hidden by the chosen method.
 /// # Errors
 /// Returns an invalid number or one outside the supplied bounds.
-#[cfg_attr(target_family = "wasm", wasm_bindgen)]
 pub fn integer(value: &str, label: &str, min: u32, max: u32) -> Result<u32, String> {
     value
         .parse::<u32>()
@@ -162,7 +123,6 @@ pub fn integer(value: &str, label: &str, min: u32, max: u32) -> Result<u32, Stri
 /// Advance an opted-in sponsor count, returning zero on the prompting stack.
 /// # Errors
 /// Returns an invalid persisted count.
-#[cfg_attr(target_family = "wasm", wasm_bindgen)]
 pub fn sponsor_next(state: &str, threshold: u8) -> Result<u8, &'static str> {
     let completed = state
         .parse::<u8>()

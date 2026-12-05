@@ -1,0 +1,174 @@
+import init, { BrowserView, sponsor_completion } from "./slint-workspace.js";
+import contract from "./workspace.json" with { type: "json" };
+import { mountAccessibility } from "./slint-accessibility.js";
+import { mountFiles } from "./slint-files.js";
+
+const status = document.getElementById("status");
+const workspace = document.getElementById("workspace");
+const sponsorKey = `pancake-prompt:${contract.sponsor.id}`;
+const sponsorOptOut = `${sponsorKey}:opt-out`;
+const emptyBytes = new Uint8Array();
+
+function preference(key) {
+    try { return localStorage.getItem(key) || ""; }
+    catch { return ""; }
+}
+
+function diagnostic(error) {
+    return error instanceof Error ? error.message : String(error);
+}
+
+async function open() {
+    try {
+        await init();
+        let view;
+        let unsaved = false;
+        let publication = null;
+        let downloadUrl;
+        const pending = [];
+        const receive = (event, bytes = emptyBytes) => {
+            if (view) return view.receive(JSON.stringify(event), bytes);
+            pending.push([event, bytes]);
+            return false;
+        };
+        const files = mountFiles(workspace, receive);
+        const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+
+        const finish = (current, error, saved = false, message = "") => {
+            if (publication !== current) return;
+            publication = null;
+            if (error && error.name !== "AbortError") {
+                receive({ type: "operation-error", id: current.id, message: diagnostic(error) });
+            } else {
+                receive({
+                    type: "published", id: current.id, saved,
+                    message: error ? "Export cancelled." : message,
+                });
+            }
+        };
+
+        async function exportStack(command) {
+            publication = command;
+            try {
+                const destination = await files.chooseDestination(command.name, command.originals);
+                if (publication !== command) return;
+                command.destination = destination;
+                const { id, result, extension, depth } = command;
+                worker.postMessage({ type: "export", id, result, extension, depth });
+            } catch (error) {
+                finish(command, error);
+            }
+        }
+
+        async function publishFile(current, bytes) {
+            const format = contract.formats.find(({ id }) => id === current.extension);
+            const blob = new Blob([bytes], { type: format?.mime || "application/octet-stream" });
+            try {
+                if (current.destination) {
+                    const writer = await current.destination.createWritable();
+                    try {
+                        await writer.write(blob);
+                        await writer.close();
+                    } catch (error) {
+                        await writer.abort().catch(() => {});
+                        throw error;
+                    }
+                    finish(current, null, true, `Exported ${current.destination.name || current.name}.`);
+                } else {
+                    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+                    downloadUrl = URL.createObjectURL(blob);
+                    const link = Object.assign(document.createElement("a"), { href: downloadUrl, download: current.name });
+                    document.body.append(link);
+                    link.click();
+                    link.remove();
+                    finish(current, null, false, `Download requested for ${current.name}.`);
+                }
+            } catch (error) {
+                finish(current, error);
+            }
+        }
+
+        function trackSponsor() {
+            const record = () => {
+                if (localStorage.getItem(sponsorOptOut) !== null) return;
+                const next = sponsor_completion(localStorage.getItem(sponsorKey) ?? "0");
+                localStorage.setItem(sponsorKey, String(next));
+                if (next === 0) receive({ type: "show-sponsor" });
+            };
+            void Promise.resolve().then(() => navigator.locks
+                ? navigator.locks.request(sponsorKey, record) : record()).catch(() => {});
+        }
+
+        function dispatch(serialized) {
+            const command = JSON.parse(serialized);
+            switch (command.type) {
+                case "open-files": void files.openFiles(); break;
+                case "open-folder": void files.openFolder(command.recent); break;
+                case "open-samples": void files.samples(); break;
+                case "retain-files": files.retain(command.ids); break;
+                case "clear-recent": void files.clearHistory(); break;
+                case "open-source-notices": window.open("./source.html", "_blank", "noopener,noreferrer"); break;
+                case "export": void exportStack(command); break;
+                case "unsaved": unsaved = command.value; break;
+                case "stack-completed": trackSponsor(); break;
+                case "sponsor-action":
+                    if (command.optOut) localStorage.setItem(sponsorOptOut, "true");
+                    if (command.link) window.open(contract.sponsor.url, "_blank", "noopener,noreferrer");
+                    break;
+                case "store-theme": localStorage.setItem("pancake-theme", command.value); break;
+                case "store-accent": localStorage.setItem("pancake-accent", command.value); break;
+                case "thumbnail":
+                case "preview":
+                    worker.postMessage({ ...command, file: files.file(command.file) });
+                    break;
+                case "warm-previews":
+                    worker.postMessage({
+                        ...command,
+                        requests: command.requests.map((preview) => ({ ...preview, file: files.file(preview.file) })),
+                    });
+                    break;
+                case "stack": worker.postMessage({ ...command, files: command.files.map(files.file) }); break;
+                default: worker.postMessage(command);
+            }
+        }
+
+        worker.addEventListener("message", ({ data: { bytes, ...event } }) => {
+            if (event.type === "export") {
+                if (publication?.id === event.id) void publishFile(publication, bytes);
+            } else {
+                if (event.type === "operation-error" && publication?.id === event.id) publication = null;
+                receive(event, bytes);
+            }
+        });
+        worker.addEventListener("error", (event) => {
+            publication = null;
+            receive({ type: "unavailable", message: event.message || "The browser worker is unavailable." });
+        });
+        window.addEventListener("beforeunload", (event) => {
+            if (unsaved) {
+                event.preventDefault();
+                event.returnValue = "";
+            }
+        });
+        const publish = mountAccessibility(document.getElementById("accessibility"),
+            (node, action, value) => view?.accessibility_action(node, action, value),
+            (key) => view?.accessibility_key(key));
+        view = await BrowserView.open(publish, dispatch, preference("pancake-theme"), preference("pancake-accent"));
+        document.getElementById("canvas").tabIndex = -1;
+        const fit = () => view.resize(workspace.clientWidth, workspace.clientHeight);
+        const layout = new ResizeObserver(fit);
+        layout.observe(workspace);
+        fit();
+        for (const [event, bytes] of pending) receive(event, bytes);
+        pending.length = 0;
+        status.hidden = true;
+        workspace.inert = false;
+        return view;
+    } catch (error) {
+        status.textContent = String(error);
+        throw error;
+    }
+}
+
+// Keep the Slint window alive while its browser event loop is installed.
+export const view = await open();

@@ -46,8 +46,16 @@ class HeadlessDependenciesTests(unittest.TestCase):
         for target, native in panels.items():
             with self.subTest(target=target):
                 names = package_names("pancake-gui", target)
-                self.assertTrue({"pancake", "slint", "slint-interpreter"} <= names)
+                self.assertTrue({"pancake", "pancake-workspace", "slint", "slint-interpreter"} <= names)
                 self.assertEqual(names & {"atk", "gdkx11", "gtk", "rfd", "x11", "x11rb"}, native)
+
+    def test_browser_uses_the_shared_renderer_and_keeps_the_worker_headless(self):
+        target = "wasm32-unknown-unknown"
+        names = package_names("pancake-workspace", target)
+        self.assertTrue({"pancake-ui", "slint", "slint-interpreter", "i-slint-renderer-femtovg"} <= names)
+        worker = package_names("pancake-web", target)
+        self.assertFalse({name for name in worker
+                          if name in WINDOW_DEPENDENCIES or name.startswith(WINDOW_PREFIXES)})
 
 
 if __name__ == "__main__":

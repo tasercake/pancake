@@ -30,8 +30,9 @@ class ReleaseWebTests(unittest.TestCase):
         self.git(self.checkout, "push", "--quiet", "origin", "main")
         self.site.mkdir()
         for name in (
-            "index.html", "app.js", "style.css", "viewer.js", "local-files.js", "source-previews.js", "workspace.json",
-            "worker.js", "wiggle-worker.js", "engine.js", "engine_bg.wasm", "ui.js", "ui_bg.wasm",
+            "index.html", "slint.css", "slint-host.js", "slint-files.js", "slint-accessibility.js",
+            "slint-workspace.js", "slint-workspace_bg.wasm", "local-files.js", "workspace.json",
+            "worker.js", "wiggle-worker.js", "engine.js", "engine_bg.wasm",
             "LICENSE.txt", "RAWLER-LICENSE.txt", "OCTICONS-LICENSE.txt", "source.html", "dependency-notices.zip",
             "fonts/IBMPlexMono-OFL.txt", "fonts/SpaceGrotesk-OFL.txt",
         ):
@@ -117,7 +118,8 @@ class ReleaseWebTests(unittest.TestCase):
         self.assertEqual(self.git(self.origin, "branch", "--list", "pancake-web-release"), "")
 
     def test_incomplete_workspace_contract_cannot_be_published(self):
-        for name in ("workspace.json", "wiggle-worker.js", "ui.js", "ui_bg.wasm"):
+        for name in ("workspace.json", "wiggle-worker.js", "slint-accessibility.js",
+                     "slint-workspace.js", "slint-workspace_bg.wasm"):
             with self.subTest(name=name):
                 path = self.site / name
                 path.unlink(missing_ok=True)

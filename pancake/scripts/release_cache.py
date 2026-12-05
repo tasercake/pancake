@@ -12,7 +12,7 @@ GRAPH = (
     VENDOR, ".gitattributes", "pancake/.gitattributes", "pancake/Cargo.lock",
     "pancake/Cargo.toml", "pancake/.cargo", "pancake/rust-toolchain.toml",
     "pancake/crates/pancake-cli/Cargo.toml", "pancake/crates/pancake-gui/Cargo.toml",
-    "pancake/crates/pancake-ui/Cargo.toml",
+    "pancake/crates/pancake-ui/Cargo.toml", "pancake/crates/pancake-workspace/Cargo.toml",
     "bokehforge/notices/llvm/manifest.json", "pancake/scripts/ci-linux-native-deps.sh",
     "pancake/scripts/macos-release-linker.sh", "pancake/scripts/package_macos.py",
 )

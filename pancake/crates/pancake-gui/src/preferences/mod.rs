@@ -113,18 +113,17 @@ impl Accent {
         self.0.hex()
     }
 
+    /// Return the shared color choice for the workspace.
+    #[must_use]
+    pub const fn requested(self) -> pancake_ui::Accent {
+        self.0
+    }
+
     /// Resolve the shared accent against the current theme's field.
     /// # Errors
     /// Returns missing or invalid control colors in the bundled contract.
     pub fn presentation(self, theme: Theme) -> Result<([u8; 3], [u8; 3]), Box<dyn Error>> {
-        let contract = crate::contract::load()?;
-        let [dark, light] = contract
-            .palette
-            .get("field")
-            .ok_or("Missing workspace field color.")?;
-        let is_dark = theme == Theme::Dark;
-        let field = pancake_ui::Accent::parse(if is_dark { dark } else { light })?;
-        Ok(self.0.presentation(field, is_dark))
+        pancake_workspace::presentation::accent_colors(theme == Theme::Dark, self.0)
     }
 }
 

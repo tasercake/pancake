@@ -9,26 +9,9 @@ use pancake::preview::{Quality, Raster};
 use pancake::runtime::SelectedRuntime;
 use slint::wgpu_30::wgpu;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
-use slint_interpreter::{ComponentInstance, Struct, Value};
+use slint_interpreter::Value;
 
-/// Read the viewer extent measured by Slint in physical pixels.
-/// # Errors
-/// Returns an unavailable workspace binding or nonnumeric dimension.
-pub(super) fn viewport(window: &ComponentInstance) -> Result<[u32; 2], String> {
-    let Value::Struct(size) = window
-        .get_property("preview-viewport")
-        .map_err(|error| error.to_string())?
-    else {
-        return Err("The preview viewport is unavailable.".into());
-    };
-    let axis = |name| {
-        size.get_field(name)
-            .cloned()
-            .and_then(|value| u32::try_from(value).ok())
-            .ok_or_else(|| format!("The preview viewport {name} is unavailable."))
-    };
-    Ok([axis("width")?, axis("height")?])
-}
+pub(super) use pancake_workspace::presentation::viewport;
 
 /// A raster covers each physical axis up to the original's resolution.
 pub(super) fn covers(
@@ -89,14 +72,7 @@ impl Preview {
 
     /// Publish a raster or a definitive thumbnail decode failure.
     pub(super) fn into_source_state(self, index: i32, failed: bool) -> Value {
-        let fields = [
-            ("failed".into(), failed.into()),
-            ("picture".into(), self.picture.into()),
-            ("width".into(), self.width.into()),
-            ("height".into(), self.height.into()),
-            ("index".into(), index.into()),
-        ];
-        Value::Struct(fields.into_iter().collect::<Struct>())
+        pancake_workspace::presentation::photo(self.picture, self.width, self.height, index, failed)
     }
 }
 

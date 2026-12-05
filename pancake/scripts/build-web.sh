@@ -14,16 +14,21 @@ fi
 build="$root/target"
 bindings="$build/wasm32-unknown-unknown/browser-bindings"
 distribution="$build/web"
-cargo build --locked --release -p pancake-web -p pancake-ui --target wasm32-unknown-unknown --target-dir "$build"
+cargo build --locked --release -p pancake-web -p pancake-workspace --target wasm32-unknown-unknown --target-dir "$build"
 # Strip debug names to fit the 25 MiB Cloudflare Pages asset limit.
 wasm-bindgen --target web --no-typescript --remove-name-section --out-name engine --out-dir "$bindings" \
     "$build/wasm32-unknown-unknown/release/pancake_web.wasm"
-wasm-bindgen --target web --no-typescript --remove-name-section --out-name ui --out-dir "$bindings" \
-    "$build/wasm32-unknown-unknown/release/pancake_ui.wasm"
+wasm-bindgen --target web --no-typescript --remove-name-section --out-name slint-workspace --out-dir "$bindings" \
+    "$build/wasm32-unknown-unknown/release/pancake_workspace.wasm"
 
 mkdir -p "$distribution/fonts" "$distribution/examples"
-install -m 644 "$bindings"/{engine.js,engine_bg.wasm,ui.js,ui_bg.wasm} "$distribution/"
-install -m 644 crates/pancake-web/site/{index.html,app.js,worker.js,wiggle-worker.js,style.css,viewer.js,source-previews.js,local-files.js} "$distribution/"
+for obsolete in app.js style.css viewer.js source-previews.js ui.js ui_bg.wasm slint.html; do
+    if [[ -f "$distribution/$obsolete" ]]; then rm -- "$distribution/$obsolete"; fi
+done
+install -m 644 "$bindings"/{engine.js,engine_bg.wasm} "$distribution/"
+install -m 644 "$bindings"/{slint-workspace.js,slint-workspace_bg.wasm} "$distribution/"
+install -m 644 crates/pancake-web/site/{index.html,slint.css,slint-host.js,slint-files.js,slint-accessibility.js} "$distribution/"
+install -m 644 crates/pancake-web/site/{worker.js,wiggle-worker.js,local-files.js} "$distribution/"
 install -m 644 workspace.json "$distribution/"
 install -m 644 crates/pancake-gui/assets/fonts/*.ttf "$distribution/fonts/"
 install -m 644 ../bokehforge/src/bokehforge/review/static/fonts/*-OFL.txt "$distribution/fonts/"

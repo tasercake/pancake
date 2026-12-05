@@ -1,0 +1,811 @@
+//! Presentation and retention of worker-owned stacks.
+
+use std::time::Duration;
+
+use js_sys::Function;
+use pancake::config::{BitDepth, DevicePreference};
+use serde::Deserialize;
+use serde_json::{Value as Json, json};
+use slint::{Image, SharedString};
+use slint_interpreter::{ComponentInstance, Value};
+use web_time::Instant;
+
+use super::super::previews::{Picture, Sample, rgba};
+use super::super::send;
+use super::Source;
+use crate::contract;
+use crate::live::{Frame, LiveView, Navigation, PreviousView};
+use crate::presentation::{self as view, Geometry, UiResult, text, value, viewport};
+
+/// A generation admitted by the shared job engine.
+#[derive(Debug)]
+struct Generation {
+    /// Identity announced by the browser worker.
+    id: u32,
+    /// Method ID from the shared inspector.
+    method: String,
+    /// Display name of the selected method.
+    label: SharedString,
+    /// Local file handles in processing order.
+    originals: Vec<u32>,
+}
+
+/// A stack whose linear pixels and source geometry remain in the worker.
+#[derive(Debug)]
+struct Retained {
+    /// The request that produced the result.
+    generation: Generation,
+    /// Crop and canvas coordinates.
+    geometry: Geometry,
+    /// A file write completed successfully.
+    saved: bool,
+}
+
+/// Browser results and in-flight request identities.
+#[derive(Debug, Default)]
+pub(super) struct Jobs {
+    /// Monotone sequence shared by this session's operations.
+    next: u32,
+    /// The outstanding numerical stack.
+    active: Option<Generation>,
+    /// Active or pinned live preview.
+    live: Option<LiveView>,
+    /// Immutable retained results in insertion order.
+    results: Vec<Retained>,
+    /// Most recently obtained stacked display image.
+    display: Option<(usize, Picture)>,
+    /// Pending stack preview and physical viewport.
+    preview: Option<(u32, usize, [u32; 2])>,
+    /// Pending diagnostic raster, its result index, and its mode.
+    effect: Option<(u32, usize, i32)>,
+    /// Time and phase of the previous Wiggle frame.
+    orbit: Option<(Instant, f32)>,
+    /// Pending export and its result index.
+    publication: Option<(u32, usize)>,
+}
+
+/// Recognized worker replies. Browser capability events use a separate receiver.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+enum Reply {
+    /// Acknowledged numerical job status and control availability.
+    JobState {
+        /// Identity of the worker request or generation.
+        id: u32,
+        /// The job engine's current workspace presentation.
+        snapshot: Json,
+    },
+    /// Viewport-size image computed during a blend.
+    #[serde(rename_all = "camelCase")]
+    LivePreview {
+        /// Identity of the worker request or generation.
+        id: u32,
+        /// Original geometry associated with these samples.
+        geometry: Geometry,
+        /// Width of the transferred RGBA raster.
+        preview_width: u32,
+        /// Height of the transferred RGBA raster.
+        preview_height: u32,
+        /// Text calculated by the shared job engine.
+        caption: String,
+    },
+    /// The worker retained a newly finished full-precision stack.
+    Result {
+        /// Identity of the worker request or generation.
+        id: u32,
+        /// Original and sampled dimensions for these display pixels.
+        #[serde(flatten)]
+        sample: Sample,
+    },
+    /// An updated display sample for an already retained stack.
+    ResultPreview {
+        /// Identity of the worker request or generation.
+        id: u32,
+        /// Original and sampled dimensions for these display pixels.
+        #[serde(flatten)]
+        sample: Sample,
+    },
+    /// Depth or Wiggle samples in original crop coordinates.
+    ResultEffect {
+        /// Identity of the worker request or generation.
+        id: u32,
+        /// Width of the diagnostic raster.
+        width: u32,
+        /// Height of the diagnostic raster.
+        height: u32,
+    },
+    /// The worker could not resample a retained stack.
+    ResultPreviewError {
+        /// Identity of the worker request or generation.
+        id: u32,
+        /// Operation status or diagnostic.
+        message: String,
+    },
+    /// A diagnostic raster could not be constructed.
+    ResultEffectError {
+        /// Identity of the worker request or generation.
+        id: u32,
+        /// Operation status or diagnostic.
+        message: String,
+    },
+    /// The worker cleaned up the cancelled generation.
+    Cancelled {
+        /// Identity of the worker request or generation.
+        id: u32,
+    },
+    /// The worker could not complete or retain the stack.
+    StackError {
+        /// Identity of the worker request or generation.
+        id: u32,
+        /// Operation status or diagnostic.
+        message: String,
+    },
+    /// An attempted job control failed.
+    ControlError {
+        /// Identity of the worker request or generation.
+        id: u32,
+        /// Operation status or diagnostic.
+        message: String,
+    },
+    /// The browser completed or cancelled publication.
+    Published {
+        /// Identity of the worker request or generation.
+        id: u32,
+        /// The destination confirmed a completed file write.
+        saved: bool,
+        /// Operation status or diagnostic.
+        message: String,
+    },
+    /// Encoding or writing a file failed.
+    OperationError {
+        /// Identity of the worker request or generation.
+        id: u32,
+        /// Operation status or diagnostic.
+        message: String,
+    },
+    /// Capability or protocol event handled outside stack presentation.
+    #[serde(other)]
+    Ignore,
+}
+
+impl Jobs {
+    /// Start the original job from the same settings model used on desktop.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    pub(super) fn start(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+        sources: &[Source],
+    ) -> UiResult {
+        if self.active.is_some()
+            || self.publication.is_some()
+            || sources.len() < 2
+            || !value::<bool>(window, "compute-ready")?
+            || value::<bool>(window, "host-busy")?
+        {
+            return Ok(());
+        }
+        let settings = view::settings(window, DevicePreference::Gpu)?;
+        settings.validate()?;
+        let contract = contract::load()?;
+        let method = contract.method(settings.method)?;
+        let alignment = contract
+            .alignments
+            .get(usize::try_from(value::<i32>(window, "alignment-index")?)?)
+            .ok_or("Invalid alignment mode.")?;
+        if let Some(finished) = self.live.as_ref().and_then(|live| live.finished) {
+            let _previous = self.leave_live(window)?;
+            self.show_result(window, host, finished)?;
+        }
+        let id = self.request_id()?;
+        let originals: Vec<_> = sources.iter().map(|source| source.id).collect();
+        let previous = if let Some(index) = Self::selection(window, "selected-result")? {
+            PreviousView::Result(index)
+        } else {
+            Self::selection(window, "selected-source")?
+                .map_or(PreviousView::Empty, PreviousView::Source)
+        };
+        self.clear_effect(host)?;
+        send(
+            host,
+            &json!({
+                "type": "stack", "id": id, "files": originals,
+                "settings": {
+                    "method": method.id, "alignment": alignment.id, "auto_crop": settings.auto_crop,
+                    "kernel_size": settings.kernel_size, "pyramid_levels": settings.pyramid_levels,
+                    "scale_factor": settings.scale_factor,
+                },
+            }),
+        )?;
+        self.active = Some(Generation {
+            id,
+            method: method.id.clone(),
+            label: method.label.as_str().into(),
+            originals,
+        });
+        self.live = Some(LiveView::begin(window, previous, settings)?);
+        view::job_status(
+            window,
+            &json!({"status": "Preparing stack…", "total": sources.len()}),
+            Duration::ZERO,
+        )?;
+        text(window, "error-message", "")?;
+        window.set_property("running", true.into())?;
+        Ok(())
+    }
+
+    /// Send an engine control without predicting the worker's response.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    pub(super) fn control(&self, host: &Function, action: &str) -> UiResult {
+        if let Some(job) = &self.active {
+            send(host, &json!({ "type": action, "id": job.id }))?;
+        }
+        Ok(())
+    }
+
+    /// Apply replies only to the operation and view that requested them.
+    /// # Errors
+    /// Returns an invalid worker reply, raster, or Slint binding.
+    pub(super) fn receive(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+        event: &str,
+        bytes: &[u8],
+    ) -> UiResult<Option<PreviousView>> {
+        match serde_json::from_str(event)? {
+            Reply::JobState { id, snapshot } if self.is_active(id) => {
+                let elapsed = self.live.as_ref().map_or(Duration::ZERO, LiveView::elapsed);
+                view::job_status(window, &snapshot, elapsed)?;
+            }
+            Reply::LivePreview {
+                id,
+                geometry,
+                preview_width,
+                preview_height,
+                caption,
+            } if self.is_active(id) => {
+                send(host, &json!({ "type": "live-preview-received", "id": id }))?;
+                if let Some(live) = &mut self.live {
+                    live.update(
+                        window,
+                        Frame {
+                            image: rgba(bytes, preview_width, preview_height)?,
+                            size: [geometry.width, geometry.height],
+                            caption,
+                        },
+                    )?;
+                }
+            }
+            Reply::Result { id, sample } if self.is_active(id) => {
+                let outcome = Picture::decode(bytes, sample);
+                match outcome {
+                    Ok(picture) => self.complete(window, host, sample.geometry, picture)?,
+                    Err(error) => return self.stack_failed(window, &error.to_string()),
+                }
+            }
+            Reply::Cancelled { id } if self.is_active(id) => {
+                text(window, "stack-status", "Stack cancelled")?;
+                return self.abort(window);
+            }
+            Reply::StackError { id, message } if self.is_active(id) => {
+                return self.stack_failed(window, &message);
+            }
+            Reply::ControlError { id, message } if self.is_active(id) => {
+                text(window, "error-message", &message)?;
+            }
+            Reply::ResultPreview { id, sample }
+                if self.preview.is_some_and(|request| request.0 == id) =>
+            {
+                self.receive_preview(window, host, Picture::decode(bytes, sample)?)?;
+            }
+            Reply::ResultPreviewError { id, message }
+                if self.preview.is_some_and(|request| request.0 == id) =>
+            {
+                self.preview = None;
+                text(window, "error-message", &message)?;
+            }
+            Reply::ResultEffect { id, width, height }
+                if self.effect.is_some_and(|request| request.0 == id) =>
+            {
+                self.receive_effect(window, bytes, width, height)?;
+            }
+            Reply::ResultEffectError { id, message }
+                if self.effect.is_some_and(|request| request.0 == id) =>
+            {
+                self.effect = None;
+                if let Some(index) = Self::selection(window, "selected-result")? {
+                    self.show_result(window, host, index)?;
+                }
+                text(window, "error-message", &message)?;
+            }
+            Reply::Published { id, saved, message }
+                if self.publication.is_some_and(|request| request.0 == id) =>
+            {
+                self.finish_export(window, host, saved)?;
+                text(window, "stack-status", &message)?;
+            }
+            Reply::OperationError { id, message }
+                if self.publication.is_some_and(|request| request.0 == id) =>
+            {
+                self.finish_export(window, host, false)?;
+                text(window, "error-message", &message)?;
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    /// Match a reply against the active worker generation.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    /// Match a reply against the active worker generation.
+    fn is_active(&self, id: u32) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|generation| generation.id == id)
+    }
+
+    /// Retain a completed result and update the shared viewer.
+    /// # Errors
+    /// Returns a Slint binding or browser notification error.
+    fn complete(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+        geometry: Geometry,
+        picture: Picture,
+    ) -> UiResult {
+        let Some(generation) = self.active.take() else {
+            return Ok(());
+        };
+        view::settle(window)?;
+        let index = self.results.len();
+        self.results.push(Retained {
+            generation,
+            geometry,
+            saved: false,
+        });
+        self.display = Some((index, picture));
+        view::names(
+            window,
+            "results",
+            self.results
+                .iter()
+                .map(|entry| entry.generation.label.clone())
+                .collect(),
+        )?;
+        if !self
+            .live
+            .as_mut()
+            .map_or(Ok(false), |live| live.defer_finished(window, index))?
+        {
+            let _previous = self.leave_live(window)?;
+            self.show_result(window, host, index)?;
+        }
+        text(window, "stack-status", "Stack complete")?;
+        self.notify_unsaved(host)?;
+        send(host, &json!({ "type": "stack-completed" }))
+    }
+
+    /// Publish a numerical failure and restore the earlier selection.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn stack_failed(
+        &mut self,
+        window: &ComponentInstance,
+        message: &str,
+    ) -> UiResult<Option<PreviousView>> {
+        text(window, "stack-status", "Stack failed")?;
+        text(window, "error-message", message)?;
+        self.abort(window)
+    }
+
+    /// Restore the pre-job selection after cancellation or device failure.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    pub(super) fn abort(&mut self, window: &ComponentInstance) -> UiResult<Option<PreviousView>> {
+        self.active = None;
+        if self.publication.take().is_some() {
+            window.set_property("host-busy", false.into())?;
+        }
+        view::settle(window)?;
+        self.leave_live(window)
+    }
+
+    /// Choose an original as a view independent of the running computation.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    pub(super) fn inspect_source(&mut self, window: &ComponentInstance, name: &str) -> UiResult {
+        if let Some(live) = &mut self.live {
+            live.inspect_source(window, name)?;
+        }
+        Ok(())
+    }
+
+    /// Choose a prior result while the latest job keeps running.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    pub(super) fn choose_result(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+        index: usize,
+    ) -> UiResult {
+        if self.active.is_none() {
+            let _previous = self.leave_live(window)?;
+        } else if let Some(live) = &mut self.live {
+            live.inspect_result(window)?;
+        }
+        self.show_result(window, host, index)
+    }
+
+    /// Freeze, follow, or reveal the finished result with the desktop policy.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    pub(super) fn live_action(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+    ) -> UiResult<Option<PreviousView>> {
+        let Some(live) = &mut self.live else {
+            return Ok(None);
+        };
+        match live.action(window)? {
+            Navigation::Stay => Ok(None),
+            Navigation::Restore(previous) => Ok(Some(previous)),
+            Navigation::Finish(index) => {
+                let _previous = self.leave_live(window)?;
+                self.show_result(window, host, index)?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Release live pixels and return the last user selection.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn leave_live(&mut self, window: &ComponentInstance) -> UiResult<Option<PreviousView>> {
+        view::live_mode(window, None)?;
+        Ok(self.live.take().map(|live| live.previous))
+    }
+
+    /// Show a retained result, requesting fresh pixels if its preview is unavailable.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    pub(super) fn show_result(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+        index: usize,
+    ) -> UiResult {
+        let result = self.results.get(index).ok_or("Result no longer exists.")?;
+        view::result(window, index, &result.generation.method, result.geometry)?;
+        self.clear_effect(host)?;
+        if let Some((_, picture)) = self.display.as_ref().filter(|(shown, _)| *shown == index) {
+            window.set_property("preview", picture.image.clone().into())?;
+        } else {
+            window.set_property("preview", Image::default().into())?;
+        }
+        self.refresh_preview(window, host, index)
+    }
+
+    /// Request a new raster if the browser viewport needs additional samples.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn refresh_preview(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+        index: usize,
+    ) -> UiResult {
+        let size = viewport(window)?;
+        if size.contains(&0)
+            || self
+                .display
+                .as_ref()
+                .is_some_and(|(shown, picture)| *shown == index && picture.covers(size))
+            || self
+                .preview
+                .is_some_and(|(_, shown, requested)| shown == index && requested == size)
+        {
+            return Ok(());
+        }
+        let result = self
+            .results
+            .get(index)
+            .ok_or("Result no longer exists.")?
+            .generation
+            .id;
+        let id = self.request_id()?;
+        send(
+            host,
+            &json!({ "type": "result-preview", "id": id, "result": result, "viewport": size }),
+        )?;
+        self.preview = Some((id, index, size));
+        Ok(())
+    }
+
+    /// Replace the image only when its request still belongs to the visible result.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn receive_preview(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+        picture: Picture,
+    ) -> UiResult {
+        if let Some((_, index, _)) = self.preview.take()
+            && Self::selection(window, "selected-result")? == Some(index)
+        {
+            if value::<i32>(window, "result-view")? == 0_i32 {
+                window.set_property("preview", picture.image.clone().into())?;
+            }
+            self.display = Some((index, picture));
+            self.refresh_preview(window, host, index)?;
+        }
+        Ok(())
+    }
+
+    /// Refresh current rasters only when the physical viewport requires them.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    pub(super) fn resize(&mut self, window: &ComponentInstance, host: &Function) -> UiResult {
+        if let Some(index) = Self::selection(window, "selected-result")? {
+            if value::<i32>(window, "result-view")? == 1_i32 {
+                self.effect(window, host)?;
+            } else {
+                self.refresh_preview(window, host, index)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Use the first original referenced by the selected result.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    pub(super) fn compare_file(&self, window: &ComponentInstance) -> UiResult<u32> {
+        let index = Self::selection(window, "selected-result")?.ok_or("No result is selected.")?;
+        self.results
+            .get(index)
+            .and_then(|entry| entry.generation.originals.first().copied())
+            .ok_or_else(|| "The comparison original is unavailable.".into())
+    }
+
+    /// Compare original and stacked pixels, resetting any diagnostic view.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    pub(super) fn begin_compare(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+    ) -> UiResult {
+        if value::<i32>(window, "result-view")? != 0_i32
+            && let Some(index) = Self::selection(window, "selected-result")?
+        {
+            self.show_result(window, host, index)?;
+        }
+        Ok(())
+    }
+
+    /// Enable a depth diagnostic only for results with a retained depth map.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    pub(super) fn select_effect(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+        mode: usize,
+    ) -> UiResult {
+        let index = Self::selection(window, "selected-result")?.ok_or("No result is selected.")?;
+        if mode == 0_usize {
+            return self.show_result(window, host, index);
+        }
+        if mode > 2_usize
+            || self
+                .results
+                .get(index)
+                .is_none_or(|result| result.geometry.depth_bytes == 0)
+        {
+            return Err("No depth estimate is available.".into());
+        }
+        let mode = i32::try_from(mode)?;
+        if value::<i32>(window, "result-view")? != mode {
+            self.clear_effect(host)?;
+            window.set_property("result-view", mode.into())?;
+            self.effect(window, host)?;
+        }
+        Ok(())
+    }
+
+    /// Request diagnostic pixels on Slint's presentation cadence.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    pub(super) fn effect(&mut self, window: &ComponentInstance, host: &Function) -> UiResult {
+        let mode = value::<i32>(window, "result-view")?;
+        let Some(index) = Self::selection(window, "selected-result")? else {
+            return Ok(());
+        };
+        if self.effect.is_some() || mode == 0_i32 {
+            return Ok(());
+        }
+        let result = self
+            .results
+            .get(index)
+            .ok_or("Result no longer exists.")?
+            .generation
+            .id;
+        let id = self.request_id()?;
+        let size = viewport(window)?;
+        if size.contains(&0) {
+            return Ok(());
+        }
+        let event = if mode == 1_i32 {
+            json!({ "type": "result-effect", "id": id, "result": result, "mode": "depth", "viewport": size })
+        } else {
+            let now = Instant::now();
+            let speed: f32 = value(window, "wiggle-speed")?;
+            let magnitude: f32 = value(window, "wiggle-magnitude")?;
+            let pivot: f32 = value(window, "wiggle-pivot")?;
+            let turn = self.orbit.map_or(0.0, |(previous, turn)| {
+                let elapsed = now
+                    .saturating_duration_since(previous)
+                    .as_secs_f32()
+                    .min(0.2);
+                elapsed.mul_add(speed, turn).fract()
+            });
+            self.orbit = Some((now, turn));
+            json!({
+                "type": "result-effect", "id": id, "result": result, "mode": "wiggle", "viewport": size,
+                "turn": turn, "magnitude": magnitude / 100.0, "pivot": pivot / 100.0,
+            })
+        };
+        send(host, &event)?;
+        self.effect = Some((id, index, mode));
+        Ok(())
+    }
+
+    /// Paint a diagnostic raster only in the result view that requested it.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn receive_effect(
+        &mut self,
+        window: &ComponentInstance,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+    ) -> UiResult {
+        if let Some((_, index, mode)) = self.effect.take()
+            && Self::selection(window, "selected-result")? == Some(index)
+            && value::<i32>(window, "result-view")? == mode
+        {
+            window.set_property("preview", rgba(bytes, width, height)?.into())?;
+        }
+        Ok(())
+    }
+
+    /// Release an obsolete diagnostic without disposing of a retained stack.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    pub(super) fn clear_effect(&mut self, host: &Function) -> UiResult {
+        let active = self.effect.take().is_some() || self.orbit.is_some();
+        self.orbit = None;
+        if active {
+            send(host, &json!({ "type": "clear-result-effect" }))?;
+        }
+        Ok(())
+    }
+
+    /// Start an export while the native control still grants a browser gesture.
+    /// # Errors
+    /// Returns an invalid export selection or inaccessible destination.
+    pub(super) fn export(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+        args: &[Value],
+    ) -> UiResult {
+        if self.publication.is_some() || self.active.is_some() {
+            return Ok(());
+        }
+        let (format, depth) = view::export_options(args)?;
+        let index = Self::selection(window, "selected-result")?.ok_or("No result is selected.")?;
+        let id = self.request_id()?;
+        let entry = self.results.get(index).ok_or("Result no longer exists.")?;
+        send(
+            host,
+            &json!({
+                "type": "export", "id": id, "result": entry.generation.id, "extension": format.id,
+                "depth": if depth == BitDepth::Sixteen { "16" } else { "8" },
+                "name": format!("pancake.{}", format.extension),
+                "originals": entry.generation.originals,
+            }),
+        )?;
+        self.publication = Some((id, index));
+        window.set_property("host-busy", true.into())?;
+        text(window, "stack-status", "Preparing export…")?;
+        text(window, "error-message", "")
+    }
+
+    /// Settle the browser file operation and protect other unsaved results.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn finish_export(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+        saved: bool,
+    ) -> UiResult {
+        if let Some((_, index)) = self.publication.take()
+            && let Some(result) = self.results.get_mut(index)
+            && saved
+        {
+            result.saved = true;
+        }
+        window.set_property("host-busy", false.into())?;
+        self.notify_unsaved(host)
+    }
+
+    /// The first stack still requiring confirmed export.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    pub(super) fn first_unsaved(&self) -> Option<usize> {
+        self.results.iter().position(|entry| !entry.saved)
+    }
+
+    /// Update the browser's unload guard after retained results change.
+    /// # Errors
+    /// Returns a browser notification error.
+    fn notify_unsaved(&self, host: &Function) -> UiResult {
+        send(
+            host,
+            &json!({ "type": "unsaved", "value": self.first_unsaved().is_some() }),
+        )
+    }
+
+    /// Handles still used by a job or comparison.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    pub(super) fn files(&self) -> impl Iterator<Item = u32> + '_ {
+        self.results
+            .iter()
+            .map(|entry| &entry.generation)
+            .chain(self.active.iter())
+            .flat_map(|generation| generation.originals.iter().copied())
+    }
+
+    /// Clear jobs and previews without allowing stale worker replies to change the view.
+    /// # Errors
+    /// Returns a worker dispatch or workspace binding error.
+    pub(super) fn reset(&mut self, window: &ComponentInstance, host: &Function) -> UiResult {
+        send(host, &json!({ "type": "clear" }))?;
+        let next = self.next;
+        *self = Self {
+            next,
+            ..Self::default()
+        };
+        view::live_mode(window, None)?;
+        view::names(window, "results", Vec::new())?;
+        self.notify_unsaved(host)
+    }
+
+    /// Allocate a token for the next worker request.
+    /// # Errors
+    /// Returns exhaustion of worker request identities.
+    fn request_id(&mut self) -> UiResult<u32> {
+        self.next = self
+            .next
+            .checked_add(1)
+            .ok_or("Too many worker requests in this workspace.")?;
+        Ok(self.next)
+    }
+
+    /// Read a finite nonnegative view ordinal, if selected.
+    /// # Errors
+    /// Returns a mismatched Slint selection binding.
+    fn selection(window: &ComponentInstance, property: &str) -> UiResult<Option<usize>> {
+        Ok(usize::try_from(value::<i32>(window, property)?).ok())
+    }
+}

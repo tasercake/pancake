@@ -1,0 +1,148 @@
+// The DOM mirrors Slint's semantics. Slint owns the labels, layout, values and actions.
+export function mountAccessibility(root, perform, key) {
+    const entries = new Map();
+    const restore = [];
+    let popup = false;
+    let actionFocus = null;
+
+    function create(node) {
+        const tag = node.role === "textbox" || node.role === "slider" || node.role === "checkbox"
+            ? "input" : node.activate ? "button" : node.role === "text" ? "span" : "div";
+        const element = document.createElement(tag);
+        if (tag === "button") element.type = "button";
+        if (tag === "input") element.type = node.role === "slider" ? "range" : node.role === "checkbox" ? "checkbox" : "text";
+        if (node.role !== "text") element.setAttribute("role", node.role);
+        const forward = (action, value = "") => {
+            if (document.activeElement === element) actionFocus = element;
+            return perform(node.key, action, value);
+        };
+        if (node.activate) element.addEventListener("click", () => forward("activate"));
+        if (node.set_value) element.addEventListener("input", () => perform(node.key, "value", element.value));
+        if (node.role === "combobox") {
+            element.setAttribute("aria-haspopup", "dialog");
+            element.addEventListener("keydown", (event) => {
+                if (event.key === "ArrowDown" && element.getAttribute("aria-expanded") !== "true") {
+                    if (forward("expand")) event.preventDefault();
+                }
+            });
+        }
+        if (tag === "input" && element.type === "text") {
+            element.addEventListener("keydown", (event) => {
+                if (event.key !== "Enter") return;
+                forward("focus");
+                if (key("Enter")) event.preventDefault();
+                if (element.isConnected) element.focus({ preventScroll: true });
+            });
+        }
+        entries.set(node.key, element);
+        return element;
+    }
+
+    function attribute(element, name, value) {
+        if (value === null) {
+            element.removeAttribute(name);
+        } else if (element.getAttribute(name) !== String(value)) {
+            element.setAttribute(name, value);
+        }
+    }
+
+    function update(element, node, [parentX, parentY]) {
+        attribute(element, "data-slint-id", node.id);
+        attribute(element, "aria-expanded", node.expanded);
+        // Structured Slint diagnostics are available to tooling without being spoken as prose.
+        const details = node.description?.startsWith("{") ? node.description : null;
+        attribute(element, "data-slint-details", details);
+        attribute(element, "aria-description", details === null ? node.description : null);
+        attribute(element, "aria-live", node.live);
+        attribute(element, "aria-atomic", node.live === null ? null : true);
+        if (node.role === "text") {
+            const text = node.label || node.value || "";
+            if (element.textContent !== text) element.textContent = text;
+        } else {
+            attribute(element, "aria-label", node.label);
+        }
+        if (node.role === "checkbox") element.checked = node.checked === true;
+        if (node.role === "slider" || node.role === "progressbar") {
+            attribute(element, "aria-valuemin", node.minimum);
+            attribute(element, "aria-valuemax", node.maximum);
+            attribute(element, "aria-valuenow", node.value);
+        }
+        if (node.role === "slider") {
+            attribute(element, "min", node.minimum);
+            attribute(element, "max", node.maximum);
+            attribute(element, "step", node.step);
+        }
+        if (element.tagName === "INPUT" && element.type !== "checkbox" && element.value !== node.value) {
+            element.value = node.value ?? "";
+        }
+        if (node.role === "button") attribute(element, "aria-pressed", node.checked);
+        if (node.role === "radio") attribute(element, "aria-checked", node.checked);
+        if (node.role === "combobox") attribute(element, "aria-valuetext", node.value);
+        if (element.matches("button, input")) {
+            element.disabled = !node.enabled;
+        }
+        const [x, y, width, height] = node.bounds;
+        Object.assign(element.style, {
+            left: `${x - parentX}px`, top: `${y - parentY}px`, width: `${width}px`, height: `${height}px`,
+        });
+    }
+
+    function sync(parent, nodes, used, parentBounds = [0, 0]) {
+        let previous = null;
+        for (const node of nodes) {
+            const element = entries.get(node.key) || create(node);
+            used.add(node.key);
+            update(element, node, parentBounds);
+            const next = previous ? previous.nextElementSibling : parent.firstElementChild;
+            if (element !== next) parent.insertBefore(element, next);
+            previous = element;
+            if (node.children.length || element.firstElementChild) sync(element, node.children, used, node.bounds);
+        }
+    }
+
+    function tabbable() {
+        return [...root.querySelectorAll("button:enabled, input:enabled")];
+    }
+
+    root.addEventListener("keydown", (event) => {
+        if (event.defaultPrevented) return;
+        if (popup && event.key === "Tab") {
+            const controls = tabbable();
+            const extreme = event.shiftKey ? controls[0] : controls.at(-1);
+            if (document.activeElement === extreme) {
+                event.preventDefault();
+                (event.shiftKey ? controls.at(-1) : controls[0])?.focus({ preventScroll: true });
+            }
+        } else if (event.key === "Escape" || (event.key.startsWith("Arrow") && event.target.getAttribute("role") === "radio")) {
+            actionFocus = event.target;
+            if (key(event.key)) event.preventDefault();
+        }
+    });
+
+    return (snapshot) => {
+        const priorFocus = root.contains(document.activeElement) ? document.activeElement : actionFocus;
+        actionFocus = null;
+        const tree = JSON.parse(snapshot);
+        popup = tree.popup;
+        attribute(root, "role", popup ? "dialog" : null);
+        attribute(root, "aria-modal", popup ? true : null);
+        attribute(root, "aria-label", popup ? tree.nodes.find(node => node.label)?.label ?? null : null);
+        const used = new Set();
+        sync(root, tree.nodes, used);
+        for (const [key, element] of entries) {
+            if (used.has(key)) continue;
+            element.remove();
+            entries.delete(key);
+        }
+        if (priorFocus && !priorFocus.isConnected) {
+            const controls = tabbable();
+            const returning = controls.find(element => element.dataset.slintId
+                && element.dataset.slintId === restore.at(-1));
+            if (returning) restore.pop();
+            else if (priorFocus.dataset.slintId && restore.at(-1) !== priorFocus.dataset.slintId) {
+                restore.push(priorFocus.dataset.slintId);
+            }
+            (returning || controls[0])?.focus({ preventScroll: true });
+        }
+    };
+}

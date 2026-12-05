@@ -155,7 +155,12 @@
         {
           "path": "src/green/node.rs",
           "original_sha256": "09f4002c03c67bd3308884f02e953ba19d579547fee15294f675dfda94d59c9c",
-          "patched_sha256": "ff8c9c9ace20a6fd85c9be569cef6d2148b19bee7a14b67376c7a54be073319d"
+          "patched_sha256": "962eea5659712e3991bd7c061b8a98f7437fed92c89cb0cecb3fe8381d0a95f8"
+        },
+        {
+          "path": "src/utility_types.rs",
+          "original_sha256": "7cbf11210a0de2e72ff2f820caee40303a4cf943d46621c34be8e7db5f7f99ca",
+          "patched_sha256": "d540134fef96f616a992b8c28d7b408b31e4be5042f900bc1086b0d5ef992576"
         }
       ],
       "upstream_repository": {

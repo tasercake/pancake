@@ -1,8 +1,5 @@
 //! Graphite accent parsing and contrast adjustment.
 
-#[cfg(target_family = "wasm")]
-use wasm_bindgen::prelude::wasm_bindgen;
-
 /// A normalized, editable RGB color.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Accent([u8; 3]);
@@ -56,26 +53,6 @@ impl Accent {
         (fill, ink)
     }
 }
-
-/// Normalize the original accent before committing a preference.
-/// # Errors
-/// Returns invalid RGB syntax.
-#[cfg(target_family = "wasm")]
-#[wasm_bindgen]
-pub fn accent(text: &str) -> Result<String, &'static str> {
-    Accent::parse(text).map(Accent::hex)
-}
-
-/// Pack the fill and label ink RGB channels for CSS.
-/// # Errors
-/// Returns an invalid accent or field color.
-#[cfg(target_family = "wasm")]
-#[wasm_bindgen]
-pub fn accent_colors(text: &str, field: &str, dark: bool) -> Result<Vec<u8>, &'static str> {
-    let (fill, ink) = Accent::parse(text)?.presentation(Accent::parse(field)?, dark);
-    Ok(fill.into_iter().chain(ink).collect())
-}
-
 /// Interpolate integer sRGB channels, preserving the chosen hue in either theme.
 fn blend(color: [u8; 3], target: u8, amount: u16) -> [u8; 3] {
     color.map(|channel| {

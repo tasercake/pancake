@@ -3423,6 +3423,7 @@ dependencies = [
  "drm 0.14.1",
  "gbm",
  "gbm-sys",
+ "glutin",
  "i-slint-common",
  "i-slint-core",
  "i-slint-renderer-femtovg",
@@ -3431,6 +3432,7 @@ dependencies = [
  "memmap2",
  "nix",
  "pkg-config",
+ "raw-window-handle",
  "wgpu",
 ]
 
@@ -5578,6 +5580,7 @@ dependencies = [
  "num-traits",
  "pancake",
  "pancake-ui",
+ "pancake-workspace",
  "rfd",
  "serde",
  "serde_json",
@@ -5591,9 +5594,6 @@ dependencies = [
 [[package]]
 name = "pancake-ui"
 version = "0.1.0"
-dependencies = [
- "wasm-bindgen",
-]
 
 [[package]]
 name = "pancake-web"
@@ -5606,6 +5606,24 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "pancake-workspace"
+version = "0.1.0"
+dependencies = [
+ "i-slint-backend-winit",
+ "i-slint-core",
+ "js-sys",
+ "pancake",
+ "pancake-ui",
+ "serde",
+ "serde_json",
+ "slint",
+ "slint-interpreter",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-time",
 ]
 
 [[package]]

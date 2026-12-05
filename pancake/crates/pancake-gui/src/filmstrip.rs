@@ -17,7 +17,6 @@ use slint_interpreter::{ComponentInstance, Value};
 use super::preview::{Preview, PreviewRaster, viewport};
 use viewer::SourceViewer;
 
-pub mod selection;
 #[cfg(test)]
 mod tests;
 mod viewer;

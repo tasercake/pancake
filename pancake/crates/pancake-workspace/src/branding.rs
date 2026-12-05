@@ -1,4 +1,4 @@
-//! Offline design assets for the native workspace.
+//! Offline design assets for the shared workspace.
 
 use std::error::Error;
 use std::sync::Arc;
@@ -24,19 +24,19 @@ const APP_ICON: &[u8] = include_bytes!("../../../../assets/pancake-stacker-icon.
 const FONTS: [(&str, &[u8]); 4] = [
     (
         "IBM Plex Mono Regular",
-        include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf"),
+        include_bytes!("../../pancake-gui/assets/fonts/IBMPlexMono-Regular.ttf"),
     ),
     (
         "IBM Plex Mono SemiBold",
-        include_bytes!("../assets/fonts/IBMPlexMono-SemiBold.ttf"),
+        include_bytes!("../../pancake-gui/assets/fonts/IBMPlexMono-SemiBold.ttf"),
     ),
     (
         "Space Grotesk Regular",
-        include_bytes!("../assets/fonts/SpaceGrotesk-Regular.ttf"),
+        include_bytes!("../../pancake-gui/assets/fonts/SpaceGrotesk-Regular.ttf"),
     ),
     (
         "Space Grotesk SemiBold",
-        include_bytes!("../assets/fonts/SpaceGrotesk-SemiBold.ttf"),
+        include_bytes!("../../pancake-gui/assets/fonts/SpaceGrotesk-SemiBold.ttf"),
     ),
 ];
 

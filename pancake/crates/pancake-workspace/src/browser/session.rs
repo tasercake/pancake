@@ -1,0 +1,912 @@
+//! Connect the shared workspace actions to browser file handles and worker messages.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use js_sys::Function;
+use pancake::config::order_sources;
+use pancake_ui::{Accent, confirmation, neighboring_sources, thumbnail_band};
+use serde::Deserialize;
+use serde_json::json;
+use slint::{ComponentHandle as _, Image, Model as _, ModelRc, SharedString, VecModel};
+use slint_interpreter::{ComponentInstance, Value};
+
+use super::previews::{Picture, Previews, Sample, Target};
+use super::send;
+use crate::contract;
+use crate::live::PreviousView;
+use crate::presentation::{self as view, UiResult, ordinal, photo, text, value, viewport};
+use crate::selection::Selection;
+
+mod jobs;
+use jobs::Jobs;
+
+/// One accepted file. The JS adapter alone owns the browser File and its permission.
+#[derive(Clone, Debug, Deserialize)]
+struct Source {
+    /// Host-side file handle key.
+    id: u32,
+    /// Filename exposed in the shared Slint view.
+    name: String,
+    /// Relative path used by the shared capture-order algorithm.
+    path: PathBuf,
+}
+
+/// An action that would clear the current workspace.
+#[derive(Clone, Copy, Debug)]
+enum Transition {
+    /// Start an empty workspace.
+    New,
+    /// Load an explicit recent folder.
+    Recent(usize),
+}
+
+/// Host events admitted by an action bound to the shared Slint view.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+enum Event {
+    /// WebGPU has passed the production runtime qualification.
+    Ready,
+    /// Release version of the compute package.
+    Version {
+        /// Version reported by the Wasm compute module.
+        version: String,
+    },
+    /// Device selection or the worker failed.
+    Unavailable {
+        /// Diagnostic supplied by the adapter.
+        message: String,
+    },
+    /// Cancelled picker or declined replacement.
+    FileCancelled,
+    /// A dropped selection needs permission to start importing.
+    FileOpening,
+    /// Picker or browser permission failed.
+    FileError {
+        /// Diagnostic supplied by the adapter.
+        message: String,
+    },
+    /// Files read from a picker, a drop, or the bundled samples.
+    Files {
+        /// File metadata from the browser picker or drop.
+        sources: Vec<Source>,
+    },
+    /// Profile-scoped folder history.
+    Recent {
+        /// Display titles for the accessible recent handles.
+        folders: Vec<String>,
+    },
+    /// Filmstrip raster from the worker.
+    Thumbnail {
+        /// Request identity assigned by the current session.
+        id: u32,
+        /// Original and sampled dimensions for these display pixels.
+        #[serde(flatten)]
+        sample: Sample,
+    },
+    /// The browser determined that a thumbnail was unreadable.
+    ThumbnailError {
+        /// File identity assigned by the host.
+        id: u32,
+    },
+    /// Viewer raster from the worker.
+    Preview {
+        /// Request identity assigned by the current session.
+        id: u32,
+        /// Original and sampled dimensions for these display pixels.
+        #[serde(flatten)]
+        sample: Sample,
+    },
+    /// The current original could not be inspected.
+    PreviewError {
+        /// Request identity assigned by the current session.
+        id: u32,
+        /// Diagnostic supplied by the adapter.
+        message: String,
+    },
+    /// The persisted number of stacks made this prompt due.
+    ShowSponsor,
+    /// Failure in a local platform operation outside file selection.
+    Error {
+        /// Diagnostic supplied by the adapter.
+        message: String,
+    },
+    /// The independently typed stack and export event stream.
+    #[serde(other)]
+    Job,
+}
+
+/// One callback bound to the unchanged Slint workspace controls.
+type Action = fn(&mut Session, &ComponentInstance, &[Value]) -> UiResult;
+
+/// The browser's host handles and shared workspace presentation.
+pub(super) struct Session {
+    /// Dispatch function for browser capabilities and Worker.postMessage.
+    host: Function,
+    /// Current originals in shared processing order.
+    sources: Vec<Source>,
+    /// Indexed thumbnail placeholders and decoded samples.
+    thumbnails: Rc<VecModel<Value>>,
+    /// Current decode band, bounded by the common filmstrip rule.
+    band: Range<usize>,
+    /// Source membership and modifier gestures shared with desktop.
+    selection: Selection,
+    /// Independent selected and hovered viewer requests.
+    previews: Previews,
+    /// Transfer of job checkpoints, retained result metadata, and exports.
+    jobs: Jobs,
+    /// User confirmation before disposing of unsaved results.
+    pending: Option<Transition>,
+    /// A browser picker is replacing the entire catalog when it succeeds.
+    replacing: bool,
+    /// Last committed theme and requested color.
+    appearance: (bool, Accent),
+}
+
+impl Session {
+    /// Shared Slint callbacks and the operation each invokes on the browser host.
+    const ACTIONS: &'static [(&'static str, Action)] = &[
+        ("import-files", |s, w, _| s.open(w, "open-files", None)),
+        ("import-folder", |s, w, _| s.open(w, "open-folder", None)),
+        ("import-samples", |s, w, _| s.open(w, "open-samples", None)),
+        ("file-menu", |_, w, _| {
+            w.set_property("file-open", (!value::<bool>(w, "file-open")?).into())?;
+            Ok(())
+        }),
+        ("new-request", |s, w, _| {
+            s.request_transition(w, Transition::New)
+        }),
+        ("open-recent", |s, w, args| {
+            s.request_transition(w, Transition::Recent(ordinal(args.first())?))
+        }),
+        ("clear-recent", |s, _, _| {
+            send(&s.host, &json!({ "type": "clear-recent" }))
+        }),
+        ("retry-device", Self::retry_device),
+        ("open-source-notices", |s, _, _| {
+            send(&s.host, &json!({ "type": "open-source-notices" }))
+        }),
+        ("confirm-transition", |s, w, _| {
+            if let Some(action) = s.pending.take() {
+                text(w, "prompt", "")?;
+                s.transition(w, action)?;
+            }
+            Ok(())
+        }),
+        ("cancel-transition", |s, w, _| {
+            s.pending = None;
+            text(w, "prompt", "")
+        }),
+        ("export-before-transition", Self::export_before_transition),
+        ("thumbnail-range", |s, _, args| {
+            s.thumbnails(ordinal(args.first())?, ordinal(args.get(1))?)
+        }),
+        ("resize-preview", Self::resize),
+        ("select-source", Self::activate_source),
+        ("hover-source", Self::hover),
+        ("source-menu", |_, w, args| {
+            w.set_property(
+                "context-index",
+                i32::try_from(ordinal(args.first())?)?.into(),
+            )?;
+            Ok(())
+        }),
+        ("remove-sources", |s, w, args| {
+            s.remove(w, &BTreeSet::from([ordinal(args.first())?]))
+        }),
+        ("remove-selected-sources", |s, w, _| {
+            s.remove(w, &s.selection.indices().clone())
+        }),
+        ("toggle-all-sources", |s, w, _| s.selection.toggle_all(w)),
+        ("stack", |s, w, _| s.jobs.start(w, &s.host, &s.sources)),
+        ("pause", |s, _, _| s.jobs.control(&s.host, "pause")),
+        ("resume", |s, _, _| s.jobs.control(&s.host, "resume")),
+        ("cancel", |s, _, _| s.jobs.control(&s.host, "cancel")),
+        ("live-view-action", Self::live_action),
+        ("select-result", |s, w, args| {
+            s.select_result(w, ordinal(args.first())?)
+        }),
+        ("compare-preview", Self::compare),
+        ("select-result-view", |s, w, args| {
+            s.jobs.select_effect(w, &s.host, ordinal(args.first())?)
+        }),
+        ("render-wiggle", |s, w, _| s.jobs.effect(w, &s.host)),
+        ("export-save", |s, w, args| s.jobs.export(w, &s.host, args)),
+        ("save-preferences", Self::save_preferences),
+        ("save-accent", Self::save_accent),
+        ("preview-sponsor", |_, w, _| {
+            w.set_property("sponsor-opt-out", false.into())?;
+            w.set_property("sponsor-open", true.into())?;
+            Ok(())
+        }),
+        ("dismiss-sponsor", |s, w, _| s.sponsor(w, false)),
+        ("open-sponsor", |s, w, _| s.sponsor(w, true)),
+    ];
+
+    /// Attach browser capabilities and connect the standard workspace callbacks.
+    /// # Errors
+    /// Returns a missing or invalid Slint binding.
+    pub(super) fn attach(
+        window: &ComponentInstance,
+        host: Function,
+        theme: &str,
+        accent: &str,
+    ) -> UiResult<Rc<RefCell<Self>>> {
+        let appearance = (theme != "light", Accent::parse(accent).unwrap_or_default());
+        view::appearance(window, appearance.0, appearance.1)?;
+        window.set_property("browser-host", true.into())?;
+        window.set_property("device-index", 2_i32.into())?;
+        window.set_property("compute-ready", false.into())?;
+        text(
+            window,
+            "lightroom-status",
+            "Lightroom Classic integration is available in the desktop app.",
+        )?;
+        text(window, "stack-status", "Preparing WebGPU")?;
+        let thumbnails = Rc::new(VecModel::default());
+        window.set_property("thumbnails", ModelRc::from(Rc::clone(&thumbnails)).into())?;
+        let session = Rc::new(RefCell::new(Self {
+            host,
+            sources: Vec::new(),
+            thumbnails,
+            band: 0..0,
+            selection: Selection::new(window)?,
+            previews: Previews::default(),
+            jobs: Jobs::default(),
+            pending: None,
+            replacing: false,
+            appearance,
+        }));
+        Self::bind(window, &session)?;
+        Ok(session)
+    }
+
+    /// Bind each shared view action to the browser session.
+    /// # Errors
+    /// Returns a callback missing from the bundled workspace.
+    fn bind(window: &ComponentInstance, session: &Rc<RefCell<Self>>) -> UiResult {
+        for &(name, action) in Self::ACTIONS {
+            let weak = window.as_weak();
+            let state = Rc::clone(session);
+            window.set_callback(name, move |args| {
+                if let Some(window) = weak.upgrade()
+                    && let Ok(mut session) = state.try_borrow_mut()
+                    && let Err(error) = action(&mut session, &window, args)
+                {
+                    let _shown = text(&window, "error-message", &error.to_string());
+                }
+                Value::Void
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Deliver browser capabilities and dispatch numerical worker events.
+    /// # Errors
+    /// Returns an invalid event, missing image, or unavailable workspace binding.
+    pub(super) fn receive(
+        &mut self,
+        window: &ComponentInstance,
+        serialized: &str,
+        pixels: &[u8],
+    ) -> UiResult<bool> {
+        match serde_json::from_str(serialized)? {
+            Event::Ready => {
+                window.set_property("compute-ready", true.into())?;
+                window.set_property("retry-device-available", false.into())?;
+                text(window, "stack-status", "Idle")?;
+                self.resize(window, &[])?;
+            }
+            Event::Version { version } => text(window, "app-version", &version)?,
+            Event::Unavailable { message } => self.device_unavailable(window, &message)?,
+            Event::FileCancelled => self.finish_picker(window)?,
+            Event::FileOpening => {
+                if value::<bool>(window, "running")? || value::<bool>(window, "host-busy")? {
+                    return Ok(false);
+                }
+                window.set_property("host-busy", true.into())?;
+                text(window, "error-message", "")?;
+            }
+            Event::FileError { message } => {
+                self.finish_picker(window)?;
+                text(window, "error-message", &message)?;
+            }
+            Event::Files { sources } => {
+                let replacing = self.replacing;
+                self.finish_picker(window)?;
+                if sources.is_empty() || value::<bool>(window, "running")? {
+                    return Ok(false);
+                }
+                self.import(window, sources, replacing)?;
+            }
+            Event::Recent { folders } => view::names(
+                window,
+                "recent-folders",
+                folders.into_iter().map(SharedString::from).collect(),
+            )?,
+            Event::Thumbnail { id, sample } => {
+                self.receive_thumbnail(id, Some((pixels, sample)))?;
+            }
+            Event::ThumbnailError { id } => self.receive_thumbnail(id, None)?,
+            Event::Preview { id, sample } => {
+                let picture = Picture::decode(pixels, sample)?;
+                if let Some(target) = self.previews.received(id, picture.clone()) {
+                    self.paint(window, target, picture)?;
+                }
+            }
+            Event::PreviewError { id, message } => {
+                if let Some(target) = self.previews.failed(id)
+                    && target != Target::Hover
+                {
+                    if target == Target::Selected {
+                        window.set_property("source-preview-failed", true.into())?;
+                    }
+                    text(window, "error-message", &message)?;
+                }
+            }
+            Event::ShowSponsor => {
+                window.set_property("sponsor-available", true.into())?;
+            }
+            Event::Error { message } => text(window, "error-message", &message)?,
+            Event::Job => {
+                if let Some(previous) = self.jobs.receive(window, &self.host, serialized, pixels)? {
+                    self.restore(window, previous)?;
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Restore the last selection and offer WebGPU device setup again.
+    /// # Errors
+    /// Returns a browser capability or Slint binding failure.
+    fn device_unavailable(&mut self, window: &ComponentInstance, message: &str) -> UiResult {
+        window.set_property("compute-ready", false.into())?;
+        window.set_property("retry-device-available", true.into())?;
+        if let Some(previous) = self.jobs.abort(window)? {
+            self.restore(window, previous)?;
+        }
+        text(window, "stack-status", "WebGPU unavailable")?;
+        text(window, "error-message", "Pancake couldn’t start WebGPU.")?;
+        text(window, "error-details", message)?;
+        window.set_property("error-expanded", false.into())?;
+        Ok(())
+    }
+
+    /// Request a fresh browser adapter while leaving the imported originals intact.
+    /// # Errors
+    /// Returns a browser dispatch or Slint binding failure.
+    fn retry_device(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
+        send(&self.host, &json!({ "type": "retry-device" }))?;
+        window.set_property("retry-device-available", false.into())?;
+        text(window, "stack-status", "Preparing WebGPU")?;
+        text(window, "error-details", "")?;
+        text(window, "error-message", "")
+    }
+
+    /// Update a filmstrip cell only if it remains in the currently decoded band.
+    /// # Errors
+    /// Returns invalid thumbnail pixels or an unsupported source ordinal.
+    fn receive_thumbnail(&self, id: u32, raster: Option<(&[u8], Sample)>) -> UiResult {
+        if let Some(index) = self
+            .band
+            .clone()
+            .find(|&row| self.sources.get(row).is_some_and(|source| source.id == id))
+        {
+            let ordinal = i32::try_from(index)?;
+            let row = raster.map_or_else(
+                || Ok(photo(Image::default(), 0, 0, ordinal, true)),
+                |(pixels, sample)| {
+                    Picture::decode(pixels, sample).map(|picture| picture.into_value(ordinal))
+                },
+            )?;
+            self.thumbnails.set_row_data(index, row);
+        }
+        Ok(())
+    }
+
+    /// Start a browser picker while the invoking click still grants user activation.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn open(&mut self, window: &ComponentInstance, kind: &str, recent: Option<usize>) -> UiResult {
+        if value::<bool>(window, "running")? || value::<bool>(window, "host-busy")? {
+            return Ok(());
+        }
+        text(window, "error-message", "")?;
+        send(&self.host, &json!({ "type": kind, "recent": recent }))?;
+        window.set_property("host-busy", true.into())?;
+        self.replacing = recent.is_some();
+        Ok(())
+    }
+
+    /// Re-enable the controls after the browser's file response.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn finish_picker(&mut self, window: &ComponentInstance) -> UiResult {
+        self.replacing = false;
+        window.set_property("host-busy", false.into())?;
+        Ok(())
+    }
+
+    /// Validate the entire import before publishing capture order or clearing results.
+    /// # Errors
+    /// Returns an unsupported file, exceeded input limit, or Slint binding error.
+    fn import(
+        &mut self,
+        window: &ComponentInstance,
+        sources: Vec<Source>,
+        replacing: bool,
+    ) -> UiResult {
+        let contract = contract::load()?;
+        if sources.len() > contract.import_limit {
+            return Err("The selection has too many files.".into());
+        }
+        let mut combined = if replacing {
+            Vec::new()
+        } else {
+            self.sources.clone()
+        };
+        let mut known: BTreeSet<_> = combined.iter().map(|file| file.id).collect();
+        for source in sources {
+            if !source
+                .path
+                .extension()
+                .and_then(|suffix| suffix.to_str())
+                .is_some_and(|suffix| {
+                    contract
+                        .source_extensions
+                        .iter()
+                        .any(|part| part.eq_ignore_ascii_case(suffix))
+                })
+            {
+                return Err(format!("Unsupported image file: {}", source.name).into());
+            }
+            if known.insert(source.id) {
+                combined.push(source);
+            }
+        }
+        if combined.len() > contract.source_limit {
+            return Err(format!(
+                "A workspace supports at most {} sources.",
+                contract.source_limit
+            )
+            .into());
+        }
+        if replacing {
+            self.clear(window)?;
+        }
+        self.install_sources(window, combined)
+    }
+
+    /// Commit new ordinals to the filmstrip, membership model and active viewer.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn install_sources(
+        &mut self,
+        window: &ComponentInstance,
+        mut sources: Vec<Source>,
+    ) -> UiResult {
+        order_sources(&mut sources, |source| &source.path);
+        let dropped: Vec<_> = self
+            .band
+            .clone()
+            .filter_map(|row| self.sources.get(row).map(|file| file.id))
+            .collect();
+        send(
+            &self.host,
+            &json!({ "type": "drop-thumbnails", "ids": dropped }),
+        )?;
+        self.previews.clear();
+        self.sources = sources;
+        self.band = 0..0;
+        window.set_property("selected-source", (-1_i32).into())?;
+        self.clear_hover(window)?;
+        self.thumbnails
+            .set_vec(vec![empty_photo(); self.sources.len()]);
+        self.selection.reset(window, self.sources.len())?;
+        view::names(
+            window,
+            "frames",
+            self.sources
+                .iter()
+                .map(|source| SharedString::from(source.name.as_str()))
+                .collect(),
+        )?;
+        self.release_files()?;
+        if self.sources.is_empty() {
+            view::clear_image(window)
+        } else {
+            self.select_source(window, 0, false, false)?;
+            self.thumbnails(0, 0)
+        }
+    }
+
+    /// Keep file handles needed by the session's catalog or immutable retained results.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn release_files(&self) -> UiResult {
+        let ids: BTreeSet<_> = self
+            .sources
+            .iter()
+            .map(|source| source.id)
+            .chain(self.jobs.files())
+            .collect();
+        send(&self.host, &json!({ "type": "retain-files", "ids": ids }))
+    }
+
+    /// Remove confirmed ordinals in one transaction.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn remove(&mut self, window: &ComponentInstance, removed: &BTreeSet<usize>) -> UiResult {
+        if value::<bool>(window, "running")?
+            || value::<bool>(window, "host-busy")?
+            || removed.is_empty()
+        {
+            return Ok(());
+        }
+        let retained = self
+            .sources
+            .iter()
+            .enumerate()
+            .filter(|(row, _)| !removed.contains(row))
+            .map(|(_, file)| file.clone())
+            .collect();
+        self.install_sources(window, retained)
+    }
+
+    /// Request only the common bounded filmstrip band.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn thumbnails(&mut self, first: usize, visible: usize) -> UiResult {
+        let next = thumbnail_band(first, self.sources.len(), visible);
+        if next == self.band {
+            return Ok(());
+        }
+        let mut dropped = Vec::new();
+        for row in self.band.clone().filter(|row| !next.contains(row)) {
+            if let Some(file) = self.sources.get(row) {
+                dropped.push(file.id);
+                self.thumbnails.set_row_data(row, empty_photo());
+            }
+        }
+        if !dropped.is_empty() {
+            send(
+                &self.host,
+                &json!({ "type": "drop-thumbnails", "ids": dropped }),
+            )?;
+        }
+        for row in next.clone().filter(|row| !self.band.contains(row)) {
+            if let Some(source) = self.sources.get(row) {
+                send(
+                    &self.host,
+                    &json!({ "type": "thumbnail", "id": source.id, "file": source.id }),
+                )?;
+            }
+        }
+        self.band = next;
+        Ok(())
+    }
+
+    /// Keep controller selection independent from Slint's keyboard modifiers.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn activate_source(&mut self, window: &ComponentInstance, args: &[Value]) -> UiResult {
+        let [index, Value::Bool(range), Value::Bool(toggle)] = args else {
+            return Err("Invalid source activation.".into());
+        };
+        let index = ordinal(Some(index))?;
+        self.select_source(window, index, *range, *toggle)?;
+        self.jobs.inspect_source(
+            window,
+            &self
+                .sources
+                .get(index)
+                .ok_or("Source no longer exists.")?
+                .name,
+        )
+    }
+
+    /// Publish the original selection and request its view-sized raster.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn select_source(
+        &mut self,
+        window: &ComponentInstance,
+        index: usize,
+        range: bool,
+        toggle: bool,
+    ) -> UiResult {
+        let file = self
+            .sources
+            .get(index)
+            .ok_or("Source no longer exists.")?
+            .id;
+        self.jobs.clear_effect(&self.host)?;
+        self.selection.activate(window, index, range, toggle)?;
+        let ordinal = i32::try_from(index)?;
+        let picture = view::preview_for_source(window, ordinal)?;
+        window.set_property("selected-source", ordinal.into())?;
+        window.set_property("source-preview", picture)?;
+        window.set_property("source-preview-failed", false.into())?;
+        self.clear_hover(window)?;
+        view::original(window)?;
+        self.preview(window, Target::Selected, file)?;
+        self.warm(window, index)
+    }
+
+    /// Prewarm a bounded set in shared source order.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn warm(&mut self, window: &ComponentInstance, index: usize) -> UiResult {
+        let neighbors = neighboring_sources(index, self.sources.len())
+            .into_iter()
+            .filter_map(|offset| self.sources.get(offset).map(|source| source.id));
+        self.previews.warm(&self.host, neighbors, viewport(window)?)
+    }
+
+    /// Clear the prior hover before presenting another frame.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn clear_hover(&mut self, window: &ComponentInstance) -> UiResult {
+        self.previews.drop_target(&self.host, Target::Hover)?;
+        window.set_property("hovered-source", (-1_i32).into())?;
+        window.set_property("hover-preview", empty_photo())?;
+        Ok(())
+    }
+
+    /// Show only explicit hover callbacks from the shared tile component.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn hover(&mut self, window: &ComponentInstance, args: &[Value]) -> UiResult {
+        let Some(index) = ordinal(args.first())
+            .ok()
+            .filter(|&index| index < self.sources.len())
+        else {
+            return self.clear_hover(window);
+        };
+        let ordinal = i32::try_from(index)?;
+        if value::<i32>(window, "selected-source")? == ordinal {
+            return self.clear_hover(window);
+        }
+        if value::<i32>(window, "hovered-source")? == ordinal {
+            return Ok(());
+        }
+        let file = self
+            .sources
+            .get(index)
+            .ok_or("Source no longer exists.")?
+            .id;
+        window.set_property("hovered-source", ordinal.into())?;
+        self.preview(window, Target::Hover, file)?;
+        self.warm(window, index)
+    }
+
+    /// Recheck caches after physical viewport changes using the shared sizing rule.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn resize(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
+        let size = viewport(window)?;
+        if size.contains(&0) {
+            return Ok(());
+        }
+        send(
+            &self.host,
+            &json!({ "type": "preview-viewport", "viewport": size }),
+        )?;
+        for (property, target) in [
+            ("selected-source", Target::Selected),
+            ("hovered-source", Target::Hover),
+        ] {
+            if let Ok(index) = usize::try_from(value::<i32>(window, property)?)
+                && let Some(source) = self.sources.get(index)
+            {
+                self.preview(window, target, source.id)?;
+            }
+        }
+        if value::<bool>(window, "compare")? {
+            self.compare(window, &[])?;
+        }
+        self.jobs.resize(window, &self.host)
+    }
+
+    /// Use a cache hit immediately and wait for worker notification otherwise.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn preview(&mut self, window: &ComponentInstance, target: Target, file: u32) -> UiResult {
+        let size = viewport(window)?;
+        if !size.contains(&0)
+            && let Some(picture) = self.previews.request(&self.host, target, file, size)?
+        {
+            self.paint(window, target, picture)?;
+        }
+        Ok(())
+    }
+
+    /// Transfer samples into the same picture bindings as their desktop counterparts.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn paint(&mut self, window: &ComponentInstance, target: Target, picture: Picture) -> UiResult {
+        if !picture.covers(viewport(window)?) {
+            return Ok(());
+        }
+        match target {
+            Target::Selected => {
+                window.set_property(
+                    "source-preview",
+                    picture.into_value(value(window, "selected-source")?),
+                )?;
+                window.set_property("source-preview-failed", false.into())?;
+            }
+            Target::Hover => window.set_property(
+                "hover-preview",
+                picture.into_value(value(window, "hovered-source")?),
+            )?,
+            Target::Compare => {
+                self.jobs.begin_compare(window, &self.host)?;
+                window.set_property("comparison-preview", picture.image.into())?;
+                window.set_property("comparison-width", picture.width.into())?;
+                window.set_property("comparison-height", picture.height.into())?;
+                window.set_property("compare", true.into())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Request the first original behind a selected result.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn compare(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
+        let file = self.jobs.compare_file(window)?;
+        self.clear_hover(window)?;
+        self.preview(window, Target::Compare, file)
+    }
+
+    /// Restore a retained result and any live inspection caption.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn select_result(&mut self, window: &ComponentInstance, index: usize) -> UiResult {
+        self.clear_hover(window)?;
+        self.previews.drop_target(&self.host, Target::Selected)?;
+        self.jobs.choose_result(window, &self.host, index)
+    }
+
+    /// Move from hold or inspection to the most recently completed frame or result.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn live_action(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
+        if let Some(previous) = self.jobs.live_action(window, &self.host)? {
+            self.restore(window, previous)?;
+        }
+        Ok(())
+    }
+
+    /// Reuse ordinary source and result rendering when a job is interrupted.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn restore(&mut self, window: &ComponentInstance, previous: PreviousView) -> UiResult {
+        match previous {
+            PreviousView::Source(index) => self.select_source(window, index, false, false),
+            PreviousView::Result(index) => self.jobs.show_result(window, &self.host, index),
+            PreviousView::Empty => view::clear_image(window),
+        }
+    }
+
+    /// Protect existing work using the desktop confirmation rule.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn request_transition(&mut self, window: &ComponentInstance, action: Transition) -> UiResult {
+        let replacing = matches!(action, Transition::Recent(_));
+        let unsaved = self.jobs.first_unsaved().is_some();
+        if confirmation(!self.sources.is_empty(), unsaved, replacing) {
+            self.pending = Some(action);
+            window.set_property("prompt-has-unsaved", unsaved.into())?;
+            text(window, "prompt", if replacing { "replace" } else { "new" })
+        } else {
+            self.transition(window, action)
+        }
+    }
+
+    /// Act on a resolved workspace transition.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn transition(&mut self, window: &ComponentInstance, action: Transition) -> UiResult {
+        match action {
+            Transition::New => {
+                self.clear(window)?;
+                self.install_sources(window, Vec::new())
+            }
+            Transition::Recent(index) => self.open(window, "open-folder", Some(index)),
+        }
+    }
+
+    /// Clear retained jobs, caches, and result selections together.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn clear(&mut self, window: &ComponentInstance) -> UiResult {
+        self.jobs.reset(window, &self.host)?;
+        self.previews.clear();
+        self.clear_hover(window)?;
+        view::clear_image(window)?;
+        text(
+            window,
+            "stack-status",
+            if value::<bool>(window, "compute-ready")? {
+                "Idle"
+            } else {
+                "WebGPU unavailable"
+            },
+        )
+    }
+
+    /// Give the unsaved result the ordinary export workflow.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn export_before_transition(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
+        if let Some(index) = self.jobs.first_unsaved() {
+            self.pending = None;
+            text(window, "prompt", "")?;
+            self.select_result(window, index)?;
+            text(window, "page", "export")?;
+        }
+        Ok(())
+    }
+
+    /// Keep the committed theme through browser storage failure.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn save_preferences(&mut self, window: &ComponentInstance, args: &[Value]) -> UiResult {
+        let [Value::String(theme), _] = args else {
+            return Err("Invalid preference selection.".into());
+        };
+        let dark = theme.as_str() == "Dark";
+        let stored = send(
+            &self.host,
+            &json!({ "type": "store-theme", "value": if dark { "dark" } else { "light" } }),
+        );
+        if stored.is_ok() {
+            self.appearance.0 = dark;
+        }
+        view::appearance(window, self.appearance.0, self.appearance.1)?;
+        stored
+    }
+
+    /// Store an accent using the same input and contrast rules as the desktop profile.
+    /// # Errors
+    /// Returns an invalid color, profile write, or Slint binding error.
+    fn save_accent(&mut self, window: &ComponentInstance, args: &[Value]) -> UiResult {
+        let [Value::String(accent)] = args else {
+            return Err("Invalid accent selection.".into());
+        };
+        let accent = Accent::parse(accent.as_str())?;
+        let stored = send(
+            &self.host,
+            &json!({ "type": "store-accent", "value": accent.hex() }),
+        );
+        if stored.is_ok() {
+            self.appearance.1 = accent;
+        }
+        view::appearance(window, self.appearance.0, self.appearance.1)?;
+        stored
+    }
+
+    /// Save a checked opt-out before dismissing or opening the external page.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn sponsor(&self, window: &ComponentInstance, link: bool) -> UiResult {
+        send(
+            &self.host,
+            &json!({ "type": "sponsor-action", "optOut": value::<bool>(window, "sponsor-opt-out")?, "link": link }),
+        )?;
+        window.set_property("sponsor-open", false.into())?;
+        window.set_property("sponsor-available", false.into())?;
+        Ok(())
+    }
+}
+
+/// A stable, empty Slint photo row while the browser decoder is working.
+fn empty_photo() -> Value {
+    photo(Image::default(), 0, 0, -1, false)
+}

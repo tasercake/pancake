@@ -45,16 +45,17 @@ bash scripts/build-web.sh
 python3 -m http.server 8070 --bind 127.0.0.1 --directory target/web
 ```
 
-Open [the local browser app](http://127.0.0.1:8070/) on a WebGPU-capable browser.
-For distribution, run `bash scripts/build-web.sh --release` from committed source. Serve the contents of `target/web/` from an HTTPS origin.
+Open [the local browser app](http://127.0.0.1:8070/) in Chromium with WebGL 2
+and WebGPU enabled. For distribution, run `bash scripts/build-web.sh --release`
+from committed source and serve the contents of `target/web/` from an HTTPS origin.
 Serve `.wasm` as `application/wasm`. The bundle includes the worker, bindings,
 fonts, and sample frames. A browser needs only the static files.
 
 The Wasm worker uses the shared frame loader, registration and fusion kernels,
 and encoder. The binding accepts browser `File` handles and validated settings,
 reports progress and acknowledges pause, resume and cancellation through worker
-messages, and returns encoded bytes. Only the worker owns the GPU device and
-full-resolution retained results.
+messages, and returns display pixels and encoded export bytes. Only the worker owns the GPU device and
+full-resolution retained results in the browser.
 The browser target selects WebGPU and browser entropy. The desktop target keeps
 its native GPU selection, synchronous entry points, and CPU backend.
 
@@ -70,23 +71,26 @@ all six methods, pause and cancellation, result retention, comparison, and
 actual TIFF downloads. The browser CI job runs the workspace, preview codec,
 and Wiggle worker checks in Chromium with
 `node --test --test-skip-pattern='on a hardware WebGPU adapter' scripts/test-web.mjs`.
+For a software-only CI display, set `PANCAKE_CHROME_FLAGS` to
+`["--enable-unsafe-swiftshader", "--use-angle=swiftshader"]`. For full hardware
+verification, use a visible Chromium window if the headless GPU compositor
+fails to deliver canvas redraws.
 The desktop CI job runs `cargo test --locked --release -p pancake-gui` with
 Slint's software renderer.
 
-Use [workspace.json](workspace.json) for settings choices, export formats,
-command labels, layout dimensions, and the shared palette and icons. Slint
-reads it when compiling the embedded workspace. The browser loads the same
-file from its static distribution.
+The desktop and browser instantiate
+[the same Slint workspace](crates/pancake-workspace/src/workspace.slint)
+with the same fonts, presenter and live-view state. Use
+[workspace.json](workspace.json) for settings choices, labels, formats and
+the palette, and [pancake-ui](crates/pancake-ui/) for shared interface rules.
+Use desktop behavior as the reference for changes.
 
-Implement shared workspace decisions in [pancake-ui](crates/pancake-ui/).
-Slint connects to it through Rust callbacks, and the browser loads a small
-Wasm module on its UI thread. The compute worker has its own module. Use the
-desktop behavior as the reference for changes to the shared viewer, selection,
-and commands. The desktop and Chromium tests exercise those decisions through
-each frontend's layout and event bindings.
-
-Browser-only bindings and device setup execute in this browser check. Shared
-computation and the native lifecycle also exercise the existing native lanes.
+The browser runs the workspace on the main thread and exchanges events with the
+compute worker. Its JS adapters handle browser file permissions, downloads and
+profile storage. The accessibility adapter projects visible roles, labels, states
+and actions from the Slint runtime into Chromium's accessibility tree. Define
+new control semantics in Slint. When changing the Slint pin, verify keyboard
+activation and the Chromium accessibility tree alongside the desktop GUI tests.
 
 GitHub Actions caches compiled dependencies by the dispatched source's Cargo
 graph and native toolchain. An exact candidate build-input match also reuses

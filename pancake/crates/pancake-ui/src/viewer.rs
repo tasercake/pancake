@@ -1,10 +1,6 @@
 //! Geometry and raster readiness independently of the rendering toolkit.
 
-#[cfg(target_family = "wasm")]
-use wasm_bindgen::prelude::wasm_bindgen;
-
 /// Cover both physical viewport axes up to the pixels available in the original.
-#[cfg_attr(target_family = "wasm", wasm_bindgen)]
 #[must_use]
 pub fn covers_viewport(
     raster_width: u32,
@@ -23,7 +19,6 @@ pub fn covers_viewport(
 }
 
 /// Accept a proportionate watching raster independently of the window's scale.
-#[cfg_attr(target_family = "wasm", wasm_bindgen)]
 #[must_use]
 pub fn live_preview_ready(
     raster_width: u32,
@@ -45,7 +40,6 @@ pub fn live_preview_ready(
 }
 
 /// Fit the canvas in logical coordinates, up to one physical pixel per sample.
-#[cfg_attr(target_family = "wasm", wasm_bindgen)]
 #[must_use]
 pub fn fit_scale(
     width: f64,

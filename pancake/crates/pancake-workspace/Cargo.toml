@@ -1,0 +1,31 @@
+[package]
+name = "pancake-workspace"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Slint workspace shared by the Pancake Stacker desktop and browser"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+pancake = { path = "../.." }
+pancake-ui = { path = "../pancake-ui" }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+slint = { version = "=1.19.0", default-features = false, features = ["compat-1-18", "std", "unstable-fontique-012"] }
+slint-interpreter = { version = "=1.19.0", default-features = false, features = ["compat-1-18", "std"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+i-slint-backend-winit = { version = "=1.19.0", default-features = false }
+i-slint-core = { version = "=1.19.0", default-features = false }
+js-sys = "=0.3.107"
+slint = { version = "=1.19.0", default-features = false, features = ["backend-winit", "renderer-femtovg"] }
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+web-time = "=1.1.0"
+
+[lints]
+workspace = true

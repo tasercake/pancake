@@ -2,14 +2,10 @@
 
 use std::collections::BTreeSet;
 
-#[cfg(target_family = "wasm")]
-use wasm_bindgen::prelude::wasm_bindgen;
-
 /// Number of ordinals at which the current thumbnail band advances.
 pub const THUMBNAIL_GROUP: usize = 8;
 
 /// Source selection independent of the displayed image and platform file identity.
-#[cfg_attr(target_family = "wasm", wasm_bindgen)]
 #[derive(Debug, Default)]
 pub struct SourceSelection {
     /// Current catalog length.
@@ -22,10 +18,8 @@ pub struct SourceSelection {
     range_base: Option<BTreeSet<usize>>,
 }
 
-#[cfg_attr(target_family = "wasm", wasm_bindgen)]
 impl SourceSelection {
     /// Start with an empty catalog.
-    #[cfg_attr(target_family = "wasm", wasm_bindgen(constructor))]
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -114,7 +108,6 @@ impl SourceSelection {
 }
 
 /// Move from the current source, using the first source when leaving a result.
-#[cfg_attr(target_family = "wasm", wasm_bindgen)]
 #[must_use]
 pub fn source_step(index: i32, step: i32, count: usize) -> Option<usize> {
     let last = count.checked_sub(1)?;
@@ -123,7 +116,6 @@ pub fn source_step(index: i32, step: i32, count: usize) -> Option<usize> {
 }
 
 /// Prewarm the next and preceding source in capture order, when present.
-#[cfg_attr(target_family = "wasm", wasm_bindgen)]
 #[must_use]
 pub fn neighboring_sources(index: usize, count: usize) -> Vec<usize> {
     [index.checked_add(1), index.checked_sub(1)]
@@ -134,13 +126,8 @@ pub fn neighboring_sources(index: usize, count: usize) -> Vec<usize> {
 }
 
 /// First thumbnail needed to reveal a working source with its recent neighbors.
-#[cfg_attr(target_family = "wasm", wasm_bindgen)]
 #[must_use]
-#[expect(
-    clippy::missing_const_for_fn,
-    reason = "This signature is also exposed through wasm-bindgen"
-)]
-pub fn follow_start(frame: usize, visible: usize) -> usize {
+pub const fn follow_start(frame: usize, visible: usize) -> usize {
     frame.saturating_sub(visible.saturating_sub(2))
 }
 
@@ -151,13 +138,4 @@ pub fn thumbnail_band(first: usize, count: usize, visible: usize) -> std::ops::R
         (first.min(count.saturating_sub(1)) / THUMBNAIL_GROUP).saturating_mul(THUMBNAIL_GROUP);
     let length = visible.saturating_add(THUMBNAIL_GROUP).clamp(24, 96);
     start..start.saturating_add(length).min(count)
-}
-
-/// Return only the endpoints for the browser's thumbnail working set.
-#[cfg(target_family = "wasm")]
-#[wasm_bindgen(js_name = thumbnail_band)]
-#[must_use]
-pub fn thumbnail_band_web(first: usize, count: usize, visible: usize) -> Vec<usize> {
-    let band = thumbnail_band(first, count, visible);
-    vec![band.start, band.end]
 }

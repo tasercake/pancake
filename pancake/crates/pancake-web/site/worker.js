@@ -131,6 +131,15 @@ function sendBytes(message, bytes) {
     postMessage({ ...message, bytes }, [bytes.buffer]);
 }
 
+function sendRaster(message, raster) {
+    try {
+        const [previewWidth, previewHeight] = raster.raster_dimensions();
+        sendBytes({ ...message, previewWidth, previewHeight }, raster.take_bytes());
+    } finally {
+        raster.free();
+    }
+}
+
 function inspectSource(request) {
     try {
         if (!sourceInspector) {
@@ -170,14 +179,10 @@ function decodeNextPreview() {
 
     const { id, file, type } = request;
     const done = wasm.then(async () => {
-        const preview = await preview_file(file, type === "thumbnail", ...(request.viewport ?? [1, 1]));
-        try {
-            const [width, height] = preview.dimensions();
-            const geometry = { width, height, baseWidth: width, baseHeight: height, x: 0, y: 0 };
-            sendBytes({ type, id, geometry }, preview.take_bytes());
-        } finally {
-            preview.free();
-        }
+        const preview = await preview_file(file, type === "thumbnail", ...(request.viewport ?? [1, 1]), true);
+        const [width, height] = preview.dimensions();
+        const geometry = { width, height, baseWidth: width, baseHeight: height, x: 0, y: 0 };
+        sendRaster({ type, id, geometry }, preview);
     }).catch((error) => {
         postMessage({ type: `${type}-error`, id, message: diagnostic(error) });
     }).finally(() => {
@@ -218,7 +223,7 @@ async function stack({ id, files, settings }) {
             const geometry = JSON.parse(image.geometry());
             const size = geometry.width * geometry.height * 12 + geometry.depthBytes;
             checkRetention(size);
-            sendBytes({ type: "result", id, geometry, viewport, total: files.length }, image.preview(...viewport));
+            sendRaster({ type: "result", id, geometry, viewport, total: files.length }, image.preview_raster(...viewport));
             retained.set(id, image);
             retainedBytes += size;
         } catch (error) {
@@ -247,8 +252,8 @@ function checkRetention(additional) {
 
 function releaseEffect() {
     if (wiggle) {
-        wiggle.result = null;
-        wiggle.worker.postMessage({ type: "clear" });
+        wiggle.worker.terminate();
+        wiggle = null;
     }
 }
 
@@ -324,7 +329,7 @@ function deliver({ type, id, result, extension, depth, viewport: size = viewport
         const image = retained.get(result);
         if (!image) throw new Error("Select a retained result first.");
         if (type === "result-preview") {
-            sendBytes({ type, id, result, viewport: size, geometry: JSON.parse(image.geometry()) }, image.preview(...size));
+            sendRaster({ type, id, result, viewport: size, geometry: JSON.parse(image.geometry()) }, image.preview_raster(...size));
         } else {
             sendBytes({ type: "export", id, extension }, image.export(extension, depth));
         }

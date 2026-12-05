@@ -16,10 +16,11 @@ REF = f"refs/heads/{BRANCH}"
 SUBJECT = "Deploy Pancake v"
 MAX_ASSET_BYTES = 25 * 1024 ** 2
 REQUIRED_ASSETS = (
-    "index.html", "app.js", "style.css", "viewer.js", "local-files.js", "source-previews.js", "workspace.json",
-    "worker.js", "wiggle-worker.js", "engine.js", "engine_bg.wasm", "ui.js", "ui_bg.wasm",
-    "LICENSE.txt", "RAWLER-LICENSE.txt", "OCTICONS-LICENSE.txt", "source.html", "dependency-notices.zip",
-    "fonts/IBMPlexMono-OFL.txt", "fonts/SpaceGrotesk-OFL.txt",
+    "index.html", "slint.css", "slint-host.js", "slint-files.js", "slint-accessibility.js",
+    "slint-workspace.js", "slint-workspace_bg.wasm", "local-files.js", "workspace.json",
+    "worker.js", "wiggle-worker.js", "engine.js", "engine_bg.wasm",
+    "LICENSE.txt", "RAWLER-LICENSE.txt", "OCTICONS-LICENSE.txt",
+    "source.html", "dependency-notices.zip", "fonts/IBMPlexMono-OFL.txt", "fonts/SpaceGrotesk-OFL.txt",
 )
 
 

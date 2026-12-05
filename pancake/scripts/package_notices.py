@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 
 TARGET = "x86_64-unknown-linux-gnu"
 ROOTS = ("pancake-cli", "pancake-gui")
-WEB_ROOTS = ("pancake-web", "pancake-ui")
+WEB_ROOTS = ("pancake-web", "pancake-workspace")
 LLVM_NOTICE_DIRECTORY = Path("bokehforge/notices/llvm")
 FONT_NOTICE_DIRECTORY = Path("bokehforge/src/bokehforge/review/static/fonts")
 MPL_LICENSE = Path("bokehforge/notices/MPL-2.0.txt")

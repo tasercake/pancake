@@ -1,12 +1,14 @@
 # Use Pancake Stacker in the browser
 
 Open a [browser build](../DEVELOPING.md#build-and-verify-the-browser-app) in
-a recent browser with WebGPU available. Browser builds run on your device and
+a recent Chromium browser with WebGL 2 and WebGPU available. Browser builds run on your device and
 keep your source photos and results on the computer.
 
-The browser uses the same [live stack controls](desktop.md#watch-a-stack-build)
-as the desktop app. A draft composite appears when its pixels cover the viewer.
-If a draft is too small, the current image stays on screen while stacking continues.
+The browser uses the desktop workspace, including
+[live stack controls](desktop.md#watch-a-stack-build). Tab moves through the
+workspace controls, and screen readers can use their Chromium accessibility
+labels and actions. A complete draft appears as the stack builds. Drafts with
+fewer samples than the original are shown in Fit until the full result is ready.
 
 1. Click **Open files…**, choose **File → Open folder…**, or drop images or
    folders into the viewer. A folder drop imports supported images from its

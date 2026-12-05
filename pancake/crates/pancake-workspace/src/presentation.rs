@@ -1,0 +1,334 @@
+//! Shared Slint bindings for settings, worker status, and viewer state.
+
+use std::error::Error;
+use std::time::Duration;
+
+use pancake::config::{BitDepth, DevicePreference, JobSettings};
+use pancake_ui::{Accent, LiveMode};
+use serde::Deserialize;
+use slint::{Color, Image, ModelRc, SharedString, VecModel};
+use slint_interpreter::{ComponentInstance, Struct, Value};
+
+use crate::contract::{self, Format};
+
+/// Recoverable errors at the workspace boundary.
+pub type UiResult<T = ()> = Result<T, Box<dyn Error>>;
+
+/// Read one property and reject a mismatched binding.
+/// # Errors
+/// Reports a missing property or unexpected value type.
+pub fn value<T: TryFrom<Value>>(window: &ComponentInstance, name: &str) -> UiResult<T> {
+    T::try_from(window.get_property(name)?).map_err(|_| format!("Invalid value for {name}.").into())
+}
+
+/// Read a nonnegative source, result, or settings ordinal.
+/// # Errors
+/// Returns a missing, mistyped or negative index.
+pub fn ordinal(argument: Option<&Value>) -> UiResult<usize> {
+    let argument = argument.cloned().ok_or("Missing selection index.")?;
+    let index = i32::try_from(argument).map_err(|_| "Selection must be an integer.")?;
+    Ok(usize::try_from(index)?)
+}
+
+/// Set an authored workspace string without selecting its platform storage.
+/// # Errors
+/// Returns a dynamic binding error.
+pub fn text(window: &ComponentInstance, name: &str, message: &str) -> UiResult {
+    window.set_property(name, SharedString::from(message).into())?;
+    Ok(())
+}
+
+/// Capture the same form values from either instance of the workspace.
+/// # Errors
+/// Returns an invalid choice or stack field.
+pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResult<JobSettings> {
+    let contract = contract::load()?;
+    let method = contract
+        .methods
+        .get(ordinal(Some(&window.get_property("method-index")?))?)
+        .ok_or("Invalid stacking method.")?
+        .id
+        .parse()?;
+    let alignment = contract
+        .alignments
+        .get(ordinal(Some(&window.get_property("alignment-index")?))?)
+        .ok_or("Invalid alignment mode.")?
+        .id
+        .parse()?;
+    Ok(JobSettings {
+        method,
+        alignment,
+        kernel_size: contract.number(
+            "kernel_size",
+            &value::<SharedString>(window, "kernel-size")?,
+        )?,
+        pyramid_levels: contract.number(
+            "pyramid_levels",
+            &value::<SharedString>(window, "pyramid-levels")?,
+        )?,
+        scale_factor: contract.number(
+            "scale_factor",
+            &value::<SharedString>(window, "scale-factor")?,
+        )?,
+        auto_crop: value(window, "crop-enabled")?,
+        device,
+        ..JobSettings::default()
+    })
+}
+
+/// Read the shared format and precision controls.
+/// # Errors
+/// Returns an invalid format or bit-depth choice.
+pub fn export_options(args: &[Value]) -> UiResult<(&'static Format, BitDepth)> {
+    let format = contract::load()?
+        .formats
+        .get(ordinal(args.first())?)
+        .ok_or("Invalid export format.")?;
+    let depth = if !format.bit_depth || ordinal(args.get(1))? == 0 {
+        BitDepth::Eight
+    } else {
+        BitDepth::Sixteen
+    };
+    Ok((format, depth))
+}
+
+/// Publish names without leaking paths or file handles to the view.
+/// # Errors
+/// Returns an invalid model binding.
+pub fn names(window: &ComponentInstance, name: &str, rows: Vec<SharedString>) -> UiResult {
+    window.set_property(name, ModelRc::new(VecModel::from(rows)).into())?;
+    Ok(())
+}
+
+/// Expose the renderer's viewport in physical pixels.
+/// # Errors
+/// Returns invalid or missing physical dimensions.
+pub fn viewport(window: &ComponentInstance) -> Result<[u32; 2], String> {
+    let Value::Struct(size) = window
+        .get_property("preview-viewport")
+        .map_err(|error| error.to_string())?
+    else {
+        return Err("The preview viewport is unavailable.".into());
+    };
+    let axis = |name| {
+        size.get_field(name)
+            .cloned()
+            .and_then(|value| u32::try_from(value).ok())
+            .ok_or_else(|| format!("The preview viewport {name} is unavailable."))
+    };
+    Ok([axis("width")?, axis("height")?])
+}
+
+/// Photo samples and original geometry for thumbnails and source previews.
+#[must_use]
+pub fn photo(picture: Image, width: u32, height: u32, index: i32, failed: bool) -> Value {
+    let fields = [
+        ("failed".into(), failed.into()),
+        ("picture".into(), picture.into()),
+        ("width".into(), width.into()),
+        ("height".into(), height.into()),
+        ("index".into(), index.into()),
+    ];
+    Value::Struct(fields.into_iter().collect::<Struct>())
+}
+
+/// Preserve a displayed raster when its original is selected again or promoted from hover.
+/// # Errors
+/// Returns an invalid Slint source binding.
+pub fn preview_for_source(window: &ComponentInstance, index: i32) -> UiResult<Value> {
+    if value::<i32>(window, "selected-source")? == index {
+        return Ok(window.get_property("source-preview")?);
+    }
+    let hover = window.get_property("hover-preview")?;
+    if matches!(&hover, Value::Struct(picture) if picture.get_field("index") == Some(&index.into()))
+    {
+        return Ok(hover);
+    }
+    Ok(photo(Image::default(), 0, 0, -1, false))
+}
+
+/// Geometry shared by stacked, cropped, and original preview layers.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Geometry {
+    /// Width of the current image or crop in original pixels.
+    pub width: u32,
+    /// Height of the current image or crop in original pixels.
+    pub height: u32,
+    /// Width of the first frame's canvas.
+    pub base_width: u32,
+    /// Height of the first frame's canvas.
+    pub base_height: u32,
+    /// Crop offset from the first frame, in pixels.
+    pub x: u32,
+    /// Vertical crop offset from the first frame.
+    pub y: u32,
+    /// Retained depth data, when the method supports it.
+    #[serde(default)]
+    pub depth_bytes: u64,
+}
+
+/// Show the result's placement, depth capability, and method across both builds.
+/// # Errors
+/// Returns a geometry or Slint binding error.
+pub fn result(
+    window: &ComponentInstance,
+    index: usize,
+    method: &str,
+    geometry: Geometry,
+) -> UiResult {
+    window.set_property("preview-width", geometry.width.into())?;
+    window.set_property("preview-height", geometry.height.into())?;
+    window.set_property("preview-x", geometry.x.into())?;
+    window.set_property("preview-y", geometry.y.into())?;
+    window.set_property("base-width", geometry.base_width.into())?;
+    window.set_property("base-height", geometry.base_height.into())?;
+    text(window, "selected-result-method", method)?;
+    window.set_property("selected-source", (-1_i32).into())?;
+    window.set_property("selected-result", i32::try_from(index)?.into())?;
+    window.set_property(
+        "result-cropped",
+        (geometry.width != geometry.base_width || geometry.height != geometry.base_height).into(),
+    )?;
+    window.set_property("compare", false.into())?;
+    result_view(window, geometry.depth_bytes > 0)
+}
+
+/// Leave retained-result mode when the user selects an original.
+/// # Errors
+/// Returns an invalid binding.
+pub fn original(window: &ComponentInstance) -> UiResult {
+    text(window, "selected-result-method", "")?;
+    window.set_property("selected-result", (-1_i32).into())?;
+    window.set_property("result-cropped", false.into())?;
+    window.set_property("compare", false.into())?;
+    result_view(window, false)
+}
+
+/// Restore the ordinary stacked view and set its available effects.
+/// # Errors
+/// Returns an invalid result view binding.
+pub fn result_view(window: &ComponentInstance, depth: bool) -> UiResult {
+    window.set_property("result-view", 0_i32.into())?;
+    window.set_property("has-result-depth", depth.into())?;
+    Ok(())
+}
+
+/// Reset the viewer to an empty workspace.
+/// # Errors
+/// Returns an invalid image or selection binding.
+pub fn clear_image(window: &ComponentInstance) -> UiResult {
+    window.set_property("preview", Image::default().into())?;
+    window.set_property("comparison-preview", Image::default().into())?;
+    window.set_property("preview-width", 0_i32.into())?;
+    window.set_property("preview-height", 0_i32.into())?;
+    window.set_property("selected-source", (-1_i32).into())?;
+    original(window)
+}
+
+/// Publish the real worker's state and acknowledged controls.
+/// # Errors
+/// Returns invalid worker metadata or a Slint binding error.
+pub fn job_status(
+    window: &ComponentInstance,
+    details: &serde_json::Value,
+    elapsed: Duration,
+) -> UiResult {
+    /// Fields common to the engine's native and browser progress stream.
+    #[derive(Deserialize)]
+    #[serde(default)]
+    struct Status {
+        #[serde(rename = "status")]
+        label: String,
+        blend_count: String,
+        completed: u32,
+        total: u32,
+        frame: Option<i32>,
+        can_pause: bool,
+        can_resume: bool,
+        can_cancel: bool,
+    }
+    impl Default for Status {
+        fn default() -> Self {
+            Self {
+                label: "Idle".into(),
+                blend_count: String::new(),
+                completed: 0,
+                total: 0,
+                frame: None,
+                can_pause: false,
+                can_resume: false,
+                can_cancel: false,
+            }
+        }
+    }
+    let status = Status::deserialize(details)?;
+    text(window, "stack-status", &status.label)?;
+    text(window, "blend-count", &status.blend_count)?;
+    let seconds = u32::try_from(elapsed.as_secs()).unwrap_or(u32::MAX);
+    text(window, "elapsed-time", &pancake_ui::elapsed_label(seconds))?;
+    text(window, "stack-details", &details.to_string())?;
+    window.set_property("frames-blended", status.completed.into())?;
+    window.set_property("frames-total", status.total.into())?;
+    window.set_property("working-frame", status.frame.unwrap_or(-1_i32).into())?;
+    window.set_property("can-pause", status.can_pause.into())?;
+    window.set_property("can-resume", status.can_resume.into())?;
+    window.set_property("can-cancel", status.can_cancel.into())?;
+    Ok(())
+}
+
+/// Leave a finished job's progress controls disabled.
+/// # Errors
+/// Returns an invalid Slint binding.
+pub fn settle(window: &ComponentInstance) -> UiResult {
+    window.set_property("running", false.into())?;
+    window.set_property("can-pause", false.into())?;
+    window.set_property("can-resume", false.into())?;
+    window.set_property("can-cancel", false.into())?;
+    window.set_property("working-frame", (-1_i32).into())?;
+    Ok(())
+}
+
+/// Apply the held, following, pinned, or inactive state to the same Slint view.
+/// # Errors
+/// Returns an invalid view binding.
+pub fn live_mode(window: &ComponentInstance, mode: Option<LiveMode>) -> UiResult {
+    text(window, "live-mode", mode.map_or("", LiveMode::name))?;
+    if mode.is_none() {
+        window.set_property("live-finished", false.into())?;
+        window.set_property("live-picture", Image::default().into())?;
+        window.set_property("live-width", 0_i32.into())?;
+        window.set_property("live-height", 0_i32.into())?;
+    }
+    Ok(())
+}
+
+/// Apply an accent and its readable text color from the shared theme palette.
+/// # Errors
+/// Returns an invalid palette color or a Slint binding failure.
+pub fn appearance(window: &ComponentInstance, dark: bool, accent: Accent) -> UiResult {
+    let ([red, green, blue], [ink_red, ink_green, ink_blue]) = accent_colors(dark, accent)?;
+    window.set_property("theme-index", i32::from(dark).into())?;
+    text(window, "accent-value", &accent.hex())?;
+    window.set_property(
+        "accent-surface",
+        Color::from_rgb_u8(red, green, blue).into(),
+    )?;
+    window.set_property(
+        "accent-ink",
+        Color::from_rgb_u8(ink_red, ink_green, ink_blue).into(),
+    )?;
+    Ok(())
+}
+
+/// Resolve an accent against the shared field color in the selected theme.
+/// # Errors
+/// Returns a missing or invalid field color.
+pub fn accent_colors(dark: bool, accent: Accent) -> UiResult<([u8; 3], [u8; 3])> {
+    let [dark_field, light_field] = contract::load()?
+        .palette
+        .get("field")
+        .ok_or("Missing workspace field color.")?;
+    let field = Accent::parse(if dark { dark_field } else { light_field })?;
+    Ok(accent.presentation(field, dark))
+}

@@ -6,13 +6,13 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use slint::{BackendSelector, Color, ComponentHandle, SharedString};
-use slint_interpreter::{Compiler, ComponentDefinition, ComponentInstance, Value};
+use slint::{BackendSelector, ComponentHandle, SharedString};
+use slint_interpreter::{ComponentInstance, Value};
 
-use preferences::{Accent, Preferences, Store};
+use pancake_workspace::{branding, contract, presentation};
 
-pub mod branding;
-pub mod contract;
+use preferences::{Accent, Preferences, Store, Theme};
+
 pub mod desktop_menu;
 pub mod filmstrip;
 pub mod history;
@@ -24,14 +24,10 @@ pub mod preview;
 pub mod session;
 pub mod sources;
 pub mod sponsor;
-pub mod view_policy;
 pub mod wiggle;
 
 #[cfg(test)]
 mod tests;
-
-/// Repository-owned declarative presentation.
-const WINDOW: &str = include_str!("workspace.slint");
 
 /// Reports recoverable failures in the actual workspace.
 pub(crate) fn show_error(window: &ComponentInstance, message: &str) {
@@ -76,23 +72,12 @@ fn apply_preferences(
     window: &ComponentInstance,
     preferences: Preferences,
 ) -> Result<(), Box<dyn Error>> {
-    window.set_property("theme-index", i32::from(preferences.theme.index()).into())?;
     window.set_property("device-index", i32::from(preferences.device.index()).into())?;
-    window.set_property(
-        "accent-value",
-        SharedString::from(preferences.accent.hex()).into(),
-    )?;
-    let ([red, green, blue], [ink_red, ink_green, ink_blue]) =
-        preferences.accent.presentation(preferences.theme)?;
-    window.set_property(
-        "accent-surface",
-        Color::from_rgb_u8(red, green, blue).into(),
-    )?;
-    window.set_property(
-        "accent-ink",
-        Color::from_rgb_u8(ink_red, ink_green, ink_blue).into(),
-    )?;
-    Ok(())
+    presentation::appearance(
+        window,
+        preferences.theme == Theme::Dark,
+        preferences.accent.requested(),
+    )
 }
 
 /// Preference transformations start from the last committed state.
@@ -287,34 +272,7 @@ fn configure_backend(options: &mut pancake::job::Options) -> Result<(), Box<dyn 
 /// # Errors
 /// Returns a component definition or callback binding error.
 fn create_workspace() -> Result<ComponentInstance, Box<dyn Error>> {
-    let window = compile_workspace()?.create()?;
-    view_policy::connect(&window)?;
-    Ok(window)
-}
-
-/// Compile the pinned toolkit widgets and embedded workspace as one component.
-///
-/// # Errors
-///
-/// Returns the embedded source diagnostics if it cannot be compiled.
-fn compile_workspace() -> Result<ComponentDefinition, String> {
-    let mut compiler = Compiler::default();
-    compiler.set_style("fluent".into());
-    compiler.set_edition((1, 19));
-    let source = contract::load()
-        .map_err(ToString::to_string)?
-        .slint(WINDOW)
-        .map_err(|error| error.to_string())?;
-    let built = spin_on::spin_on(
-        compiler.build_from_source(source, PathBuf::from("builtin:/pancake/workspace.slint")),
-    );
-    built.component("Workspace").ok_or_else(|| {
-        built
-            .diagnostics()
-            .map(|diagnostic| diagnostic.to_string())
-            .collect::<Vec<_>>()
-            .join("\n")
-    })
+    spin_on::spin_on(pancake_workspace::create())
 }
 
 /// Smoke-check the same declarative component compiled on application startup.
@@ -324,5 +282,5 @@ fn compile_workspace() -> Result<ComponentDefinition, String> {
 /// Returns real parser and schema diagnostics.
 #[test]
 fn embedded_workspace_compiles() -> Result<(), String> {
-    compile_workspace().map(drop)
+    spin_on::spin_on(pancake_workspace::compile()).map(drop)
 }

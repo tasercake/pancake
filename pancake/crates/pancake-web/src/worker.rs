@@ -269,6 +269,7 @@ impl BrowserImage {
         Ok(BrowserPreview {
             width,
             height,
+            sample_size: [width, height],
             bytes: pixels.into_flattened(),
         })
     }
@@ -280,6 +281,14 @@ impl BrowserImage {
     /// Returns invalid geometry, resampling or encoding errors.
     pub fn preview(&self, width: u32, height: u32) -> Result<Vec<u8>, JsValue> {
         display_png(self.result.image(), [width, height]).map_err(js_error)
+    }
+
+    /// Sample the stack for Slint without encoding and decoding a temporary PNG.
+    /// # Errors
+    /// Returns an invalid geometry or raster sampling error.
+    pub fn preview_raster(&self, width: u32, height: u32) -> Result<BrowserPreview, JsValue> {
+        browser_preview(self.result.image(), display_quality([width, height]), true)
+            .map_err(js_error)
     }
 
     /// Encode the full-resolution result with the shared export settings.
@@ -411,6 +420,8 @@ pub struct BrowserPreview {
     width: usize,
     /// Height of the represented image.
     height: usize,
+    /// Actual dimensions of the sampled display raster.
+    sample_size: [usize; 2],
 }
 
 #[wasm_bindgen]
@@ -419,6 +430,12 @@ impl BrowserPreview {
     #[must_use]
     pub fn dimensions(&self) -> Vec<usize> {
         vec![self.width, self.height]
+    }
+
+    /// Physical dimensions of the transferred display pixels.
+    #[must_use]
+    pub fn raster_dimensions(&self) -> Vec<usize> {
+        self.sample_size.to_vec()
     }
 
     /// Transfer the bounded preview without retaining an extra Wasm copy.
@@ -441,6 +458,7 @@ pub async fn preview_file(
     thumbnail: bool,
     width: u32,
     height: u32,
+    rgba: Option<bool>,
 ) -> Result<BrowserPreview, JsValue> {
     let frame = read_file(&file).await.map_err(js_error)?;
     let quality = if thumbnail {
@@ -448,13 +466,29 @@ pub async fn preview_file(
     } else {
         display_quality([width, height])
     };
-    let bytes = Raster::sample(&frame, quality)
-        .and_then(|raster| raster.png())
-        .map_err(js_error)?;
+    browser_preview(&frame, quality, rgba.unwrap_or(false)).map_err(js_error)
+}
+
+/// Sample the same display raster for both the Slint transport and encoded preview callers.
+/// # Errors
+/// Returns an invalid or oversized raster, or a PNG encoding failure.
+fn browser_preview(
+    frame: &RgbImage,
+    quality: Quality,
+    raw: bool,
+) -> Result<BrowserPreview, String> {
+    let raster = Raster::sample(frame, quality)?;
+    let sample_size = raster.size;
+    let bytes = if raw {
+        raster.pixels.into_flattened()
+    } else {
+        raster.png()?
+    };
     Ok(BrowserPreview {
         bytes,
         width: frame.width(),
         height: frame.height(),
+        sample_size,
     })
 }
 
