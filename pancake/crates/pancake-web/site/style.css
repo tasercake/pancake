@@ -364,11 +364,22 @@ button.primary:focus-visible, #sponsor-link:focus-visible { outline-color: var(-
 dialog { padding: 16px; }
 dialog h2 { margin-bottom: 12px; }
 dialog::backdrop { background: #0008; }
-#sponsor-dialog { width: 460px; max-width: calc(100% - 24px); }
-#sponsor-copy { font: 400 14px/1.5 "Space Grotesk", system-ui, sans-serif; }
+#sponsor-dialog {
+    width: 460px;
+    max-width: calc(100% - 24px);
+    font: 400 13px/1.4 "Space Grotesk", system-ui, sans-serif;
+}
+#sponsor-title { font-family: inherit; }
+#sponsor-copy { font-size: 14px; line-height: 1.5; }
 #sponsor-copy p + p { margin-top: 10px; }
 #sponsor-dialog .check { margin-top: 8px; }
-#sponsor-dialog .commands { justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+#sponsor-dialog .commands {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 10px;
+    font-weight: 600;
+}
 #sponsor-link { text-decoration: none; }
 
 @media (max-width: 720px) {

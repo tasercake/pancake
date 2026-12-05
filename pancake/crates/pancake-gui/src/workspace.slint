@@ -58,6 +58,8 @@ component ToolIcon inherits Rectangle {
 // Commands update directly from input. The filled action is reserved for a decision.
 component ViewCommand inherits Rectangle {
     in property <string> text;
+    in property <string> font-family: root.primary ? Desk.action-face : Desk.workspace-face;
+    in property <int> font-weight: root.primary ? 600 : 400;
     in property <Glyph> glyph;
     in property <bool> enabled: true;
     in property <bool> primary;
@@ -105,8 +107,8 @@ component ViewCommand inherits Rectangle {
         }
         if root.text != "": DeskText {
             text: root.text;
-            font-family: root.primary ? Desk.action-face : Desk.workspace-face;
-            font-weight: root.primary ? 600 : 400;
+            font-family: root.font-family;
+            font-weight: root.font-weight;
             color: root.ink;
             accessible-role: none;
         }
@@ -400,6 +402,7 @@ component DeskChoice inherits Rectangle {
 
 component DeskCheck inherits Rectangle {
     in property <string> text;
+    in property <string> font-family: Desk.workspace-face;
     in-out property <bool> checked;
     in property <bool> enabled: true;
     height: 30px;
@@ -435,6 +438,7 @@ component DeskCheck inherits Rectangle {
         }
         DeskText {
             text: root.text;
+            font-family: root.font-family;
             color: root.enabled ? Desk.foreground : Desk.secondary;
             accessible-role: none;
         }
@@ -1964,6 +1968,7 @@ export component Workspace inherits Window {
                     }
                     DeskCheck {
                         text: SharedUi.sponsor-opt-out;
+                        font-family: Desk.action-face;
                         accessible-id: "sponsor.opt_out";
                         checked <=> root.sponsor-opt-out;
                     }
@@ -1977,6 +1982,8 @@ export component Workspace inherits Window {
                         spacing: 8px;
                         sponsor-later := ViewCommand {
                             text: SharedUi.sponsor-later;
+                            font-family: Desk.action-face;
+                            font-weight: 600;
                             accessible-id: "sponsor.later";
                             clicked => { root.dismiss-sponsor(); }
                         }

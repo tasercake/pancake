@@ -540,6 +540,21 @@ test("the viewer imports dropped folders recursively without a picker", { timeou
     assert.deepEqual(failures, []);
 });
 
+test("the sponsor dialog uses matching action typography", { timeout: 15_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, "window.Worker = class extends EventTarget { postMessage() {} };");
+    await evaluate('id("sponsor-dialog").showModal()');
+    const labels = ["sponsor-title", "sponsor-copy", "sponsor-opt-out-label", "sponsor-later", "sponsor-link"];
+    assert.deepEqual(await evaluate(`
+        ${JSON.stringify(labels)}.map(name => getComputedStyle(id(name)).fontFamily.split(",")[0].replaceAll('"', ""))
+    `), labels.map(() => "Space Grotesk"));
+    assert.deepEqual(await evaluate(`
+        ["sponsor-later", "sponsor-link"].map(name => {
+            const { fontSize, fontWeight } = getComputedStyle(id(name));
+            return [fontSize, fontWeight];
+        })
+    `), [["13px", "600"], ["13px", "600"]]);
+});
+
 test("the sponsor prompt counts successful stacks and remembers an opt-out across reloads", { timeout: 40_000 }, async (t) => {
     const setup = `
         window.Worker = class extends EventTarget {

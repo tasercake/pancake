@@ -33,7 +33,7 @@
     "crates/pancake-gui/src/sources/tests.rs": "96d3a89abdf397ab504a3b66b3f8b15858d6e4550b6c08b6faeaeefe306d339e",
     "crates/pancake-gui/src/sponsor.rs": "f518c4001b2fe3563f3215d6aaaace9dea170f3d8625c9a14064b4746a367b56",
     "crates/pancake-gui/src/tests.rs": "3696acec3ea12a6230adb9dfc2e43e013817ec8a369a8e0cc15ae1bc482a601e",
-    "crates/pancake-gui/src/workspace.slint": "b3ac391eafc293e0ee15514258b1967a9eca2515475f9d2a0a7d2e9adc7e4ba5",
+    "crates/pancake-gui/src/workspace.slint": "cdbbcb5bf2d17607720b148c9a138ecafb22073147657c1c695374d63ad1b760",
     "crates/pancake-web/Cargo.toml": "6d158bc01af4b488b5fd2df43eea97840f7406890322d1f4915a1445172dbd50",
     "crates/pancake-web/src/lib.rs": "c7ba3d340a7f02e5db5d627a2854f5d97feb04ee2bdbfa8d0c5f598f511e10cb",
     "crates/pancake-web/src/worker.rs": "8d28a17790efc3e634aa78e7c12fcc87aa10c56627c19d2890d46e15896fb160",
