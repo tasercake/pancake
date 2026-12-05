@@ -12,6 +12,7 @@ use pancake::image_io::{RgbImage, decode, export};
 use pancake::job::{
     Generation, JobSnapshot, JobState, LivePreview, Options, StackResult, StackWorker,
 };
+use pancake::preview::viewport_size;
 use pancake::registration::Bounds;
 use pancake::result_view::{DepthMap, Wiggle};
 use slint::{
@@ -23,7 +24,7 @@ use super::filmstrip::Filmstrip;
 use super::filmstrip::selection::{Selection, SelectionMode};
 use super::history::RecentFolders;
 use super::panel::{self, Picker};
-use super::preview::{Cache, ImageKey, Preview, effect_image};
+use super::preview::{Cache, ImageKey, Preview, covers, effect_image};
 use super::show_error;
 use super::sources::{Sources, folder_files};
 use super::wiggle::WiggleFrames;
@@ -116,19 +117,29 @@ struct LiveView {
 }
 
 impl LiveView {
-    /// Update the display geometry using the full canvas with a small raster.
+    /// Present the latest composite when its samples cover the current viewer.
     ///
     /// # Errors
     /// Returns a raster, geometry, or native binding error.
-    fn show_latest(&mut self, window: &ComponentInstance) -> UiResult {
+    fn show_latest(&mut self, window: &ComponentInstance, viewport: [u32; 2]) -> UiResult {
         if let Some(preview) = &self.latest {
+            let [columns, rows] = preview.size;
+            let native = [
+                u32::try_from(preview.canvas.width())?,
+                u32::try_from(preview.canvas.height())?,
+            ];
+            if !covers(
+                [u32::try_from(columns)?, u32::try_from(rows)?],
+                native,
+                viewport,
+            ) {
+                return Ok(());
+            }
+            let [width, height] = native;
             let picture = effect_image(preview.size, &preview.pixels)?;
             window.set_property("live-picture", picture.into())?;
-            window.set_property("live-width", i32::try_from(preview.canvas.width())?.into())?;
-            window.set_property(
-                "live-height",
-                i32::try_from(preview.canvas.height())?.into(),
-            )?;
+            window.set_property("live-width", width.into())?;
+            window.set_property("live-height", height.into())?;
             let caption = preview.caption();
             window.set_property("live-caption", SharedString::from(caption.as_str()).into())?;
             self.shown = Some(caption);
@@ -311,13 +322,8 @@ impl Session {
     ///
     /// Returns missing result, geometry, or dynamic binding errors.
     fn show_result(&mut self, window: &ComponentInstance, index: usize) -> UiResult {
+        self.show_stacked_preview(window, index)?;
         let result = self.results.get(index).ok_or("Result no longer exists.")?;
-        let preview = self
-            .previews
-            .get(ImageKey::Result(index, result.manual.is_some()), || {
-                Preview::new(result.image())
-            })?;
-        configure_image(window, &preview)?;
         let canvas = result.stack.canvas();
         let crop = result.bounds();
         window.set_property("preview-x", u32::try_from(crop.x())?.into())?;
@@ -342,6 +348,51 @@ impl Session {
         self.reset_result_view(window, result.stack.depth().is_some())?;
         self.selected = Some(index);
         Ok(())
+    }
+
+    /// Refresh the selected stack's pixels without resetting zoom or comparison.
+    /// # Errors
+    /// Returns missing result, raster sampling, or dynamic binding errors.
+    fn show_stacked_preview(&mut self, window: &ComponentInstance, index: usize) -> UiResult {
+        let result = self.results.get(index).ok_or("Result no longer exists.")?;
+        let viewport = self.filmstrip.viewport();
+        let key = ImageKey::Result(index, result.manual.is_some());
+        let preview = self
+            .previews
+            .get(key, viewport, || Preview::new(result.image(), viewport))?;
+        configure_image(window, &preview)
+    }
+
+    /// Refresh the depth display within the current result crop.
+    /// # Errors
+    /// Returns a missing depth map, invalid crop, or dynamic binding error.
+    fn show_depth_preview(&self, window: &ComponentInstance, index: usize) -> UiResult {
+        let result = self.results.get(index).ok_or("Result no longer exists.")?;
+        let depth = result
+            .stack
+            .depth()
+            .ok_or("No depth estimate is available.")?;
+        let [width, height] = viewport_size(result.image(), self.filmstrip.viewport())?;
+        let size = [usize::try_from(width)?, usize::try_from(height)?];
+        let pixels = depth.preview_at(result.bounds(), size)?;
+        window.set_property("preview", effect_image(size, &pixels)?.into())?;
+        Ok(())
+    }
+
+    /// Reuse or sample the first original for the split view.
+    /// # Errors
+    /// Returns a missing source, decode, or display sampling error.
+    fn comparison(&mut self, index: usize) -> UiResult<Preview> {
+        let result = self.results.get(index).ok_or("No result is selected.")?;
+        let source = result
+            .stack
+            .sources()
+            .first()
+            .ok_or("No comparison source is available.")?;
+        let viewport = self.filmstrip.viewport();
+        Ok(self.previews.get(ImageKey::source(source)?, viewport, || {
+            Preview::new(&decode(source)?, viewport)
+        })?)
     }
 
     /// Restore the stacked view and invalidate depth tied to a prior selection.
@@ -434,7 +485,7 @@ impl Session {
             if let Some(preview) = update.preview {
                 live.latest = Some(preview);
                 if live.mode == WatchMode::Follow {
-                    live.show_latest(window)?;
+                    live.show_latest(window, self.filmstrip.viewport())?;
                 }
             }
             if live.mode == WatchMode::Follow
@@ -887,6 +938,17 @@ fn register_filmstrip_events(
     session: &Rc<RefCell<Session>>,
 ) -> UiResult {
     let weak = window.as_weak();
+    let viewer_session = Rc::clone(session);
+    window.set_callback("resize-preview", move |_| {
+        if let Some(window) = weak.upgrade()
+            && let Ok(mut active) = viewer_session.try_borrow_mut()
+            && let Err(error) = resize_previews(&mut active, &window)
+        {
+            show_error(&window, &error.to_string());
+        }
+        Value::Void
+    })?;
+    let weak = window.as_weak();
     let scroll_session = Rc::clone(session);
     window.set_callback("thumbnail-range", move |args| {
         if let Some(window) = weak.upgrade()
@@ -914,6 +976,64 @@ fn register_filmstrip_events(
         Value::Void
     })?;
     Ok(())
+}
+
+/// Refill only the displayed layers that need additional physical samples.
+/// # Errors
+/// Returns a preview, worker coordination, or dynamic binding error.
+fn resize_previews(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    if !session.filmstrip.resize(window)? {
+        return Ok(());
+    }
+    let viewport = session.filmstrip.viewport();
+    if let Some(index) = session.selected {
+        if !display_covers(
+            window,
+            ["preview", "preview-width", "preview-height"],
+            viewport,
+        )? {
+            if value::<i32>(window, "result-view")? == 1_i32 {
+                session.show_depth_preview(window, index)?;
+            } else {
+                session.show_stacked_preview(window, index)?;
+            }
+        }
+        if value::<bool>(window, "compare")?
+            && !display_covers(
+                window,
+                [
+                    "comparison-preview",
+                    "comparison-width",
+                    "comparison-height",
+                ],
+                viewport,
+            )?
+        {
+            configure_comparison(window, session.comparison(index)?)?;
+        }
+    }
+    if let Some(live) = &mut session.live
+        && live.mode == WatchMode::Follow
+    {
+        live.show_latest(window, viewport)?;
+    }
+    Ok(())
+}
+
+/// Check the rendered samples independently of the source or result geometry.
+/// # Errors
+/// Returns a mismatched dynamic image or dimension binding.
+fn display_covers(
+    window: &ComponentInstance,
+    [image, width, height]: [&str; 3],
+    viewport: [u32; 2],
+) -> UiResult<bool> {
+    let size = value::<Image>(window, image)?.size();
+    Ok(covers(
+        [size.width, size.height],
+        [value(window, width)?, value(window, height)?],
+        viewport,
+    ))
 }
 
 /// Resolve viewport coordinates supplied by the filmstrip component.
@@ -1208,7 +1328,7 @@ fn live_view_action(session: &mut Session, window: &ComponentInstance, _: &[Valu
     } else {
         live.set_mode(window, WatchMode::Follow)?;
         if live.latest.is_some() {
-            live.show_latest(window)?;
+            live.show_latest(window, session.filmstrip.viewport())?;
         } else {
             window.set_property(
                 "live-caption",
@@ -1370,20 +1490,22 @@ fn crop_result(session: &mut Session, window: &ComponentInstance, _: &[Value]) -
 /// Returns unavailable sources, preview generation, or dynamic binding errors.
 fn compare_preview(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
     let index = session.selected.ok_or("No result is selected.")?;
-    let result = session.results.get(index).ok_or("No result is selected.")?;
-    let source = result
-        .stack
-        .sources()
-        .first()
-        .ok_or("No comparison source is available.")?;
-    let comparison = session
-        .previews
-        .get(ImageKey::source(source)?, || Preview::new(&decode(source)?))?;
+    let comparison = session.comparison(index)?;
     if value::<i32>(window, "result-view")? != 0_i32 {
         session.show_result(window, index)?;
     }
-    window.set_property("comparison-preview", comparison.picture.into())?;
+    configure_comparison(window, comparison)?;
     window.set_property("compare", true.into())?;
+    Ok(())
+}
+
+/// Publish the original's raster and native geometry together for comparison.
+/// # Errors
+/// Returns a dynamic image or dimension binding error.
+fn configure_comparison(window: &ComponentInstance, preview: Preview) -> UiResult {
+    window.set_property("comparison-preview", preview.picture.into())?;
+    window.set_property("comparison-width", preview.width.into())?;
+    window.set_property("comparison-height", preview.height.into())?;
     Ok(())
 }
 
@@ -1413,15 +1535,13 @@ fn select_result_view(
         .results
         .get(index)
         .ok_or("Result no longer exists.")?;
-    let depth = result
-        .stack
-        .depth()
-        .ok_or("No depth estimate is available.")?;
+    if result.stack.depth().is_none() {
+        return Err("No depth estimate is available.".into());
+    }
     if mode == 1 {
         session.wiggle.reset();
         session.orbit = None;
-        let (size, pixels) = depth.preview(result.bounds())?;
-        window.set_property("preview", effect_image(size, &pixels)?.into())?;
+        session.show_depth_preview(window, index)?;
     } else {
         session.show_result(window, index)?;
         render_wiggle(session, window)?;

@@ -9,7 +9,38 @@ use pancake::preview::{Quality, Raster};
 use pancake::runtime::SelectedRuntime;
 use slint::wgpu_30::wgpu;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
-use slint_interpreter::{Struct, Value};
+use slint_interpreter::{ComponentInstance, Struct, Value};
+
+/// Read the viewer extent measured by Slint in physical pixels.
+/// # Errors
+/// Returns an unavailable workspace binding or nonnumeric dimension.
+pub(super) fn viewport(window: &ComponentInstance) -> Result<[u32; 2], String> {
+    let Value::Struct(size) = window
+        .get_property("preview-viewport")
+        .map_err(|error| error.to_string())?
+    else {
+        return Err("The preview viewport is unavailable.".into());
+    };
+    let axis = |name| {
+        size.get_field(name)
+            .cloned()
+            .and_then(|value| u32::try_from(value).ok())
+            .ok_or_else(|| format!("The preview viewport {name} is unavailable."))
+    };
+    Ok([axis("width")?, axis("height")?])
+}
+
+/// A raster covers each physical axis up to the original's resolution.
+pub(super) fn covers(
+    [width, height]: [u32; 2],
+    [native_width, native_height]: [u32; 2],
+    [view_width, view_height]: [u32; 2],
+) -> bool {
+    width > 0
+        && height > 0
+        && width >= native_width.min(view_width)
+        && height >= native_height.min(view_height)
+}
 
 /// Downsample into a bounded color preview, retaining native geometry metadata.
 #[derive(Clone, Debug, Default)]
@@ -28,8 +59,18 @@ impl Preview {
     /// # Errors
     ///
     /// Returns an error if the frame's geometry or sample access is inconsistent.
-    pub fn new(frame: &RgbImage) -> Result<Self, String> {
-        Ok(PreviewRaster::viewer(frame)?.into_preview())
+    pub fn new(frame: &RgbImage, viewport: [u32; 2]) -> Result<Self, String> {
+        Ok(PreviewRaster::viewer(frame, viewport)?.into_preview())
+    }
+
+    /// Check whether the bitmap can still be shown after a resize.
+    fn covers(&self, viewport: [u32; 2]) -> bool {
+        let size = self.picture.size();
+        covers(
+            [size.width, size.height],
+            [self.width, self.height],
+            viewport,
+        )
     }
 
     /// Represent the display samples and their native geometry in the workspace.
@@ -86,21 +127,21 @@ pub(super) struct PreviewRaster {
 }
 
 impl PreviewRaster {
-    /// Sample a source for the filmstrip and immediate viewer fallback.
+    /// Sample a source for its filmstrip tile.
     /// # Errors
     /// Returns a sample or source geometry mismatch.
     pub(super) fn thumbnail(frame: &RgbImage) -> Result<Self, String> {
         Self::new(frame, Quality::Thumbnail)
     }
 
-    /// Sample a source at the viewer's normal quality.
+    /// Sample a source to cover the viewer's physical pixel dimensions.
     /// # Errors
     /// Returns a sample or source geometry mismatch.
-    pub(super) fn viewer(frame: &RgbImage) -> Result<Self, String> {
-        Self::new(frame, Quality::Viewer)
+    pub(super) fn viewer(frame: &RgbImage, viewport: [u32; 2]) -> Result<Self, String> {
+        Self::new(frame, Quality::Viewport(viewport))
     }
 
-    /// Keep the geometry fixed when a thumbnail is replaced by a sharper image.
+    /// Keep the original geometry separately from the sampled raster.
     /// # Errors
     /// Returns a sample or source geometry mismatch.
     fn new(frame: &RgbImage, quality: Quality) -> Result<Self, String> {
@@ -110,6 +151,20 @@ impl PreviewRaster {
             width: display_dimension(frame.width())?,
             height: display_dimension(frame.height())?,
         })
+    }
+
+    /// Check whether the bitmap can still be shown after a resize.
+    pub(super) fn covers(&self, viewport: [u32; 2]) -> bool {
+        covers(
+            [self.raster.width(), self.raster.height()],
+            [self.width, self.height],
+            viewport,
+        )
+    }
+
+    /// Count the sampled pixels held by the decoder.
+    pub(super) fn pixels(&self) -> u64 {
+        u64::from(self.raster.width()).saturating_mul(u64::from(self.raster.height()))
     }
 
     /// Attach the native renderer image on the view thread.
@@ -164,14 +219,61 @@ impl ImageKey {
     }
 }
 
-/// Four display-only images at at most 16 MiB apiece.
+/// Least recently used display rasters, limited to four entries and 64 MiB.
+#[derive(Debug)]
+pub(super) struct Recent<T>(VecDeque<(ImageKey, T, u64)>);
+
+impl<T> Default for Recent<T> {
+    fn default() -> Self {
+        Self(VecDeque::new())
+    }
+}
+
+impl<T: Clone> Recent<T> {
+    /// Reuse only a raster with enough samples for the current viewport.
+    pub(super) fn get(&mut self, key: &ImageKey, usable: impl Fn(&T) -> bool) -> Option<T> {
+        let index = self
+            .0
+            .iter()
+            .position(|(identity, raster, _)| identity == key && usable(raster))?;
+        let entry = self.0.remove(index)?;
+        let raster = entry.1.clone();
+        self.0.push_back(entry);
+        Some(raster)
+    }
+
+    /// Remember a display raster if it fits the budget alongside any recent entries.
+    pub(super) fn remember(&mut self, key: ImageKey, raster: T, pixels: u64) {
+        const CAPACITY: usize = 4;
+        const PIXEL_BUDGET: u64 = 16 * 1024 * 1024;
+        if pixels > PIXEL_BUDGET {
+            return;
+        }
+        self.0.retain(|(identity, _, _)| *identity != key);
+        let mut total = pixels.saturating_add(self.0.iter().map(|(_, _, count)| count).sum());
+        while self.0.len() >= CAPACITY || total > PIXEL_BUDGET {
+            let Some((_, _, count)) = self.0.pop_front() else {
+                break;
+            };
+            total = total.saturating_sub(count);
+        }
+        self.0.push_back((key, raster, pixels));
+    }
+
+    /// Release non-visible previews from a replaced collection.
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// Renderer images for recent results and comparison sources.
 ///
 /// The viewer can additionally reference its two displayed images and stage
 /// one new raster. These lifetimes are independent of full-precision results.
 #[derive(Debug, Default)]
 pub struct Cache {
     /// Least recently accessed previews first.
-    entries: VecDeque<(ImageKey, Preview)>,
+    entries: Recent<Preview>,
     /// Shared renderer handles for the lifetime of this workspace.
     device: Option<PreviewDevice>,
 }
@@ -200,29 +302,22 @@ impl Cache {
     pub fn get(
         &mut self,
         key: ImageKey,
+        viewport: [u32; 2],
         build: impl FnOnce() -> Result<Preview, String>,
     ) -> Result<Preview, String> {
-        if let Some(index) = self
-            .entries
-            .iter()
-            .position(|(identity, _)| *identity == key)
-        {
-            let entry = self
-                .entries
-                .remove(index)
-                .ok_or("Preview was evicted during selection.")?;
-            let picture = entry.1.clone();
-            self.entries.push_back(entry);
+        if let Some(picture) = self.entries.get(&key, |picture| picture.covers(viewport)) {
             return Ok(picture);
         }
         let mut picture = build()?;
         if let Some(device) = &self.device {
             picture.picture = device.retain(&picture.picture)?;
         }
-        if self.entries.len() == 4 {
-            let _evicted = self.entries.pop_front();
-        }
-        self.entries.push_back((key, picture.clone()));
+        let size = picture.picture.size();
+        self.entries.remember(
+            key,
+            picture.clone(),
+            u64::from(size.width).saturating_mul(u64::from(size.height)),
+        );
         Ok(picture)
     }
 
@@ -248,6 +343,11 @@ impl PreviewDevice {
     ///
     /// Returns an invalid raster or a texture import error.
     fn retain(&self, image: &Image) -> Result<Image, String> {
+        let size = image.size();
+        let max_dimension = self.device.limits().max_texture_dimension_2d;
+        if size.width > max_dimension || size.height > max_dimension {
+            return Ok(image.clone());
+        }
         let raster = image.to_rgba8().ok_or("Preview raster is unavailable.")?;
         let row_bytes = raster
             .width()

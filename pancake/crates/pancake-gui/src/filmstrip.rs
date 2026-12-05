@@ -13,7 +13,7 @@ use pancake::image_io::decode;
 use slint::{ComponentHandle as _, Model as _, ModelRc, VecModel, Weak};
 use slint_interpreter::{ComponentInstance, Value};
 
-use super::preview::{Preview, PreviewRaster};
+use super::preview::{Preview, PreviewRaster, viewport};
 use viewer::SourceViewer;
 
 pub mod selection;
@@ -40,6 +40,8 @@ pub struct Filmstrip {
     mailbox: Arc<Mailbox>,
     /// Priority decoder for clicks and hover previews.
     viewer: SourceViewer,
+    /// Last nonempty physical extent of the image viewer.
+    viewport: [u32; 2],
 }
 
 impl Filmstrip {
@@ -62,6 +64,7 @@ impl Filmstrip {
             visible: 0..0,
             mailbox,
             viewer,
+            viewport: viewport(window)?,
         })
     }
 
@@ -105,7 +108,9 @@ impl Filmstrip {
         index: usize,
     ) -> Result<(), Box<dyn Error>> {
         let path = self.paths.get(index).ok_or("Source no longer exists.")?;
-        self.viewer.select(window, i32::try_from(index)?, path)?;
+        self.viewer
+            .select(window, i32::try_from(index)?, path, self.viewport)?;
+        self.viewer.warm(&self.paths, index, self.viewport)?;
         self.follow(index)
     }
 
@@ -131,7 +136,25 @@ impl Filmstrip {
             .ok()
             .and_then(|ordinal| self.paths.get(ordinal))
             .map(|path| (index, path.as_path()));
-        self.viewer.hover(window, frame)
+        self.viewer.hover(window, frame, self.viewport)
+    }
+
+    /// Physical canvas size shared by source and result previews.
+    pub(super) const fn viewport(&self) -> [u32; 2] {
+        self.viewport
+    }
+
+    /// Revalidate active source previews after a layout or display scale change.
+    /// # Errors
+    /// Returns a workspace binding or preview queue error.
+    pub(super) fn resize(&mut self, window: &ComponentInstance) -> Result<bool, Box<dyn Error>> {
+        let size = viewport(window)?;
+        if size.contains(&0) || size == self.viewport {
+            return Ok(false);
+        }
+        self.viewer.resize(window, &self.paths, size)?;
+        self.viewport = size;
+        Ok(true)
     }
 
     /// Leave the source viewer when showing a retained result.

@@ -259,7 +259,7 @@ fn exercise_result_views() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// The image spans the canvas horizontally at fit zoom.
+/// A small native raster with an easily identified color.
 fn solid(color: Rgb8Pixel) -> Image {
     let mut buffer = SharedPixelBuffer::new(320, 40);
     buffer.make_mut_slice().fill(color);
@@ -474,6 +474,43 @@ fn viewer_zoom_is_bounded_and_scroll_is_slowed() -> Result<(), Box<dyn Error>> {
     run_offscreen_test(|| exercise_viewer(observe_zoom_limits))
 }
 
+/// Fit preserves a small original's native physical pixel count on a 2× display.
+/// # Errors
+/// Returns a window, scaling, or rendered-image regression.
+#[test]
+fn viewer_fit_preserves_native_pixels_on_high_dpi() -> Result<(), Box<dyn Error>> {
+    run_offscreen_test(|| {
+        exercise_viewer(|workspace, adapter| {
+            workspace.set_property("preview", solid(RESULT).into())?;
+            workspace.set_property("preview-width", 320_i32.into())?;
+            workspace.set_property("preview-height", 40_i32.into())?;
+            let _scaled =
+                workspace
+                    .window()
+                    .dispatch_event_with_result(WindowEvent::ScaleFactorChanged {
+                        scale_factor: 2.0,
+                    })?;
+            adapter.set_size(PhysicalSize::new(
+                u32::try_from(WIDTH)?,
+                u32::try_from(HEIGHT)?,
+            ));
+            let pixels = render(adapter)?;
+            let actual = pixels
+                .as_chunks::<WIDTH>()
+                .0
+                .iter()
+                .map(|row| row.iter().filter(|&&pixel| pixel == RESULT).count())
+                .max();
+            if actual != Some(320) {
+                return Err(
+                    format!("Fit should render 320 physical pixels, got {actual:?}.").into(),
+                );
+            }
+            Ok(())
+        })
+    })
+}
+
 /// Run a viewer exercise and verify that its workspace is released.
 /// # Errors
 /// Returns a window, input, or rendered-image regression.
@@ -669,9 +706,12 @@ fn observe_zoom_limits(
         return Err("Keyboard zoom-out must stop at fit-to-viewer.".into());
     }
 
+    let mut small = SharedPixelBuffer::new(40, 80);
+    small.make_mut_slice().fill(RESULT);
+    workspace.set_property("preview", Image::from_rgb8(small).into())?;
     workspace.set_property("preview-height", 80_i32.into())?;
-    if photo_width(&render(adapter)?)? != 160 {
-        return Err("Fit-to-viewer must respect 400% for small photos.".into());
+    if photo_width(&render(adapter)?)? != 40 {
+        return Err("Fit-to-viewer must keep small photos at native size.".into());
     }
     Ok(())
 }

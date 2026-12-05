@@ -479,6 +479,18 @@ struct SourcePhoto {
     height: int,
 }
 
+struct PreviewViewport {
+    width: int,
+    height: int,
+}
+
+global PreviewQuality {
+    pure public function covers(picture: image, width: int, height: int, viewport: PreviewViewport) -> bool {
+        return width > 0 && height > 0 && picture.width > 0 && picture.height > 0
+            && picture.width >= min(width, viewport.width) && picture.height >= min(height, viewport.height);
+    }
+}
+
 // Slint maps Command on macOS to the control modifier.
 component SourcePointer inherits TouchArea {
     callback activate(bool, bool);
@@ -518,11 +530,14 @@ component FrameTile inherits Rectangle {
     in property <bool> current;
     in property <bool> selected;
     in property <bool> working;
+    in property <length> tile-width;
+    in property <length> left-target;
+    in property <length> right-target;
     callback activate(bool, bool);
     callback context();
     callback preview(bool);
 
-    width: 101px;
+    width: root.left-target + root.tile-width + root.right-target;
     height: 92px;
     accessible-role: button;
     accessible-label: root.working ? "{root.filename}, working" : root.filename;
@@ -531,7 +546,9 @@ component FrameTile inherits Rectangle {
     accessible-action-default => { root.activate(false, false); }
 
     Rectangle {
+        x: root.left-target;
         y: 0px;
+        width: root.tile-width;
         height: 70px;
         background: Desk.keyline;
         border-width: root.selected ? 2px : 1px;
@@ -580,9 +597,10 @@ component FrameTile inherits Rectangle {
         }
     }
     DeskText {
+        x: root.left-target;
         y: 74px;
         height: 18px;
-        width: parent.width;
+        width: root.tile-width;
         text: root.working ? "{root.number}  Working" : root.number;
         font-weight: root.current || root.working ? 600 : 400;
         color: root.working ? Desk.accent : root.current ? Desk.foreground : Desk.secondary;
@@ -603,7 +621,9 @@ component SourceStrip inherits Rectangle {
     in property <int> working-index: -1;
     in property <bool> follow-working;
     in property <bool> list-open;
-    property <length> stride: 109px;
+    private property <length> tile-width: 101px;
+    private property <length> half-gap: 4px;
+    property <length> stride: root.tile-width + 2 * root.half-gap;
     private property <image> placeholder;
     out property <int> first-visible: max(0, floor(-strip.content-x / root.stride));
     out property <int> visible-count: ceil(strip.visible-width / root.stride) + 1;
@@ -705,8 +725,12 @@ component SourceStrip inherits Rectangle {
                 vertical-scrollbar-policy: always-off;
 
                 for name[index] in root.frames: FrameTile {
-                    x: index * root.stride;
+                    // Leave the visible gap intact and split its input area at the midpoint.
+                    x: index * root.stride - self.left-target;
                     y: 0px;
+                    tile-width: root.tile-width;
+                    left-target: index > 0 ? root.half-gap : 0px;
+                    right-target: index + 1 < root.frames.length ? root.half-gap : 0px;
                     photo: index < root.thumbnails.length ? root.thumbnails[index].picture : root.placeholder;
                     filename: name;
                     number: index + 1 < 10 ? "00\{index + 1}" : index + 1 < 100 ? "0\{index + 1}" : "\{index + 1}";
@@ -747,16 +771,26 @@ component ViewCanvas inherits Rectangle {
     in property <int> frame-height: image-height;
     in property <int> selected-source: -1;
     in property <image> comparison-image;
-    in property <bool> comparing;
+    in property <int> comparison-width;
+    in property <int> comparison-height;
+    in property <bool> compare;
     in property <bool> cropped;
     in property <string> result-method: "";
     callback next-source(int);
 
-    property <bool> has-image: root.image-width > 0 && root.image-height > 0;
+    property <length> physical-pixel: 1phx;
+    out property <float> actual-scale: root.physical-pixel / 1px;
+    out property <PreviewViewport> viewport: {
+        width: ceil(root.width / root.physical-pixel),
+        height: ceil(root.height / root.physical-pixel),
+    };
+    property <bool> has-image: PreviewQuality.covers(root.primary-image, root.image-width, root.image-height, root.viewport);
+    property <bool> comparing: root.compare && root.has-image
+        && PreviewQuality.covers(root.comparison-image, root.comparison-width, root.comparison-height, root.viewport);
     property <float> max-scale: SharedUi.max-scale;
     property <float> fit-scale: root.has-image
-        ? min(root.max-scale, root.width / (root.frame-width * 1px), root.height / (root.frame-height * 1px))
-        : 1;
+        ? min(root.max-scale, root.actual-scale, root.width / (root.frame-width * 1px), root.height / (root.frame-height * 1px))
+        : root.actual-scale;
     // A zero detail scale keeps the image fitted as the viewer changes size.
     property <float> detail-scale: 0;
     property <bool> fit-mode: root.detail-scale <= root.fit-scale;
@@ -806,7 +840,7 @@ component ViewCanvas inherits Rectangle {
         root.split = min(SharedUi.split-max, max(SharedUi.split-min, position));
     }
 
-    Image {
+    if root.has-image: Image {
         x: root.picture-x + root.image-x * root.zoom * 1px;
         y: root.picture-y + root.image-y * root.zoom * 1px;
         width: root.image-width * root.zoom * 1px;
@@ -824,8 +858,8 @@ component ViewCanvas inherits Rectangle {
         Image {
             x: root.picture-x;
             y: root.picture-y;
-            width: root.frame-width * root.zoom * 1px;
-            height: root.frame-height * root.zoom * 1px;
+            width: root.comparison-width * root.zoom * 1px;
+            height: root.comparison-height * root.zoom * 1px;
             source: root.comparison-image;
             image-fit: fill;
             accessible-role: none;
@@ -1020,6 +1054,8 @@ export component Workspace inherits Window {
     in property <int> base-width: preview-width;
     in property <int> base-height: preview-height;
     in property <image> comparison-preview;
+    in property <int> comparison-width: base-width;
+    in property <int> comparison-height: base-height;
     in property <int> selected-source: -1;
     in property <SourcePhoto> source-preview;
     in property <int> hovered-source: -1;
@@ -1029,6 +1065,7 @@ export component Workspace inherits Window {
     in property <bool> has-result-depth;
     in property <int> result-view: 0;
     in property <bool> capturing-view;
+    out property <PreviewViewport> preview-viewport;
     in-out property <float> wiggle-magnitude: SharedUi.wiggle-magnitude;
     in-out property <float> wiggle-speed: SharedUi.wiggle-speed;
     in-out property <float> wiggle-pivot: SharedUi.wiggle-pivot;
@@ -1037,20 +1074,22 @@ export component Workspace inherits Window {
         ? floor(mod(animation-tick(), 3600s) / (SharedUi.wiggle-interval-ms * 1ms)) : -1;
     changed wiggle-frame => { if root.wiggle-frame >= 0 { root.render-wiggle(); } }
     private property <SourcePhoto> empty-photo;
-    private property <SourcePhoto> selected-photo: root.source-preview.width > 0
-        ? root.source-preview : root.thumbnail(root.selected-source);
-    private property <SourcePhoto> hover-photo: root.hover-preview.width > 0
-        ? root.hover-preview : root.thumbnail(root.hovered-source);
-    private property <bool> showing-hover: root.live-mode == "" && !root.capturing-view && root.hovered-source >= 0 && root.hover-photo.width > 0;
-    private property <bool> showing-live: (root.live-mode == "follow" || root.live-mode == "hold") && root.live-width > 0;
+    private property <SourcePhoto> selected-photo:
+        PreviewQuality.covers(root.source-preview.picture, root.source-preview.width, root.source-preview.height, root.preview-viewport)
+            ? root.source-preview : root.empty-photo;
+    private property <bool> showing-hover: root.live-mode == "" && !root.capturing-view && root.hovered-source >= 0
+        && PreviewQuality.covers(root.hover-preview.picture, root.hover-preview.width, root.hover-preview.height, root.preview-viewport);
+    private property <bool> showing-live: (root.live-mode == "follow" || root.live-mode == "hold")
+        && PreviewQuality.covers(root.live-picture, root.live-width, root.live-height, root.preview-viewport);
+    private property <bool> showing-result: PreviewQuality.covers(root.preview, root.preview-width, root.preview-height, root.preview-viewport);
     private property <bool> showing-source: !root.showing-live && (root.showing-hover || root.selected-source >= 0);
-    private property <SourcePhoto> viewed-photo: root.showing-hover ? root.hover-photo : root.selected-photo;
-    property <bool> has-preview: root.showing-live || (root.selected-source >= 0
-        ? root.selected-photo.width > 0 : root.preview-width > 0 && root.preview-height > 0);
+    private property <SourcePhoto> viewed-photo: root.showing-hover ? root.hover-preview : root.selected-photo;
+    property <bool> has-preview: root.showing-live || (root.showing-source ? root.viewed-photo.width > 0 : root.showing-result);
 
     callback save-preferences(string, string);
     callback save-accent(string);
     callback thumbnail-range(int, int);
+    callback resize-preview();
     callback select-source(int, bool, bool);
     callback hover-source(int);
     callback select-result(int);
@@ -1120,9 +1159,7 @@ export component Workspace inherits Window {
         root.update-theme();
     }
 
-    function thumbnail(index: int) -> SourcePhoto {
-        return index >= 0 && index < root.thumbnails.length ? root.thumbnails[index] : root.empty-photo;
-    }
+    changed preview-viewport => { root.resize-preview(); }
 
     function change-source(step: int, shift: bool, toggle: bool) {
         if root.frames.length > 0 {
@@ -1246,7 +1283,7 @@ export component Workspace inherits Window {
                         text: "1:1";
                         accessible-id: "viewer.actual";
                         enabled: root.has-preview;
-                        clicked => { canvas.set-zoom(1); }
+                        clicked => { canvas.set-zoom(canvas.actual-scale); }
                     }
                     ViewCommand {
                         text: "−";
@@ -1431,8 +1468,10 @@ export component Workspace inherits Window {
                     canvas := ViewCanvas {
                         width: parent.width;
                         height: parent.height;
+                        init => { root.preview-viewport = self.viewport; }
+                        changed viewport => { root.preview-viewport = self.viewport; }
                         primary-image: root.showing-live ? root.live-picture : root.showing-source ? root.viewed-photo.picture : root.preview;
-                        source-open: root.selected-source >= 0 && !root.showing-live;
+                        source-open: (root.selected-source >= 0 || root.selected-result >= 0) && !root.showing-live;
                         image-width: root.showing-live ? root.live-width : root.showing-source ? root.viewed-photo.width : root.preview-width;
                         image-height: root.showing-live ? root.live-height : root.showing-source ? root.viewed-photo.height : root.preview-height;
                         image-x: root.showing-live || root.showing-source ? 0 : root.preview-x;
@@ -1440,7 +1479,9 @@ export component Workspace inherits Window {
                         frame-width: root.showing-live ? root.live-width : root.showing-source ? root.viewed-photo.width : root.base-width;
                         frame-height: root.showing-live ? root.live-height : root.showing-source ? root.viewed-photo.height : root.base-height;
                         comparison-image: root.comparison-preview;
-                        comparing: root.compare && !root.showing-hover && root.live-mode == "";
+                        comparison-width: root.comparison-width;
+                        comparison-height: root.comparison-height;
+                        compare: root.compare && !root.showing-hover && root.live-mode == "";
                         cropped: root.result-cropped && !root.showing-hover && !root.showing-live;
                         selected-source: root.showing-live ? -1 : root.selected-source;
                         result-method: root.selected-result-method;
@@ -1461,8 +1502,8 @@ export component Workspace inherits Window {
                             DeskText {
                                 horizontal-stretch: 1;
                                 overflow: elide;
-                                text: root.live-caption;
-                                accessible-label: root.live-caption;
+                                text: root.live-mode == "follow" && !root.showing-live ? "Waiting for preview" : root.live-caption;
+                                accessible-label: self.text;
                             }
                             if root.live-mode != "follow" || root.showing-live: ViewCommand {
                                 text: root.live-mode == "follow" ? "Hold preview" : "Back to live";

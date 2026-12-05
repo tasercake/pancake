@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use pancake::config::BitDepth;
 use pancake::image_io::{RgbImage, export};
 use pancake::job::Options;
+use pancake::preview::viewport_size;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{EventLoopProxy, Key, Platform, PointerEventButton, WindowEvent};
 use slint::{
@@ -27,6 +28,11 @@ const TILES: [LogicalPosition; 4] = [
     LogicalPosition::new(398.0, 650.0),
     LogicalPosition::new(507.0, 650.0),
 ];
+/// Probe each half of the eight-pixel gap between the first and second tiles.
+const FIRST_GAP: [LogicalPosition; 2] = [
+    LogicalPosition::new(236.0, 650.0),
+    LogicalPosition::new(240.0, 650.0),
+];
 /// Move the pointer off the strip without activating another control.
 const CANVAS: LogicalPosition = LogicalPosition::new(400.0, 300.0);
 /// The PNG colors used to identify the 0th through 3rd source in the viewer.
@@ -42,7 +48,7 @@ const COLORS: [Rgb8Pixel; 4] = [
 ];
 /// Each full preview is wide enough to differ from its thumbnail.
 const SOURCE_WIDTH: u32 = 384;
-/// Each source fits the real test canvas in either display quality.
+/// Each source fits within the real test canvas at native resolution.
 const SOURCE_HEIGHT: u32 = 256;
 
 /// Dispatch actual modifier clicks, then remove exactly the resulting selection.
@@ -61,6 +67,19 @@ fn exercise_modifier_clicks() -> Result<(), Box<dyn Error>> {
     slint::platform::set_platform(Box::new(Offscreen(Rc::downgrade(&adapter), None)))?;
     let profile = tempfile::tempdir()?;
     let workspace = open(&adapter, profile.path())?;
+    let [first_half, second_half] = FIRST_GAP;
+    hover(&workspace, second_half)?;
+    if workspace.get_property("hovered-source")? != 1_i32.into() {
+        return Err("The right half of the gap did not hover the second tile.".into());
+    }
+    click_at(&workspace, second_half, &[])?;
+    check_selection(&workspace, &[1])?;
+    hover(&workspace, first_half)?;
+    if workspace.get_property("hovered-source")? != 0_i32.into() {
+        return Err("The left half of the gap did not hover the first tile.".into());
+    }
+    click_at(&workspace, first_half, &[Key::Control])?;
+    check_selection(&workspace, &[0, 1])?;
     click(&workspace, 1, &[])?;
     click(&workspace, 3, &[Key::Shift])?;
     check_selection(&workspace, &[1, 2, 3])?;
@@ -158,15 +177,15 @@ fn exercise_live_stack(
     Ok(())
 }
 
-/// A cold click or hover uses ready pixels before the full preview event is run.
+/// Only qualified previews reach the canvas, with Stackroom's hover timing.
 /// # Errors
 /// Returns a preview, timer, or input dispatch error.
 #[test]
-fn filmstrip_previews_without_waiting_for_full_decode() -> Result<(), Box<dyn Error>> {
+fn filmstrip_shows_native_previews_with_stackroom_hover_timing() -> Result<(), Box<dyn Error>> {
     run_offscreen_test(exercise_previews)
 }
 
-/// Withhold worker callbacks while painting the fallback, then deliver the refinement.
+/// Withhold worker callbacks while probing the strip's preview quality and exit delay.
 /// # Errors
 /// Returns an incorrect preview, selection, or mouse-exit delay.
 fn exercise_previews() -> Result<(), Box<dyn Error>> {
@@ -188,13 +207,27 @@ fn exercise_previews() -> Result<(), Box<dyn Error>> {
                 .iter()
                 .all(|photo| picture_width(&photo).is_ok_and(|width| width > 0)))
     })?;
+    until(&receive, || {
+        Ok(picture_width(&workspace.get_property("source-preview")?)? == SOURCE_WIDTH)
+    })?;
+
+    let Value::Model(thumbnails) = workspace.get_property("thumbnails")? else {
+        return Err("No filmstrip photos were published.".into());
+    };
+    let thumbnail = thumbnails
+        .row_data(1)
+        .ok_or("The second thumbnail is missing.")?;
+    workspace.set_property("hover-preview", thumbnail)?;
+    workspace.set_property("hovered-source", 1_i32.into())?;
+    check_view(&workspace, &adapter, COLORS[0_usize])?;
+    workspace.set_property("hovered-source", (-1_i32).into())?;
 
     hover(&workspace, TILES[1_usize])?;
+    until(&receive, || {
+        Ok(picture_width(&workspace.get_property("hover-preview")?)? == SOURCE_WIDTH)
+    })?;
     check_view(&workspace, &adapter, COLORS[1_usize])?;
     check_selection(&workspace, &[0])?;
-    if picture_width(&workspace.get_property("hover-preview")?)? != 0 {
-        return Err("Hover should paint before the detailed preview is delivered.".into());
-    }
     hover(&workspace, CANVAS)?;
     time.set(Duration::from_millis(99));
     slint::platform::update_timers_and_animations();
@@ -204,20 +237,18 @@ fn exercise_previews() -> Result<(), Box<dyn Error>> {
     check_view(&workspace, &adapter, COLORS[0_usize])?;
 
     click(&workspace, 2, &[])?;
-    check_view(&workspace, &adapter, COLORS[2_usize])?;
     check_selection(&workspace, &[2])?;
-    if picture_width(&workspace.get_property("source-preview")?)? != 0 {
-        return Err("A cold click should paint before the detailed preview is delivered.".into());
-    }
     until(&receive, || {
         Ok(picture_width(&workspace.get_property("source-preview")?)? == SOURCE_WIDTH)
     })?;
     check_view(&workspace, &adapter, COLORS[2_usize])?;
 
     hover(&workspace, TILES[3_usize])?;
+    until(&receive, || {
+        Ok(picture_width(&workspace.get_property("hover-preview")?)? == SOURCE_WIDTH)
+    })?;
     check_view(&workspace, &adapter, COLORS[3_usize])?;
     click(&workspace, 0, &[])?;
-    check_view(&workspace, &adapter, COLORS[0_usize])?;
     check_selection(&workspace, &[0])?;
     until(&receive, || {
         Ok(picture_width(&workspace.get_property("source-preview")?)? == SOURCE_WIDTH)
@@ -225,8 +256,58 @@ fn exercise_previews() -> Result<(), Box<dyn Error>> {
     check_view(&workspace, &adapter, COLORS[0_usize])?;
     exercise_live_stack(&workspace, &receive)?;
     exercise_close_during_stack(&workspace, &receive)?;
+    exercise_preview_resize(&workspace, &adapter, &receive, profile.path())?;
     workspace.hide()?;
     Ok(())
+}
+
+/// Move a file-backed preview to a 2× monitor without reselecting its source.
+/// # Errors
+/// Returns a PNG write, resize, or displayed raster mismatch.
+fn exercise_preview_resize(
+    workspace: &ComponentInstance,
+    adapter: &MinimalSoftwareWindow,
+    events: &Receiver<Event>,
+    profile: &Path,
+) -> Result<(), Box<dyn Error>> {
+    let frame = RgbImage::new(2200, 1280, vec![0.25; 2200_usize * 1280 * 3])?;
+    export(&profile.join("0.png"), &frame, BitDepth::Eight, 95, &[])?;
+    click(workspace, 0, &[])?;
+    let before = crate::preview::viewport(workspace)?;
+    let expected = viewport_size(&frame, before)?;
+    until(events, || {
+        Ok(picture_size(&workspace.get_property("source-preview")?)? == expected)
+    })?;
+
+    let window = workspace.window();
+    let _scaled =
+        window.dispatch_event_with_result(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 })?;
+    let [width, height] = [WIDTH, HEIGHT].map(|axis| axis.saturating_mul(2));
+    adapter.set_size(PhysicalSize::new(
+        u32::try_from(width)?,
+        u32::try_from(height)?,
+    ));
+    let mut pixels = vec![Rgb8Pixel::default(); width.saturating_mul(height)];
+    window.request_redraw();
+    let _painted = adapter.draw_if_needed(|renderer| {
+        let _damage = renderer.render(&mut pixels, width);
+    });
+    slint::platform::update_timers_and_animations();
+    let after = crate::preview::viewport(workspace)?;
+    if before.contains(&0) || after != before.map(|axis| axis.saturating_mul(2)) {
+        return Err(format!(
+            "The viewer's physical extent should double, got {before:?} to {after:?}."
+        )
+        .into());
+    }
+    let larger = viewport_size(&frame, after)?;
+    if larger == expected {
+        return Err("The resize fixture must need more pixels on the 2× monitor.".into());
+    }
+    until(events, || {
+        Ok(picture_size(&workspace.get_property("source-preview")?)? == larger)
+    })?;
+    check_selection(workspace, &[0])
 }
 
 /// Exercise the normal stack and close callbacks while the render clock is stopped.
@@ -268,13 +349,22 @@ fn until(
 /// # Errors
 /// Returns a mismatched property type.
 fn picture_width(photo: &Value) -> Result<u32, &'static str> {
+    let [width, _height] = picture_size(photo)?;
+    Ok(width)
+}
+
+/// Read the actual display raster dimensions from the preview structure.
+/// # Errors
+/// Returns a mismatched property type.
+fn picture_size(photo: &Value) -> Result<[u32; 2], &'static str> {
     let Value::Struct(photo) = photo else {
         return Err("Expected a source preview with native dimensions.");
     };
     let Some(Value::Image(image)) = photo.get_field("picture") else {
         return Err("Expected a source preview raster.");
     };
-    Ok(image.size().width)
+    let size = image.size();
+    Ok([size.width, size.height])
 }
 
 /// Launch the actual workspace and configure it with uniquely colored PNGs.
@@ -336,6 +426,17 @@ fn hover(workspace: &ComponentInstance, position: LogicalPosition) -> Result<(),
 /// Returns an invalid hit position or native event dispatch error.
 fn click(workspace: &ComponentInstance, index: usize, keys: &[Key]) -> Result<(), Box<dyn Error>> {
     let position = *TILES.get(index).ok_or("No tile hit position.")?;
+    click_at(workspace, position, keys)
+}
+
+/// Dispatch a click at an arbitrary point within the filmstrip.
+/// # Errors
+/// Returns a native event dispatch error.
+fn click_at(
+    workspace: &ComponentInstance,
+    position: LogicalPosition,
+    keys: &[Key],
+) -> Result<(), Box<dyn Error>> {
     let window = workspace.window();
     hover(workspace, position)?;
     for &key in keys {
