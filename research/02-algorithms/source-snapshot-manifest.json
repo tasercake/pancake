@@ -49,8 +49,8 @@
     },
     {
       "path": "source-snapshots/README.md",
-      "bytes": 867,
-      "sha256": "ef40cab09e2a5d1126b6b3aab6016e730b2057b7d5c62095e34cacbb5cf2804e"
+      "bytes": 830,
+      "sha256": "7b96007010030f127fc36e1e04a7c6fd89ea277e19f179a7f03ecb7f3d3fb5e3"
     },
     {
       "path": "source-snapshots/Xinzhe99--StackMFF--README.md",
@@ -61,16 +61,6 @@
       "path": "source-snapshots/Xinzhe99--StackMFF-V2--README.md",
       "bytes": 17295,
       "sha256": "5e7d184225be9a1a8caffbe7e673aa05ee5c5ba7916a4ac869cbd411a3c7d08f"
-    },
-    {
-      "path": "source-snapshots/Xinzhe99--StackMFF-V3--LICENSE",
-      "bytes": 3459,
-      "sha256": "d7119aae1f0af7eb26c3fe2d68ff5e94d40993102f21b78ad5f6a1e69ac231e3"
-    },
-    {
-      "path": "source-snapshots/Xinzhe99--StackMFF-V3--README.md",
-      "bytes": 25658,
-      "sha256": "b1657dd7c6d22ea3dfd692421402d835c18ebb9b687e35e1a82f95e276c69883"
     },
     {
       "path": "source-snapshots/ZYC-HUST--CSNet--README.md",

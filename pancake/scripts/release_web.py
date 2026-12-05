@@ -18,7 +18,8 @@ MAX_ASSET_BYTES = 25 * 1024 ** 2
 REQUIRED_ASSETS = (
     "index.html", "app.js", "style.css", "viewer.js", "local-files.js", "source-previews.js", "workspace.json",
     "worker.js", "wiggle-worker.js", "engine.js", "engine_bg.wasm", "ui.js", "ui_bg.wasm",
-    "OCTICONS-LICENSE.txt",
+    "LICENSE.txt", "RAWLER-LICENSE.txt", "OCTICONS-LICENSE.txt", "source.html", "dependency-notices.zip",
+    "fonts/IBMPlexMono-OFL.txt", "fonts/SpaceGrotesk-OFL.txt",
 )
 
 

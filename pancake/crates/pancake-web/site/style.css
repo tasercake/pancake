@@ -356,7 +356,8 @@ button.primary:focus-visible, #sponsor-link:focus-visible { outline-color: var(-
     box-shadow: 0 5px 16px #0006;
 }
 .popup button { background: transparent; border-color: transparent; display: block; text-align: left; }
-.popup button:hover { background: var(--field); }
+.popup button:hover, .popup a:hover { background: var(--field); }
+.popup a { color: inherit; display: block; padding: 6px 8px; }
 .popup h2, .popup p { padding-inline: 8px; }
 #file-panel { top: 44px; left: 10px; }
 #recent-folders { display: grid; gap: 3px; }

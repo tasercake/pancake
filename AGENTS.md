@@ -54,7 +54,7 @@ Pancake Stacker and Stackroom.
 - [Pancake packages](pancake/docs/releases.md) documents the manual build and
   publish workflow for Apple Silicon, Windows x64, and Ubuntu x86-64. Keep
   download instructions in sync with the package workflow. The
-  [LLVM notices](pancake/notices/llvm/) are release inputs.
+  [shared LLVM notices](bokehforge/notices/llvm/) are release inputs.
 - [Engineering records](pancake/docs/archive/) contain historical test evidence
   and plans. Check the current source and CI when a historical recipe differs.
   Put generated experiment outputs under the ignored `artifacts/` directory.

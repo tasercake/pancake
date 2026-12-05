@@ -10,4 +10,8 @@ The original crate archive has SHA-256
 The CR3 decoder and Bayer and X-Trans demosaicers select `web_time::Instant`
 on Wasm so their timing diagnostics use the browser clock. Native builds use
 `std::time::Instant`. The decoding and development algorithms use the pinned
-upstream implementation. See [LICENSE](LICENSE) for the upstream license.
+upstream implementation. Pancake made these changes on 2026-12-05.
+
+Pancake elected GPLv3 for this copy on 2026-12-06 under section 3 of the
+upstream LGPL-2.1. See the [Rawler notice](LICENSE) and the
+[full GPLv3 text](../../../LICENSE).

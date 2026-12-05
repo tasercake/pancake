@@ -1,5 +1,6 @@
-// SPDX-License-Identifier: LGPL-2.1
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
+// Pancake changed the timing code for Wasm on 2026-12-05.
 
 // Original Crx decoder crx.cpp was written by Alexey Danilchenko for libraw.
 // Rewritten in Rust by Daniel Vogelbacher, based on logic found in

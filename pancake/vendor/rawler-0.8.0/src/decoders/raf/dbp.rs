@@ -1,5 +1,5 @@
 ///
-/// Original code by libraw and rawspeed, licensed under LGPL-2
+/// Original code by libraw and rawspeed, licensed under the GNU General Public License, version 3, in this copy.
 ///
 /// Copyright (C) 2016 Alexey Danilchenko
 /// Copyright (C) 2016 Alex Tutubalin

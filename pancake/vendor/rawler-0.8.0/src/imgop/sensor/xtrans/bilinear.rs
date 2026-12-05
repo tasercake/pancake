@@ -1,5 +1,6 @@
-// SPDX-License-Identifier: LGPL-2.1
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright 2026 Daniel Vogelbacher <daniel@chaospixel.com>
+// Pancake changed the timing code for Wasm on 2026-12-05.
 
 use multiversion::multiversion;
 use rayon::prelude::*;

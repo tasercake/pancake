@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from package_linux import _dependency_report, build_package, file_sha256
 from package_native_llvm import NATIVE_DOCS
-from package_notices import _registry_notices, verify_notices
+from package_notices import FONT_NOTICE_DIRECTORY, LLVM_NOTICE_DIRECTORY, _registry_notices, verify_notices
 
 
 NATIVE_BUNDLE = {
@@ -36,7 +36,7 @@ def _workspace(root):
     (source / "src").mkdir()
     (source / "src/lib.rs").touch()
     (root / "LICENSE").write_text("Fixture first-party notice.\n")
-    native = source / "notices/llvm"
+    native = root / LLVM_NOTICE_DIRECTORY
     native.mkdir(parents=True)
     native_license = native / "LICENSE.TXT"
     native_license.write_text("Fixture native notice.\n")
@@ -74,14 +74,14 @@ def _workspace(root):
             manifest += ('fixture-dep = { path = "../../vendor/fixture-dep-1.0.0" }\n'
                          '[dev-dependencies]\nfixture-dev = { path = "../../vendor/fixture-dev-1.0.0" }\n')
         else:
-            fonts = directory / "assets/fonts"
+            fonts = root / FONT_NOTICE_DIRECTORY
             fonts.mkdir(parents=True)
             for name in FONT_LICENSES:
                 (fonts / name).write_text(f"Original {name} font license.\n")
         (directory / "Cargo.toml").write_text(manifest)
     subprocess.run(["cargo", "generate-lockfile", "--offline", "--quiet"], cwd=source, check=True)
     subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
-    subprocess.run(["git", "add", "--", "LICENSE", source.name], cwd=root, check=True)
+    subprocess.run(["git", "add", "--", "LICENSE", "bokehforge", source.name], cwd=root, check=True)
     subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=test@localhost",
                     "commit", "--quiet", "-m", "Pin fixture source"], cwd=source, check=True)
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
@@ -160,7 +160,7 @@ class LinuxPackageTests(unittest.TestCase):
                 packed_path = Path("pancake-gui-0.1.0") / relative
                 self.assertIn(packed_path.as_posix(), gui_notices)
                 self.assertEqual((inventory.parent / packed_path).read_bytes(),
-                                 (source_root / "crates/gui" / relative).read_bytes())
+                                 (root / FONT_NOTICE_DIRECTORY / name).read_bytes())
             self.assertEqual(set(receipt["native_llvm"]), {
                 (NATIVE_DOCS / name).as_posix() for name in ("LICENSE.TXT", "manifest.json", "build-provenance.json")
             })

@@ -29,6 +29,10 @@ class ReleasePublishTests(unittest.TestCase):
             "pancake_0.2.0-rc.1_amd64.deb", "SHA256SUMS.txt",
         ):
             self.assertIn(f"]({download}{filename})", table)
+        source = f"https://github.com/owner/repo/archive/{'a' * 40}.tar.gz"
+        instructions = f"https://github.com/owner/repo/blob/{'a' * 40}/pancake/docs/releases.md#corresponding-source"
+        self.assertIn(f"[Source archive]({source})", table)
+        self.assertIn(f"[Corresponding source and build instructions]({instructions})", table)
         self.assertIn("## Installation", changelog)
         mac_install = next(line for line in changelog.splitlines() if line.startswith("- **Apple Silicon**"))
         self.assertIn("Privacy & Security", mac_install)

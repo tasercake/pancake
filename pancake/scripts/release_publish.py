@@ -9,7 +9,7 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from package_notices import file_sha256
-from release_support import release_version
+from release_support import release_version, source_links
 
 SOURCE = Path(__file__).resolve().parents[1]
 CHECKSUMS = "SHA256SUMS.txt"
@@ -77,6 +77,7 @@ def release_notes(repository, revision, version, changelog):
     deb, mac, windows_gui, windows_cli, windows_notices = package_names(version)
     repo_url = f"https://github.com/{repository}"
     download = f"{repo_url}/releases/download/v{version}"
+    archive, instructions = source_links(repository, revision)
     return (
         "## Downloads\n\n"
         "| Platform | Download |\n"
@@ -85,6 +86,7 @@ def release_notes(repository, revision, version, changelog):
         f"| Windows x64 | [Desktop app (.exe)]({download}/{windows_gui}) · "
         f"[CLI (.exe)]({download}/{windows_cli}) · [License notices (.tar.gz)]({download}/{windows_notices}) |\n"
         f"| Ubuntu 24.04 x86-64 | [Debian package (.deb)]({download}/{deb}) |\n\n"
+        f"[Source archive]({archive}) · [Corresponding source and build instructions]({instructions}) · "
         f"[SHA-256 checksums]({download}/{CHECKSUMS})\n\n"
         + changelog.rstrip()
         + "\n\n## Installation\n\n"
