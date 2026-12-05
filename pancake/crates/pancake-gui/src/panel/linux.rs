@@ -18,15 +18,14 @@ use super::Picker;
 
 /// Present a desktop panel and deliver one accepted path set or cancellation.
 ///
-/// Slint continues dispatching its own input while the host services GTK's
-/// main context. No nested modal GTK loop consumes the workspace's turn.
+/// Slint continues dispatching on its own thread while GTK waits for input.
 ///
 /// # Errors
 ///
 /// Returns an unavailable desktop or lost path-entry error during setup.
 pub(super) fn open(
     owner: Option<c_ulong>,
-    kind: Picker<'_>,
+    kind: &Picker,
     completion: impl FnOnce(Result<Vec<PathBuf>, String>) + 'static,
 ) -> Result<(), String> {
     let (dialog, chooser, entry) = build(kind)?;
@@ -60,10 +59,8 @@ pub(super) fn open(
 ///
 /// # Errors
 ///
-/// Returns an unavailable desktop or lost path-entry error.
-fn build(kind: Picker<'_>) -> Result<(Dialog, FileChooserWidget, Entry), String> {
-    gtk::init()
-        .map_err(|error| format!("Could not initialize the desktop file dialog: {error}"))?;
+/// Returns a lost path-entry error.
+fn build(kind: &Picker) -> Result<(Dialog, FileChooserWidget, Entry), String> {
     let (title, label, accept, action) = match kind {
         Picker::Files => ("Open images", "File name", "Open", FileChooserAction::Open),
         Picker::Folder => (
@@ -168,14 +165,11 @@ fn selected(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use super::super::dispatch;
     use std::env;
     use std::error::Error;
     use std::ffi::OsStr;
     use std::process::Command;
-    use std::rc::Rc;
-
-    use super::{Picker, open};
 
     /// Select the assertion inside the isolated copy of the GUI test binary.
     const CHILD: &str = "PANCAKE_TEST_GTK_UNAVAILABLE_CHILD";
@@ -234,12 +228,10 @@ mod tests {
         {
             return Err("The GTK child has a desktop endpoint or an unexpected backend.".into());
         }
-        let completed = Rc::new(Cell::new(false));
-        let completion = Rc::clone(&completed);
-        let Err(error) = open(None, Picker::Files, move |_| completion.set(true)) else {
+        let Err(error) = dispatch(|| {}) else {
             return Err("GTK accepted a file panel without a display.".into());
         };
-        if completed.get() || !error.starts_with("Could not initialize the desktop file dialog:") {
+        if !error.starts_with("Could not initialize the desktop:") {
             return Err(format!("Unexpected headless GTK panel result: {error}").into());
         }
         Ok(())

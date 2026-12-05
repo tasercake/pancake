@@ -9,12 +9,6 @@ use pancake::config::order_source_paths;
 #[cfg(test)]
 mod tests;
 
-/// Keep the accepted source count within the shared job request limit.
-const MAX_FRAMES: usize = 4_096;
-
-/// Limit per-import directory traversal and path allocation.
-const MAX_ENTRIES: usize = 16_384;
-
 /// Canonical source paths in processing order.
 #[derive(Debug, Default)]
 pub struct Sources {
@@ -35,12 +29,13 @@ impl Sources {
     ///
     /// Returns an inaccessible, unsupported or non-file path, or a limit error.
     pub fn add(&mut self, paths: &[PathBuf]) -> Result<(), String> {
-        if paths.len() > MAX_ENTRIES {
+        let contract = crate::contract::load().map_err(ToString::to_string)?;
+        if paths.len() > contract.import_limit {
             return Err("The selection has too many paths.".into());
         }
         let mut files: BTreeSet<_> = self.files.iter().cloned().collect();
         for path in paths {
-            if !supported(path) {
+            if !supported(path, &contract.source_extensions) {
                 return Err(format!("Unsupported image file: {}", path.display()));
             }
             let canonical = path
@@ -54,9 +49,10 @@ impl Sources {
                 return Err(format!("Expected a source file: {}", path.display()));
             }
             let _inserted = files.insert(canonical);
-            if files.len() > MAX_FRAMES {
+            if files.len() > contract.source_limit {
                 return Err(format!(
-                    "A workspace supports at most {MAX_FRAMES} sources."
+                    "A workspace supports at most {} sources.",
+                    contract.source_limit
                 ));
             }
         }
@@ -113,7 +109,8 @@ impl Sources {
 pub fn folder_files(folder: &Path) -> Result<Vec<PathBuf>, String> {
     let mut pending = vec![folder.to_path_buf()];
     let mut files = BTreeSet::new();
-    let mut budget = std::iter::repeat_n((), MAX_ENTRIES);
+    let contract = crate::contract::load().map_err(ToString::to_string)?;
+    let mut budget = std::iter::repeat_n((), contract.import_limit);
     while let Some(path) = pending.pop() {
         for child in fs::read_dir(&path).map_err(|error| describe(&path, &error))? {
             budget
@@ -130,7 +127,7 @@ pub fn folder_files(folder: &Path) -> Result<Vec<PathBuf>, String> {
             if kind.is_dir() {
                 pending.push(path);
             } else if !kind.is_symlink()
-                && supported(&path)
+                && supported(&path, &contract.source_extensions)
                 && child
                     .metadata()
                     .map_err(|error| describe(&path, &error))?
@@ -146,14 +143,13 @@ pub fn folder_files(folder: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// Recognize app-supported source suffixes in a directory import.
-fn supported(path: &Path) -> bool {
+fn supported(path: &Path, suffixes: &[String]) -> bool {
     path.extension()
         .and_then(std::ffi::OsStr::to_str)
         .is_some_and(|suffix| {
-            matches!(
-                suffix.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg" | "tif" | "tiff" | "bmp" | "exr" | "npy" | "dng" | "cr3"
-            )
+            suffixes
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(suffix))
         })
 }
 

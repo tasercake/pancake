@@ -33,6 +33,32 @@ pub struct DepthMap {
 }
 
 impl DepthMap {
+    /// Reassemble the compact depth grid on a separate rendering worker.
+    ///
+    /// # Errors
+    /// Rejects unsupported dimensions, mismatched sample counts, or invalid depth.
+    pub fn from_grid(canvas: Bounds, size: [usize; 2], values: Vec<f32>) -> Result<Self, String> {
+        let [width, height] = size;
+        if !(1..=EDGE).contains(&width)
+            || !(1..=EDGE).contains(&height)
+            || width.checked_mul(height) != Some(values.len())
+            || !values.iter().all(|value| (0.0..=1.0).contains(value))
+        {
+            return Err("Invalid result depth grid.".into());
+        }
+        Ok(Self {
+            canvas,
+            size,
+            values,
+        })
+    }
+
+    /// Borrow the compact grid and its dimensions for transfer between workers.
+    #[must_use]
+    pub const fn grid(&self) -> ([usize; 2], &[f32]) {
+        (self.size, self.values.as_slice())
+    }
+
     /// Retained storage charged to the workspace's result budget.
     #[must_use]
     pub const fn retained_bytes(&self) -> usize {
@@ -50,15 +76,19 @@ impl DepthMap {
         if size != [image.width(), image.height()] {
             return Err("Result image dimensions do not match the depth crop.".into());
         }
-        let rgb = image.samples().as_chunks::<3>().0;
-        let mut colors = Vec::new();
-        colors
-            .try_reserve_exact(rgb.len())
-            .map_err(|error| error.to_string())?;
-        colors.extend(
-            rgb.iter()
-                .map(|&[red, green, blue]| [byte(red), byte(green), byte(blue), 255]),
-        );
+        self.scene_from_colors(crop, scene_colors(image)?)
+    }
+
+    /// Prepare the same scene from native-size colors transferred by the owner.
+    ///
+    /// # Errors
+    /// Returns mismatched crop geometry or depth.
+    pub fn scene_from_colors(&self, crop: Bounds, colors: Vec<[u8; 4]>) -> Result<Scene, String> {
+        self.check_crop(crop)?;
+        let size = [crop.width(), crop.height()];
+        if size[0].checked_mul(size[1]) != Some(colors.len()) {
+            return Err("Result image dimensions do not match the depth crop.".into());
+        }
         let depth = refine::native_depth(self, crop, &colors)?;
         let depth_range = depth.iter().fold([DEPTH_MAX, 0], |[near, far], &value| {
             [near.min(value), far.max(value)]
@@ -140,6 +170,22 @@ impl DepthMap {
             .copied()
             .ok_or_else(|| "Result is missing a depth sample.".into())
     }
+}
+
+/// Convert a native result to the display color plane shared by motion previews.
+/// # Errors
+/// Returns a display allocation error.
+pub fn scene_colors(image: &RgbImage) -> Result<Vec<[u8; 4]>, String> {
+    let rgb = image.samples().as_chunks::<3>().0;
+    let mut colors = Vec::new();
+    colors
+        .try_reserve_exact(rgb.len())
+        .map_err(|error| error.to_string())?;
+    colors.extend(
+        rgb.iter()
+            .map(|&[red, green, blue]| [byte(red), byte(green), byte(blue), 255]),
+    );
+    Ok(colors)
 }
 
 /// Native-size display color and compact depth geometry for one result crop.

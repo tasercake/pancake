@@ -20,7 +20,7 @@ use slint::{
 use slint_interpreter::{ComponentInstance, Value};
 
 use super::preferences::{Accent, Preferences, Store, Theme};
-use super::sponsor::{PROMPT_ID, Prompt};
+use super::sponsor::Prompt;
 
 mod filmstrip;
 
@@ -30,13 +30,13 @@ mod filmstrip;
 #[test]
 fn sponsor_prompt_persists_its_threshold_and_opt_out_by_id() -> Result<(), Box<dyn Error>> {
     let profile = tempfile::tempdir()?;
-    let prompt = Prompt::new(profile.path(), PROMPT_ID);
+    let prompt = Prompt::active(profile.path())?;
     check_sponsor_completions(&prompt, &[false; 4])?;
-    let reopened = Prompt::new(profile.path(), PROMPT_ID);
+    let reopened = Prompt::active(profile.path())?;
     check_sponsor_completions(&reopened, &[true, false, false, false, false, true])?;
     reopened.suppress()?;
 
-    let updated_app = Prompt::new(profile.path(), PROMPT_ID);
+    let updated_app = Prompt::active(profile.path())?;
     let other_prompt = Prompt::new(profile.path(), "independent-test-prompt");
     check_sponsor_completions(&updated_app, &[false; 5])?;
     check_sponsor_completions(&other_prompt, &[false, false, false, false, true])
@@ -129,7 +129,7 @@ fn exercise_sponsor_dialog() -> Result<(), Box<dyn Error>> {
     super::branding::register_fonts()?;
     let workspace = super::compile_workspace()?.create()?;
     let profile = tempfile::tempdir()?;
-    let prompt = Prompt::new(profile.path(), PROMPT_ID);
+    let prompt = Prompt::active(profile.path())?;
     let weak = workspace.as_weak();
     workspace.set_callback("dismiss-sponsor", move |_| {
         if let Some(workspace) = weak.upgrade() {
@@ -158,7 +158,7 @@ fn exercise_sponsor_dialog() -> Result<(), Box<dyn Error>> {
     if !matches!(workspace.get_property("sponsor-open")?, Value::Bool(false)) {
         return Err("Escape did not dismiss the funding popup.".into());
     }
-    let reopened = Prompt::new(profile.path(), PROMPT_ID);
+    let reopened = Prompt::active(profile.path())?;
     check_sponsor_completions(&reopened, &[false; 5])?;
     workspace.hide()?;
     Ok(())
@@ -785,7 +785,7 @@ fn observe_accent_preferences(
         "save-preferences",
         &[Value::String("Light".into()), Value::String("CPU".into())],
     )?;
-    let ([red, green, blue], _) = accent.presentation(Theme::Light);
+    let ([red, green, blue], _) = accent.presentation(Theme::Light)?;
     let light = workspace.get_property("accent-surface")?;
     if light == dark
         || light != Value::from(Color::from_rgb_u8(red, green, blue))

@@ -15,6 +15,11 @@ fn pause_acknowledgement_and_resume() -> Result<(), String> {
     control
         .checkpoint(Stage::Decode)
         .map_err(|error| error.to_string())?;
+    let running = control.snapshot()?;
+    require(
+        running.can_pause() && running.can_cancel() && !running.can_resume(),
+        "running presentation advertised the wrong actions",
+    )?;
     require(control.pause()?, "running work must accept a pause request")?;
     require(
         control.snapshot()?.state == JobState::Pausing,
@@ -26,6 +31,10 @@ fn pause_acknowledgement_and_resume() -> Result<(), String> {
     require(
         paused.state == JobState::Paused && paused.stage == Stage::Decode,
         "worker must pause before starting the next stage",
+    )?;
+    require(
+        paused.can_resume() && paused.can_cancel() && !paused.can_pause(),
+        "pause acknowledgement did not change the advertised actions",
     )?;
     let acknowledged = control.resume()? && control.snapshot()?.state == JobState::Running;
     if !acknowledged {
@@ -54,6 +63,10 @@ fn cancellation_followed_by_cleanup() -> Result<(), String> {
     require(
         pending.state == JobState::Running && pending.cancel_acknowledged.is_none(),
         "request receipt occurred before the worker drained the active batch",
+    )?;
+    require(
+        pending.workspace_label() == "Stopping…" && !pending.can_cancel() && !pending.can_pause(),
+        "a draining stop still presented active controls",
     )?;
     require(
         control.checkpoint(Stage::Decode) == Err(Stop::Cancelled),
@@ -129,6 +142,22 @@ fn completed_stage_freezes_progress() -> Result<(), String> {
         "frame overflow failed without a useful diagnostic",
     )?;
     control.commit().map_err(|error| error.to_string())?;
+    let publishing = control.snapshot()?;
+    let presentation = publishing.presentation();
+    require(
+        !publishing.can_cancel()
+            && !publishing.can_pause()
+            && !publishing.can_resume()
+            && presentation
+                .get("status")
+                .and_then(serde_json::Value::as_str)
+                == Some("Finalizing stack…")
+            && presentation
+                .get("blend_count")
+                .and_then(serde_json::Value::as_str)
+                == Some("2 of 2 blended"),
+        "publication still presented controls or lost its progress",
+    )?;
     require(
         !control.cancel()? && !control.pause()? && !control.resume()?,
         "publication accepted a competing control",

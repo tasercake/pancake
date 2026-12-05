@@ -1,26 +1,5 @@
 import { Palette, ScrollView, Slider } from "std-widgets.slint";
 
-// Graphite and its existing light counterpart share the same semantic roles.
-global Desk {
-    in property <bool> dark: true;
-    in property <color> accent: #ffffff;
-    in property <color> on-accent: #000000;
-    out property <color> frame: dark ? #1e1e1e : #f3f3f3;
-    out property <color> toolbar: dark ? #232323 : #f2f2f2;
-    out property <color> matte: #191919;
-    out property <color> pane: dark ? #2b2b2b : #ffffff;
-    out property <color> film: dark ? #252525 : #f7f7f7;
-    out property <color> field: dark ? #343434 : #e9e9e9;
-    out property <color> divider: dark ? #565656 : #c1c1c1;
-    out property <color> boundary: dark ? #7f7f7f : #727272;
-    out property <color> foreground: dark ? #f2f2f2 : #141414;
-    out property <color> secondary: dark ? #c2c2c2 : #505050;
-    out property <color> icon: dark ? #dedede : #343434;
-    out property <color> keyline: #101010;
-    out property <string> workspace-face: "IBM Plex Mono";
-    out property <string> action-face: "Space Grotesk";
-}
-
 component DeskText inherits Text {
     color: Desk.foreground;
     font-family: Desk.workspace-face;
@@ -58,13 +37,13 @@ component ToolIcon inherits Rectangle {
     width: 16px;
     height: 16px;
     accessible-role: none;
-    if root.glyph == Glyph.folder: IconLine { stroke: root.ink; commands: "M2 6 V20 H22 V8 H11 L8 5 H3 Z"; }
-    if root.glyph == Glyph.list: IconLine { stroke: root.ink; commands: "M2 4 H22 V20 H2 Z M9 4 V20 M12 8 H19 M12 12 H19 M12 16 H19"; }
-    if root.glyph == Glyph.stack: IconLine { stroke: root.ink; commands: "M2 7 L12 2 L22 7 L12 12 Z M2 12 L12 17 L22 12 M2 17 L12 22 L22 17"; }
-    if root.glyph == Glyph.compare: IconLine { stroke: root.ink; commands: "M2 4 H22 V20 H2 Z M12 4 V20"; }
-    if root.glyph == Glyph.export: IconLine { stroke: root.ink; commands: "M11 4 H3 V21 H20 V12 M12 13 L22 3 M15 3 H22 V10"; }
-    if root.glyph == Glyph.crop: IconLine { stroke: root.ink; commands: "M6 2 V18 H22 M2 6 H18 V22"; }
-    if root.glyph == Glyph.chevron: IconLine { stroke: root.ink; commands: "M6 9 L12 15 L18 9"; }
+    if root.glyph == Glyph.folder: IconLine { stroke: root.ink; commands: Desk.icon-folder; }
+    if root.glyph == Glyph.list: IconLine { stroke: root.ink; commands: Desk.icon-list; }
+    if root.glyph == Glyph.stack: IconLine { stroke: root.ink; commands: Desk.icon-stack; }
+    if root.glyph == Glyph.compare: IconLine { stroke: root.ink; commands: Desk.icon-compare; }
+    if root.glyph == Glyph.export: IconLine { stroke: root.ink; commands: Desk.icon-export; }
+    if root.glyph == Glyph.crop: IconLine { stroke: root.ink; commands: Desk.icon-crop; }
+    if root.glyph == Glyph.chevron: IconLine { stroke: root.ink; commands: Desk.icon-chevron; }
     // GitHub Octicons heart-16. See ../licenses/octicons.txt.
     if root.glyph == Glyph.heart: Path {
         width: 16px;
@@ -72,7 +51,7 @@ component ToolIcon inherits Rectangle {
         viewbox-width: 16;
         viewbox-height: 16;
         fill: root.ink;
-        commands: "m8 14.25.345.666a.75.75 0 0 1-.69 0l-.008-.004-.018-.01a7.152 7.152 0 0 1-.31-.17 22.055 22.055 0 0 1-3.434-2.414C2.045 10.731 0 8.35 0 5.5 0 2.836 2.086 1 4.25 1 5.797 1 7.153 1.802 8 3.02 8.847 1.802 10.203 1 11.75 1 13.914 1 16 2.836 16 5.5c0 2.85-2.045 5.231-3.885 6.818a22.066 22.066 0 0 1-3.744 2.584l-.018.01-.006.003h-.002ZM4.25 2.5c-1.336 0-2.75 1.164-2.75 3 0 2.15 1.58 4.144 3.365 5.682A20.58 20.58 0 0 0 8 13.393a20.58 20.58 0 0 0 3.135-2.211C12.92 9.644 14.5 7.65 14.5 5.5c0-1.836-1.414-3-2.75-3-1.373 0-2.609.986-3.029 2.456a.749.749 0 0 1-1.442 0C6.859 3.486 5.623 2.5 4.25 2.5Z";
+        commands: Desk.icon-heart;
     }
 }
 
@@ -239,23 +218,23 @@ component ResultViews inherits Rectangle {
             WiggleParameter {
                 label: "Magnitude";
                 identifier: "wiggle.magnitude";
-                maximum: 8;
+                maximum: SharedUi.wiggle-magnitude-max;
                 value <=> root.magnitude;
                 display: "\{round(root.magnitude)}%";
             }
             WiggleParameter {
                 label: "Speed";
                 identifier: "wiggle.speed";
-                minimum: 0.25;
-                maximum: 2;
-                step: 0.25;
+                minimum: SharedUi.wiggle-speed-min;
+                maximum: SharedUi.wiggle-speed-max;
+                step: SharedUi.wiggle-speed-step;
                 value <=> root.speed;
                 display: "\{root.speed}×";
             }
             WiggleParameter {
                 label: "Pivot depth";
                 identifier: "wiggle.pivot";
-                maximum: 100;
+                maximum: SharedUi.wiggle-pivot-max;
                 value <=> root.pivot;
                 display: "\{round(root.pivot)}%";
             }
@@ -774,7 +753,7 @@ component ViewCanvas inherits Rectangle {
     callback next-source(int);
 
     property <bool> has-image: root.image-width > 0 && root.image-height > 0;
-    property <float> max-scale: 4;
+    property <float> max-scale: SharedUi.max-scale;
     property <float> fit-scale: root.has-image
         ? min(root.max-scale, root.width / (root.frame-width * 1px), root.height / (root.frame-height * 1px))
         : 1;
@@ -788,7 +767,7 @@ component ViewCanvas inherits Rectangle {
     property <float> center-y: root.fit-mode ? root.frame-height / 2 : root.manual-y;
     property <float> initial-x;
     property <float> initial-y;
-    property <float> split: 0.5;
+    property <float> split: SharedUi.split-start;
     property <length> picture-x: root.width / 2 - root.center-x * root.zoom * 1px;
     property <length> picture-y: root.height / 2 - root.center-y * root.zoom * 1px;
 
@@ -823,6 +802,10 @@ component ViewCanvas inherits Rectangle {
         root.focus-viewer();
     }
 
+    function set-split(position: float) {
+        root.split = min(SharedUi.split-max, max(SharedUi.split-min, position));
+    }
+
     Image {
         x: root.picture-x + root.image-x * root.zoom * 1px;
         y: root.picture-y + root.image-y * root.zoom * 1px;
@@ -851,23 +834,57 @@ component ViewCanvas inherits Rectangle {
     if root.comparing: Rectangle {
         x: root.width * root.split;
         y: 0;
-        width: 3px;
+        width: SharedUi.divider-width * 1px;
         height: root.height;
         background: Desk.keyline;
-        Rectangle { x: 1px; width: 1px; height: parent.height; background: #ffffff; }
+        forward-focus: split-keys;
+        accessible-id: "viewer.split";
+        accessible-role: slider;
+        accessible-label: "Comparison divider";
+        accessible-value: root.split * 100;
+        accessible-value-minimum: SharedUi.split-min * 100;
+        accessible-value-maximum: SharedUi.split-max * 100;
+        accessible-value-step: SharedUi.split-step * 100;
+        accessible-action-set-value(value) => {
+            if value.is-float() { root.set-split(value.to-float() / 100); }
+        }
+        accessible-action-increment => { root.set-split(root.split + SharedUi.split-step); }
+        accessible-action-decrement => { root.set-split(root.split - SharedUi.split-step); }
+        split-keys := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.LeftArrow {
+                    root.set-split(root.split - SharedUi.split-step);
+                } else if event.text == Key.RightArrow {
+                    root.set-split(root.split + SharedUi.split-step);
+                } else if event.text == Key.Home {
+                    root.set-split(SharedUi.split-min);
+                } else if event.text == Key.End {
+                    root.set-split(SharedUi.split-max);
+                } else {
+                    return reject;
+                }
+                accept
+            }
+        }
         Rectangle {
-            x: -4px;
-            width: 11px;
-            height: 4px;
+            x: 1px;
+            width: 1px;
+            height: parent.height;
+            background: split-keys.has-focus ? Desk.accent : #ffffff;
+        }
+        Rectangle {
+            x: -SharedUi.handle-inset * 1px;
+            width: SharedUi.handle-width * 1px;
+            height: SharedUi.handle-height * 1px;
             border-width: 1px;
             border-color: Desk.keyline;
             background: #ffffff;
         }
         Rectangle {
-            x: -4px;
+            x: -SharedUi.handle-inset * 1px;
             y: parent.height - self.height;
-            width: 11px;
-            height: 4px;
+            width: SharedUi.handle-width * 1px;
+            height: SharedUi.handle-height * 1px;
             border-width: 1px;
             border-color: Desk.keyline;
             background: #ffffff;
@@ -894,11 +911,11 @@ component ViewCanvas inherits Rectangle {
                 return accept;
             }
             if event.text == "+" || event.text == "=" {
-                root.set-zoom(root.zoom * 1.35);
+                root.set-zoom(root.zoom * SharedUi.zoom-step);
                 return accept;
             }
             if event.text == "-" {
-                root.set-zoom(root.zoom / 1.35);
+                root.set-zoom(root.zoom / SharedUi.zoom-step);
                 return accept;
             }
             reject
@@ -916,7 +933,7 @@ component ViewCanvas inherits Rectangle {
         }
         moved => {
             if root.comparing {
-                root.split = min(0.98, max(0.02, self.mouse-x / root.width));
+                root.set-split(self.mouse-x / root.width);
             } else if !root.fit-mode {
                 root.manual-x = max(0, min(root.frame-width, root.initial-x + (self.pressed-x - self.mouse-x) / (root.zoom * 1px)));
                 root.manual-y = max(0, min(root.frame-height, root.initial-y + (self.pressed-y - self.mouse-y) / (root.zoom * 1px)));
@@ -924,7 +941,7 @@ component ViewCanvas inherits Rectangle {
         }
         scroll-event(event) => {
             if event.delta-y == 0px { return reject; }
-            root.set-zoom(event.delta-y > 0px ? root.zoom * 1.04 : root.zoom / 1.04);
+            root.set-zoom(event.delta-y > 0px ? root.zoom * SharedUi.wheel-step : root.zoom / SharedUi.wheel-step);
             accept
         }
     }
@@ -954,12 +971,12 @@ export component Workspace inherits Window {
     in property <image> wordmark;
     in property <image> app-icon;
     in-out property <int> device-index: 0;
-    in-out property <int> method-index: 5;
-    in-out property <int> alignment-index: 0;
-    in-out property <bool> crop-enabled: false;
-    in-out property <string> kernel-size: "3";
-    in-out property <string> pyramid-levels: "4";
-    in-out property <string> scale-factor: "6";
+    in-out property <int> method-index: SharedUi.default-method;
+    in-out property <int> alignment-index: SharedUi.default-alignment;
+    in-out property <bool> crop-enabled: SharedUi.default-auto-crop;
+    in-out property <string> kernel-size: SharedUi.default-kernel-size;
+    in-out property <string> pyramid-levels: SharedUi.default-pyramid-levels;
+    in-out property <string> scale-factor: SharedUi.default-scale-factor;
     in-out property <string> error-message;
 
     // These models hold actual files and finished results provided by the host.
@@ -972,6 +989,7 @@ export component Workspace inherits Window {
     in property <bool> result-can-crop;
     in property <bool> result-cropped;
     in property <string> prompt;
+    in property <bool> prompt-has-unsaved;
     in property <bool> sponsor-open;
     in-out property <bool> sponsor-opt-out;
     callback dismiss-sponsor();
@@ -1011,12 +1029,12 @@ export component Workspace inherits Window {
     in property <bool> has-result-depth;
     in property <int> result-view: 0;
     in property <bool> capturing-view;
-    in-out property <float> wiggle-magnitude: 3;
-    in-out property <float> wiggle-speed: 1;
-    in-out property <float> wiggle-pivot: 50;
+    in-out property <float> wiggle-magnitude: SharedUi.wiggle-magnitude;
+    in-out property <float> wiggle-speed: SharedUi.wiggle-speed;
+    in-out property <float> wiggle-pivot: SharedUi.wiggle-pivot;
     out property <bool> result-controls-visible: root.selected-result >= 0 && root.live-mode == "" && !root.compare && !root.capturing-view && !root.showing-hover;
     private property <int> wiggle-frame: root.result-controls-visible && root.result-view == 2
-        ? floor(mod(animation-tick(), 3600s) / 40ms) : -1;
+        ? floor(mod(animation-tick(), 3600s) / (SharedUi.wiggle-interval-ms * 1ms)) : -1;
     changed wiggle-frame => { if root.wiggle-frame >= 0 { root.render-wiggle(); } }
     private property <SourcePhoto> empty-photo;
     private property <SourcePhoto> selected-photo: root.source-preview.width > 0
@@ -1053,10 +1071,12 @@ export component Workspace inherits Window {
     callback pause();
     callback resume();
     callback cancel();
+    callback desktop-action-ready();
     callback close-request();
     callback new-request();
     callback confirm-transition();
     callback cancel-transition();
+    callback export-before-transition();
     callback compare-preview();
     callback crop-result();
     callback export-batch();
@@ -1066,16 +1086,16 @@ export component Workspace inherits Window {
 
     property <[string]> themes: ["Light", "Dark"];
     property <[string]> devices: ["Automatic", "CPU", "GPU"];
-    property <[string]> methods: ["Laplacian", "Hybrid", "Weighted average", "Depth map", "Exposure fusion", "Parfait"];
-    property <[string]> method-ids: ["method.laplacian", "method.hybrid", "method.weighted_average", "method.depth_map", "method.exposure_fusion", "method.parfait"];
-    property <string> page: "workspace";
+    property <[string]> methods: SharedUi.method-labels;
+    property <[string]> method-ids: SharedUi.method-ids;
+    in-out property <string> page: "workspace";
     property <bool> sidebar-visible: false;
     property <bool> inspector-visible: true;
     property <bool> advanced-visible: false;
     in-out property <bool> compare: false;
     property <bool> all-selected: root.frames.length > 0 && root.selection-count == root.frames.length;
-    property <int> export-format-index: 2;
-    property <int> export-depth-index: 1;
+    property <int> export-format-index: SharedUi.default-format;
+    property <int> export-depth-index: SharedUi.default-depth;
 
     changed theme-index => {
         root.update-theme();
@@ -1112,7 +1132,7 @@ export component Workspace inherits Window {
 
     // Match Stackroom's immediate entry and 100 ms exit delay.
     hover-restore := Timer {
-        interval: 100ms;
+        interval: SharedUi.hover-exit-ms * 1ms;
         running: false;
         triggered => {
             self.running = false;
@@ -1233,14 +1253,14 @@ export component Workspace inherits Window {
                         accessible-id: "viewer.zoom_out";
                         accessible-label: "Zoom out";
                         enabled: root.has-preview;
-                        clicked => { canvas.set-zoom(canvas.zoom / 1.35); }
+                        clicked => { canvas.set-zoom(canvas.zoom / SharedUi.zoom-step); }
                     }
                     ViewCommand {
                         text: "+";
                         accessible-id: "viewer.zoom_in";
                         accessible-label: "Zoom in";
                         enabled: root.has-preview;
-                        clicked => { canvas.set-zoom(canvas.zoom * 1.35); }
+                        clicked => { canvas.set-zoom(canvas.zoom * SharedUi.zoom-step); }
                     }
                     Rectangle { width: 1px; background: Desk.divider; }
                     ViewCommand {
@@ -1277,17 +1297,14 @@ export component Workspace inherits Window {
                             accessible-id: "dialog.cancel";
                             clicked => { root.cancel-transition(); }
                         }
-                        if root.prompt != "replace" && root.selected-result >= 0: ViewCommand {
+                        if root.prompt-has-unsaved && !root.running: ViewCommand {
                             text: "Export…";
                             primary: true;
-                            clicked => {
-                                root.page = "export";
-                                root.cancel-transition();
-                            }
+                            clicked => { root.export-before-transition(); }
                         }
                         ViewCommand {
                             text: root.prompt == "replace" ? "Replace" : "Discard";
-                            primary: root.prompt == "replace" || root.selected-result < 0;
+                            primary: !root.prompt-has-unsaved || root.running;
                             accessible-id: root.prompt == "replace"
                                 ? "dialog.replace"
                                 : root.prompt == "close" ? "dialog.discard_close" : "dialog.discard";
@@ -1495,7 +1512,7 @@ export component Workspace inherits Window {
                                     spacing: 8px;
                                     DeskText { text: "Alignment"; width: 80px; }
                                     DeskChoice {
-                                        model: ["Off", "Translation", "Euclidean", "Similarity", "Affine", "Breathing"];
+                                        model: SharedUi.alignment-labels;
                                         current-index <=> root.alignment-index;
                                         enabled: !root.running;
                                         accessible-id: "alignment";
@@ -1513,18 +1530,18 @@ export component Workspace inherits Window {
                                     accessible-id: "advanced";
                                     checked <=> root.advanced-visible;
                                 }
-                                if root.advanced-visible && root.method-index != 4: Parameter {
-                                    label: "Kernel size";
+                                if root.advanced-visible && SharedUi.kernel-size-methods[root.method-index]: Parameter {
+                                    label: SharedUi.label-kernel-size;
                                     identifier: "kernel-size";
                                     value <=> root.kernel-size;
                                 }
-                                if root.advanced-visible && (root.method-index < 2 || root.method-index == 4): Parameter {
-                                    label: "Pyramid levels";
+                                if root.advanced-visible && SharedUi.pyramid-levels-methods[root.method-index]: Parameter {
+                                    label: SharedUi.label-pyramid-levels;
                                     identifier: "pyramid-levels";
                                     value <=> root.pyramid-levels;
                                 }
-                                if root.advanced-visible && root.method-index < 2: Parameter {
-                                    label: "Scale factor";
+                                if root.advanced-visible && SharedUi.scale-factor-methods[root.method-index]: Parameter {
+                                    label: SharedUi.label-scale-factor;
                                     identifier: "scale-factor";
                                     value <=> root.scale-factor;
                                 }
@@ -1534,7 +1551,7 @@ export component Workspace inherits Window {
                                     spacing: 8px;
                                     DeskText { text: "Format"; width: 80px; }
                                     DeskChoice {
-                                        model: ["PNG", "JPEG", "TIFF", "OpenEXR"];
+                                        model: SharedUi.output-formats;
                                         current-index <=> root.export-format-index;
                                         accessible-id: "output.format";
                                         accessible-label: "Output format";
@@ -1546,7 +1563,7 @@ export component Workspace inherits Window {
                                     DeskChoice {
                                         model: ["8-bit", "16-bit"];
                                         current-index <=> root.export-depth-index;
-                                        enabled: root.export-format-index == 0 || root.export-format-index == 2;
+                                        enabled: SharedUi.format-bit-depth[root.export-format-index];
                                         accessible-id: "output.depth";
                                         accessible-label: "Output bit depth";
                                     }
@@ -1715,7 +1732,7 @@ export component Workspace inherits Window {
                     width: 205px;
                     accessible-id: "export.format";
                     accessible-label: "Export format";
-                    model: ["PNG", "JPEG", "TIFF", "OpenEXR"];
+                    model: SharedUi.output-formats;
                     current-index <=> root.export-format-index;
                 }
             }
@@ -1729,7 +1746,7 @@ export component Workspace inherits Window {
                     accessible-label: "Export bit depth";
                     model: ["8-bit", "16-bit"];
                     current-index <=> root.export-depth-index;
-                    enabled: root.export-format-index == 0 || root.export-format-index == 2;
+                    enabled: SharedUi.format-bit-depth[root.export-format-index];
                 }
             }
             HorizontalLayout {
@@ -1895,17 +1912,17 @@ export component Workspace inherits Window {
                     padding: 16px;
                     spacing: 10px;
                     SectionLabel {
-                        text: "Thank you for using Pancake Stacker";
+                        text: SharedUi.sponsor-title;
                         font-family: Desk.action-face;
                     }
                     DeskText {
-                        text: "If Pancake has helped you make one photo you're proud of, please consider supporting its development with a small contribution.\n\nI'm a solo developer and I built Pancake for the love of the game.\n\nYour support gives me more time to add features, fix bugs, and improve Pancake for everyone ❤️";
+                        text: SharedUi.sponsor-message;
                         wrap: word-wrap;
                         font-family: Desk.action-face;
                         font-size: 14px;
                     }
                     DeskCheck {
-                        text: "Don't bug me again";
+                        text: SharedUi.sponsor-opt-out;
                         accessible-id: "sponsor.opt_out";
                         checked <=> root.sponsor-opt-out;
                     }
@@ -1918,12 +1935,12 @@ export component Workspace inherits Window {
                         alignment: end;
                         spacing: 8px;
                         sponsor-later := ViewCommand {
-                            text: "Not now";
+                            text: SharedUi.sponsor-later;
                             accessible-id: "sponsor.later";
                             clicked => { root.dismiss-sponsor(); }
                         }
                         ViewCommand {
-                            text: "Sponsor on GitHub";
+                            text: SharedUi.sponsor-action;
                             glyph: Glyph.heart;
                             accessible-id: "sponsor.open";
                             primary: true;

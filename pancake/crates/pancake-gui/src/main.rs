@@ -12,6 +12,7 @@ use slint_interpreter::{Compiler, ComponentDefinition, ComponentInstance, Value}
 use preferences::{Accent, Preferences, Store};
 
 pub mod branding;
+pub mod contract;
 pub mod delivery;
 pub mod desktop_menu;
 pub mod filmstrip;
@@ -80,7 +81,7 @@ fn apply_preferences(
         SharedString::from(preferences.accent.hex()).into(),
     )?;
     let ([red, green, blue], [ink_red, ink_green, ink_blue]) =
-        preferences.accent.presentation(preferences.theme);
+        preferences.accent.presentation(preferences.theme)?;
     window.set_property(
         "accent-surface",
         Color::from_rgb_u8(red, green, blue).into(),
@@ -238,9 +239,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1).peekable();
     let edited_renders = args.next_if_eq("--lightroom-renders").is_some();
     let paths: Vec<PathBuf> = args.map(PathBuf::from).collect();
-    let _platform_events = session::configure(&window, &paths, &profile, options, !edited_renders)?;
+    session::configure(&window, &paths, &profile, options, !edited_renders)?;
     window.run()?;
-    sponsor::Prompt::new(&profile, sponsor::PROMPT_ID).remember_opt_out(&window)?;
+    sponsor::Prompt::active(&profile)?.remember_opt_out(&window)?;
     Ok(())
 }
 
@@ -289,10 +290,13 @@ fn compile_workspace() -> Result<ComponentDefinition, String> {
     let mut compiler = Compiler::default();
     compiler.set_style("fluent".into());
     compiler.set_edition((1, 19));
-    let built = spin_on::spin_on(compiler.build_from_source(
-        WINDOW.into(),
-        PathBuf::from("builtin:/pancake/workspace.slint"),
-    ));
+    let source = contract::load()
+        .map_err(ToString::to_string)?
+        .slint(WINDOW)
+        .map_err(|error| error.to_string())?;
+    let built = spin_on::spin_on(
+        compiler.build_from_source(source, PathBuf::from("builtin:/pancake/workspace.slint")),
+    );
     built.component("Workspace").ok_or_else(|| {
         built
             .diagnostics()

@@ -5591,7 +5591,6 @@ dependencies = [
 name = "pancake-web"
 version = "0.1.0"
 dependencies = [
- "image",
  "js-sys",
  "pancake",
  "serde",

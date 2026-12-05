@@ -101,9 +101,76 @@ pub struct JobSnapshot {
     pub cancel_acknowledged: Option<Instant>,
     /// Stop was requested, even if the worker is still draining a batch.
     pub stop_requested: bool,
+    /// The result crossed the last safe boundary before publication.
+    committed: bool,
 }
 
 impl JobSnapshot {
+    /// Stop is accepted only while the worker can still leave safely.
+    #[must_use]
+    pub const fn can_cancel(self) -> bool {
+        !self.stop_requested
+            && !self.committed
+            && matches!(
+                self.state,
+                JobState::Running | JobState::Pausing | JobState::Paused
+            )
+    }
+
+    /// Pause is accepted only during controllable execution.
+    #[must_use]
+    pub const fn can_pause(self) -> bool {
+        self.can_cancel() && matches!(self.state, JobState::Running)
+    }
+
+    /// Resume is accepted after the worker acknowledges its pause boundary.
+    #[must_use]
+    pub const fn can_resume(self) -> bool {
+        self.can_cancel() && matches!(self.state, JobState::Paused)
+    }
+
+    /// Continue showing finalization until the frontend has received the outcome.
+    #[must_use]
+    pub fn workspace_label(self) -> String {
+        if matches!(self.state, JobState::Completed | JobState::Failed) {
+            "Finalizing stack…".to_owned()
+        } else {
+            self.progress_label()
+        }
+    }
+
+    /// Describe acknowledged frame and group counts in the progress display.
+    #[must_use]
+    pub fn blend_count(self) -> String {
+        let count = format!("{} of {} blended", self.completed, self.total);
+        if let Some([number, total]) = self.activity.slab {
+            format!("{count} · Group {number} of {total}")
+        } else {
+            count
+        }
+    }
+
+    /// Report the same worker-confirmed state to both workspace hosts.
+    #[must_use]
+    pub fn presentation(self) -> serde_json::Value {
+        serde_json::json!({
+            "generation": format!("{:?}", self.generation),
+            "state": format!("{:?}", self.state),
+            "stage": format!("{:?}", self.stage),
+            "completed": self.completed,
+            "total": self.total,
+            "frame": self.activity.frame,
+            "slab": self.activity.slab,
+            "pause_acknowledged": self.pause_acknowledged.is_some(),
+            "cancel_acknowledged": self.cancel_acknowledged.is_some(),
+            "can_pause": self.can_pause(),
+            "can_resume": self.can_resume(),
+            "can_cancel": self.can_cancel(),
+            "status": self.workspace_label(),
+            "blend_count": self.blend_count(),
+        })
+    }
+
     /// Describe the actual active operation for graphical frontends.
     #[must_use]
     pub fn progress_label(self) -> String {
@@ -188,26 +255,12 @@ struct State {
     snapshot: JobSnapshot,
     /// Whether one executor has acquired this one-use job controller.
     claimed: bool,
-    /// The result crossed the final safe boundary and may now be published.
-    committed: bool,
     /// Browser execution suspended at an acknowledged pause boundary.
     #[cfg(target_family = "wasm")]
     execution: Option<Waker>,
     /// Browser observer waiting for acknowledgement or a terminal state.
     #[cfg(target_family = "wasm")]
     pause_observer: Option<Waker>,
-}
-
-impl State {
-    /// Whether there can be new user requests while this state is active.
-    const fn controllable(&self) -> bool {
-        !self.snapshot.stop_requested
-            && !self.committed
-            && matches!(
-                self.snapshot.state,
-                JobState::Running | JobState::Pausing | JobState::Paused
-            )
-    }
 }
 
 /// State and notification for the UI controller and the job worker.
@@ -293,9 +346,9 @@ impl JobControl {
                         pause_acknowledged: None,
                         cancel_acknowledged: None,
                         stop_requested: false,
+                        committed: false,
                     },
                     claimed: false,
-                    committed: false,
                     #[cfg(target_family = "wasm")]
                     execution: None,
                     #[cfg(target_family = "wasm")]
@@ -349,7 +402,7 @@ impl JobControl {
     /// Returns an error if the lifecycle lock is poisoned.
     pub fn pause(&self) -> Result<bool, String> {
         let mut state = self.lock()?;
-        if !state.controllable() || state.snapshot.state != JobState::Running {
+        if !state.snapshot.can_pause() {
             return Ok(false);
         }
         state.snapshot.state = JobState::Pausing;
@@ -367,7 +420,7 @@ impl JobControl {
     /// Returns an error if the lifecycle lock is poisoned.
     pub fn resume(&self) -> Result<bool, String> {
         let mut state = self.lock()?;
-        if !state.controllable() || state.snapshot.state != JobState::Paused {
+        if !state.snapshot.can_resume() {
             return Ok(false);
         }
         state.snapshot.state = JobState::Running;
@@ -390,7 +443,7 @@ impl JobControl {
     /// Returns an error if the lifecycle lock is poisoned.
     pub fn cancel(&self) -> Result<bool, String> {
         let mut state = self.lock()?;
-        if !state.controllable() {
+        if !state.snapshot.can_cancel() {
             return Ok(false);
         }
         state.snapshot.stop_requested = true;
@@ -541,7 +594,8 @@ impl JobControl {
     /// Returns a progress error if an inactive or fully counted job advances.
     pub fn complete_frame(&self) -> Result<(), String> {
         let mut state = self.lock()?;
-        if !matches!(state.snapshot.state, JobState::Running | JobState::Pausing) || state.committed
+        if !matches!(state.snapshot.state, JobState::Running | JobState::Pausing)
+            || state.snapshot.committed
         {
             return Err("stack cannot report frames in the current state".to_owned());
         }
@@ -574,7 +628,7 @@ impl JobControl {
         state
             .snapshot
             .admit(Stage::Publish, Some(Activity::default()));
-        state.committed = true;
+        state.snapshot.committed = true;
         let snapshot = state.snapshot;
         drop(state);
         self.publish(snapshot);
@@ -588,9 +642,9 @@ impl JobControl {
     /// Rejects invalid transitions or a poisoned state lock.
     pub fn finish(&self, success: bool) -> Result<(), String> {
         let mut state = self.lock()?;
-        if success && state.committed {
+        if success && state.snapshot.committed {
             state.snapshot.state = JobState::Completed;
-            state.committed = false;
+            state.snapshot.committed = false;
         } else if !success
             && matches!(
                 state.snapshot.state,
@@ -598,7 +652,7 @@ impl JobControl {
             )
         {
             state.snapshot.state = JobState::Failed;
-            state.committed = false;
+            state.snapshot.committed = false;
         } else {
             return Err("invalid stack completion transition".to_owned());
         }
@@ -705,7 +759,7 @@ impl JobControl {
             JobState::Cancelling => return Err(Stop::Cancelled),
             JobState::Running | JobState::Pausing | JobState::Paused => {}
         }
-        if state.committed {
+        if state.snapshot.committed {
             return Err(Stop::Closed);
         }
         if state.snapshot.stop_requested {

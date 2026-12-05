@@ -1,31 +1,50 @@
 //! Safe Rust types at the browser worker boundary.
 
 use std::fmt::Display;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::str::FromStr;
 
-use image::{ImageBuffer, Rgb, imageops::FilterType};
 use js_sys::{Array, Function, Promise, Uint8Array};
-use pancake::config::{BitDepth, DevicePreference, JobSettings};
+use pancake::config::{BitDepth, DevicePreference, JobSettings, order_sources};
 use pancake::image_io::{ExportFormat, MAX_ENCODED_BYTES, RgbImage, decode_bytes, encode_bytes};
 use pancake::job::{
     Generation, JobControl, JobSnapshot, LivePreview, StackResult, run_browser, run_browser_live,
 };
-use pancake::result_view::{DepthMap, Scene, Wiggle};
+use pancake::preview::{Quality, Raster, viewport_size};
+use pancake::registration::Bounds;
+use pancake::result_view::{DepthMap, Scene, Wiggle, scene_colors};
 use pancake::runtime::{SelectedRuntime, prepare_browser_runtime};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 use web_sys::File;
-
-/// Longest edge for a source filmstrip tile.
-const THUMBNAIL_EDGE: u32 = 160;
 
 /// Read the bundled application's version without attaching a compute device.
 #[wasm_bindgen]
 #[must_use]
 pub fn app_version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
+}
+
+/// Map imported relative paths to the native workspace's capture order.
+/// # Errors
+/// Rejects a missing source path or an unrepresentable index.
+#[wasm_bindgen]
+pub fn source_order(paths: &Array) -> Result<Vec<u32>, JsValue> {
+    let mut entries = paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            let index = u32::try_from(index).map_err(js_error)?;
+            let path = path
+                .as_string()
+                .ok_or_else(|| js_error("Expected a source path."))?;
+            Ok((index, PathBuf::from(path)))
+        })
+        .collect::<Result<Vec<_>, JsValue>>()?;
+    order_sources(&mut entries, |entry| entry.1.as_path());
+    Ok(entries.into_iter().map(|(index, _)| index).collect())
 }
 
 /// One qualified device owned by a dedicated browser worker.
@@ -81,13 +100,16 @@ impl BrowserStacker {
                 generation,
                 files.len(),
                 Rc::new(move |snapshot| {
-                    notify_live_status(&notify, snapshot);
+                    notify_update(&notify, snapshot);
                 }),
             )
         } else {
             JobControl::new(generation, files.len())
         }
         .map_err(js_error)?;
+        if on_preview.is_some() {
+            notify_update(&on_progress, control.snapshot().map_err(js_error)?);
+        }
         let job_control = control.clone();
         let runtime = self.runtime.clone();
         let done = future_to_promise(async move {
@@ -151,23 +173,13 @@ impl StackTask {
         self.done.clone()
     }
 
-    /// Request a pause and resolve after the active batch drains.
+    /// Request a pause. Its acknowledgement arrives on the job event channel.
     ///
     /// # Errors
     ///
     /// Returns a lifecycle lock error.
-    pub fn pause(&self) -> Result<Promise, JsValue> {
-        if !self.control.pause().map_err(js_error)? {
-            return Ok(Promise::resolve(&JsValue::FALSE));
-        }
-        let control = self.control.clone();
-        Ok(future_to_promise(async move {
-            control
-                .pause_acknowledgement()
-                .await
-                .map(JsValue::from)
-                .map_err(js_error)
-        }))
+    pub fn pause(&self) -> Result<bool, JsValue> {
+        self.control.pause().map_err(js_error)
     }
 
     /// Resume a job that has reached the pause boundary.
@@ -224,18 +236,31 @@ impl BrowserImage {
         .to_string()
     }
 
-    /// Pair native-size result color with the active crop's depth estimate.
+    /// Prepare transferable color and depth for the separate animation worker.
     ///
     /// # Errors
     ///
-    /// Returns an unavailable depth estimate, mismatched crop or allocation error.
-    pub fn scene(&self) -> Result<BrowserScene, JsValue> {
+    /// Returns an unavailable depth estimate or a raster allocation error.
+    pub fn wiggle_source(&self) -> Result<WiggleSource, JsValue> {
         let depth = self
             .result
             .depth()
             .ok_or_else(|| js_error("No depth estimate is available."))?;
-        let scene = depth.scene(self.image(), self.bounds()).map_err(js_error)?;
-        Ok(BrowserScene(scene))
+        let (grid, samples) = depth.grid();
+        let canvas = self.result.canvas();
+        let crop = self.bounds();
+        let geometry = WiggleGeometry {
+            canvas: [canvas.width(), canvas.height()],
+            crop: [crop.x(), crop.y(), crop.width(), crop.height()],
+            grid,
+        };
+        Ok(WiggleSource {
+            geometry: serde_json::to_string(&geometry).map_err(js_error)?,
+            colors: scene_colors(self.image())
+                .map_err(js_error)?
+                .into_flattened(),
+            samples: samples.to_vec(),
+        })
     }
 
     /// Sample the depth grid at the result viewer's resolution.
@@ -305,13 +330,82 @@ impl BrowserImage {
     }
 }
 
-/// Display-only color and depth owned by the browser worker.
+/// Shape of a full-size color plane and its first-frame depth coordinates.
+#[derive(Debug, Deserialize, Serialize)]
+struct WiggleGeometry {
+    /// Original width and height before the crop.
+    canvas: [usize; 2],
+    /// Crop origin and size.
+    crop: [usize; 4],
+    /// Dimensions of the bounded depth map.
+    grid: [usize; 2],
+}
+
+/// Send one result representation from the stack worker to the animation worker.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct WiggleSource {
+    /// Serialized crop, canvas and grid geometry.
+    geometry: String,
+    /// Full-size display RGBA bytes.
+    colors: Vec<u8>,
+    /// Compact depth map in the first-frame canvas.
+    samples: Vec<f32>,
+}
+
+#[wasm_bindgen]
+impl WiggleSource {
+    /// Describe the retained crop and depth map.
+    #[must_use]
+    pub fn geometry(&self) -> String {
+        self.geometry.clone()
+    }
+
+    /// Release the color bytes for transfer.
+    pub fn take_colors(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.colors)
+    }
+
+    /// Release the compact depth samples for transfer.
+    pub fn take_samples(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.samples)
+    }
+}
+
+/// Display-only color and depth owned by the animation worker.
 #[wasm_bindgen]
 #[derive(Debug)]
 pub struct BrowserScene(Scene);
 
 #[wasm_bindgen]
 impl BrowserScene {
+    /// Rebuild the shared scene after a transfer from the stack worker.
+    /// # Errors
+    /// Returns invalid color shape, depth samples or crop geometry.
+    pub fn from_transfer(
+        geometry: &str,
+        colors: &[u8],
+        samples: Vec<f32>,
+    ) -> Result<Self, JsValue> {
+        let geometry: WiggleGeometry = serde_json::from_str(geometry).map_err(js_error)?;
+        let [width, height] = geometry.canvas;
+        let [x, y, crop_width, crop_height] = geometry.crop;
+        let canvas = Bounds::new(0, 0, width, height).map_err(js_error)?;
+        let crop = Bounds::new(x, y, crop_width, crop_height).map_err(js_error)?;
+        let (pixels, remainder) = colors.as_chunks::<4>();
+        if !remainder.is_empty() || crop_width.checked_mul(crop_height) != Some(pixels.len()) {
+            return Err(js_error("Wiggle pixels do not match the retained crop."));
+        }
+        let depth = DepthMap::from_grid(canvas, geometry.grid, samples).map_err(js_error)?;
+        let mut raster = Vec::new();
+        raster.try_reserve_exact(pixels.len()).map_err(js_error)?;
+        raster.extend_from_slice(pixels);
+        depth
+            .scene_from_colors(crop, raster)
+            .map(Self)
+            .map_err(js_error)
+    }
+
     /// Width and height for the transferred display pixels.
     #[must_use]
     pub fn dimensions(&self) -> Vec<usize> {
@@ -334,7 +428,7 @@ impl BrowserScene {
 
 impl BrowserImage {
     /// Locate the active exact crop in the registered canvas.
-    fn bounds(&self) -> pancake::registration::Bounds {
+    fn bounds(&self) -> Bounds {
         self.result
             .safe_crop()
             .filter(|_| self.manual.is_some())
@@ -389,22 +483,16 @@ pub async fn preview_file(
     height: u32,
 ) -> Result<BrowserPreview, JsValue> {
     let frame = read_file(&file).await.map_err(js_error)?;
-    let bytes = if thumbnail {
-        let [width, height] = image_size(&frame).map_err(js_error)?;
-        let longest = width.max(height);
-        let edge = longest.min(THUMBNAIL_EDGE);
-        let fitted = [width, height].map(|side| {
-            side.saturating_mul(edge)
-                .checked_div(longest)
-                .unwrap_or(1)
-                .max(1)
-        });
-        preview_png(&frame, fitted)
+    let quality = if thumbnail {
+        Quality::Thumbnail
     } else {
-        display_png(&frame, [width, height])
+        display_quality([width, height])
     };
+    let bytes = Raster::sample(&frame, quality)
+        .and_then(|raster| raster.png())
+        .map_err(js_error)?;
     Ok(BrowserPreview {
-        bytes: bytes.map_err(js_error)?,
+        bytes,
         width: frame.width(),
         height: frame.height(),
     })
@@ -510,73 +598,31 @@ async fn read_file(file: &File) -> Result<RgbImage, String> {
     decode_bytes(&name, bytes)
 }
 
-/// Encode a photographic preview large enough to cover both physical viewport axes.
-///
-/// # Errors
-/// Returns invalid image geometry or an encoding error.
-fn display_png(frame: &RgbImage, viewport: [u32; 2]) -> Result<Vec<u8>, String> {
-    preview_png(frame, viewport_size(frame, viewport)?)
-}
-
-/// Convert nonempty decoded image dimensions to the resampler's representation.
-///
-/// # Errors
-/// Returns an unrepresentable dimension.
-fn image_size(frame: &RgbImage) -> Result<[u32; 2], String> {
-    let width = u32::try_from(frame.width()).map_err(|error| error.to_string())?;
-    let height = u32::try_from(frame.height()).map_err(|error| error.to_string())?;
-    Ok([width, height])
-}
-
-/// Preserve the aspect ratio while covering the viewport, capped at native size.
-///
-/// # Errors
-/// Returns an unrepresentable dimension.
-fn viewport_size(
-    frame: &RgbImage,
-    [view_width, view_height]: [u32; 2],
-) -> Result<[u32; 2], String> {
-    let [width, height] = image_size(frame)?;
-    let min_width = view_width.clamp(1, width);
-    let min_height = view_height.clamp(1, height);
-    let aspect = |axis: u32, required: u32, other: u32| {
-        u32::try_from(
-            u64::from(axis)
-                .saturating_mul(u64::from(required))
-                .div_ceil(u64::from(other)),
-        )
-        .map_err(|error| error.to_string())
-    };
-    Ok([
-        min_width.max(aspect(width, min_height, height)?),
-        min_height.max(aspect(height, min_width, width)?),
-    ])
-}
-
-/// Encode a bounded preview, preserving any embedded color profile.
-///
-/// # Errors
-/// Returns invalid image geometry or an encoding error.
-fn preview_png(
-    frame: &RgbImage,
-    [output_width, output_height]: [u32; 2],
-) -> Result<Vec<u8>, String> {
-    let [width, height] = image_size(frame)?;
-    if (width, height) == (output_width, output_height) {
-        return encode_bytes(frame, ExportFormat::Png, BitDepth::Eight, 95);
+/// Use the default shared grid when a standalone caller has no viewport.
+fn display_quality(viewport: [u32; 2]) -> Quality {
+    if viewport.contains(&0) {
+        Quality::Viewer
+    } else {
+        Quality::Viewport(viewport)
     }
-    let pixels = ImageBuffer::<Rgb<f32>, _>::from_raw(width, height, frame.samples())
-        .ok_or("invalid source preview geometry")?;
-    let reduced =
-        image::imageops::resize(&pixels, output_width, output_height, FilterType::Triangle);
-    let preview_width = usize::try_from(reduced.width()).map_err(|error| error.to_string())?;
-    let preview_height = usize::try_from(reduced.height()).map_err(|error| error.to_string())?;
-    let mut preview = RgbImage::new(preview_width, preview_height, reduced.into_raw())?;
-    preview.set_icc_profile(frame.icc_profile().map(<[u8]>::to_vec));
-    encode_bytes(&preview, ExportFormat::Png, BitDepth::Eight, 95)
 }
 
-/// Publish completed frame counts without blocking the compute job.
+/// Encode a viewport-sized display raster using the shared preview code.
+/// # Errors
+/// Returns a sampling, allocation, or PNG encoding error.
+fn display_png(frame: &RgbImage, viewport: [u32; 2]) -> Result<Vec<u8>, String> {
+    Raster::sample(frame, display_quality(viewport))?.png()
+}
+
+/// Publish the same confirmed state and action availability as the native workspace.
+fn notify_update(callback: &Function, snapshot: JobSnapshot) {
+    drop(callback.call1(
+        &JsValue::NULL,
+        &JsValue::from_str(&snapshot.presentation().to_string()),
+    ));
+}
+
+/// Notify direct stack callers of completed frames and the admitted stage.
 fn notify_progress(callback: &Function, snapshot: JobSnapshot) {
     if let (Ok(done), Ok(total)) = (
         u32::try_from(snapshot.completed),
@@ -589,21 +635,6 @@ fn notify_progress(callback: &Function, snapshot: JobSnapshot) {
             &JsValue::from_str(&format!("{:?}", snapshot.stage)),
         ));
     }
-}
-
-/// Publish shared phase, acknowledgement and original coordinates.
-fn notify_live_status(callback: &Function, snapshot: JobSnapshot) {
-    let status = serde_json::json!({
-        "completed": snapshot.completed,
-        "total": snapshot.total,
-        "state": format!("{:?}", snapshot.state),
-        "stage": format!("{:?}", snapshot.stage),
-        "frame": snapshot.activity.frame,
-        "slab": snapshot.activity.slab,
-        "stopRequested": snapshot.stop_requested,
-        "label": snapshot.progress_label(),
-    });
-    drop(callback.call1(&JsValue::NULL, &JsValue::from_str(&status.to_string())));
 }
 
 /// Return bounded display pixels with full-canvas coordinates for the viewer.

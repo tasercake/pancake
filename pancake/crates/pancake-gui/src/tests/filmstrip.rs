@@ -60,7 +60,7 @@ fn exercise_modifier_clicks() -> Result<(), Box<dyn Error>> {
     let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Offscreen(Rc::downgrade(&adapter), None)))?;
     let profile = tempfile::tempdir()?;
-    let (workspace, _timer) = open(&adapter, profile.path())?;
+    let workspace = open(&adapter, profile.path())?;
     click(&workspace, 1, &[])?;
     click(&workspace, 3, &[Key::Shift])?;
     check_selection(&workspace, &[1, 2, 3])?;
@@ -130,32 +130,18 @@ impl Platform for PreviewPlatform {
     }
 }
 
-/// Keep a pinned source through event-driven stack completion.
-/// # Errors
-/// Returns an execution, event delivery, or presentation contract error.
-#[test]
-fn stacking_updates_arrive_without_timers_and_preserve_source_inspection()
--> Result<(), Box<dyn Error>> {
-    run_offscreen_test(exercise_live_stack)
-}
-
-/// Drive an actual stack using only the software window's queued callbacks.
+/// Keep a pinned source through event-driven stack completion using the same queue.
 ///
 /// # Errors
 /// Returns an execution, event delivery, or presentation contract error.
-fn exercise_live_stack() -> Result<(), Box<dyn Error>> {
-    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    let (send, receive) = mpsc::channel();
-    slint::platform::set_platform(Box::new(PreviewPlatform(
-        Offscreen(Rc::downgrade(&adapter), None),
-        Proxy(send),
-    )))?;
-    let profile = tempfile::tempdir()?;
-    let (workspace, _timer) = open(&adapter, profile.path())?;
+fn exercise_live_stack(
+    workspace: &ComponentInstance,
+    receive: &Receiver<Event>,
+) -> Result<(), Box<dyn Error>> {
     workspace.set_property("device-index", 1_i32.into())?;
     drop(workspace.invoke("stack", &[])?);
-    click(&workspace, 2, &[])?;
-    until(&receive, || {
+    click(workspace, 2, &[])?;
+    until(receive, || {
         Ok(workspace.get_property("running")? == Value::Bool(false))
     })?;
     if workspace.get_property("selected-source")? != 2_i32.into()
@@ -169,7 +155,6 @@ fn exercise_live_stack() -> Result<(), Box<dyn Error>> {
     {
         return Err("Back to live did not present the completed stack.".into());
     }
-    workspace.hide()?;
     Ok(())
 }
 
@@ -193,7 +178,7 @@ fn exercise_previews() -> Result<(), Box<dyn Error>> {
         Proxy(send),
     )))?;
     let profile = tempfile::tempdir()?;
-    let (workspace, _timer) = open(&adapter, profile.path())?;
+    let workspace = open(&adapter, profile.path())?;
     until(&receive, || {
         let Value::Model(photos) = workspace.get_property("thumbnails")? else {
             return Err("No filmstrip photos were published.".into());
@@ -238,8 +223,31 @@ fn exercise_previews() -> Result<(), Box<dyn Error>> {
         Ok(picture_width(&workspace.get_property("source-preview")?)? == SOURCE_WIDTH)
     })?;
     check_view(&workspace, &adapter, COLORS[0_usize])?;
+    exercise_live_stack(&workspace, &receive)?;
+    exercise_close_during_stack(&workspace, &receive)?;
     workspace.hide()?;
     Ok(())
+}
+
+/// Exercise the normal stack and close callbacks while the render clock is stopped.
+/// # Errors
+/// Returns a missing stack publication or discard confirmation.
+fn exercise_close_during_stack(
+    workspace: &ComponentInstance,
+    receive: &Receiver<Event>,
+) -> Result<(), Box<dyn Error>> {
+    let _second_stack = workspace.invoke("stack", &[])?;
+    let _close = workspace.invoke("close-request", &[])?;
+    if workspace.get_property("prompt")? != Value::String("close".into()) {
+        return Err(
+            "Closing during a second stack did not protect the first retained result.".into(),
+        );
+    }
+    let _continue = workspace.invoke("cancel-transition", &[])?;
+    let _stop = workspace.invoke("cancel", &[])?;
+    until(receive, || {
+        Ok(workspace.get_property("running")? == Value::Bool(false))
+    })
 }
 
 /// Deliver queued UI callbacks until a real pixel publication satisfies the test.
@@ -275,7 +283,7 @@ fn picture_width(photo: &Value) -> Result<u32, &'static str> {
 fn open(
     adapter: &MinimalSoftwareWindow,
     profile: &Path,
-) -> Result<(ComponentInstance, slint::Timer), Box<dyn Error>> {
+) -> Result<ComponentInstance, Box<dyn Error>> {
     adapter.set_size(PhysicalSize::new(
         u32::try_from(WIDTH)?,
         u32::try_from(HEIGHT)?,
@@ -283,11 +291,11 @@ fn open(
     crate::branding::register_fonts()?;
     let paths = fixtures(profile)?;
     let workspace = compile_workspace()?.create()?;
-    let timer = session::configure(&workspace, &paths, profile, Options::default(), false)?;
+    session::configure(&workspace, &paths, profile, Options::default(), false)?;
     workspace.show()?;
     slint::platform::update_timers_and_animations();
     let _painted = render(adapter)?;
-    Ok((workspace, timer))
+    Ok(workspace)
 }
 
 /// Create normal file-backed sources without test-only application entry points.

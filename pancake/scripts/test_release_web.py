@@ -29,7 +29,10 @@ class ReleaseWebTests(unittest.TestCase):
         self.git(self.checkout, "remote", "add", "origin", self.origin)
         self.git(self.checkout, "push", "--quiet", "origin", "main")
         self.site.mkdir()
-        for name in ("index.html", "app.js", "style.css", "worker.js", "engine.js", "engine_bg.wasm"):
+        for name in (
+            "index.html", "app.js", "style.css", "viewer.js", "local-files.js", "source-previews.js", "workspace.json",
+            "worker.js", "wiggle-worker.js", "zip.js", "engine.js", "engine_bg.wasm", "OCTICONS-LICENSE.txt",
+        ):
             (self.site / name).write_text(name)
 
     def git(self, checkout, *args):
@@ -98,3 +101,14 @@ class ReleaseWebTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("worker.js is missing or empty", result.stderr)
         self.assertEqual(self.git(self.origin, "branch", "--list", "pancake-web-release"), "")
+
+    def test_incomplete_workspace_contract_cannot_be_published(self):
+        for name in ("workspace.json", "wiggle-worker.js"):
+            with self.subTest(name=name):
+                path = self.site / name
+                path.unlink(missing_ok=True)
+                result = self.run_release("--publish", "0.9.0", check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{name} is missing or empty", result.stderr)
+                self.assertEqual(self.git(self.origin, "branch", "--list", "pancake-web-release"), "")
+                path.write_text(name)

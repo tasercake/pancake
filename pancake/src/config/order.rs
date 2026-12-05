@@ -9,14 +9,19 @@ use std::path::{Path, PathBuf};
 /// Digit runs compare numerically. A single filename series that crosses the end of a
 /// four-digit camera counter starts with its high-numbered frames.
 pub fn order_source_paths(paths: &mut [PathBuf]) {
-    paths.sort_unstable_by(|left, right| {
+    order_sources(paths, PathBuf::as_path);
+}
+
+/// Apply capture order while keeping an imported path paired with its owned entry.
+pub fn order_sources<T>(entries: &mut [T], path: impl Fn(&T) -> &Path) {
+    entries.sort_by(|left, right| {
         natural_cmp(
-            left.as_os_str().as_encoded_bytes(),
-            right.as_os_str().as_encoded_bytes(),
+            path(left).as_os_str().as_encoded_bytes(),
+            path(right).as_os_str().as_encoded_bytes(),
         )
     });
-    if let Some(split) = rollover(paths) {
-        paths.rotate_left(split);
+    if let Some(split) = rollover(entries.iter().map(path)) {
+        entries.rotate_left(split);
     }
 }
 
@@ -107,8 +112,8 @@ fn read_counter(path: &Path) -> Option<Counter<'_>> {
 ///
 /// Require one coherent series so mixed directories or naming schemes keep
 /// their normal order. Missing frames within either half are allowed.
-fn rollover(paths: &[PathBuf]) -> Option<usize> {
-    let mut frames = paths.iter().map(|path| read_counter(path));
+fn rollover<'a>(paths: impl Iterator<Item = &'a Path>) -> Option<usize> {
+    let mut frames = paths.map(read_counter);
     let first = frames.next()??;
     if first.number >= 1_000 {
         return None;

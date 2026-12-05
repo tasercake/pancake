@@ -12,17 +12,17 @@ mod pointer;
 pub use pointer::PointerHandoff;
 
 /// File selection purpose.
-#[derive(Clone, Copy, Debug)]
-pub enum Picker<'a> {
+#[derive(Clone, Debug)]
+pub enum Picker {
     /// Input images, selected individually or as a group.
     Files,
     /// A source or destination directory.
     Folder,
     /// An output path in a chosen directory.
-    Save(&'a str),
+    Save(String),
 }
 
-/// Present the native Linux file panel without blocking the Slint event loop.
+/// Present the native Linux file panel on the GTK event thread.
 ///
 /// # Errors
 ///
@@ -30,11 +30,17 @@ pub enum Picker<'a> {
 #[cfg(target_os = "linux")]
 pub fn open(
     window: &ComponentInstance,
-    kind: Picker<'_>,
-    completion: impl FnOnce(Result<Vec<PathBuf>, String>) + 'static,
+    kind: Picker,
+    completion: impl FnOnce(Result<Vec<PathBuf>, String>) + Send + Clone + 'static,
 ) -> Result<(), String> {
     use slint::ComponentHandle as _;
-    linux::open(x11_owner(window.window()), kind, completion)
+    let owner = x11_owner(window.window());
+    dispatch(move || {
+        let failed = completion.clone();
+        if let Err(error) = linux::open(owner, &kind, completion) {
+            failed(Err(error));
+        }
+    })
 }
 
 /// Obtain the actual managed workspace's X11 owner for native transience.
@@ -59,7 +65,7 @@ fn x11_owner(window: &slint::Window) -> Option<std::ffi::c_ulong> {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn open(
     window: &ComponentInstance,
-    kind: Picker<'_>,
+    kind: Picker,
     completion: impl FnOnce(Result<Vec<PathBuf>, String>) + 'static,
 ) -> Result<(), String> {
     use slint::ComponentHandle as _;
@@ -86,24 +92,39 @@ pub fn open(
     Ok(())
 }
 
-/// Dispatch pending native panel events when the Slint event loop owns the UI.
+/// Give Linux GTK its own event loop and send it a native operation.
 ///
-/// When a modal GTK dialog closes, its native accessibility tree still needs
-/// to process window removal. A bounded main-context drain integrates both
-/// toolkits without keeping a second UI thread or retaining the old dialog.
+/// Only owned paths, window IDs and completion callbacks cross between GTK
+/// and Slint. GTK widgets and their accessibility events stay on this thread.
+///
+/// # Errors
+/// Returns a startup or GTK desktop initialization error.
 #[cfg(target_os = "linux")]
-pub fn service_events() {
-    if gtk::is_initialized_main_thread() {
-        let context = gtk::glib::MainContext::default();
-        for _ in 0_u8..32 {
-            if !context.pending() {
-                break;
-            }
-            let _handled = context.iteration(false);
-        }
-    }
-}
+pub fn dispatch(action: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    use std::sync::{OnceLock, mpsc};
 
-/// Other supported desktops present native file panels through a shared loop.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-pub const fn service_events() {}
+    /// The platform process initializes just one GTK thread.
+    static DESKTOP: OnceLock<Result<(), String>> = OnceLock::new();
+
+    let context = DESKTOP.get_or_init(|| {
+        let (ready, result) = mpsc::sync_channel(1);
+        let _worker = std::thread::Builder::new()
+            .name("pancake-gtk".into())
+            .spawn(move || match gtk::init() {
+                Ok(()) => {
+                    if ready.send(Ok(())).is_ok() {
+                        gtk::main();
+                    }
+                }
+                Err(error) => {
+                    let _sent =
+                        ready.send(Err(format!("Could not initialize the desktop: {error}")));
+                }
+            })
+            .map_err(|error| error.to_string())?;
+        result.recv().map_err(|error| error.to_string())?
+    });
+    context.clone()?;
+    let _scheduled = gtk::glib::idle_add_once(action);
+    Ok(())
+}

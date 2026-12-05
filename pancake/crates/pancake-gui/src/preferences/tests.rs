@@ -180,7 +180,7 @@ fn accent_separates_from_fields_and_keeps_readable_foreground() -> Result<(), Bo
     ] {
         let accent = Accent::parse(requested)?;
         for (theme, field) in [(Theme::Dark, [52; 3]), (Theme::Light, [233; 3])] {
-            let (fill, ink) = accent.presentation(theme);
+            let (fill, ink) = accent.presentation(theme)?;
             verify(
                 contrast(fill, field) >= 4.5_f64 && contrast(fill, ink) >= 4.5_f64,
                 "the applied accent must contrast with fields and its text",
@@ -188,7 +188,7 @@ fn accent_separates_from_fields_and_keeps_readable_foreground() -> Result<(), Bo
         }
     }
     verify(
-        Accent::default().presentation(Theme::Dark) == ([255; 3], [0; 3]),
+        Accent::default().presentation(Theme::Dark)? == ([255; 3], [0; 3]),
         "graphite must preserve the white default with black label text",
     )
 }

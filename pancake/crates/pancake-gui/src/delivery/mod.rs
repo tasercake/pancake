@@ -4,7 +4,6 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 
 use num_traits::ToPrimitive as _;
-use pancake::config::BitDepth;
 use pancake::image_io::{RgbImage, prepare_export};
 use slint::ComponentHandle as _;
 use slint_interpreter::{ComponentInstance, Value};
@@ -24,14 +23,16 @@ pub fn batch(
     sources: &[PathBuf],
     quality: u8,
 ) -> Result<(), String> {
-    let pending = [
-        ("Pancake Stacker.jpg", BitDepth::Eight),
-        ("Pancake Stacker.png", BitDepth::Sixteen),
-        ("Pancake Stacker.tif", BitDepth::Sixteen),
-    ]
-    .into_iter()
-    .map(|(name, depth)| prepare_export(&directory.join(name), image, depth, quality, sources))
-    .collect::<Result<Vec<_>, _>>()?;
+    let contract = crate::contract::load().map_err(ToString::to_string)?;
+    let pending = contract
+        .batch
+        .iter()
+        .map(|file| {
+            let extension = &contract.format(&file.id)?.extension;
+            let destination = directory.join(format!("Pancake Stacker.{extension}"));
+            prepare_export(&destination, image, file.bit_depth()?, quality, sources)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     for output in pending {
         output.publish()?;
     }

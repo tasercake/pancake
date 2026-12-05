@@ -1,4 +1,4 @@
-const maxFolderEntries = 16384;
+import contract from "./workspace.json" with { type: "json" };
 
 // Chromium can reopen folders with the user's permission. Other browsers still
 // use the regular directory input without retaining inaccessible path strings.
@@ -58,18 +58,20 @@ function droppedFolder(entry) {
 
 export async function filesFromDrop(transfer, supported) {
     const folders = [];
-    const fileItems = [];
+    const files = [];
     // The drag data is readable only during the drop event. Capture entries
     // and individual files before starting any asynchronous directory reads.
     for (const item of transfer.items) {
         if (item.kind !== "file") continue;
         const entry = item.webkitGetAsEntry?.();
         if (entry?.isDirectory) folders.push(droppedFolder(entry));
-        else fileItems.push(item);
+        else {
+            const file = item.getAsFile();
+            if (file) files.push(file);
+        }
     }
     if (!folders.length) return plainFiles(transfer.files);
-    if (folders.length + fileItems.length > maxFolderEntries) throw new Error("The selection has too many files.");
-    const files = fileItems.map((item) => item.getAsFile()).filter(Boolean);
+    if (folders.length + files.length > contract.import_limit) throw new Error("The selection has too many files.");
     const records = plainFiles(files).concat(await filesInFolders(folders, supported));
     if (!records.length) throw new Error("No supported images in the dropped selection.");
     return records;
@@ -82,11 +84,14 @@ export async function filesInFolders(folders, supported) {
     while (pending.length) {
         const { folder, prefix } = pending.pop();
         for await (const child of folder.values()) {
-            if (++examined > maxFolderEntries) throw new Error("Too many entries in the selected folder.");
+            if (++examined > contract.import_limit) throw new Error("Too many entries in the selected folder.");
             if (child.name.startsWith(".")) continue;
             const path = `${prefix}/${child.name}`;
             if (child.kind === "directory") pending.push({ folder: child, prefix: path });
-            else if (supported(child.name)) files.push({ file: await child.getFile(), path });
+            else if (supported(child.name)) {
+                const handle = typeof child.isSameEntry === "function" ? child : null;
+                files.push({ file: await child.getFile(), path, handle });
+            }
         }
     }
     return files;

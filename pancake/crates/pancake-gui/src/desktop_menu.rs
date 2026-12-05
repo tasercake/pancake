@@ -358,6 +358,9 @@ mod linux {
                     let _delivery = idle_add_local_once(move || {
                         let chosen = selection.borrow_mut().take();
                         drop(menu);
+                        if let Some(display) = gdk::Display::default() {
+                            display.sync();
+                        }
                         complete(chosen);
                     });
                 }

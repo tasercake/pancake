@@ -4,18 +4,18 @@ use std::cell::RefCell;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pancake::config::{AlignmentMode, BitDepth, DevicePreference, JobConfig, JobSettings, Method};
+use pancake::config::{BitDepth, DevicePreference, JobConfig, JobSettings};
 use pancake::image_io::{RgbImage, decode, export};
 use pancake::job::{
-    Generation, JobSnapshot, JobState, LivePreview, Options, StackResult, StackWorker, Stage,
+    Generation, JobSnapshot, JobState, LivePreview, Options, StackResult, StackWorker,
 };
 use pancake::registration::Bounds;
 use pancake::result_view::{DepthMap, Wiggle};
 use slint::{
-    CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel,
+    CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, Timer, VecModel, Weak,
 };
 use slint_interpreter::{ComponentInstance, Value};
 
@@ -27,7 +27,7 @@ use super::preview::{Cache, ImageKey, Preview, effect_image};
 use super::show_error;
 use super::sources::{Sources, folder_files};
 use super::wiggle::WiggleFrames;
-use super::{delivery, desktop_menu, sponsor};
+use super::{contract, delivery, desktop_menu, sponsor};
 
 /// Recoverable native application errors.
 type UiResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -64,7 +64,7 @@ struct Session {
     file_panel: Option<FilePanel>,
     /// Real GTK popup awaiting dismissal or a selected command.
     #[cfg(target_os = "linux")]
-    menu: Option<Rc<RefCell<Option<MenuOutcome>>>>,
+    menu: Option<Arc<Mutex<Option<MenuOutcome>>>>,
     /// Position handoff between Winit and native GTK on Linux.
     #[cfg(target_os = "linux")]
     pointer: panel::PointerHandoff,
@@ -208,7 +208,7 @@ struct FilePanel {
     /// Business operation originally selected from the Slint workspace.
     request: FileRequest,
     /// A response from GTK's main context or the system's modal panel.
-    selected: Rc<RefCell<Option<FileSelection>>>,
+    selected: Arc<Mutex<Option<FileSelection>>>,
 }
 
 /// Continuation for a real file selection before any workspace mutation.
@@ -261,11 +261,16 @@ impl Session {
                 )
             })
             .collect::<Vec<_>>();
+        let contract = contract::load()?;
         let results = self
             .results
             .iter()
-            .map(|result| SharedString::from(method_label(result.stack.settings().method)))
-            .collect::<Vec<_>>();
+            .map(|result| {
+                contract
+                    .method(result.stack.settings().method)
+                    .map(|choice| SharedString::from(choice.label.as_str()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         if self
             .filmstrip
             .update_sources(window, self.sources.paths())?
@@ -321,7 +326,13 @@ impl Session {
         window.set_property("base-height", u32::try_from(canvas.height())?.into())?;
         window.set_property(
             "selected-result-method",
-            SharedString::from(method_id(result.stack.settings().method)).into(),
+            SharedString::from(
+                contract::load()?
+                    .method(result.stack.settings().method)?
+                    .id
+                    .as_str(),
+            )
+            .into(),
         )?;
         self.filmstrip.clear_view(window)?;
         window.set_property("selected-result", i32::try_from(index)?.into())?;
@@ -372,7 +383,7 @@ impl Session {
         Ok(index)
     }
 
-    /// Observe real milestones and consume one matching completed calculation.
+    /// Observe a worker notification and consume one matching completed calculation.
     ///
     /// # Errors
     ///
@@ -507,7 +518,7 @@ impl Session {
     /// # Errors
     ///
     /// Returns the actual command or view failure.
-    fn consume_desktop_actions(&mut self, window: &ComponentInstance) -> UiResult {
+    fn receive_desktop_action(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
         #[cfg(target_os = "linux")]
         self.finish_menu(window)?;
         self.finish_file_panel(window)
@@ -523,7 +534,7 @@ impl Session {
         let outcome = self
             .menu
             .as_ref()
-            .and_then(|ready| ready.borrow_mut().take());
+            .and_then(|ready| ready.lock().ok()?.take());
         let Some(outcome) = outcome else {
             return Ok(());
         };
@@ -555,22 +566,23 @@ impl Session {
     fn open_file_panel(
         &mut self,
         window: &ComponentInstance,
-        picker: Picker<'static>,
+        picker: Picker,
         request: FileRequest,
     ) -> UiResult {
         if self.file_panel.is_some() {
             return Err("A file dialog is already open.".into());
         }
-        let selected = Rc::new(RefCell::new(None));
-        let ready = Rc::clone(&selected);
+        let selected = Arc::new(Mutex::new(None));
+        let ready = Arc::clone(&selected);
         let owner = window.as_weak();
         Timer::single_shot(Duration::ZERO, move || {
             if let Some(window) = owner.upgrade() {
-                let completion = Rc::clone(&ready);
+                let completion = Arc::clone(&ready);
+                let receiver = owner.clone();
                 if let Err(error) = panel::open(&window, picker, move |paths| {
-                    *completion.borrow_mut() = Some(paths);
+                    publish_desktop_action(&receiver, &completion, paths);
                 }) {
-                    *ready.borrow_mut() = Some(Err(error));
+                    publish_desktop_action(&owner, &ready, Err(error));
                 }
             }
         });
@@ -587,7 +599,7 @@ impl Session {
         let outcome = self
             .file_panel
             .as_ref()
-            .and_then(|dialog| dialog.selected.borrow_mut().take());
+            .and_then(|dialog| dialog.selected.lock().ok()?.take());
         let Some(outcome) = outcome else {
             return Ok(());
         };
@@ -649,65 +661,42 @@ fn configure_image(window: &ComponentInstance, preview: &Preview) -> UiResult {
 ///
 /// Returns dynamic status/button binding errors.
 fn render_status(window: &ComponentInstance, snapshot: JobSnapshot) -> UiResult {
-    let state = snapshot.state;
-    let message = if matches!(state, JobState::Completed | JobState::Failed) {
-        "Finalizing stack…".to_owned()
-    } else {
-        snapshot.progress_label()
-    };
     let active = snapshot
         .activity
         .frame
         .map(i32::try_from)
         .transpose()?
         .unwrap_or(-1_i32);
-    let group = snapshot
-        .activity
-        .slab
-        .map_or_else(String::new, |[number, total]| {
-            format!(" · Group {number} of {total}")
-        });
-    let count = format!(
-        "{} of {} blended{group}",
-        snapshot.completed, snapshot.total
-    );
-    let observed = serde_json::json!({
-        "generation": format!("{:?}", snapshot.generation),
-        "state": format!("{state:?}"),
-        "stage": format!("{:?}", snapshot.stage),
-        "completed": snapshot.completed,
-        "total": snapshot.total,
-        "pause_acknowledged": snapshot.pause_acknowledged.is_some(),
-        "cancel_acknowledged": snapshot.cancel_acknowledged.is_some(),
-    });
-    window.set_property("stack-status", SharedString::from(message).into())?;
-    window.set_property("blend-count", SharedString::from(count).into())?;
+    window.set_property(
+        "stack-status",
+        SharedString::from(snapshot.workspace_label()).into(),
+    )?;
+    window.set_property(
+        "blend-count",
+        SharedString::from(snapshot.blend_count()).into(),
+    )?;
     window.set_property("frames-blended", i32::try_from(snapshot.completed)?.into())?;
     window.set_property("frames-total", i32::try_from(snapshot.total)?.into())?;
     window.set_property("working-frame", active.into())?;
     window.set_property(
         "stack-details",
-        SharedString::from(observed.to_string()).into(),
+        SharedString::from(snapshot.presentation().to_string()).into(),
     )?;
-    let controllable = !snapshot.stop_requested && snapshot.stage != Stage::Publish;
-    window.set_property(
-        "can-pause",
-        (state == JobState::Running && controllable).into(),
-    )?;
-    window.set_property(
-        "can-resume",
-        (state == JobState::Paused && controllable).into(),
-    )?;
-    window.set_property(
-        "can-cancel",
-        (controllable
-            && matches!(
-                state,
-                JobState::Running | JobState::Pausing | JobState::Paused
-            ))
-        .into(),
-    )?;
+    window.set_property("can-pause", snapshot.can_pause().into())?;
+    window.set_property("can-resume", snapshot.can_resume().into())?;
+    window.set_property("can-cancel", snapshot.can_cancel().into())?;
     Ok(())
+}
+
+/// Transfer a native command response away from its toolkit's dispatch stack.
+fn publish_desktop_action<T>(window: &Weak<ComponentInstance>, ready: &Mutex<Option<T>>, value: T) {
+    if let Ok(mut selection) = ready.lock() {
+        *selection = Some(value);
+        drop(selection);
+        let _delivered = window.upgrade_in_event_loop(|window| {
+            let _invoked = window.invoke("desktop-action-ready", &[]);
+        });
+    }
 }
 
 /// Register native UI actions and import the paths delivered to the executable.
@@ -722,7 +711,7 @@ pub fn configure(
     profile: &Path,
     mut options: Options,
     remember_startup: bool,
-) -> UiResult<Timer> {
+) -> UiResult {
     let previews = Cache::for_runtime(options.prepared_wgpu.as_ref());
     options.preview_depth = true;
     let mut session = Session {
@@ -732,7 +721,7 @@ pub fn configure(
         live: None,
         results: Vec::new(),
         history: RecentFolders::open(profile)?,
-        sponsor: sponsor::Prompt::new(profile, sponsor::PROMPT_ID),
+        sponsor: sponsor::Prompt::active(profile)?,
         previews,
         filmstrip: Filmstrip::new(window)?,
         source_selection: Selection::new(window)?,
@@ -772,6 +761,7 @@ pub fn configure(
         ("toggle-all-sources", toggle_all_sources),
         ("stack", start),
         ("live-view-action", live_view_action),
+        ("desktop-action-ready", Session::receive_desktop_action),
         ("pause", pause),
         ("resume", resume),
         ("cancel", cancel),
@@ -786,6 +776,7 @@ pub fn configure(
         ("new-request", new),
         ("cancel-transition", cancel_transition),
         ("confirm-transition", confirm_transition),
+        ("export-before-transition", export_before_transition),
         ("file-menu", file_menu),
         ("open-recent", open_recent),
         ("clear-recent", clear_recent),
@@ -812,17 +803,7 @@ pub fn configure(
         Value::Void
     })?;
     register_window_close(window, &session);
-    let timer = Timer::default();
-    let weak = window.as_weak();
-    timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
-        panel::service_events();
-        if let Some(window) = weak.upgrade()
-            && let Err(error) = session.borrow_mut().consume_desktop_actions(&window)
-        {
-            show_error(&window, &error.to_string());
-        }
-    });
-    Ok(timer)
+    Ok(())
 }
 
 /// Wake the Slint owner only when the worker has fresh state or pixels.
@@ -888,9 +869,7 @@ fn register(
     window.set_callback(name, move |arguments| {
         if let Some(window) = weak.upgrade() {
             let mut session = session.borrow_mut();
-            let result = session
-                .consume_desktop_actions(&window)
-                .and_then(|()| action(&mut session, &window, arguments));
+            let result = action(&mut session, &window, arguments);
             if let Err(error) = result {
                 show_error(&window, &error.to_string());
             }
@@ -1108,28 +1087,19 @@ fn after_source_removal(session: &mut Session, window: &ComponentInstance) -> Ui
 ///
 /// Returns invalid fields and explicitly unrecognized default device settings.
 pub(super) fn settings(window: &ComponentInstance) -> UiResult<JobSettings> {
-    let methods = [
-        Method::Laplacian,
-        Method::Hybrid,
-        Method::WeightedAverage,
-        Method::DepthMap,
-        Method::ExposureFusion,
-        Method::Parfait,
-    ];
-    let alignments = [
-        AlignmentMode::Off,
-        AlignmentMode::Translation,
-        AlignmentMode::Euclidean,
-        AlignmentMode::Similarity,
-        AlignmentMode::Affine,
-        AlignmentMode::Breathing,
-    ];
-    let method = *methods
+    let contract = contract::load()?;
+    let method = contract
+        .methods
         .get(ordinal(Some(&window.get_property("method-index")?))?)
-        .ok_or("Invalid stacking method.")?;
-    let alignment = *alignments
+        .ok_or("Invalid stacking method.")?
+        .id
+        .parse()?;
+    let alignment = contract
+        .alignments
         .get(ordinal(Some(&window.get_property("alignment-index")?))?)
-        .ok_or("Invalid alignment mode.")?;
+        .ok_or("Invalid alignment mode.")?
+        .id
+        .parse()?;
     let device = match value::<i32>(window, "device-index")? {
         0_i32 => std::env::var("PANCAKE_DEFAULT_DEVICE")
             .ok()
@@ -1141,9 +1111,18 @@ pub(super) fn settings(window: &ComponentInstance) -> UiResult<JobSettings> {
     Ok(JobSettings {
         method,
         alignment,
-        kernel_size: value::<SharedString>(window, "kernel-size")?.parse()?,
-        pyramid_levels: value::<SharedString>(window, "pyramid-levels")?.parse()?,
-        scale_factor: value::<SharedString>(window, "scale-factor")?.parse()?,
+        kernel_size: contract.number(
+            "kernel_size",
+            &value::<SharedString>(window, "kernel-size")?,
+        )?,
+        pyramid_levels: contract.number(
+            "pyramid_levels",
+            &value::<SharedString>(window, "pyramid-levels")?,
+        )?,
+        scale_factor: contract.number(
+            "scale_factor",
+            &value::<SharedString>(window, "scale-factor")?,
+        )?,
         auto_crop: value(window, "crop-enabled")?,
         device,
         ..JobSettings::default()
@@ -1284,12 +1263,11 @@ fn cancel(session: &mut Session, _: &ComponentInstance, _: &[Value]) -> UiResult
 ///
 /// Returns invalid format or a native panel and publication error.
 fn save(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
-    let formats = ["pancake.png", "pancake.jpg", "pancake.tif", "pancake.exr"];
-    let name = formats
+    let format = contract::load()?
+        .formats
         .get(ordinal(args.first())?)
-        .copied()
         .ok_or("Invalid export format.")?;
-    let depth = if ordinal(args.get(1))? == 0 {
+    let depth = if !format.bit_depth || ordinal(args.get(1))? == 0 {
         BitDepth::Eight
     } else {
         BitDepth::Sixteen
@@ -1297,7 +1275,7 @@ fn save(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> Ui
     let index = session.selected.ok_or("No computed result is selected.")?;
     session.open_file_panel(
         window,
-        Picker::Save(name),
+        Picker::Save(format!("pancake.{}", format.extension)),
         FileRequest::Save { index, depth },
     )
 }
@@ -1325,12 +1303,6 @@ fn publish_result(
         result.stack.sources(),
     )?;
     result.saved = true;
-    if matches!(session.pending, Some(Transition::Close))
-        && session.results.iter().all(|result| result.saved)
-    {
-        slint::quit_event_loop()?;
-    }
-    session.pending = None;
     Ok(())
 }
 
@@ -1356,7 +1328,7 @@ fn save_viewport(session: &mut Session, window: &ComponentInstance, args: &[Valu
     let visible = Box::new(visible?);
     session.open_file_panel(
         window,
-        Picker::Save("Viewport.png"),
+        Picker::Save("Viewport.png".to_owned()),
         FileRequest::Viewport(visible),
     )
 }
@@ -1537,6 +1509,24 @@ fn cancel_transition(session: &mut Session, window: &ComponentInstance, _: &[Val
     set_prompt(window, "")
 }
 
+/// Export the first unsaved retained result before the user retries a transition.
+/// # Errors
+/// Returns a workspace binding or preview error.
+fn export_before_transition(
+    session: &mut Session,
+    window: &ComponentInstance,
+    _: &[Value],
+) -> UiResult {
+    if session.generation.is_none()
+        && let Some(index) = session.results.iter().position(|result| !result.saved)
+    {
+        session.show_result(window, index)?;
+        cancel_transition(session, window, &[])?;
+        window.set_property("page", SharedString::from("export").into())?;
+    }
+    Ok(())
+}
+
 /// Commit a transition explicitly acknowledged by the user.
 ///
 /// # Errors
@@ -1556,10 +1546,7 @@ fn confirm_transition(session: &mut Session, window: &ComponentInstance, _: &[Va
 ///
 /// Returns active-job, view state or transition errors.
 fn transition(session: &mut Session, window: &ComponentInstance, action: Transition) -> UiResult {
-    if session.generation.is_some() {
-        if matches!(action, Transition::Close) {
-            return slint::quit_event_loop().map_err(Into::into);
-        }
+    if session.generation.is_some() && !matches!(action, Transition::Close) {
         return Err("Wait for the running stack to finish or stop it first.".into());
     }
     let unsaved = session.results.iter().any(|result| !result.saved);
@@ -1571,6 +1558,7 @@ fn transition(session: &mut Session, window: &ComponentInstance, action: Transit
     };
     if let Some(prompt) = prompt {
         session.pending = Some(action);
+        window.set_property("prompt-has-unsaved", unsaved.into())?;
         set_prompt(window, prompt)
     } else {
         apply_transition(session, window, action)
@@ -1646,30 +1634,6 @@ fn clear_image(window: &ComponentInstance) -> UiResult {
     Ok(())
 }
 
-/// Stable semantic method identifier for the currently shown result.
-const fn method_id(method: Method) -> &'static str {
-    match method {
-        Method::Laplacian => "laplacian",
-        Method::Hybrid => "hybrid",
-        Method::Parfait => "parfait",
-        Method::WeightedAverage => "weighted_average",
-        Method::DepthMap => "depth_map",
-        Method::ExposureFusion => "exposure_fusion",
-    }
-}
-
-/// Localized display label for a method in the retained result gallery.
-const fn method_label(method: Method) -> &'static str {
-    match method {
-        Method::Laplacian => "Laplacian",
-        Method::Hybrid => "Hybrid",
-        Method::Parfait => "Parfait",
-        Method::WeightedAverage => "Weighted average",
-        Method::DepthMap => "Depth map",
-        Method::ExposureFusion => "Exposure fusion",
-    }
-}
-
 /// Publish names derived from the committed folder history.
 ///
 /// # Errors
@@ -1719,19 +1683,27 @@ fn remember_inputs(
 ///
 /// Returns native menu, transition, or import errors.
 #[cfg(target_os = "linux")]
-fn file_menu(session: &mut Session, _: &ComponentInstance, _: &[Value]) -> UiResult {
+fn file_menu(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
     if session.menu.is_some() {
         return Err("A native menu is already open.".into());
     }
-    let selection = Rc::new(RefCell::new(None));
-    let ready = Rc::clone(&selection);
+    let selection = Arc::new(Mutex::new(None));
+    let ready = Arc::clone(&selection);
+    let owner = window.as_weak();
     let recent = session.history.entries().to_vec();
     Timer::single_shot(Duration::ZERO, move || {
-        let completion = Rc::clone(&ready);
-        if let Err(error) = desktop_menu::open_file(&recent, move |action| {
-            *completion.borrow_mut() = Some(MenuOutcome::File(action));
+        let receiver = owner.clone();
+        let output = Arc::clone(&ready);
+        if let Err(error) = panel::dispatch(move || {
+            let completion = Arc::clone(&output);
+            let window = receiver.clone();
+            if let Err(error) = desktop_menu::open_file(&recent, move |action| {
+                publish_desktop_action(&window, &completion, MenuOutcome::File(action));
+            }) {
+                publish_desktop_action(&receiver, &output, MenuOutcome::Failed(error));
+            }
         }) {
-            *ready.borrow_mut() = Some(MenuOutcome::Failed(error));
+            publish_desktop_action(&owner, &ready, MenuOutcome::Failed(error));
         }
     });
     session.menu = Some(selection);
@@ -1804,19 +1776,27 @@ fn clear_recent(session: &mut Session, window: &ComponentInstance, _: &[Value]) 
 ///
 /// Returns GTK, file operation or selection errors.
 #[cfg(target_os = "linux")]
-fn source_menu(session: &mut Session, _: &ComponentInstance, args: &[Value]) -> UiResult {
+fn source_menu(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
     if session.menu.is_some() {
         return Err("A native menu is already open.".into());
     }
     let index = ordinal(args.first())?;
-    let selection = Rc::new(RefCell::new(None));
-    let ready = Rc::clone(&selection);
+    let selection = Arc::new(Mutex::new(None));
+    let ready = Arc::clone(&selection);
+    let owner = window.as_weak();
     Timer::single_shot(Duration::ZERO, move || {
-        let completion = Rc::clone(&ready);
-        if let Err(error) = desktop_menu::open_source(move |action| {
-            *completion.borrow_mut() = Some(MenuOutcome::Source(index, action));
+        let receiver = owner.clone();
+        let output = Arc::clone(&ready);
+        if let Err(error) = panel::dispatch(move || {
+            let completion = Arc::clone(&output);
+            let window = receiver.clone();
+            if let Err(error) = desktop_menu::open_source(move |action| {
+                publish_desktop_action(&window, &completion, MenuOutcome::Source(index, action));
+            }) {
+                publish_desktop_action(&receiver, &output, MenuOutcome::Failed(error));
+            }
         }) {
-            *ready.borrow_mut() = Some(MenuOutcome::Failed(error));
+            publish_desktop_action(&owner, &ready, MenuOutcome::Failed(error));
         }
     });
     session.menu = Some(selection);

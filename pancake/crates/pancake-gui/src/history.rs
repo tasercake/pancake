@@ -4,8 +4,6 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
-/// Keep the most recent folders at the top of a short, usable menu.
-const MAX_FOLDERS: usize = 12;
 /// Limit unsupported profile contents before allocating for JSON parsing.
 const MAX_BYTES: usize = 65_536;
 /// Store history separately from preferences so concurrent updates are independent.
@@ -46,6 +44,9 @@ impl RecentFolders {
     /// Returns inaccessible-folder or profile-write errors. A failed write
     /// preserves the instance's prior history.
     pub fn remember(&mut self, folder: &Path) -> io::Result<()> {
+        let limit = crate::contract::load()
+            .map_err(io::Error::other)?
+            .history_limit;
         let canonical = folder.canonicalize()?;
         if !canonical.is_dir() {
             return Err(io::Error::new(
@@ -56,7 +57,7 @@ impl RecentFolders {
         self.update(|entries| {
             std::iter::once(canonical.clone())
                 .chain(entries.into_iter().filter(|entry| entry != &canonical))
-                .take(MAX_FOLDERS)
+                .take(limit)
                 .collect()
         })
     }
@@ -122,7 +123,10 @@ fn read(profile: &Path) -> io::Result<Vec<PathBuf>> {
     }
     let entries: Vec<PathBuf> = serde_json::from_slice(&bytes)?;
     let unique = entries.iter().collect::<std::collections::BTreeSet<_>>();
-    if entries.len() > MAX_FOLDERS
+    if entries.len()
+        > crate::contract::load()
+            .map_err(io::Error::other)?
+            .history_limit
         || unique.len() != entries.len()
         || entries.iter().any(|entry| !entry.is_absolute())
     {

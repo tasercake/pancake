@@ -131,12 +131,19 @@ impl Accent {
     }
 
     /// Keep a shared accent visible on the controlling field and choose its ink.
-    #[must_use]
-    pub fn presentation(self, theme: Theme) -> ([u8; 3], [u8; 3]) {
-        let (field, destination) = match theme {
-            Theme::Dark => ([52; 3], 255_u8),
-            Theme::Light => ([233; 3], 0_u8),
+    /// # Errors
+    /// Returns missing or invalid control colors in the bundled contract.
+    pub fn presentation(self, theme: Theme) -> Result<([u8; 3], [u8; 3]), Box<dyn Error>> {
+        let contract = crate::contract::load()?;
+        let [dark, light] = contract
+            .palette
+            .get("field")
+            .ok_or("Missing workspace field color.")?;
+        let (color, destination) = match theme {
+            Theme::Dark => (dark, 255_u8),
+            Theme::Light => (light, 0_u8),
         };
+        let field = Self::parse(color)?.0;
         let fill = (0_u16..=255)
             .map(|amount| blend(self.0, destination, amount))
             .find(|&color| contrast(color, field) >= 4.5_f64)
@@ -148,7 +155,7 @@ impl Accent {
         } else {
             white
         };
-        (fill, ink)
+        Ok((fill, ink))
     }
 }
 

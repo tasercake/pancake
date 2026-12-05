@@ -7,12 +7,6 @@ use std::path::{Path, PathBuf};
 
 use slint_interpreter::{ComponentInstance, Value};
 
-/// Keep this ID stable across releases. New prompts get their own IDs.
-pub(crate) const PROMPT_ID: &str = "sponsor-after-five-stacks";
-/// Sponsor destination configured by the repository.
-const URL: &str = "https://github.com/sponsors/tasercake";
-/// Number of successful results between requests.
-const STACKS_PER_PROMPT: u8 = 5;
 /// Permanent state for a user who has opted out.
 const SUPPRESSED: &str = "suppressed";
 
@@ -24,6 +18,14 @@ pub(crate) struct Prompt {
 }
 
 impl Prompt {
+    /// Select the current prompt without replacing older opt-out records.
+    /// # Errors
+    /// Returns an invalid bundled workspace contract.
+    pub(crate) fn active(profile: &Path) -> io::Result<Self> {
+        let contract = crate::contract::load().map_err(io::Error::other)?;
+        Ok(Self::new(profile, &contract.sponsor.id))
+    }
+
     /// Locate a prompt without touching the user's profile.
     pub(crate) fn new(profile: &Path, id: &str) -> Self {
         Self {
@@ -35,6 +37,10 @@ impl Prompt {
     /// # Errors
     /// Returns profile access, malformed state, or persistence errors.
     pub(crate) fn completed(&self) -> io::Result<bool> {
+        let threshold = crate::contract::load()
+            .map_err(io::Error::other)?
+            .sponsor
+            .threshold;
         let _lock = self.lock()?;
         let mut state = String::new();
         match File::open(&self.path) {
@@ -50,9 +56,14 @@ impl Prompt {
         let completed = state
             .parse::<u8>()
             .ok()
-            .filter(|count| *count < STACKS_PER_PROMPT)
+            .filter(|count| *count < threshold)
             .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "Invalid prompt count."))?;
-        let next = completed.saturating_add(1) % STACKS_PER_PROMPT;
+        let incremented = completed.saturating_add(1);
+        let next = if incremented == threshold {
+            0
+        } else {
+            incremented
+        };
         self.write(&next.to_string())?;
         Ok(next == 0)
     }
@@ -132,7 +143,8 @@ impl Prompt {
 #[cfg(target_os = "linux")]
 pub(crate) fn open_page() -> Result<(), String> {
     use gtk::gio::{AppInfo, AppLaunchContext};
-    AppInfo::launch_default_for_uri(URL, AppLaunchContext::NONE)
+    let contract = crate::contract::load().map_err(ToString::to_string)?;
+    AppInfo::launch_default_for_uri(&contract.sponsor.url, AppLaunchContext::NONE)
         .map_err(|error| format!("Could not open GitHub Sponsors: {error}"))
 }
 
@@ -142,6 +154,8 @@ pub(crate) fn open_page() -> Result<(), String> {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn open_page() -> Result<(), String> {
     use std::process::Command;
+
+    let contract = crate::contract::load().map_err(ToString::to_string)?;
     #[cfg(target_os = "macos")]
     let mut command = Command::new("open");
     #[cfg(target_os = "windows")]
@@ -151,7 +165,7 @@ pub(crate) fn open_page() -> Result<(), String> {
         command
     };
     let status = command
-        .arg(URL)
+        .arg(&contract.sponsor.url)
         .status()
         .map_err(|error| format!("Could not open GitHub Sponsors: {error}"))?;
     if status.success() {

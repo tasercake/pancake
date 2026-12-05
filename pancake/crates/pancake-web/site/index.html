@@ -53,8 +53,9 @@
                 </div>
                 <img id="hover-image" alt="" draggable="false" hidden>
                 <p id="source-placeholder" role="status" hidden></p>
-                <div id="split" class="split" role="slider" tabindex="0" aria-label="Comparison divider"
-                    aria-valuemin="2" aria-valuemax="98" aria-valuenow="50" hidden></div>
+                <div id="split" class="split" role="slider" tabindex="0" aria-label="Comparison divider" hidden>
+                    <canvas class="split-art" aria-hidden="true"></canvas>
+                </div>
                 <div id="live-controls" class="live-controls" role="group" aria-label="Live stack view" hidden>
                     <span id="live-caption"></span>
                     <button id="hold-preview" type="button" hidden>Hold preview</button>
@@ -67,14 +68,14 @@
                         <button id="result-view-wiggle" type="button" data-view="wiggle" aria-pressed="false">Wiggle</button>
                     </div>
                     <div id="wiggle-settings" class="wiggle-settings" hidden>
-                        <label><span>Magnitude <output id="wiggle-magnitude-value">3%</output></span>
-                            <input id="wiggle-magnitude" type="range" min="0" max="8" step="1" value="3">
+                        <label><span>Magnitude <output id="wiggle-magnitude-value"></output></span>
+                            <input id="wiggle-magnitude" type="range" min="0" step="1">
                         </label>
-                        <label><span>Speed <output id="wiggle-speed-value">1×</output></span>
-                            <input id="wiggle-speed" type="range" min="0.25" max="2" step="0.25" value="1">
+                        <label><span>Speed <output id="wiggle-speed-value"></output></span>
+                            <input id="wiggle-speed" type="range">
                         </label>
-                        <label><span>Pivot depth <output id="wiggle-pivot-value">50%</output></span>
-                            <input id="wiggle-pivot" type="range" min="0" max="100" step="1" value="50">
+                        <label><span>Pivot depth <output id="wiggle-pivot-value"></output></span>
+                            <input id="wiggle-pivot" type="range" min="0" step="1">
                         </label>
                     </div>
                 </div>
@@ -85,31 +86,17 @@
                         <fieldset id="stack-options">
                             <h2>Stack</h2>
                             <label class="field">Method
-                                <select name="method">
-                                    <option value="laplacian">Laplacian</option>
-                                    <option value="hybrid">Hybrid</option>
-                                    <option value="weighted_average">Weighted average</option>
-                                    <option value="depth_map">Depth map</option>
-                                    <option value="exposure_fusion">Exposure fusion</option>
-                                    <option value="parfait" selected>Parfait</option>
-                                </select>
+                                <select name="method"></select>
                             </label>
                             <label class="field">Alignment
-                                <select name="alignment">
-                                    <option value="off">Off</option>
-                                    <option value="translation">Translation</option>
-                                    <option value="euclidean">Euclidean</option>
-                                    <option value="similarity">Similarity</option>
-                                    <option value="affine">Affine</option>
-                                    <option value="breathing">Breathing</option>
-                                </select>
+                                <select name="alignment"></select>
                             </label>
                             <label class="check"><input name="auto_crop" type="checkbox"> Crop aligned margins</label>
                             <label class="check"><input id="advanced" type="checkbox" aria-controls="advanced-options"> Advanced settings</label>
                             <div id="advanced-options" hidden>
-                                <label id="kernel-field" class="parameter">Kernel size <input name="kernel_size" type="number" value="3" min="1" max="63" required></label>
-                                <label id="pyramid-field" class="parameter" hidden>Pyramid levels <input name="pyramid_levels" type="number" value="4" min="1" max="32" required></label>
-                                <label id="scale-field" class="parameter" hidden>Scale factor <input name="scale_factor" type="number" value="6" min="1" max="128" required></label>
+                                <label id="kernel-field" class="parameter"><span></span><input name="kernel_size" type="number" required></label>
+                                <label id="pyramid-field" class="parameter" hidden><span></span><input name="pyramid_levels" type="number" required></label>
+                                <label id="scale-field" class="parameter" hidden><span></span><input name="scale_factor" type="number" required></label>
                             </div>
                         </fieldset>
                     </form>
@@ -117,12 +104,7 @@
                     <section aria-labelledby="output-title">
                         <h2 id="output-title">Output</h2>
                         <label class="field">Format
-                            <select id="output-format">
-                                <option value="png">PNG</option>
-                                <option value="jpg">JPEG</option>
-                                <option value="tiff" selected>TIFF</option>
-                                <option value="exr">OpenEXR</option>
-                            </select>
+                            <select id="output-format"></select>
                         </label>
                         <label class="field">Bit depth
                             <select id="output-depth"><option value="8">8-bit</option><option value="16" selected>16-bit</option></select>
@@ -192,7 +174,7 @@
         <div id="source-menu" class="popup" aria-label="Source actions" hidden>
             <button id="remove-source" type="button">Remove source</button>
         </div>
-        <input id="files" type="file" multiple accept=".jpg,.jpeg,.png,.tif,.tiff,.bmp,.exr,.dng,.cr3,.npy" hidden>
+        <input id="files" type="file" multiple hidden>
         <input id="folder" type="file" multiple webkitdirectory hidden>
     </main>
 
@@ -200,12 +182,7 @@
         <h2 id="export-title">Export result</h2>
         <form id="export-settings">
             <label class="field">Format
-                <select name="format">
-                    <option value="png">PNG</option>
-                    <option value="jpg">JPEG</option>
-                    <option value="tiff" selected>TIFF</option>
-                    <option value="exr">OpenEXR</option>
-                </select>
+                <select name="format"></select>
             </label>
             <label class="field">Bit depth
                 <select name="depth"><option value="8">8-bit</option><option value="16" selected>16-bit</option></select>
@@ -252,22 +229,18 @@
         </div>
     </dialog>
     <dialog id="sponsor-dialog" aria-labelledby="sponsor-title" aria-describedby="sponsor-copy">
-        <h2 id="sponsor-title">Thank you for using Pancake Stacker</h2>
-        <div id="sponsor-copy">
-            <p>If Pancake has helped you make one photo you're proud of, please consider supporting its development with a small contribution.</p>
-            <p>I'm a solo developer and I built Pancake for the love of the game.</p>
-            <p>Your support gives me more time to add features, fix bugs, and improve Pancake for everyone ❤️</p>
-        </div>
-        <label class="check"><input id="sponsor-opt-out" type="checkbox">Don't bug me again</label>
+        <h2 id="sponsor-title"></h2>
+        <div id="sponsor-copy"></div>
+        <label class="check"><input id="sponsor-opt-out" type="checkbox"><span id="sponsor-opt-out-label"></span></label>
         <p id="sponsor-error" role="alert" hidden>Could not save your preference in this browser.</p>
         <form class="commands" method="dialog">
-            <button id="sponsor-later" type="submit" autofocus>Not now</button>
-            <a id="sponsor-link" class="primary" href="https://github.com/sponsors/tasercake" target="_blank" rel="noopener noreferrer">
+            <button id="sponsor-later" type="submit" autofocus></button>
+            <a id="sponsor-link" class="primary" target="_blank" rel="noopener noreferrer">
                 <!-- GitHub Octicons heart-16. See OCTICONS-LICENSE.txt. -->
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                    <path d="m8 14.25.345.666a.75.75 0 0 1-.69 0l-.008-.004-.018-.01a7.152 7.152 0 0 1-.31-.17 22.055 22.055 0 0 1-3.434-2.414C2.045 10.731 0 8.35 0 5.5 0 2.836 2.086 1 4.25 1 5.797 1 7.153 1.802 8 3.02 8.847 1.802 10.203 1 11.75 1 13.914 1 16 2.836 16 5.5c0 2.85-2.045 5.231-3.885 6.818a22.066 22.066 0 0 1-3.744 2.584l-.018.01-.006.003h-.002ZM4.25 2.5c-1.336 0-2.75 1.164-2.75 3 0 2.15 1.58 4.144 3.365 5.682A20.58 20.58 0 0 0 8 13.393a20.58 20.58 0 0 0 3.135-2.211C12.92 9.644 14.5 7.65 14.5 5.5c0-1.836-1.414-3-2.75-3-1.373 0-2.609.986-3.029 2.456a.749.749 0 0 1-1.442 0C6.859 3.486 5.623 2.5 4.25 2.5Z"/>
+                    <path id="sponsor-heart"/>
                 </svg>
-                Sponsor on GitHub
+                <span id="sponsor-link-label"></span>
             </a>
         </form>
     </dialog>

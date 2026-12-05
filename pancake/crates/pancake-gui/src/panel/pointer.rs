@@ -75,9 +75,6 @@ impl PointerHandoff {
 
     /// Restore the real owner window and ask for fresh X11 hit-test coordinates.
     pub fn restore_focus(&self, owner: &ComponentInstance) {
-        if let Some(display) = gtk::gdk::Display::default() {
-            display.sync();
-        }
         self.pending.set(true);
         let _focused = owner
             .window()

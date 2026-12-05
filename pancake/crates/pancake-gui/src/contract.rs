@@ -1,0 +1,365 @@
+//! The workspace options and design values consumed by Slint and the browser.
+
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::fmt::Write as _;
+use std::sync::OnceLock;
+
+use pancake::config::{BitDepth, Method};
+use serde::Deserialize;
+
+/// An ordered workspace choice with a stable processing identifier.
+#[derive(Debug, Deserialize)]
+pub struct Choice {
+    /// ID accepted by the stack engine.
+    pub id: String,
+    /// User-facing name.
+    pub label: String,
+    /// Parameter IDs displayed for this method.
+    #[serde(default)]
+    parameters: Vec<String>,
+}
+
+/// Starting choices used when opening an empty workspace.
+#[derive(Debug, Deserialize)]
+struct Defaults {
+    /// Processing method ID.
+    method: String,
+    /// Registration ID.
+    alignment: String,
+    /// Whether to crop margins during a stack.
+    auto_crop: bool,
+    /// Export format ID.
+    format: String,
+    /// Default integer precision.
+    depth: u32,
+}
+
+/// One editable numeric stack setting.
+#[derive(Debug, Deserialize)]
+struct Parameter {
+    /// Named job setting.
+    id: String,
+    /// Human-readable field label.
+    label: String,
+    /// Initial value, projected into the Slint text edit.
+    default: u32,
+    /// Smallest value accepted by the engine.
+    min: u32,
+    /// Largest value accepted by the engine.
+    max: u32,
+}
+
+/// An available output format.
+#[derive(Debug, Deserialize)]
+pub struct Format {
+    /// Stable application identifier.
+    pub id: String,
+    /// User-facing format.
+    label: String,
+    /// Filename suffix.
+    pub extension: String,
+    /// Whether the integer precision field applies.
+    pub bit_depth: bool,
+}
+
+/// One file in the batch export recipe.
+#[derive(Debug, Deserialize)]
+pub struct BatchFile {
+    /// Format ID from the output chooser.
+    pub id: String,
+    /// Integer sample precision.
+    pub depth: u32,
+}
+
+impl BatchFile {
+    /// Translate the recipe's precision to the shared encoder's type.
+    /// # Errors
+    /// Returns an unsupported batch precision.
+    pub fn bit_depth(&self) -> Result<BitDepth, &'static str> {
+        self.depth.to_string().parse()
+    }
+}
+
+/// Copy and persistence identity for the active funding prompt.
+#[derive(Debug, Deserialize)]
+pub struct Sponsor {
+    /// Stable opt-out identity, independent of release version.
+    pub id: String,
+    /// Successful retained stacks between prompts.
+    pub threshold: u8,
+    /// Dialog heading.
+    title: String,
+    /// Explanation shown inside the dialog.
+    message: String,
+    /// Label for the opt-out checkbox.
+    opt_out: String,
+    /// Label for the dismiss action.
+    later: String,
+    /// Label for the link action.
+    action: String,
+    /// Sponsor destination.
+    pub url: String,
+}
+
+/// Workspace definition read from the same file shipped to the browser.
+#[derive(Debug, Deserialize)]
+pub struct Contract {
+    /// Method choices in inspector order.
+    pub methods: Vec<Choice>,
+    /// Registration choices in inspector order.
+    pub alignments: Vec<Choice>,
+    /// Initial settings and export choices.
+    defaults: Defaults,
+    /// Numeric settings projected into Slint.
+    parameters: Vec<Parameter>,
+    /// Export choices in inspector order.
+    pub formats: Vec<Format>,
+    /// Export files used by the batch action.
+    pub batch: Vec<BatchFile>,
+    /// Supported source file suffixes.
+    pub source_extensions: Vec<String>,
+    /// Total unique sources that fit in a workspace.
+    pub source_limit: usize,
+    /// Directory entries or explicit source files considered per import.
+    pub import_limit: usize,
+    /// Recent folders retained by the profile.
+    pub history_limit: usize,
+    /// Viewer geometry and input constants.
+    viewer: BTreeMap<String, f64>,
+    /// Semantic colors ordered dark, then light.
+    pub palette: BTreeMap<String, [String; 2]>,
+    /// Matching tool glyph path commands.
+    icons: BTreeMap<String, String>,
+    /// Current funding prompt definition.
+    pub sponsor: Sponsor,
+}
+
+/// Load the bundled contract once, reporting any malformed build input.
+/// # Errors
+/// Returns the JSON decoding error.
+pub fn load() -> Result<&'static Contract, &'static serde_json::Error> {
+    /// Embedded data has the same lifetime as the process.
+    static CONTRACT: OnceLock<Result<Contract, serde_json::Error>> = OnceLock::new();
+    CONTRACT
+        .get_or_init(|| serde_json::from_str(include_str!("../../../workspace.json")))
+        .as_ref()
+}
+
+impl Contract {
+    /// Validate a stack field using the same range and label as the browser.
+    /// # Errors
+    /// Returns an unknown setting or an invalid field value.
+    pub fn number(&self, id: &str, value: &str) -> Result<u32, String> {
+        let parameter = self
+            .parameters
+            .iter()
+            .find(|item| item.id == id)
+            .ok_or("The workspace is missing a stack parameter.")?;
+        value
+            .parse::<u32>()
+            .ok()
+            .filter(|number| (parameter.min..=parameter.max).contains(number))
+            .ok_or_else(|| {
+                format!(
+                    "{} must be an integer from {} to {}.",
+                    parameter.label, parameter.min, parameter.max
+                )
+            })
+    }
+
+    /// Resolve a recorded stack method to the same choice used by the inspector.
+    /// # Errors
+    /// Returns a method missing from the workspace contract.
+    pub fn method(&self, method: Method) -> Result<&Choice, &'static str> {
+        self.methods
+            .iter()
+            .find(|entry| entry.id.parse::<Method>() == Ok(method))
+            .ok_or("The workspace is missing a stacking method.")
+    }
+
+    /// Resolve an export ID to its shared label and suffix.
+    /// # Errors
+    /// Returns an unknown export format.
+    pub fn format(&self, id: &str) -> Result<&Format, &'static str> {
+        self.formats
+            .iter()
+            .find(|format| format.id == id)
+            .ok_or("The workspace is missing an export format.")
+    }
+
+    /// Project the shared data as bindings for the bundled Slint layout.
+    /// # Errors
+    /// Returns invalid defaults or an inability to format the bindings.
+    pub fn slint(&self, workspace: &str) -> Result<String, Box<dyn Error>> {
+        let mut source = workspace.to_owned();
+        source.push_str("\nglobal Desk {\n    in property <bool> dark: true;\n");
+        source.push_str("    in property <color> accent: #ffffff;\n    in property <color> on-accent: #000000;\n");
+        source.push_str("    out property <string> workspace-face: \"IBM Plex Mono\";\n    out property <string> action-face: \"Space Grotesk\";\n");
+        for (role, [dark, light]) in &self.palette {
+            writeln!(
+                source,
+                "    out property <color> {role}: dark ? {dark} : {light};"
+            )?;
+        }
+        for (icon, commands) in &self.icons {
+            write_property(&mut source, "string", &format!("icon-{icon}"), commands)?;
+        }
+        source.push_str("}\nglobal SharedUi {\n");
+        self.write_settings(&mut source)?;
+        for (name, value) in &self.viewer {
+            write_property(&mut source, "float", &name.replace('_', "-"), value)?;
+        }
+        for (name, value) in [
+            ("sponsor-title", &self.sponsor.title),
+            ("sponsor-message", &self.sponsor.message),
+            ("sponsor-opt-out", &self.sponsor.opt_out),
+            ("sponsor-later", &self.sponsor.later),
+            ("sponsor-action", &self.sponsor.action),
+        ] {
+            write_property(&mut source, "string", name, value)?;
+        }
+        source.push_str("}\n");
+        Ok(source)
+    }
+
+    /// Publish the ordered choices and resolve default indices from stable identifiers.
+    /// # Errors
+    /// Returns invalid defaults or an inability to format the bindings.
+    fn write_settings(&self, source: &mut String) -> Result<(), Box<dyn Error>> {
+        for (name, choices, default) in [
+            (
+                "method",
+                self.methods.as_slice(),
+                self.defaults.method.as_str(),
+            ),
+            (
+                "alignment",
+                self.alignments.as_slice(),
+                self.defaults.alignment.as_str(),
+            ),
+        ] {
+            let labels: Vec<&str> = choices.iter().map(|choice| choice.label.as_str()).collect();
+            let selected = choices
+                .iter()
+                .position(|choice| choice.id == default)
+                .ok_or("The default stack setting is missing from the workspace.")?;
+            write_property(source, "[string]", &format!("{name}-labels"), &labels)?;
+            write_property(source, "int", &format!("default-{name}"), &selected)?;
+        }
+        let ids: Vec<String> = self
+            .methods
+            .iter()
+            .map(|choice| format!("method.{}", choice.id))
+            .collect();
+        write_property(source, "[string]", "method-ids", &ids)?;
+        write_property(
+            source,
+            "bool",
+            "default-auto-crop",
+            &self.defaults.auto_crop,
+        )?;
+        for setting in &self.parameters {
+            let key = setting.id.replace('_', "-");
+            let enabled: Vec<bool> = self
+                .methods
+                .iter()
+                .map(|choice| choice.parameters.contains(&setting.id))
+                .collect();
+            write_property(
+                source,
+                "string",
+                &format!("default-{key}"),
+                &setting.default.to_string(),
+            )?;
+            write_property(source, "string", &format!("label-{key}"), &setting.label)?;
+            write_property(source, "[bool]", &format!("{key}-methods"), &enabled)?;
+        }
+        let formats: Vec<&str> = self
+            .formats
+            .iter()
+            .map(|format| format.label.as_str())
+            .collect();
+        let depths: Vec<bool> = self.formats.iter().map(|format| format.bit_depth).collect();
+        let selected = self
+            .formats
+            .iter()
+            .position(|format| format.id == self.defaults.format)
+            .ok_or("The default output format is missing from the workspace.")?;
+        write_property(source, "[string]", "output-formats", &formats)?;
+        write_property(source, "[bool]", "format-bit-depth", &depths)?;
+        write_property(source, "int", "default-format", &selected)?;
+        write_property(
+            source,
+            "int",
+            "default-depth",
+            &u8::from(self.defaults.depth == 16),
+        )
+    }
+}
+
+/// Render one JSON scalar or array using Slint's matching literal syntax.
+/// # Errors
+/// Returns an inability to serialize or append the property.
+fn write_property(
+    source: &mut String,
+    kind: &str,
+    name: &str,
+    value: &impl serde::Serialize,
+) -> Result<(), Box<dyn Error>> {
+    let literal = serde_json::to_string(value)?;
+    writeln!(source, "    out property <{kind}> {name}: {literal};")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use pancake::config::{AlignmentMode, JobSettings, Method};
+
+    /// A workspace metadata edit has to preserve the engine's defaults and bounds.
+    /// # Errors
+    /// Returns invalid metadata or a mismatch with the engine.
+    #[test]
+    fn defaults_and_parameter_bounds_match_the_engine() -> Result<(), Box<dyn Error>> {
+        let workspace = super::load()?;
+        let defaults = JobSettings::default();
+        if workspace.defaults.method.parse::<Method>()? != defaults.method
+            || workspace.defaults.alignment.parse::<AlignmentMode>()? != defaults.alignment
+            || workspace.defaults.auto_crop != defaults.auto_crop
+        {
+            return Err("Workspace and engine default stack choices differ.".into());
+        }
+        if workspace.parameters.len() != 3 {
+            return Err("Workspace and engine numeric settings differ.".into());
+        }
+        for field in &workspace.parameters {
+            let number: fn(&mut JobSettings) -> &mut u32 = match field.id.as_str() {
+                "kernel_size" => |settings| &mut settings.kernel_size,
+                "pyramid_levels" => |settings| &mut settings.pyramid_levels,
+                "scale_factor" => |settings| &mut settings.scale_factor,
+                _ => return Err("Unknown stack parameter in workspace.".into()),
+            };
+            let mut initial = defaults;
+            if field.default != *number(&mut initial) {
+                return Err(format!("{} defaults differ.", field.label).into());
+            }
+            for value in [
+                field.min.saturating_sub(1),
+                field.min,
+                field.max,
+                field.max.saturating_add(1),
+            ] {
+                let mut settings = defaults;
+                *number(&mut settings) = value;
+                if workspace.number(&field.id, &value.to_string()).is_ok()
+                    != settings.validate().is_ok()
+                {
+                    return Err(format!("{} ranges differ at {value}.", field.label).into());
+                }
+            }
+        }
+        Ok(())
+    }
+}

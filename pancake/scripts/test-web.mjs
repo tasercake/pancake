@@ -15,7 +15,7 @@ const workspace = fileURLToPath(new URL("../", import.meta.url));
 const distribution = join(workspace, "target", "web");
 const contentTypes = {
     ".html": "text/html", ".js": "text/javascript", ".css": "text/css",
-    ".wasm": "application/wasm", ".png": "image/png", ".ttf": "font/ttf",
+    ".wasm": "application/wasm", ".png": "image/png", ".ttf": "font/ttf", ".json": "application/json",
 };
 
 class DevTools {
@@ -186,7 +186,27 @@ async function openBrowser(t, setupScript) {
     await page("Page.enable");
     await tools.call("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: profile, eventsEnabled: true });
     const origin = `http://127.0.0.1:${server.address().port}`;
-    if (setupScript) await page("Page.addScriptToEvaluateOnNewDocument", { source: setupScript });
+    if (setupScript) {
+        const source = `
+            const NativeWorker = window.Worker;
+            ${setupScript}
+            if (window.Worker !== NativeWorker) {
+                window.Worker = class extends window.Worker {
+                    postMessage(data, ...rest) {
+                        if (data.type !== "order-sources") return super.postMessage(data, ...rest);
+                        if (!this.ordering) {
+                            this.ordering = new NativeWorker("./worker.js?sources", { type: "module" });
+                            this.ordering.addEventListener("message", event => {
+                                this.dispatchEvent(new MessageEvent("message", { data: event.data }));
+                            });
+                        }
+                        this.ordering.postMessage(data);
+                    }
+                };
+            }
+        `;
+        await page("Page.addScriptToEvaluateOnNewDocument", { source });
+    }
     const loaded = tools.event("Page.loadEventFired");
     await page("Page.navigate", { url: origin });
     await loaded;
@@ -224,7 +244,9 @@ async function openBrowser(t, setupScript) {
 }
 
 test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeout: 150_000 }, async (t) => {
-    const { profile, tools, page, origin, evaluate, failures, network, diagnostics } = await openBrowser(t);
+    const { profile, tools, page, origin, evaluate, failures, network, diagnostics } = await openBrowser(
+        t, "window.showSaveFilePicker = undefined;",
+    );
     await evaluate('until(() => id("device").dataset.state !== "loading")');
     assert.equal(await evaluate('id("device").dataset.state'), "ready", await evaluate('id("status").textContent') + diagnostics());
     const adapter = await evaluate(`
@@ -301,15 +323,12 @@ test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeou
         })()
     `);
     assert.ok(depthSpan > 80, "near and far focus evidence should produce distinct depths");
-    await evaluate(`
+    const renderedSize = await evaluate(`
         (async () => {
             id("result-view-wiggle").click();
             await until(() => !id("effect-image").hidden);
             const canvas = id("effect-image");
-            const photo = id("result-image");
-            if (canvas.width !== photo.naturalWidth || canvas.height !== photo.naturalHeight) {
-                throw new Error("Wiggle must render at the full size of the retained result.");
-            }
+            const size = [canvas.width, canvas.height];
             const initial = canvas.toDataURL();
             const context = canvas.getContext("2d");
             await new Promise(resolve => {
@@ -323,11 +342,13 @@ test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeou
                 };
             });
             id("result-view-stack").click();
+            return size;
         })()
     `);
     const raster = await exportTiff();
     assert.equal(raster.width, width);
     assert.equal(raster.height, height);
+    assert.deepEqual(renderedSize, [raster.width, raster.height], "Wiggle uses full exported dimensions");
 
     if (process.env.PANCAKE_NATIVE_CLI) {
         const reference = join(profile, "reference.tiff");
@@ -361,11 +382,11 @@ test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeou
         }
     }
 
-    await evaluate('id("start").click(); id("pause").click(); until(() => !id("resume").disabled)');
+    await evaluate('id("start").click(); until(() => !id("pause").disabled).then(() => { id("pause").click(); return until(() => !id("resume").disabled); })');
     assert.equal(await evaluate('id("status").textContent'), "Paused");
     await evaluate('id("resume").click(); until(() => id("job-controls").hidden)');
     assert.equal(await evaluate('id("status").textContent'), "Stack complete");
-    await evaluate('id("start").click(); id("pause").click(); until(() => !id("resume").disabled)');
+    await evaluate('id("start").click(); until(() => !id("pause").disabled).then(() => { id("pause").click(); return until(() => !id("resume").disabled); })');
     await evaluate('id("cancel").click(); until(() => id("job-controls").hidden)');
     assert.equal(await evaluate('id("status").textContent'), "Stack cancelled");
     await stack("parfait");
@@ -509,10 +530,11 @@ test("the viewer imports dropped folders recursively without a picker", { timeou
     const expected = ["extra.png", "separate.png", ...batch, batch[0]];
     assert.deepEqual(await sourceNames(), expected);
     await drop([folder, separate]);
-    assert.deepEqual(await sourceNames(), expected, "repeated drops keep one copy of each source path");
+    const repeated = ["extra.png", "separate.png", "separate.png", ...batch.flatMap(name => [name, name]), batch[0], batch[0]];
+    assert.deepEqual(await sourceNames(), repeated, "drop entries without confirmed identity remain distinct");
     await drop([empty]);
     assert.match(await evaluate('id("error").textContent'), /no supported images/i);
-    assert.deepEqual(await sourceNames(), expected, "a folder with no supported images preserves existing sources");
+    assert.deepEqual(await sourceNames(), repeated, "a folder with no supported images preserves existing sources");
     assert.equal(pickerRequests, 0);
     assert.equal(await evaluate("directoryPickerRequests"), 0);
     assert.deepEqual(failures, []);
@@ -587,6 +609,13 @@ test("the sponsor prompt counts successful stacks and remembers an opt-out acros
     await reload();
     for (let i = 0; i < 5; i++) await finish();
     assert.equal(await evaluate(showing), false);
+    await evaluate(`
+        localStorage.removeItem(${JSON.stringify(key + ":opt-out")});
+        localStorage.setItem(${JSON.stringify(key)}, "bad previous count");
+    `);
+    for (let i = 0; i < 5; i++) await finish();
+    assert.equal(await evaluate(showing), false);
+    assert.equal(await evaluate(`localStorage.getItem(${JSON.stringify(key)})`), "bad previous count");
     assert.deepEqual(failures, []);
 });
 
@@ -621,7 +650,13 @@ test("the live stacking view holds an image and pins an original while progress 
                 });
             };
             const current = () => id("live-image").getContext("2d").getImageData(0, 0, 1, 1).data[0];
-            reply({ type: "progress", id: request.id, frame: 1, completed: 1, total: 2, stage: "Fuse" });
+            reply({
+                type: "job-state", id: request.id,
+                snapshot: {
+                    frame: 1, completed: 1, total: 2, stage: "Fuse",
+                    status: "Blending frame 2 of 2", blend_count: "1 of 2 blended",
+                },
+            });
             const active = id("frame-list").querySelector('[data-active="true"]')?.dataset.frame;
             send(1, 31);
             id("hold-preview").click();
@@ -691,7 +726,7 @@ test("the browser workspace preserves desktop inspection and session controls", 
         window.picture = async (type, request, geometry) => reply({
             type, id: request.id, bytes: new Uint8Array(await sample), geometry,
         });
-        window.geometry = { width: 960, height: 640, baseWidth: 960, baseHeight: 640, x: 0, y: 0, cropBytes: 0 };
+        window.geometry = { width: 960, height: 640, baseWidth: 960, baseHeight: 640, x: 0, y: 0, cropBytes: 0, depthBytes: 12 };
         picture("preview", requests.findLast(request => request.type === "preview"), geometry);
     `);
     await evaluate('until(() => !id("zoom-actual").disabled)');
@@ -705,8 +740,9 @@ test("the browser workspace preserves desktop inspection and session controls", 
                 id("settings").elements.method.value = ${JSON.stringify(method)};
                 id("start").click();
                 const start = requests.findLast(request => request.type === "stack");
+                reply({ type: "job-state", id: start.id, snapshot: { status: "Running", can_pause: true } });
                 id("pause").click();
-                reply({ type: "paused", id: start.id, stage: "Fuse", completed: 1, total: 2 });
+                reply({ type: "job-state", id: start.id, snapshot: { status: "Paused", can_resume: true } });
                 if (id("resume").disabled) throw new Error("Pause must be acknowledged before resume.");
                 id("resume").click();
                 await picture("result", start, { ...geometry, cropBytes: 2400 });
@@ -801,18 +837,345 @@ test("the browser workspace preserves desktop inspection and session controls", 
     assert.deepEqual(failures, []);
 });
 
-// Hold detailed preview responses while Chromium paints the real filmstrip and viewer.
-const filmstripWorker = `
+const fixtureWorker = `
     window.requests = [];
+    window.showSaveFilePicker = undefined;
     window.Worker = class extends EventTarget {
         constructor() {
             super();
             window.reply = (data) => this.dispatchEvent(new MessageEvent("message", { data }));
             queueMicrotask(() => reply({ type: "ready", maxBufferBytes: 268435456 }));
         }
-        postMessage(data) { requests.push(data); }
+        postMessage(data) {
+            requests.push(data);
+            if (data.type === "export") window.dispatchedExport?.();
+        }
+    };
+    window.addFiles = (input, entries) => {
+        const transfer = new DataTransfer();
+        for (const [name, data, path] of entries) {
+            const file = new File([data], name, { lastModified: 10 });
+            if (path) Object.defineProperty(file, "webkitRelativePath", { value: path });
+            transfer.items.add(file);
+        }
+        id(input).files = transfer.files;
+        id(input).dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    window.loadBracket = async () => {
+        id("file-menu").click(); id("example").click();
+        await until(() => !id("start").disabled);
+        const preview = new OffscreenCanvas(960, 640);
+        preview.getContext("2d").fillRect(0, 0, 960, 640);
+        window.bytes = new Uint8Array(await (await preview.convertToBlob()).arrayBuffer());
+        window.geometry = { width: 960, height: 640, x: 0, y: 0, baseWidth: 960, baseHeight: 640, cropBytes: 0 };
+    };
+    window.stackFixture = async depthBytes => {
+        id("start").click();
+        const stack = requests.findLast(request => request.type === "stack");
+        reply({ type: "result", id: stack.id, bytes, geometry: { ...geometry, depthBytes } });
+        await until(() => !id("view").disabled);
     };
 `;
+
+test("workspace parity preserves distinct sources and the native path ordering", { timeout: 15_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, fixtureWorker);
+    await t.test("ordinary file selection preserves distinct files with matching metadata", async () => {
+        await evaluate('addFiles("files", [["shot.png", "A"], ["shot.png", "B"]]); until(() => id("frame-count").textContent === "2 frames")');
+        assert.equal(await evaluate('id("frame-count").textContent'), "2 frames");
+    });
+    await t.test("nested paths use the engine's natural ordering", async () => {
+        const order = await evaluate(`
+            (async () => {
+                id("new").click();
+                addFiles("folder", [["10.png","A","stack/a/10.png"],["2.png","B","stack/a/2.png"],["a-02.png","C","stack/a-02.png"]]);
+                await until(() => !id("start").disabled);
+                id("start").click();
+                return requests.findLast(request => request.type === "stack").files.map(file => file.name);
+            })()
+        `);
+        assert.deepEqual(order, ["a-02.png", "2.png", "10.png"]);
+    });
+});
+
+test("the browser uses native camera-counter rollover when importing and removing sources", { timeout: 20_000 }, async (t) => {
+    const { evaluate, failures } = await openBrowser(t);
+    const order = await evaluate(`
+        (async () => {
+            const sample = await fetch("./examples/focus-far.png").then(response => response.blob());
+            const transfer = new DataTransfer();
+            for (const frame of ["0002", "9999", "0001", "9998"]) {
+                transfer.items.add(new File([sample], \`DSC_\${frame}-2.png\`));
+            }
+            id("files").files = transfer.files;
+            id("files").dispatchEvent(new Event("change", { bubbles: true }));
+            await until(() => id("frame-count").textContent === "4 frames");
+            const names = () => [...id("frame-list").querySelectorAll("button")].map(tile => tile.title);
+            const imported = names();
+            const high = [...id("frame-list").querySelectorAll("button")].filter(tile => tile.title.startsWith("DSC_99"));
+            high[0].click();
+            high[1].dispatchEvent(new MouseEvent("click", { shiftKey: true, bubbles: true }));
+            id("remove-frame").click();
+            await until(() => id("frame-count").textContent === "2 frames");
+            return [imported, names()];
+        })()
+    `);
+    assert.deepEqual(order, [
+        ["DSC_9998-2.png", "DSC_9999-2.png", "DSC_0001-2.png", "DSC_0002-2.png"],
+        ["DSC_0001-2.png", "DSC_0002-2.png"],
+    ]);
+    assert.deepEqual(failures, []);
+});
+
+test("workspace parity keeps unsaved results after a denied download", { timeout: 15_000 }, async (t) => {
+    const { evaluate, tools } = await openBrowser(t, fixtureWorker);
+    await evaluate("loadBracket().then(() => stackFixture(12))");
+    await tools.call("Browser.setDownloadBehavior", { behavior: "deny", eventsEnabled: true });
+    const denied = tools.event("Browser.downloadProgress", (event) => event.state === "canceled");
+    await evaluate(`
+        id("export").click();
+        id("export-settings").querySelector('button[type="submit"]').click();
+        const request = requests.findLast(entry => entry.type === "export");
+        reply({ type: "export", id: request.id, extension: "tiff", bytes });
+    `);
+    await denied;
+    const observed = await evaluate(`
+        const status = id("status").textContent;
+        id("new").click();
+        [status, id("discard-dialog").open, id("result-list").childElementCount]
+    `);
+    assert.deepEqual(observed, ["Download requested for pancake.tif.", true, 1]);
+});
+
+test("workspace parity waits for a confirmed file write", { timeout: 15_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, fixtureWorker);
+    await evaluate("loadBracket().then(() => stackFixture(12))");
+    await evaluate(`
+        window.showSaveFilePicker = async ({ suggestedName }) => {
+            window.destination = suggestedName;
+            return { createWritable: async () => ({
+                write: async blob => { window.byteCount = blob.size; },
+                close: () => new Promise(resolve => { window.confirmWrite = resolve; }),
+            }) };
+        };
+        id("export").click();
+        id("export-settings").querySelector('button[type="submit"]').click();
+    `);
+    assert.equal(await evaluate("window.destination"), "pancake.tif");
+    await evaluate(`
+        const request = requests.findLast(entry => entry.type === "export");
+        reply({ type: "export", id: request.id, extension: "tiff", bytes });
+    `);
+    assert.deepEqual(await evaluate('[window.byteCount, id("new").disabled, id("status").textContent.startsWith("Exported")]'),
+        [await evaluate("bytes.length"), true, false]);
+    const result = await evaluate(`
+        confirmWrite();
+        until(() => !id("new").disabled).then(() => {
+            id("new").click();
+            return [id("discard-dialog").open, id("result-list").childElementCount];
+        });
+    `);
+    assert.deepEqual(result, [false, 0]);
+});
+
+test("workspace parity protects original files from the browser save picker", { timeout: 15_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, fixtureWorker + `
+        window.showDirectoryPicker = () => Promise.resolve(window.directory);
+    `);
+    const blocked = await evaluate(`
+        (async () => {
+            const root = await navigator.storage.getDirectory();
+            window.directory = await root.getDirectoryHandle("sources", { create: true });
+            const original = await directory.getFileHandle("original.png", { create: true });
+            await loadBracket();
+            id("open-folder").click();
+            await until(() => !id("open-folder").disabled);
+            await stackFixture(12);
+            window.showSaveFilePicker = async () => original;
+            id("export").click();
+            const sent = new Promise(resolve => { window.dispatchedExport = () => resolve(false); });
+            id("export-settings").querySelector('button[type="submit"]').click();
+            return Promise.race([sent, until(() => !id("error-panel").hidden)]);
+        })()
+    `);
+    assert.equal(blocked, true);
+    assert.match(await evaluate('id("error").textContent'), /original source/);
+});
+
+test("workspace parity validates hidden settings and rolls back uncommitted preferences", { timeout: 15_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, fixtureWorker);
+    await evaluate("loadBracket()");
+    await t.test("a hidden blank numeric field blocks a stack", async () => {
+        const submitted = await evaluate(`
+            const options = id("settings").elements;
+            options.method.value = "hybrid";
+            options.method.dispatchEvent(new Event("change", { bubbles: true }));
+            id("advanced").click();
+            options.scale_factor.value = "";
+            id("advanced").click();
+            id("start").click();
+            requests.some(request => request.type === "stack")
+        `);
+        assert.equal(submitted, false);
+        assert.match(await evaluate('id("error").textContent'), /scale factor/i);
+    });
+    await t.test("a write failure preserves the prior theme", async () => {
+        const colors = await evaluate(`
+            Storage.prototype.setItem = () => { throw new Error("Fixture storage is unavailable."); };
+            id("preferences").click();
+            id("theme").value = "light";
+            id("theme").dispatchEvent(new Event("change"));
+            [document.documentElement.dataset.theme, id("theme").value]
+        `);
+        assert.deepEqual(colors, ["dark", "dark"]);
+        assert.match(await evaluate('id("accent-error").textContent'), /could not save/i);
+    });
+});
+
+test("workspace parity keeps the active view until Compare has pixels", { timeout: 15_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, fixtureWorker);
+    await evaluate("loadBracket().then(() => stackFixture(12))");
+    await t.test("wheel zoom uses the native increment", async () => {
+        const ratio = await evaluate(`
+            id("zoom-actual").click();
+            const current = parseFloat(id("result-image").style.width);
+            id("viewer").dispatchEvent(new WheelEvent("wheel", { deltaY: -1, bubbles: true, cancelable: true }));
+            parseFloat(id("result-image").style.width) / current
+        `);
+        assert.ok(Math.abs(ratio - 1.04) < 0.001, `Expected 4% zoom, got ${ratio}`);
+    });
+    await t.test("View and a failed comparison preserve the selected inspection mode", async () => {
+        const view = await evaluate(`
+            id("result-view-depth").click();
+            id("view").click();
+            id("compare-view").click();
+            const request = requests.findLast(entry => entry.type === "preview");
+            reply({ type: "preview-error", id: request.id, message: "Source could not be decoded." });
+            [id("compare-view").getAttribute("aria-pressed"), id("result-views").hidden,
+                id("result-view-depth").getAttribute("aria-pressed")]
+        `);
+        assert.deepEqual(view, ["false", false, "true"]);
+    });
+    await t.test("results without depth expose only the stacked view", async () => {
+        await evaluate("stackFixture(0)");
+        assert.deepEqual(await evaluate('[id("result-view-depth").disabled, id("result-view-wiggle").disabled]'), [true, true]);
+    });
+});
+
+test("workspace parity derives controls and status from worker acknowledgements", { timeout: 15_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, fixtureWorker);
+    await evaluate("loadBracket()");
+    const observed = await evaluate(`
+        id("start").click();
+        const stack = requests.findLast(entry => entry.type === "stack");
+        const publish = (state, can_pause, can_resume, can_cancel, status) =>
+            reply({ type: "job-state", id: stack.id, snapshot: { state, status, can_pause, can_resume, can_cancel } });
+        publish("Running", true, false, true, "Running · Decode · 0 of 2");
+        id("pause").click();
+        const afterPauseClick = id("status").textContent;
+        publish("Paused", false, true, true, "Paused · Fuse · 1 of 2");
+        const canResume = !id("resume").disabled;
+        id("cancel").click();
+        const afterStopClick = id("status").textContent;
+        const sent = requests.filter(entry => ["pause", "cancel"].includes(entry.type)).map(entry => entry.type);
+        publish("Cancelling", false, false, false, "Cancelling · Fuse · 1 of 2 · Cancellation acknowledged");
+        [afterPauseClick, canResume, afterStopClick, sent, id("status").textContent, id("cancel").disabled]
+    `);
+    assert.deepEqual(observed, [
+        "Running · Decode · 0 of 2", true, "Paused · Fuse · 1 of 2", ["pause", "cancel"],
+        "Cancelling · Fuse · 1 of 2 · Cancellation acknowledged", true,
+    ]);
+});
+
+test("workspace parity retains the twelve most recent accessible folders", { timeout: 15_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, fixtureWorker + `
+        window.showDirectoryPicker = () => Promise.resolve(window.directory);
+    `);
+    const names = await evaluate(`
+        (async () => {
+            const root = await navigator.storage.getDirectory();
+            for (let i = 1; i <= 13; i++) {
+                window.directory = await root.getDirectoryHandle("folder-" + i, { create: true });
+                await directory.getFileHandle("source.png", { create: true });
+                id("open-folder").click();
+                await until(() => !id("open-folder").disabled);
+            }
+            id("open-folder").click();
+            await until(() => !id("open-folder").disabled);
+            return [[...id("recent-folders").children].map(entry => entry.textContent), id("frame-count").textContent];
+        })()
+    `);
+    assert.deepEqual(names, [Array.from({ length: 12 }, (_, index) => `folder-${13 - index}`), "13 frames"]);
+});
+
+test("the browser codec keeps native preview samples for an image wider than the preview limit", { timeout: 30_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t);
+    const actual = await evaluate(`
+        (async () => {
+            const source = document.createElement("canvas");
+            source.width = 2050;
+            source.height = 2;
+            const context = source.getContext("2d");
+            context.fillStyle = "#0000ff";
+            context.fillRect(0, 0, source.width, source.height);
+            context.fillStyle = "#ff0000";
+            for (let x = 0; x < source.width; x += 2) context.fillRect(x, 0, 1, source.height);
+            const image = await new Promise(resolve => source.toBlob(resolve, "image/png"));
+            const { default: init, preview_file } = await import("./engine.js");
+            await init();
+            const raster = await preview_file(new File([image], "striped.png"), false, 0, 0);
+            const picture = await createImageBitmap(new Blob([raster.take_bytes()], { type: "image/png" }));
+            raster.free();
+            const preview = document.createElement("canvas").getContext("2d");
+            preview.drawImage(picture, 0, 0);
+            return [picture.width, picture.height, ...preview.getImageData(0, 0, 1, 1).data];
+        })()
+    `);
+    assert.deepEqual(actual, [1025, 1, 255, 0, 0, 255]);
+});
+
+test("workspace parity captures viewport pixels at device scale", { timeout: 15_000 }, async (t) => {
+    const { evaluate, page, tools, profile } = await openBrowser(t, fixtureWorker);
+    await page("Emulation.setDeviceMetricsOverride", { width: 1500, height: 660, deviceScaleFactor: 4, mobile: false });
+    await evaluate("loadBracket().then(() => stackFixture(12))");
+    const dimensions = await evaluate('[id("viewer").clientWidth * devicePixelRatio, id("viewer").clientHeight * devicePixelRatio]');
+    assert.ok(dimensions[0] > 4096);
+    const download = tools.event("Browser.downloadProgress", event => event.state === "completed");
+    await evaluate('id("save-view").click()');
+    const { guid } = await download;
+    const png = await readFile(join(profile, guid));
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], dimensions);
+});
+
+test("the Wiggle worker renders the native-sized crop independently of WebGPU", { timeout: 30_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t);
+    const actual = await evaluate(`
+        (async () => {
+            const worker = new Worker("./wiggle-worker.js", { type: "module" });
+            try {
+                const response = new Promise((resolve, reject) => {
+                    worker.addEventListener("message", ({ data }) => resolve(data), { once: true });
+                    worker.addEventListener("error", event => reject(new Error(event.message || "Wiggle worker did not load.")), { once: true });
+                });
+                const width = 2050;
+                const height = 2;
+                const geometry = JSON.stringify({ canvas: [2052, 4], crop: [1, 1, width, height], grid: [2, 1] });
+                const colors = new Uint8Array(width * height * 4).fill(255);
+                const samples = new Float32Array([0, 1]);
+                worker.postMessage({ type: "render", id: 7, geometry, colors, samples, turn: 0, magnitude: 0, pivot: 0.5 },
+                    [colors.buffer, samples.buffer]);
+                const frame = await response;
+                if (frame.type !== "result-effect") throw new Error(frame.message);
+                return [frame.id, frame.width, frame.height, frame.bytes.length, frame.bytes.at(-1)];
+            } finally {
+                worker.terminate();
+            }
+        })()
+    `);
+    assert.deepEqual(actual, [7, 2050, 2, 16_400, 255]);
+});
+
+// Hold detailed responses while Chromium paints the real filmstrip and viewer.
+const filmstripWorker = fixtureWorker;
 
 const filmstripFixtures = `
     window.tiles = () => [...id("frame-list").querySelectorAll("button")];
@@ -836,6 +1199,7 @@ const filmstripFixtures = `
         for (let index = 0; index < count; index++) data.items.add(new File([image], \`frame-\${index}.png\`));
         id("files").files = data.files;
         id("files").dispatchEvent(new Event("change"));
+        await until(() => !id("open-files").disabled);
     };
     window.publishPicture = async (type, frame, width, height) => {
         const bytes = new Uint8Array(await (await png(width, height)).arrayBuffer());
@@ -863,7 +1227,7 @@ test("the browser filmstrip selects and deselects frames with Shift, Ctrl, and C
     await evaluate("choose(1, { ctrlKey: true }); choose(2, { ctrlKey: true }); choose(1, { shiftKey: true })");
     assert.deepEqual(await evaluate("membership()"), [0, 3], "Shift from a toggled-off anchor deselects a block");
     assert.deepEqual(await evaluate('membership(id("source-list"))'), [0, 3], "the source list shares the selection");
-    await evaluate('id("source-panel").click(); id("remove-frame").click()');
+    await evaluate('id("source-panel").click(); id("remove-frame").click(); until(() => tiles().length === 2)');
     assert.deepEqual(await evaluate('tiles().map(tile => tile.title)'), ["frame-1.png", "frame-2.png"]);
     await evaluate("choose(0, { metaKey: true })");
     assert.deepEqual(await evaluate("membership()"), [], "the last selected frame can be toggled off");

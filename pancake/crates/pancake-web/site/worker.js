@@ -1,5 +1,6 @@
-import init, { BrowserStacker, app_version, preview_file } from "./engine.js";
+import init, { BrowserStacker, app_version, preview_file, source_order } from "./engine.js";
 import { zipImages } from "./zip.js";
+import contract from "./workspace.json" with { type: "json" };
 
 // Leave room for the shared stack working set, preview conversion and exports.
 const maxRetainedBytes = 512 * 1024 * 1024;
@@ -8,9 +9,9 @@ let retainedBytes = 0;
 let active = null;
 let previewing = null;
 let sourceInspector = null;
-let effectScene = null;
 let viewport = [1, 1];
 const previews = new Map();
+let wiggle = null;
 const thumbnails = new Map();
 const nearby = new Map();
 
@@ -27,6 +28,14 @@ engine?.then(
 
 self.addEventListener("message", ({ data }) => {
     switch (data.type) {
+        case "order-sources":
+            void wasm.then(() => {
+                const indices = source_order(data.paths);
+                postMessage({ type: "source-order", id: data.id, indices }, [indices.buffer]);
+            }).catch(error => {
+                postMessage({ type: "source-order", id: data.id, message: diagnostic(error) });
+            });
+            break;
         case "preview-viewport":
             viewport = data.viewport;
             break;
@@ -75,7 +84,7 @@ self.addEventListener("message", ({ data }) => {
         case "pause":
         case "resume":
         case "cancel":
-            if (active?.id === data.id) void control(data.type, active);
+            if (active?.id === data.id) control(data.type, active);
             break;
         case "crop":
         case "export":
@@ -171,50 +180,29 @@ function decodeNextPreview() {
 
 async function control(action, request) {
     try {
-        switch (action) {
-            case "pause":
-                if (!request.task) {
-                    request.pauseRequested = true;
-                } else if (await request.task.pause() && active === request && !request.cancelled) {
-                    request.paused = true;
-                    postMessage({ type: "paused", id: request.id });
-                }
-                break;
-            case "resume":
-                if (request.task?.resume()) {
-                    request.paused = false;
-                    postMessage({ type: "resumed", id: request.id });
-                }
-                break;
-            case "cancel":
-                request.cancelled = request.task ? request.task.cancel() : true;
-                break;
-        }
+        if (!request.task) return;
+        if (action === "pause") await request.task.pause();
+        else if (action === "resume") request.task.resume();
+        else if (action === "cancel") request.task.cancel();
     } catch (error) {
-        postMessage({
-            type: "control-error", id: request.id,
-            state: request.paused ? "Paused" : "Running", message: diagnostic(error),
-        });
+        postMessage({ type: "control-error", id: request.id, message: diagnostic(error) });
     }
 }
 
 async function stack({ id, files, settings }) {
-    const request = { id, task: null, cancelled: false, pauseRequested: false, previewInFlight: false, latestPreview: null };
+    const request = { id, task: null, cancelled: false, previewInFlight: false, latestPreview: null };
     active = request;
     try {
         await previewing?.done;
         const stacker = await engine;
-        if (request.cancelled) {
-            postMessage({ type: "cancelled", id });
-            return;
-        }
-        request.task = stacker.start(files, JSON.stringify(settings), (status) => {
-            postMessage({ ...JSON.parse(status), type: "progress", id });
+        request.task = stacker.start(files, JSON.stringify(settings), (serialized) => {
+            const snapshot = JSON.parse(serialized);
+            request.cancelled = snapshot.state === "Idle" && snapshot.cancel_acknowledged;
+            postMessage({ type: "job-state", id, snapshot });
         }, (info, bytes) => {
             request.latestPreview = { ...JSON.parse(info), bytes };
             sendLatestPreview(request);
         });
-        if (request.pauseRequested) void control("pause", request);
         const image = await request.task.done;
         // Commit ownership only after the stack fits and its preview is ready.
         try {
@@ -230,7 +218,7 @@ async function stack({ id, files, settings }) {
         }
     } catch (error) {
         const message = diagnostic(error);
-        if (request.cancelled && message === "stack cancelled") {
+        if (request.cancelled) {
             postMessage({ type: "cancelled", id });
         } else {
             postMessage({ type: "stack-error", id, message });
@@ -249,11 +237,60 @@ function checkRetention(additional) {
 }
 
 function releaseEffect() {
-    effectScene?.scene.free();
-    effectScene = null;
+    if (wiggle) {
+        wiggle.result = null;
+        wiggle.worker.postMessage({ type: "clear" });
+    }
 }
 
-function renderEffect({ id, result, mode, viewport: size, turn, magnitude, pivot }) {
+function wiggleWorker() {
+    if (wiggle) return wiggle;
+    const worker = new Worker(new URL("./wiggle-worker.js", import.meta.url), { type: "module" });
+    const renderer = { worker, result: null, pending: null };
+    wiggle = renderer;
+    worker.addEventListener("message", ({ data }) => {
+        if (wiggle !== renderer || renderer.pending !== data.id) return;
+        renderer.pending = null;
+        if (data.type === "result-effect") postMessage(data, [data.bytes.buffer]);
+        else {
+            renderer.result = null;
+            postMessage(data);
+        }
+    });
+    worker.addEventListener("error", (event) => {
+        if (wiggle !== renderer) return;
+        worker.terminate();
+        wiggle = null;
+        if (renderer.pending !== null) {
+            postMessage({ type: "result-effect-error", id: renderer.pending, message: event.message || "The Wiggle worker is unavailable." });
+        }
+    });
+    return renderer;
+}
+
+function requestWiggle(image, request) {
+    const renderer = wiggleWorker();
+    if (renderer.pending !== null) throw new Error("A Wiggle frame is still being rendered.");
+    const next = { ...request, type: "render" };
+    const transfer = [];
+    if (renderer.result !== request.result) {
+        const source = image.wiggle_source();
+        try {
+            next.geometry = source.geometry();
+            next.colors = source.take_colors();
+            next.samples = source.take_samples();
+            transfer.push(next.colors.buffer, next.samples.buffer);
+        } finally {
+            source.free();
+        }
+    }
+    renderer.worker.postMessage(next, transfer);
+    renderer.pending = request.id;
+    renderer.result = request.result;
+}
+
+function renderEffect(request) {
+    const { id, result, mode, viewport: size = viewport } = request;
     try {
         const image = retained.get(result);
         if (!image) throw new Error("Select a retained result first.");
@@ -267,13 +304,7 @@ function renderEffect({ id, result, mode, viewport: size, turn, magnitude, pivot
             }
             return;
         }
-        if (effectScene?.result !== result) {
-            releaseEffect();
-            effectScene = { result, scene: image.scene() };
-        }
-        const { scene } = effectScene;
-        const [width, height] = scene.dimensions();
-        sendBytes({ type: "result-effect", id, width, height }, scene.wiggle(turn, magnitude, pivot));
+        requestWiggle(image, request);
     } catch (error) {
         postMessage({ type: "result-effect-error", id, message: diagnostic(error) });
     }
@@ -290,15 +321,14 @@ function deliver({ type, id, result, extension, depth, viewport: size = viewport
             if (!cropBytes) throw new Error("This result has no aligned margins to crop.");
             checkRetention(cropBytes);
             const bytes = image.crop(...size);
-            if (effectScene?.result === result) releaseEffect();
+            if (wiggle?.result === result) releaseEffect();
             retainedBytes += cropBytes;
             sendBytes({ type: "cropped", id, viewport: size, geometry: JSON.parse(image.geometry()) }, bytes);
         } else if (type === "batch") {
-            const archive = zipImages([
-                { name: "Pancake Stacker.jpg", bytes: image.export("jpg", "8") },
-                { name: "Pancake Stacker.png", bytes: image.export("png", "16") },
-                { name: "Pancake Stacker.tif", bytes: image.export("tiff", "16") },
-            ]);
+            const archive = zipImages(contract.batch.map(({ id, depth }) => {
+                const format = contract.formats.find(format => format.id === id);
+                return { name: `Pancake Stacker.${format.extension}`, bytes: image.export(id, String(depth)) };
+            }));
             postMessage({ type: "batch", id, blob: archive });
         } else {
             sendBytes({ type: "export", id, extension }, image.export(extension, depth));

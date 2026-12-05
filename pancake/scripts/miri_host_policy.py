@@ -21,6 +21,8 @@ def validate(root):
     reviewed = policy['reviewed_files']
     crate_roots = [root, *(path.parent for path in root.glob('crates/*/Cargo.toml'))]
     production = {'Cargo.lock'}
+    if (root / 'workspace.json').is_file():
+        production.add('workspace.json')
     for crate in crate_roots:
         source = crate / 'src'
         files = [crate / 'Cargo.toml', *source.rglob('*.rs'), *source.rglob('*.slint')]

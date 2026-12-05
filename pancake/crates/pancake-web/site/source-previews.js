@@ -1,7 +1,5 @@
 import { coversViewport } from "./viewer.js";
-
-// Match Stackroom's immediate entry and 100 ms exit delay.
-const hoverExitDelay = 100;
+import contract from "./workspace.json" with { type: "json" };
 const cacheLimit = 4;
 const cachePixelLimit = 16 * 1024 * 1024;
 
@@ -33,6 +31,15 @@ export function createSourcePreviews(viewer, worker, placeholder, showError) {
         return picture && coversViewport(picture, picture.raster, viewer.viewport()) ? picture : null;
     }
 
+    function finishComparison(view, error) {
+        const complete = view?.comparisonComplete;
+        if (complete) {
+            view.comparisonComplete = null;
+            complete(error);
+        }
+        return Boolean(complete);
+    }
+
     function paint(name) {
         const view = views[name];
         const picture = view && usable(view.file);
@@ -40,6 +47,7 @@ export function createSourcePreviews(viewer, worker, placeholder, showError) {
         if (name === "source") {
             placeholder.hidden = !view || view.comparing || Boolean(picture) || view.failed;
             if (!placeholder.hidden) placeholder.textContent = "Loading source preview";
+            if (picture) finishComparison(view);
         }
     }
 
@@ -76,16 +84,17 @@ export function createSourcePreviews(viewer, worker, placeholder, showError) {
         worker.postMessage({ type: "warm-previews", requests: pending.map(file => request(file)) });
     }
 
-    function point(name, file, comparing = false) {
+    function point(name, file, comparing = false, comparisonComplete = null) {
         const previous = views[name];
         if (previous?.file === file) {
             if (previous) {
                 previous.comparing = comparing;
-                paint(name);
+                previous.comparisonComplete = comparisonComplete;
+                sync(name);
             }
             return;
         }
-        views[name] = file ? { file, comparing, failed: false } : null;
+        views[name] = file ? { file, comparing, failed: false, comparisonComplete } : null;
         const oldLoad = decoding.get(previous?.file);
         if (oldLoad && !active(previous.file) && !neighbors.includes(previous.file)) {
             cancelDecode(previous.file, oldLoad);
@@ -103,7 +112,7 @@ export function createSourcePreviews(viewer, worker, placeholder, showError) {
         if (views.source?.file !== file) return;
         views.source.failed = true;
         paint("source");
-        showError(message);
+        if (!finishComparison(views.source, message)) showError(message);
     }
 
     function trim() {
@@ -162,14 +171,14 @@ export function createSourcePreviews(viewer, worker, placeholder, showError) {
     }
 
     return {
-        select(file, comparing) {
-            point("source", file, comparing);
+        select(file, comparing, comparisonComplete) {
+            point("source", file, comparing, comparisonComplete);
         },
         hover,
         leave(frame) {
             if (views.hover?.file !== frame.file) return;
             clearTimeout(exitTimer);
-            exitTimer = setTimeout(() => hover(null), hoverExitDelay);
+            exitTimer = setTimeout(() => hover(null), contract.viewer.hover_exit_ms);
         },
         prefetch,
         resize() {

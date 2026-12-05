@@ -15,11 +15,15 @@ BRANCH = "pancake-web-release"
 REF = f"refs/heads/{BRANCH}"
 SUBJECT = "Deploy Pancake v"
 MAX_ASSET_BYTES = 25 * 1024 ** 2
+REQUIRED_ASSETS = (
+    "index.html", "app.js", "style.css", "viewer.js", "local-files.js", "source-previews.js", "workspace.json",
+    "worker.js", "wiggle-worker.js", "zip.js", "engine.js", "engine_bg.wasm", "OCTICONS-LICENSE.txt",
+)
 
 
 def validate(site):
     """Check the entry points and Cloudflare Pages' per-file upload limit."""
-    for name in ("index.html", "app.js", "style.css", "worker.js", "engine.js", "engine_bg.wasm"):
+    for name in REQUIRED_ASSETS:
         path = site / name
         if not path.is_file() or path.stat().st_size == 0:
             raise ValueError(f"{name} is missing or empty in {site}")

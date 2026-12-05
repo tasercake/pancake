@@ -4,15 +4,12 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use num_traits::ToPrimitive as _;
 use pancake::image_io::RgbImage;
+use pancake::preview::{Quality, Raster};
 use pancake::runtime::SelectedRuntime;
 use slint::wgpu_30::wgpu;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use slint_interpreter::{Struct, Value};
-
-/// A decoded display raster is bounded separately from authoritative pixels.
-const MAX_PREVIEW_AXIS: usize = 2_048;
 
 /// Downsample into a bounded color preview, retaining native geometry metadata.
 #[derive(Clone, Debug, Default)]
@@ -93,22 +90,23 @@ impl PreviewRaster {
     /// # Errors
     /// Returns a sample or source geometry mismatch.
     pub(super) fn thumbnail(frame: &RgbImage) -> Result<Self, String> {
-        Self::new(frame, 160)
+        Self::new(frame, Quality::Thumbnail)
     }
 
     /// Sample a source at the viewer's normal quality.
     /// # Errors
     /// Returns a sample or source geometry mismatch.
     pub(super) fn viewer(frame: &RgbImage) -> Result<Self, String> {
-        Self::new(frame, MAX_PREVIEW_AXIS)
+        Self::new(frame, Quality::Viewer)
     }
 
     /// Keep the geometry fixed when a thumbnail is replaced by a sharper image.
     /// # Errors
     /// Returns a sample or source geometry mismatch.
-    fn new(frame: &RgbImage, max_axis: usize) -> Result<Self, String> {
+    fn new(frame: &RgbImage, quality: Quality) -> Result<Self, String> {
+        let raster = Raster::sample(frame, quality)?;
         Ok(Self {
-            raster: sample_raster(frame, max_axis)?,
+            raster: effect_raster(raster.size, &raster.pixels)?,
             width: display_dimension(frame.width())?,
             height: display_dimension(frame.height())?,
         })
@@ -129,46 +127,6 @@ impl PreviewRaster {
 /// Returns a representation error for an oversized axis.
 fn display_dimension(axis: usize) -> Result<u32, String> {
     u32::try_from(axis).map_err(|error| format!("Preview dimension: {error}"))
-}
-
-/// Produce a separate bounded display raster, preserving the original samples.
-/// # Errors
-/// Returns a source shape or sample conversion error.
-fn sample_raster(
-    frame: &RgbImage,
-    max_display_axis: usize,
-) -> Result<SharedPixelBuffer<Rgba8Pixel>, String> {
-    let (width, height) = (frame.width(), frame.height());
-    let scale = width.max(height).div_ceil(max_display_axis).max(1);
-    let (display_width, display_height) = (width.div_ceil(scale), height.div_ceil(scale));
-    let mut raster = SharedPixelBuffer::<Rgba8Pixel>::new(
-        display_dimension(display_width)?,
-        display_dimension(display_height)?,
-    );
-    let (pixels, remainder) = frame.samples().as_chunks::<3>();
-    if !remainder.is_empty() {
-        return Err("Preview source has incomplete RGB pixels.".into());
-    }
-
-    for (y, row) in raster
-        .make_mut_slice()
-        .chunks_exact_mut(display_width)
-        .enumerate()
-    {
-        let source_start = y
-            .checked_mul(scale)
-            .and_then(|index| index.checked_mul(width))
-            .ok_or("Preview row exceeded source geometry.")?;
-        for (x, pixel) in row.iter_mut().enumerate() {
-            let index = x
-                .checked_mul(scale)
-                .and_then(|index| source_start.checked_add(index))
-                .ok_or("Preview column exceeded source geometry.")?;
-            let [red, green, blue] = *pixels.get(index).ok_or("Preview sample was missing.")?;
-            *pixel = Rgba8Pixel::new(channel(red)?, channel(green)?, channel(blue)?, 255);
-        }
-    }
-    Ok(raster)
 }
 
 /// Identity of an unchanged source or an immutable result representation.
@@ -324,20 +282,6 @@ impl PreviewDevice {
         );
         Image::try_from(texture).map_err(|error| error.to_string())
     }
-}
-
-/// Quantize a finite color component for display.
-///
-/// # Errors
-///
-/// Rejects nonfinite samples instead of synthesizing a pixel value.
-fn channel(sample: f32) -> Result<u8, String> {
-    sample
-        .clamp(0.0, 1.0)
-        .mul_add(255.0, 0.5)
-        .floor()
-        .to_u8()
-        .ok_or_else(|| "Preview received a nonfinite color component.".into())
 }
 
 #[cfg(test)]

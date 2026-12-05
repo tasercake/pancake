@@ -99,6 +99,18 @@ class MiriHostPolicyTests(unittest.TestCase):
         self.assertNotEqual(changed.returncode, 0)
         self.assertIn('changed reviewed file crates/pancake-gui/src/workspace.slint', changed.stderr)
 
+    def test_embedded_workspace_contract_requires_reviewed_hash(self):
+        data = '{"history_limit": 12}\n'
+        (self.root / 'workspace.json').write_text(data)
+        self.policy['reviewed_files']['workspace.json'] = hashlib.sha256(data.encode()).hexdigest()
+        (self.root / 'assurance-platforms.json').write_text(json.dumps(self.policy))
+        reviewed = self.invoke('Darwin', 'validate')
+        self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
+        (self.root / 'workspace.json').write_text('{"history_limit": 5}\n')
+        changed = self.invoke('Darwin', 'validate')
+        self.assertNotEqual(changed.returncode, 0)
+        self.assertIn('changed reviewed file workspace.json', changed.stderr)
+
     def test_dependency_resolution_and_unknown_platform_fail_closed(self):
         (self.root / 'Cargo.lock').write_text('version = 5\n')
         result = self.invoke('Darwin', 'validate')

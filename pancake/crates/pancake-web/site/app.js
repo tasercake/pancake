@@ -1,6 +1,7 @@
 import { filesFromDrop, filesInFolders, loadFolders, openFolderHistory, plainFiles, saveFolders } from "./local-files.js";
 import { createSourcePreviews, makePicture, release } from "./source-previews.js";
 import { coversViewport, createViewer } from "./viewer.js";
+import contract from "./workspace.json" with { type: "json" };
 
 const byId = (id) => document.getElementById(id);
 const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
@@ -16,11 +17,9 @@ const discardDialog = byId("discard-dialog");
 const sponsorDialog = byId("sponsor-dialog");
 const sponsorOptOut = byId("sponsor-opt-out");
 // Keep this ID stable across releases. New prompts get their own IDs.
-const sponsorPromptKey = "pancake-prompt:sponsor-after-five-stacks";
+const sponsorPromptKey = `pancake-prompt:${contract.sponsor.id}`;
 const sponsorOptOutKey = `${sponsorPromptKey}:opt-out`;
-const stacksPerSponsorPrompt = 5;
-const frameExtension = /\.(?:jpe?g|png|tiff?|bmp|exr|dng|cr3|npy)$/i;
-const fileTypes = { tiff: "image/tiff", png: "image/png", jpg: "image/jpeg", exr: "image/x-exr" };
+const formats = new Map(contract.formats.map(format => [format.id, format]));
 const zoomControls = ["zoom-fit", "zoom-actual", "zoom-out", "zoom-in"];
 const viewer = createViewer(byId("viewer"), moveSelection, updateControls, viewportChanged);
 const sourcePreviews = createSourcePreviews(viewer, worker, byId("source-placeholder"), showError);
@@ -35,6 +34,7 @@ let selectedFrames = new Set();
 let selectionAnchor = null;
 let rangeBase = null;
 let compare = false;
+let comparePending = false;
 let resultView = "stack";
 let effectId = 0;
 let effectPending = null;
@@ -45,6 +45,7 @@ let job = null;
 let liveView = null;
 let activeFrame = null;
 let operation = null;
+let sourceOrder = null;
 let ready = false;
 let deviceStatus = "Preparing WebGPU";
 let downloadUrl = null;
@@ -52,6 +53,47 @@ let transition = null;
 let contextFrame = null;
 let popup = null;
 let returnFocus = null;
+
+function initializeWorkspace() {
+    function choices(select, values, initial) {
+        select.replaceChildren(...values.map(({ id, label }) => new Option(label, id)));
+        select.value = initial;
+    }
+    const defaults = contract.defaults;
+    choices(settings.elements.method, contract.methods, defaults.method);
+    choices(settings.elements.alignment, contract.alignments, defaults.alignment);
+    settings.elements.auto_crop.checked = defaults.auto_crop;
+    for (const { id, label, default: value, min, max } of contract.parameters) {
+        const input = settings.elements[id];
+        input.parentElement.querySelector("span").textContent = label;
+        Object.assign(input, { value, min, max });
+    }
+    choices(byId("output-format"), contract.formats, defaults.format);
+    choices(exportSettings.elements.format, contract.formats, defaults.format);
+    byId("output-depth").value = exportSettings.elements.depth.value = String(defaults.depth);
+    byId("files").accept = contract.source_extensions.map(extension => `.${extension}`).join(",");
+    for (const [element, text] of [
+        ["sponsor-title", contract.sponsor.title],
+        ["sponsor-opt-out-label", contract.sponsor.opt_out], ["sponsor-later", contract.sponsor.later],
+        ["sponsor-link-label", contract.sponsor.action],
+    ]) {
+        byId(element).textContent = text;
+    }
+    byId("sponsor-copy").replaceChildren(...contract.sponsor.message.split("\n\n").map(text => {
+        const paragraph = document.createElement("p");
+        paragraph.textContent = text;
+        return paragraph;
+    }));
+    byId("sponsor-link").href = contract.sponsor.url;
+    byId("sponsor-heart").setAttribute("d", contract.icons.heart);
+    const rules = contract.viewer;
+    Object.assign(byId("wiggle-magnitude"), { max: rules.wiggle_magnitude_max, value: rules.wiggle_magnitude });
+    Object.assign(byId("wiggle-speed"), {
+        min: rules.wiggle_speed_min, max: rules.wiggle_speed_max, step: rules.wiggle_speed_step, value: rules.wiggle_speed,
+    });
+    Object.assign(byId("wiggle-pivot"), { max: rules.wiggle_pivot_max, value: rules.wiggle_pivot });
+}
+initializeWorkspace();
 
 function working() {
     return job !== null || operation !== null;
@@ -78,7 +120,7 @@ function updateControls() {
     for (const id of ["export", "batch-export"]) byId(id).disabled = locked || !hasResult;
     for (const id of zoomControls) byId(id).disabled = !hasImage;
     byId("output-depth").disabled = locked || !hasBitDepth(byId("output-format").value);
-    byId("compare-view").disabled = !hasResult || !hasSources;
+    byId("compare-view").disabled = !hasResult || !hasSources || comparePending;
     byId("crop").disabled = locked || !hasResult || !selectedResult?.picture.cropBytes;
     byId("save-view").disabled = locked || !hasImage;
     byId("view").disabled = !hasImage || Boolean(liveView);
@@ -89,11 +131,11 @@ function updateControls() {
     byId("job-controls").hidden = !job;
     byId("workspace").toggleAttribute("data-stacking", Boolean(job));
     byId("stack-progress").hidden = !job;
-    byId("pause").disabled = job?.state !== "Running";
-    byId("resume").disabled = job?.state !== "Paused";
-    byId("resume").hidden = job?.state !== "Paused" && job?.state !== "Resuming";
+    byId("pause").disabled = !job?.snapshot?.can_pause;
+    byId("resume").disabled = !job?.snapshot?.can_resume;
+    byId("resume").hidden = !job?.snapshot?.can_resume;
     byId("pause").hidden = !byId("resume").hidden;
-    byId("cancel").disabled = !job || job.state === "Cancelling";
+    byId("cancel").disabled = !job?.snapshot?.can_cancel;
     byId("cancel").hidden = !job;
     byId("select-all").disabled = locked || !hasSources;
     byId("remove-frame").disabled = locked || selectedFrames.size === 0;
@@ -119,7 +161,7 @@ function updateLiveControls() {
 }
 
 function updateActiveFrame() {
-    const next = frames[job?.frame] ?? null;
+    const next = frames[job?.snapshot?.frame] ?? null;
     if (next === activeFrame) return;
     for (const frame of [activeFrame, next]) {
         if (!frame) continue;
@@ -351,6 +393,7 @@ function selectSource(frame, modifiers, inspect = true) {
     selectedSource = frame;
     selectedResult = null;
     compare = false;
+    comparePending = false;
     setResultView("stack");
     viewer.setMode("source");
     viewer.setImage("result", null);
@@ -376,6 +419,7 @@ function selectResult(result, inspect = true) {
     selectedSource = null;
     sourcePreviews.hover(null);
     compare = false;
+    comparePending = false;
     setResultView("stack");
     viewer.setMode("result");
     viewer.setImage("result", result.picture);
@@ -387,12 +431,30 @@ function selectResult(result, inspect = true) {
 }
 
 function setCompare(enabled) {
-    if (enabled && !selectedResult) return;
-    sourcePreviews.hover(null);
-    compare = enabled;
-    setResultView("stack");
-    if (selectedResult) viewer.setMode(compare ? "compare" : "result");
-    setSourcePreview(compare ? selectedResult.firstFile : selectedSource?.file);
+    if (enabled && selectedResult && !comparePending) {
+        const result = selectedResult;
+        comparePending = true;
+        sourcePreviews.hover(null);
+        sourcePreviews.select(result.firstFile, true, (error) => {
+            if (!comparePending || selectedResult !== result) return;
+            comparePending = false;
+            if (error) {
+                setSourcePreview(null);
+                showError(error);
+            } else {
+                compare = true;
+                setResultView("stack");
+                viewer.setMode("compare");
+            }
+            updateControls();
+        });
+    } else if (!enabled && (compare || comparePending)) {
+        compare = false;
+        comparePending = false;
+        setSourcePreview(null);
+        viewer.setMode("result");
+        resultViews.hidden = false;
+    }
     updateControls();
 }
 
@@ -408,6 +470,7 @@ function setResultView(mode) {
     resultViews.hidden = !selectedResult || compare;
     wiggleSettings.hidden = mode !== "wiggle";
     for (const button of resultViews.querySelectorAll("[data-view]")) {
+        button.disabled = button.dataset.view !== "stack" && !selectedResult?.picture.depthBytes;
         button.setAttribute("aria-pressed", String(button.dataset.view === mode));
     }
     requestResultEffect();
@@ -427,7 +490,7 @@ function requestResultEffect() {
 
 function renderWiggle(now) {
     effectAnimation = 0;
-    if (lastEffectTime !== null && now - lastEffectTime < 1000 / 30) {
+    if (lastEffectTime !== null && now - lastEffectTime < contract.viewer.wiggle_interval_ms) {
         effectAnimation = requestAnimationFrame(renderWiggle);
         return;
     }
@@ -450,11 +513,13 @@ resultViews.addEventListener("click", (event) => {
 });
 for (const [control, suffix] of [["magnitude", "%"], ["speed", "×"], ["pivot", "%"]]) {
     const input = byId(`wiggle-${control}`);
-    input.addEventListener("input", () => {
+    const publishValue = () => {
         const readout = `${input.value}${suffix}`;
         byId(`wiggle-${control}-value`).value = readout;
         input.setAttribute("aria-valuetext", readout);
-    });
+    };
+    publishValue();
+    input.addEventListener("input", publishValue);
 }
 
 function moveSelection(step, modifiers) {
@@ -464,17 +529,78 @@ function moveSelection(step, modifiers) {
 }
 
 function prepareSources(records, current) {
-    if (records.length > 16384) throw new Error("The selection has too many files.");
-    const unique = new Map(current.map((frame) => [frame.key, frame]));
-    for (const { file, path } of records) {
-        if (!frameExtension.test(file.name)) throw new Error(`Unsupported image file: ${file.name}`);
-        const key = JSON.stringify([path, file.size, file.lastModified]);
-        if (!unique.has(key)) unique.set(key, { id: ++sequence, file, path, key });
+    if (records.length > contract.import_limit) throw new Error("The selection has too many files.");
+    const accepted = [...current];
+    const files = new Set(current.map(({ file }) => file));
+    const known = new Set(current.map(({ identity }) => identity));
+    for (const { file, path, handle, identity } of records) {
+        if (!supportedFile(file.name)) throw new Error(`Unsupported image file: ${file.name}`);
+        if (files.has(file) || (identity && known.has(identity))) continue;
+        files.add(file);
+        if (identity) known.add(identity);
+        accepted.push({ id: ++sequence, file, handle, identity, path });
     }
-    if (unique.size > 4096) throw new Error("A workspace supports at most 4,096 sources.");
-    return [...unique.values()].sort((left, right) => (
-        left.path < right.path ? -1 : left.path > right.path ? 1 : 0
-    ));
+    if (accepted.length > contract.source_limit) {
+        throw new Error(`A workspace supports at most ${contract.source_limit} sources.`);
+    }
+    return orderedSources(accepted);
+}
+
+function orderedSources(sources) {
+    if (sources.length < 2) return Promise.resolve(sources);
+    const id = ++sequence;
+    return new Promise((resolve, reject) => {
+        worker.postMessage({ type: "order-sources", id, paths: sources.map(({ path }) => path) });
+        sourceOrder = { id, sources, resolve, reject };
+    });
+}
+
+async function editSources(edit) {
+    if (working()) return;
+    const importing = { type: "import" };
+    operation = importing;
+    updateControls();
+    try {
+        await edit();
+    } catch (error) {
+        if (operation === importing && error.name !== "AbortError") showError(error.message);
+    } finally {
+        if (operation === importing) {
+            operation = null;
+            updateControls();
+        }
+    }
+}
+
+async function identifyFiles(records) {
+    const byName = new Map();
+    function handles(name) {
+        if (!byName.has(name)) byName.set(name, []);
+        return byName.get(name);
+    }
+    for (const frame of frames) {
+        if (frame.handle) handles(frame.file.name).push(frame);
+    }
+    for (const record of records) {
+        if (!record.handle) continue;
+        const candidates = handles(record.file.name);
+        for (const candidate of candidates) {
+            if (await record.handle.isSameEntry(candidate.handle)) {
+                record.identity = candidate.identity;
+                break;
+            }
+        }
+        if (!record.identity) {
+            record.identity = ++sequence;
+            candidates.push(record);
+        }
+    }
+    return records;
+}
+
+function supportedFile(name) {
+    const dot = name.lastIndexOf(".");
+    return dot > 0 && contract.source_extensions.includes(name.slice(dot + 1).toLowerCase());
 }
 
 function applySources(next) {
@@ -484,11 +610,12 @@ function applySources(next) {
     showError("");
 }
 
-function removeSources(removed) {
+async function removeSources(removed) {
+    const dropped = new Set(removed);
+    const trimmed = await orderedSources(frames.filter((frame) => !dropped.has(frame)));
     for (const frame of removed) release(frame.thumbnail);
     worker.postMessage({ type: "drop-thumbnails", ids: removed.map(({ id }) => id) });
-    const dropped = new Set(removed);
-    applySources(frames.filter((frame) => !dropped.has(frame)));
+    applySources(trimmed);
     for (const frame of removed) sourcePreviews.forget(frame.file);
 }
 
@@ -564,7 +691,7 @@ for (const list of [frameList, sourceList]) {
 }
 byId("remove-source").addEventListener("click", () => {
     closePopup(false);
-    if (contextFrame && !working()) removeSources([contextFrame]);
+    if (contextFrame && !working()) void editSources(() => removeSources([contextFrame]));
     byId("source-panel").focus();
 });
 byId("select-all").addEventListener("click", () => {
@@ -575,7 +702,9 @@ byId("select-all").addEventListener("click", () => {
     updateControls();
 });
 byId("remove-frame").addEventListener("click", () => {
-    if (!working() && selectedFrames.size) removeSources(frames.filter(({ id }) => selectedFrames.has(id)));
+    if (!working() && selectedFrames.size) {
+        void editSources(() => removeSources(frames.filter(({ id }) => selectedFrames.has(id))));
+    }
 });
 byId("previous").addEventListener("click", () => moveSelection(-1));
 byId("next").addEventListener("click", () => moveSelection(1));
@@ -593,7 +722,7 @@ byId("compare-view").addEventListener("click", () => setCompare(!compare));
 byId("view").addEventListener("click", () => setCompare(false));
 for (const [id, zoom] of [
     ["zoom-fit", viewer.fit], ["zoom-actual", viewer.zoomActual],
-    ["zoom-out", () => viewer.zoomBy(1 / 1.35)], ["zoom-in", () => viewer.zoomBy(1.35)],
+    ["zoom-out", () => viewer.zoomBy(1 / contract.viewer.zoom_step)], ["zoom-in", () => viewer.zoomBy(contract.viewer.zoom_step)],
 ]) {
     byId(id).addEventListener("click", () => {
         zoom();
@@ -631,12 +760,8 @@ document.addEventListener("keydown", (event) => {
     else if (returnFocus) showWorkspace();
 });
 
-function importSources(records) {
-    try {
-        applySources(prepareSources(records, frames));
-    } catch (error) {
-        showError(error.message);
-    }
+async function importSources(records) {
+    applySources(await prepareSources(records, frames));
 }
 
 function openFiles() {
@@ -650,12 +775,16 @@ for (const id of ["files", "folder"]) {
         const records = plainFiles(event.target.files);
         event.target.value = "";
         if (working() || !records.length) return;
-        if (id === "files") importSources(records);
+        if (id === "files") void editSources(() => importSources(records));
         else {
+            if (records.length > contract.import_limit) {
+                showError("Too many entries in the selected folder.");
+                return;
+            }
             const supported = records.filter(({ file, path }) => (
-                frameExtension.test(file.name) && !path.split("/").some((part) => part.startsWith("."))
+                supportedFile(file.name) && !path.split("/").some((part) => part.startsWith("."))
             ));
-            if (supported.length) importSources(supported);
+            if (supported.length) void editSources(() => importSources(supported));
             else showError("The selected folder has no supported images.");
         }
     });
@@ -671,24 +800,14 @@ dropTarget.addEventListener("dragover", (event) => {
 dropTarget.addEventListener("dragleave", (event) => {
     if (!dropTarget.contains(event.relatedTarget)) dropTarget.classList.remove("dragging");
 });
-dropTarget.addEventListener("drop", async (event) => {
+dropTarget.addEventListener("drop", (event) => {
     event.preventDefault();
     dropTarget.classList.remove("dragging");
     if (working() || !event.dataTransfer.types.includes("Files")) return;
-    const importing = { type: "import" };
-    operation = importing;
-    updateControls();
-    try {
-        const records = await filesFromDrop(event.dataTransfer, (name) => frameExtension.test(name));
-        if (operation === importing && records.length) importSources(records);
-    } catch (error) {
-        if (operation === importing) showError(error.message);
-    } finally {
-        if (operation === importing) {
-            operation = null;
-            updateControls();
-        }
-    }
+    void editSources(async () => {
+        const records = await filesFromDrop(event.dataTransfer, supportedFile);
+        if (records.length) await importSources(records);
+    });
 });
 
 let recentFolders = [];
@@ -713,38 +832,33 @@ function renderHistory() {
 async function rememberFolder(handle) {
     const database = await folderHistory;
     if (!database) return;
-    const same = await Promise.all(recentFolders.map((entry) => entry.isSameEntry(handle)));
-    recentFolders = [handle, ...recentFolders.filter((_, index) => !same[index])].slice(0, 5);
-    await saveFolders(database, recentFolders);
+    const stored = await loadFolders(database);
+    const same = await Promise.all(stored.map((entry) => entry.isSameEntry(handle)));
+    const next = [handle, ...stored.filter((_, index) => !same[index])].slice(0, contract.history_limit);
+    await saveFolders(database, next);
+    recentFolders = next;
     renderHistory();
 }
 
-async function openFolder(recent) {
+function openFolder(recent) {
     if (working()) return;
     closePopup(true);
     if (typeof window.showDirectoryPicker !== "function") {
         byId("folder").click();
         return;
     }
-    operation = { type: "import" };
-    updateControls();
-    try {
+    void editSources(async () => {
         // A recent handle may require permission again after a browser restart.
         const handle = recent || await window.showDirectoryPicker({ id: "pancake-sources", mode: "read" });
         if (recent && await handle.requestPermission({ mode: "read" }) !== "granted") {
             throw new Error("Permission to read this folder was declined.");
         }
-        const records = await filesInFolders([handle], (name) => frameExtension.test(name));
+        const records = await identifyFiles(await filesInFolders([handle], supportedFile));
         if (!records.length) throw new Error("The selected folder has no supported images.");
-        if (recent) requestTransition(prepareSources(records, []), true);
-        else applySources(prepareSources(records, frames));
+        if (recent) requestTransition(await prepareSources(records, []), true);
+        else await importSources(records);
         await rememberFolder(handle);
-    } catch (error) {
-        if (error.name !== "AbortError") showError(error.message);
-    } finally {
-        operation = null;
-        updateControls();
-    }
+    });
 }
 byId("open-folder").addEventListener("click", () => openFolder());
 byId("clear-recent").addEventListener("click", async () => {
@@ -758,54 +872,42 @@ byId("clear-recent").addEventListener("click", async () => {
         showError(error.message);
     }
 });
-byId("example").addEventListener("click", async () => {
+byId("example").addEventListener("click", () => {
     if (working()) return;
     closePopup(true);
-    operation = { type: "import" };
-    updateControls();
-    try {
+    void editSources(async () => {
         const files = await Promise.all(["focus-far.png", "focus-near.png"].map(async (name) => {
             const response = await fetch(new URL(`./examples/${name}`, import.meta.url));
             if (!response.ok) throw new Error("Could not open the sample frames.");
-            return { file: new File([await response.blob()], name, { type: "image/png", lastModified: 0 }), path: name };
+            return {
+                file: new File([await response.blob()], name, { type: "image/png", lastModified: 0 }),
+                path: name,
+                identity: `example/${name}`,
+            };
         }));
-        importSources(files);
-    } catch (error) {
-        showError(error.message);
-    } finally {
-        operation = null;
-        updateControls();
-    }
+        await importSources(files);
+    });
 });
 
 function updateAdvanced() {
-    const method = settings.elements.method.value;
+    const method = contract.methods.find(choice => choice.id === settings.elements.method.value);
     byId("advanced-options").hidden = !byId("advanced").checked;
-    byId("kernel-field").hidden = method === "exposure_fusion";
-    byId("pyramid-field").hidden = !["laplacian", "hybrid", "exposure_fusion"].includes(method);
-    byId("scale-field").hidden = !["laplacian", "hybrid"].includes(method);
-    for (const input of byId("advanced-options").querySelectorAll("input")) {
+    for (const { id } of contract.parameters) {
+        const input = settings.elements[id];
+        input.parentElement.hidden = !method?.parameters.includes(id);
         input.disabled = byId("advanced-options").hidden || input.parentElement.hidden;
     }
 }
 settings.addEventListener("change", updateAdvanced);
 updateAdvanced();
 
-function jobStatus(state, progress = {}) {
-    job.state = state;
-    for (const field of ["stage", "completed", "total", "frame", "slab"]) {
-        if (Object.hasOwn(progress, field)) job[field] = progress[field];
-    }
-    const label = {
-        Pausing: "Pausing…", Paused: "Paused", Resuming: "Resuming…",
-        Cancelling: "Stopping…", Finalizing: "Finalizing stack…",
-    }[state] ?? progress.label ?? "Preparing stack…";
-    status(label);
+function renderJobStatus(snapshot) {
+    job.snapshot = snapshot;
+    status(snapshot.status);
     const bar = byId("frames-blended");
-    bar.max = job.total;
-    bar.value = job.completed;
-    const group = job.slab ? ` · Group ${job.slab[0]} of ${job.slab[1]}` : "";
-    byId("blend-count").textContent = `${job.completed} of ${job.total} blended${group}`;
+    bar.max = snapshot.total ?? frames.length;
+    bar.value = snapshot.completed ?? 0;
+    byId("blend-count").textContent = snapshot.blend_count ?? "";
     updateActiveFrame();
     updateControls();
 }
@@ -814,10 +916,15 @@ settings.addEventListener("submit", (event) => {
     event.preventDefault();
     if (!ready || working() || frames.length < 2) return;
     const options = Object.fromEntries(new FormData(settings));
-    // Keep chosen values when the inspector hides a method-specific field.
-    for (const name of ["kernel_size", "pyramid_levels", "scale_factor"]) {
-        const value = settings.elements[name].valueAsNumber;
-        if (Number.isFinite(value)) options[name] = value;
+    // Hidden fields still belong to the job, including invalid values.
+    for (const { id, label, min, max } of contract.parameters) {
+        const input = settings.elements[id];
+        const value = input.valueAsNumber;
+        if (!Number.isInteger(value) || value < min || value > max) {
+            showError(`${label} must be an integer from ${min} to ${max}.`);
+            return;
+        }
+        options[id] = value;
     }
     options.auto_crop = settings.elements.auto_crop.checked;
     showError("");
@@ -833,9 +940,9 @@ settings.addEventListener("submit", (event) => {
     job = {
         id: ++sequence, firstFile: frames[0].file,
         method: settings.elements.method.selectedOptions[0].textContent,
-        completed: 0, total: frames.length, stage: "Prepare",
+        sourceHandles: frames.map(frame => frame.handle).filter(Boolean),
     };
-    jobStatus("Running");
+    renderJobStatus({ status: "Preparing stack…" });
     worker.postMessage({ type: "stack", id: job.id, settings: options, files: frames.map(({ file }) => file) });
 });
 
@@ -858,18 +965,15 @@ byId("back-to-live").addEventListener("click", () => {
     }
     byId(byId("hold-preview").hidden ? "viewer" : "hold-preview").focus();
 });
-for (const [id, type, state] of [
-    ["pause", "pause", "Pausing"], ["resume", "resume", "Resuming"], ["cancel", "cancel", "Cancelling"],
-]) {
-    byId(id).addEventListener("click", () => {
-        if (!job) return;
-        jobStatus(state);
+for (const type of ["pause", "resume", "cancel"]) {
+    byId(type).addEventListener("click", () => {
+        if (!job?.snapshot?.[`can_${type}`]) return;
         worker.postMessage({ type, id: job.id });
     });
 }
 
 function hasBitDepth(format) {
-    return format === "tiff" || format === "png";
+    return formats.get(format)?.bit_depth;
 }
 
 function updateExportFormat(source) {
@@ -908,23 +1012,44 @@ for (const id of ["close-export", "preferences-done", "about-done"]) {
     byId(id).addEventListener("click", showWorkspace);
 }
 
-function startOperation(type, details, message) {
+async function startOperation(type, details, message, name) {
     if (working() || !selectedResult) return;
     showError("");
-    operation = { id: ++sequence, type, result: selectedResult };
+    const current = { id: ++sequence, type, result: selectedResult, name };
+    operation = current;
     status(message);
     updateControls();
-    worker.postMessage({ type, id: operation.id, result: selectedResult.id, ...details });
+    try {
+        if (name && window.showSaveFilePicker) {
+            current.destination = await chooseDestination(name, current.result.sourceHandles);
+        }
+        if (operation === current) {
+            worker.postMessage({ type, id: current.id, result: current.result.id, ...details });
+        }
+    } catch (error) {
+        finishPublication(current, error);
+    }
 }
 exportSettings.addEventListener("submit", (event) => {
     event.preventDefault();
     const extension = exportSettings.elements.format.value;
     const depth = hasBitDepth(extension) ? exportSettings.elements.depth.value : "8";
     showWorkspace();
-    startOperation("export", { extension, depth }, "Encoding result…");
+    startOperation("export", { extension, depth }, "Preparing export…",
+        `pancake.${formats.get(extension).extension}`);
 });
-byId("batch-export").addEventListener("click", () => startOperation("batch", {}, "Encoding batch…"));
+byId("batch-export").addEventListener("click", () => startOperation("batch", {}, "Preparing batch…", "Pancake Stacker.zip"));
 byId("crop").addEventListener("click", () => startOperation("crop", {}, "Cropping result…"));
+
+async function chooseDestination(name, originals) {
+    const handle = await window.showSaveFilePicker({ suggestedName: name, id: "pancake-exports" });
+    for (const original of originals) {
+        if (await original.isSameEntry(handle)) {
+            throw new Error("The export destination is an original source.");
+        }
+    }
+    return handle;
+}
 
 function download(blob, name) {
     if (downloadUrl) URL.revokeObjectURL(downloadUrl);
@@ -935,21 +1060,59 @@ function download(blob, name) {
     document.body.append(link);
     link.click();
     link.remove();
-    status(`Exported ${name}.`);
+    status(`Download requested for ${name}.`);
+}
+
+async function publishFile(current, blob) {
+    if (!current.destination) {
+        download(blob, current.name);
+        return;
+    }
+    const writer = await current.destination.createWritable();
+    try {
+        await writer.write(blob);
+        await writer.close();
+    } catch (error) {
+        await writer.abort().catch(() => {});
+        throw error;
+    }
+    if (current.result) {
+        current.result.saved = true;
+        updateUnsavedPrompt();
+    }
+    status(`Exported ${current.destination.name || current.name}.`);
+}
+
+function finishPublication(current, error) {
+    if (operation !== current) return;
+    operation = null;
+    if (error?.name === "AbortError") status("Export cancelled.");
+    else if (error) {
+        status("Action failed");
+        showError(error.message);
+    }
+    updateControls();
 }
 
 byId("save-view").addEventListener("click", async () => {
     if (working()) return;
-    operation = { type: "viewport" };
+    const current = { type: "viewport", name: "Viewport.png" };
+    operation = current;
     updateControls();
     try {
-        download(await viewer.saveView(), "Viewport.png");
+        // Read the current canvas before a system picker obscures it.
+        const picture = viewer.saveView();
+        const destination = window.showSaveFilePicker
+            ? chooseDestination(current.name, frames.map(frame => frame.handle).filter(Boolean))
+            : null;
+        const [blob, handle] = await Promise.all([picture, destination]);
+        current.destination = handle;
+        await publishFile(current, blob);
     } catch (error) {
-        showError(error.message);
-    } finally {
-        operation = null;
-        updateControls();
+        finishPublication(current, error);
+        return;
     }
+    finishPublication(current);
 });
 byId("dismiss").addEventListener("click", () => showError(""));
 
@@ -979,9 +1142,11 @@ window.addEventListener("pagehide", (event) => {
 function recordSponsorCompletion() {
     try {
         if (localStorage.getItem(sponsorOptOutKey) !== null) return;
-        const previous = Number(localStorage.getItem(sponsorPromptKey));
-        const completed = Number.isInteger(previous) && previous >= 0 ? previous + 1 : 1;
-        const due = completed >= stacksPerSponsorPrompt;
+        const saved = localStorage.getItem(sponsorPromptKey) ?? "0";
+        const previous = Number(saved);
+        if (!/^\+?\d+$/.test(saved) || previous >= contract.sponsor.threshold) return;
+        const completed = previous + 1;
+        const due = completed === contract.sponsor.threshold;
         localStorage.setItem(sponsorPromptKey, String(due ? 0 : completed));
         if (due && localStorage.getItem(sponsorOptOutKey) === null) {
             closePopup(false);
@@ -994,7 +1159,7 @@ function recordSponsorCompletion() {
 
 function completeJob(data) {
     const entry = {
-        id: job.id, method: job.method, firstFile: job.firstFile, saved: false,
+        id: job.id, method: job.method, firstFile: job.firstFile, sourceHandles: job.sourceHandles, saved: false,
         picture: makePicture(data, "Stacked result"),
     };
     results.push(entry);
@@ -1004,6 +1169,7 @@ function completeJob(data) {
     if (liveView && liveView.mode !== "follow") {
         // A deliberate hold or source inspection survives completion.
         liveView.result = entry;
+        liveView.latest = null;
         updateControls();
     } else {
         selectResult(entry);
@@ -1017,9 +1183,9 @@ function completeJob(data) {
     }
 }
 
-function completeOperation(data) {
-    const entry = operation.result;
-    operation = null;
+async function completeOperation(data) {
+    const current = operation;
+    const entry = current.result;
     if (data.type === "cropped") {
         resultPreview = null;
         const previous = entry.picture;
@@ -1035,12 +1201,14 @@ function completeOperation(data) {
     } else {
         const batch = data.type === "batch";
         const extension = data.extension;
-        download(batch ? data.blob : new Blob([data.bytes], { type: fileTypes[extension] }),
-            batch ? "Pancake Stacker.zip" : `Pancake Stacker.${extension === "tiff" ? "tif" : extension}`);
-        entry.saved = true;
-        updateUnsavedPrompt();
+        try {
+            await publishFile(current, batch ? data.blob : new Blob([data.bytes], { type: formats.get(extension).mime }));
+        } catch (error) {
+            finishPublication(current, error);
+            return;
+        }
     }
-    updateControls();
+    finishPublication(current);
 }
 
 function setDevice(state, message) {
@@ -1081,6 +1249,14 @@ worker.addEventListener("message", ({ data }) => {
         case "preview-error":
             void sourcePreviews.receive(data);
             break;
+        case "source-order": {
+            if (sourceOrder?.id !== id) break;
+            const { sources, resolve, reject } = sourceOrder;
+            sourceOrder = null;
+            if (message) reject(new Error(message));
+            else resolve(Array.from(data.indices, index => sources[index]));
+            break;
+        }
         case "result-preview":
         case "result-preview-error": {
             if (resultPreview?.id !== id) break;
@@ -1097,15 +1273,8 @@ worker.addEventListener("message", ({ data }) => {
             release(previous);
             break;
         }
-        case "progress":
-            if (job?.id === id) {
-                let state = data.state ?? job.state;
-                if (data.stopRequested || job.state === "Cancelling") state = "Cancelling";
-                else if (data.stage === "Publish" || ["Completed", "Failed", "Idle"].includes(state)) state = "Finalizing";
-                else if (job.state === "Pausing" && state === "Running") state = "Pausing";
-                else if (job.state === "Resuming" && state === "Paused") state = "Resuming";
-                jobStatus(state, data);
-            }
+        case "job-state":
+            if (job?.id === id) renderJobStatus(data.snapshot);
             break;
         case "live-preview":
             if (job?.id === id && liveView) {
@@ -1116,14 +1285,7 @@ worker.addEventListener("message", ({ data }) => {
             }
             break;
         case "control-error":
-            if (job?.id === id) {
-                jobStatus(data.state);
-                showError(message);
-            }
-            break;
-        case "paused":
-        case "resumed":
-            if (job?.id === id && job.state !== "Cancelling") jobStatus(type === "paused" ? "Paused" : "Running", data);
+            if (job?.id === id) showError(message);
             break;
         case "result":
             if (job?.id === id) completeJob(data);
@@ -1175,6 +1337,8 @@ worker.addEventListener("message", ({ data }) => {
 });
 worker.addEventListener("error", (event) => {
     setDevice("unavailable", "Worker unavailable");
+    sourceOrder?.reject(new Error("The browser worker is unavailable."));
+    sourceOrder = null;
     operation = null;
     job = null;
     endLiveView(true);
@@ -1185,14 +1349,6 @@ worker.addEventListener("error", (event) => {
     updateControls();
 });
 
-const glyphPaths = {
-    folder: "M2 6 V20 H22 V8 H11 L8 5 H3 Z",
-    list: "M2 4 H22 V20 H2 Z M9 4 V20 M12 8 H19 M12 12 H19 M12 16 H19",
-    stack: "M2 7 L12 2 L22 7 L12 12 Z M2 12 L12 17 L22 12 M2 17 L12 22 L22 17",
-    compare: "M2 4 H22 V20 H2 Z M12 4 V20",
-    export: "M11 4 H3 V21 H20 V12 M12 13 L22 3 M15 3 H22 V10",
-    crop: "M6 2 V18 H22 M2 6 H18 V22",
-};
 for (const button of document.querySelectorAll("[data-icon]")) {
     const icon = document.createElement("canvas");
     icon.width = icon.height = 48;
@@ -1216,16 +1372,21 @@ function applyTheme(preference, hex) {
     root.dataset.theme = preference;
     theme.value = preference;
     const light = preference === "light";
-    const channels = hex.slice(1).match(/../g).map((value) => Number.parseInt(value, 16));
-    const background = luminance(light ? [233, 233, 233] : [52, 52, 52]);
+    const variant = light ? 1 : 0;
+    for (const [role, colors] of Object.entries(contract.palette)) {
+        root.style.setProperty(`--${role}`, colors[variant]);
+    }
+    const rgb = value => value.slice(1).match(/../g).map(channel => Number.parseInt(channel, 16));
+    const channels = rgb(hex);
+    const background = luminance(rgb(contract.palette.field[variant]));
+    const contrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
     const destination = light ? 0 : 255;
     for (let step = 0; step <= 255; step++) {
         const blended = channels.map((channel) => Math.round((channel * (255 - step) + destination * step) / 255));
         const fill = luminance(blended);
-        const contrast = (Math.max(background, fill) + 0.05) / (Math.min(background, fill) + 0.05);
-        if (contrast < 4.5) continue;
+        if (contrast(background, fill) < 4.5) continue;
         root.style.setProperty("--accent", `rgb(${blended.join(", ")})`);
-        root.style.setProperty("--on-accent", fill >= 0.17913 ? "#000" : "#fff");
+        root.style.setProperty("--on-accent", contrast(fill, 0) >= contrast(fill, 1) ? "#000" : "#fff");
         break;
     }
     for (const icon of document.querySelectorAll(".glyph")) {
@@ -1233,9 +1394,10 @@ function applyTheme(preference, hex) {
         if (!context) continue;
         context.setTransform(2, 0, 0, 2, 0, 0);
         context.clearRect(0, 0, 24, 24);
-        context.strokeStyle = light ? "#343434" : "#dedede";
+        context.strokeStyle = contract.palette.icon[variant];
         context.lineWidth = 1.8;
-        context.stroke(new Path2D(glyphPaths[icon.parentElement.dataset.icon]));
+        context.lineCap = context.lineJoin = "round";
+        context.stroke(new Path2D(contract.icons[icon.parentElement.dataset.icon]));
     }
 }
 
@@ -1248,16 +1410,26 @@ function getPreference(key, expression, fallback) {
 }
 
 let chosenAccent = getPreference("pancake-accent", /^#[\da-f]{6}$/i, "#ffffff");
+let chosenTheme = getPreference("pancake-theme", /^(light|dark)$/, "dark");
 accent.value = chosenAccent;
-applyTheme(getPreference("pancake-theme", /^(light|dark)$/, "dark"), chosenAccent);
-function saveTheme() {
-    applyTheme(theme.value, chosenAccent);
+applyTheme(chosenTheme, chosenAccent);
+function saveTheme(key, nextTheme, nextAccent) {
+    const error = byId("accent-error");
     try {
-        localStorage.setItem("pancake-accent", chosenAccent);
-        localStorage.setItem("pancake-theme", theme.value);
-    } catch { /* The current workspace still keeps the choices. */ }
+        localStorage.setItem(key, key === "pancake-theme" ? nextTheme : nextAccent);
+    } catch {
+        theme.value = chosenTheme;
+        accent.value = chosenAccent;
+        error.textContent = "Could not save preferences.";
+        error.hidden = false;
+        return;
+    }
+    chosenTheme = nextTheme;
+    accent.value = chosenAccent = nextAccent;
+    error.hidden = true;
+    applyTheme(chosenTheme, chosenAccent);
 }
-theme.addEventListener("change", saveTheme);
+theme.addEventListener("change", () => saveTheme("pancake-theme", theme.value, chosenAccent));
 byId("accent-form").addEventListener("submit", (event) => {
     event.preventDefault();
     const value = accent.value.trim().toLowerCase();
@@ -1267,8 +1439,7 @@ byId("accent-form").addEventListener("submit", (event) => {
         byId("accent-error").textContent = "Enter an accent as #RRGGBB.";
         return;
     }
-    accent.value = chosenAccent = value;
-    saveTheme();
+    saveTheme("pancake-accent", chosenTheme, value);
 });
 
 worker.postMessage({ type: "preview-viewport", viewport: viewer.viewport() });

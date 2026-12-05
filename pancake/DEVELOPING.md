@@ -67,9 +67,17 @@ requires. Set `PANCAKE_CHROME_VISIBLE=1` to see the test window. Set
 `PANCAKE_NATIVE_CLI` to a built CLI to compare 16-bit pixels with
 the native CPU result. The check also exercises source loading, registration,
 all six methods, pause and cancellation, result retention, comparison, and
-actual TIFF, viewport PNG, and batch ZIP downloads. To check desktop workspace
-interactions on Chromium without a WebGPU adapter, run
-`node --test --test-name-pattern='desktop inspection' scripts/test-web.mjs`.
+actual TIFF, viewport PNG, and batch ZIP downloads. The browser CI job runs the
+workspace, preview codec, and Wiggle worker checks in Chromium with
+`node --test --test-skip-pattern='on a hardware WebGPU adapter' scripts/test-web.mjs`.
+The desktop CI job runs `cargo test --locked --release -p pancake-gui` with
+Slint's software renderer.
+
+Use [workspace.json](workspace.json) for settings choices, export formats,
+viewer constants, and the shared palette and icons. Slint reads it when
+compiling the embedded workspace. The browser loads the same file from its
+static distribution. Both builds use the Rust display sampler and publish
+the shared stack lifecycle state through their own event loops.
 
 Browser-only bindings and device setup execute in this browser check. Shared
 computation and the native lifecycle also exercise the existing native lanes.

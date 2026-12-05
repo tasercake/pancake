@@ -299,6 +299,7 @@ pub mod config;
 pub mod fusion;
 pub mod image_io;
 pub mod job;
+pub mod preview;
 pub mod registration;
 pub mod result_view;
 pub mod runtime;

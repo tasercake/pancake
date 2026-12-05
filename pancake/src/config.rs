@@ -6,7 +6,7 @@ use std::str::FromStr;
 mod order;
 mod paths;
 
-pub use order::order_source_paths;
+pub use order::{order_source_paths, order_sources};
 
 /// Maximum unique source frames in one stack.
 pub(crate) const MAX_INPUT_COUNT: u32 = 4096;
