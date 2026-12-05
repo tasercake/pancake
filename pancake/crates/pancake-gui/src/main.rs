@@ -25,7 +25,7 @@ pub mod preview;
 pub mod session;
 pub mod sources;
 pub mod sponsor;
-mod view_policy;
+pub mod view_policy;
 pub mod wiggle;
 
 #[cfg(test)]

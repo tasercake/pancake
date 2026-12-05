@@ -15,7 +15,7 @@ pub(super) fn connect(window: &ComponentInstance) -> Result<(), Box<dyn Error>> 
     Ok(())
 }
 
-/// Publish the common command booleans as Slint's WorkspaceActions value.
+/// Publish the common command booleans as Slint's `WorkspaceActions` value.
 fn commands(args: &[Value]) -> Value {
     let [
         count,

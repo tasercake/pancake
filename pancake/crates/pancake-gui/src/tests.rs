@@ -558,8 +558,8 @@ fn comparison_uses_original_geometry_on_high_dpi() -> Result<(), Box<dyn Error>>
             crop.make_mut_slice().fill(RESULT);
             let mut original = SharedPixelBuffer::new(120, 80);
             original.make_mut_slice().fill(SOURCE);
-            for (property, dimension) in [
-                ("preview-width", 80_i32),
+            let dimensions: [(&str, i32); 8] = [
+                ("preview-width", 80),
                 ("preview-height", 50),
                 ("preview-x", 10),
                 ("preview-y", 5),
@@ -567,7 +567,8 @@ fn comparison_uses_original_geometry_on_high_dpi() -> Result<(), Box<dyn Error>>
                 ("base-height", 60),
                 ("comparison-width", 120),
                 ("comparison-height", 80),
-            ] {
+            ];
+            for (property, dimension) in dimensions {
                 workspace.set_property(property, dimension.into())?;
             }
             workspace.set_property("preview", Image::from_rgb8(crop).into())?;
