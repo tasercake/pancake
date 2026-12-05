@@ -4,8 +4,9 @@ Open a [browser build](../DEVELOPING.md#build-and-verify-the-browser-app) in
 a recent browser with WebGPU available. Browser builds run on your device and
 keep your source photos and results on the computer.
 
-1. Click **Open files…**, choose **File → Open folder…**, or drop frames into
-   the viewer. Choose **File → Open sample frames** to try the bundled pair.
+1. Click **Open files…**, choose **File → Open folder…**, or drop images or
+   folders into the viewer. A folder drop imports supported images from its
+   subfolders too. Choose **File → Open sample frames** to try the bundled pair.
 2. In the **Stack** inspector, leave **Parfait** selected for focus stacking or
    choose **Exposure fusion** for an exposure bracket. Use **Alignment** when
    frames shift between shots, then click **Start stack**.

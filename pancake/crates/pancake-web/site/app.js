@@ -1,4 +1,4 @@
-import { filesInFolder, loadFolders, openFolderHistory, saveFolders } from "./local-files.js";
+import { filesFromDrop, filesInFolders, loadFolders, openFolderHistory, plainFiles, saveFolders } from "./local-files.js";
 import { createViewer } from "./viewer.js";
 
 const byId = (id) => document.getElementById(id);
@@ -484,10 +484,6 @@ document.addEventListener("keydown", (event) => {
     else if (returnFocus) showWorkspace();
 });
 
-function plainFiles(files) {
-    return [...files].map((file) => ({ file, path: file.webkitRelativePath || file.name }));
-}
-
 function importSources(records) {
     try {
         applySources(prepareSources(records, frames));
@@ -528,10 +524,24 @@ dropTarget.addEventListener("dragover", (event) => {
 dropTarget.addEventListener("dragleave", (event) => {
     if (!dropTarget.contains(event.relatedTarget)) dropTarget.classList.remove("dragging");
 });
-dropTarget.addEventListener("drop", (event) => {
+dropTarget.addEventListener("drop", async (event) => {
     event.preventDefault();
     dropTarget.classList.remove("dragging");
-    if (!working() && event.dataTransfer.files.length) importSources(plainFiles(event.dataTransfer.files));
+    if (working() || !event.dataTransfer.types.includes("Files")) return;
+    const importing = { type: "import" };
+    operation = importing;
+    updateControls();
+    try {
+        const records = await filesFromDrop(event.dataTransfer, (name) => frameExtension.test(name));
+        if (operation === importing && records.length) importSources(records);
+    } catch (error) {
+        if (operation === importing) showError(error.message);
+    } finally {
+        if (operation === importing) {
+            operation = null;
+            updateControls();
+        }
+    }
 });
 
 let recentFolders = [];
@@ -577,7 +587,7 @@ async function openFolder(recent) {
         if (recent && await handle.requestPermission({ mode: "read" }) !== "granted") {
             throw new Error("Permission to read this folder was declined.");
         }
-        const records = await filesInFolder(handle, (name) => frameExtension.test(name));
+        const records = await filesInFolders([handle], (name) => frameExtension.test(name));
         if (!records.length) throw new Error("The selected folder has no supported images.");
         if (recent) requestTransition(prepareSources(records, []), true);
         else applySources(prepareSources(records, frames));

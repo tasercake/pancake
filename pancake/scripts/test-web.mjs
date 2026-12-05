@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
@@ -439,6 +439,73 @@ test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeou
     assert.ok(network.filter(({ url }) => url.startsWith("http")).every(({ method, url }) => (
         method === "GET" && url.startsWith(origin + "/")
     )), "browser processing made only local static-file requests");
+});
+
+test("the viewer imports dropped folders recursively without a picker", { timeout: 40_000 }, async (t) => {
+    const setup = `
+        window.Worker = class extends EventTarget { postMessage() {} };
+        window.directoryPickerRequests = 0;
+        if (typeof window.showDirectoryPicker === "function") {
+            window.showDirectoryPicker = () => {
+                directoryPickerRequests++;
+                throw new Error("A drop opened the directory picker");
+            };
+        }
+    `;
+    const { evaluate, failures, page, profile, tools } = await openBrowser(t, setup);
+    let pickerRequests = 0;
+    tools.listeners.add((message) => {
+        if (message?.method === "Page.fileChooserOpened") pickerRequests++;
+    });
+    await page("Page.setInterceptFileChooserDialog", { enabled: true });
+
+    const folder = join(profile, "take");
+    const nested = join(folder, "nested");
+    const hidden = join(folder, ".ignored");
+    const empty = join(profile, "no-images");
+    const separate = join(profile, "separate.png");
+    const extra = join(profile, "extra.png");
+    await Promise.all([nested, hidden, empty].map((path) => mkdir(path, { recursive: true })));
+    const image = await readFile(join(distribution, "examples", "focus-far.png"));
+    const batch = Array.from({ length: 101 }, (_, index) => `frame-${String(index + 1).padStart(3, "0")}.png`);
+    await Promise.all([
+        ...batch.map((name) => writeFile(join(folder, name), image)),
+        writeFile(join(nested, batch[0]), image),
+        writeFile(join(hidden, "ignored.png"), image),
+        writeFile(join(folder, ".hidden.png"), image),
+        writeFile(join(folder, "notes.txt"), "notes"),
+        writeFile(join(empty, "notes.txt"), "notes"),
+        writeFile(separate, image),
+        writeFile(extra, image),
+    ]);
+
+    async function drop(files) {
+        const position = await evaluate(`(() => {
+            const { x, y, width, height } = id("viewer").getBoundingClientRect();
+            return { x: x + width / 2, y: y + height / 2 };
+        })()`);
+        const data = { items: [], files, dragOperationsMask: 1 };
+        for (const type of ["dragEnter", "dragOver", "drop"]) {
+            await page("Input.dispatchDragEvent", { ...position, type, data });
+        }
+        await evaluate('until(() => !id("open-files").disabled)');
+    }
+    const sourceNames = () => evaluate(`[...id("source-list").querySelectorAll("button")].map(button => button.textContent)`);
+
+    await drop([separate]);
+    assert.deepEqual(await sourceNames(), ["separate.png"]);
+    await drop([folder, extra]);
+    assert.equal(await evaluate('id("error").textContent'), "");
+    const expected = ["extra.png", "separate.png", ...batch, batch[0]];
+    assert.deepEqual(await sourceNames(), expected);
+    await drop([folder, separate]);
+    assert.deepEqual(await sourceNames(), expected, "repeated drops keep one copy of each source path");
+    await drop([empty]);
+    assert.match(await evaluate('id("error").textContent'), /no supported images/i);
+    assert.deepEqual(await sourceNames(), expected, "a folder with no supported images preserves existing sources");
+    assert.equal(pickerRequests, 0);
+    assert.equal(await evaluate("directoryPickerRequests"), 0);
+    assert.deepEqual(failures, []);
 });
 
 test("the sponsor prompt counts successful stacks and remembers an opt-out across reloads", { timeout: 40_000 }, async (t) => {
