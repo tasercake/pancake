@@ -240,5 +240,15 @@
             <button id="discard" class="primary" type="button">Discard</button>
         </div>
     </dialog>
+    <dialog id="sponsor-dialog" aria-labelledby="sponsor-title" aria-describedby="sponsor-copy">
+        <h2 id="sponsor-title">Thank you for using Pancake Stacker</h2>
+        <p id="sponsor-copy">I’m a solo developer and I built Pancake for the love of photography. If it’s helped you make a photo you’re proud of, I’d be grateful for a few dollars. Your support gives me more time to fix bugs and keep improving Pancake for everyone.</p>
+        <label class="check"><input id="sponsor-opt-out" type="checkbox">Don’t show again</label>
+        <p id="sponsor-error" role="alert" hidden>Could not save your preference in this browser.</p>
+        <form class="commands" method="dialog">
+            <button id="sponsor-later" type="submit" autofocus>Not now</button>
+            <a id="sponsor-link" class="primary" href="https://github.com/sponsors/tasercake" target="_blank" rel="noopener noreferrer">Sponsor on GitHub</a>
+        </form>
+    </dialog>
 </body>
 </html>

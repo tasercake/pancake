@@ -23,6 +23,7 @@ pub mod preferences;
 pub mod preview;
 pub mod session;
 pub mod sources;
+pub mod sponsor;
 
 #[cfg(test)]
 mod tests;
@@ -238,6 +239,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let paths: Vec<PathBuf> = args.map(PathBuf::from).collect();
     let _worker_poll = session::configure(&window, &paths, &profile, options, !edited_renders)?;
     window.run()?;
+    sponsor::Prompt::new(&profile, sponsor::PROMPT_ID).remember_opt_out(&window)?;
     Ok(())
 }
 

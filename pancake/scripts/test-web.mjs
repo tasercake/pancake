@@ -200,7 +200,7 @@ async function openBrowser(t, setupScript) {
         }
         return result.result.value;
     };
-    await evaluate(`
+    const helpers = `
         window.until = (predicate) => new Promise((resolve, reject) => {
             const observer = new MutationObserver(check);
             observer.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
@@ -217,7 +217,9 @@ async function openBrowser(t, setupScript) {
             check();
         });
         window.id = (name) => document.getElementById(name);
-    `);
+    `;
+    await page("Page.addScriptToEvaluateOnNewDocument", { source: helpers });
+    await evaluate(helpers);
     return { profile, tools, page, origin, evaluate, failures, network, diagnostics: () => stderr };
 }
 
@@ -335,6 +337,14 @@ test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeou
 
     for (const method of ["laplacian", "hybrid", "weighted_average", "depth_map", "exposure_fusion"]) {
         await stack(method, method === "hybrid" ? "translation" : "off");
+        if (method === "depth_map") {
+            await evaluate(`
+                until(() => id("sponsor-dialog").open).then(() => {
+                    id("sponsor-opt-out").click();
+                    id("sponsor-later").click();
+                })
+            `);
+        }
     }
 
     await evaluate('id("start").click(); id("pause").click(); until(() => !id("resume").disabled)');
@@ -425,6 +435,78 @@ test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeou
     assert.ok(network.filter(({ url }) => url.startsWith("http")).every(({ method, url }) => (
         method === "GET" && url.startsWith(origin + "/")
     )), "browser processing made only local static-file requests");
+});
+
+test("the sponsor prompt counts successful stacks and remembers an opt-out across reloads", { timeout: 40_000 }, async (t) => {
+    const setup = `
+        window.Worker = class extends EventTarget {
+            constructor() {
+                super();
+                const reply = data => this.dispatchEvent(new MessageEvent("message", { data }));
+                window.stackOutcome = async type => {
+                    const { id } = this.stack;
+                    if (type === "result") {
+                        const bytes = new Uint8Array(await fetch("./examples/focus-far.png").then(response => response.arrayBuffer()));
+                        const geometry = { width: 960, height: 640, baseWidth: 960, baseHeight: 640, x: 0, y: 0, cropBytes: 0 };
+                        reply({ type, id, bytes, geometry });
+                    } else {
+                        reply({ type, id, message: "Fixture stack failed" });
+                    }
+                };
+                queueMicrotask(() => reply({ type: "ready", maxBufferBytes: 268435456 }));
+            }
+            postMessage(data) { if (data.type === "stack") this.stack = data; }
+        };
+    `;
+    const { evaluate, page, tools, failures } = await openBrowser(t, setup);
+    const key = "pancake-prompt:sponsor-after-five-stacks";
+    const showing = 'document.querySelector("#sponsor-dialog")?.open ?? false';
+    async function loadExamples() {
+        await evaluate('id("file-menu").click(); id("example").click(); until(() => !id("start").disabled)');
+    }
+    async function finish(type = "result") {
+        await evaluate(`(async () => {
+            id("start").click();
+            await stackOutcome(${JSON.stringify(type)});
+            await navigator.locks.request(${JSON.stringify(key)}, () => {});
+        })()`);
+    }
+    async function reload() {
+        await evaluate('id("new").click(); id("discard").click()');
+        const loaded = tools.event("Page.loadEventFired");
+        await page("Page.reload");
+        await loaded;
+        await loadExamples();
+    }
+
+    await loadExamples();
+    for (let i = 0; i < 4; i++) {
+        await finish();
+        assert.equal(await evaluate(showing), false);
+    }
+    await finish("cancelled");
+    await finish("stack-error");
+    assert.equal(await evaluate(showing), false);
+    await reload();
+    await finish();
+    assert.equal(await evaluate(showing), true);
+    assert.equal(await evaluate('id("sponsor-opt-out").checked'), false);
+    assert.equal(await evaluate('id("sponsor-link").href'), "https://github.com/sponsors/tasercake");
+    await evaluate('id("sponsor-later").click()');
+    for (let i = 0; i < 4; i++) {
+        await finish();
+        assert.equal(await evaluate(showing), false);
+    }
+    await finish();
+    assert.equal(await evaluate(showing), true);
+    await evaluate('id("sponsor-opt-out").click()');
+    await page("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await page("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    assert.equal(await evaluate(showing), false);
+    await reload();
+    for (let i = 0; i < 5; i++) await finish();
+    assert.equal(await evaluate(showing), false);
+    assert.deepEqual(failures, []);
 });
 
 test("the browser workspace preserves desktop inspection and session controls", { timeout: 40_000 }, async (t) => {

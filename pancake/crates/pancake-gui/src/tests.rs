@@ -20,6 +20,38 @@ use slint::{
 use slint_interpreter::{ComponentInstance, Value};
 
 use super::preferences::{Accent, Preferences, Store, Theme};
+use super::sponsor::{PROMPT_ID, Prompt};
+
+/// Count successful stacks across launches and preserve each prompt's opt-out independently.
+/// # Errors
+/// Returns a temporary profile or persistence failure.
+#[test]
+fn sponsor_prompt_persists_its_threshold_and_opt_out_by_id() -> Result<(), Box<dyn Error>> {
+    let profile = tempfile::tempdir()?;
+    let prompt = Prompt::new(profile.path(), PROMPT_ID);
+    check_sponsor_completions(&prompt, &[false; 4])?;
+    let reopened = Prompt::new(profile.path(), PROMPT_ID);
+    check_sponsor_completions(&reopened, &[true, false, false, false, false, true])?;
+    reopened.suppress()?;
+
+    let updated_app = Prompt::new(profile.path(), PROMPT_ID);
+    let other_prompt = Prompt::new(profile.path(), "independent-test-prompt");
+    check_sponsor_completions(&updated_app, &[false; 5])?;
+    check_sponsor_completions(&other_prompt, &[false, false, false, false, true])
+}
+
+/// Record completions and check exactly when each prompt would be due.
+/// # Errors
+/// Returns a persistence failure or an unexpected prompt decision.
+fn check_sponsor_completions(prompt: &Prompt, expected: &[bool]) -> Result<(), Box<dyn Error>> {
+    for &due in expected {
+        let actual = prompt.completed()?;
+        if actual != due {
+            return Err(format!("Expected prompt due={due}, got {actual}.").into());
+        }
+    }
+    Ok(())
+}
 
 /// Own access to system fonts for the lifetime of one offscreen GUI thread.
 static OFFSCREEN_UI: Mutex<()> = Mutex::new(());
@@ -73,6 +105,62 @@ const SOURCE: Rgb8Pixel = Rgb8Pixel {
     g: 229,
     b: 91,
 };
+
+/// The real funding popup has an unchecked box and accepts keyboard dismissal.
+/// # Errors
+/// Returns offscreen renderer, binding, or preference failures.
+#[test]
+fn sponsor_dialog_honors_a_keyboard_opt_out() -> Result<(), Box<dyn Error>> {
+    run_offscreen_test(exercise_sponsor_dialog)
+}
+
+/// Open the popup, toggle the opt-out by keyboard, and dismiss it with Escape.
+/// # Errors
+/// Returns offscreen renderer, input, binding, or preference failures.
+fn exercise_sponsor_dialog() -> Result<(), Box<dyn Error>> {
+    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(Rc::downgrade(&adapter), None)))?;
+    adapter.set_size(PhysicalSize::new(
+        u32::try_from(WIDTH)?,
+        u32::try_from(HEIGHT)?,
+    ));
+    super::branding::register_fonts()?;
+    let workspace = super::compile_workspace()?.create()?;
+    let profile = tempfile::tempdir()?;
+    let prompt = Prompt::new(profile.path(), PROMPT_ID);
+    let weak = workspace.as_weak();
+    workspace.set_callback("dismiss-sponsor", move |_| {
+        if let Some(workspace) = weak.upgrade() {
+            let _dismissed = prompt.dismiss(&workspace);
+        }
+        Value::Void
+    })?;
+    workspace.show()?;
+    workspace.set_property("sponsor-open", true.into())?;
+    slint::platform::update_timers_and_animations();
+    let _shown = render(&adapter)?;
+    if !matches!(
+        workspace.get_property("sponsor-opt-out")?,
+        Value::Bool(false)
+    ) {
+        return Err("The opt-out must start unchecked.".into());
+    }
+    for key in [Key::Backtab, Key::Space, Key::Escape] {
+        let _press = workspace
+            .window()
+            .dispatch_event_with_result(WindowEvent::KeyPressed { text: key.into() })?;
+        let _release = workspace
+            .window()
+            .dispatch_event_with_result(WindowEvent::KeyReleased { text: key.into() })?;
+    }
+    if !matches!(workspace.get_property("sponsor-open")?, Value::Bool(false)) {
+        return Err("Escape did not dismiss the funding popup.".into());
+    }
+    let reopened = Prompt::new(profile.path(), PROMPT_ID);
+    check_sponsor_completions(&reopened, &[false; 5])?;
+    workspace.hide()?;
+    Ok(())
+}
 
 /// The view switcher is limited to results and calls the live mode action.
 ///

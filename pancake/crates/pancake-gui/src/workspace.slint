@@ -901,6 +901,10 @@ export component Workspace inherits Window {
     in property <bool> result-can-crop;
     in property <bool> result-cropped;
     in property <string> prompt;
+    in property <bool> sponsor-open;
+    in-out property <bool> sponsor-opt-out;
+    callback dismiss-sponsor();
+    callback open-sponsor();
     in-out property <bool> file-open: false;
     in-out property <int> context-index: -1;
     in property <bool> running;
@@ -981,6 +985,11 @@ export component Workspace inherits Window {
 
     changed accent-surface => { root.update-theme(); }
     changed accent-ink => { root.update-theme(); }
+
+    changed sponsor-open => {
+        if root.sponsor-open { sponsor-popup.show(); }
+        else { sponsor-popup.close(); }
+    }
 
     function update-theme() {
         Desk.dark = root.theme-index == 1;
@@ -1693,6 +1702,75 @@ export component Workspace inherits Window {
                     primary: true;
                     accessible-id: "dialog.close";
                     clicked => { root.page = "workspace"; }
+                }
+            }
+        }
+    }
+
+    if root.sponsor-open: Rectangle { background: #0008; }
+
+    sponsor-popup := PopupWindow {
+        width: 460px;
+        height: sponsor-content.preferred-height;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        close-policy: no-auto-close;
+        forward-focus: sponsor-keys;
+
+        sponsor-keys := FocusScope {
+            forward-focus: sponsor-later;
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.dismiss-sponsor();
+                    return accept;
+                }
+                return reject;
+            }
+
+            Rectangle {
+                background: Desk.pane;
+                border-width: 1px;
+                border-color: Desk.boundary;
+                border-radius: 4px;
+
+                sponsor-content := VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    SectionLabel {
+                        text: "Thank you for using Pancake Stacker";
+                        font-family: Desk.action-face;
+                    }
+                    DeskText {
+                        text: "I’m a solo developer and I built Pancake for the love of photography. If it’s helped you make a photo you’re proud of, I’d be grateful for a few dollars. Your support gives me more time to fix bugs and keep improving Pancake for everyone.";
+                        wrap: word-wrap;
+                        font-family: Desk.action-face;
+                        font-size: 14px;
+                    }
+                    DeskCheck {
+                        text: "Don’t show again";
+                        accessible-id: "sponsor.opt_out";
+                        checked <=> root.sponsor-opt-out;
+                    }
+                    if root.error-message != "": DeskText {
+                        text: root.error-message;
+                        wrap: word-wrap;
+                        font-family: Desk.action-face;
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        sponsor-later := ViewCommand {
+                            text: "Not now";
+                            accessible-id: "sponsor.later";
+                            clicked => { root.dismiss-sponsor(); }
+                        }
+                        ViewCommand {
+                            text: "Sponsor on GitHub";
+                            accessible-id: "sponsor.open";
+                            primary: true;
+                            clicked => { root.open-sponsor(); }
+                        }
+                    }
                 }
             }
         }

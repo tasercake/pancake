@@ -12,6 +12,12 @@ const resultViews = byId("result-views");
 const wiggleSettings = byId("wiggle-settings");
 const statusLine = byId("status");
 const discardDialog = byId("discard-dialog");
+const sponsorDialog = byId("sponsor-dialog");
+const sponsorOptOut = byId("sponsor-opt-out");
+// Keep this ID stable across releases. New prompts get their own IDs.
+const sponsorPromptKey = "pancake-prompt:sponsor-after-five-stacks";
+const sponsorOptOutKey = `${sponsorPromptKey}:opt-out`;
+const stacksPerSponsorPrompt = 5;
 const frameExtension = /\.(?:jpe?g|png|tiff?|bmp|exr|dng|cr3|npy)$/i;
 const fileTypes = { tiff: "image/tiff", png: "image/png", jpg: "image/jpeg", exr: "image/x-exr" };
 const zoomControls = ["zoom-fit", "zoom-actual", "zoom-out", "zoom-in"];
@@ -462,7 +468,7 @@ document.addEventListener("pointerdown", (event) => {
     if (popup && !popup.element.contains(event.target) && !popup.anchor.contains(event.target)) closePopup(false);
 });
 document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || discardDialog.open) return;
+    if (event.key !== "Escape" || discardDialog.open || sponsorDialog.open) return;
     if (popup) closePopup(true);
     else if (returnFocus) showWorkspace();
 });
@@ -739,6 +745,45 @@ byId("save-view").addEventListener("click", async () => {
 });
 byId("dismiss").addEventListener("click", () => showError(""));
 
+function saveSponsorOptOut(event) {
+    if (!sponsorOptOut.checked) return;
+    try {
+        localStorage.setItem(sponsorOptOutKey, "true");
+    } catch {
+        event.preventDefault();
+        byId("sponsor-error").hidden = false;
+    }
+}
+
+sponsorDialog.addEventListener("submit", saveSponsorOptOut);
+sponsorDialog.addEventListener("cancel", saveSponsorOptOut);
+byId("sponsor-link").addEventListener("click", (event) => {
+    saveSponsorOptOut(event);
+    if (!event.defaultPrevented) sponsorDialog.close();
+});
+window.addEventListener("pagehide", (event) => {
+    if (sponsorDialog.open) {
+        saveSponsorOptOut(event);
+        sponsorDialog.close();
+    }
+});
+
+function recordSponsorCompletion() {
+    try {
+        if (localStorage.getItem(sponsorOptOutKey) !== null) return;
+        const previous = Number(localStorage.getItem(sponsorPromptKey));
+        const completed = Number.isInteger(previous) && previous >= 0 ? previous + 1 : 1;
+        const due = completed >= stacksPerSponsorPrompt;
+        localStorage.setItem(sponsorPromptKey, String(due ? 0 : completed));
+        if (due && localStorage.getItem(sponsorOptOutKey) === null) {
+            closePopup(false);
+            sponsorOptOut.checked = false;
+            byId("sponsor-error").hidden = true;
+            sponsorDialog.showModal();
+        }
+    } catch { /* Skip the request when browser storage is unavailable. */ }
+}
+
 function completeJob(data) {
     const entry = {
         id: job.id, method: job.method, firstFile: job.firstFile, saved: false,
@@ -750,6 +795,12 @@ function completeJob(data) {
     selectResult(entry);
     const total = data.total ?? frames.length;
     status(`Completed · Publish · ${total} of ${total}`);
+    if (navigator.locks) {
+        // Serialize completion counts among tabs sharing this browser profile.
+        navigator.locks.request(sponsorPromptKey, recordSponsorCompletion).catch(() => {});
+    } else {
+        recordSponsorCompletion();
+    }
 }
 
 function completeOperation(data) {

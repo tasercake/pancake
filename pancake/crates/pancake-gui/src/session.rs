@@ -22,7 +22,7 @@ use super::panel::{self, Picker};
 use super::preview::{Cache, ImageKey, Preview, effect_image};
 use super::show_error;
 use super::sources::{Sources, folder_files};
-use super::{delivery, desktop_menu};
+use super::{delivery, desktop_menu, sponsor};
 
 /// Recoverable native application errors.
 type UiResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -43,6 +43,8 @@ struct Session {
     results: Vec<Retained>,
     /// Profile-local recently opened directories.
     history: RecentFolders,
+    /// Profile-local funding request and completion count.
+    sponsor: sponsor::Prompt,
     /// Short display-only cache separate from computation and export data.
     previews: Cache,
     /// Bounded indexed filmstrip, decoded independently of the result viewer.
@@ -312,6 +314,10 @@ impl Session {
             let index = self.retain(outcome?)?;
             self.refresh_lists(window)?;
             self.show_result(window, index)?;
+            if !cfg!(debug_assertions) && self.sponsor.completed().unwrap_or(false) {
+                window.set_property("sponsor-opt-out", false.into())?;
+                window.set_property("sponsor-open", true.into())?;
+            }
         }
         Ok(())
     }
@@ -535,6 +541,7 @@ pub fn configure(
         generation: None,
         results: Vec::new(),
         history: RecentFolders::open(profile)?,
+        sponsor: sponsor::Prompt::new(profile, sponsor::PROMPT_ID),
         previews,
         filmstrip: Filmstrip::new(window)?,
         pending: None,
@@ -579,6 +586,8 @@ pub fn configure(
         ("crop-result", crop_result),
         ("compare-preview", compare_preview),
         ("close-request", close),
+        ("dismiss-sponsor", dismiss_sponsor),
+        ("open-sponsor", open_sponsor),
         ("new-request", new),
         ("cancel-transition", cancel_transition),
         ("confirm-transition", confirm_transition),
@@ -606,17 +615,7 @@ pub fn configure(
         }
         Value::Void
     })?;
-    let close_session = Rc::clone(&session);
-    let close_window = window.as_weak();
-    window.window().on_close_requested(move || {
-        if let Some(window) = close_window.upgrade() {
-            match close(&mut close_session.borrow_mut(), &window, &[]) {
-                Ok(()) => {}
-                Err(error) => show_error(&window, &error.to_string()),
-            }
-        }
-        CloseRequestResponse::KeepWindowShown
-    });
+    register_window_close(window, &session);
     let timer = Timer::default();
     let weak = window.as_weak();
     timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
@@ -628,6 +627,20 @@ pub fn configure(
         }
     });
     Ok(timer)
+}
+
+/// Route system window closes through the same dismissal and unsaved-work checks.
+fn register_window_close(window: &ComponentInstance, session: &Rc<RefCell<Session>>) {
+    let session = Rc::clone(session);
+    let weak = window.as_weak();
+    window.window().on_close_requested(move || {
+        if let Some(window) = weak.upgrade()
+            && let Err(error) = close(&mut session.borrow_mut(), &window, &[])
+        {
+            show_error(&window, &error.to_string());
+        }
+        CloseRequestResponse::KeepWindowShown
+    });
 }
 
 /// Send actual native actions into the active workspace.
@@ -1118,7 +1131,24 @@ fn render_wiggle(session: &mut Session, window: &ComponentInstance) -> UiResult 
 ///
 /// Returns a transition or platform shutdown error.
 fn close(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
+    dismiss_sponsor(session, window, &[])?;
     transition(session, window, Transition::Close)
+}
+
+/// Apply the opt-out before dismissing the request by any desktop action.
+/// # Errors
+/// Returns binding or persistence errors.
+fn dismiss_sponsor(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
+    session.sponsor.dismiss(window)
+}
+
+/// Dismiss the request and open GitHub Sponsors after an explicit click.
+/// # Errors
+/// Returns dismissal or browser launch errors.
+fn open_sponsor(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
+    dismiss_sponsor(session, window, &[])?;
+    sponsor::open_page()?;
+    Ok(())
 }
 
 /// Request an empty workspace through the same confirmation boundary.
