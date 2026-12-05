@@ -4,7 +4,7 @@ use std::io::{Read, Seek};
 use std::mem::size_of;
 
 use rayon::prelude::*;
-use tiff::decoder::{ChunkType, Decoder, DecodingResult, DecodingSampleType, Limits};
+use tiff::decoder::{ChunkType, Decoder, DecodingSampleType, Limits};
 use tiff::tags::Tag;
 
 use super::{MAX_DECODE_BYTES, RgbImage, checked_pixel_count, profile_from_tiff};
@@ -38,7 +38,10 @@ fn supported(decoder: &mut Decoder<impl Read + Seek>) -> bool {
 ///
 /// # Errors
 /// Reports invalid dimensions, oversized strips or a malformed supported raster.
-pub(super) fn decode(stream: &mut (impl Read + Seek)) -> Result<Option<RgbImage>, String> {
+pub(super) fn decode(
+    stream: &mut (impl Read + Seek),
+    codes: &mut Vec<u16>,
+) -> Result<Option<RgbImage>, String> {
     let Ok(mut decoder) = Decoder::new(stream) else {
         return Ok(None);
     };
@@ -69,14 +72,14 @@ pub(super) fn decode(stream: &mut (impl Read + Seek)) -> Result<Option<RgbImage>
     limits.intermediate_buffer_size = intermediate;
     limits.ifd_value_size = intermediate;
     let mut decoder = decoder.with_limits(limits);
-    let mut raster = DecodingResult::U16(Vec::new());
-    let _layout = decoder
-        .read_image_to_buffer(&mut raster)
+    codes
+        .try_reserve_exact(sample_count.saturating_sub(codes.len()))
         .map_err(|error| error.to_string())?;
-    let DecodingResult::U16(codes) = raster else {
-        return Err("TIFF decoder returned a different sample type".to_owned());
-    };
-    let samples = normalize(&codes)?;
+    codes.resize(sample_count, 0);
+    decoder
+        .read_image_bytes(bytemuck::cast_slice_mut(codes.as_mut_slice()))
+        .map_err(|error| error.to_string())?;
+    let samples = normalize(codes)?;
     RgbImage::from_normalized_u16(width, height, samples, profile_from_tiff(decoder)).map(Some)
 }
 

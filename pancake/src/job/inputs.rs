@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::{self, Scope, ScopedJoinHandle};
 
-use crate::image_io::{RgbImage, decode};
+use crate::image_io::{RgbImage, decode_with_strip_buffer};
 
 use super::JobError;
 
@@ -30,8 +30,9 @@ impl ReadAhead {
         let worker = thread::Builder::new()
             .name("pancake-file-decode".to_owned())
             .spawn_scoped(scope, move || {
+                let mut strip_buffer = Vec::new();
                 while let Ok(index) = indices.recv() {
-                    if decoded.send(read(paths, index)).is_err() {
+                    if decoded.send(read(paths, index, &mut strip_buffer)).is_err() {
                         break;
                     }
                 }
@@ -77,7 +78,7 @@ impl Originals<'_> {
                     .recv()
                     .map_err(|_| "prefetched file decoder stopped")?
             }
-            _ => read(self.paths, index),
+            _ => read(self.paths, index, &mut Vec::new()),
         }?;
         self.prefetch(index.saturating_add(1));
         Ok(frame)
@@ -87,8 +88,11 @@ impl Originals<'_> {
 /// Decode a source using the same regular-file validation on either thread.
 /// # Errors
 /// Returns an invalid source index or a diagnostic tied to the source path.
-fn read(paths: &[PathBuf], index: usize) -> Result<RgbImage, String> {
-    decode(paths.get(index).ok_or("stack input index out of range")?)
+fn read(paths: &[PathBuf], index: usize, strip_buffer: &mut Vec<u16>) -> Result<RgbImage, String> {
+    decode_with_strip_buffer(
+        paths.get(index).ok_or("stack input index out of range")?,
+        strip_buffer,
+    )
 }
 
 /// Run with at most one additional decoded or decoding file, joining on every exit.
