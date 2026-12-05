@@ -4,6 +4,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use pancake::config::order_source_paths;
+
 #[cfg(test)]
 mod tests;
 
@@ -59,6 +61,7 @@ impl Sources {
             }
         }
         self.files = files.into_iter().collect();
+        order_source_paths(&mut self.files);
         Ok(())
     }
 
@@ -72,6 +75,7 @@ impl Sources {
             return Err("The source selection changed.".into());
         }
         let _removed = self.files.remove(index);
+        order_source_paths(&mut self.files);
         Ok(())
     }
 
@@ -93,6 +97,7 @@ impl Sources {
             index = index.saturating_add(1);
             keep
         });
+        order_source_paths(&mut self.files);
         Ok(())
     }
 }
@@ -100,7 +105,7 @@ impl Sources {
 /// List regular supported files in a user's selected folder.
 ///
 /// Nested folders are accepted up to the traversal limit. Skip hidden entries
-/// and symlink traversal. Order is lexical across the entire input tree.
+/// and symlink traversal. Use the same capture order as the stacking job.
 ///
 /// # Errors
 ///
@@ -135,7 +140,9 @@ pub fn folder_files(folder: &Path) -> Result<Vec<PathBuf>, String> {
             }
         }
     }
-    Ok(files.into_iter().collect())
+    let mut files = files.into_iter().collect::<Vec<_>>();
+    order_source_paths(&mut files);
+    Ok(files)
 }
 
 /// Recognize app-supported source suffixes in a directory import.

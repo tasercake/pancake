@@ -15,7 +15,7 @@ fn wiggle_moves_native_detail_at_full_crop_resolution() -> Result<(), String> {
     let crop = Bounds::new(32, 4, 768, 12)?;
     let mut samples = vec![0.0; 768 * 12 * 3];
     *samples
-        .get_mut((6 * 768 + 401) * 3)
+        .get_mut((6 * 768 + 610) * 3)
         .ok_or("Missing red sample")? = 1.0;
     let image = RgbImage::new(768, 12, samples)?;
     let depth = DepthMap {
@@ -27,8 +27,8 @@ fn wiggle_moves_native_detail_at_full_crop_resolution() -> Result<(), String> {
     let pixels = scene.wiggle(Wiggle::new(0.0, 0.0625, 0.75)?)?;
     if scene.dimensions() != [768, 12]
         || pixels.len() != 768 * 12
-        || pixels.get(6 * 768 + 377) != Some(&[255, 0, 0, 255])
-        || pixels.get(6 * 768 + 376) != Some(&[0, 0, 0, 255])
+        || pixels.get(6 * 768 + 586) != Some(&[255, 0, 0, 255])
+        || pixels.get(6 * 768 + 585) != Some(&[0, 0, 0, 255])
     {
         return Err("The moving crop lost its full-size dimensions or single-pixel detail.".into());
     }
@@ -160,6 +160,221 @@ fn wiggle_handles_overlap_and_disocclusion() -> Result<(), String> {
         || Wiggle::new(0.0, 0.05, f32::NAN).is_ok()
     {
         return Err("Wiggle did not enforce its preview parameter range.".into());
+    }
+    Ok(())
+}
+
+/// Move the true RGB silhouette when the depth lattice straddles its boundary.
+/// # Errors
+/// Returns a raster error or foreground color left behind by a depth cell.
+#[test]
+fn depth_boundary_follows_the_native_silhouette() -> Result<(), String> {
+    let canvas = Bounds::new(0, 0, 48, 8)?;
+    let image = RgbImage::new(
+        48,
+        8,
+        (0_usize..48 * 8)
+            .flat_map(|index| {
+                if index % 48 < 27 {
+                    [1.0, 0.0, 0.0]
+                } else {
+                    [0.0, 1.0, 0.0]
+                }
+            })
+            .collect(),
+    )?;
+    let depth = DepthMap {
+        canvas,
+        size: [4, 1],
+        values: vec![0.25, 0.25, 0.75, 0.75],
+    };
+    let rendered = depth
+        .scene(&image, canvas)?
+        .wiggle(Wiggle::new(0.0, 1.0 / 12.0, 0.75)?)?;
+    if rendered.get(3 * 48 + 24) != Some(&[255, 0, 0, 255])
+        || rendered.get(3 * 48 + 26) != Some(&[0, 255, 0, 255])
+    {
+        return Err("the projected edge followed a grid column instead of the subject".into());
+    }
+    Ok(())
+}
+
+/// Weak pixel fluctuations do not create a foreground or background plane.
+/// # Errors
+/// Returns faulty estimation or a nonneutral depth from sub-code-value noise.
+#[test]
+fn weak_focus_evidence_does_not_move_an_untextured_surface() -> Result<(), String> {
+    let canvas = Bounds::new(0, 0, 20, 12)?;
+    let mut estimate = DepthEstimator::new(canvas, 2)?;
+    let noise = (0_usize..20 * 12)
+        .flat_map(|index| {
+            let offset = if (index + index / 20) % 2 == 0 {
+                0.001
+            } else {
+                -0.001
+            };
+            [0.4 + offset; 3]
+        })
+        .collect::<Vec<_>>();
+    let plain = vec![0.4; noise.len()];
+    estimate.add_frame(0, &noise)?;
+    estimate.add_frame(1, &plain)?;
+    let (_, preview) = estimate.finish(&plain)?.preview(canvas)?;
+    if !preview.iter().all(|&color| color == [128, 128, 128, 255]) {
+        return Err("faint noise alone predicted confident focus depth".into());
+    }
+    Ok(())
+}
+
+/// An intermediate one-half-pixel pose interpolates native color continuously.
+/// # Errors
+/// Returns projection errors or pixel-quantized motion.
+#[test]
+fn wiggle_interpolates_subpixel_motion() -> Result<(), String> {
+    let canvas = Bounds::new(0, 0, 20, 10)?;
+    let mut rgb = vec![0.0; 20 * 10 * 3];
+    *rgb.get_mut((5 * 20 + 10) * 3).ok_or("Missing red sample")? = 1.0;
+    let depth = DepthMap {
+        canvas,
+        size: [1, 1],
+        values: vec![1.0],
+    };
+    let image = RgbImage::new(20, 10, rgb)?;
+    let output = depth
+        .scene(&image, canvas)?
+        .wiggle(Wiggle::new(0.0, 0.05, 0.5)?)?;
+    for x in [10, 11] {
+        if !output
+            .get(5 * 20 + x)
+            .is_some_and(|color| (126..=129).contains(&color[0]))
+        {
+            return Err(
+                "half a pixel of motion did not divide the red sample between its neighbors".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Opening a gap beside a near surface extends the varying farther background.
+/// # Errors
+/// Returns render errors, stretched scanlines, or foreground leakage into the gap.
+#[test]
+fn disocclusion_retains_background_variation() -> Result<(), String> {
+    let canvas = Bounds::new(0, 0, 128, 24)?;
+    let foreground = 44..84;
+    let pixels = (0_u16..24)
+        .flat_map(|y| {
+            (0_u16..128).flat_map({
+                let foreground = foreground.clone();
+                move |x| {
+                    if foreground.contains(&x) {
+                        [1.0, 0.0, 0.0]
+                    } else {
+                        [0.0, f32::from(x) / 128.0, f32::from(y) / 24.0]
+                    }
+                }
+            })
+        })
+        .collect();
+    let depth = DepthMap {
+        canvas,
+        size: [128, 24],
+        values: (0_usize..24)
+            .flat_map(|_| (0..128).map(|x| if foreground.contains(&x) { 0.0 } else { 1.0 }))
+            .collect(),
+    };
+    let scene = depth.scene(&RgbImage::new(128, 24, pixels)?, canvas)?;
+    let view = scene.wiggle(Wiggle::new(0.0, 0.1, 0.0)?)?;
+    let interior = view
+        .get(12 * 128 + 85..12 * 128 + 95)
+        .ok_or("Missing disocclusion")?;
+    if interior
+        .iter()
+        .any(|color| color[0] != 0 || color[3] != 255)
+        || interior.windows(2).all(|pair| pair.first() == pair.last())
+    {
+        return Err("the gap became a scanline streak or inherited foreground color".into());
+    }
+    Ok(())
+}
+
+/// A weak focus peak on a dark mark should not bend the surrounding surface.
+/// # Errors
+/// Returns invalid focus evidence or exaggerated depth on the mark.
+#[test]
+fn weak_pigment_detail_inherits_the_surrounding_plane() -> Result<(), String> {
+    let canvas = Bounds::new(0, 0, 72, 48)?;
+    let mut estimate = DepthEstimator::new(canvas, 3)?;
+    let mut fused = Vec::new();
+    for index in 0..3 {
+        let pixels = (0_usize..72 * 48)
+            .flat_map(|pixel| {
+                let x = pixel % 72;
+                let y = pixel / 72;
+                let dark_mark = (20..52).contains(&x) && (10..38).contains(&y);
+                let (albedo, contrast) = if dark_mark {
+                    (0.13, if index == 2 { 0.0085 } else { 0.0025 })
+                } else {
+                    (0.68, if index == 1 { 0.10 } else { 0.015 })
+                };
+                let sign: f32 = if x.saturating_add(y).is_multiple_of(2) {
+                    1.0
+                } else {
+                    -1.0
+                };
+                [sign.mul_add(contrast, albedo); 3]
+            })
+            .collect::<Vec<_>>();
+        estimate.add_frame(index, &pixels)?;
+        if index == 1 {
+            fused = pixels;
+        }
+    }
+    let (_, gray) = estimate.finish(&fused)?.preview(canvas)?;
+    let mark = gray
+        .get(24 * 72 + 36)
+        .ok_or("The center of the dark mark is missing.")?;
+    let &[luma, _, _, _] = mark;
+    if !(109..=147).contains(&luma) {
+        return Err(format!(
+            "the weak dark mark moved off the surrounding focus plane: {mark:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// A narrow subject should retain depth without pulling an unsupported backdrop forward.
+/// # Errors
+/// Returns invalid focus evidence or depth leakage into a flat backdrop.
+#[test]
+fn a_thin_subject_does_not_set_depth_for_the_flat_backdrop() -> Result<(), String> {
+    let canvas = Bounds::new(0, 0, 128, 64)?;
+    let foreground = (0_usize..128 * 64)
+        .flat_map(|index| {
+            let (x, y) = (index % 128, index / 128);
+            let contrast = if (58..70).contains(&x) {
+                if x.saturating_add(y).is_multiple_of(2) {
+                    0.24
+                } else {
+                    -0.24
+                }
+            } else {
+                0.0
+            };
+            [0.32 + contrast; 3]
+        })
+        .collect::<Vec<_>>();
+    let mut estimate = DepthEstimator::new(canvas, 2)?;
+    estimate.add_frame(0, &foreground)?;
+    estimate.add_frame(1, &vec![0.32; foreground.len()])?;
+    let (_, gray) = estimate.finish(&foreground)?.preview(canvas)?;
+    let &[subject, _, _, _] = gray.get(32 * 128 + 64).ok_or("Missing subject depth.")?;
+    let &[backdrop, _, _, _] = gray.get(32 * 128 + 94).ok_or("Missing backdrop depth.")?;
+    if subject < 185 || backdrop > 154 {
+        return Err(format!(
+            "the foreground attracted backdrop depth: {subject}, {backdrop}"
+        ));
     }
     Ok(())
 }
