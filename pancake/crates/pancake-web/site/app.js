@@ -1,6 +1,6 @@
 import { filesFromDrop, filesInFolders, loadFolders, openFolderHistory, plainFiles, saveFolders } from "./local-files.js";
 import { createSourcePreviews, makePicture, release } from "./source-previews.js";
-import { createViewer } from "./viewer.js";
+import { coversViewport, createViewer } from "./viewer.js";
 
 const byId = (id) => document.getElementById(id);
 const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
@@ -22,7 +22,7 @@ const stacksPerSponsorPrompt = 5;
 const frameExtension = /\.(?:jpe?g|png|tiff?|bmp|exr|dng|cr3|npy)$/i;
 const fileTypes = { tiff: "image/tiff", png: "image/png", jpg: "image/jpeg", exr: "image/x-exr" };
 const zoomControls = ["zoom-fit", "zoom-actual", "zoom-out", "zoom-in"];
-const viewer = createViewer(byId("viewer"), moveSelection, updateControls);
+const viewer = createViewer(byId("viewer"), moveSelection, updateControls, viewportChanged);
 const sourcePreviews = createSourcePreviews(viewer, worker, byId("source-placeholder"), showError);
 
 let sequence = 0;
@@ -30,6 +30,7 @@ let frames = [];
 let results = [];
 let selectedSource = null;
 let selectedResult = null;
+let resultPreview = null;
 let selectedFrames = new Set();
 let selectionAnchor = null;
 let rangeBase = null;
@@ -107,12 +108,13 @@ function updateControls() {
 
 function updateLiveControls() {
     byId("live-controls").hidden = !liveView;
-    byId("hold-preview").hidden = liveView?.mode !== "follow" || !liveView.shown;
+    byId("hold-preview").hidden = liveView?.mode !== "follow" || !viewer.hasLive();
     byId("back-to-live").hidden = !liveView || liveView.mode === "follow";
     if (!liveView) return;
     const { mode, pinnedLabel, shown } = liveView;
-    const message = mode === "inspect" ? pinnedLabel
-        : mode === "hold" ? `Held · ${shown}` : shown || "Waiting for first preview";
+    const message = mode === "inspect" ? pinnedLabel : shown && viewer.hasLive()
+        ? mode === "hold" ? `Held · ${shown}` : shown
+        : liveView.latest ? "Waiting for a viewer-sized image" : "Waiting for first preview";
     byId("live-caption").textContent = message;
 }
 
@@ -140,6 +142,10 @@ function updateActiveFrame() {
 function showLiveComposite() {
     if (liveView?.mode !== "follow" || !liveView.latest) return;
     const frame = liveView.latest;
+    if (!coversViewport(frame.geometry, [frame.previewWidth, frame.previewHeight], viewer.viewport())) {
+        updateLiveControls();
+        return;
+    }
     viewer.setLive(frame);
     viewer.setMode("live");
     liveView.shown = frame.caption ?? `Preview through frame ${frame.completed}`;
@@ -281,8 +287,34 @@ function renderResults() {
 }
 
 function setSourcePreview(file) {
-    const frame = frames.find((entry) => entry.file === file);
-    sourcePreviews.select(file ?? undefined, frame?.thumbnail, compare);
+    sourcePreviews.select(file ?? undefined, compare);
+}
+
+function refreshResultPreview() {
+    if (!selectedResult) return;
+    const { picture, id: result } = selectedResult;
+    const viewport = viewer.viewport();
+    const renderedFor = picture.viewport ?? [picture.width, picture.height];
+    if (coversViewport(picture, renderedFor, viewport)
+        || (resultPreview?.result === result && coversViewport(picture, resultPreview.viewport, viewport))) return;
+    resultPreview = { type: "result-preview", id: ++sequence, result, viewport };
+    worker.postMessage(resultPreview);
+}
+
+function viewportChanged(viewport) {
+    worker.postMessage({ type: "preview-viewport", viewport });
+    sourcePreviews.resize();
+    refreshResultPreview();
+    if (liveView?.mode === "hold" && viewer.hasLive()) {
+        viewer.setMode("live");
+    } else if (liveView && liveView.mode !== "inspect" && !viewer.hasLive()) {
+        viewer.setMode(selectedResult ? "result" : "source");
+    }
+    showLiveComposite();
+    if (resultView === "depth") {
+        effectId = ++sequence;
+        requestResultEffect();
+    }
 }
 
 function updateSourceSelection(frame, modifiers) {
@@ -325,6 +357,9 @@ function selectSource(frame, modifiers, inspect = true) {
     byId("welcome").hidden = Boolean(frame);
     setSourcePreview(frame?.file);
     sourcePreviews.hover(null);
+    const index = frames.indexOf(frame);
+    sourcePreviews.prefetch(index < 0 ? [] : [frames[index + 1], frames[index - 1], frames[index + 2]]
+        .filter(Boolean).slice(0, 2).map(neighbor => neighbor.file));
     renderSelections();
     updateControls();
     frameList.querySelector(`[data-frame="${frame?.id}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -344,6 +379,7 @@ function selectResult(result, inspect = true) {
     setResultView("stack");
     viewer.setMode("result");
     viewer.setImage("result", result.picture);
+    refreshResultPreview();
     setSourcePreview(null);
     byId("welcome").hidden = true;
     renderSelections();
@@ -381,7 +417,9 @@ function requestResultEffect() {
     if (effectPending !== null || effectAnimation || !selectedResult) return;
     if (resultView === "depth") {
         effectPending = effectId;
-        worker.postMessage({ type: "result-effect", id: effectId, result: selectedResult.id, mode: resultView });
+        worker.postMessage({
+            type: "result-effect", id: effectId, result: selectedResult.id, mode: resultView, viewport: viewer.viewport(),
+        });
     } else if (resultView === "wiggle") {
         effectAnimation = requestAnimationFrame(renderWiggle);
     }
@@ -457,6 +495,7 @@ function removeSources(removed) {
 function resetWorkspace(next = []) {
     sourcePreviews.reset();
     if (liveView) endLiveView();
+    resultPreview = null;
     for (const frame of frames) release(frame.thumbnail);
     for (const entry of results) release(entry.picture);
     results = [];
@@ -982,6 +1021,7 @@ function completeOperation(data) {
     const entry = operation.result;
     operation = null;
     if (data.type === "cropped") {
+        resultPreview = null;
         const previous = entry.picture;
         entry.picture = makePicture(data, "Stacked result");
         entry.saved = false;
@@ -1034,7 +1074,6 @@ worker.addEventListener("message", ({ data }) => {
                 release(frame.thumbnail);
                 frame.thumbnail = { ...makePicture(data, frame.file.name), file: frame.file };
                 renderThumbnail(frame);
-                sourcePreviews.thumbnail(frame);
             }
             break;
         }
@@ -1042,6 +1081,22 @@ worker.addEventListener("message", ({ data }) => {
         case "preview-error":
             void sourcePreviews.receive(data);
             break;
+        case "result-preview":
+        case "result-preview-error": {
+            if (resultPreview?.id !== id) break;
+            const { result } = resultPreview;
+            resultPreview = null;
+            if (selectedResult?.id !== result) break;
+            if (type === "result-preview-error") {
+                showError(message);
+                break;
+            }
+            const previous = selectedResult.picture;
+            selectedResult.picture = makePicture(data, "Stacked result");
+            viewer.setImage("result", selectedResult.picture);
+            release(previous);
+            break;
+        }
         case "progress":
             if (job?.id === id) {
                 let state = data.state ?? job.state;
@@ -1216,4 +1271,5 @@ byId("accent-form").addEventListener("submit", (event) => {
     saveTheme();
 });
 
+worker.postMessage({ type: "preview-viewport", viewport: viewer.viewport() });
 updateControls();

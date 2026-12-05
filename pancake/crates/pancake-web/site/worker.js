@@ -9,8 +9,10 @@ let active = null;
 let previewing = null;
 let sourceInspector = null;
 let effectScene = null;
+let viewport = [1, 1];
 const previews = new Map();
 const thumbnails = new Map();
+const nearby = new Map();
 
 // Source inspection can decode on a separate worker while this one owns a stack.
 const sourceOnly = new URL(import.meta.url).searchParams.has("sources");
@@ -25,7 +27,11 @@ engine?.then(
 
 self.addEventListener("message", ({ data }) => {
     switch (data.type) {
+        case "preview-viewport":
+            viewport = data.viewport;
+            break;
         case "preview":
+            nearby.delete(data.id);
             if (active) {
                 inspectSource(data);
                 break;
@@ -34,6 +40,15 @@ self.addEventListener("message", ({ data }) => {
                 previews.delete(data.target);
             } else {
                 previews.set(data.target, data);
+            }
+            decodeNextPreview();
+            break;
+        case "warm-previews":
+            nearby.clear();
+            for (const request of data.requests) {
+                if (previewing?.request.type !== "preview" || previewing.request.id !== request.id) {
+                    nearby.set(request.id, request);
+                }
             }
             decodeNextPreview();
             break;
@@ -67,6 +82,9 @@ self.addEventListener("message", ({ data }) => {
         case "batch":
             if (!active) deliver(data);
             break;
+        case "result-preview":
+            deliver(data);
+            break;
         case "result-effect":
             renderEffect(data);
             break;
@@ -81,6 +99,7 @@ self.addEventListener("message", ({ data }) => {
             previews.clear();
             sourceInspector?.terminate();
             sourceInspector = null;
+            nearby.clear();
             releaseEffect();
             break;
     }
@@ -119,9 +138,11 @@ function sendLatestPreview(request) {
 
 function decodeNextPreview() {
     if (active || previewing) return;
-    const request = previews.get("source") || previews.get("hover") || thumbnails.values().next().value;
+    const request = previews.get("source") || previews.get("hover")
+        || thumbnails.values().next().value || nearby.values().next().value;
     if (!request) return;
     if (request.type === "preview") {
+        nearby.delete(request.id);
         for (const [target, queued] of previews) {
             if (queued.id === request.id) previews.delete(target);
         }
@@ -131,7 +152,7 @@ function decodeNextPreview() {
 
     const { id, file, type } = request;
     const done = wasm.then(async () => {
-        const preview = await preview_file(file, type === "thumbnail");
+        const preview = await preview_file(file, type === "thumbnail", ...(request.viewport ?? [1, 1]));
         try {
             const [width, height] = preview.dimensions();
             const geometry = { width, height, baseWidth: width, baseHeight: height, x: 0, y: 0 };
@@ -200,7 +221,7 @@ async function stack({ id, files, settings }) {
             const geometry = JSON.parse(image.geometry());
             const size = geometry.width * geometry.height * 12 + geometry.depthBytes;
             checkRetention(size);
-            sendBytes({ type: "result", id, geometry, total: files.length }, image.preview());
+            sendBytes({ type: "result", id, geometry, viewport, total: files.length }, image.preview(...viewport));
             retained.set(id, image);
             retainedBytes += size;
         } catch (error) {
@@ -232,12 +253,12 @@ function releaseEffect() {
     effectScene = null;
 }
 
-function renderEffect({ id, result, mode, turn, magnitude, pivot }) {
+function renderEffect({ id, result, mode, viewport: size, turn, magnitude, pivot }) {
     try {
         const image = retained.get(result);
         if (!image) throw new Error("Select a retained result first.");
         if (mode === "depth") {
-            const preview = image.depth_preview();
+            const preview = image.depth_preview(...size);
             try {
                 const [width, height] = preview.dimensions();
                 sendBytes({ type: "result-effect", id, width, height }, preview.take_bytes());
@@ -258,18 +279,20 @@ function renderEffect({ id, result, mode, turn, magnitude, pivot }) {
     }
 }
 
-function deliver({ type, id, result, extension, depth }) {
+function deliver({ type, id, result, extension, depth, viewport: size = viewport }) {
     try {
         const image = retained.get(result);
         if (!image) throw new Error("Select a retained result first.");
-        if (type === "crop") {
+        if (type === "result-preview") {
+            sendBytes({ type, id, result, viewport: size, geometry: JSON.parse(image.geometry()) }, image.preview(...size));
+        } else if (type === "crop") {
             const { cropBytes } = JSON.parse(image.geometry());
             if (!cropBytes) throw new Error("This result has no aligned margins to crop.");
             checkRetention(cropBytes);
-            const bytes = image.crop();
+            const bytes = image.crop(...size);
             if (effectScene?.result === result) releaseEffect();
             retainedBytes += cropBytes;
-            sendBytes({ type: "cropped", id, geometry: JSON.parse(image.geometry()) }, bytes);
+            sendBytes({ type: "cropped", id, viewport: size, geometry: JSON.parse(image.geometry()) }, bytes);
         } else if (type === "batch") {
             const archive = zipImages([
                 { name: "Pancake Stacker.jpg", bytes: image.export("jpg", "8") },
@@ -281,6 +304,9 @@ function deliver({ type, id, result, extension, depth }) {
             sendBytes({ type: "export", id, extension }, image.export(extension, depth));
         }
     } catch (error) {
-        postMessage({ type: "operation-error", id, message: diagnostic(error) });
+        postMessage({
+            type: type === "result-preview" ? "result-preview-error" : "operation-error",
+            id, message: diagnostic(error),
+        });
     }
 }

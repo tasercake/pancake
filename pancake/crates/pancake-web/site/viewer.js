@@ -1,5 +1,11 @@
+// A small original can supply only its native pixels. Larger originals must
+// cover both physical axes even when the displayed image is letterboxed.
+export function coversViewport(picture, [width, height], [viewWidth, viewHeight]) {
+    return width >= Math.min(picture.width, viewWidth) && height >= Math.min(picture.height, viewHeight);
+}
+
 // One first-frame coordinate space for the result, source and comparison divider.
-export function createViewer(viewer, changeSource, changeView) {
+export function createViewer(viewer, changeSource, changeView, changeViewport) {
     let source = viewer.querySelector("#source-image");
     let hover = viewer.querySelector("#hover-image");
     const result = viewer.querySelector("#result-image");
@@ -16,6 +22,13 @@ export function createViewer(viewer, changeSource, changeView) {
     let split = 0.5;
     let gesture = null;
     let geometry;
+    let viewport = readViewport() || [1, 1];
+
+    function readViewport() {
+        const { width, height } = viewer.getBoundingClientRect();
+        if (width && height) return [Math.ceil(width * devicePixelRatio), Math.ceil(height * devicePixelRatio)];
+        return null;
+    }
 
     function activeImage(display = mode) {
         if (display === "source") return source;
@@ -27,7 +40,7 @@ export function createViewer(viewer, changeSource, changeView) {
         const width = viewer.clientWidth;
         const height = viewer.clientHeight;
         const base = pictures.get(activeImage(display));
-        const fit = base ? Math.min(4, width / base.baseWidth, height / base.baseHeight) : 1;
+        const fit = base ? Math.min(1 / devicePixelRatio, width / base.baseWidth, height / base.baseHeight) : 1;
         const zoom = Math.max(fit, detail);
         const x = width / 2 - (detail > fit && center ? center.x : (base?.baseWidth || 0) / 2) * zoom;
         const y = height / 2 - (detail > fit && center ? center.y : (base?.baseHeight || 0) / 2) * zoom;
@@ -44,9 +57,9 @@ export function createViewer(viewer, changeSource, changeView) {
         viewer.style.setProperty("--viewer-height", `${height}px`);
         source.hidden = !(display === "source" || comparing) || !hasPixels(source);
         hover.hidden = !hovering;
-        effect.hidden = display !== "result" || !pictures.has(effect);
+        effect.hidden = display !== "result" || !hasRaster(effect);
         result.hidden = hovering || display === "source" || display === "live" || !hasPixels(result) || !effect.hidden;
-        live.hidden = display !== "live" || !pictures.has(live);
+        live.hidden = display !== "live" || !hasRaster(live);
         layer.style.clipPath = comparing ? `inset(0 ${(1 - split) * 100}% 0 0)` : "none";
         divider.hidden = !comparing;
         divider.style.left = `${split * 100}%`;
@@ -72,7 +85,13 @@ export function createViewer(viewer, changeSource, changeView) {
     }
 
     function hasPixels(image) {
-        return pictures.has(image) && image.complete && image.naturalWidth > 0;
+        const picture = pictures.get(image);
+        return Boolean(picture && image.complete && coversViewport(picture, [image.naturalWidth, image.naturalHeight], viewport));
+    }
+
+    function hasRaster(canvas) {
+        const picture = pictures.get(canvas);
+        return Boolean(picture && coversViewport(picture, [canvas.width, canvas.height], viewport));
     }
 
     function setImage(name, picture) {
@@ -107,7 +126,7 @@ export function createViewer(viewer, changeSource, changeView) {
         }
         if (!picture) return;
 
-        // Keep the thumbnail in place until the actual replacement can paint.
+        // Decoding is asynchronous. Publish only a raster that still covers the viewer.
         const image = new Image();
         image.id = previous.id;
         image.alt = picture.label;
@@ -118,6 +137,7 @@ export function createViewer(viewer, changeSource, changeView) {
         const show = () => {
             if (pending.get(name) !== candidate) return;
             pending.delete(name);
+            if (!coversViewport(picture, [image.naturalWidth, image.naturalHeight], viewport)) return;
             pictures.delete(previous);
             pictures.set(image, picture);
             previous.replaceWith(image);
@@ -140,13 +160,14 @@ export function createViewer(viewer, changeSource, changeView) {
             draw();
             return;
         }
+        const resized = canvas.width !== width || canvas.height !== height;
         if (canvas.width !== width) canvas.width = width;
         if (canvas.height !== height) canvas.height = height;
         const context = canvas.getContext("2d");
         if (!context) throw new Error("The browser could not create the result view at its full size.");
         const pixels = new Uint8ClampedArray(frame.bytes.buffer, frame.bytes.byteOffset, frame.bytes.length);
         context.putImageData(new ImageData(pixels, width, height), 0, 0);
-        if (pictures.get(canvas) !== picture) {
+        if (resized || pictures.get(canvas) !== picture) {
             pictures.set(canvas, picture);
             canvas.setAttribute("aria-label", label);
             draw();
@@ -166,7 +187,31 @@ export function createViewer(viewer, changeSource, changeView) {
         draw();
     }
 
-    new ResizeObserver(draw).observe(viewer);
+    function resize() {
+        const next = readViewport();
+        if (next && (next[0] !== viewport[0] || next[1] !== viewport[1])) {
+            viewport = next;
+            draw();
+            changeViewport(viewport);
+            changeView();
+        } else {
+            draw();
+        }
+    }
+
+    function watchDensity() {
+        const density = matchMedia(`(resolution: ${devicePixelRatio}dppx)`);
+        density.addEventListener("change", () => {
+            watchDensity();
+            resize();
+        }, { once: true });
+    }
+
+    const observer = new ResizeObserver(resize);
+    const box = "devicePixelContentBoxSize" in ResizeObserverEntry.prototype ? "device-pixel-content-box" : "content-box";
+    observer.observe(viewer, { box });
+    window.addEventListener("resize", resize);
+    watchDensity();
     result.addEventListener("load", () => { draw(); changeView(); });
     result.addEventListener("error", () => { draw(); changeView(); });
     viewer.addEventListener("keydown", (event) => {
@@ -222,7 +267,7 @@ export function createViewer(viewer, changeSource, changeView) {
     function saveView() {
         const view = layout(mode);
         const { width, height, comparing } = view;
-        if ((!hasPixels(source) && !hasPixels(result)) || !width || !height) {
+        if ((!hasPixels(source) && !hasPixels(result) && !hasRaster(live)) || !width || !height) {
             throw new Error("Open a source or result before saving the view.");
         }
         const scale = Math.min(devicePixelRatio, 4096 / Math.max(width, height));
@@ -238,10 +283,10 @@ export function createViewer(viewer, changeSource, changeView) {
             const box = imageBox(image, pictures.get(image), view);
             context.drawImage(image, box.x, box.y, box.width, box.height);
         }
-        if (mode === "live" && pictures.has(live)) {
+        if (mode === "live" && hasRaster(live)) {
             paint(live);
         } else if (mode !== "source" && hasPixels(result)) {
-            paint(mode === "result" && pictures.has(effect) ? effect : result);
+            paint(mode === "result" && hasRaster(effect) ? effect : result);
         }
         if (comparing) {
             context.save();
@@ -272,9 +317,11 @@ export function createViewer(viewer, changeSource, changeView) {
         setLive(frame) { setRaster(live, frame, frame?.previewWidth, frame?.previewHeight, frame?.geometry, "Live stack preview"); },
         setMode(next) { mode = next; draw(); },
         fit() { detail = 0; center = null; draw(); },
-        zoomActual() { setZoom(1); },
+        zoomActual() { setZoom(1 / devicePixelRatio); },
         zoomBy(factor) { setZoom(geometry.zoom * factor); },
-        hasImage() { return mode === "live" ? pictures.has(live) : hasPixels(activeImage()); },
+        hasImage() { return mode === "live" ? hasRaster(live) : hasPixels(activeImage()); },
+        hasLive() { return hasRaster(live); },
+        viewport() { return viewport; },
         saveView,
     };
 }

@@ -307,20 +307,21 @@ button.primary:focus-visible, #sponsor-link:focus-visible { outline-color: var(-
 .filmstrip-header { width: 113px; flex: none; border-right: 1px solid var(--divider); }
 .filmstrip-header p { line-height: 22px; }
 .filmstrip-header button { padding-inline: 5px; }
-.frames { display: flex; gap: 8px; overflow: auto hidden; scrollbar-width: thin; }
+.frames { display: flex; overflow: auto hidden; scrollbar-width: thin; }
 .frames li { flex: none; }
 .frame-tile {
-    width: 101px;
     height: 92px;
     display: grid;
     grid-template-rows: 70px auto;
     gap: 3px;
-    padding: 0;
+    padding: 0 4px;
     border: 0;
     background: transparent;
     text-align: center;
     color: var(--secondary);
 }
+.frames li:first-child .frame-tile { padding-inline-start: 0; }
+.frames li:last-child .frame-tile { padding-inline-end: 0; }
 .frame-tile[aria-pressed]::after { content: none; }
 .frame-photo {
     width: 101px;

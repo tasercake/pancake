@@ -83,9 +83,23 @@ impl DepthMap {
     ///
     /// Returns a crop outside the canvas or an inconsistent depth grid.
     pub fn preview(&self, crop: Bounds) -> Result<([usize; 2], Vec<[u8; 4]>), String> {
-        self.check_crop(crop)?;
         let size = preview_size(crop);
-        let mut pixels = Vec::with_capacity(size[0].saturating_mul(size[1]));
+        Ok((size, self.preview_at(crop, size)?))
+    }
+
+    /// Sample the original depth grid over a crop at the requested display resolution.
+    ///
+    /// # Errors
+    /// Returns a crop outside the canvas, an invalid raster size or an allocation error.
+    pub fn preview_at(&self, crop: Bounds, size: [usize; 2]) -> Result<Vec<[u8; 4]>, String> {
+        self.check_crop(crop)?;
+        if size.contains(&0) || size[0] > crop.width() || size[1] > crop.height() {
+            return Err("Depth preview resolution exceeds the result crop or is empty.".into());
+        }
+        let mut pixels = Vec::new();
+        pixels
+            .try_reserve_exact(size[0].saturating_mul(size[1]))
+            .map_err(|error| error.to_string())?;
         for y in 0..size[1] {
             let sy = sample_axis(y, size[1], crop.height());
             let dy = scale_axis(
@@ -104,7 +118,7 @@ impl DepthMap {
                 pixels.push([gray, gray, gray, 255]);
             }
         }
-        Ok((size, pixels))
+        Ok(pixels)
     }
 
     /// Reject a crop outside the original registered canvas.

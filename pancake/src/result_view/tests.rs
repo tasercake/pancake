@@ -163,3 +163,35 @@ fn wiggle_handles_overlap_and_disocclusion() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Sampling a fractional crop at viewer size preserves its original depth cells.
+/// # Errors
+/// Returns a sampling or native resolution boundary mismatch.
+#[test]
+fn depth_preview_uses_requested_crop_resolution() -> Result<(), String> {
+    let depth = DepthMap {
+        canvas: Bounds::new(0, 0, 1_200, 800)?,
+        size: [2, 2],
+        values: vec![0.0, 1.0, 0.0, 1.0],
+    };
+    let crop = Bounds::new(300, 100, 600, 500)?;
+    let pixels = depth.preview_at(crop, [540, 450])?;
+    if pixels.len() != 540 * 450
+        || pixels.first() != Some(&[255, 255, 255, 255])
+        || pixels.last() != Some(&[0, 0, 0, 255])
+    {
+        return Err("The viewer-sized depth preview lost its crop or depth samples.".into());
+    }
+    for size in [[0, 450], [601, 500], [600, 501]] {
+        if depth.preview_at(crop, size).is_ok() {
+            return Err("The depth preview accepted a raster outside the crop.".into());
+        }
+    }
+    if depth
+        .preview_at(Bounds::new(1_200, 0, 2, 2)?, [1, 1])
+        .is_ok()
+    {
+        return Err("The depth preview accepted a crop outside the original canvas.".into());
+    }
+    Ok(())
+}

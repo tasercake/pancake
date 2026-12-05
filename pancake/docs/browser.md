@@ -5,7 +5,8 @@ a recent browser with WebGPU available. Browser builds run on your device and
 keep your source photos and results on the computer.
 
 The browser uses the same [live stack controls](desktop.md#watch-a-stack-build)
-as the desktop app.
+as the desktop app. A draft composite appears when its pixels cover the viewer.
+If a draft is too small, the current image stays on screen while stacking continues.
 
 1. Click **Open files…**, choose **File → Open folder…**, or drop images or
    folders into the viewer. A folder drop imports supported images from its
@@ -21,9 +22,12 @@ as the desktop app.
    download the file. **Save view…** saves the viewer as a PNG. **Batch export…**
    downloads a ZIP containing the JPEG, 16-bit PNG, and 16-bit TIFF.
 
-Hover over a thumbnail for a temporary preview. The viewer returns to the
-previous image 100 ms after you move off the thumbnails. Click to keep a frame
-in the viewer. Ready thumbnails appear while the sharper preview loads.
+Hover over a thumbnail for a temporary preview, or click to keep that frame
+in the viewer. Each thumbnail's hit area extends to the midpoint of the
+padding beside it. The viewer returns to the previous image 100 ms after you
+move off the thumbnails. Previews cover the viewer in device pixels and keep
+smaller originals at their native resolution. Nearby frames load in advance
+when the worker is idle.
 
 Shift-click to select a range. Ctrl-click (Command-click on macOS) adds or
 removes one frame. To deselect a block, toggle off one end and Shift-click

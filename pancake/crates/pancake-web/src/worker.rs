@@ -18,9 +18,6 @@ use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 use web_sys::File;
 
-/// Longest edge for a display preview, independent of export size.
-const PREVIEW_EDGE: u32 = 2048;
-
 /// Longest edge for a source filmstrip tile.
 const THUMBNAIL_EDGE: u32 = 160;
 
@@ -241,17 +238,24 @@ impl BrowserImage {
         Ok(BrowserScene(scene))
     }
 
-    /// Build a separate bounded grayscale raster without preparing the wiggle scene.
+    /// Sample the depth grid at the result viewer's resolution.
     ///
     /// # Errors
     ///
     /// Returns an unavailable depth estimate or mismatched crop.
-    pub fn depth_preview(&self) -> Result<BrowserPreview, JsValue> {
+    pub fn depth_preview(&self, width: u32, height: u32) -> Result<BrowserPreview, JsValue> {
         let depth = self
             .result
             .depth()
             .ok_or_else(|| js_error("No depth estimate is available."))?;
-        let ([width, height], pixels) = depth.preview(self.bounds()).map_err(js_error)?;
+        let [width, height] = viewport_size(self.image(), [width, height]).map_err(js_error)?;
+        let [width, height] = [
+            usize::try_from(width).map_err(js_error)?,
+            usize::try_from(height).map_err(js_error)?,
+        ];
+        let pixels = depth
+            .preview_at(self.bounds(), [width, height])
+            .map_err(js_error)?;
         Ok(BrowserPreview {
             width,
             height,
@@ -264,8 +268,8 @@ impl BrowserImage {
     /// # Errors
     ///
     /// Returns invalid geometry, resampling or encoding errors.
-    pub fn preview(&self) -> Result<Vec<u8>, JsValue> {
-        preview_png(self.image(), PREVIEW_EDGE).map_err(js_error)
+    pub fn preview(&self, width: u32, height: u32) -> Result<Vec<u8>, JsValue> {
+        display_png(self.image(), [width, height]).map_err(js_error)
     }
 
     /// Retain the exact crop only after its preview can be displayed.
@@ -273,13 +277,13 @@ impl BrowserImage {
     /// # Errors
     ///
     /// Returns a crop, preview or encoding error.
-    pub fn crop(&mut self) -> Result<Vec<u8>, JsValue> {
+    pub fn crop(&mut self, width: u32, height: u32) -> Result<Vec<u8>, JsValue> {
         let image = self
             .result
             .manually_cropped()
             .map_err(js_error)?
             .ok_or_else(|| js_error("This result has no aligned margins to crop."))?;
-        let bytes = preview_png(&image, PREVIEW_EDGE).map_err(js_error)?;
+        let bytes = display_png(&image, [width, height]).map_err(js_error)?;
         self.manual = Some(image);
         Ok(bytes)
     }
@@ -378,16 +382,29 @@ impl BrowserPreview {
     clippy::future_not_send,
     reason = "The file and its promise are owned by this browser worker"
 )]
-pub async fn preview_file(file: File, thumbnail: bool) -> Result<BrowserPreview, JsValue> {
+pub async fn preview_file(
+    file: File,
+    thumbnail: bool,
+    width: u32,
+    height: u32,
+) -> Result<BrowserPreview, JsValue> {
     let frame = read_file(&file).await.map_err(js_error)?;
-    let edge = if thumbnail {
-        THUMBNAIL_EDGE
+    let bytes = if thumbnail {
+        let [width, height] = image_size(&frame).map_err(js_error)?;
+        let longest = width.max(height);
+        let edge = longest.min(THUMBNAIL_EDGE);
+        let fitted = [width, height].map(|side| {
+            side.saturating_mul(edge)
+                .checked_div(longest)
+                .unwrap_or(1)
+                .max(1)
+        });
+        preview_png(&frame, fitted)
     } else {
-        PREVIEW_EDGE
+        display_png(&frame, [width, height])
     };
-    let bytes = preview_png(&frame, edge).map_err(js_error)?;
     Ok(BrowserPreview {
-        bytes,
+        bytes: bytes.map_err(js_error)?,
         width: frame.width(),
         height: frame.height(),
     })
@@ -493,27 +510,65 @@ async fn read_file(file: &File) -> Result<RgbImage, String> {
     decode_bytes(&name, bytes)
 }
 
+/// Encode a photographic preview large enough to cover both physical viewport axes.
+///
+/// # Errors
+/// Returns invalid image geometry or an encoding error.
+fn display_png(frame: &RgbImage, viewport: [u32; 2]) -> Result<Vec<u8>, String> {
+    preview_png(frame, viewport_size(frame, viewport)?)
+}
+
+/// Convert nonempty decoded image dimensions to the resampler's representation.
+///
+/// # Errors
+/// Returns an unrepresentable dimension.
+fn image_size(frame: &RgbImage) -> Result<[u32; 2], String> {
+    let width = u32::try_from(frame.width()).map_err(|error| error.to_string())?;
+    let height = u32::try_from(frame.height()).map_err(|error| error.to_string())?;
+    Ok([width, height])
+}
+
+/// Preserve the aspect ratio while covering the viewport, capped at native size.
+///
+/// # Errors
+/// Returns an unrepresentable dimension.
+fn viewport_size(
+    frame: &RgbImage,
+    [view_width, view_height]: [u32; 2],
+) -> Result<[u32; 2], String> {
+    let [width, height] = image_size(frame)?;
+    let min_width = view_width.clamp(1, width);
+    let min_height = view_height.clamp(1, height);
+    let aspect = |axis: u32, required: u32, other: u32| {
+        u32::try_from(
+            u64::from(axis)
+                .saturating_mul(u64::from(required))
+                .div_ceil(u64::from(other)),
+        )
+        .map_err(|error| error.to_string())
+    };
+    Ok([
+        min_width.max(aspect(width, min_height, height)?),
+        min_height.max(aspect(height, min_width, width)?),
+    ])
+}
+
 /// Encode a bounded preview, preserving any embedded color profile.
 ///
 /// # Errors
 /// Returns invalid image geometry or an encoding error.
-fn preview_png(frame: &RgbImage, edge: u32) -> Result<Vec<u8>, String> {
-    let width = u32::try_from(frame.width()).map_err(|error| error.to_string())?;
-    let height = u32::try_from(frame.height()).map_err(|error| error.to_string())?;
-    let longest = width.max(height);
-    if longest <= edge {
+fn preview_png(
+    frame: &RgbImage,
+    [output_width, output_height]: [u32; 2],
+) -> Result<Vec<u8>, String> {
+    let [width, height] = image_size(frame)?;
+    if (width, height) == (output_width, output_height) {
         return encode_bytes(frame, ExportFormat::Png, BitDepth::Eight, 95);
     }
-    let fitted = |side: u32| {
-        side.saturating_mul(edge)
-            .checked_div(longest)
-            .unwrap_or(1)
-            .max(1)
-    };
     let pixels = ImageBuffer::<Rgb<f32>, _>::from_raw(width, height, frame.samples())
         .ok_or("invalid source preview geometry")?;
     let reduced =
-        image::imageops::resize(&pixels, fitted(width), fitted(height), FilterType::Triangle);
+        image::imageops::resize(&pixels, output_width, output_height, FilterType::Triangle);
     let preview_width = usize::try_from(reduced.width()).map_err(|error| error.to_string())?;
     let preview_height = usize::try_from(reduced.height()).map_err(|error| error.to_string())?;
     let mut preview = RgbImage::new(preview_width, preview_height, reduced.into_raw())?;

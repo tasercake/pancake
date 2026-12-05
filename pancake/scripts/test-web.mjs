@@ -612,10 +612,14 @@ test("the live stacking view holds an image and pins an original while progress 
             id("start").click();
             const request = requests.findLast(entry => entry.type === "stack");
             const geometry = { width: 192, height: 128, baseWidth: 192, baseHeight: 128, x: 0, y: 0 };
-            const send = (completed, red) => reply({
-                type: "live-preview", id: request.id, completed, previewWidth: 1, previewHeight: 1,
-                geometry, bytes: new Uint8Array([red, 0, 0, 255]),
-            });
+            const send = (completed, red) => {
+                const bytes = new Uint8Array(192 * 128 * 4);
+                bytes.set([red, 0, 0, 255]);
+                reply({
+                    type: "live-preview", id: request.id, completed, previewWidth: 192, previewHeight: 128,
+                    geometry, bytes,
+                });
+            };
             const current = () => id("live-image").getContext("2d").getImageData(0, 0, 1, 1).data[0];
             reply({ type: "progress", id: request.id, frame: 1, completed: 1, total: 2, stage: "Fuse" });
             const active = id("frame-list").querySelector('[data-active="true"]')?.dataset.frame;
@@ -681,12 +685,14 @@ test("the browser workspace preserves desktop inspection and session controls", 
     `);
     assert.equal(await evaluate('id("frame-count").textContent'), "2 frames");
     await evaluate(`
-        window.sample = fetch("./examples/focus-far.png").then(response => response.arrayBuffer());
+        const fixture = new OffscreenCanvas(960, 640);
+        fixture.getContext("2d").fillRect(0, 0, 960, 640);
+        window.sample = fixture.convertToBlob().then(blob => blob.arrayBuffer());
         window.picture = async (type, request, geometry) => reply({
             type, id: request.id, bytes: new Uint8Array(await sample), geometry,
         });
         window.geometry = { width: 960, height: 640, baseWidth: 960, baseHeight: 640, x: 0, y: 0, cropBytes: 0 };
-        picture("preview", requests.find(request => request.type === "preview"), geometry);
+        picture("preview", requests.findLast(request => request.type === "preview"), geometry);
     `);
     await evaluate('until(() => !id("zoom-actual").disabled)');
     await evaluate('id("zoom-actual").click()');
@@ -713,10 +719,11 @@ test("the browser workspace preserves desktop inspection and session controls", 
     assert.deepEqual(await evaluate('[...id("result-list").querySelectorAll("button")].map(button => button.textContent)'),
         ["Parfait", "Hybrid"]);
     await evaluate(`
-        window.effectReply = (request, channel) => reply({
-            type: "result-effect", id: request.id, width: 1, height: 1,
-            bytes: new Uint8Array([channel, channel, channel, 255]),
-        });
+        window.effectReply = (request, channel) => {
+            const bytes = new Uint8Array(geometry.width * geometry.height * 4);
+            bytes.set([channel, channel, channel, 255]);
+            reply({ type: "result-effect", id: request.id, width: geometry.width, height: geometry.height, bytes });
+        };
         id("result-view-depth").click();
         effectReply(requests.findLast(request => request.type === "result-effect"), 91);
     `);
@@ -865,7 +872,7 @@ test("the browser filmstrip selects and deselects frames with Shift, Ctrl, and C
     assert.deepEqual(failures, []);
 });
 
-test("the browser filmstrip paints ready thumbnails before full previews and restores after hover", { timeout: 20_000 }, async (t) => {
+test("the browser keeps thumbnails out of the viewer and restores after hover", { timeout: 20_000 }, async (t) => {
     const { evaluate, failures } = await openBrowser(t, filmstripWorker);
     await evaluate(filmstripFixtures);
     await evaluate(`
@@ -880,21 +887,18 @@ test("the browser filmstrip paints ready thumbnails before full previews and res
         && id("source-image").alt === "frame-${frame}.png"`;
     const hoverShows = (frame, width) => `id("hover-image") && !id("hover-image").hidden
         && id("hover-image").naturalWidth === ${width} && id("hover-image").alt === "frame-${frame}.png"`;
-    await evaluate(`Promise.race([
-        until(() => ${sourceShows(1, 16)}),
-        new Promise((_, reject) => setTimeout(() => reject(new Error("A ready thumbnail did not paint before the detailed reply.")), 3000)),
-    ])`);
-    await evaluate('publishPicture("preview", 0, 96, 64)');
-    assert.ok(await evaluate(sourceShows(1, 16)), "a stale reply cannot replace the clicked frame");
-    const width = await evaluate('id("source-image").style.width');
-    await evaluate('publishPicture("preview", 1, 96, 64)');
-    await evaluate(`until(() => ${sourceShows(1, 96)})`);
-    assert.equal(await evaluate('id("source-image").style.width'), width, "refinement keeps the native fit geometry");
+    assert.ok(await evaluate('id("source-image").hidden'), "a ready thumbnail cannot stand in for viewer pixels");
+    await evaluate('publishPicture("preview", 0, 960, 640)');
+    assert.ok(await evaluate('id("source-image").hidden'), "a stale reply cannot replace the clicked frame");
+    await evaluate('publishPicture("preview", 1, 960, 640)');
+    await evaluate(`until(() => ${sourceShows(1, 960)})`);
 
     await evaluate('movePointer(2, "pointerenter", "touch")');
-    assert.ok(await evaluate(sourceShows(1, 96)), "touch does not start a hover preview");
+    assert.ok(await evaluate(sourceShows(1, 960)), "touch does not start a hover preview");
     await evaluate('movePointer(2, "pointerenter")');
-    await evaluate(`until(() => ${hoverShows(2, 16)})`);
+    assert.ok(await evaluate(sourceShows(1, 960)), "hover keeps the committed view until an adequate raster arrives");
+    await evaluate('publishPicture("preview", 2, 960, 640)');
+    await evaluate(`until(() => ${hoverShows(2, 960)})`);
     assert.deepEqual(await evaluate("membership()"), [1], "hover leaves the committed frame selected");
     assert.equal(await evaluate(`
         (() => {
@@ -905,14 +909,13 @@ test("the browser filmstrip paints ready thumbnails before full previews and res
             return delay;
         })()
     `), 100, "pointer exit schedules Stackroom's exact grace period");
-    assert.ok(await evaluate(hoverShows(2, 16)), "the grace period retains the hover preview");
-    await evaluate(`until(() => ${sourceShows(1, 96)})`);
-    await evaluate('publishPicture("preview", 2, 96, 64)');
-    assert.ok(await evaluate(sourceShows(1, 96)), "a late hover response cannot replace the restored frame");
+    assert.ok(await evaluate(hoverShows(2, 960)), "the grace period retains the hover preview");
+    await evaluate(`until(() => ${sourceShows(1, 960)})`);
+    await evaluate('publishPicture("preview", 2, 960, 640)');
+    assert.ok(await evaluate(sourceShows(1, 960)), "a late hover response cannot replace the restored frame");
 
     await evaluate('movePointer(2, "pointerenter")');
-    await evaluate('publishPicture("preview", 2, 96, 64)');
-    await evaluate(`until(() => ${hoverShows(2, 96)})`);
+    await evaluate(`until(() => ${hoverShows(2, 960)})`);
     assert.equal(await evaluate(`
         (() => {
             const before = requests.filter(request => request.type === "preview").length;
@@ -920,7 +923,7 @@ test("the browser filmstrip paints ready thumbnails before full previews and res
             return requests.filter(request => request.type === "preview").length - before;
         })()
     `), 0, "clicking a hovered frame reuses the detailed preview");
-    await evaluate(`until(() => ${sourceShows(2, 96)})`);
+    await evaluate(`until(() => ${sourceShows(2, 960)})`);
     assert.deepEqual(failures, []);
 });
 
@@ -949,5 +952,123 @@ test("the browser filmstrip decodes thumbnails and detailed previews in the Wasm
         until(() => !id("source-image").hidden && id("source-image").naturalWidth === 480)
     `);
     assert.equal(await evaluate('id("source-image").alt'), "frame-1.png");
+    assert.deepEqual(failures, []);
+});
+
+test("the browser filmstrip assigns each half of its thumbnail padding to a tile", { timeout: 20_000 }, async (t) => {
+    const { evaluate, page, failures } = await openBrowser(t, filmstripWorker);
+    await evaluate(filmstripFixtures);
+    await evaluate("importFilmstrip(3)");
+    const hits = await evaluate(`
+        (() => {
+            const [left, right] = tiles().map(tile => tile.querySelector(".frame-photo").getBoundingClientRect());
+            const y = Math.floor(left.top + left.height / 2);
+            return [0.25, 0.75].map(fraction => {
+                const x = Math.round(left.right + (right.left - left.right) * fraction);
+                return { x, y, name: document.elementFromPoint(x, y)?.closest("button")?.title };
+            });
+        })()
+    `);
+    assert.deepEqual(hits.map(hit => hit.name), ["frame-0.png", "frame-1.png"]);
+    const { x, y } = hits[1];
+    await page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    assert.equal(await evaluate('requests.findLast(request => request.target === "hover")?.file.name'), "frame-1.png");
+    await page("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1, modifiers: 8 });
+    await page("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1, modifiers: 8 });
+    assert.deepEqual(await evaluate("membership()"), [0, 1], "padding clicks retain Shift selection");
+    assert.deepEqual(failures, []);
+});
+
+test("the Wasm worker fills both physical viewport axes without enlarging originals", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, failures } = await openBrowser(t);
+    await evaluate(filmstripFixtures);
+    await page("Emulation.setDeviceMetricsOverride", { width: 940, height: 740, deviceScaleFactor: 2, mobile: false });
+    await evaluate("importFilmstrip(3, 3600, 2400)");
+    const display = name => evaluate(`
+        (async () => {
+            const image = () => id(${JSON.stringify(name)});
+            await until(() => !image().hidden && image().naturalWidth > 0);
+            const panel = id("viewer").getBoundingClientRect();
+            return {
+                image: [image().naturalWidth, image().naturalHeight],
+                viewport: [Math.ceil(panel.width * devicePixelRatio), Math.ceil(panel.height * devicePixelRatio)],
+            };
+        })()
+    `);
+    const check = ({ image, viewport }) => {
+        assert.ok(image[0] >= viewport[0] && image[1] >= viewport[1], `${image.join("×")} undersizes ${viewport.join("×")}`);
+        assert.ok(image[0] <= 3600 && image[1] <= 2400, "preview pixels never exceed the native source");
+        assert.ok(Math.abs(image[0] / image[1] - 1.5) < 0.01, "preview preserves the source aspect ratio");
+    };
+    check(await display("source-image"));
+    await evaluate('movePointer(1, "pointerenter")');
+    check(await display("hover-image"));
+    await page("Emulation.setDeviceMetricsOverride", { width: 1280, height: 840, deviceScaleFactor: 2, mobile: false });
+    await evaluate(`
+        until(() => {
+            const image = id("hover-image");
+            const panel = id("viewer").getBoundingClientRect();
+            return !image.hidden && image.naturalWidth >= Math.ceil(panel.width * devicePixelRatio)
+                && image.naturalHeight >= Math.ceil(panel.height * devicePixelRatio);
+        })
+    `);
+    check(await display("hover-image"));
+    await evaluate('id("new").click(); importFilmstrip(1, 96, 64)');
+    assert.deepEqual((await display("source-image")).image, [96, 64], "a small original is decoded at its native size");
+    assert.deepEqual(failures, []);
+});
+
+test("a retained result is refreshed when display density outgrows its preview", { timeout: 20_000 }, async (t) => {
+    const { evaluate, page, failures } = await openBrowser(t, filmstripWorker);
+    await evaluate(filmstripFixtures);
+    await page("Emulation.setDeviceMetricsOverride", { width: 940, height: 740, deviceScaleFactor: 1, mobile: false });
+    await evaluate(`
+        (async () => {
+            await importFilmstrip(2);
+            id("start").click();
+            window.resultGeometry = { width: 3600, height: 2400, baseWidth: 3600, baseHeight: 2400, x: 0, y: 0 };
+            const result = requests.findLast(request => request.type === "stack").id;
+            const bytes = new Uint8Array(await (await png(960, 640)).arrayBuffer());
+            const { width, height } = document.querySelector("#viewer").getBoundingClientRect();
+            reply({ type: "result", id: result, bytes, geometry: resultGeometry, viewport: [Math.ceil(width), Math.ceil(height)] });
+        })()
+    `);
+    await evaluate('until(() => !id("result-image").hidden)');
+    await page("Emulation.setDeviceMetricsOverride", { width: 940, height: 740, deviceScaleFactor: 2, mobile: false });
+    // A device-scale-only CDP override does not dispatch a window resize.
+    await evaluate('window.dispatchEvent(new Event("resize"))');
+    await evaluate('until(() => requests.some(request => request.type === "result-preview"))');
+    assert.ok(await evaluate('id("result-image").hidden'), "the old result raster is hidden while it is too small");
+    await evaluate(`
+        (async () => {
+            const { type, id, result, viewport } = requests.findLast(request => request.type === "result-preview");
+            const bytes = new Uint8Array(await (await png(1800, 1200)).arrayBuffer());
+            reply({ type, id, result, viewport, bytes, geometry: resultGeometry });
+            await until(() => !window.id("result-image").hidden);
+        })()
+    `);
+    assert.equal(await evaluate('id("result-image").naturalWidth'), 1800);
+    assert.deepEqual(failures, []);
+});
+
+test("the browser keeps a source visible when a live stack frame is too small", { timeout: 20_000 }, async (t) => {
+    const { evaluate, failures } = await openBrowser(t, filmstripWorker);
+    await evaluate(filmstripFixtures);
+    await evaluate(`
+        (async () => {
+            await importFilmstrip(2);
+            await publishPicture("preview", 0, 960, 640);
+            await until(() => !id("source-image").hidden);
+            id("start").click();
+            const { id: job } = requests.findLast(request => request.type === "stack");
+            const geometry = { width: 3600, height: 2400, baseWidth: 3600, baseHeight: 2400, x: 0, y: 0 };
+            reply({
+                type: "live-preview", id: job, completed: 1, previewWidth: 1, previewHeight: 1,
+                geometry, bytes: new Uint8Array([42, 0, 0, 255]),
+            });
+        })()
+    `);
+    assert.ok(await evaluate('id("live-image").hidden && !id("source-image").hidden'));
+    assert.ok(await evaluate('requests.some(request => request.type === "live-preview-received")'));
     assert.deepEqual(failures, []);
 });
