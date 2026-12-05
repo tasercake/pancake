@@ -14,6 +14,14 @@ If you have no stack handy, save both sample frames ([near focus](../../assets/q
 
 ![Pancake Stacker workspace showing a finished Hybrid stack from the near and far sample frames](../../assets/quickstart/pancake-desktop.png)
 
+## Watch a stack build
+
+The viewer shows the live composite while the filmstrip marks the source being
+processed. **Preview through frame** tells you which frames the displayed image
+includes. Click **Hold preview** to freeze the image or click a thumbnail to pin
+that source. Use **Back to live** to catch up or open the finished result.
+**Pause** pauses processing at the next safe boundary.
+
 ## Inspect result depth and motion
 
 Select a result and use the buttons in the upper-right corner of the viewer.

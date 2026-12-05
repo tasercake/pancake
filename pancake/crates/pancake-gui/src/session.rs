@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use pancake::config::{AlignmentMode, BitDepth, DevicePreference, JobConfig, JobSettings, Method};
 use pancake::image_io::{RgbImage, decode, export};
-use pancake::job::{Generation, JobSnapshot, JobState, Options, StackResult, StackWorker};
+use pancake::job::{
+    Generation, JobSnapshot, JobState, LivePreview, Options, StackResult, StackWorker, Stage,
+};
 use pancake::registration::Bounds;
 use pancake::result_view::{DepthMap, Wiggle};
 use slint::{
@@ -42,6 +44,8 @@ struct Session {
     worker: StackWorker,
     /// Active worker generation until acknowledged or consumed.
     generation: Option<Generation>,
+    /// Live presentation can remain pinned after the numerical job finishes.
+    live: Option<LiveView>,
     /// Full-precision result ownership independent of any rendered preview.
     results: Vec<Retained>,
     /// Profile-local recently opened directories.
@@ -72,6 +76,80 @@ struct Session {
     wiggle: WiggleFrames,
     /// Previous render time and phase in turns for the live wiggle.
     orbit: Option<(Instant, f32)>,
+}
+
+/// The photographer's choice is independent of the worker lifecycle.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WatchMode {
+    /// Present the latest received composite.
+    Follow,
+    /// Keep the last displayed composite on the matte.
+    Hold,
+    /// Keep an explicitly selected original or retained result visible.
+    Inspect,
+}
+
+/// Workspace selection to restore after an aborted stack.
+#[derive(Clone, Copy, Debug)]
+enum PreviousView {
+    /// One of the originals.
+    Source(usize),
+    /// One of the completed results.
+    Result(usize),
+    /// The viewer had no selection.
+    Empty,
+}
+
+/// One replayable live view with at most one pending raster.
+#[derive(Debug)]
+struct LiveView {
+    /// Controls presentation independently of the active job.
+    mode: WatchMode,
+    /// Original selection, useful before the first blend or after a failure.
+    previous: PreviousView,
+    /// Most recently delivered display sample.
+    latest: Option<LivePreview>,
+    /// Caption belonging to the image currently painted.
+    shown: Option<String>,
+    /// Result ready to show when an inspection ends.
+    finished: Option<usize>,
+}
+
+impl LiveView {
+    /// Update the display geometry using the full canvas with a small raster.
+    ///
+    /// # Errors
+    /// Returns a raster, geometry, or native binding error.
+    fn show_latest(&mut self, window: &ComponentInstance) -> UiResult {
+        if let Some(preview) = &self.latest {
+            let picture = effect_image(preview.size, &preview.pixels)?;
+            window.set_property("live-picture", picture.into())?;
+            window.set_property("live-width", i32::try_from(preview.canvas.width())?.into())?;
+            window.set_property(
+                "live-height",
+                i32::try_from(preview.canvas.height())?.into(),
+            )?;
+            let caption = preview.caption();
+            window.set_property("live-caption", SharedString::from(caption.as_str()).into())?;
+            self.shown = Some(caption);
+        }
+        Ok(())
+    }
+
+    /// Bind the user's viewing choice independently of Pause or Stop.
+    ///
+    /// # Errors
+    /// Returns a native binding error.
+    fn set_mode(&mut self, window: &ComponentInstance, mode: WatchMode) -> UiResult {
+        self.mode = mode;
+        let name = match mode {
+            WatchMode::Follow => "follow",
+            WatchMode::Hold => "hold",
+            WatchMode::Inspect => "inspect",
+        };
+        window.set_property("live-mode", SharedString::from(name).into())?;
+        Ok(())
+    }
 }
 
 /// Immutable job delivery and optional same-sample crop.
@@ -299,26 +377,59 @@ impl Session {
     /// # Errors
     ///
     /// Returns a worker failure or an inability to present its result.
-    fn poll(&mut self, window: &ComponentInstance) -> UiResult {
-        self.consume_desktop_actions(window)?;
-        let Some(generation) = self.generation else {
+    fn stack_updated(&mut self, window: &ComponentInstance) -> UiResult {
+        let Some(update) = self.worker.take_update()? else {
             return Ok(());
         };
-        let snapshot = self.worker.snapshot()?.ok_or("Stack disappeared.")?;
-        if snapshot.generation != generation {
-            return Err("Stack generation changed unexpectedly.".into());
+        let snapshot = update.snapshot;
+        if self.generation != Some(snapshot.generation) {
+            return Ok(());
         }
         render_status(window, snapshot)?;
         if snapshot.state == JobState::Idle {
             self.settle(window)?;
-        } else if let Some(outcome) = self.worker.take_result(generation)? {
+            self.restore_live_view(window)?;
+        } else if let Some(outcome) = update.result {
             self.settle(window)?;
-            let index = self.retain(outcome?)?;
+            let index = match outcome
+                .map_err(Box::<dyn Error>::from)
+                .and_then(|result| self.retain(result))
+            {
+                Ok(index) => index,
+                Err(error) => {
+                    self.restore_live_view(window)?;
+                    window
+                        .set_property("stack-status", SharedString::from("Stack failed").into())?;
+                    return Err(error);
+                }
+            };
             self.refresh_lists(window)?;
-            self.show_result(window, index)?;
+            if let Some(live) = &mut self.live
+                && live.mode != WatchMode::Follow
+            {
+                live.finished = Some(index);
+                // The final result is retained. The held pixels can stay on screen.
+                live.latest = None;
+            } else {
+                self.clear_live_view(window)?;
+                self.show_result(window, index)?;
+            }
+            window.set_property("stack-status", SharedString::from("Stack complete").into())?;
             if !cfg!(debug_assertions) && self.sponsor.completed().unwrap_or(false) {
                 window.set_property("sponsor-opt-out", false.into())?;
                 window.set_property("sponsor-open", true.into())?;
+            }
+        } else if let Some(live) = &mut self.live {
+            if let Some(preview) = update.preview {
+                live.latest = Some(preview);
+                if live.mode == WatchMode::Follow {
+                    live.show_latest(window)?;
+                }
+            }
+            if live.mode == WatchMode::Follow
+                && let Some(frame) = snapshot.activity.frame
+            {
+                self.filmstrip.follow(frame)?;
             }
         }
         Ok(())
@@ -335,7 +446,60 @@ impl Session {
         window.set_property("can-pause", false.into())?;
         window.set_property("can-resume", false.into())?;
         window.set_property("can-cancel", false.into())?;
+        window.set_property("working-frame", (-1_i32).into())?;
         Ok(())
+    }
+
+    /// Preserve the last explicitly chosen source or retained result.
+    ///
+    /// # Errors
+    /// Returns an invalid selection binding.
+    fn previous_view(&self, window: &ComponentInstance) -> UiResult<PreviousView> {
+        if let Some(result) = self.selected {
+            return Ok(PreviousView::Result(result));
+        }
+        let index: i32 = value(window, "selected-source")?;
+        Ok(usize::try_from(index).map_or(PreviousView::Empty, PreviousView::Source))
+    }
+
+    /// Remove transient pixels when leaving the live viewer.
+    ///
+    /// # Errors
+    /// Returns a native view binding error.
+    fn clear_live_view(&mut self, window: &ComponentInstance) -> UiResult {
+        self.live = None;
+        window.set_property("live-mode", SharedString::default().into())?;
+        window.set_property("live-picture", Image::default().into())?;
+        window.set_property("live-width", 0_i32.into())?;
+        window.set_property("live-height", 0_i32.into())?;
+        Ok(())
+    }
+
+    /// Restore the prior image after a stop or failure.
+    ///
+    /// # Errors
+    /// Returns a source, result, or native view binding error.
+    fn restore_live_view(&mut self, window: &ComponentInstance) -> UiResult {
+        if let Some(previous) = self.live.as_ref().map(|live| live.previous) {
+            self.clear_live_view(window)?;
+            self.restore_previous(window, previous)?;
+        }
+        Ok(())
+    }
+
+    /// Use ordinary source and result rendering for a prior selection.
+    ///
+    /// # Errors
+    /// Returns a source, result, or native view binding error.
+    fn restore_previous(&mut self, window: &ComponentInstance, previous: PreviousView) -> UiResult {
+        match previous {
+            PreviousView::Source(index) => self.show_source(window, index, SelectionMode::Single),
+            PreviousView::Result(index) => self.show_result(window, index),
+            PreviousView::Empty => {
+                self.filmstrip.clear_view(window)?;
+                clear_image(window)
+            }
+        }
     }
 
     /// Consume any real dialog selection or menu action from the platform.
@@ -486,14 +650,26 @@ fn configure_image(window: &ComponentInstance, preview: &Preview) -> UiResult {
 /// Returns dynamic status/button binding errors.
 fn render_status(window: &ComponentInstance, snapshot: JobSnapshot) -> UiResult {
     let state = snapshot.state;
-    let suffix = if snapshot.cancel_acknowledged.is_some() {
-        " · Cancellation acknowledged"
+    let message = if matches!(state, JobState::Completed | JobState::Failed) {
+        "Finalizing stack…".to_owned()
     } else {
-        ""
+        snapshot.progress_label()
     };
-    let message = format!(
-        "{state:?} · {:?} · {} of {}{suffix}",
-        snapshot.stage, snapshot.completed, snapshot.total
+    let active = snapshot
+        .activity
+        .frame
+        .map(i32::try_from)
+        .transpose()?
+        .unwrap_or(-1_i32);
+    let group = snapshot
+        .activity
+        .slab
+        .map_or_else(String::new, |[number, total]| {
+            format!(" · Group {number} of {total}")
+        });
+    let count = format!(
+        "{} of {} blended{group}",
+        snapshot.completed, snapshot.total
     );
     let observed = serde_json::json!({
         "generation": format!("{:?}", snapshot.generation),
@@ -505,18 +681,30 @@ fn render_status(window: &ComponentInstance, snapshot: JobSnapshot) -> UiResult 
         "cancel_acknowledged": snapshot.cancel_acknowledged.is_some(),
     });
     window.set_property("stack-status", SharedString::from(message).into())?;
+    window.set_property("blend-count", SharedString::from(count).into())?;
+    window.set_property("frames-blended", i32::try_from(snapshot.completed)?.into())?;
+    window.set_property("frames-total", i32::try_from(snapshot.total)?.into())?;
+    window.set_property("working-frame", active.into())?;
     window.set_property(
         "stack-details",
         SharedString::from(observed.to_string()).into(),
     )?;
-    window.set_property("can-pause", (state == JobState::Running).into())?;
-    window.set_property("can-resume", (state == JobState::Paused).into())?;
+    let controllable = !snapshot.stop_requested && snapshot.stage != Stage::Publish;
+    window.set_property(
+        "can-pause",
+        (state == JobState::Running && controllable).into(),
+    )?;
+    window.set_property(
+        "can-resume",
+        (state == JobState::Paused && controllable).into(),
+    )?;
     window.set_property(
         "can-cancel",
-        matches!(
-            state,
-            JobState::Running | JobState::Pausing | JobState::Paused
-        )
+        (controllable
+            && matches!(
+                state,
+                JobState::Running | JobState::Pausing | JobState::Paused
+            ))
         .into(),
     )?;
     Ok(())
@@ -539,8 +727,9 @@ pub fn configure(
     options.preview_depth = true;
     let mut session = Session {
         sources: Sources::default(),
-        worker: StackWorker::new(options)?,
+        worker: stack_worker(window, options)?,
         generation: None,
+        live: None,
         results: Vec::new(),
         history: RecentFolders::open(profile)?,
         sponsor: sponsor::Prompt::new(profile, sponsor::PROMPT_ID),
@@ -582,6 +771,7 @@ pub fn configure(
         ("remove-selected-sources", remove_selected_sources),
         ("toggle-all-sources", toggle_all_sources),
         ("stack", start),
+        ("live-view-action", live_view_action),
         ("pause", pause),
         ("resume", resume),
         ("cancel", cancel),
@@ -605,6 +795,7 @@ pub fn configure(
     for &(name, action) in actions {
         register(window, &session, name, action)?;
     }
+    register_stack_updates(window, &session)?;
     register_filmstrip_events(window, &session)?;
     let wiggle_session = Rc::clone(&session);
     let wiggle_window = window.as_weak();
@@ -626,12 +817,45 @@ pub fn configure(
     timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
         panel::service_events();
         if let Some(window) = weak.upgrade()
-            && let Err(error) = session.borrow_mut().poll(&window)
+            && let Err(error) = session.borrow_mut().consume_desktop_actions(&window)
         {
             show_error(&window, &error.to_string());
         }
     });
     Ok(timer)
+}
+
+/// Wake the Slint owner only when the worker has fresh state or pixels.
+///
+/// # Errors
+/// Returns a thread startup error.
+fn stack_worker(window: &ComponentInstance, options: Options) -> Result<StackWorker, String> {
+    let weak = window.as_weak();
+    StackWorker::with_updates(options, move || {
+        drop(weak.upgrade_in_event_loop(|window| {
+            if let Err(error) = window.invoke("stack-updated", &[]) {
+                show_error(&window, &error.to_string());
+            }
+        }));
+    })
+}
+
+/// Keep stack delivery independent of native menu and panel outcomes.
+///
+/// # Errors
+/// Returns an invalid callback binding.
+fn register_stack_updates(window: &ComponentInstance, session: &Rc<RefCell<Session>>) -> UiResult {
+    let weak = window.as_weak();
+    let session = Rc::clone(session);
+    window.set_callback("stack-updated", move |_| {
+        if let Some(window) = weak.upgrade()
+            && let Err(error) = session.borrow_mut().stack_updated(&window)
+        {
+            show_error(&window, &error.to_string());
+        }
+        Value::Void
+    })?;
+    Ok(())
 }
 
 /// Route system window closes through the same dismissal and unsaved-work checks.
@@ -701,6 +925,7 @@ fn register_filmstrip_events(
         if let [Value::Number(index)] = args
             && let Some(window) = weak.upgrade()
             && let Ok(active) = session.try_borrow()
+            && active.live.is_none()
             && let Err(error) = i32::try_from(Value::Number(*index))
                 .map_err(|_| "Invalid hover position.".into())
                 .and_then(|index| active.filmstrip.hover(&window, index))
@@ -736,7 +961,25 @@ fn select_source(session: &mut Session, window: &ComponentInstance, args: &[Valu
         (false, true) => SelectionMode::Toggle,
         (false, false) => SelectionMode::Single,
     };
-    session.show_source(window, ordinal(Some(index))?, mode)
+    let index = ordinal(Some(index))?;
+    session.show_source(window, index, mode)?;
+    if let Some(live) = &mut session.live {
+        live.set_mode(window, WatchMode::Inspect)?;
+        let path = session
+            .sources
+            .paths()
+            .get(index)
+            .ok_or("Source no longer exists.")?;
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        window.set_property(
+            "live-caption",
+            SharedString::from(format!("Pinned · {name}")).into(),
+        )?;
+    }
+    Ok(())
 }
 
 /// Only an actual retained result ordinal can change the view.
@@ -745,7 +988,18 @@ fn select_source(session: &mut Session, window: &ComponentInstance, args: &[Valu
 ///
 /// Returns invalid index or view errors.
 fn select_result(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
-    session.show_result(window, ordinal(args.first())?)
+    let index = ordinal(args.first())?;
+    session.show_result(window, index)?;
+    if session.generation.is_none() {
+        session.clear_live_view(window)?;
+    } else if let Some(live) = &mut session.live {
+        live.set_mode(window, WatchMode::Inspect)?;
+        window.set_property(
+            "live-caption",
+            SharedString::from("Viewing retained result").into(),
+        )?;
+    }
+    Ok(())
 }
 
 /// Import paths selected with the native image picker.
@@ -923,12 +1177,68 @@ fn ordinal(argument: Option<&Value>) -> UiResult<usize> {
 /// Returns stack settings, inputs or worker errors.
 fn start(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
     let config = JobConfig::new(session.sources.paths(), None, settings(window)?)?;
+    if let Some(finished) = session.live.as_ref().and_then(|live| live.finished) {
+        session.clear_live_view(window)?;
+        session.show_result(window, finished)?;
+    }
+    let previous = session.previous_view(window)?;
     session.generation = Some(session.worker.start(config)?);
+    let mut live = LiveView {
+        mode: WatchMode::Follow,
+        previous,
+        latest: None,
+        shown: None,
+        finished: None,
+    };
+    live.set_mode(window, WatchMode::Follow)?;
+    session.live = Some(live);
+    session.filmstrip.hover(window, -1)?;
+    window.set_property("compare", false.into())?;
+    window.set_property(
+        "live-caption",
+        SharedString::from("Waiting for first preview").into(),
+    )?;
     if let Some(snapshot) = session.worker.snapshot()? {
         render_status(window, snapshot)?;
     }
     show_error(window, "");
     window.set_property("running", true.into())?;
+    Ok(())
+}
+
+/// Freeze the displayed image or catch up to the latest available result.
+///
+/// # Errors
+/// Returns a source, result, or native view binding error.
+fn live_view_action(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
+    let Some(live) = &mut session.live else {
+        return Ok(());
+    };
+    if let Some(result) = live.finished {
+        session.clear_live_view(window)?;
+        return session.show_result(window, result);
+    }
+    if live.mode == WatchMode::Follow {
+        if let Some(shown) = live.shown.clone() {
+            live.set_mode(window, WatchMode::Hold)?;
+            window.set_property(
+                "live-caption",
+                SharedString::from(format!("Held · {shown}")).into(),
+            )?;
+        }
+    } else {
+        live.set_mode(window, WatchMode::Follow)?;
+        if live.latest.is_some() {
+            live.show_latest(window)?;
+        } else {
+            window.set_property(
+                "live-caption",
+                SharedString::from("Waiting for first preview").into(),
+            )?;
+            let previous = live.previous;
+            session.restore_previous(window, previous)?;
+        }
+    }
     Ok(())
 }
 
@@ -1305,6 +1615,7 @@ fn apply_transition(
     session.sources = new_sources;
     session.selected = None;
     session.results.clear();
+    session.clear_live_view(window)?;
     session.previews.clear();
     session.retained_bytes = 0;
     session.reset_result_view(window, false)?;

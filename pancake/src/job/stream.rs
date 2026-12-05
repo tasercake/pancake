@@ -1,6 +1,11 @@
 //! Bounded streaming from ordered sources to one full-precision numerical result.
 
+use std::time::Duration;
+#[cfg(not(target_family = "wasm"))]
+use std::time::Instant;
 use std::{borrow::Cow, ops::Range};
+#[cfg(target_family = "wasm")]
+use web_time::Instant;
 
 use crate::config::{AlignmentMode, JobSettings, Method};
 use crate::fusion::advanced::{
@@ -13,7 +18,7 @@ use crate::result_view::{DepthEstimator, DepthMap};
 use crate::runtime::SelectedRuntime;
 
 use super::registration::{Alignment, SourceMap};
-use super::{JobControl, JobError, JobSnapshot, Stage};
+use super::{Activity, JobControl, JobError, JobSnapshot, JobState, LivePreview, Stage};
 
 #[cfg(test)]
 mod tests;
@@ -33,6 +38,63 @@ pub(super) struct Resources {
     pub(super) bytes: usize,
     /// Whether to retain a bounded relative depth result.
     pub(super) preview_depth: bool,
+}
+
+/// Send completed counters and sample a bounded composite when it can be shown.
+pub(super) struct Updates<'a, Progress> {
+    /// Existing frame-completion callback used by headless consumers.
+    progress: Progress,
+    /// Best-effort display subscriber for a graphical consumer.
+    preview: Option<&'a mut dyn FnMut(LivePreview)>,
+    /// Last published capture used to cap expensive readbacks.
+    last_capture: Option<Instant>,
+}
+
+impl<'a, Progress: FnMut(JobSnapshot)> Updates<'a, Progress> {
+    /// Keep preview readbacks entirely optional.
+    pub(super) const fn new(
+        progress: Progress,
+        preview: Option<&'a mut dyn FnMut(LivePreview)>,
+    ) -> Self {
+        Self {
+            progress,
+            preview,
+            last_capture: None,
+        }
+    }
+
+    /// Check the cadence only after a real blend with its source already released.
+    #[expect(
+        clippy::future_not_send,
+        reason = "The preview subscriber and device are owned by this job"
+    )]
+    async fn capture(&mut self, accumulator: &Accumulator, canvas: Bounds, snapshot: JobSnapshot) {
+        let Some(publish) = &mut self.preview else {
+            return;
+        };
+        if snapshot.state != JobState::Running
+            || snapshot.stop_requested
+            || snapshot.completed >= snapshot.total
+            || self
+                .last_capture
+                .is_some_and(|last| last.elapsed() < Duration::from_millis(250))
+        {
+            return;
+        }
+        match accumulator.preview().await {
+            Ok(Some(raster)) => {
+                self.last_capture = Some(Instant::now());
+                publish(LivePreview {
+                    snapshot,
+                    canvas,
+                    size: raster.size,
+                    pixels: raster.pixels,
+                });
+            }
+            Ok(None) => {}
+            Err(_) => self.preview = None,
+        }
+    }
 }
 
 /// Geometry, budget partitions, and derived parameters for a stack.
@@ -206,6 +268,107 @@ impl Accumulator {
             Self::Advanced(accumulator) => (*accumulator).finish_async().await,
         }
     }
+
+    /// Keep preview allocations within the drained accumulator's staging space.
+    ///
+    /// # Errors
+    /// Returns a reconstruction or device readback failure.
+    async fn preview(&self) -> Result<Option<crate::fusion::preview::PreviewRaster>, String> {
+        match self {
+            Self::Focus(accumulator) => accumulator.preview().await.map(Some),
+            Self::Advanced(accumulator) => accumulator.preview().await,
+        }
+    }
+}
+
+/// Stream the original frames and retain only shared output metadata.
+struct Originals<'a, Load> {
+    /// Ordered decoder and source count.
+    frames: &'a mut Frames<Load>,
+    /// Geometry and logical budget shared by registration and fusion.
+    plan: &'a Plan,
+    /// Safe boundaries and authoritative progress counters for this run.
+    control: &'a JobControl,
+    /// Selected runtime for registration.
+    device: &'a cubecl::Device,
+    /// The already decoded frame that established the canvas.
+    first: Option<RgbImage>,
+    /// Registration proxies and compact transform evidence.
+    alignment: Alignment,
+    /// Optional result depth accumulated alongside RGB.
+    depth: Option<DepthEstimator>,
+    /// Whether registration can share the original upload with fusion.
+    retain_input: bool,
+    /// A profile describes unconverted code values only if every source shares it.
+    common_profile: Option<Vec<u8>>,
+    /// Whether every original is a grayscale array.
+    grayscale_array: bool,
+}
+
+impl<Load: AsyncFnMut(usize) -> Result<RgbImage, String>> Originals<'_, Load> {
+    /// Accumulate one range, publishing only images with confirmed source counts.
+    ///
+    /// # Errors
+    /// Returns a cancelled, unreadable, or failed frame.
+    #[expect(
+        clippy::future_not_send,
+        reason = "The decoder and registration uploads stay on the job owner"
+    )]
+    async fn blend(
+        &mut self,
+        range: Range<usize>,
+        slab: Option<[usize; 2]>,
+        accumulator: &mut Accumulator,
+        updates: &mut Updates<'_, impl FnMut(JobSnapshot)>,
+    ) -> Result<(), JobError> {
+        for index in range {
+            self.control
+                .checkpoint_at_async(
+                    Stage::Decode,
+                    Some(Activity {
+                        frame: Some(index),
+                        slab,
+                    }),
+                )
+                .await?;
+            let image = if let Some(first) = self.first.take() {
+                first
+            } else {
+                (self.frames.load)(index).await?
+            };
+            if self.common_profile.as_deref() != image.icc_profile() {
+                self.common_profile = None;
+            }
+            self.grayscale_array &= image.is_grayscale_array();
+            let (pixels, resident) = self
+                .alignment
+                .normalize(
+                    self.device,
+                    index,
+                    image,
+                    self.plan.registration_bytes,
+                    self.control,
+                    self.retain_input,
+                )
+                .await?;
+            self.control.checkpoint_async(Stage::Fuse).await?;
+            if let Some(estimate) = &mut self.depth {
+                estimate.add_frame(index, &pixels)?;
+            }
+            accumulator.add_frame(pixels, resident).await?;
+            if index == self.control.snapshot()?.completed {
+                self.control.complete_frame()?;
+                let snapshot = self.control.snapshot()?;
+                (updates.progress)(snapshot);
+                if slab.is_none() {
+                    updates
+                        .capture(accumulator, self.plan.canvas, snapshot)
+                        .await;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Successful pure processing before external publication.
@@ -243,11 +406,11 @@ pub(super) async fn process(
     runtime: &SelectedRuntime,
     resources: Resources,
     control: &JobControl,
-    mut progress: impl FnMut(JobSnapshot),
+    mut updates: Updates<'_, impl FnMut(JobSnapshot)>,
 ) -> Result<Product, JobError> {
     let device = runtime.device();
     let plan = Plan::new(settings, frames.count, &first, resources)?;
-    let mut depth = resources
+    let depth = resources
         .preview_depth
         .then(|| DepthEstimator::new(plan.canvas, frames.count))
         .transpose()?;
@@ -255,7 +418,7 @@ pub(super) async fn process(
         settings.method,
         Method::Parfait | Method::Hybrid | Method::ExposureFusion | Method::WeightedAverage
     ) && settings.slab_size == 0;
-    let mut alignment = Alignment::new(
+    let alignment = Alignment::new(
         device,
         settings,
         frames,
@@ -265,82 +428,80 @@ pub(super) async fn process(
         control,
     )
     .await?;
-    let mut final_accumulator = if plan.slabs.len() > 1 {
-        control.checkpoint_async(Stage::Fuse).await?;
-        Some(Accumulator::new(device, &plan, settings.method)?)
-    } else {
-        None
+    control.checkpoint_async(Stage::Prepare).await?;
+    let mut final_accumulator = (plan.slabs.len() > 1)
+        .then(|| Accumulator::new(device, &plan, settings.method))
+        .transpose()?;
+    let mut originals = Originals {
+        frames,
+        plan: &plan,
+        control,
+        device,
+        common_profile: first.icc_profile().map(<[u8]>::to_vec),
+        first: Some(first),
+        alignment,
+        depth,
+        retain_input,
+        grayscale_array: true,
     };
-    // The stack combines code values directly. Only an identical profile on
-    // every source can describe the result without converting the inputs.
-    let mut common_profile = first.icc_profile().map(<[u8]>::to_vec);
-    let mut unused_first = Some(first);
-    let mut grayscale_array = true;
     let mut single_slab_result = None;
-    for slab in &plan.slabs {
-        control.checkpoint_async(Stage::Fuse).await?;
+    for (group, slab) in plan.slabs.iter().enumerate() {
+        let slab_progress =
+            (plan.slabs.len() > 1).then_some([group.saturating_add(1), plan.slabs.len()]);
+        let group_activity = Activity {
+            frame: None,
+            slab: slab_progress,
+        };
+        control
+            .checkpoint_at_async(Stage::Prepare, Some(group_activity))
+            .await?;
         let mut accumulator = Accumulator::new(device, &plan, settings.method)?;
-        for index in slab.clone() {
-            control.checkpoint_async(Stage::Decode).await?;
-            let image = if let Some(first) = unused_first.take() {
-                first
-            } else {
-                (frames.load)(index).await?
-            };
-            if common_profile.as_deref() != image.icc_profile() {
-                common_profile = None;
-            }
-            grayscale_array &= image.is_grayscale_array();
-            let (pixels, resident) = alignment
-                .normalize(
-                    device,
-                    index,
-                    image,
-                    plan.registration_bytes,
-                    control,
-                    retain_input,
-                )
-                .await?;
-            control.checkpoint_async(Stage::Fuse).await?;
-            if let Some(estimate) = &mut depth {
-                estimate.add_frame(index, &pixels)?;
-            }
-            accumulator.add_frame(pixels, resident).await?;
-            if index == control.snapshot()?.completed {
-                control.complete_frame()?;
-                progress(control.snapshot()?);
-            }
-        }
-        control.checkpoint_async(Stage::Fuse).await?;
+        originals
+            .blend(slab.clone(), slab_progress, &mut accumulator, &mut updates)
+            .await?;
+        let stage = if slab_progress.is_some() {
+            Stage::Fuse
+        } else {
+            Stage::Finalize
+        };
+        control
+            .checkpoint_at_async(stage, Some(group_activity))
+            .await?;
         let result = accumulator.finish().await?;
         if let Some(accumulator) = &mut final_accumulator {
             control.checkpoint_async(Stage::Fuse).await?;
             accumulator.add_frame(result, None).await?;
+            updates
+                .capture(accumulator, plan.canvas, control.snapshot()?)
+                .await;
         } else {
             single_slab_result = Some(result);
         }
     }
-    control.checkpoint_async(Stage::Fuse).await?;
+    control
+        .checkpoint_at_async(Stage::Finalize, Some(Activity::default()))
+        .await?;
     let samples = if let Some(accumulator) = final_accumulator {
         accumulator.finish().await?
     } else {
         single_slab_result.ok_or("stack produced no fusion result")?
     };
-    let depth = depth
+    let depth = originals
+        .depth
         .map(|estimate| estimate.finish(&samples))
         .transpose()?;
     let mut product = finish(
         device,
         &plan,
-        alignment.into_transforms(),
+        originals.alignment.into_transforms(),
         samples,
         depth,
         settings,
         control,
     )
     .await?;
-    product.image.set_icc_profile(common_profile);
-    if grayscale_array {
+    product.image.set_icc_profile(originals.common_profile);
+    if originals.grayscale_array {
         product.image.mark_grayscale_array();
     }
     Ok(product)
@@ -351,6 +512,13 @@ pub(super) async fn process(
 /// # Errors
 ///
 /// Returns invalid output or crop geometry and failed quality measurements.
+#[cfg_attr(
+    target_family = "wasm",
+    expect(
+        clippy::future_not_send,
+        reason = "The browser controller belongs to its Web Worker"
+    )
+)]
 async fn finish(
     device: &cubecl::Device,
     plan: &Plan,
@@ -378,7 +546,7 @@ async fn finish(
     };
     let image = RgbImage::new(crop.width(), crop.height(), samples)?;
     let quality = if settings.quality_report {
-        control.checkpoint_async(Stage::Fuse).await?;
+        control.checkpoint_async(Stage::Finalize).await?;
         Some(
             sharpness_async(
                 device,

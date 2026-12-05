@@ -7,13 +7,18 @@ const retained = new Map();
 let retainedBytes = 0;
 let active = null;
 let previewing = null;
+let sourceInspector = null;
 let effectScene = null;
 const previews = new Map();
 const thumbnails = new Map();
 
-const wasm = init().then(() => postMessage({ type: "version", version: app_version() }));
-const engine = wasm.then(() => BrowserStacker.open());
-engine.then(
+// Source inspection can decode on a separate worker while this one owns a stack.
+const sourceOnly = new URL(import.meta.url).searchParams.has("sources");
+const wasm = init().then(() => {
+    if (!sourceOnly) postMessage({ type: "version", version: app_version() });
+});
+const engine = sourceOnly ? null : wasm.then(() => BrowserStacker.open());
+engine?.then(
     (stacker) => postMessage({ type: "ready", maxBufferBytes: stacker.max_buffer_bytes }),
     (error) => postMessage({ type: "unavailable", message: diagnostic(error) }),
 );
@@ -21,6 +26,10 @@ engine.then(
 self.addEventListener("message", ({ data }) => {
     switch (data.type) {
         case "preview":
+            if (active) {
+                inspectSource(data);
+                break;
+            }
             if (previewing?.request.type === "preview" && previewing.request.id === data.id) {
                 previews.delete(data.target);
             } else {
@@ -30,6 +39,7 @@ self.addEventListener("message", ({ data }) => {
             break;
         case "drop-preview":
             previews.delete(data.target);
+            sourceInspector?.postMessage(data);
             break;
         case "thumbnail":
             thumbnails.set(data.id, data);
@@ -39,7 +49,13 @@ self.addEventListener("message", ({ data }) => {
             for (const id of data.ids) thumbnails.delete(id);
             break;
         case "stack":
-            if (!active) void stack(data);
+            if (engine && !active) void stack(data);
+            break;
+        case "live-preview-received":
+            if (active?.id === data.id) {
+                active.previewInFlight = false;
+                sendLatestPreview(active);
+            }
             break;
         case "pause":
         case "resume":
@@ -63,6 +79,8 @@ self.addEventListener("message", ({ data }) => {
             retainedBytes = 0;
             thumbnails.clear();
             previews.clear();
+            sourceInspector?.terminate();
+            sourceInspector = null;
             releaseEffect();
             break;
     }
@@ -74,6 +92,29 @@ function diagnostic(error) {
 
 function sendBytes(message, bytes) {
     postMessage({ ...message, bytes }, [bytes.buffer]);
+}
+
+function inspectSource(request) {
+    try {
+        if (!sourceInspector) {
+            sourceInspector = new Worker(new URL("./worker.js?sources", import.meta.url), { type: "module" });
+            sourceInspector.addEventListener("message", ({ data }) => {
+                if (data.type === "preview") sendBytes(data, data.bytes);
+                else if (data.type === "preview-error") postMessage(data);
+            });
+        }
+        sourceInspector.postMessage(request);
+    } catch (error) {
+        postMessage({ type: "preview-error", id: request.id, message: diagnostic(error) });
+    }
+}
+
+function sendLatestPreview(request) {
+    if (request.previewInFlight || !request.latestPreview) return;
+    const { bytes, ...info } = request.latestPreview;
+    request.latestPreview = null;
+    request.previewInFlight = true;
+    sendBytes({ ...info, type: "live-preview", id: request.id }, bytes);
 }
 
 function decodeNextPreview() {
@@ -137,7 +178,7 @@ async function control(action, request) {
 }
 
 async function stack({ id, files, settings }) {
-    const request = { id, task: null, cancelled: false, pauseRequested: false };
+    const request = { id, task: null, cancelled: false, pauseRequested: false, previewInFlight: false, latestPreview: null };
     active = request;
     try {
         await previewing?.done;
@@ -146,8 +187,11 @@ async function stack({ id, files, settings }) {
             postMessage({ type: "cancelled", id });
             return;
         }
-        request.task = stacker.start(files, JSON.stringify(settings), (completed, total, stage) => {
-            postMessage({ type: "progress", id, completed, total, stage });
+        request.task = stacker.start(files, JSON.stringify(settings), (status) => {
+            postMessage({ ...JSON.parse(status), type: "progress", id });
+        }, (info, bytes) => {
+            request.latestPreview = { ...JSON.parse(info), bytes };
+            sendLatestPreview(request);
         });
         if (request.pauseRequested) void control("pause", request);
         const image = await request.task.done;

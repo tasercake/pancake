@@ -5,6 +5,7 @@ pub mod advanced;
 
 mod buffers;
 mod focus;
+pub(crate) mod preview;
 mod resize;
 mod tensor;
 

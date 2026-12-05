@@ -1,13 +1,16 @@
 //! Safe Rust types at the browser worker boundary.
 
 use std::fmt::Display;
+use std::rc::Rc;
 use std::str::FromStr;
 
 use image::{ImageBuffer, Rgb, imageops::FilterType};
 use js_sys::{Array, Function, Promise, Uint8Array};
 use pancake::config::{BitDepth, DevicePreference, JobSettings};
 use pancake::image_io::{ExportFormat, MAX_ENCODED_BYTES, RgbImage, decode_bytes, encode_bytes};
-use pancake::job::{Generation, JobControl, JobSnapshot, StackResult, run_browser};
+use pancake::job::{
+    Generation, JobControl, JobSnapshot, LivePreview, StackResult, run_browser, run_browser_live,
+};
 use pancake::result_view::{DepthMap, Scene, Wiggle};
 use pancake::runtime::{SelectedRuntime, prepare_browser_runtime};
 use serde::Deserialize;
@@ -63,6 +66,7 @@ impl BrowserStacker {
         files: &Array,
         settings_json: &str,
         on_progress: Function,
+        on_preview: Option<Function>,
     ) -> Result<StackTask, JsValue> {
         let files = files
             .iter()
@@ -73,25 +77,54 @@ impl BrowserStacker {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let settings = WebSettings::parse(settings_json).map_err(js_error)?;
-        let control =
-            JobControl::new(Generation::from_counter(1), files.len()).map_err(js_error)?;
+        let generation = Generation::from_counter(1);
+        let control = if on_preview.is_some() {
+            let notify = on_progress.clone();
+            JobControl::observed(
+                generation,
+                files.len(),
+                Rc::new(move |snapshot| {
+                    notify_live_status(&notify, snapshot);
+                }),
+            )
+        } else {
+            JobControl::new(generation, files.len())
+        }
+        .map_err(js_error)?;
         let job_control = control.clone();
         let runtime = self.runtime.clone();
         let done = future_to_promise(async move {
-            let result = run_browser(
-                &settings,
-                files.len(),
-                &runtime,
-                &job_control,
-                async |index| {
-                    let file = files
-                        .get(index)
-                        .ok_or("source frame index is out of range")?;
-                    read_file(file).await
-                },
-                |snapshot| notify_progress(&on_progress, snapshot),
-            )
-            .await
+            let load = async |index: usize| {
+                let file = files
+                    .get(index)
+                    .ok_or("source frame index is out of range")?;
+                read_file(file).await
+            };
+            let result = if let Some(on_preview) = on_preview {
+                run_browser_live(
+                    &settings,
+                    files.len(),
+                    &runtime,
+                    &job_control,
+                    load,
+                    |preview| {
+                        notify_live_preview(&on_preview, &preview);
+                    },
+                )
+                .await
+            } else {
+                run_browser(
+                    &settings,
+                    files.len(),
+                    &runtime,
+                    &job_control,
+                    load,
+                    |snapshot| {
+                        notify_progress(&on_progress, snapshot);
+                    },
+                )
+                .await
+            }
             .map_err(js_error)?;
             Ok(BrowserImage {
                 result,
@@ -501,6 +534,44 @@ fn notify_progress(callback: &Function, snapshot: JobSnapshot) {
             &JsValue::from_str(&format!("{:?}", snapshot.stage)),
         ));
     }
+}
+
+/// Publish shared phase, acknowledgement and original coordinates.
+fn notify_live_status(callback: &Function, snapshot: JobSnapshot) {
+    let status = serde_json::json!({
+        "completed": snapshot.completed,
+        "total": snapshot.total,
+        "state": format!("{:?}", snapshot.state),
+        "stage": format!("{:?}", snapshot.stage),
+        "frame": snapshot.activity.frame,
+        "slab": snapshot.activity.slab,
+        "stopRequested": snapshot.stop_requested,
+        "label": snapshot.progress_label(),
+    });
+    drop(callback.call1(&JsValue::NULL, &JsValue::from_str(&status.to_string())));
+}
+
+/// Return bounded display pixels with full-canvas coordinates for the viewer.
+fn notify_live_preview(callback: &Function, preview: &LivePreview) {
+    let [width, height] = preview.size;
+    let canvas = preview.canvas;
+    let info = serde_json::json!({
+        "completed": preview.snapshot.completed,
+        "previewWidth": width,
+        "previewHeight": height,
+        "caption": preview.caption(),
+        "geometry": {
+            "width": canvas.width(), "height": canvas.height(),
+            "baseWidth": canvas.width(), "baseHeight": canvas.height(),
+            "x": canvas.x(), "y": canvas.y(),
+        },
+    });
+    let bytes = Uint8Array::from(preview.pixels.as_flattened());
+    drop(callback.call2(
+        &JsValue::NULL,
+        &JsValue::from_str(&info.to_string()),
+        &bytes,
+    ));
 }
 
 /// Convert a recoverable Rust diagnostic into a JavaScript error.

@@ -2,7 +2,11 @@
 
 use std::fmt::{self, Display};
 use std::future::Future;
-use std::sync::{Arc, Mutex, MutexGuard};
+#[cfg(target_family = "wasm")]
+use std::rc::Rc as SharedRef;
+#[cfg(not(target_family = "wasm"))]
+use std::sync::Arc as SharedRef;
+use std::sync::{Mutex, MutexGuard};
 #[cfg(target_family = "wasm")]
 use std::{
     future::poll_fn,
@@ -59,10 +63,21 @@ pub enum Stage {
     Register,
     /// Accumulating or finishing focus or exposure fusion.
     Fuse,
+    /// Collecting the finished raster, crop and diagnostics.
+    Finalize,
     /// Preparing the encoded result in a temporary file.
     Encode,
     /// Publishing a result that has passed the final cancellation boundary.
     Publish,
+}
+
+/// Position of the currently admitted operation in the input stream.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Activity {
+    /// Zero-based original index when processing a source.
+    pub frame: Option<usize>,
+    /// One-based group number and total when processing overlapping groups.
+    pub slab: Option<[usize; 2]>,
 }
 
 /// Observable progress and acknowledged lifecycle timestamps for one job.
@@ -74,6 +89,8 @@ pub struct JobSnapshot {
     pub state: JobState,
     /// Stage last admitted for submission.
     pub stage: Stage,
+    /// Current source and group, if this stage has one.
+    pub activity: Activity,
     /// Number of original frames successfully accumulated.
     pub completed: usize,
     /// Total original inputs requested.
@@ -82,6 +99,62 @@ pub struct JobSnapshot {
     pub pause_acknowledged: Option<Instant>,
     /// Instant at which cancellation stopped further submissions.
     pub cancel_acknowledged: Option<Instant>,
+    /// Stop was requested, even if the worker is still draining a batch.
+    pub stop_requested: bool,
+}
+
+impl JobSnapshot {
+    /// Describe the actual active operation for graphical frontends.
+    #[must_use]
+    pub fn progress_label(self) -> String {
+        if self.stop_requested
+            && matches!(
+                self.state,
+                JobState::Running | JobState::Pausing | JobState::Paused | JobState::Cancelling
+            )
+        {
+            return "Stopping…".to_owned();
+        }
+        let state_label = match self.state {
+            JobState::Running => None,
+            JobState::Pausing => Some("Pausing…"),
+            JobState::Paused => Some("Paused"),
+            JobState::Cancelling => Some("Stopping…"),
+            JobState::Completed => Some("Stack complete"),
+            JobState::Failed => Some("Stack failed"),
+            JobState::Idle => Some("Stack cancelled"),
+        };
+        if let Some(label) = state_label {
+            return label.to_owned();
+        }
+        let action = match self.stage {
+            Stage::Decode => "Reading",
+            Stage::Register => "Aligning",
+            Stage::Fuse => "Blending",
+            Stage::Prepare => "Preparing stack…",
+            Stage::Finalize | Stage::Encode | Stage::Publish => "Finalizing stack…",
+        };
+        if let Some(frame) = self.activity.frame {
+            return format!(
+                "{action} frame {} of {}",
+                frame.saturating_add(1),
+                self.total
+            );
+        }
+        match (self.stage, self.activity.slab) {
+            (Stage::Fuse, Some([group, total])) => format!("Merging group {group} of {total}"),
+            (Stage::Fuse, None) => "Finalizing stack…".to_owned(),
+            _ => action.to_owned(),
+        }
+    }
+
+    /// Change the stage while preserving implicit checkpoints within one frame.
+    const fn admit(&mut self, stage: Stage, activity: Option<Activity>) {
+        self.stage = stage;
+        if let Some(activity) = activity {
+            self.activity = activity;
+        }
+    }
 }
 
 /// Reason a worker cannot submit through a lifecycle boundary.
@@ -115,8 +188,6 @@ struct State {
     snapshot: JobSnapshot,
     /// Whether one executor has acquired this one-use job controller.
     claimed: bool,
-    /// Cancellation is requested separately from worker acknowledgement.
-    cancel_requested: bool,
     /// The result crossed the final safe boundary and may now be published.
     committed: bool,
     /// Browser execution suspended at an acknowledged pause boundary.
@@ -130,7 +201,7 @@ struct State {
 impl State {
     /// Whether there can be new user requests while this state is active.
     const fn controllable(&self) -> bool {
-        !self.cancel_requested
+        !self.snapshot.stop_requested
             && !self.committed
             && matches!(
                 self.snapshot.state,
@@ -140,23 +211,38 @@ impl State {
 }
 
 /// State and notification for the UI controller and the job worker.
-#[derive(Debug)]
 struct Shared {
     /// Protects both requests and worker acknowledgements.
     state: Mutex<State>,
     /// Wakes a paused worker after resume or cancellation.
     #[cfg(not(target_family = "wasm"))]
     changed: Condvar,
+    /// A frontend can subscribe before starting the one-use controller.
+    observer: Option<SnapshotObserver>,
 }
+
+/// Nonblocking progress callback invoked after a synchronized state change.
+#[cfg(not(target_family = "wasm"))]
+pub type SnapshotObserver = SharedRef<dyn Fn(JobSnapshot) + Send + Sync>;
+/// Worker-local progress callback invoked after a synchronized state change.
+#[cfg(target_family = "wasm")]
+pub type SnapshotObserver = SharedRef<dyn Fn(JobSnapshot)>;
 
 /// A single-use, shareable controller for a stack job.
 ///
 /// The worker calls a checkpoint only with its previous bounded batch drained.
 /// The requester sends control updates without waiting for work to finish.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct JobControl {
     /// One shared state owned by this generation only.
-    shared: Arc<Shared>,
+    shared: SharedRef<Shared>,
+}
+
+impl fmt::Debug for JobControl {
+    /// Keep internal synchronization and callbacks out of debug output.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("JobControl").finish_non_exhaustive()
+    }
 }
 
 impl JobControl {
@@ -166,23 +252,49 @@ impl JobControl {
     ///
     /// Rejects requests without inputs.
     pub fn new(generation: Generation, total: usize) -> Result<Self, String> {
+        Self::create(generation, total, None)
+    }
+
+    /// Create a controller that publishes state changes to an owning frontend.
+    ///
+    /// # Errors
+    ///
+    /// Rejects requests without inputs.
+    pub fn observed(
+        generation: Generation,
+        total: usize,
+        observer: SnapshotObserver,
+    ) -> Result<Self, String> {
+        Self::create(generation, total, Some(observer))
+    }
+
+    /// Allocate the shared state before either frontend can schedule work.
+    ///
+    /// # Errors
+    /// Rejects requests without inputs.
+    fn create(
+        generation: Generation,
+        total: usize,
+        observer: Option<SnapshotObserver>,
+    ) -> Result<Self, String> {
         if total == 0 {
             return Err("stack job requires an input count".to_owned());
         }
         Ok(Self {
-            shared: Arc::new(Shared {
+            shared: SharedRef::new(Shared {
                 state: Mutex::new(State {
                     snapshot: JobSnapshot {
                         generation,
                         state: JobState::Running,
                         stage: Stage::Prepare,
+                        activity: Activity::default(),
                         completed: 0,
                         total,
                         pause_acknowledged: None,
                         cancel_acknowledged: None,
+                        stop_requested: false,
                     },
                     claimed: false,
-                    cancel_requested: false,
                     committed: false,
                     #[cfg(target_family = "wasm")]
                     execution: None,
@@ -191,8 +303,16 @@ impl JobControl {
                 }),
                 #[cfg(not(target_family = "wasm"))]
                 changed: Condvar::new(),
+                observer,
             }),
         })
+    }
+
+    /// Publish a copied snapshot after the lifecycle lock is released.
+    fn publish(&self, snapshot: JobSnapshot) {
+        if let Some(observer) = &self.shared.observer {
+            observer(snapshot);
+        }
     }
 
     /// Admit exactly one executor for the original request count.
@@ -234,7 +354,9 @@ impl JobControl {
         }
         state.snapshot.state = JobState::Pausing;
         state.snapshot.pause_acknowledged = None;
+        let snapshot = state.snapshot;
         drop(state);
+        self.publish(snapshot);
         Ok(true)
     }
 
@@ -249,6 +371,7 @@ impl JobControl {
             return Ok(false);
         }
         state.snapshot.state = JobState::Running;
+        let snapshot = state.snapshot;
         #[cfg(target_family = "wasm")]
         let execution = state.execution.take();
         drop(state);
@@ -256,6 +379,7 @@ impl JobControl {
         self.shared.changed.notify_all();
         #[cfg(target_family = "wasm")]
         wake(execution);
+        self.publish(snapshot);
         Ok(true)
     }
 
@@ -269,7 +393,8 @@ impl JobControl {
         if !state.controllable() {
             return Ok(false);
         }
-        state.cancel_requested = true;
+        state.snapshot.stop_requested = true;
+        let snapshot = state.snapshot;
         #[cfg(target_family = "wasm")]
         let (execution, observer) = (state.execution.take(), state.pause_observer.take());
         drop(state);
@@ -280,6 +405,7 @@ impl JobControl {
             wake(execution);
             wake(observer);
         }
+        self.publish(snapshot);
         Ok(true)
     }
 
@@ -293,42 +419,92 @@ impl JobControl {
     /// Reports cancellation, a closed job or a synchronization failure.
     #[cfg(not(target_family = "wasm"))]
     pub fn checkpoint(&self, stage: Stage) -> Result<(), Stop> {
+        self.checkpoint_position(stage, None)
+    }
+
+    /// Admit a native stage and replace any explicit source position.
+    ///
+    /// # Errors
+    /// Returns a cancellation, terminal state, or synchronization error.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn checkpoint_position(
+        &self,
+        stage: Stage,
+        activity: Option<Activity>,
+    ) -> Result<(), Stop> {
         let mut locked = self.admit()?;
-        locked.snapshot.stage = stage;
+        let before = locked.snapshot;
+        locked.snapshot.admit(stage, activity);
+        let snapshot = locked.snapshot;
         drop(locked);
+        if snapshot != before {
+            self.publish(snapshot);
+        }
         Ok(())
     }
 
-    /// Admit a stage from the asynchronous shared compute stream.
-    ///
-    /// Native execution uses the existing cooperative thread wait.
-    #[cfg(not(target_family = "wasm"))]
+    /// Continue a source's stage from the asynchronous shared compute stream.
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(
+            clippy::future_not_send,
+            reason = "The browser observer belongs to the Web Worker"
+        )
+    )]
     pub(super) fn checkpoint_async(&self, stage: Stage) -> impl Future<Output = Result<(), Stop>> {
-        std::future::ready(self.checkpoint(stage))
+        self.checkpoint_at_async(stage, None)
+    }
+
+    /// Admit a native stage, blocking only at the worker's cooperative pause.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn checkpoint_at_async(
+        &self,
+        stage: Stage,
+        activity: Option<Activity>,
+    ) -> impl Future<Output = Result<(), Stop>> {
+        std::future::ready(self.checkpoint_position(stage, activity))
     }
 
     /// Admit a browser stage, yielding the worker event loop while paused.
     ///
     /// A stop or resume wakes the suspended operation without a timer.
     #[cfg(target_family = "wasm")]
-    pub(super) fn checkpoint_async(&self, stage: Stage) -> impl Future<Output = Result<(), Stop>> {
+    #[expect(
+        clippy::future_not_send,
+        reason = "The browser observer belongs to the Web Worker"
+    )]
+    pub(super) fn checkpoint_at_async(
+        &self,
+        stage: Stage,
+        activity: Option<Activity>,
+    ) -> impl Future<Output = Result<(), Stop>> {
         poll_fn(move |context| {
             let mut locked = self.shared.state.lock().map_err(|_| Stop::InvalidState)?;
-            if Self::running(&mut locked)? {
-                locked.snapshot.stage = stage;
-                return Poll::Ready(Ok(()));
-            }
-            let observer = if locked.snapshot.state == JobState::Pausing {
-                locked.snapshot.state = JobState::Paused;
-                locked.snapshot.pause_acknowledged = Some(Instant::now());
-                locked.pause_observer.take()
-            } else {
-                None
+            let before = locked.snapshot;
+            let mut observer = None;
+            let result = match Self::running(&mut locked) {
+                Ok(true) => {
+                    locked.snapshot.admit(stage, activity);
+                    Poll::Ready(Ok(()))
+                }
+                Ok(false) => {
+                    if locked.snapshot.state == JobState::Pausing {
+                        locked.snapshot.state = JobState::Paused;
+                        locked.snapshot.pause_acknowledged = Some(Instant::now());
+                        observer = locked.pause_observer.take();
+                    }
+                    locked.execution = Some(context.waker().clone());
+                    Poll::Pending
+                }
+                Err(error) => Poll::Ready(Err(error)),
             };
-            locked.execution = Some(context.waker().clone());
+            let snapshot = locked.snapshot;
             drop(locked);
+            if snapshot != before {
+                self.publish(snapshot);
+            }
             wake(observer);
-            Poll::Pending
+            result
         })
     }
 
@@ -341,12 +517,16 @@ impl JobControl {
     ///
     /// Returns a poisoned lifecycle lock error.
     #[cfg(target_family = "wasm")]
+    #[expect(
+        clippy::future_not_send,
+        reason = "The browser controller belongs to the Web Worker"
+    )]
     pub fn pause_acknowledgement(&self) -> impl Future<Output = Result<bool, String>> {
         poll_fn(|context| {
             let mut state = self.lock()?;
-            if state.cancel_requested || state.snapshot.state != JobState::Pausing {
+            if state.snapshot.stop_requested || state.snapshot.state != JobState::Pausing {
                 return Poll::Ready(Ok(
-                    !state.cancel_requested && state.snapshot.state == JobState::Paused
+                    !state.snapshot.stop_requested && state.snapshot.state == JobState::Paused
                 ));
             }
             state.pause_observer = Some(context.waker().clone());
@@ -371,7 +551,9 @@ impl JobControl {
             .checked_add(1)
             .filter(|&completed| completed <= state.snapshot.total)
             .ok_or("completed frames exceed the stack total")?;
+        let snapshot = state.snapshot;
         drop(state);
+        self.publish(snapshot);
         Ok(())
     }
 
@@ -389,9 +571,13 @@ impl JobControl {
         if state.snapshot.completed != state.snapshot.total {
             return Err(Stop::InvalidState);
         }
-        state.snapshot.stage = Stage::Publish;
+        state
+            .snapshot
+            .admit(Stage::Publish, Some(Activity::default()));
         state.committed = true;
+        let snapshot = state.snapshot;
         drop(state);
+        self.publish(snapshot);
         Ok(())
     }
 
@@ -418,7 +604,9 @@ impl JobControl {
         }
         #[cfg(target_family = "wasm")]
         let observer = state.pause_observer.take();
+        let snapshot = state.snapshot;
         drop(state);
+        self.publish(snapshot);
         #[cfg(target_family = "wasm")]
         wake(observer);
         Ok(())
@@ -435,7 +623,9 @@ impl JobControl {
             return Err("stack cancellation has not been acknowledged".to_owned());
         }
         state.snapshot.state = JobState::Idle;
+        let snapshot = state.snapshot;
         drop(state);
+        self.publish(snapshot);
         Ok(())
     }
 
@@ -459,21 +649,48 @@ impl JobControl {
     fn admit(&self) -> Result<MutexGuard<'_, State>, Stop> {
         let mut state = self.shared.state.lock().map_err(|_| Stop::InvalidState)?;
         #[cfg(target_family = "wasm")]
-        if !Self::running(&mut state)? {
-            return Err(Stop::InvalidState);
+        {
+            let before = state.snapshot;
+            let running = Self::running(&mut state);
+            if !matches!(running, Ok(true)) {
+                let snapshot = state.snapshot;
+                drop(state);
+                if snapshot != before {
+                    self.publish(snapshot);
+                }
+                return Err(running.err().unwrap_or(Stop::InvalidState));
+            }
         }
         #[cfg(not(target_family = "wasm"))]
-        while !Self::running(&mut state)? {
-            if state.snapshot.state == JobState::Pausing {
-                state.snapshot.state = JobState::Paused;
-                state.snapshot.pause_acknowledged = Some(Instant::now());
-                self.shared.changed.notify_all();
+        loop {
+            let before = state.snapshot;
+            match Self::running(&mut state) {
+                Ok(true) => break,
+                Ok(false) if state.snapshot.state == JobState::Pausing => {
+                    state.snapshot.state = JobState::Paused;
+                    state.snapshot.pause_acknowledged = Some(Instant::now());
+                    let snapshot = state.snapshot;
+                    self.shared.changed.notify_all();
+                    drop(state);
+                    self.publish(snapshot);
+                    state = self.shared.state.lock().map_err(|_| Stop::InvalidState)?;
+                }
+                Ok(false) => {
+                    state = self
+                        .shared
+                        .changed
+                        .wait(state)
+                        .map_err(|_| Stop::InvalidState)?;
+                }
+                Err(error) => {
+                    let snapshot = state.snapshot;
+                    drop(state);
+                    if snapshot != before {
+                        self.publish(snapshot);
+                    }
+                    return Err(error);
+                }
             }
-            state = self
-                .shared
-                .changed
-                .wait(state)
-                .map_err(|_| Stop::InvalidState)?;
         }
         Ok(state)
     }
@@ -491,7 +708,7 @@ impl JobControl {
         if state.committed {
             return Err(Stop::Closed);
         }
-        if state.cancel_requested {
+        if state.snapshot.stop_requested {
             state.snapshot.state = JobState::Cancelling;
             state.snapshot.cancel_acknowledged = Some(Instant::now());
             return Err(Stop::Cancelled);

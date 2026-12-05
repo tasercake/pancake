@@ -5,8 +5,8 @@ use crate::image_io::RgbImage;
 use crate::runtime::SelectedRuntime;
 
 use super::{
-    JobControl, JobError, JobSnapshot, StackResult, Stage, settle,
-    stream::{self, Frames},
+    Activity, JobControl, JobError, JobSnapshot, LivePreview, StackResult, Stage, settle,
+    stream::{self, Frames, Updates},
 };
 
 /// Keep the stack's checked working set within the Wasm address space.
@@ -30,8 +30,56 @@ pub async fn run_browser(
     count: usize,
     runtime: &SelectedRuntime,
     control: &JobControl,
-    mut load: impl AsyncFnMut(usize) -> Result<RgbImage, String>,
+    load: impl AsyncFnMut(usize) -> Result<RgbImage, String>,
     progress: impl FnMut(JobSnapshot),
+) -> Result<StackResult, JobError> {
+    execute(
+        settings,
+        count,
+        runtime,
+        control,
+        load,
+        Updates::new(progress, None),
+    )
+    .await
+}
+
+/// Run the browser job with a bounded live composite subscriber.
+///
+/// # Errors
+///
+/// Returns invalid settings, cancellation, file, memory, or compute errors.
+#[expect(
+    clippy::future_not_send,
+    reason = "The browser owns the preview callback on its worker"
+)]
+pub async fn run_browser_live(
+    settings: &JobSettings,
+    count: usize,
+    runtime: &SelectedRuntime,
+    control: &JobControl,
+    load: impl AsyncFnMut(usize) -> Result<RgbImage, String>,
+    mut preview: impl FnMut(LivePreview),
+) -> Result<StackResult, JobError> {
+    let updates = Updates::new(|_| {}, Some(&mut preview));
+    execute(settings, count, runtime, control, load, updates).await
+}
+
+/// Execute on the owning Web Worker with the chosen output callbacks.
+///
+/// # Errors
+/// Returns a validation, job control, decoding, or runtime error.
+#[expect(
+    clippy::future_not_send,
+    reason = "The browser input and updates are worker-local"
+)]
+async fn execute(
+    settings: &JobSettings,
+    count: usize,
+    runtime: &SelectedRuntime,
+    control: &JobControl,
+    mut load: impl AsyncFnMut(usize) -> Result<RgbImage, String>,
+    updates: Updates<'_, impl FnMut(JobSnapshot)>,
 ) -> Result<StackResult, JobError> {
     settings.validate()?;
     if settings.device == DevicePreference::Cpu || settings.gpu_id.is_some() {
@@ -59,12 +107,12 @@ pub async fn run_browser(
                 Ok(image)
             },
         };
-        control.checkpoint_async(Stage::Decode).await?;
+        control.checkpoint_at_async(Stage::Decode, Some(Activity { frame: Some(0), slab: None })).await?;
         let first = (frames.load)(0).await?;
         let resources = stream::Resources { bytes: WORKING_BYTES, preview_depth: true };
-        let product = stream::process(settings, &mut frames, first, runtime, resources, control, progress).await?;
+        let product = stream::process(settings, &mut frames, first, runtime, resources, control, updates).await?;
         runtime.synchronize_async().await.map_err(|error| error.to_string())?;
-        control.checkpoint_async(Stage::Fuse).await?;
+        control.checkpoint_async(Stage::Finalize).await?;
         control.commit()?;
         Ok(StackResult {
             image: product.image,

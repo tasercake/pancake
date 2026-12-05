@@ -193,6 +193,20 @@ impl FocusAccumulator {
         let state = self.state?.ok_or("focus accumulator has no frames")?;
         read_image(&state.client, state.image, self.shape.samples).await
     }
+
+    /// Sample the last successfully blended image at a drained frame boundary.
+    ///
+    /// # Errors
+    /// Returns an empty accumulator or a failed device readback.
+    pub(crate) async fn preview(&self) -> Result<super::preview::PreviewRaster, String> {
+        let state = self
+            .state
+            .as_ref()
+            .map_err(Clone::clone)?
+            .as_ref()
+            .ok_or("focus accumulator has no frames")?;
+        super::preview::capture(&state.client, &state.image, self.shape, 1).await
+    }
 }
 
 impl FocusState {

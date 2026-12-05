@@ -250,15 +250,25 @@ test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeou
                 const settings = id("settings");
                 settings.elements.method.value = ${JSON.stringify(method)};
                 settings.elements.alignment.value = ${JSON.stringify(alignment)};
-                id("start").click();
-                await until(() => id("cancel").hidden);
+                let sawLiveComposite = false;
+                const observer = new MutationObserver(() => {
+                    if (!id("live-image").hidden && id("live-image").width > 0) sawLiveComposite = true;
+                });
+                observer.observe(id("live-image"), { attributes: true });
+                try {
+                    id("start").click();
+                    await until(() => id("cancel").hidden);
+                } finally {
+                    observer.disconnect();
+                }
                 const status = id("status").textContent;
-                if (!status.startsWith("Completed")) throw new Error(id("error").textContent || status);
+                if (status !== "Stack complete") throw new Error(id("error").textContent || status);
                 await id("result-image").decode();
-                return [id("result-image").naturalWidth, id("result-image").naturalHeight];
+                return [id("result-image").naturalWidth, id("result-image").naturalHeight, sawLiveComposite];
             })()
         `);
         assert.ok(value[0] > 0 && value[1] > 0, "visible completed preview");
+        assert.ok(value[2], "the real worker pushed an intermediate composite");
         return value;
     }
 
@@ -352,12 +362,12 @@ test("Pancake stacks and exports locally on a hardware WebGPU adapter", { timeou
     }
 
     await evaluate('id("start").click(); id("pause").click(); until(() => !id("resume").disabled)');
-    assert.match(await evaluate('id("status").textContent'), /^Paused · /);
+    assert.equal(await evaluate('id("status").textContent'), "Paused");
     await evaluate('id("resume").click(); until(() => id("job-controls").hidden)');
-    assert.match(await evaluate('id("status").textContent'), /^Completed · /);
+    assert.equal(await evaluate('id("status").textContent'), "Stack complete");
     await evaluate('id("start").click(); id("pause").click(); until(() => !id("resume").disabled)');
     await evaluate('id("cancel").click(); until(() => id("job-controls").hidden)');
-    assert.equal(await evaluate('id("status").textContent'), "Stack cancelled.");
+    assert.equal(await evaluate('id("status").textContent'), "Stack cancelled");
     await stack("parfait");
 
     await evaluate('id("result-list").querySelector("button").click()');
@@ -577,6 +587,58 @@ test("the sponsor prompt counts successful stacks and remembers an opt-out acros
     await reload();
     for (let i = 0; i < 5; i++) await finish();
     assert.equal(await evaluate(showing), false);
+    assert.deepEqual(failures, []);
+});
+
+test("the live stacking view holds an image and pins an original while progress advances", { timeout: 40_000 }, async (t) => {
+    const setup = `
+        window.requests = [];
+        window.Worker = class extends EventTarget {
+            constructor() {
+                super();
+                window.reply = (data) => this.dispatchEvent(new MessageEvent("message", { data }));
+                queueMicrotask(() => reply({ type: "ready", maxBufferBytes: 268435456 }));
+            }
+            postMessage(data) { requests.push(data); }
+        };
+    `;
+    const { evaluate, failures } = await openBrowser(t, setup);
+    await evaluate(`
+        id("file-menu").click(); id("example").click();
+        until(() => !id("start").disabled)
+    `);
+    const watched = await evaluate(`
+        (async () => {
+            id("start").click();
+            const request = requests.findLast(entry => entry.type === "stack");
+            const geometry = { width: 192, height: 128, baseWidth: 192, baseHeight: 128, x: 0, y: 0 };
+            const send = (completed, red) => reply({
+                type: "live-preview", id: request.id, completed, previewWidth: 1, previewHeight: 1,
+                geometry, bytes: new Uint8Array([red, 0, 0, 255]),
+            });
+            const current = () => id("live-image").getContext("2d").getImageData(0, 0, 1, 1).data[0];
+            reply({ type: "progress", id: request.id, frame: 1, completed: 1, total: 2, stage: "Fuse" });
+            const active = id("frame-list").querySelector('[data-active="true"]')?.dataset.frame;
+            send(1, 31);
+            id("hold-preview").click();
+            send(2, 79);
+            const held = current();
+            id("back-to-live").click();
+            const live = current();
+            id("frame-list").querySelector("button").click();
+            const pinned = id("live-caption").textContent;
+            send(1, 12);
+            const hidden = id("live-image").hidden;
+            id("back-to-live").click();
+            reply({ type: "cancelled", id: request.id });
+            send(2, 199);
+            return [active, held, live, pinned, hidden, id("live-controls").hidden, id("live-image").hidden];
+        })()
+    `);
+    assert.ok(watched[0], "the filmstrip marks the processing frame");
+    assert.deepEqual(watched.slice(1, 3), [31, 79], "hold and back to live use distinct checkpoints");
+    assert.match(watched[3], /Pinned/);
+    assert.deepEqual(watched.slice(4), [true, true, true], "pinning and cancellation gate live imagery");
     assert.deepEqual(failures, []);
 });
 

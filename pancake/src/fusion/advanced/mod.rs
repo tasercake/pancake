@@ -254,6 +254,27 @@ impl AdvancedAccumulator {
         read_image(&self.client, output, self.grid.samples).await
     }
 
+    /// Reconstruct a display sample using the scratch budget for final readback.
+    ///
+    /// When an exposure batch is open, publish it once it has been merged with
+    /// earlier batches so the preview count describes exactly what it shows.
+    ///
+    /// # Errors
+    /// Returns a reconstruction or device readback failure.
+    pub(crate) async fn preview(&self) -> Result<Option<super::preview::PreviewRaster>, String> {
+        let (image, divisor) = if let Some(sum) = &self.batch_sum {
+            if self.frames != 0 {
+                return Ok(None);
+            }
+            (sum.clone(), self.batches)
+        } else {
+            (self.reconstruct()?, 1)
+        };
+        super::preview::capture(&self.client, &image, self.grid, divisor)
+            .await
+            .map(Some)
+    }
+
     /// Keep the partial batch exactly as influential as each set of four.
     ///
     /// # Errors

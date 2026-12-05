@@ -7,7 +7,7 @@ use crate::registration::{
     warp_async,
 };
 
-use super::{JobControl, JobError, Stage, stream::Frames};
+use super::{Activity, JobControl, JobError, Stage, stream::Frames};
 
 /// Expected geometry of one registered source.
 #[derive(Clone, Copy, Debug)]
@@ -82,7 +82,15 @@ impl Alignment {
         let proxy = if anchor == 0 {
             None
         } else {
-            control.checkpoint_async(Stage::Decode).await?;
+            control
+                .checkpoint_at_async(
+                    Stage::Decode,
+                    Some(Activity {
+                        frame: Some(anchor),
+                        slab: None,
+                    }),
+                )
+                .await?;
             let image = (frames.load)(anchor).await?;
             control.checkpoint_async(Stage::Register).await?;
             let (proxy, _) =
@@ -121,7 +129,12 @@ impl Alignment {
         control: &JobControl,
         retain_input: bool,
     ) -> Result<(Vec<f32>, Option<ResidentRgb>), JobError> {
-        control.checkpoint_async(Stage::Register).await?;
+        let stage = if self.model.is_some() {
+            Stage::Register
+        } else {
+            Stage::Decode
+        };
+        control.checkpoint_async(stage).await?;
         let matching_canvas =
             image.width() == self.canvas.width() && image.height() == self.canvas.height();
         let (map, resident) = if let Some(previous) = self.transforms.get(index) {
@@ -147,7 +160,7 @@ impl Alignment {
             return Ok((image.into_samples(), resident));
         }
         drop(resident);
-        control.checkpoint_async(Stage::Register).await?;
+        control.checkpoint_async(stage).await?;
         let samples = if self.model.is_some() {
             warp_async(device, frame(&image)?, map.original, self.canvas, budget).await?
         } else {

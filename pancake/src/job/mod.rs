@@ -5,6 +5,7 @@ mod browser;
 #[cfg(not(target_family = "wasm"))]
 mod events;
 mod lifecycle;
+mod live;
 mod registration;
 mod stream;
 #[cfg(not(target_family = "wasm"))]
@@ -26,10 +27,13 @@ use crate::{
 };
 
 #[cfg(target_family = "wasm")]
-pub use browser::run_browser;
-pub use lifecycle::{Generation, JobControl, JobSnapshot, JobState, Stage, Stop};
+pub use browser::{run_browser, run_browser_live};
+pub use lifecycle::{
+    Activity, Generation, JobControl, JobSnapshot, JobState, SnapshotObserver, Stage, Stop,
+};
+pub use live::LivePreview;
 #[cfg(not(target_family = "wasm"))]
-pub use worker::StackWorker;
+pub use worker::{StackUpdate, StackWorker};
 
 /// Default logical working-data cap for one full stack.
 ///
@@ -286,8 +290,26 @@ pub fn run_controlled(
     control: &JobControl,
     progress: impl FnMut(JobSnapshot),
 ) -> Result<StackResult, JobError> {
+    run_observed(config, options, control, progress, None)
+}
+
+/// Run one native job with an optional bounded display subscriber.
+///
+/// # Errors
+/// Returns an invalid controller, failed job, or cancellation.
+#[cfg(not(target_family = "wasm"))]
+fn run_observed(
+    config: JobConfig,
+    options: &Options,
+    control: &JobControl,
+    progress: impl FnMut(JobSnapshot),
+    preview: Option<&mut dyn FnMut(LivePreview)>,
+) -> Result<StackResult, JobError> {
     control.claim(config.inputs().len())?;
-    settle(control, execute(config, options, control, progress))
+    settle(
+        control,
+        execute(config, options, control, progress, preview),
+    )
 }
 
 /// Deliver the final lifecycle notification before returning the outcome.
@@ -314,14 +336,21 @@ fn execute(
     options: &Options,
     control: &JobControl,
     progress: impl FnMut(JobSnapshot),
+    preview: Option<&mut dyn FnMut(LivePreview)>,
 ) -> Result<StackResult, JobError> {
-    control.checkpoint(Stage::Decode)?;
+    control.checkpoint_position(
+        Stage::Decode,
+        Some(Activity {
+            frame: Some(0),
+            slab: None,
+        }),
+    )?;
     let initial = config
         .inputs()
         .first()
         .ok_or("stack requires a first input")?;
     let first = decode(initial)?;
-    control.checkpoint(Stage::Prepare)?;
+    control.checkpoint_position(Stage::Prepare, Some(Activity::default()))?;
     let runtime = choose_runtime(config.settings(), options)?;
     let mut frames = stream::Frames {
         count: config.inputs().len(),
@@ -343,7 +372,7 @@ fn execute(
             preview_depth: options.preview_depth,
         },
         control,
-        progress,
+        stream::Updates::new(progress, preview),
     ))?;
     runtime.synchronize().map_err(|error| error.to_string())?;
 

@@ -66,7 +66,7 @@ pub async fn resize_async(
 }
 
 /// Resample one axis, reusing its tensor if the dimension already matches.
-fn axis_pass(
+pub(super) fn axis_pass(
     client: &Client,
     source: ImageShape,
     destination: ImageShape,

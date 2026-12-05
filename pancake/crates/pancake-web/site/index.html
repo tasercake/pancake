@@ -46,6 +46,7 @@
             <div id="viewer" class="viewer" aria-label="Image viewer" tabindex="0">
                 <p id="welcome">Drop files or folders here to start a stack</p>
                 <img id="result-image" alt="Stacked result" draggable="false" hidden>
+                <canvas id="live-image" role="img" aria-label="Live stack preview" hidden></canvas>
                 <canvas id="effect-image" role="img" hidden></canvas>
                 <div id="source-layer" class="source-layer">
                     <img id="source-image" alt="" draggable="false" hidden>
@@ -54,6 +55,11 @@
                 <p id="source-placeholder" role="status" hidden></p>
                 <div id="split" class="split" role="slider" tabindex="0" aria-label="Comparison divider"
                     aria-valuemin="2" aria-valuemax="98" aria-valuenow="50" hidden></div>
+                <div id="live-controls" class="live-controls" role="group" aria-label="Live stack view" hidden>
+                    <span id="live-caption"></span>
+                    <button id="hold-preview" type="button" hidden>Hold preview</button>
+                    <button id="back-to-live" type="button" hidden>Back to live</button>
+                </div>
                 <div id="result-views" class="result-views" role="group" aria-label="Result view" hidden>
                     <div class="commands">
                         <button id="result-view-stack" type="button" data-view="stack" aria-pressed="true">Stacked</button>
@@ -142,6 +148,10 @@
                 </div>
                 <div class="stack-controls">
                     <p id="status" role="status" title="Preparing WebGPU">Preparing WebGPU</p>
+                    <div id="stack-progress" class="stack-progress" hidden>
+                        <progress id="frames-blended" aria-label="Frames blended" value="0" max="1"></progress>
+                        <span id="blend-count"></span>
+                    </div>
                     <div id="job-controls" class="commands" hidden>
                         <button id="pause" type="button" disabled>Pause</button>
                         <button id="resume" type="button" disabled>Resume</button>

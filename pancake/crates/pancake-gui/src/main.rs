@@ -238,7 +238,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1).peekable();
     let edited_renders = args.next_if_eq("--lightroom-renders").is_some();
     let paths: Vec<PathBuf> = args.map(PathBuf::from).collect();
-    let _worker_poll = session::configure(&window, &paths, &profile, options, !edited_renders)?;
+    let _platform_events = session::configure(&window, &paths, &profile, options, !edited_renders)?;
     window.run()?;
     sponsor::Prompt::new(&profile, sponsor::PROMPT_ID).remember_opt_out(&window)?;
     Ok(())

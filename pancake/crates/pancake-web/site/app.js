@@ -41,6 +41,8 @@ let effectAnimation = 0;
 let lastEffectTime = null;
 let effectTurn = 0;
 let job = null;
+let liveView = null;
+let activeFrame = null;
 let operation = null;
 let ready = false;
 let deviceStatus = "Preparing WebGPU";
@@ -55,7 +57,7 @@ function working() {
 }
 
 function status(message) {
-    statusLine.textContent = message;
+    if (statusLine.textContent !== message) statusLine.textContent = message;
     statusLine.title = message;
 }
 
@@ -67,7 +69,7 @@ function showError(message) {
 function updateControls() {
     const locked = working();
     const hasSources = frames.length > 0;
-    const hasResult = Boolean(selectedResult);
+    const hasResult = Boolean(selectedResult) && !liveView;
     const hasImage = viewer.hasImage();
     for (const id of ["file-menu", "new", "open-files", "open-folder", "example", "stack-options", "output-format"]) {
         byId(id).disabled = locked;
@@ -76,15 +78,20 @@ function updateControls() {
     for (const id of zoomControls) byId(id).disabled = !hasImage;
     byId("output-depth").disabled = locked || !hasBitDepth(byId("output-format").value);
     byId("compare-view").disabled = !hasResult || !hasSources;
-    byId("crop").disabled = locked || !selectedResult?.picture.cropBytes;
+    byId("crop").disabled = locked || !hasResult || !selectedResult?.picture.cropBytes;
     byId("save-view").disabled = locked || !hasImage;
-    byId("view").disabled = !hasImage;
+    byId("view").disabled = !hasImage || Boolean(liveView);
+    resultViews.hidden = !hasResult || compare;
     byId("view").setAttribute("aria-pressed", String(hasImage && !compare));
     byId("compare-view").setAttribute("aria-pressed", String(compare));
     byId("start").disabled = locked || !ready || frames.length < 2;
     byId("job-controls").hidden = !job;
+    byId("workspace").toggleAttribute("data-stacking", Boolean(job));
+    byId("stack-progress").hidden = !job;
     byId("pause").disabled = job?.state !== "Running";
     byId("resume").disabled = job?.state !== "Paused";
+    byId("resume").hidden = job?.state !== "Paused" && job?.state !== "Resuming";
+    byId("pause").hidden = !byId("resume").hidden;
     byId("cancel").disabled = !job || job.state === "Cancelling";
     byId("cancel").hidden = !job;
     byId("select-all").disabled = locked || !hasSources;
@@ -95,6 +102,60 @@ function updateControls() {
         selectedResult.picture.width === selectedResult.picture.baseWidth &&
         selectedResult.picture.height === selectedResult.picture.baseHeight
     );
+    updateLiveControls();
+}
+
+function updateLiveControls() {
+    byId("live-controls").hidden = !liveView;
+    byId("hold-preview").hidden = liveView?.mode !== "follow" || !liveView.shown;
+    byId("back-to-live").hidden = !liveView || liveView.mode === "follow";
+    if (!liveView) return;
+    const { mode, pinnedLabel, shown } = liveView;
+    const message = mode === "inspect" ? pinnedLabel
+        : mode === "hold" ? `Held · ${shown}` : shown || "Waiting for first preview";
+    byId("live-caption").textContent = message;
+}
+
+function updateActiveFrame() {
+    const next = frames[job?.frame] ?? null;
+    if (next === activeFrame) return;
+    for (const frame of [activeFrame, next]) {
+        if (!frame) continue;
+        const tile = frameList.querySelector(`[data-frame="${frame.id}"]`);
+        if (!tile) continue;
+        const working = frame === next;
+        tile.dataset.active = String(working);
+        tile.querySelector(".frame-activity").hidden = !working;
+        tile.setAttribute("aria-label", working ? `${tile.dataset.label}, working` : tile.dataset.label);
+        if (working && liveView?.mode === "follow") {
+            const strip = frameList.getBoundingClientRect();
+            const bounds = tile.getBoundingClientRect();
+            if (bounds.left < strip.left) frameList.scrollLeft += bounds.left - strip.left;
+            else if (bounds.right > strip.right) frameList.scrollLeft += bounds.right - strip.right;
+        }
+    }
+    activeFrame = next;
+}
+
+function showLiveComposite() {
+    if (liveView?.mode !== "follow" || !liveView.latest) return;
+    const frame = liveView.latest;
+    viewer.setLive(frame);
+    viewer.setMode("live");
+    liveView.shown = frame.caption ?? `Preview through frame ${frame.completed}`;
+    byId("source-placeholder").hidden = true;
+    updateControls();
+}
+
+function endLiveView(restore = false) {
+    const previous = liveView;
+    liveView = null;
+    updateActiveFrame();
+    viewer.setLive(null);
+    if (restore && previous) {
+        if (previous.previousResult) selectResult(previous.previousResult);
+        else selectSource(previous.previousSource);
+    }
 }
 
 function workspaceHasUnsavedResults(event) {
@@ -145,7 +206,8 @@ function renderSources() {
         button.className = "frame-tile";
         button.dataset.frame = frame.id;
         button.title = name;
-        button.setAttribute("aria-label", `Frame ${index + 1}, ${name}`);
+        button.dataset.label = `Frame ${index + 1}, ${name}`;
+        button.setAttribute("aria-label", button.dataset.label);
         const photo = document.createElement("span");
         photo.className = "frame-photo";
         photo.textContent = "No preview";
@@ -153,13 +215,19 @@ function renderSources() {
         number.className = "frame-number";
         number.textContent = String(index + 1).padStart(3, "0");
         button.addEventListener("pointerenter", (event) => {
-            if (event.pointerType !== "touch" && !event.buttons) {
+            if (!liveView && event.pointerType !== "touch" && !event.buttons) {
                 sourcePreviews.hover(frame === selectedSource ? null : frame);
             }
         });
         button.addEventListener("pointerleave", (event) => {
             if (event.pointerType !== "touch") sourcePreviews.leave(frame);
         });
+        const activity = document.createElement("span");
+        activity.className = "frame-activity";
+        activity.textContent = "Working";
+        activity.setAttribute("aria-hidden", "true");
+        activity.hidden = true;
+        number.append(activity);
         button.append(photo, number);
         tile.append(button);
         strip.append(tile);
@@ -242,8 +310,12 @@ function updateSourceSelection(frame, modifiers) {
     }
 }
 
-function selectSource(frame, modifiers) {
+function selectSource(frame, modifiers, inspect = true) {
     updateSourceSelection(frame, modifiers);
+    if (frame && liveView && inspect) {
+        liveView.mode = "inspect";
+        liveView.pinnedLabel = `Pinned · ${frame.file.name}`;
+    }
     selectedSource = frame;
     selectedResult = null;
     compare = false;
@@ -258,7 +330,13 @@ function selectSource(frame, modifiers) {
     frameList.querySelector(`[data-frame="${frame?.id}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
-function selectResult(result) {
+function selectResult(result, inspect = true) {
+    if (liveView && job && inspect) {
+        liveView.mode = "inspect";
+        liveView.pinnedLabel = `Viewing ${result.method} result`;
+    } else if (liveView && !job) {
+        endLiveView();
+    }
     selectedResult = result;
     selectedSource = null;
     sourcePreviews.hover(null);
@@ -378,6 +456,7 @@ function removeSources(removed) {
 
 function resetWorkspace(next = []) {
     sourcePreviews.reset();
+    if (liveView) endLiveView();
     for (const frame of frames) release(frame.thumbnail);
     for (const entry of results) release(entry.picture);
     results = [];
@@ -675,10 +754,20 @@ updateAdvanced();
 
 function jobStatus(state, progress = {}) {
     job.state = state;
-    for (const field of ["stage", "completed", "total"]) {
-        job[field] = progress[field] ?? job[field];
+    for (const field of ["stage", "completed", "total", "frame", "slab"]) {
+        if (Object.hasOwn(progress, field)) job[field] = progress[field];
     }
-    status(`${state} · ${job.stage} · ${job.completed} of ${job.total}`);
+    const label = {
+        Pausing: "Pausing…", Paused: "Paused", Resuming: "Resuming…",
+        Cancelling: "Stopping…", Finalizing: "Finalizing stack…",
+    }[state] ?? progress.label ?? "Preparing stack…";
+    status(label);
+    const bar = byId("frames-blended");
+    bar.max = job.total;
+    bar.value = job.completed;
+    const group = job.slab ? ` · Group ${job.slab[0]} of ${job.slab[1]}` : "";
+    byId("blend-count").textContent = `${job.completed} of ${job.total} blended${group}`;
+    updateActiveFrame();
     updateControls();
 }
 
@@ -693,6 +782,15 @@ settings.addEventListener("submit", (event) => {
     }
     options.auto_crop = settings.elements.auto_crop.checked;
     showError("");
+    if (liveView?.result) selectResult(liveView.result);
+    else if (liveView) endLiveView();
+    sourcePreviews.hover(null);
+    if (compare) setCompare(false);
+    else setResultView("stack");
+    liveView = {
+        mode: "follow", latest: null, shown: "", result: null,
+        previousSource: selectedSource, previousResult: selectedResult,
+    };
     job = {
         id: ++sequence, firstFile: frames[0].file,
         method: settings.elements.method.selectedOptions[0].textContent,
@@ -700,6 +798,26 @@ settings.addEventListener("submit", (event) => {
     };
     jobStatus("Running");
     worker.postMessage({ type: "stack", id: job.id, settings: options, files: frames.map(({ file }) => file) });
+});
+
+byId("hold-preview").addEventListener("click", () => {
+    if (liveView?.mode !== "follow" || !liveView.shown) return;
+    liveView.mode = "hold";
+    updateLiveControls();
+    byId("back-to-live").focus();
+});
+byId("back-to-live").addEventListener("click", () => {
+    if (!liveView) return;
+    if (liveView.result) {
+        selectResult(liveView.result);
+    } else {
+        liveView.mode = "follow";
+        if (liveView.latest) showLiveComposite();
+        else if (liveView.previousResult) selectResult(liveView.previousResult, false);
+        else if (liveView.previousSource) selectSource(liveView.previousSource, undefined, false);
+        updateLiveControls();
+    }
+    byId(byId("hold-preview").hidden ? "viewer" : "hold-preview").focus();
 });
 for (const [id, type, state] of [
     ["pause", "pause", "Pausing"], ["resume", "resume", "Resuming"], ["cancel", "cancel", "Cancelling"],
@@ -842,10 +960,16 @@ function completeJob(data) {
     };
     results.push(entry);
     job = null;
+    updateActiveFrame();
     renderResults();
-    selectResult(entry);
-    const total = data.total ?? frames.length;
-    status(`Completed · Publish · ${total} of ${total}`);
+    if (liveView && liveView.mode !== "follow") {
+        // A deliberate hold or source inspection survives completion.
+        liveView.result = entry;
+        updateControls();
+    } else {
+        selectResult(entry);
+    }
+    status("Stack complete");
     if (navigator.locks) {
         // Serialize completion counts among tabs sharing this browser profile.
         navigator.locks.request(sponsorPromptKey, recordSponsorCompletion).catch(() => {});
@@ -919,7 +1043,22 @@ worker.addEventListener("message", ({ data }) => {
             void sourcePreviews.receive(data);
             break;
         case "progress":
-            if (job?.id === id) jobStatus(job.state, data);
+            if (job?.id === id) {
+                let state = data.state ?? job.state;
+                if (data.stopRequested || job.state === "Cancelling") state = "Cancelling";
+                else if (data.stage === "Publish" || ["Completed", "Failed", "Idle"].includes(state)) state = "Finalizing";
+                else if (job.state === "Pausing" && state === "Running") state = "Pausing";
+                else if (job.state === "Resuming" && state === "Paused") state = "Resuming";
+                jobStatus(state, data);
+            }
+            break;
+        case "live-preview":
+            if (job?.id === id && liveView) {
+                worker.postMessage({ type: "live-preview-received", id });
+                if (data.completed <= (liveView.latest?.completed ?? 0)) break;
+                liveView.latest = data;
+                showLiveComposite();
+            }
             break;
         case "control-error":
             if (job?.id === id) {
@@ -965,7 +1104,8 @@ worker.addEventListener("message", ({ data }) => {
         case "stack-error":
             if (job?.id === id) {
                 job = null;
-                status(type === "cancelled" ? "Stack cancelled." : "Stack failed");
+                endLiveView(true);
+                status(type === "cancelled" ? "Stack cancelled" : "Stack failed");
                 if (type === "stack-error") showError(message);
                 updateControls();
             }
@@ -982,6 +1122,7 @@ worker.addEventListener("error", (event) => {
     setDevice("unavailable", "Worker unavailable");
     operation = null;
     job = null;
+    endLiveView(true);
     effectPending = null;
     setResultView("stack");
     status(deviceStatus);

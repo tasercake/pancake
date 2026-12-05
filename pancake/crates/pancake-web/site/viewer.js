@@ -3,6 +3,7 @@ export function createViewer(viewer, changeSource, changeView) {
     let source = viewer.querySelector("#source-image");
     let hover = viewer.querySelector("#hover-image");
     const result = viewer.querySelector("#result-image");
+    const live = viewer.querySelector("#live-image");
     const effect = viewer.querySelector("#effect-image");
     const tools = viewer.querySelector("#result-views");
     const layer = viewer.querySelector("#source-layer");
@@ -16,10 +17,16 @@ export function createViewer(viewer, changeSource, changeView) {
     let gesture = null;
     let geometry;
 
+    function activeImage(display = mode) {
+        if (display === "source") return source;
+        if (display === "hover") return hover;
+        return display === "live" ? live : result;
+    }
+
     function layout(display) {
         const width = viewer.clientWidth;
         const height = viewer.clientHeight;
-        const base = pictures.get(display === "source" ? source : display === "hover" ? hover : result);
+        const base = pictures.get(activeImage(display));
         const fit = base ? Math.min(4, width / base.baseWidth, height / base.baseHeight) : 1;
         const zoom = Math.max(fit, detail);
         const x = width / 2 - (detail > fit && center ? center.x : (base?.baseWidth || 0) / 2) * zoom;
@@ -29,7 +36,7 @@ export function createViewer(viewer, changeSource, changeView) {
     }
 
     function draw() {
-        const hovering = hasPixels(hover);
+        const hovering = mode !== "live" && hasPixels(hover);
         geometry = layout(hovering ? "hover" : mode);
         const { base, fit, height, comparing, display } = geometry;
         viewer.dataset.mode = comparing ? "compare" : detail > fit && base ? "pan" : "fit";
@@ -38,7 +45,8 @@ export function createViewer(viewer, changeSource, changeView) {
         source.hidden = !(display === "source" || comparing) || !hasPixels(source);
         hover.hidden = !hovering;
         effect.hidden = display !== "result" || !pictures.has(effect);
-        result.hidden = hovering || display === "source" || !hasPixels(result) || !effect.hidden;
+        result.hidden = hovering || display === "source" || display === "live" || !hasPixels(result) || !effect.hidden;
+        live.hidden = display !== "live" || !pictures.has(live);
         layer.style.clipPath = comparing ? `inset(0 ${(1 - split) * 100}% 0 0)` : "none";
         divider.hidden = !comparing;
         divider.style.left = `${split * 100}%`;
@@ -124,24 +132,23 @@ export function createViewer(viewer, changeSource, changeView) {
         });
     }
 
-    function setEffect(frame, label) {
+    function setRaster(canvas, frame, width, height, picture, label) {
         if (!frame) {
-            pictures.delete(effect);
-            effect.width = 0;
-            effect.height = 0;
+            pictures.delete(canvas);
+            canvas.width = 0;
+            canvas.height = 0;
             draw();
             return;
         }
-        const picture = pictures.get(result);
-        if (effect.width !== frame.width) effect.width = frame.width;
-        if (effect.height !== frame.height) effect.height = frame.height;
-        const context = effect.getContext("2d");
+        if (canvas.width !== width) canvas.width = width;
+        if (canvas.height !== height) canvas.height = height;
+        const context = canvas.getContext("2d");
         if (!context) throw new Error("The browser could not create the result view at its full size.");
         const pixels = new Uint8ClampedArray(frame.bytes.buffer, frame.bytes.byteOffset, frame.bytes.length);
-        context.putImageData(new ImageData(pixels, frame.width, frame.height), 0, 0);
-        if (pictures.get(effect) !== picture) {
-            pictures.set(effect, picture);
-            effect.setAttribute("aria-label", label);
+        context.putImageData(new ImageData(pixels, width, height), 0, 0);
+        if (pictures.get(canvas) !== picture) {
+            pictures.set(canvas, picture);
+            canvas.setAttribute("aria-label", label);
             draw();
         }
     }
@@ -163,7 +170,7 @@ export function createViewer(viewer, changeSource, changeView) {
     result.addEventListener("load", () => { draw(); changeView(); });
     result.addEventListener("error", () => { draw(); changeView(); });
     viewer.addEventListener("keydown", (event) => {
-        if (tools.contains(event.target)) return;
+        if (tools.contains(event.target) || event.target.closest("#live-controls")) return;
         if (event.target === divider) {
             if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
             event.preventDefault();
@@ -178,14 +185,14 @@ export function createViewer(viewer, changeSource, changeView) {
         }
     });
     viewer.addEventListener("wheel", (event) => {
-        if (tools.contains(event.target)) return;
+        if (tools.contains(event.target) || event.target.closest("#live-controls")) return;
         if (!geometry.base || event.ctrlKey || event.deltaY === 0) return;
         event.preventDefault();
         setZoom(geometry.zoom * (event.deltaY > 0 ? 1 / 1.18 : 1.18));
     }, { passive: false });
 
     viewer.addEventListener("pointerdown", (event) => {
-        if (tools.contains(event.target)) return;
+        if (tools.contains(event.target) || event.target.closest("#live-controls")) return;
         if (event.button !== 0 || !geometry.base || gesture) return;
         if (event.target !== divider) viewer.focus({ preventScroll: true });
         const { comparing, zoom, fit } = geometry;
@@ -231,7 +238,9 @@ export function createViewer(viewer, changeSource, changeView) {
             const box = imageBox(image, pictures.get(image), view);
             context.drawImage(image, box.x, box.y, box.width, box.height);
         }
-        if (mode !== "source" && hasPixels(result)) {
+        if (mode === "live" && pictures.has(live)) {
+            paint(live);
+        } else if (mode !== "source" && hasPixels(result)) {
             paint(mode === "result" && pictures.has(effect) ? effect : result);
         }
         if (comparing) {
@@ -259,12 +268,13 @@ export function createViewer(viewer, changeSource, changeView) {
     draw();
     return {
         setImage,
-        setEffect,
+        setEffect(frame, label) { setRaster(effect, frame, frame?.width, frame?.height, pictures.get(result), label); },
+        setLive(frame) { setRaster(live, frame, frame?.previewWidth, frame?.previewHeight, frame?.geometry, "Live stack preview"); },
         setMode(next) { mode = next; draw(); },
         fit() { detail = 0; center = null; draw(); },
         zoomActual() { setZoom(1); },
         zoomBy(factor) { setZoom(geometry.zoom * factor); },
-        hasImage() { return hasPixels(mode === "source" ? source : result); },
+        hasImage() { return mode === "live" ? pictures.has(live) : hasPixels(activeImage()); },
         saveView,
     };
 }

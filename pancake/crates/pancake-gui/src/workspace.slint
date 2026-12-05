@@ -538,6 +538,7 @@ component FrameTile inherits Rectangle {
     in property <string> number;
     in property <bool> current;
     in property <bool> selected;
+    in property <bool> working;
     callback activate(bool, bool);
     callback context();
     callback preview(bool);
@@ -545,7 +546,7 @@ component FrameTile inherits Rectangle {
     width: 101px;
     height: 92px;
     accessible-role: button;
-    accessible-label: root.filename;
+    accessible-label: root.working ? "{root.filename}, working" : root.filename;
     accessible-checkable: true;
     accessible-checked: root.selected;
     accessible-action-default => { root.activate(false, false); }
@@ -591,14 +592,21 @@ component FrameTile inherits Rectangle {
                 color: root.selected ? Desk.on-accent : Desk.foreground;
             }
         }
+        if root.working: Rectangle {
+            x: 3px;
+            y: parent.height - 5px;
+            width: parent.width - 6px;
+            height: 2px;
+            background: Desk.accent;
+        }
     }
     DeskText {
         y: 74px;
         height: 18px;
         width: parent.width;
-        text: root.number;
-        font-weight: root.current ? 600 : 400;
-        color: root.current ? Desk.foreground : Desk.secondary;
+        text: root.working ? "{root.number}  Working" : root.number;
+        font-weight: root.current || root.working ? 600 : 400;
+        color: root.working ? Desk.accent : root.current ? Desk.foreground : Desk.secondary;
         horizontal-alignment: center;
     }
     SourcePointer {
@@ -613,6 +621,8 @@ component SourceStrip inherits Rectangle {
     in property <[SourcePhoto]> thumbnails;
     in property <int> selected-index;
     in property <[bool]> selected-frames;
+    in property <int> working-index: -1;
+    in property <bool> follow-working;
     in property <bool> list-open;
     property <length> stride: 109px;
     private property <image> placeholder;
@@ -635,9 +645,13 @@ component SourceStrip inherits Rectangle {
 
     changed first-visible => { root.range-changed(root.first-visible, root.visible-count); }
     changed visible-count => { root.range-changed(root.first-visible, root.visible-count); }
-    changed selected-index => {
-        if root.selected-index >= 0 {
-            let start = root.selected-index * root.stride;
+    changed selected-index => { root.reveal(root.selected-index); }
+    changed working-index => { if root.follow-working { root.reveal(root.working-index); } }
+    changed follow-working => { if root.follow-working { root.reveal(root.working-index); } }
+
+    function reveal(index: int) {
+        if index >= 0 {
+            let start = index * root.stride;
             let end = start + root.stride;
             if start < -strip.content-x {
                 strip.content-x = -start;
@@ -719,6 +733,7 @@ component SourceStrip inherits Rectangle {
                     number: index + 1 < 10 ? "00\{index + 1}" : index + 1 < 100 ? "0\{index + 1}" : "\{index + 1}";
                     current: root.selected-index == index;
                     selected: index < root.selected-frames.length && root.selected-frames[index];
+                    working: root.working-index == index;
                     accessible-id: "frame.\{index}";
                     activate(shift, toggle) => { strip-keys.focus(); root.select-frame(index, shift, toggle); }
                     context => { root.frame-menu(index); }
@@ -969,6 +984,15 @@ export component Workspace inherits Window {
     in property <bool> can-cancel;
     in property <string> stack-status: "Idle";
     in property <string> stack-details: "{}";
+    in property <string> blend-count;
+    in property <int> frames-blended;
+    in property <int> frames-total;
+    in property <int> working-frame: -1;
+    in property <string> live-mode;
+    in property <string> live-caption;
+    in property <image> live-picture;
+    in property <int> live-width;
+    in property <int> live-height;
     in property <image> preview;
 
     in property <int> preview-width;
@@ -990,7 +1014,7 @@ export component Workspace inherits Window {
     in-out property <float> wiggle-magnitude: 3;
     in-out property <float> wiggle-speed: 1;
     in-out property <float> wiggle-pivot: 50;
-    out property <bool> result-controls-visible: root.selected-result >= 0 && !root.compare && !root.capturing-view && !root.showing-hover;
+    out property <bool> result-controls-visible: root.selected-result >= 0 && root.live-mode == "" && !root.compare && !root.capturing-view && !root.showing-hover;
     private property <int> wiggle-frame: root.result-controls-visible && root.result-view == 2
         ? floor(mod(animation-tick(), 3600s) / 40ms) : -1;
     changed wiggle-frame => { if root.wiggle-frame >= 0 { root.render-wiggle(); } }
@@ -999,11 +1023,12 @@ export component Workspace inherits Window {
         ? root.source-preview : root.thumbnail(root.selected-source);
     private property <SourcePhoto> hover-photo: root.hover-preview.width > 0
         ? root.hover-preview : root.thumbnail(root.hovered-source);
-    private property <bool> showing-hover: !root.capturing-view && root.hovered-source >= 0 && root.hover-photo.width > 0;
-    private property <bool> showing-source: root.showing-hover || root.selected-source >= 0;
+    private property <bool> showing-hover: root.live-mode == "" && !root.capturing-view && root.hovered-source >= 0 && root.hover-photo.width > 0;
+    private property <bool> showing-live: (root.live-mode == "follow" || root.live-mode == "hold") && root.live-width > 0;
+    private property <bool> showing-source: !root.showing-live && (root.showing-hover || root.selected-source >= 0);
     private property <SourcePhoto> viewed-photo: root.showing-hover ? root.hover-photo : root.selected-photo;
-    property <bool> has-preview: root.selected-source >= 0
-        ? root.selected-photo.width > 0 : root.preview-width > 0 && root.preview-height > 0;
+    property <bool> has-preview: root.showing-live || (root.selected-source >= 0
+        ? root.selected-photo.width > 0 : root.preview-width > 0 && root.preview-height > 0);
 
     callback save-preferences(string, string);
     callback save-accent(string);
@@ -1011,6 +1036,8 @@ export component Workspace inherits Window {
     callback select-source(int, bool, bool);
     callback hover-source(int);
     callback select-result(int);
+    callback stack-updated();
+    callback live-view-action();
     callback select-result-view(int);
     callback render-wiggle();
     callback import-files();
@@ -1094,6 +1121,7 @@ export component Workspace inherits Window {
     }
 
     function preview-frame(index: int, inside: bool) {
+        if root.live-mode != "" { return; }
         if inside {
             hover-restore.running = false;
             root.hover-source(index);
@@ -1173,7 +1201,7 @@ export component Workspace inherits Window {
                         checkable: true;
                         checked: root.compare;
                         accessible-id: "mode.compare";
-                        enabled: root.selected-result >= 0 && root.frames.length > 0;
+                        enabled: root.selected-result >= 0 && root.frames.length > 0 && root.live-mode == "";
                         clicked => {
                             if root.compare { root.compare = false; }
                             else { root.compare-preview(); }
@@ -1184,7 +1212,7 @@ export component Workspace inherits Window {
                         flat: true;
                         glyph: Glyph.export;
                         accessible-id: "export.start";
-                        enabled: root.selected-result >= 0 && !root.running;
+                        enabled: root.selected-result >= 0 && !root.running && root.live-mode == "";
                         clicked => { root.page = "export"; }
                     }
                     Rectangle { horizontal-stretch: 1; }
@@ -1386,20 +1414,45 @@ export component Workspace inherits Window {
                     canvas := ViewCanvas {
                         width: parent.width;
                         height: parent.height;
-                        primary-image: root.showing-source ? root.viewed-photo.picture : root.preview;
-                        source-open: root.selected-source >= 0;
-                        image-width: root.showing-source ? root.viewed-photo.width : root.preview-width;
-                        image-height: root.showing-source ? root.viewed-photo.height : root.preview-height;
-                        image-x: root.showing-source ? 0 : root.preview-x;
-                        image-y: root.showing-source ? 0 : root.preview-y;
-                        frame-width: root.showing-source ? root.viewed-photo.width : root.base-width;
-                        frame-height: root.showing-source ? root.viewed-photo.height : root.base-height;
+                        primary-image: root.showing-live ? root.live-picture : root.showing-source ? root.viewed-photo.picture : root.preview;
+                        source-open: root.selected-source >= 0 && !root.showing-live;
+                        image-width: root.showing-live ? root.live-width : root.showing-source ? root.viewed-photo.width : root.preview-width;
+                        image-height: root.showing-live ? root.live-height : root.showing-source ? root.viewed-photo.height : root.preview-height;
+                        image-x: root.showing-live || root.showing-source ? 0 : root.preview-x;
+                        image-y: root.showing-live || root.showing-source ? 0 : root.preview-y;
+                        frame-width: root.showing-live ? root.live-width : root.showing-source ? root.viewed-photo.width : root.base-width;
+                        frame-height: root.showing-live ? root.live-height : root.showing-source ? root.viewed-photo.height : root.base-height;
                         comparison-image: root.comparison-preview;
-                        comparing: root.compare && !root.showing-hover;
-                        cropped: root.result-cropped && !root.showing-hover;
-                        selected-source: root.selected-source;
+                        comparing: root.compare && !root.showing-hover && root.live-mode == "";
+                        cropped: root.result-cropped && !root.showing-hover && !root.showing-live;
+                        selected-source: root.showing-live ? -1 : root.selected-source;
                         result-method: root.selected-result-method;
                         next-source(step) => { root.change-source(step, false, false); }
+                    }
+                    if root.live-mode != "": Rectangle {
+                        x: 12px;
+                        y: parent.height - self.height - 12px;
+                        width: max(0px, parent.width - 24px);
+                        height: 42px;
+                        background: Desk.pane;
+                        border-width: 1px;
+                        border-color: Desk.divider;
+                        border-radius: 4px;
+                        HorizontalLayout {
+                            padding: 6px;
+                            spacing: 8px;
+                            DeskText {
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                                text: root.live-caption;
+                                accessible-label: root.live-caption;
+                            }
+                            if root.live-mode != "follow" || root.showing-live: ViewCommand {
+                                text: root.live-mode == "follow" ? "Hold preview" : "Back to live";
+                                accessible-id: "viewer.live-action";
+                                clicked => { root.live-view-action(); }
+                            }
+                        }
                     }
                     if root.result-controls-visible: ResultViews {
                         x: max(0px, parent.width - self.width - 12px);
@@ -1504,7 +1557,7 @@ export component Workspace inherits Window {
                                         text: "Crop";
                                         glyph: Glyph.crop;
                                         accessible-id: "result.crop";
-                                        enabled: root.result-can-crop && !root.running;
+                                        enabled: root.result-can-crop && !root.running && root.live-mode == "";
                                         clicked => { root.crop-result(); }
                                     }
                                     ViewCommand {
@@ -1534,7 +1587,7 @@ export component Workspace inherits Window {
                                     ViewCommand {
                                         text: "Batch export…";
                                         accessible-id: "export.batch";
-                                        enabled: root.selected-result >= 0 && !root.running;
+                                        enabled: root.selected-result >= 0 && !root.running && root.live-mode == "";
                                         clicked => { root.export-batch(); }
                                     }
                                 }
@@ -1581,13 +1634,26 @@ export component Workspace inherits Window {
                                 accessible-description: root.stack-details;
                                 overflow: elide;
                             }
+                            if root.running: Rectangle {
+                                height: 4px;
+                                background: Desk.divider;
+                                Rectangle {
+                                    width: parent.width * root.frames-blended / max(1, root.frames-total);
+                                    background: Desk.accent;
+                                }
+                            }
+                            if root.running: DeskText {
+                                text: root.blend-count;
+                                color: Desk.secondary;
+                                overflow: elide;
+                            }
                             if root.running: HorizontalLayout {
                                 spacing: 4px;
-                                ViewCommand { text: "Pause"; accessible-id: "stack.pause"; enabled: root.can-pause; clicked => { root.pause(); } }
-                                ViewCommand { text: "Resume"; accessible-id: "stack.resume"; enabled: root.can-resume; clicked => { root.resume(); } }
+                                if !root.can-resume: ViewCommand { text: "Pause"; accessible-id: "stack.pause"; enabled: root.can-pause; clicked => { root.pause(); } }
+                                if root.can-resume: ViewCommand { text: "Resume"; accessible-id: "stack.resume"; clicked => { root.resume(); } }
                                 ViewCommand { text: "Stop"; accessible-id: "stack.stop"; enabled: root.can-cancel; clicked => { root.cancel(); } }
                             }
-                            ViewCommand {
+                            if !root.running: ViewCommand {
                                 text: "Start stack";
                                 primary: true;
                                 accessible-id: "stack.start";
@@ -1625,6 +1691,8 @@ export component Workspace inherits Window {
                 thumbnails: root.thumbnails;
                 selected-index: root.selected-source;
                 selected-frames: root.selected-frames;
+                working-index: root.working-frame;
+                follow-working: root.live-mode == "follow";
                 list-open: root.sidebar-visible;
                 select-frame(index, shift, toggle) => { root.select-source(index, shift, toggle); }
                 preview-frame(index, inside) => { root.preview-frame(index, inside); }

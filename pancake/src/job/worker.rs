@@ -1,12 +1,16 @@
 //! One persistent stack worker with bounded request and result queues.
 
+use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use crate::config::JobConfig;
 
 use super::{
-    Generation, JobControl, JobError, JobSnapshot, JobState, Options, StackResult, run_controlled,
+    Generation, JobControl, JobError, JobSnapshot, JobState, LivePreview, Options, StackResult,
+    run_observed,
 };
 
 /// One accepted request and its unique job controller.
@@ -27,6 +31,51 @@ struct Outcome {
     result: Result<StackResult, String>,
 }
 
+/// Latest state and any owned deliveries behind a graphical wake.
+#[derive(Debug)]
+pub struct StackUpdate {
+    /// Current job state, independent of how quickly images can be displayed.
+    pub snapshot: JobSnapshot,
+    /// Newest available partial image, if one was produced since the last wake.
+    pub preview: Option<LivePreview>,
+    /// Full result or error, transferred once on terminal delivery.
+    pub result: Option<Result<StackResult, String>>,
+}
+
+/// At most one queued frontend wake and one undisplayed preview.
+struct UpdateSink {
+    /// Callback posts an event to the frontend owner.
+    notify: Box<dyn Fn() + Send + Sync>,
+    /// The queued callback may drain several transitions together.
+    queued: AtomicBool,
+    /// Newer previews replace any image still awaiting delivery.
+    preview: Mutex<Option<LivePreview>>,
+}
+
+impl fmt::Debug for UpdateSink {
+    /// Avoid reporting callback internals and pixel data.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("UpdateSink").finish_non_exhaustive()
+    }
+}
+
+impl UpdateSink {
+    /// Schedule delivery after publishing state or a payload.
+    fn wake(&self) {
+        if !self.queued.swap(true, Ordering::AcqRel) {
+            (self.notify)();
+        }
+    }
+
+    /// Replace a stale preview before waking the owner.
+    fn publish(&self, preview: LivePreview) {
+        if let Ok(mut slot) = self.preview.lock() {
+            *slot = Some(preview);
+        }
+        self.wake();
+    }
+}
+
 /// The UI thread's retained handle for the single worker.
 #[derive(Debug)]
 pub struct StackWorker {
@@ -42,6 +91,8 @@ pub struct StackWorker {
     outcomes: Receiver<Outcome>,
     /// Join handle owned by the initiating frontend.
     thread: Option<JoinHandle<()>>,
+    /// Optional graphical subscriber for the worker's lifetime.
+    updates: Option<Arc<UpdateSink>>,
 }
 
 impl StackWorker {
@@ -51,11 +102,41 @@ impl StackWorker {
     ///
     /// Returns a thread startup error.
     pub fn new(options: Options) -> Result<Self, String> {
+        Self::spawn(options, None)
+    }
+
+    /// Start the worker and wake its owner on state changes and image delivery.
+    ///
+    /// Call `take_update` in response to the wake, or when attaching a view.
+    ///
+    /// # Errors
+    ///
+    /// Returns a thread startup error.
+    pub fn with_updates(
+        options: Options,
+        notify: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        Self::spawn(
+            options,
+            Some(Arc::new(UpdateSink {
+                notify: Box::new(notify),
+                queued: AtomicBool::new(false),
+                preview: Mutex::new(None),
+            })),
+        )
+    }
+
+    /// Start the worker with a fixed notification path.
+    ///
+    /// # Errors
+    /// Returns a thread startup error.
+    fn spawn(options: Options, updates: Option<Arc<UpdateSink>>) -> Result<Self, String> {
         let (requests, work) = mpsc::sync_channel(1);
         let (done, outcomes) = mpsc::sync_channel(1);
+        let thread_updates = updates.clone();
         let thread = thread::Builder::new()
             .name("pancake-stack".to_owned())
-            .spawn(move || serve(&options, &work, &done))
+            .spawn(move || serve(&options, &work, &done, thread_updates.as_deref()))
             .map_err(|error| error.to_string())?;
         Ok(Self {
             counter: 0,
@@ -64,6 +145,7 @@ impl StackWorker {
             requests: Some(requests),
             outcomes,
             thread: Some(thread),
+            updates,
         })
     }
 
@@ -86,7 +168,13 @@ impl StackWorker {
             .checked_add(1)
             .ok_or("stack generation overflow")?;
         let generation = Generation::from_counter(counter);
-        let control = JobControl::new(generation, config.inputs().len())?;
+        let count = config.inputs().len();
+        let control = if let Some(updates) = &self.updates {
+            let observer = Arc::clone(updates);
+            JobControl::observed(generation, count, Arc::new(move |_| observer.wake()))?
+        } else {
+            JobControl::new(generation, count)?
+        };
         self.requests
             .as_ref()
             .ok_or("stack worker is shut down")?
@@ -98,6 +186,9 @@ impl StackWorker {
         self.counter = counter;
         self.current = Some(control);
         self.delivered = false;
+        if let Some(updates) = &self.updates {
+            updates.wake();
+        }
         Ok(generation)
     }
 
@@ -108,6 +199,38 @@ impl StackWorker {
     /// Returns a state synchronization error.
     pub fn snapshot(&self) -> Result<Option<JobSnapshot>, String> {
         self.current.as_ref().map(JobControl::snapshot).transpose()
+    }
+
+    /// Consume a wake and return the current state and any ready payloads.
+    ///
+    /// # Errors
+    ///
+    /// Returns a synchronization or result transfer error.
+    pub fn take_update(&mut self) -> Result<Option<StackUpdate>, String> {
+        if let Some(updates) = &self.updates {
+            // A concurrent publication can always schedule the next wake.
+            updates.queued.store(false, Ordering::Release);
+        }
+        // Read terminal delivery before the preview slot, then read status.
+        // This pairs a ready result with all payloads published ahead of it.
+        let result = self.take_result(Generation::from_counter(self.counter))?;
+        let preview = if let Some(updates) = &self.updates {
+            updates
+                .preview
+                .lock()
+                .map_err(|_| "preview delivery lock poisoned")?
+                .take()
+        } else {
+            None
+        };
+        let Some(snapshot) = self.snapshot()? else {
+            return Ok(None);
+        };
+        Ok(Some(StackUpdate {
+            snapshot,
+            preview: preview.filter(|image| image.snapshot.generation == snapshot.generation),
+            result,
+        }))
     }
 
     /// Pause the active generation. Stale requests are ignored.
@@ -214,12 +337,25 @@ impl Drop for StackWorker {
 }
 
 /// The dedicated thread consumes frames until the owning frontend closes it.
-fn serve(options: &Options, work: &Receiver<Work>, done: &SyncSender<Outcome>) {
+fn serve(
+    options: &Options,
+    work: &Receiver<Work>,
+    done: &SyncSender<Outcome>,
+    updates: Option<&UpdateSink>,
+) {
     while let Ok(request) = work.recv() {
         let Ok(initial) = request.control.snapshot() else {
             return;
         };
-        let result = match run_controlled(request.config, options, &request.control, |_| {}) {
+        let mut publish = |preview| {
+            if let Some(updates) = updates {
+                updates.publish(preview);
+            }
+        };
+        let callback: &mut dyn FnMut(LivePreview) = &mut publish;
+        let preview = updates.map(|_| callback);
+        let result = match run_observed(request.config, options, &request.control, |_| {}, preview)
+        {
             Err(JobError::Cancelled) => continue,
             Err(error) => Err(error.to_string()),
             Ok(stack) => Ok(stack),
@@ -230,6 +366,9 @@ fn serve(options: &Options, work: &Receiver<Work>, done: &SyncSender<Outcome>) {
         };
         if done.send(outcome).is_err() {
             return;
+        }
+        if let Some(updates) = updates {
+            updates.wake();
         }
     }
 }
@@ -255,6 +394,7 @@ mod tests {
             requests: None,
             outcomes,
             thread: None,
+            updates: None,
         };
         sender
             .try_send(Outcome {

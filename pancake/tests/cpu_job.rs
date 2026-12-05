@@ -1,6 +1,7 @@
 //! Real shared numerical stack, filesystem publication, and optional observer.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use pancake::config::{AlignmentMode, BitDepth, DevicePreference, JobConfig, JobSettings, Method};
@@ -10,6 +11,76 @@ use pancake::job::{
     run_controlled,
 };
 use pancake::registration::Affine;
+
+/// A graphical subscriber receives a bounded partial image and the exact final result.
+///
+/// # Errors
+///
+/// Returns fixture, compute, delivery or image-contract errors.
+#[test]
+fn graphical_worker_pushes_a_partial_composite_and_completion() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let inputs = [
+        directory.path().join("frame-a.png"),
+        directory.path().join("frame-b.png"),
+    ];
+    for (path, rgb) in inputs.iter().zip([[1.0, 0.5, 0.0], [0.0, 0.0, 1.0]]) {
+        let raster = RgbImage::new(640, 8, vec![rgb; 5_120].into_flattened())?;
+        export(path, &raster, BitDepth::Sixteen, 95, &[])?;
+    }
+    let settings = JobSettings {
+        device: DevicePreference::Cpu,
+        method: Method::Parfait,
+        ..JobSettings::default()
+    };
+    let config = || JobConfig::new(&inputs, None, settings);
+    let options = Options::default();
+    let expected = run(config()?, &options, |_| {}).map_err(|error| error.to_string())?;
+    let (notify, updates) = mpsc::channel();
+    let mut worker = StackWorker::with_updates(options, move || {
+        let _sent = notify.send(());
+    })?;
+    let generation = worker.start(config()?)?;
+    let mut seen_preview = false;
+    let finished = loop {
+        updates
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|error| error.to_string())?;
+        let update = worker
+            .take_update()?
+            .ok_or("worker lost the current stack")?;
+        require(
+            update.snapshot.generation == generation,
+            "update crossed a job boundary",
+        )?;
+        if let Some(preview) = update.preview {
+            let [width, height] = preview.size;
+            require(
+                preview.snapshot.completed == 1
+                    && preview.snapshot.completed <= update.snapshot.completed
+                    && preview.canvas.width() == expected.canvas().width()
+                    && width == 512
+                    && height == 7
+                    && width.checked_mul(height) == Some(preview.pixels.len())
+                    && preview
+                        .pixels
+                        .iter()
+                        .all(|pixel| *pixel == [255, 128, 0, 255]),
+                "preview did not represent a completed blend on the registered canvas",
+            )?;
+            seen_preview = true;
+        }
+        if let Some(result) = update.result {
+            break result?;
+        }
+    };
+    require(seen_preview, "watching missed the first composite")?;
+    require(
+        expected.image().samples() == finished.image().samples(),
+        "watching changed final samples",
+    )?;
+    worker.shutdown()
+}
 
 /// Preview estimation shares the registered crop and preserves fusion pixels.
 ///
@@ -741,7 +812,7 @@ fn paused_stack_resumes_and_publishes_only_its_completed_generation() -> Result<
     let config = request(&inputs, &output)?;
     let control = JobControl::new(Generation::from_counter(8), inputs.len())?;
     let controller = control.clone();
-    let (requested, seen) = std::sync::mpsc::sync_channel(1);
+    let (requested, seen) = mpsc::sync_channel(1);
     let worker = std::thread::spawn(move || {
         run_controlled(config, &Options::default(), &controller, |progress| {
             if progress.completed == 1 {

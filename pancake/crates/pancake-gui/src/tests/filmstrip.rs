@@ -130,6 +130,49 @@ impl Platform for PreviewPlatform {
     }
 }
 
+/// Keep a pinned source through event-driven stack completion.
+/// # Errors
+/// Returns an execution, event delivery, or presentation contract error.
+#[test]
+fn stacking_updates_arrive_without_timers_and_preserve_source_inspection()
+-> Result<(), Box<dyn Error>> {
+    run_offscreen_test(exercise_live_stack)
+}
+
+/// Drive an actual stack using only the software window's queued callbacks.
+///
+/// # Errors
+/// Returns an execution, event delivery, or presentation contract error.
+fn exercise_live_stack() -> Result<(), Box<dyn Error>> {
+    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (send, receive) = mpsc::channel();
+    slint::platform::set_platform(Box::new(PreviewPlatform(
+        Offscreen(Rc::downgrade(&adapter), None),
+        Proxy(send),
+    )))?;
+    let profile = tempfile::tempdir()?;
+    let (workspace, _timer) = open(&adapter, profile.path())?;
+    workspace.set_property("device-index", 1_i32.into())?;
+    drop(workspace.invoke("stack", &[])?);
+    click(&workspace, 2, &[])?;
+    until(&receive, || {
+        Ok(workspace.get_property("running")? == Value::Bool(false))
+    })?;
+    if workspace.get_property("selected-source")? != 2_i32.into()
+        || workspace.get_property("live-mode")? != Value::String("inspect".into())
+    {
+        return Err("Stack completion displaced the pinned source.".into());
+    }
+    drop(workspace.invoke("live-view-action", &[])?);
+    if workspace.get_property("selected-result")? != 0_i32.into()
+        || workspace.get_property("live-mode")? != Value::String("".into())
+    {
+        return Err("Back to live did not present the completed stack.".into());
+    }
+    workspace.hide()?;
+    Ok(())
+}
+
 /// A cold click or hover uses ready pixels before the full preview event is run.
 /// # Errors
 /// Returns a preview, timer, or input dispatch error.

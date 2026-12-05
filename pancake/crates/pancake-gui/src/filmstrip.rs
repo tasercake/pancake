@@ -106,6 +106,13 @@ impl Filmstrip {
     ) -> Result<(), Box<dyn Error>> {
         let path = self.paths.get(index).ok_or("Source no longer exists.")?;
         self.viewer.select(window, i32::try_from(index)?, path)?;
+        self.follow(index)
+    }
+
+    /// Keep the working region ready without changing source selection.
+    /// # Errors
+    /// Returns a worker coordination error.
+    pub(super) fn follow(&mut self, index: usize) -> Result<(), Box<dyn Error>> {
         if !self.visible.contains(&index) {
             self.request(index, self.visible.len().saturating_sub(BAND_STEP))?;
         }

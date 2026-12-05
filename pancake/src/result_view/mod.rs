@@ -219,6 +219,6 @@ const fn offset(width: usize, x: usize, y: usize) -> usize {
     clippy::cast_sign_loss,
     reason = "The rounded value is explicitly bounded to the byte channel range"
 )]
-fn byte(value: f32) -> u8 {
+pub(crate) fn byte(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
