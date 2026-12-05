@@ -15,7 +15,17 @@ use wasm_bindgen_futures::{JsFuture, future_to_promise};
 use web_sys::File;
 
 /// Longest edge for a display preview, independent of export size.
-const PREVIEW_EDGE: u32 = 1536;
+const PREVIEW_EDGE: u32 = 2048;
+
+/// Longest edge for a source filmstrip tile.
+const THUMBNAIL_EDGE: u32 = 160;
+
+/// Read the bundled application's version without attaching a compute device.
+#[wasm_bindgen]
+#[must_use]
+pub fn app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_owned()
+}
 
 /// One qualified device owned by a dedicated browser worker.
 #[wasm_bindgen]
@@ -82,7 +92,11 @@ impl BrowserStacker {
             )
             .await
             .map_err(js_error)?;
-            Ok(BrowserImage { result }.into())
+            Ok(BrowserImage {
+                result,
+                manual: None,
+            }
+            .into())
         });
         Ok(StackTask { control, done })
     }
@@ -92,7 +106,7 @@ impl BrowserStacker {
 #[wasm_bindgen]
 #[derive(Debug)]
 pub struct StackTask {
-    /// Acknowledges cancellation at the next bounded checkpoint.
+    /// Acknowledges controls at the next bounded checkpoint.
     control: JobControl,
     /// Settles once the full result is safe to retain.
     done: Promise,
@@ -106,6 +120,34 @@ impl StackTask {
         self.done.clone()
     }
 
+    /// Request a pause and resolve after the active batch drains.
+    ///
+    /// # Errors
+    ///
+    /// Returns a lifecycle lock error.
+    pub fn pause(&self) -> Result<Promise, JsValue> {
+        if !self.control.pause().map_err(js_error)? {
+            return Ok(Promise::resolve(&JsValue::FALSE));
+        }
+        let control = self.control.clone();
+        Ok(future_to_promise(async move {
+            control
+                .pause_acknowledgement()
+                .await
+                .map(JsValue::from)
+                .map_err(js_error)
+        }))
+    }
+
+    /// Resume a job that has reached the pause boundary.
+    ///
+    /// # Errors
+    ///
+    /// Returns a lifecycle lock error.
+    pub fn resume(&self) -> Result<bool, JsValue> {
+        self.control.resume().map_err(js_error)
+    }
+
     /// Request cancellation of an active job.
     ///
     /// # Errors
@@ -115,51 +157,75 @@ impl StackTask {
     }
 }
 
-/// Full-precision image retained in worker memory until replaced or released.
+/// Full-precision image retained in worker memory until the workspace resets.
 #[wasm_bindgen]
 #[derive(Debug)]
 pub struct BrowserImage {
     /// Geometry and numerical data from the shared stack engine.
     result: StackResult,
+    /// Optional exact post-stack crop used for subsequent preview and export.
+    manual: Option<RgbImage>,
 }
 
 #[wasm_bindgen]
 impl BrowserImage {
-    /// Number of columns after any requested crop.
-    #[wasm_bindgen(getter)]
+    /// Dimensions and crop placement in the original first-frame canvas.
     #[must_use]
-    #[expect(
-        clippy::missing_const_for_fn,
-        reason = "wasm-bindgen exports non-const functions"
-    )]
-    pub fn width(&self) -> usize {
-        self.result.image().width()
-    }
-
-    /// Number of rows after any requested crop.
-    #[wasm_bindgen(getter)]
-    #[must_use]
-    #[expect(
-        clippy::missing_const_for_fn,
-        reason = "wasm-bindgen exports non-const functions"
-    )]
-    pub fn height(&self) -> usize {
-        self.result.image().height()
+    pub fn geometry(&self) -> String {
+        let canvas = self.result.canvas();
+        let crop = self
+            .result
+            .safe_crop()
+            .filter(|&bounds| self.manual.is_some() && bounds != self.result.crop())
+            .unwrap_or_else(|| self.result.crop());
+        let crop_bytes = self
+            .result
+            .safe_crop()
+            .filter(|&bounds| self.manual.is_none() && bounds != crop)
+            .map_or(0, |bounds| {
+                bounds
+                    .width()
+                    .saturating_mul(bounds.height())
+                    .saturating_mul(size_of::<[f32; 3]>())
+            });
+        serde_json::json!({
+            "width": crop.width(), "height": crop.height(),
+            "baseWidth": canvas.width(), "baseHeight": canvas.height(),
+            "x": crop.x(), "y": crop.y(), "cropBytes": crop_bytes,
+        })
+        .to_string()
     }
 
     /// Build a display-sized PNG while retaining the original output.
     ///
     /// # Errors
+    ///
     /// Returns invalid geometry, resampling or encoding errors.
     pub fn preview(&self) -> Result<Vec<u8>, JsValue> {
-        preview_png(self.result.image()).map_err(js_error)
+        preview_png(self.image(), PREVIEW_EDGE).map_err(js_error)
+    }
+
+    /// Retain the exact crop only after its preview can be displayed.
+    ///
+    /// # Errors
+    ///
+    /// Returns a crop, preview or encoding error.
+    pub fn crop(&mut self) -> Result<Vec<u8>, JsValue> {
+        let image = self
+            .result
+            .manually_cropped()
+            .map_err(js_error)?
+            .ok_or_else(|| js_error("This result has no aligned margins to crop."))?;
+        let bytes = preview_png(&image, PREVIEW_EDGE).map_err(js_error)?;
+        self.manual = Some(image);
+        Ok(bytes)
     }
 
     /// Encode the full-resolution result with the shared export settings.
     ///
     /// # Errors
     /// Returns an unsupported format or an encoding error.
-    pub fn export(&self, extension: &str, depth: &str, quality: u8) -> Result<Vec<u8>, JsValue> {
+    pub fn export(&self, extension: &str, depth: &str) -> Result<Vec<u8>, JsValue> {
         let format = match extension {
             "tiff" => ExportFormat::Tiff,
             "png" => ExportFormat::Png,
@@ -168,7 +234,40 @@ impl BrowserImage {
             _ => return Err(js_error("unsupported export format")),
         };
         let depth = depth.parse::<BitDepth>().map_err(js_error)?;
-        encode_bytes(self.result.image(), format, depth, quality).map_err(js_error)
+        encode_bytes(self.image(), format, depth, self.result.settings().quality).map_err(js_error)
+    }
+}
+
+impl BrowserImage {
+    /// Read the full-precision image in the active crop revision.
+    fn image(&self) -> &RgbImage {
+        self.manual.as_ref().unwrap_or_else(|| self.result.image())
+    }
+}
+
+/// One bounded display PNG and its original source dimensions.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct BrowserPreview {
+    /// Encoded raster transferred once to the browser page.
+    bytes: Vec<u8>,
+    /// Width of the original oriented input.
+    width: usize,
+    /// Height of the original oriented input.
+    height: usize,
+}
+
+#[wasm_bindgen]
+impl BrowserPreview {
+    /// Source dimensions used to place the preview in viewer coordinates.
+    #[must_use]
+    pub fn dimensions(&self) -> Vec<usize> {
+        vec![self.width, self.height]
+    }
+
+    /// Transfer the bounded preview without retaining an extra Wasm copy.
+    pub fn take_bytes(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.bytes)
     }
 }
 
@@ -181,9 +280,19 @@ impl BrowserImage {
     clippy::future_not_send,
     reason = "The file and its promise are owned by this browser worker"
 )]
-pub async fn preview_file(file: File) -> Result<Vec<u8>, JsValue> {
+pub async fn preview_file(file: File, thumbnail: bool) -> Result<BrowserPreview, JsValue> {
     let frame = read_file(&file).await.map_err(js_error)?;
-    preview_png(&frame).map_err(js_error)
+    let edge = if thumbnail {
+        THUMBNAIL_EDGE
+    } else {
+        PREVIEW_EDGE
+    };
+    let bytes = preview_png(&frame, edge).map_err(js_error)?;
+    Ok(BrowserPreview {
+        bytes,
+        width: frame.width(),
+        height: frame.height(),
+    })
 }
 
 /// Build worker settings from optional overrides of the native defaults.
@@ -290,15 +399,15 @@ async fn read_file(file: &File) -> Result<RgbImage, String> {
 ///
 /// # Errors
 /// Returns invalid image geometry or an encoding error.
-fn preview_png(frame: &RgbImage) -> Result<Vec<u8>, String> {
+fn preview_png(frame: &RgbImage, edge: u32) -> Result<Vec<u8>, String> {
     let width = u32::try_from(frame.width()).map_err(|error| error.to_string())?;
     let height = u32::try_from(frame.height()).map_err(|error| error.to_string())?;
     let longest = width.max(height);
-    if longest <= PREVIEW_EDGE {
+    if longest <= edge {
         return encode_bytes(frame, ExportFormat::Png, BitDepth::Eight, 95);
     }
     let fitted = |side: u32| {
-        side.saturating_mul(PREVIEW_EDGE)
+        side.saturating_mul(edge)
             .checked_div(longest)
             .unwrap_or(1)
             .max(1)
@@ -320,7 +429,12 @@ fn notify_progress(callback: &Function, snapshot: JobSnapshot) {
         u32::try_from(snapshot.completed),
         u32::try_from(snapshot.total),
     ) {
-        drop(callback.call2(&JsValue::NULL, &JsValue::from(done), &JsValue::from(total)));
+        drop(callback.call3(
+            &JsValue::NULL,
+            &JsValue::from(done),
+            &JsValue::from(total),
+            &JsValue::from_str(&format!("{:?}", snapshot.stage)),
+        ));
     }
 }
 

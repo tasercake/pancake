@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="Stack photographs and exposure brackets on your own device with Pancake Stacker.">
+    <meta name="description" content="Focus stack photographs and fuse exposure brackets on your device.">
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob:; object-src 'none'; base-uri 'none'">
     <title>Pancake Stacker</title>
     <link rel="icon" href="./pancake-stacker-icon.png" type="image/png">
@@ -11,139 +11,215 @@
     <script type="module" src="./app.js"></script>
 </head>
 <body>
-    <header class="frame">
-        <h1>Pancake Stacker</h1>
-        <div class="frame-right">
-            <span id="device" data-state="loading">Preparing WebGPU</span>
-            <label class="accent-label">Accent <input id="accent" type="color" value="#ffffff"></label>
-        </div>
-    </header>
-    <nav class="command-bar" aria-label="Workspace commands">
-        <div class="commands">
-            <button id="open-files" type="button">Open files…</button>
-            <button id="open-folder" type="button">Open folder…</button>
-            <input id="files" type="file" multiple hidden accept=".jpg,.jpeg,.png,.tif,.tiff,.bmp,.exr,.dng,.cr3,.npy">
-            <input id="folder" type="file" multiple webkitdirectory hidden>
-        </div>
-        <div class="commands view-commands">
-            <button id="source-view" type="button" aria-pressed="true" disabled>Source</button>
-            <button id="result-view" type="button" aria-pressed="false" disabled>Result</button>
-            <button id="compare-view" type="button" aria-pressed="false" disabled>Compare</button>
-        </div>
-        <button id="export" type="button" disabled>Export…</button>
-    </nav>
-    <main class="workspace">
-        <section class="viewer" id="viewer" aria-label="Image workspace">
-            <div class="welcome" id="welcome">
-                <img src="./pancake-stacker-wordmark.png" alt="Pancake Stacker" width="264">
-                <p>Drop two or more source frames here.</p>
-                <button id="example" type="button">Open sample frames</button>
+    <main id="workspace" class="workspace" aria-label="Pancake Stacker">
+        <nav class="command-bar" aria-label="Workspace commands">
+            <div class="commands">
+                <button id="file-menu" class="flat" type="button" aria-expanded="false" aria-controls="file-panel">File</button>
+                <button id="new" class="flat" type="button">New</button>
+                <button id="open-files" class="flat" type="button" data-icon="folder">Open files…</button>
             </div>
-            <div class="preview-panes" id="previews" data-view="source" hidden>
-                <figure class="pane pane-source">
-                    <div class="photo" id="source-photo">
-                        <img id="source-image" alt="" hidden>
-                        <p id="source-placeholder">Loading source preview</p>
-                    </div>
-                    <figcaption id="source-caption">Source</figcaption>
-                </figure>
-                <figure class="pane pane-result">
-                    <div class="photo"><img id="result-image" alt="Stacked result"></div>
-                    <figcaption id="result-caption">Result</figcaption>
-                </figure>
+            <div class="commands">
+                <button id="stack-view" class="flat" type="button" aria-pressed="true" aria-controls="inspector" data-icon="stack">Stack</button>
+                <button id="compare-view" class="flat" type="button" aria-pressed="false" data-icon="compare" disabled>Compare</button>
+                <button id="export" class="flat" type="button" data-icon="export" disabled>Export</button>
             </div>
-        </section>
-        <aside class="inspector" aria-labelledby="settings-title">
-            <h2 id="settings-title">Stack settings</h2>
-            <form id="settings">
-                <fieldset id="stack-options">
-                    <label>Method
-                        <select name="method">
-                            <option value="parfait">Parfait</option>
-                            <option value="laplacian">Laplacian</option>
-                            <option value="hybrid">Hybrid</option>
-                            <option value="weighted_average">Weighted average</option>
-                            <option value="depth_map">Depth map</option>
-                            <option value="exposure_fusion">Exposure fusion</option>
-                        </select>
-                    </label>
-                    <label>Alignment
-                        <select name="alignment">
-                            <option value="off">Off</option>
-                            <option value="translation">Translation</option>
-                            <option value="euclidean">Translation and rotation</option>
-                            <option value="similarity">Similarity</option>
-                            <option value="affine">Affine</option>
-                            <option value="breathing">Focus breathing</option>
-                        </select>
-                    </label>
-                    <label class="check"><input name="auto_crop" type="checkbox"> Crop to overlap</label>
-                    <details>
-                        <summary>Advanced settings</summary>
-                        <div class="advanced">
-                            <label>Alignment reference
-                                <select name="alignment_reference">
-                                    <option value="first">First frame</option>
-                                    <option value="middle">Middle frame</option>
-                                    <option value="previous">Previous frame</option>
-                                </select>
-                            </label>
-                            <label class="check"><input name="auto" type="checkbox"> Automatic parameters</label>
-                            <label>Focus window <input name="kernel_size" type="number" value="3" min="1" max="63"></label>
-                            <label>Pyramid levels <input name="pyramid_levels" type="number" value="4" min="1" max="32"></label>
-                            <label>Alignment scale <input name="scale_factor" type="number" value="6" min="1" max="128"></label>
-                            <label>Maximum scale step <input name="max_scale_step" type="number" value="0.05" min="0.001" max="0.999" step="0.001"></label>
-                            <label class="check"><input name="max_precision" type="checkbox"> High-precision alignment</label>
-                            <label>Slab size <input name="slab_size" type="number" value="0" min="0" max="4096"></label>
-                            <label>Slab overlap <input name="slab_overlap" type="number" value="0" min="0" max="4095"></label>
-                        </div>
-                    </details>
-                </fieldset>
-                <div class="stack-controls">
-                    <button id="start" class="primary" type="submit" disabled>Start stack</button>
-                    <button id="cancel" type="button" hidden>Cancel</button>
-                </div>
-            </form>
-        </aside>
-        <section class="filmstrip" aria-labelledby="frames-title">
-            <div class="filmstrip-bar">
-                <h2 id="frames-title">Source frames <span id="frame-count">0</span></h2>
-                <div class="frame-controls">
-                    <button id="move-left" type="button" aria-label="Move selected frame earlier" disabled>←</button>
-                    <button id="move-right" type="button" aria-label="Move selected frame later" disabled>→</button>
+            <div class="commands zoom-commands" aria-label="Zoom">
+                <button id="zoom-fit" type="button" disabled>Fit</button>
+                <button id="zoom-actual" type="button" aria-label="Actual size (1:1)" disabled>1:1</button>
+                <button id="zoom-out" type="button" aria-label="Zoom out" disabled>−</button>
+                <button id="zoom-in" type="button" aria-label="Zoom in" disabled>+</button>
+            </div>
+            <div class="commands">
+                <button id="preferences" class="flat" type="button" aria-label="Preferences">Settings</button>
+                <button id="about" class="flat" type="button">About</button>
+            </div>
+        </nav>
+        <div class="work-area">
+            <aside id="sources" class="source-panel" aria-labelledby="source-title" hidden>
+                <h2 id="source-title">Source files</h2>
+                <div class="commands">
+                    <button id="select-all" type="button" aria-pressed="false" disabled>Select all</button>
                     <button id="remove-frame" type="button" disabled>Remove</button>
                 </div>
+                <ul class="source-list" id="source-list"></ul>
+            </aside>
+            <div id="viewer" class="viewer" aria-label="Image viewer" tabindex="0">
+                <p id="welcome">Open files to start a stack</p>
+                <img id="result-image" alt="Stacked result" draggable="false" hidden>
+                <div id="source-layer" class="source-layer">
+                    <img id="source-image" alt="" draggable="false" hidden>
+                </div>
+                <p id="source-placeholder" role="status" hidden></p>
+                <div id="split" class="split" role="slider" tabindex="0" aria-label="Comparison divider"
+                    aria-valuemin="2" aria-valuemax="98" aria-valuenow="50" hidden></div>
             </div>
-            <ol id="frame-list" class="frames"></ol>
+            <aside id="inspector" class="inspector" aria-label="Stack inspector">
+                <div class="inspection">
+                    <form id="settings">
+                        <fieldset id="stack-options">
+                            <h2>Stack</h2>
+                            <label class="field">Method
+                                <select name="method">
+                                    <option value="laplacian">Laplacian</option>
+                                    <option value="hybrid">Hybrid</option>
+                                    <option value="weighted_average">Weighted average</option>
+                                    <option value="depth_map">Depth map</option>
+                                    <option value="exposure_fusion">Exposure fusion</option>
+                                    <option value="parfait" selected>Parfait</option>
+                                </select>
+                            </label>
+                            <label class="field">Alignment
+                                <select name="alignment">
+                                    <option value="off">Off</option>
+                                    <option value="translation">Translation</option>
+                                    <option value="euclidean">Euclidean</option>
+                                    <option value="similarity">Similarity</option>
+                                    <option value="affine">Affine</option>
+                                    <option value="breathing">Breathing</option>
+                                </select>
+                            </label>
+                            <label class="check"><input name="auto_crop" type="checkbox"> Crop aligned margins</label>
+                            <label class="check"><input id="advanced" type="checkbox" aria-controls="advanced-options"> Advanced settings</label>
+                            <div id="advanced-options" hidden>
+                                <label id="kernel-field" class="parameter">Kernel size <input name="kernel_size" type="number" value="3" min="1" max="63" required></label>
+                                <label id="pyramid-field" class="parameter" hidden>Pyramid levels <input name="pyramid_levels" type="number" value="4" min="1" max="32" required></label>
+                                <label id="scale-field" class="parameter" hidden>Scale factor <input name="scale_factor" type="number" value="6" min="1" max="128" required></label>
+                            </div>
+                        </fieldset>
+                    </form>
+                    <hr>
+                    <section aria-labelledby="output-title">
+                        <h2 id="output-title">Output</h2>
+                        <label class="field">Format
+                            <select id="output-format">
+                                <option value="png">PNG</option>
+                                <option value="jpg">JPEG</option>
+                                <option value="tiff" selected>TIFF</option>
+                                <option value="exr">OpenEXR</option>
+                            </select>
+                        </label>
+                        <label class="field">Bit depth
+                            <select id="output-depth"><option value="8">8-bit</option><option value="16" selected>16-bit</option></select>
+                        </label>
+                        <div class="output-actions">
+                            <button id="crop" type="button" data-icon="crop" disabled>Crop</button>
+                            <button id="save-view" type="button" disabled>Save view…</button>
+                            <button id="view" type="button" aria-pressed="false" disabled>View</button>
+                            <button id="batch-export" type="button" disabled>Batch export…</button>
+                        </div>
+                        <p id="cropped" class="secondary" hidden>Cropped</p>
+                    </section>
+                    <hr>
+                    <section aria-labelledby="selected-source-title">
+                        <h2 id="selected-source-title">Source</h2>
+                        <p id="selected-source">No source selected</p>
+                    </section>
+                    <section id="results" aria-labelledby="results-title" hidden>
+                        <h2 id="results-title">Results</h2>
+                        <p id="result-count" class="secondary"></p>
+                        <ul id="result-list" class="result-list"></ul>
+                    </section>
+                </div>
+                <div class="stack-controls">
+                    <p id="status" role="status" title="Preparing WebGPU">Preparing WebGPU</p>
+                    <div id="job-controls" class="commands" hidden>
+                        <button id="pause" type="button" disabled>Pause</button>
+                        <button id="resume" type="button" disabled>Resume</button>
+                        <button id="cancel" type="button" disabled>Stop</button>
+                    </div>
+                    <button id="start" class="primary" form="settings" type="submit" disabled>Start stack</button>
+                </div>
+            </aside>
+        </div>
+        <div id="error-panel" class="error-panel" hidden>
+            <p id="error" role="alert"></p>
+            <button id="dismiss" type="button">Dismiss</button>
+        </div>
+        <section class="filmstrip" aria-labelledby="frames-title">
+            <div class="filmstrip-header">
+                <h2 id="frames-title">Sources</h2>
+                <p id="frame-count" class="secondary">0 frames</p>
+                <div class="commands">
+                    <button id="source-panel" class="flat" type="button" data-icon="list"
+                        aria-label="Source files" aria-pressed="false" aria-controls="sources"></button>
+                    <button id="previous" type="button" aria-label="Previous source" disabled>‹</button>
+                    <button id="next" type="button" aria-label="Next source" disabled>›</button>
+                </div>
+            </div>
+            <ol id="frame-list" class="frames" aria-label="Source frames"></ol>
+            <p id="no-frames" class="no-frames">No source frames</p>
         </section>
+        <div id="file-panel" class="popup" aria-label="File" hidden>
+            <button id="menu-open-files" type="button">Open files…</button>
+            <button id="open-folder" type="button">Open folder…</button>
+            <button id="example" type="button">Open sample frames</button>
+            <hr>
+            <h2>Recent folders</h2>
+            <p id="no-recent" class="secondary">No recent folders</p>
+            <div id="recent-folders"></div>
+            <button id="clear-recent" type="button" hidden>Clear menu</button>
+        </div>
+        <div id="source-menu" class="popup" aria-label="Source actions" hidden>
+            <button id="remove-source" type="button">Remove source</button>
+        </div>
+        <input id="files" type="file" multiple accept=".jpg,.jpeg,.png,.tif,.tiff,.bmp,.exr,.dng,.cr3,.npy" hidden>
+        <input id="folder" type="file" multiple webkitdirectory hidden>
     </main>
-    <footer class="status-bar">
-        <p id="status" role="status">Photos are processed on this device.</p>
-        <progress id="progress" aria-label="Frames stacked" hidden></progress>
-    </footer>
-    <dialog id="export-dialog" aria-labelledby="export-title">
+
+    <section id="export-page" class="page" aria-labelledby="export-title" hidden>
+        <h2 id="export-title">Export result</h2>
         <form id="export-settings">
-            <h2 id="export-title">Export result</h2>
-            <label>Format
+            <label class="field">Format
                 <select name="format">
-                    <option value="tiff">TIFF</option>
                     <option value="png">PNG</option>
                     <option value="jpg">JPEG</option>
+                    <option value="tiff" selected>TIFF</option>
                     <option value="exr">OpenEXR</option>
                 </select>
             </label>
-            <label id="depth-control">Bit depth
-                <select name="depth">
-                    <option value="16">16-bit</option>
-                    <option value="8">8-bit</option>
-                </select>
+            <label class="field">Bit depth
+                <select name="depth"><option value="8">8-bit</option><option value="16" selected>16-bit</option></select>
             </label>
-            <label id="quality-control" hidden>JPEG quality <input name="quality" type="number" value="95" min="1" max="100"></label>
-            <div class="dialog-actions">
+            <div class="commands">
                 <button id="close-export" type="button">Cancel</button>
-                <button class="primary" type="submit">Export</button>
+                <button class="primary" type="submit">Continue…</button>
             </div>
         </form>
+    </section>
+    <section id="preferences-page" class="page" aria-labelledby="preferences-title" hidden>
+        <h2 id="preferences-title">Preferences</h2>
+        <label class="field">Theme
+            <select id="theme"><option value="light">Light</option><option value="dark" selected>Dark</option></select>
+        </label>
+        <form id="accent-form" class="accent-form">
+            <label class="field">Accent color <input id="accent" type="text" maxlength="7" spellcheck="false" value="#ffffff"></label>
+            <span class="swatch" role="img" aria-label="Applied accent color"></span>
+            <button id="accent-apply" type="submit">Apply</button>
+        </form>
+        <p id="accent-error" role="alert" hidden></p>
+        <div class="field">
+            <span id="device-label">Processing device</span>
+            <output id="device" aria-labelledby="device-label" data-state="loading">Preparing WebGPU</output>
+        </div>
+        <hr>
+        <h2>Lightroom Classic</h2>
+        <p class="guide-text">The Lightroom Classic plug-in requires macOS.</p>
+        <div class="commands"><button id="preferences-done" class="primary" type="button">Done</button></div>
+    </section>
+    <section id="about-page" class="page" aria-labelledby="about-title" hidden>
+        <h2 id="about-title">About Pancake Stacker</h2>
+        <img class="wordmark" src="./pancake-stacker-wordmark.png" width="216" height="216" alt="Pancake Stacker">
+        <p id="version"></p>
+        <p class="guide-text">Focus stacking and exposure fusion</p>
+        <div class="commands"><button id="about-done" class="primary" type="button">Done</button></div>
+    </section>
+    <dialog id="discard-dialog" aria-labelledby="discard-title">
+        <h2 id="discard-title">Discard unsaved results?</h2>
+        <div class="commands">
+            <button id="keep-working" type="button" autofocus>Keep working</button>
+            <button id="save-before-new" type="button">Export…</button>
+            <button id="discard" class="primary" type="button">Discard</button>
+        </div>
     </dialog>
 </body>
 </html>

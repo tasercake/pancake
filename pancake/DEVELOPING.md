@@ -52,8 +52,9 @@ fonts, and sample frames. A browser needs only the static files.
 
 The Wasm worker uses the shared frame loader, registration and fusion kernels,
 and encoder. The binding accepts browser `File` handles and validated settings,
-reports completed frames and cancellation through worker messages, and returns
-encoded bytes. Only the worker owns the GPU device and full-resolution result.
+reports progress and acknowledges pause, resume and cancellation through worker
+messages, and returns encoded bytes. Only the worker owns the GPU device and
+full-resolution retained results.
 The browser target selects WebGPU and browser entropy. The desktop target keeps
 its native GPU selection, synchronous entry points, and CPU backend.
 
@@ -65,7 +66,10 @@ Set `PANCAKE_CHROME_FLAGS` to a JSON array of any adapter flags your machine
 requires. Set `PANCAKE_CHROME_VISIBLE=1` to see the test window. Set
 `PANCAKE_NATIVE_CLI` to a built CLI to compare 16-bit pixels with
 the native CPU result. The check also exercises source loading, registration,
-all six methods, cancellation, comparison, and an actual TIFF download.
+all six methods, pause and cancellation, result retention, comparison, and
+actual TIFF, viewport PNG, and batch ZIP downloads. To check desktop workspace
+interactions on Chromium without a WebGPU adapter, run
+`node --test --test-name-pattern='desktop inspection' scripts/test-web.mjs`.
 
 Browser-only bindings and device setup execute in this browser check. Shared
 computation and the native lifecycle also exercise the existing native lanes.
