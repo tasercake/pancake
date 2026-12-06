@@ -24,7 +24,7 @@ use crate::runtime::Backend;
 #[cfg(not(target_family = "wasm"))]
 use crate::{
     config::{DevicePreference, JobConfig},
-    image_io::{decode, prepare_export},
+    image_io::{decode_original, prepare_export},
     runtime::{RuntimeOverride, SelectedRuntime, select_runtime},
 };
 
@@ -353,7 +353,10 @@ fn execute(
         .inputs()
         .first()
         .ok_or("stack requires a first input")?;
-    let first = decode(initial)?;
+    let mut initial_strip = Vec::new();
+    let first = decode_original(initial, &mut initial_strip)?.into_rgb()?;
+    let strip_input = !initial_strip.is_empty();
+    drop(initial_strip);
     control.checkpoint_position(Stage::Prepare, Some(Activity::default()))?;
     let settings = config.settings();
     let runtime = choose_runtime(settings, options).map_err(|message| {
@@ -363,8 +366,20 @@ fn execute(
             JobError::Runtime(message)
         }
     })?;
-    let readers = inputs::reader_count(settings, &first, config.inputs().len(), options);
-    let product = inputs::with_loader(config.inputs(), readers, |sources| {
+    let compact = inputs::compact_canvas(
+        settings,
+        &first,
+        options,
+        strip_input && runtime.physical_gpu(),
+    );
+    let readers = inputs::reader_count(
+        settings,
+        &first,
+        config.inputs().len(),
+        options,
+        compact.is_some(),
+    );
+    let product = inputs::with_loader(config.inputs(), readers, compact, |sources| {
         let mut frames = stream::Frames {
             count: config.inputs().len(),
             load: async |index| sources.load(index),

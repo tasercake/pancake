@@ -12,7 +12,7 @@ use crate::fusion::advanced::{
     AdvancedAccumulator, AdvancedMethod, automatic_parameters, slab_ranges,
 };
 use crate::fusion::{FocusAccumulator, FocusMethod, sharpness_async};
-use crate::image_io::RgbImage;
+use crate::image_io::{Original, RgbImage};
 use crate::registration::{Bounds, ResidentRgb, symmetric_crop};
 use crate::result_view::{DepthEstimator, DepthMap};
 use crate::runtime::SelectedRuntime;
@@ -305,7 +305,7 @@ struct Originals<'a, Load> {
     grayscale_array: bool,
 }
 
-impl<Load: AsyncFnMut(usize) -> Result<RgbImage, String>> Originals<'_, Load> {
+impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
     /// Accumulate one range, publishing only images with confirmed source counts.
     ///
     /// # Errors
@@ -332,7 +332,7 @@ impl<Load: AsyncFnMut(usize) -> Result<RgbImage, String>> Originals<'_, Load> {
                 )
                 .await?;
             let image = if let Some(first) = self.first.take() {
-                first
+                Original::Rgb(first)
             } else {
                 (self.frames.load)(index).await?
             };
@@ -340,22 +340,7 @@ impl<Load: AsyncFnMut(usize) -> Result<RgbImage, String>> Originals<'_, Load> {
                 self.common_profile = None;
             }
             self.grayscale_array &= image.is_grayscale_array();
-            let (pixels, resident) = self
-                .alignment
-                .normalize(
-                    self.device,
-                    index,
-                    image,
-                    self.plan.registration_bytes,
-                    self.control,
-                    self.retain_input,
-                )
-                .await?;
-            self.control.checkpoint_async(Stage::Fuse).await?;
-            if let Some(estimate) = &mut self.depth {
-                estimate.add_frame(index, &pixels)?;
-            }
-            accumulator.add_frame(pixels, resident).await?;
+            self.blend_source(index, image, accumulator).await?;
             if index == self.control.snapshot()?.completed {
                 self.control.complete_frame()?;
                 let snapshot = self.control.snapshot()?;
@@ -367,6 +352,51 @@ impl<Load: AsyncFnMut(usize) -> Result<RgbImage, String>> Originals<'_, Load> {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Accumulate one source, expanding compact data on the device when possible.
+    /// # Errors
+    /// Returns a registration, cancellation or fusion error.
+    #[expect(
+        clippy::future_not_send,
+        reason = "The decoder and accumulation stream are owned by the job"
+    )]
+    async fn blend_source(
+        &mut self,
+        index: usize,
+        image: Original,
+        accumulator: &mut Accumulator,
+    ) -> Result<(), JobError> {
+        let image = match image {
+            Original::Packed(frame) => {
+                if let Accumulator::Focus(focus) = &mut *accumulator
+                    && self.depth.is_none()
+                    && self.alignment.record_identity(index, frame.size())?
+                {
+                    self.control.checkpoint_async(Stage::Fuse).await?;
+                    return focus.add_packed_rgb16(frame).await.map_err(JobError::from);
+                }
+                frame.into_rgb()?
+            }
+            Original::Rgb(image) => image,
+        };
+        let (pixels, resident) = self
+            .alignment
+            .normalize(
+                self.device,
+                index,
+                image,
+                self.plan.registration_bytes,
+                self.control,
+                self.retain_input,
+            )
+            .await?;
+        self.control.checkpoint_async(Stage::Fuse).await?;
+        if let Some(estimate) = &mut self.depth {
+            estimate.add_frame(index, &pixels)?;
+        }
+        accumulator.add_frame(pixels, resident).await?;
         Ok(())
     }
 }
@@ -401,7 +431,7 @@ pub(super) struct Product {
 )]
 pub(super) async fn process(
     settings: &JobSettings,
-    frames: &mut Frames<impl AsyncFnMut(usize) -> Result<RgbImage, String>>,
+    frames: &mut Frames<impl AsyncFnMut(usize) -> Result<Original, String>>,
     first: RgbImage,
     runtime: &SelectedRuntime,
     resources: Resources,

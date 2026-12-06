@@ -7,6 +7,8 @@ mod parity {
 
     // Compile the private production kernels in this native integration target
     // so the bit-exact test stays off the library's host-only Miri path.
+    #[path = "../src/fusion/focus/compact.rs"]
+    mod compact;
     #[path = "../src/fusion/focus/convolution.rs"]
     mod convolution;
     #[path = "../src/fusion/focus/parfait/filter.rs"]
@@ -19,6 +21,36 @@ mod parity {
     use pancake as _;
     use tensor::{elementwise, empty, read_image, upload, upload_owned};
     use wgpu as _;
+
+    /// Compare every RGB16 code with host decoding and omit one padded sample.
+    /// # Errors
+    /// Returns invalid device output or a normalization mismatch.
+    #[test]
+    fn packed_rgb16_expands_every_code_and_handles_an_odd_sample_count() -> Result<(), String> {
+        let client = cubecl::Device::Cpu(cubecl::cpu::CpuDevice).client();
+        let codes = (u16::MIN..=u16::MAX).chain([301]).collect::<Vec<_>>();
+        let (pairs, _) = codes.as_chunks::<2>();
+        let words = pairs
+            .iter()
+            .map(|&[low, high]| u32::from(low) | (u32::from(high) << 16_u32))
+            .chain([0xffff_012d])
+            .collect();
+        let staging = compact::Staging::new(&client, codes.len());
+        for (data, expected_codes) in [
+            (words, codes.clone()),
+            (vec![0_u32; codes.len().div_ceil(2)], vec![0; codes.len()]),
+        ] {
+            let image = staging.expand(&client, cubecl::bytes::Bytes::from_elems(data));
+            let samples = cubecl::future::block_on(read_image(&client, image, codes.len()))?;
+            for (code, actual) in expected_codes.into_iter().zip(samples) {
+                let expected = (f32::from(code) / f32::from(u16::MAX)).to_bits();
+                if actual.to_bits() != expected {
+                    return Err(format!("RGB16 code {code} expanded to {actual}"));
+                }
+            }
+        }
+        Ok(())
+    }
 
     /// Cover complete and partial tiles, repeated reflection, and singleton axes.
     /// # Errors

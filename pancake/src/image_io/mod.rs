@@ -7,6 +7,9 @@ mod strips;
 mod tiled;
 
 pub use export::{ExportFormat, PreparedExport, encode_bytes, export, prepare_export};
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use strips::CompactImport;
+pub(crate) use strips::PackedRgb16;
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -58,6 +61,40 @@ pub struct RgbImage {
     icc_profile: Option<Vec<u8>>,
     /// Whether this raster preserves a truly two-dimensional numeric array.
     grayscale_array: bool,
+}
+
+/// A decoded original, with compact device input available on matching RGB16 strips.
+#[derive(Debug)]
+pub(crate) enum Original {
+    /// Validated floating-point working samples for any job operation.
+    Rgb(RgbImage),
+    /// Two unsigned sixteen-bit samples per portable device word.
+    Packed(PackedRgb16),
+}
+
+impl Original {
+    /// Return the original RGB code-space profile, if embedded.
+    pub(crate) fn icc_profile(&self) -> Option<&[u8]> {
+        match self {
+            Self::Rgb(image) => image.icc_profile(),
+            Self::Packed(image) => image.icc_profile(),
+        }
+    }
+
+    /// Whether the source was a numeric array with just one channel.
+    pub(crate) const fn is_grayscale_array(&self) -> bool {
+        matches!(self, Self::Rgb(image) if image.is_grayscale_array())
+    }
+
+    /// Obtain the original as full-precision host samples.
+    /// # Errors
+    /// Returns invalid raster geometry or an allocation failure.
+    pub(crate) fn into_rgb(self) -> Result<RgbImage, String> {
+        match self {
+            Self::Rgb(image) => Ok(image),
+            Self::Packed(image) => image.into_rgb(),
+        }
+    }
 }
 
 impl RgbImage {
@@ -169,18 +206,39 @@ impl RgbImage {
 /// Returns a source-path diagnostic for unsupported, malformed, nonfinite or
 /// oversized images and for filesystem errors.
 pub fn decode(path: &Path) -> Result<RgbImage, String> {
-    decode_with_strip_buffer(path, &mut Vec::new())
+    decode_original(path, &mut Vec::new())?.into_rgb()
 }
 
 /// Decode an original, keeping an eligible TIFF's integer allocation for a later original.
 /// # Errors
 /// Returns the same named input errors as one-shot decoding.
-pub(crate) fn decode_with_strip_buffer(
+pub(crate) fn decode_original(
     path: &Path,
     strip_buffer: &mut Vec<u16>,
-) -> Result<RgbImage, String> {
+) -> Result<Original, String> {
     decode_file(path, strip_buffer)
         .map_err(|error| format!("could not decode input {}: {error}", path.display()))
+}
+
+/// Read only a compatible packed source, leaving other formats for the job owner.
+/// # Errors
+/// Returns a named filesystem or malformed TIFF error.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn try_decode_compact(
+    path: &Path,
+    staging: CompactImport,
+) -> Result<Option<Original>, String> {
+    let read = || {
+        if matches!(extension(path).as_deref(), Some("dng" | "cr3" | "npy")) {
+            return Ok(None);
+        }
+        let mut stream = BufReader::new(open_regular(path)?);
+        if detect_raster(&mut stream)? != Some(ImageFormat::Tiff) {
+            return Ok(None);
+        }
+        strips::decode(&mut stream, &mut Vec::new(), Some(staging))
+    };
+    read().map_err(|error| format!("could not decode input {}: {error}", path.display()))
 }
 
 /// Decode one owned source without a filesystem.
@@ -205,14 +263,13 @@ fn decode_owned(path: &Path, bytes: Vec<u8>) -> Result<RgbImage, String> {
     if u32::try_from(bytes.len()).map_or(true, |length| length > MAX_ENCODED_BYTES) {
         return Err("encoded image exceeds the byte limit".to_owned());
     }
-    let extension = path.extension().and_then(OsStr::to_str);
-    match extension.map(str::to_ascii_lowercase).as_deref() {
+    match extension(path).as_deref() {
         Some("dng" | "cr3") => raw::decode_owned(bytes, path, None),
         Some("npy") => npy::decode(Cursor::new(bytes)),
         _ => {
             let mut stream = Cursor::new(bytes);
             let format = detect_raster(&mut stream)?;
-            decode_raster(&mut stream, format, &mut Vec::new())
+            decode_raster(&mut stream, format, &mut Vec::new())?.into_rgb()
         }
     }
 }
@@ -222,31 +279,35 @@ fn decode_owned(path: &Path, bytes: Vec<u8>) -> Result<RgbImage, String> {
 /// # Errors
 ///
 /// Returns regular-file, filesystem, or format-specific errors.
-fn decode_file(path: &Path, strip_buffer: &mut Vec<u16>) -> Result<RgbImage, String> {
+fn decode_file(path: &Path, strip_buffer: &mut Vec<u16>) -> Result<Original, String> {
     let input = open_regular(path)?;
-    let extension = path
-        .extension()
-        .and_then(OsStr::to_str)
-        .map(str::to_ascii_lowercase);
+    let extension = extension(path);
     if matches!(extension.as_deref(), Some("dng" | "cr3" | "npy")) {
         *strip_buffer = Vec::new();
     }
     match extension.as_deref() {
-        Some("dng" | "cr3") => raw::decode(input, path),
-        Some("npy") => npy::decode(BufReader::new(input)),
+        Some("dng" | "cr3") => raw::decode(input, path).map(Original::Rgb),
+        Some("npy") => npy::decode(BufReader::new(input)).map(Original::Rgb),
         _ => {
             let mut stream = BufReader::new(input);
             let format = detect_raster(&mut stream)?;
             if format == Some(ImageFormat::Tiff) {
                 if let Some(frame) = tiled::decode(stream.get_ref())? {
                     *strip_buffer = Vec::new();
-                    return Ok(frame);
+                    return Ok(Original::Rgb(frame));
                 }
                 stream.rewind().map_err(|error| error.to_string())?;
             }
             decode_raster(&mut stream, format, strip_buffer)
         }
     }
+}
+
+/// Normalize extensions for formats that dispatch by name.
+fn extension(path: &Path) -> Option<String> {
+    path.extension()
+        .and_then(OsStr::to_str)
+        .map(str::to_ascii_lowercase)
 }
 
 /// Read ordinary JPEGs for display without expanding their byte samples to float.
@@ -304,16 +365,16 @@ fn decode_raster(
     stream: &mut (impl BufRead + Seek),
     format: Option<ImageFormat>,
     strip_buffer: &mut Vec<u16>,
-) -> Result<RgbImage, String> {
+) -> Result<Original, String> {
     if format == Some(ImageFormat::Tiff) {
-        if let Some(frame) = strips::decode(stream, strip_buffer)? {
+        if let Some(frame) = strips::decode(stream, strip_buffer, None)? {
             return Ok(frame);
         }
         stream.rewind().map_err(|error| error.to_string())?;
     }
     *strip_buffer = Vec::new();
     let (image, profile) = read_raster(stream, format)?;
-    raster_to_rgb(image, format, profile)
+    raster_to_rgb(image, format, profile).map(Original::Rgb)
 }
 
 /// Apply the same decoder limits and orientation to display and stack inputs.
