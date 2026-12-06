@@ -32,7 +32,7 @@ mod parity {
         let (pairs, _) = codes.as_chunks::<2>();
         let words = pairs
             .iter()
-            .map(|&[low, high]| u32::from(low) | (u32::from(high) << 16))
+            .map(|&[low, high]| u32::from(low) | (u32::from(high) << 16_u32))
             .chain([0xffff_012d])
             .collect();
         let staging = compact::Staging::new(&client, codes.len());
