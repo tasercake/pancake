@@ -1,7 +1,7 @@
 //! Bounded reference tracking while originals stream through one at a time.
 
 use crate::config::{AlignmentMode, AlignmentReference, JobSettings};
-use crate::image_io::RgbImage;
+use crate::image_io::{Original, RgbImage};
 use crate::registration::{
     Affine, Bounds, Frame, Model, ResidentRgb, Thumbnail, estimate_pair_async, frame_thumbnail,
     warp_async,
@@ -59,7 +59,7 @@ impl Alignment {
     pub(super) async fn new(
         device: &cubecl::Device,
         settings: &JobSettings,
-        frames: &mut Frames<impl AsyncFnMut(usize) -> Result<RgbImage, String>>,
+        frames: &mut Frames<impl AsyncFnMut(usize) -> Result<Original, String>>,
         canvas: Bounds,
         scale_factor: u32,
         budget: usize,
@@ -91,7 +91,7 @@ impl Alignment {
                     }),
                 )
                 .await?;
-            let image = (frames.load)(anchor).await?;
+            let image = (frames.load)(anchor).await?.into_rgb()?;
             control.checkpoint_async(Stage::Register).await?;
             let (proxy, _) =
                 make_proxy(device, &image, canvas, scale_factor, budget, false).await?;
@@ -109,6 +109,32 @@ impl Alignment {
             accumulated: Affine::IDENTITY,
             transforms: Vec::with_capacity(frames.count),
         })
+    }
+
+    /// Record an unregistered original which already shares the working grid.
+    /// # Errors
+    /// Returns an error if the job requested source maps out of order.
+    pub(super) fn record_identity(
+        &mut self,
+        index: usize,
+        size: [usize; 2],
+    ) -> Result<bool, JobError> {
+        if self.model.is_some() || size != [self.canvas.width(), self.canvas.height()] {
+            return Ok(false);
+        }
+        if let Some(map) = self.transforms.get(index) {
+            return Ok(map.original == Affine::IDENTITY);
+        }
+        if index != self.transforms.len() {
+            return Err("registration inputs were not presented in order".into());
+        }
+        self.transforms.push(SourceMap {
+            common: Affine::IDENTITY,
+            original: Affine::IDENTITY,
+            #[cfg(not(target_family = "wasm"))]
+            sequential: Affine::IDENTITY,
+        });
+        Ok(true)
     }
 
     /// Match a new source, or reuse the cached geometry for an overlap frame.

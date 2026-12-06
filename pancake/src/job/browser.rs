@@ -1,7 +1,7 @@
 //! Local execution from browser-owned input bytes.
 
 use crate::config::{DevicePreference, JobSettings, MAX_INPUT_COUNT};
-use crate::image_io::RgbImage;
+use crate::image_io::{Original, RgbImage};
 use crate::runtime::SelectedRuntime;
 
 use super::{
@@ -104,11 +104,11 @@ async fn execute(
                         image.width(), image.height(),
                     ));
                 }
-                Ok(image)
+                Ok(Original::Rgb(image))
             },
         };
         control.checkpoint_at_async(Stage::Decode, Some(Activity { frame: Some(0), slab: None })).await?;
-        let first = (frames.load)(0).await?;
+        let first = (frames.load)(0).await?.into_rgb()?;
         let resources = stream::Resources { bytes: WORKING_BYTES, preview_depth: true };
         let product = stream::process(settings, &mut frames, first, runtime, resources, control, updates).await?;
         runtime.synchronize_async().await.map_err(|error| error.to_string())?;

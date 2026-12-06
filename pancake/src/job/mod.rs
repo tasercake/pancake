@@ -364,7 +364,8 @@ fn execute(
         }
     })?;
     let readers = inputs::reader_count(settings, &first, config.inputs().len(), options);
-    let product = inputs::with_loader(config.inputs(), readers, |sources| {
+    let compact = inputs::compact_canvas(settings, &first, options, runtime.physical_gpu());
+    let product = inputs::with_loader(config.inputs(), readers, compact, |sources| {
         let mut frames = stream::Frames {
             count: config.inputs().len(),
             load: async |index| sources.load(index),

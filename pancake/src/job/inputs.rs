@@ -6,12 +6,27 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::{self, Scope, ScopedJoinHandle};
 
 use crate::config::{AlignmentMode, AlignmentReference, JobSettings, Method};
-use crate::image_io::{RgbImage, SampleEncoding, decode_with_strip_buffer};
+use crate::image_io::{Original, RgbImage, SampleEncoding, decode_original};
 
 use super::{JOB_WORKING_BYTES, JobError, Options};
 
 #[cfg(test)]
 mod tests;
+
+/// Allow compact frames when the job can consume matching inputs entirely on the device.
+pub(super) fn compact_canvas(
+    settings: &JobSettings,
+    first: &RgbImage,
+    options: &Options,
+    physical_gpu: bool,
+) -> Option<[usize; 2]> {
+    (physical_gpu
+        && settings.method == Method::Parfait
+        && settings.alignment == AlignmentMode::Off
+        && settings.slab_size == 0
+        && !options.preview_depth)
+        .then_some([first.width(), first.height()])
+}
 
 /// Overlap input with fusion for large, sequential Parfait jobs.
 pub(super) fn reader_count(
@@ -55,7 +70,7 @@ struct ReadAhead {
     /// Keep at most one request outstanding.
     requests: SyncSender<usize>,
     /// Return the result in request order, including any decode error.
-    ready: Receiver<Result<RgbImage, String>>,
+    ready: Receiver<Result<Original, String>>,
     /// Original requested but not yet taken by the job.
     pending: Option<usize>,
 }
@@ -65,6 +80,7 @@ impl ReadAhead {
     fn start<'scope, 'env>(
         scope: &'scope Scope<'scope, 'env>,
         paths: &'env [PathBuf],
+        compact_canvas: Option<[usize; 2]>,
     ) -> Option<(Self, ScopedJoinHandle<'scope, ()>)> {
         let (requests, indices) = sync_channel(1);
         let (decoded, ready) = sync_channel(1);
@@ -73,7 +89,10 @@ impl ReadAhead {
             .spawn_scoped(scope, move || {
                 let mut strip_buffer = Vec::new();
                 while let Ok(index) = indices.recv() {
-                    if decoded.send(read(paths, index, &mut strip_buffer)).is_err() {
+                    if decoded
+                        .send(read(paths, index, &mut strip_buffer, compact_canvas))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -94,6 +113,8 @@ impl ReadAhead {
 pub(super) struct Originals<'a> {
     /// Stable input order supplied by the request.
     paths: &'a [PathBuf],
+    /// Canvas that can use packed inputs, when requested by the compute job.
+    compact_canvas: Option<[usize; 2]>,
     /// Each reader owns at most one pending source and its reusable decode buffer.
     readers: Vec<ReadAhead>,
 }
@@ -119,7 +140,7 @@ impl Originals<'_> {
     /// Load the requested file and return its decode error in source order.
     /// # Errors
     /// Returns an invalid index, decode error, or unexpected worker shutdown.
-    pub(super) fn load(&mut self, index: usize) -> Result<RgbImage, String> {
+    pub(super) fn load(&mut self, index: usize) -> Result<Original, String> {
         let frame = match self.reader(index) {
             Some(reader) if reader.pending == Some(index) => {
                 reader.pending = None;
@@ -128,7 +149,7 @@ impl Originals<'_> {
                     .recv()
                     .map_err(|_| "prefetched file decoder stopped")?
             }
-            _ => read(self.paths, index, &mut Vec::new()),
+            _ => read(self.paths, index, &mut Vec::new(), self.compact_canvas),
         }?;
         self.prefetch(index.saturating_add(self.readers.len()));
         Ok(frame)
@@ -138,10 +159,16 @@ impl Originals<'_> {
 /// Decode a source using the same regular-file validation on either thread.
 /// # Errors
 /// Returns an invalid source index or a diagnostic tied to the source path.
-fn read(paths: &[PathBuf], index: usize, strip_buffer: &mut Vec<u16>) -> Result<RgbImage, String> {
-    decode_with_strip_buffer(
+fn read(
+    paths: &[PathBuf],
+    index: usize,
+    strip_buffer: &mut Vec<u16>,
+    compact_canvas: Option<[usize; 2]>,
+) -> Result<Original, String> {
+    decode_original(
         paths.get(index).ok_or("stack input index out of range")?,
         strip_buffer,
+        compact_canvas,
     )
 }
 
@@ -151,13 +178,18 @@ fn read(paths: &[PathBuf], index: usize, strip_buffer: &mut Vec<u16>) -> Result<
 pub(super) fn with_loader<T>(
     paths: &[PathBuf],
     readers: usize,
+    compact_canvas: Option<[usize; 2]>,
     run: impl FnOnce(&mut Originals<'_>) -> Result<T, JobError>,
 ) -> Result<T, JobError> {
     thread::scope(|scope| {
         let (readers, handles): (Vec<_>, Vec<_>) = (0..readers)
-            .filter_map(|_| ReadAhead::start(scope, paths))
+            .filter_map(|_| ReadAhead::start(scope, paths, compact_canvas))
             .unzip();
-        let mut originals = Originals { paths, readers };
+        let mut originals = Originals {
+            paths,
+            compact_canvas,
+            readers,
+        };
         for index in 1..=originals.readers.len() {
             originals.prefetch(index);
         }

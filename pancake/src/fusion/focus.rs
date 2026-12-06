@@ -4,12 +4,14 @@ use std::{borrow::Cow, fmt};
 
 use cubecl::{prelude::*, std::tensor::TensorHandle};
 
+use crate::image_io::PackedRgb16;
 use crate::registration::ResidentRgb;
 
 use super::buffers::{ImageShape, elementwise, empty, read_image, upload, upload_owned};
 
 use convolution::{aggregate, gaussian_coefficients, reflect};
 
+mod compact;
 mod convolution;
 mod parfait;
 
@@ -38,6 +40,16 @@ pub struct FocusAccumulator {
     kernel_size: u16,
     /// Device tensors exist only once the first valid frame has arrived.
     state: Result<Option<FocusState>, String>,
+}
+
+/// Validated host or resident samples entering the focus compute stream.
+enum FocusInput<'a> {
+    /// Normalized interleaved floats.
+    Rgb(Cow<'a, [f32]>),
+    /// An upload already made during registration.
+    Resident(ResidentRgb),
+    /// Original RGB16 samples which will be expanded after transfer.
+    Packed(PackedRgb16),
 }
 
 /// Allocations reused in every frame. A successful add commits a frame to the
@@ -146,29 +158,54 @@ impl FocusAccumulator {
         samples: Cow<'_, [f32]>,
         resident: Option<ResidentRgb>,
     ) -> Result<(), String> {
-        if resident.is_none() {
+        let input = if let Some(resident) = resident {
+            FocusInput::Resident(resident)
+        } else {
             self.shape.validate_count(samples.len())?;
-        }
+            FocusInput::Rgb(samples)
+        };
+        self.add_input(input).await
+    }
+
+    /// Transfer RGB16 codes before expanding them to their normalized working samples.
+    /// # Errors
+    /// Returns a layout or runtime completion error.
+    #[expect(
+        clippy::future_not_send,
+        reason = "Compact expansion and focus fusion share the owning stream"
+    )]
+    pub(crate) async fn add_packed_rgb16(&mut self, image: PackedRgb16) -> Result<(), String> {
+        self.shape.validate_count(image.count())?;
+        self.add_input(FocusInput::Packed(image)).await
+    }
+
+    /// Submit one validated source and consume the updated result boundary.
+    /// # Errors
+    /// Returns an invalid resident input or runtime completion error.
+    #[expect(
+        clippy::future_not_send,
+        reason = "The source tensor belongs to the accumulator's stream"
+    )]
+    async fn add_input(&mut self, input: FocusInput<'_>) -> Result<(), String> {
         let previous = self.state.as_mut().map_err(|error| error.clone())?;
         let first = previous.is_none();
         // Reject incompatible input before allocating the state that marks the first frame.
-        let resident = resident
-            .map(|input| {
-                let client = previous
-                    .as_ref()
-                    .map_or_else(|| self.device.client(), |state| state.client.clone());
-                input.into_tensor(&client, self.shape.width, self.shape.height)
-            })
-            .transpose()?;
+        let client = previous
+            .as_ref()
+            .map_or_else(|| self.device.client(), |state| state.client.clone());
+        let frame = match input {
+            FocusInput::Rgb(samples) => upload_owned(&client, samples.into_owned()),
+            FocusInput::Resident(input) => {
+                input.into_tensor(&client, self.shape.width, self.shape.height)?
+            }
+            FocusInput::Packed(image) => {
+                let count = image.count();
+                compact::expand(&client, image.into_words(), count)
+            }
+        };
         let state = previous.get_or_insert_with(|| {
-            FocusState::new(
-                self.device.client(),
-                self.shape,
-                self.kernel_size | 1,
-                self.method,
-            )
+            FocusState::new(client, self.shape, self.kernel_size | 1, self.method)
         });
-        let frame = resident.unwrap_or_else(|| upload_owned(&state.client, samples.into_owned()));
         if let Err(error) = state
             .process(self.shape, &frame, self.method, self.kernel_size, first)
             .await

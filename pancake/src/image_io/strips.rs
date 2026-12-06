@@ -7,13 +7,72 @@ use rayon::prelude::*;
 use tiff::decoder::{ChunkType, Decoder, DecodingSampleType, Limits};
 use tiff::tags::Tag;
 
-use super::{MAX_DECODE_BYTES, RgbImage, checked_pixel_count, profile_from_tiff};
+use super::{MAX_DECODE_BYTES, Original, RgbImage, checked_pixel_count, profile_from_tiff};
 
 #[cfg(test)]
 mod tests;
 
 /// Leave small rasters on the calling thread and amortize parallel scheduling.
 const PARALLEL_MIN_SAMPLES: usize = 1_048_576;
+
+/// Validated RGB16 strips packed into device words without changing their codes.
+#[derive(Debug)]
+pub(crate) struct PackedRgb16 {
+    /// Width followed by height.
+    size: [usize; 2],
+    /// Number of real samples, excluding a possible final pad.
+    count: usize,
+    /// Successive codes in each word's low and high halves.
+    words: Vec<u32>,
+    /// Embedded RGB profile in the original code space.
+    profile: Option<Vec<u8>>,
+}
+
+impl PackedRgb16 {
+    /// Original canvas dimensions.
+    pub(crate) const fn size(&self) -> [usize; 2] {
+        self.size
+    }
+
+    /// Number of original component samples to expand.
+    pub(crate) const fn count(&self) -> usize {
+        self.count
+    }
+
+    /// Preserve the source profile through composition.
+    pub(crate) fn icc_profile(&self) -> Option<&[u8]> {
+        self.profile.as_deref()
+    }
+
+    /// Give the device ownership of the compact input.
+    pub(crate) fn into_words(self) -> Vec<u32> {
+        self.words
+    }
+
+    /// Expand the source when a job operation requires host pixels.
+    /// # Errors
+    /// Returns invalid geometry or an allocation failure.
+    pub(crate) fn into_rgb(self) -> Result<RgbImage, String> {
+        let mut samples = Vec::new();
+        samples
+            .try_reserve_exact(self.count)
+            .map_err(|error| error.to_string())?;
+        samples.extend(
+            self.words
+                .into_iter()
+                .flat_map(|word| {
+                    let [a, b, c, d] = word.to_le_bytes();
+                    [
+                        normalize_code(u16::from_le_bytes([a, b])),
+                        normalize_code(u16::from_le_bytes([c, d])),
+                    ]
+                })
+                .take(self.count),
+        );
+        let [width, height] = self.size;
+        RgbImage::from_normalized_u16(width, height, samples, self.profile)
+    }
+}
 
 /// Identify a packed, uncompressed and already oriented RGB16 strip raster.
 fn supported(decoder: &mut Decoder<impl Read + Seek>) -> bool {
@@ -41,7 +100,8 @@ fn supported(decoder: &mut Decoder<impl Read + Seek>) -> bool {
 pub(super) fn decode(
     stream: &mut (impl Read + Seek),
     codes: &mut Vec<u16>,
-) -> Result<Option<RgbImage>, String> {
+    compact_canvas: Option<[usize; 2]>,
+) -> Result<Option<Original>, String> {
     let Ok(mut decoder) = Decoder::new(stream) else {
         return Ok(None);
     };
@@ -79,8 +139,39 @@ pub(super) fn decode(
     decoder
         .read_image_bytes(bytemuck::cast_slice_mut(codes.as_mut_slice()))
         .map_err(|error| error.to_string())?;
+    let profile = profile_from_tiff(decoder);
+    if compact_canvas == Some([width, height]) {
+        return Ok(Some(Original::Packed(PackedRgb16 {
+            size: [width, height],
+            count: sample_count,
+            words: pack(codes)?,
+            profile,
+        })));
+    }
     let samples = normalize(codes)?;
-    RgbImage::from_normalized_u16(width, height, samples, profile_from_tiff(decoder)).map(Some)
+    RgbImage::from_normalized_u16(width, height, samples, profile)
+        .map(Original::Rgb)
+        .map(Some)
+}
+
+/// Pack pairs in numerical low-to-high order on any host. The final word is zero-padded.
+/// # Errors
+/// Returns an allocation failure for the compact staging buffer.
+fn pack(codes: &[u16]) -> Result<Vec<u32>, String> {
+    let (pairs, tail) = codes.as_chunks::<2>();
+    let mut words = Vec::new();
+    words
+        .try_reserve_exact(codes.len().div_ceil(2))
+        .map_err(|error| error.to_string())?;
+    let pair = |&[low, high]: &[u16; 2]| u32::from(low) | (u32::from(high) << 16);
+    words.extend(pairs.iter().map(pair));
+    words.extend(tail.iter().copied().map(u32::from));
+    Ok(words)
+}
+
+/// Preserve the raster adapter's normalized unsigned sixteen-bit samples.
+fn normalize_code(code: u16) -> f32 {
+    f32::from(code) / f32::from(u16::MAX)
 }
 
 /// Expand finite sixteen-bit codes with the raster adapter's exact rounding.
@@ -92,7 +183,7 @@ fn normalize(codes: &[u16]) -> Result<Vec<f32>, String> {
     samples
         .try_reserve_exact(codes.len())
         .map_err(|error| error.to_string())?;
-    let normalized = |&code| f32::from(code) / f32::from(u16::MAX);
+    let normalized = |&code| normalize_code(code);
     if codes.len() < PARALLEL_MIN_SAMPLES {
         samples.extend(codes.iter().map(normalized));
     } else {
