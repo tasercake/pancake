@@ -40,6 +40,8 @@ pub struct FocusAccumulator {
     kernel_size: u16,
     /// Device tensors exist only once the first valid frame has arrived.
     state: Result<Option<FocusState>, String>,
+    /// Reusable device staging for successive packed frames.
+    compact: Option<compact::Staging>,
 }
 
 /// Validated host or resident samples entering the focus compute stream.
@@ -126,6 +128,7 @@ impl FocusAccumulator {
             method,
             kernel_size,
             state: Ok(None),
+            compact: None,
         })
     }
 
@@ -193,6 +196,9 @@ impl FocusAccumulator {
         let client = previous
             .as_ref()
             .map_or_else(|| self.device.client(), |state| state.client.clone());
+        if !matches!(&input, FocusInput::Packed(_)) {
+            self.compact = None;
+        }
         let frame = match input {
             FocusInput::Rgb(samples) => upload_owned(&client, samples.into_owned()),
             FocusInput::Resident(input) => {
@@ -200,7 +206,9 @@ impl FocusAccumulator {
             }
             FocusInput::Packed(image) => {
                 let count = image.count();
-                compact::expand(&client, image.into_upload(), count)
+                self.compact
+                    .get_or_insert_with(|| compact::Staging::new(&client, count))
+                    .expand(&client, image.into_upload())
             }
         };
         let state = previous.get_or_insert_with(|| {
@@ -211,6 +219,7 @@ impl FocusAccumulator {
             .await
         {
             self.state = Err(error.clone());
+            self.compact = None;
             return Err(error);
         }
         Ok(())

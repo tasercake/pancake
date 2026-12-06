@@ -35,16 +35,18 @@ mod parity {
             .map(|&[low, high]| u32::from(low) | (u32::from(high) << 16))
             .chain([0xffff_012d])
             .collect();
-        let image = compact::expand(
-            &client,
-            cubecl::bytes::Bytes::from_elems(words),
-            codes.len(),
-        );
-        let samples = cubecl::future::block_on(read_image(&client, image, codes.len()))?;
-        for (code, actual) in codes.into_iter().zip(samples) {
-            let expected = (f32::from(code) / f32::from(u16::MAX)).to_bits();
-            if actual.to_bits() != expected {
-                return Err(format!("RGB16 code {code} expanded to {actual}"));
+        let staging = compact::Staging::new(&client, codes.len());
+        for (data, expected_codes) in [
+            (words, codes.clone()),
+            (vec![0_u32; codes.len().div_ceil(2)], vec![0; codes.len()]),
+        ] {
+            let image = staging.expand(&client, cubecl::bytes::Bytes::from_elems(data));
+            let samples = cubecl::future::block_on(read_image(&client, image, codes.len()))?;
+            for (code, actual) in expected_codes.into_iter().zip(samples) {
+                let expected = (f32::from(code) / f32::from(u16::MAX)).to_bits();
+                if actual.to_bits() != expected {
+                    return Err(format!("RGB16 code {code} expanded to {actual}"));
+                }
             }
         }
         Ok(())

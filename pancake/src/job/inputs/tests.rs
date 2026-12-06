@@ -12,7 +12,7 @@ use super::{CompactPool, compact_reader_count, with_loader};
 #[test]
 fn compact_reader_limits_keep_an_explicit_upload_spare() -> Result<(), Box<dyn std::error::Error>> {
     let large = 8192 * 5456 * 3;
-    if compact_reader_count(large, 100, super::JOB_WORKING_BYTES, 32) != 6
+    if compact_reader_count(large, 100, super::JOB_WORKING_BYTES, 32) != 7
         || compact_reader_count(large, 100, super::JOB_WORKING_BYTES / 4, 32) != 1
         || compact_reader_count(large, 3, super::JOB_WORKING_BYTES, 32) != 2
     {

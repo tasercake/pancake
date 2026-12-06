@@ -90,7 +90,7 @@ fn compact_reader_count(
         .saturating_sub(1)
         .min(input_count.saturating_sub(1))
         .min(host_threads.saturating_sub(1))
-        .min(6)
+        .min(8)
 }
 
 /// A fixed set of reusable decode allocations shared by all compact readers.

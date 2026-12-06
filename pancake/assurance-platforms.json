@@ -71,7 +71,7 @@
     "src/fusion/focus/convolution.rs": "c9609c2b0e1c5b423b6a2b6194083ad9cc46112379a66c8a327f80b622cd06f0",
     "src/fusion/focus/parfait/filter.rs": "54586008825baffedd9859bbaf8ed31e069cbaec892fc7eb6c95527a036851c7",
     "src/fusion/focus/parfait.rs": "b7be8e3a04aa6715c4e6ebf77ae71adf9f24ee13e305cc08c3c3f2a8143b4298",
-    "src/fusion/focus.rs": "035ff40b8310dc9cc3e5b348729d94c3c9b077eee575e148265cb7319003be7c",
+    "src/fusion/focus.rs": "c7cf3e317e66bb43cdbac7fa51320c7749e86ff2140b1a909ab74079488a79b4",
     "src/fusion/mod.rs": "a722bbc58b207866e2163388c85211c28d780a5bb813aaedfcbffefd60fc1c93",
     "src/fusion/preview.rs": "1a970471fd73eb526ea524046a9b8f7ea0bf607d36401519d4845caf384fa362",
     "src/fusion/resize.rs": "498529a232e4f887d83a66c05742e50eaa3b3e4280a2093fd64c599252fb07d1",
@@ -87,8 +87,8 @@
     "src/image_io/tiled.rs": "1dfac65b0381850689e2aac55f58a67e11fbe7bbf0ba0e2be3e05f53e1ebcceb",
     "src/job/browser.rs": "65a0e3782a3ad1f2eb361e8a7211bdbe66f357ccbb097207acb3ace64c721400",
     "src/job/events.rs": "9d4d8bcdd531d3d3a6d50911f63081bbe72bb6afde9d51a35df49dd2ba547312",
-    "src/job/inputs/tests.rs": "3b6c24628dabdf10d50672d508e33dc70032f43d24bebe5f232158e9c37afac0",
-    "src/job/inputs.rs": "d0c992e669b9ecc9961a9f54f3d1f6f66efa8f845f189b33a38a5709fc15bd89",
+    "src/job/inputs/tests.rs": "93f291e97a52b28270bfeae9c804ee8ff6b1d08aa9aedf6862ef989770120fc1",
+    "src/job/inputs.rs": "ffdf370426321f0bd3d23497622752a925b6214195e4e7f15f80ac57c839444f",
     "src/job/lifecycle/tests.rs": "a6275e9fd014646c533a3848370abe23060459c5d055f54b4c15a4ceb5e039cd",
     "src/job/lifecycle.rs": "90a5d32cec85dfe21b73e2853e772e7ed7d9ddff28b9c232967055797a298820",
     "src/job/live.rs": "89599ce399f68a4b749a9e198a612e8f900f74181444e8844bccd03d17f5c84b",
@@ -118,7 +118,7 @@
     "src/runtime/portable.rs": "abc9d55c33609ebc1b4add22935422f55391695eb92dae186d6435fd9fea5ac6",
     "src/tests.rs": "c50f65f08d4f5a50aad6a48823be4684a459838d6d69200f53eec91f700fa88f",
     "workspace.json": "2199f87529897414c464e11e913e7d381799f4a8566d5d3bbaa63042baac4ee4",
-    "src/fusion/focus/compact.rs": "7c92ba088e383f48aad478a1ec854e5bbd48a0e64862346733cee6ee221ffccd"
+    "src/fusion/focus/compact.rs": "587f01402113d2016ad9984c70e43b1699e54d45730bd863e303be96e4f84209"
   },
   "linux_limit": "Headless package graphs omit Slint and its eager Xlib constructor. GTK/rfd/Slint are GUI-only dependencies. The Linux local gate plan still reports required Darwin Miri.",
   "reopen": "Any changed or new production source or dependency resolution requires review. New OS-specific authored code invalidates cross-host coverage unless separately qualified. Required CI must execute canonical macOS Miri; a Linux local all result cannot substitute."

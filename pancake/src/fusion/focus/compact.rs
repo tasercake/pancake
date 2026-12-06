@@ -4,20 +4,41 @@ use cubecl::{bytes::Bytes, prelude::*, std::tensor::TensorHandle};
 
 use super::{elementwise, empty};
 
-/// Upload two samples per word and expand on the same stream as focus measurement.
-pub(super) fn expand(client: &Client, input: Bytes, count: usize) -> TensorHandle {
-    let words = count.div_ceil(2);
-    let (groups, dim) = elementwise(client, words);
-    let input = TensorHandle::new_contiguous([words], client.create(input), u32::cube_type());
-    let result = empty(client, count);
-    unpack::launch(
-        client,
-        groups,
-        dim,
-        input.into_arg(),
-        result.clone().into_arg(),
-    );
-    result
+/// Reusable input and expanded RGB tensors for the owning compute stream.
+#[derive(Debug)]
+pub(super) struct Staging {
+    /// Number of device words, including any final padded word.
+    words: usize,
+    /// Destination for the compact host upload.
+    input: TensorHandle,
+    /// Normalized RGB sampled by the focus kernels.
+    output: TensorHandle,
+}
+
+impl Staging {
+    /// Allocate the two buffers once for a sequence of matching sources.
+    pub(super) fn new(client: &Client, count: usize) -> Self {
+        let words = count.div_ceil(2);
+        Self {
+            words,
+            input: TensorHandle::empty(client, [words], u32::cube_type()),
+            output: empty(client, count),
+        }
+    }
+
+    /// Upload two samples per word and expand on the same stream as focus measurement.
+    pub(super) fn expand(&self, client: &Client, input: Bytes) -> TensorHandle {
+        client.write(&self.input.handle, input);
+        let (groups, dim) = elementwise(client, self.words);
+        unpack::launch(
+            client,
+            groups,
+            dim,
+            self.input.clone().into_arg(),
+            self.output.clone().into_arg(),
+        );
+        self.output.clone()
+    }
 }
 
 /// Reconstruct the rounded f32 value of `code / 65535` from its repeated
