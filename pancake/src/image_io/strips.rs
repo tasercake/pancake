@@ -19,6 +19,10 @@ const PARALLEL_MIN_SAMPLES: usize = 1_048_576;
 
 /// Canvas and optional reusable storage for compact TIFF import.
 #[derive(Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "The native reader needs the crate-visible re-export, while decoding stays private"
+)]
 pub(crate) struct CompactImport {
     /// Packed inputs are eligible only on the requested canvas.
     size: [usize; 2],
@@ -82,6 +86,10 @@ impl Drop for UploadWords {
 
 /// Validated RGB16 strips packed into device words without changing their codes.
 #[derive(Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "The focus stream needs the crate-visible re-export without a public input format"
+)]
 pub(crate) struct PackedRgb16 {
     /// Width followed by height.
     size: [usize; 2],

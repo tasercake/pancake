@@ -135,11 +135,9 @@ impl CompactReader {
     /// # Errors
     /// Returns a named source or codec error.
     fn read(&self, path: &std::path::Path) -> Result<Option<Original>, String> {
-        if let Some(staging) = self.pool.take(self.size) {
-            try_decode_compact(path, staging)
-        } else {
-            Ok(None)
-        }
+        self.pool
+            .take(self.size)
+            .map_or_else(|| Ok(None), |staging| try_decode_compact(path, staging))
     }
 }
 
@@ -172,11 +170,10 @@ impl ReadAhead {
                         .map(PathBuf::as_path)
                         .ok_or_else(|| "stack input index out of range".to_owned())
                         .and_then(|path| {
-                            if let Some(compact) = &compact {
-                                compact.read(path)
-                            } else {
-                                decode_original(path, &mut strip_buffer).map(Some)
-                            }
+                            compact.as_ref().map_or_else(
+                                || decode_original(path, &mut strip_buffer).map(Some),
+                                |reader| reader.read(path),
+                            )
                         });
                     if decoded.send(result).is_err() {
                         break;
