@@ -200,7 +200,7 @@ impl FocusAccumulator {
             }
             FocusInput::Packed(image) => {
                 let count = image.count();
-                compact::expand(&client, image.into_words(), count)
+                compact::expand(&client, image.into_upload(), count)
             }
         };
         let state = previous.get_or_insert_with(|| {

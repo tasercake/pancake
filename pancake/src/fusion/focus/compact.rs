@@ -5,13 +5,10 @@ use cubecl::{bytes::Bytes, prelude::*, std::tensor::TensorHandle};
 use super::{elementwise, empty};
 
 /// Upload two samples per word and expand on the same stream as focus measurement.
-pub(super) fn expand(client: &Client, words: Vec<u32>, count: usize) -> TensorHandle {
-    let (groups, dim) = elementwise(client, words.len());
-    let input = TensorHandle::new_contiguous(
-        [words.len()],
-        client.create(Bytes::from_elems(words)),
-        u32::cube_type(),
-    );
+pub(super) fn expand(client: &Client, input: Bytes, count: usize) -> TensorHandle {
+    let words = count.div_ceil(2);
+    let (groups, dim) = elementwise(client, words);
+    let input = TensorHandle::new_contiguous([words], client.create(input), u32::cube_type());
     let result = empty(client, count);
     unpack::launch(
         client,

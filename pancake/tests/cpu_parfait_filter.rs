@@ -35,7 +35,11 @@ mod parity {
             .map(|&[low, high]| u32::from(low) | (u32::from(high) << 16))
             .chain([0xffff_012d])
             .collect();
-        let image = compact::expand(&client, words, codes.len());
+        let image = compact::expand(
+            &client,
+            cubecl::bytes::Bytes::from_elems(words),
+            codes.len(),
+        );
         let samples = cubecl::future::block_on(read_image(&client, image, codes.len()))?;
         for (code, actual) in codes.into_iter().zip(samples) {
             let expected = (f32::from(code) / f32::from(u16::MAX)).to_bits();

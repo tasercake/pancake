@@ -2,7 +2,9 @@
 
 use std::io::{Read, Seek};
 use std::mem::size_of;
+use std::sync::mpsc::SyncSender;
 
+use cubecl_environment::bytes::{AllocationProperty, Bytes};
 use rayon::prelude::*;
 use tiff::decoder::{ChunkType, Decoder, DecodingSampleType, Limits};
 use tiff::tags::Tag;
@@ -15,6 +17,70 @@ mod tests;
 /// Leave small rasters on the calling thread and amortize parallel scheduling.
 const PARALLEL_MIN_SAMPLES: usize = 1_048_576;
 
+/// Canvas and optional reusable storage for compact TIFF import.
+#[derive(Debug)]
+pub(crate) struct CompactImport {
+    /// Packed inputs are eligible only on the requested canvas.
+    size: [usize; 2],
+    /// Initial allocation, returned to the reader after its last reference is gone.
+    buffer: UploadWords,
+}
+
+#[cfg(any(test, not(target_family = "wasm")))]
+impl CompactImport {
+    /// Read compact data from a source without an active background reader.
+    pub(crate) const fn new(size: [usize; 2]) -> Self {
+        Self {
+            size,
+            buffer: UploadWords {
+                words: Vec::new(),
+                recycle: None,
+            },
+        }
+    }
+
+    /// Reuse a completed upload's allocation and return it when the next upload releases it.
+    pub(crate) const fn reusing(
+        size: [usize; 2],
+        words: Vec<u32>,
+        recycle: SyncSender<Vec<u32>>,
+    ) -> Self {
+        Self {
+            size,
+            buffer: UploadWords {
+                words,
+                recycle: Some(recycle),
+            },
+        }
+    }
+}
+
+/// Own the exact allocation passed from the TIFF reader to the shared runtime.
+#[derive(Debug)]
+struct UploadWords {
+    /// Successive codes in each word's low and high halves.
+    words: Vec<u32>,
+    /// One optional spare slot kept by the reader.
+    recycle: Option<SyncSender<Vec<u32>>>,
+}
+
+impl AsRef<[u8]> for UploadWords {
+    fn as_ref(&self) -> &[u8] {
+        bytemuck::cast_slice(&self.words)
+    }
+}
+
+impl Drop for UploadWords {
+    fn drop(&mut self) {
+        if let Some(recycle) = &self.recycle
+            && !self.words.is_empty()
+        {
+            // A full or disconnected queue already has its spare or has finished the job.
+            let _returned = recycle.try_send(std::mem::take(&mut self.words));
+        }
+    }
+}
+
 /// Validated RGB16 strips packed into device words without changing their codes.
 #[derive(Debug)]
 pub(crate) struct PackedRgb16 {
@@ -22,8 +88,8 @@ pub(crate) struct PackedRgb16 {
     size: [usize; 2],
     /// Number of real samples, excluding a possible final pad.
     count: usize,
-    /// Successive codes in each word's low and high halves.
-    words: Vec<u32>,
+    /// Packed bytes in the original decoder allocation.
+    buffer: UploadWords,
     /// Embedded RGB profile in the original code space.
     profile: Option<Vec<u8>>,
 }
@@ -44,9 +110,12 @@ impl PackedRgb16 {
         self.profile.as_deref()
     }
 
-    /// Give the device ownership of the compact input.
-    pub(crate) fn into_words(self) -> Vec<u32> {
-        self.words
+    /// Transfer ownership without copying and recycle only after runtime use.
+    pub(crate) fn into_upload(self) -> Bytes {
+        Bytes::from_shared(
+            bytes::Bytes::from_owner(self.buffer),
+            AllocationProperty::Native,
+        )
     }
 
     /// Expand the source when a job operation requires host pixels.
@@ -58,8 +127,10 @@ impl PackedRgb16 {
             .try_reserve_exact(self.count)
             .map_err(|error| error.to_string())?;
         samples.extend(
-            self.words
-                .into_iter()
+            self.buffer
+                .words
+                .iter()
+                .copied()
                 .flat_map(|word| {
                     let [a, b, c, d] = word.to_le_bytes();
                     [
@@ -100,7 +171,7 @@ fn supported(decoder: &mut Decoder<impl Read + Seek>) -> bool {
 pub(super) fn decode(
     stream: &mut (impl Read + Seek),
     codes: &mut Vec<u16>,
-    compact_canvas: Option<[usize; 2]>,
+    compact: Option<CompactImport>,
 ) -> Result<Option<Original>, String> {
     let Ok(mut decoder) = Decoder::new(stream) else {
         return Ok(None);
@@ -132,6 +203,16 @@ pub(super) fn decode(
     limits.intermediate_buffer_size = intermediate;
     limits.ifd_value_size = intermediate;
     let mut decoder = decoder.with_limits(limits);
+    if let Some(mut compact) = compact.filter(|request| request.size == [width, height]) {
+        *codes = Vec::new();
+        read_words(&mut decoder, &mut compact.buffer.words, sample_count, bytes)?;
+        return Ok(Some(Original::Packed(PackedRgb16 {
+            size: compact.size,
+            count: sample_count,
+            buffer: compact.buffer,
+            profile: profile_from_tiff(decoder),
+        })));
+    }
     codes
         .try_reserve_exact(sample_count.saturating_sub(codes.len()))
         .map_err(|error| error.to_string())?;
@@ -139,34 +220,44 @@ pub(super) fn decode(
     decoder
         .read_image_bytes(bytemuck::cast_slice_mut(codes.as_mut_slice()))
         .map_err(|error| error.to_string())?;
-    let profile = profile_from_tiff(decoder);
-    if compact_canvas == Some([width, height]) {
-        return Ok(Some(Original::Packed(PackedRgb16 {
-            size: [width, height],
-            count: sample_count,
-            words: pack(codes)?,
-            profile,
-        })));
-    }
     let samples = normalize(codes)?;
-    RgbImage::from_normalized_u16(width, height, samples, profile)
+    RgbImage::from_normalized_u16(width, height, samples, profile_from_tiff(decoder))
         .map(Original::Rgb)
         .map(Some)
 }
 
-/// Pack pairs in numerical low-to-high order on any host. The final word is zero-padded.
+/// Fill the packed upload directly, padding the last word and retaining its sample order.
 /// # Errors
-/// Returns an allocation failure for the compact staging buffer.
-fn pack(codes: &[u16]) -> Result<Vec<u32>, String> {
-    let (pairs, tail) = codes.as_chunks::<2>();
-    let mut words = Vec::new();
+/// Returns an allocation, layout or TIFF decoding error.
+fn read_words(
+    decoder: &mut Decoder<impl Read + Seek>,
+    words: &mut Vec<u32>,
+    samples: usize,
+    bytes: usize,
+) -> Result<(), String> {
+    let count = samples.div_ceil(2);
     words
-        .try_reserve_exact(codes.len().div_ceil(2))
+        .try_reserve_exact(count.saturating_sub(words.len()))
         .map_err(|error| error.to_string())?;
-    let pair = |&[low, high]: &[u16; 2]| u32::from(low) | (u32::from(high) << 16);
-    words.extend(pairs.iter().map(pair));
-    words.extend(tail.iter().copied().map(u32::from));
-    Ok(words)
+    words.resize(count, 0);
+    if let Some(last) = words.last_mut() {
+        *last = 0;
+    }
+    let raster = bytemuck::cast_slice_mut(words.as_mut_slice());
+    decoder
+        .read_image_bytes(
+            raster
+                .get_mut(..bytes)
+                .ok_or("packed TIFF shape mismatch")?,
+        )
+        .map_err(|error| error.to_string())?;
+    // TIFF writes native u16s. Use numerical low-to-high halves for device words.
+    if cfg!(target_endian = "big") {
+        for word in words {
+            *word = word.rotate_left(16);
+        }
+    }
+    Ok(())
 }
 
 /// Preserve the raster adapter's normalized unsigned sixteen-bit samples.

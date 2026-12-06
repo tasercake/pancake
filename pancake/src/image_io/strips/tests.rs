@@ -2,11 +2,12 @@
 
 use std::error::Error;
 use std::io::{self, Cursor};
+use std::sync::mpsc::{TryRecvError, sync_channel};
 
 use tiff::encoder::{TiffEncoder, colortype::RGB16};
 use tiff::tags::Tag;
 
-use super::decode;
+use super::{CompactImport, decode};
 use crate::image_io::{Original, SampleEncoding, decode_bytes};
 
 /// Shared test result for TIFF creation and decode checks.
@@ -14,6 +15,33 @@ type TestResult = Result<(), Box<dyn Error>>;
 
 /// Metadata retained by the working frame without interpreting its contents.
 const PROFILE: &[u8] = b"strip profile";
+
+/// Recycle compact decoder storage only when its upload no longer owns the words.
+/// # Errors
+/// Returns corrupted reuse, early release, or a fixture error.
+#[test]
+fn packed_upload_retains_the_reusable_strip_allocation() -> TestResult {
+    let scratch = vec![u32::MAX; 2];
+    let address = scratch.as_ptr().cast::<u8>();
+    let (recycle, recycled) = sync_channel(1);
+    let staging = CompactImport::reusing([1, 1], scratch, recycle);
+    let file = fixture(1, 1, 1, &[1, 32_769, u16::MAX])?;
+    let Some(Original::Packed(image)) =
+        decode(&mut Cursor::new(file), &mut Vec::new(), Some(staging))?
+    else {
+        return Err(io::Error::other("the matching strips did not keep compact staging").into());
+    };
+    let upload = image.into_upload();
+    if upload.as_ptr() != address || recycled.try_recv() != Err(TryRecvError::Empty) {
+        return Err(io::Error::other("the upload copied or released its input storage").into());
+    }
+    drop(upload);
+    let words = recycled.try_recv()?;
+    if words != [0x8001_0001, 65_535] || words.as_ptr().cast::<u8>() != address {
+        return Err(io::Error::other("the codec did not reclaim the upload's words").into());
+    }
+    Ok(())
+}
 
 /// Keep all sixteen bits through staging and pad an odd final sample for device words.
 /// # Errors
@@ -23,16 +51,24 @@ fn compact_strips_stage_codes_only_for_the_requested_canvas() -> TestResult {
     let codes = [1, 32_769, u16::MAX];
     let file = fixture(1, 1, 1, &codes)?;
     let mut scratch = Vec::new();
-    let staged = decode(&mut Cursor::new(&file), &mut scratch, Some([1, 1]))?;
+    let staged = decode(
+        &mut Cursor::new(&file),
+        &mut scratch,
+        Some(CompactImport::new([1, 1])),
+    )?;
     let Some(Original::Packed(image)) = staged else {
         return Err(io::Error::other("bound RGB16 input did not stay packed").into());
     };
     if image.size() != [1, 1]
         || image.icc_profile() != Some(PROFILE)
-        || image.into_words() != [0x8001_0001, 65_535]
-        || scratch != codes
+        || image.count() != codes.len()
+        || !scratch.is_empty()
         || !matches!(
-            decode(&mut Cursor::new(file), &mut scratch, Some([2, 1]))?,
+            decode(
+                &mut Cursor::new(file),
+                &mut scratch,
+                Some(CompactImport::new([2, 1]))
+            )?,
             Some(Original::Rgb(_))
         )
     {
@@ -100,7 +136,13 @@ fn direct_strips_preserve_all_u16_codes_and_profile() -> TestResult {
 fn oriented_strips_keep_the_general_decoder() -> TestResult {
     let codes = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
     let bytes = fixture(3, 2, 6, &codes)?;
-    if decode(&mut Cursor::new(&bytes), &mut Vec::new(), Some([3, 2]))?.is_some() {
+    if decode(
+        &mut Cursor::new(&bytes),
+        &mut Vec::new(),
+        Some(CompactImport::new([3, 2])),
+    )?
+    .is_some()
+    {
         return Err(io::Error::other("oriented TIFF was admitted to the direct decoder").into());
     }
     let frame = decode_bytes("oriented.tiff", bytes)?;

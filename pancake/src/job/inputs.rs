@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::{self, Scope, ScopedJoinHandle};
 
 use crate::config::{AlignmentMode, AlignmentReference, JobSettings, Method};
-use crate::image_io::{Original, RgbImage, SampleEncoding, decode_original};
+use crate::image_io::{CompactImport, Original, RgbImage, SampleEncoding, decode_original};
 
 use super::{JOB_WORKING_BYTES, JobError, Options};
 
@@ -84,13 +84,21 @@ impl ReadAhead {
     ) -> Option<(Self, ScopedJoinHandle<'scope, ()>)> {
         let (requests, indices) = sync_channel(1);
         let (decoded, ready) = sync_channel(1);
+        let (recycle, recycled) = sync_channel(1);
         let worker = thread::Builder::new()
             .name("pancake-file-decode".to_owned())
             .spawn_scoped(scope, move || {
                 let mut strip_buffer = Vec::new();
                 while let Ok(index) = indices.recv() {
+                    let compact = compact_canvas.map(|size| {
+                        CompactImport::reusing(
+                            size,
+                            recycled.try_recv().unwrap_or_default(),
+                            recycle.clone(),
+                        )
+                    });
                     if decoded
-                        .send(read(paths, index, &mut strip_buffer, compact_canvas))
+                        .send(read(paths, index, &mut strip_buffer, compact))
                         .is_err()
                     {
                         break;
@@ -149,7 +157,12 @@ impl Originals<'_> {
                     .recv()
                     .map_err(|_| "prefetched file decoder stopped")?
             }
-            _ => read(self.paths, index, &mut Vec::new(), self.compact_canvas),
+            _ => read(
+                self.paths,
+                index,
+                &mut Vec::new(),
+                self.compact_canvas.map(CompactImport::new),
+            ),
         }?;
         self.prefetch(index.saturating_add(self.readers.len()));
         Ok(frame)
@@ -163,12 +176,12 @@ fn read(
     paths: &[PathBuf],
     index: usize,
     strip_buffer: &mut Vec<u16>,
-    compact_canvas: Option<[usize; 2]>,
+    compact: Option<CompactImport>,
 ) -> Result<Original, String> {
     decode_original(
         paths.get(index).ok_or("stack input index out of range")?,
         strip_buffer,
-        compact_canvas,
+        compact,
     )
 }
 

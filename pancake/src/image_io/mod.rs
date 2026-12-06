@@ -7,7 +7,7 @@ mod strips;
 mod tiled;
 
 pub use export::{ExportFormat, PreparedExport, encode_bytes, export, prepare_export};
-pub(crate) use strips::PackedRgb16;
+pub(crate) use strips::{CompactImport, PackedRgb16};
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -214,9 +214,9 @@ pub fn decode(path: &Path) -> Result<RgbImage, String> {
 pub(crate) fn decode_original(
     path: &Path,
     strip_buffer: &mut Vec<u16>,
-    compact_canvas: Option<[usize; 2]>,
+    compact: Option<CompactImport>,
 ) -> Result<Original, String> {
-    decode_file(path, strip_buffer, compact_canvas)
+    decode_file(path, strip_buffer, compact)
         .map_err(|error| format!("could not decode input {}: {error}", path.display()))
 }
 
@@ -262,7 +262,7 @@ fn decode_owned(path: &Path, bytes: Vec<u8>) -> Result<RgbImage, String> {
 fn decode_file(
     path: &Path,
     strip_buffer: &mut Vec<u16>,
-    compact_canvas: Option<[usize; 2]>,
+    compact: Option<CompactImport>,
 ) -> Result<Original, String> {
     let input = open_regular(path)?;
     let extension = path
@@ -285,7 +285,7 @@ fn decode_file(
                 }
                 stream.rewind().map_err(|error| error.to_string())?;
             }
-            decode_raster(&mut stream, format, strip_buffer, compact_canvas)
+            decode_raster(&mut stream, format, strip_buffer, compact)
         }
     }
 }
@@ -345,10 +345,10 @@ fn decode_raster(
     stream: &mut (impl BufRead + Seek),
     format: Option<ImageFormat>,
     strip_buffer: &mut Vec<u16>,
-    compact_canvas: Option<[usize; 2]>,
+    compact: Option<CompactImport>,
 ) -> Result<Original, String> {
     if format == Some(ImageFormat::Tiff) {
-        if let Some(frame) = strips::decode(stream, strip_buffer, compact_canvas)? {
+        if let Some(frame) = strips::decode(stream, strip_buffer, compact)? {
             return Ok(frame);
         }
         stream.rewind().map_err(|error| error.to_string())?;
