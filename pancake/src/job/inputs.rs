@@ -3,10 +3,13 @@
 use std::num::NonZero;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, Scope, ScopedJoinHandle};
 
 use crate::config::{AlignmentMode, AlignmentReference, JobSettings, Method};
-use crate::image_io::{CompactImport, Original, RgbImage, SampleEncoding, decode_original};
+use crate::image_io::{
+    CompactImport, Original, RgbImage, SampleEncoding, decode_original, try_decode_compact,
+};
 
 use super::{JOB_WORKING_BYTES, JobError, Options};
 
@@ -34,6 +37,7 @@ pub(super) fn reader_count(
     first: &RgbImage,
     input_count: usize,
     options: &Options,
+    compact: bool,
 ) -> usize {
     if settings.method != Method::Parfait
         || settings.slab_size != 0
@@ -46,6 +50,14 @@ pub(super) fn reader_count(
         return 0;
     }
     let host_threads = thread::available_parallelism().map_or(1, NonZero::get);
+    if compact {
+        return compact_reader_count(
+            first.samples().len(),
+            input_count,
+            options.working_bytes,
+            host_threads,
+        );
+    }
     if host_threads < 2 {
         return 0;
     }
@@ -65,12 +77,78 @@ pub(super) fn reader_count(
     }
 }
 
+/// Spend at most half of the job budget on compact staging and reserve an upload spare.
+fn compact_reader_count(
+    samples: usize,
+    input_count: usize,
+    bytes: usize,
+    host_threads: usize,
+) -> usize {
+    let frame_bytes = samples.div_ceil(2).saturating_mul(size_of::<u32>());
+    let slots = (bytes / 2).checked_div(frame_bytes).unwrap_or_default();
+    slots
+        .saturating_sub(1)
+        .min(input_count.saturating_sub(1))
+        .min(host_threads.saturating_sub(1))
+        .min(6)
+}
+
+/// A fixed set of reusable decode allocations shared by all compact readers.
+struct CompactPool {
+    /// Available allocations, initially empty vectors that reserve space on first use.
+    ready: Mutex<Receiver<Vec<u32>>>,
+    /// Reclaim an allocation when the last upload reference is released.
+    recycle: SyncSender<Vec<u32>>,
+}
+
+impl CompactPool {
+    /// Give each reader one live frame and allow the owning job one upload in flight.
+    fn new(slots: usize) -> Self {
+        let (recycle, ready) = sync_channel(slots);
+        for _ in 0..slots {
+            let _reserved = recycle.try_send(Vec::new());
+        }
+        Self {
+            ready: Mutex::new(ready),
+            recycle,
+        }
+    }
+
+    /// Claim one buffer on a decode request. Defer the read if no buffer is available.
+    fn take(&self, size: [usize; 2]) -> Option<CompactImport> {
+        let words = self.ready.lock().ok()?.try_recv().ok()?;
+        Some(CompactImport::reusing(size, words, self.recycle.clone()))
+    }
+}
+
+/// Compact decode mode and its shared staging budget.
+#[derive(Clone)]
+struct CompactReader {
+    /// Only packed sources on this canvas are prefetched by the compact readers.
+    size: [usize; 2],
+    /// Allocations can return from the owning compute stream to any reader.
+    pool: Arc<CompactPool>,
+}
+
+impl CompactReader {
+    /// Prefetch a source when it fits the compact queue.
+    /// # Errors
+    /// Returns a named source or codec error.
+    fn read(&self, path: &std::path::Path) -> Result<Option<Original>, String> {
+        if let Some(staging) = self.pool.take(self.size) {
+            try_decode_compact(path, staging)
+        } else {
+            Ok(None)
+        }
+    }
+}
+
 /// Requests and results for one scoped file decode worker.
 struct ReadAhead {
     /// Keep at most one request outstanding.
     requests: SyncSender<usize>,
-    /// Return the result in request order, including any decode error.
-    ready: Receiver<Result<Original, String>>,
+    /// Return a decoded source, a deferred original, or an error in request order.
+    ready: Receiver<Result<Option<Original>, String>>,
     /// Original requested but not yet taken by the job.
     pending: Option<usize>,
 }
@@ -80,27 +158,27 @@ impl ReadAhead {
     fn start<'scope, 'env>(
         scope: &'scope Scope<'scope, 'env>,
         paths: &'env [PathBuf],
-        compact_canvas: Option<[usize; 2]>,
+        compact: Option<CompactReader>,
     ) -> Option<(Self, ScopedJoinHandle<'scope, ()>)> {
         let (requests, indices) = sync_channel(1);
         let (decoded, ready) = sync_channel(1);
-        let (recycle, recycled) = sync_channel(1);
         let worker = thread::Builder::new()
             .name("pancake-file-decode".to_owned())
             .spawn_scoped(scope, move || {
                 let mut strip_buffer = Vec::new();
                 while let Ok(index) = indices.recv() {
-                    let compact = compact_canvas.map(|size| {
-                        CompactImport::reusing(
-                            size,
-                            recycled.try_recv().unwrap_or_default(),
-                            recycle.clone(),
-                        )
-                    });
-                    if decoded
-                        .send(read(paths, index, &mut strip_buffer, compact))
-                        .is_err()
-                    {
+                    let result = paths
+                        .get(index)
+                        .map(PathBuf::as_path)
+                        .ok_or_else(|| "stack input index out of range".to_owned())
+                        .and_then(|path| {
+                            if let Some(compact) = &compact {
+                                compact.read(path)
+                            } else {
+                                decode_original(path, &mut strip_buffer).map(Some)
+                            }
+                        });
+                    if decoded.send(result).is_err() {
                         break;
                     }
                 }
@@ -121,10 +199,12 @@ impl ReadAhead {
 pub(super) struct Originals<'a> {
     /// Stable input order supplied by the request.
     paths: &'a [PathBuf],
-    /// Canvas that can use packed inputs, when requested by the compute job.
-    compact_canvas: Option<[usize; 2]>,
+    /// Compact staging used when inputs are read synchronously.
+    compact: Option<CompactReader>,
     /// Each reader owns at most one pending source and its reusable decode buffer.
     readers: Vec<ReadAhead>,
+    /// Integer fallback scratch for inputs deferred to the owning thread.
+    fallback_buffer: Vec<u16>,
 }
 
 impl Originals<'_> {
@@ -157,32 +237,23 @@ impl Originals<'_> {
                     .recv()
                     .map_err(|_| "prefetched file decoder stopped")?
             }
-            _ => read(
-                self.paths,
-                index,
-                &mut Vec::new(),
-                self.compact_canvas.map(CompactImport::new),
-            ),
+            _ => match (&self.compact, self.paths.get(index)) {
+                (Some(reader), Some(path)) => reader.read(path),
+                _ => Ok(None),
+            },
         }?;
+        let frame = if let Some(frame) = frame {
+            frame
+        } else {
+            let path = self
+                .paths
+                .get(index)
+                .ok_or("stack input index out of range")?;
+            decode_original(path, &mut self.fallback_buffer)?
+        };
         self.prefetch(index.saturating_add(self.readers.len()));
         Ok(frame)
     }
-}
-
-/// Decode a source using the same regular-file validation on either thread.
-/// # Errors
-/// Returns an invalid source index or a diagnostic tied to the source path.
-fn read(
-    paths: &[PathBuf],
-    index: usize,
-    strip_buffer: &mut Vec<u16>,
-    compact: Option<CompactImport>,
-) -> Result<Original, String> {
-    decode_original(
-        paths.get(index).ok_or("stack input index out of range")?,
-        strip_buffer,
-        compact,
-    )
 }
 
 /// Run with at most one additional original per reader, joining on every exit.
@@ -195,13 +266,18 @@ pub(super) fn with_loader<T>(
     run: impl FnOnce(&mut Originals<'_>) -> Result<T, JobError>,
 ) -> Result<T, JobError> {
     thread::scope(|scope| {
+        let compact = compact_canvas.map(|size| CompactReader {
+            size,
+            pool: Arc::new(CompactPool::new(readers.saturating_add(1))),
+        });
         let (readers, handles): (Vec<_>, Vec<_>) = (0..readers)
-            .filter_map(|_| ReadAhead::start(scope, paths, compact_canvas))
+            .filter_map(|_| ReadAhead::start(scope, paths, compact.clone()))
             .unzip();
         let mut originals = Originals {
             paths,
-            compact_canvas,
+            compact,
             readers,
+            fallback_buffer: Vec::new(),
         };
         for index in 1..=originals.readers.len() {
             originals.prefetch(index);

@@ -29,6 +29,7 @@ pub(crate) struct CompactImport {
 #[cfg(any(test, not(target_family = "wasm")))]
 impl CompactImport {
     /// Read compact data from a source without an active background reader.
+    #[cfg(test)]
     pub(crate) const fn new(size: [usize; 2]) -> Self {
         Self {
             size,
@@ -72,9 +73,7 @@ impl AsRef<[u8]> for UploadWords {
 
 impl Drop for UploadWords {
     fn drop(&mut self) {
-        if let Some(recycle) = &self.recycle
-            && !self.words.is_empty()
-        {
+        if let Some(recycle) = &self.recycle {
             // A full or disconnected queue already has its spare or has finished the job.
             let _returned = recycle.try_send(std::mem::take(&mut self.words));
         }
@@ -182,6 +181,12 @@ pub(super) fn decode(
     let (width, height) = decoder.dimensions().map_err(|error| error.to_string())?;
     let width = usize::try_from(width).map_err(|error| error.to_string())?;
     let height = usize::try_from(height).map_err(|error| error.to_string())?;
+    if compact
+        .as_ref()
+        .is_some_and(|request| request.size != [width, height])
+    {
+        return Ok(None);
+    }
     let sample_count = checked_pixel_count(width, height)?
         .checked_mul(3)
         .ok_or("RGB TIFF sample count overflowed")?;
@@ -203,7 +208,7 @@ pub(super) fn decode(
     limits.intermediate_buffer_size = intermediate;
     limits.ifd_value_size = intermediate;
     let mut decoder = decoder.with_limits(limits);
-    if let Some(mut compact) = compact.filter(|request| request.size == [width, height]) {
+    if let Some(mut compact) = compact {
         *codes = Vec::new();
         read_words(&mut decoder, &mut compact.buffer.words, sample_count, bytes)?;
         return Ok(Some(Original::Packed(PackedRgb16 {

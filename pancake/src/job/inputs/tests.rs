@@ -4,7 +4,33 @@ use std::fs::File;
 
 use tiff::encoder::{TiffEncoder, colortype::RGB16};
 
-use super::with_loader;
+use super::{CompactPool, compact_reader_count, with_loader};
+
+/// Keep the compact queue bounded, including the frame currently uploading.
+/// # Errors
+/// Returns a missing permit, an overcommitted pool, or an incorrect reader limit.
+#[test]
+fn compact_reader_limits_keep_an_explicit_upload_spare() -> Result<(), Box<dyn std::error::Error>> {
+    let large = 8192 * 5456 * 3;
+    if compact_reader_count(large, 100, super::JOB_WORKING_BYTES, 32) != 6
+        || compact_reader_count(large, 100, super::JOB_WORKING_BYTES / 4, 32) != 1
+        || compact_reader_count(large, 3, super::JOB_WORKING_BYTES, 32) != 2
+    {
+        return Err("the reader limit lost its frame, memory, or upload-spare bound".into());
+    }
+    let pool = CompactPool::new(2);
+    let first = pool.take([1, 1]).ok_or("first input permit is missing")?;
+    let second = pool.take([1, 1]).ok_or("second input permit is missing")?;
+    if pool.take([1, 1]).is_some() {
+        return Err("the input pool granted more than its declared capacity".into());
+    }
+    drop(first);
+    if pool.take([1, 1]).is_none() {
+        return Err("dropping an unused reader permit lost it".into());
+    }
+    drop(second);
+    Ok(())
+}
 
 /// At most one next source is queued, and its error surfaces at that source.
 /// # Errors

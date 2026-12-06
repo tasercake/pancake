@@ -63,14 +63,12 @@ fn compact_strips_stage_codes_only_for_the_requested_canvas() -> TestResult {
         || image.icc_profile() != Some(PROFILE)
         || image.count() != codes.len()
         || !scratch.is_empty()
-        || !matches!(
-            decode(
-                &mut Cursor::new(file),
-                &mut scratch,
-                Some(CompactImport::new([2, 1]))
-            )?,
-            Some(Original::Rgb(_))
-        )
+        || decode(
+            &mut Cursor::new(file),
+            &mut scratch,
+            Some(CompactImport::new([2, 1])),
+        )?
+        .is_some()
     {
         return Err(
             io::Error::other("compact staging changed source codes or canvas routing").into(),
