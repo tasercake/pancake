@@ -130,10 +130,10 @@ versions in [tool-versions.sh](scripts/tool-versions.sh).
 | `bash scripts/check.sh all` | Run the full local gate sequence, including physical GPU, coverage, mutation, and platform-appropriate nightly checks. |
 
 **Pancake required** runs `lint` and `test` on pull requests and pushes to
-`main`. It uses one headless Linux runner, with no native desktop package
-provisioning. Pushes to PR branches use the pull request run. Git hooks
-check staged whitespace and formatting and run no tests. Install the hooks
-from the repository root with `git config --local core.hooksPath pancake/.githooks`.
+`main`. Its headless Linux runner installs Fontconfig development files for
+the shared Slint workspace. Pushes to PR branches use the pull request run.
+Git hooks check staged whitespace and formatting and run no tests. Install the
+hooks from the repository root with `git config --local core.hooksPath pancake/.githooks`.
 
 Use the **Pancake assurance** manual workflow for checks appropriate to a
 change or release.

@@ -77,6 +77,10 @@ jobs:
           tool: cargo-nextest@0.9.152,shellcheck@0.11.0
       - name: Install checksum-pinned actionlint release
         run: bash scripts/install-actionlint.sh "$RUNNER_TEMP/pancake-lint-tools"
+      - name: Install Fontconfig for the shared Slint workspace
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libfontconfig-dev
       - run: bash scripts/check.sh lint
       - run: bash scripts/check.sh test
       - name: Save compiled headless checks
