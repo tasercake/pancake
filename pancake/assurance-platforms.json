@@ -97,7 +97,7 @@
     "src/job/stream/tests.rs": "3411f6941856919ae065969ae3023da8ba12a9682a540e0a8bde3b731094cc4d",
     "src/job/stream.rs": "94ab2676163c20e7208cdfaaeedf956c806b70f46421027e68a0e7679c33c358",
     "src/job/worker.rs": "5318723329566a64039ce0c4d2752019de30f326390c61f99eee4ff8cb5db312",
-    "src/lib.rs": "a09485e236f75ed4374184ab68b25f3a59e7356fddbfe05c21095d68636c2f7b",
+    "src/lib.rs": "3098120337861e1a1cd0b5ebd0c7c0c4cedcd68573809d4c3a4eeb8f319f3ce8",
     "src/preview/resize.rs": "cf5b3d2ed77a91a89036c66624fba3f6450f3a628936f879285c7cd5654a61f0",
     "src/preview.rs": "f34a37eb969bfcdd0956a0c708d9d69316180b91e4de2039831858ac157607a5",
     "src/registration/estimate/tests.rs": "1c425f52749baf05b8f9fa04ccb527acaaf0a932027419e8f1c0b85e0eebd710",
