@@ -131,7 +131,7 @@ function tiff16Contents(bytes) {
     return { width, height, samples };
 }
 
-async function openBrowser(t, setupScript) {
+async function openBrowser(t, setupScript, extraFlags = []) {
     const profile = await mkdtemp(join(tmpdir(), "pancake-chrome-"));
     const server = await serve();
     const browser = spawn(process.env.PANCAKE_CHROME || "google-chrome", [
@@ -139,6 +139,7 @@ async function openBrowser(t, setupScript) {
         "--no-first-run", "--disable-background-networking",
         "--remote-debugging-pipe", "--window-size=1340,850", `--user-data-dir=${profile}`,
         ...JSON.parse(process.env.PANCAKE_CHROME_FLAGS || "[]"),
+        ...extraFlags,
     ], { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
     let stderr = "";
     browser.stderr.on("data", (data) => { stderr = (stderr + data).slice(-6000); });
@@ -256,6 +257,31 @@ test("Slint keeps the import, stack, and export commands inside a narrow browser
         assert.ok(x >= 0 && y >= 0 && right <= 390 && bottom <= 780, `${id} is outside the compact workspace`);
     }
     assert.deepEqual(failures, []);
+});
+
+test("the packaged worker qualifies a software WebGPU adapter", { timeout: 40_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, undefined, [
+        "--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader",
+        "--enable-unsafe-swiftshader", "--use-angle=swiftshader",
+    ]);
+    const result = await evaluate(`
+        (async () => {
+            const adapter = await navigator.gpu?.requestAdapter();
+            if (!adapter?.info.isFallbackAdapter) throw new Error("Chromium must expose software WebGPU.");
+            const worker = new Worker("./worker.js", { type: "module" });
+            try {
+                return await new Promise((resolve, reject) => {
+                    worker.onmessage = ({ data }) => {
+                        if (data.type === "ready" || data.type === "unavailable") resolve(data);
+                    };
+                    worker.onerror = ({ message }) => reject(new Error(message));
+                });
+            } finally {
+                worker.terminate();
+            }
+        })()
+    `);
+    assert.equal(result.type, "ready", result.message);
 });
 
 test("the Slint workspace imports, stacks, compares, and exports on a hardware WebGPU adapter", { timeout: 120_000 }, async (t) => {

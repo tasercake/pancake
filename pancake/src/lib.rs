@@ -274,12 +274,14 @@ fn decode_variance_values(bytes: &[u8]) -> Result<Vec<f32>, String> {
         .collect()
 }
 
-/// Checked launch clips inactive output lanes and every source tensor access.
-///
+/// Run one lane per output row and return early in a partial workgroup.
 /// Active rows are in range because the host validates the u32 area and count.
 /// Centered sums avoid losing the constant bright origin before reduction.
 #[cube(launch, expand_only)]
 fn centered_variance(input: &Tensor<u32>, output: &mut Tensor<f32>, width: usize) {
+    if ABSOLUTE_POS >= output.len() {
+        terminate!();
+    }
     let row = ABSOLUTE_POS * width;
     let base = f32::cast_from(input[row]);
     let mut centered_sum = 0.0_f32;
