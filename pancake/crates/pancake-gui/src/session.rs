@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pancake::config::{BitDepth, DevicePreference, JobConfig, JobSettings};
-use pancake::image_io::{decode, export};
+use pancake::image_io::export;
 use pancake::job::{
     Generation, JobError, JobSnapshot, JobState, Options, StackResult, StackWorker,
 };
@@ -229,7 +229,7 @@ impl Session {
         Ok(())
     }
 
-    /// Refresh the selected stack's pixels without resetting zoom or comparison.
+    /// Refresh the selected stack's pixels while preserving the viewer's zoom.
     /// # Errors
     /// Returns missing result, raster sampling, or dynamic binding errors.
     fn show_stacked_preview(&mut self, window: &ComponentInstance, index: usize) -> UiResult {
@@ -255,22 +255,6 @@ impl Session {
         let pixels = depth.preview_at(result.stack.crop(), size)?;
         window.set_property("preview", effect_image(size, &pixels)?.into())?;
         Ok(())
-    }
-
-    /// Reuse or sample the first original for the split view.
-    /// # Errors
-    /// Returns a missing source, decode, or display sampling error.
-    fn comparison(&mut self, index: usize) -> UiResult<Preview> {
-        let result = self.results.get(index).ok_or("No result is selected.")?;
-        let source = result
-            .stack
-            .sources()
-            .first()
-            .ok_or("No comparison source is available.")?;
-        let viewport = self.filmstrip.viewport();
-        Ok(self.previews.get(ImageKey::source(source)?, viewport, || {
-            Preview::new(&decode(source)?, viewport)
-        })?)
     }
 
     /// Invalidate effects tied to a previous selection.
@@ -671,7 +655,6 @@ pub fn configure(
         ("resume", resume),
         ("cancel", cancel),
         ("export-save", save),
-        ("compare-preview", compare_preview),
         ("inspect-pixel", inspect_pixel),
         ("close-request", close),
         ("preview-sponsor", preview_sponsor),
@@ -840,29 +823,12 @@ fn resize_previews(session: &mut Session, window: &ComponentInstance) -> UiResul
     }
     let viewport = session.filmstrip.viewport();
     if let Some(index) = session.selected {
-        if !display_covers(
-            window,
-            ["preview", "preview-width", "preview-height"],
-            viewport,
-        )? {
+        if !result_preview_covers(window, viewport)? {
             if value::<i32>(window, "result-view")? == 1_i32 {
                 session.show_depth_preview(window, index)?;
             } else {
                 session.show_stacked_preview(window, index)?;
             }
-        }
-        if value::<bool>(window, "compare")?
-            && !display_covers(
-                window,
-                [
-                    "comparison-preview",
-                    "comparison-width",
-                    "comparison-height",
-                ],
-                viewport,
-            )?
-        {
-            configure_comparison(window, session.comparison(index)?)?;
         }
         if value::<bool>(window, "inspecting-source")? {
             let frame: i32 = value(window, "inspect-frame")?;
@@ -881,18 +847,17 @@ fn resize_previews(session: &mut Session, window: &ComponentInstance) -> UiResul
     Ok(())
 }
 
-/// Check the rendered samples independently of the source or result geometry.
+/// Check whether the result preview covers the viewport at its original dimensions.
 /// # Errors
 /// Returns a mismatched dynamic image or dimension binding.
-fn display_covers(
-    window: &ComponentInstance,
-    [image, width, height]: [&str; 3],
-    viewport: [u32; 2],
-) -> UiResult<bool> {
-    let size = value::<Image>(window, image)?.size();
+fn result_preview_covers(window: &ComponentInstance, viewport: [u32; 2]) -> UiResult<bool> {
+    let size = value::<Image>(window, "preview")?.size();
     Ok(covers(
         [size.width, size.height],
-        [value(window, width)?, value(window, height)?],
+        [
+            value(window, "preview-width")?,
+            value(window, "preview-height")?,
+        ],
         viewport,
     ))
 }
@@ -1217,22 +1182,6 @@ fn publish_result(
     Ok(())
 }
 
-/// Load the real comparison source and only then turn on split presentation.
-///
-/// # Errors
-///
-/// Returns unavailable sources, preview generation, or dynamic binding errors.
-fn compare_preview(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
-    let index = session.selected.ok_or("No result is selected.")?;
-    let comparison = session.comparison(index)?;
-    if value::<i32>(window, "result-view")? != 0_i32 {
-        session.show_result(window, index)?;
-    }
-    configure_comparison(window, comparison)?;
-    window.set_property("compare", true.into())?;
-    Ok(())
-}
-
 /// Resolve one canvas pixel and decode its original only when the winning frame changes.
 /// # Errors
 /// Returns an invalid coordinate, source ordinal, or workspace binding.
@@ -1270,16 +1219,6 @@ fn inspect_pixel(session: &mut Session, window: &ComponentInstance, args: &[Valu
             Some((i32::try_from(sample.frame)?, path)),
         )?;
     }
-    Ok(())
-}
-
-/// Publish the original's raster and native geometry together for comparison.
-/// # Errors
-/// Returns a dynamic image or dimension binding error.
-fn configure_comparison(window: &ComponentInstance, preview: Preview) -> UiResult {
-    window.set_property("comparison-preview", preview.picture.into())?;
-    window.set_property("comparison-width", preview.width.into())?;
-    window.set_property("comparison-height", preview.height.into())?;
     Ok(())
 }
 

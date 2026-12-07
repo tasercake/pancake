@@ -298,7 +298,6 @@ pub fn result(
         "result-cropped",
         (geometry.width != geometry.base_width || geometry.height != geometry.base_height).into(),
     )?;
-    window.set_property("compare", false.into())?;
     window.set_property(
         "has-source-inspection",
         (geometry.inspection_bytes > 0).into(),
@@ -314,7 +313,6 @@ pub fn original(window: &ComponentInstance) -> UiResult {
     text(window, "selected-result-method", "")?;
     window.set_property("selected-result", (-1_i32).into())?;
     window.set_property("result-cropped", false.into())?;
-    window.set_property("compare", false.into())?;
     window.set_property("has-source-inspection", false.into())?;
     result_view(window, false)
 }
@@ -333,7 +331,6 @@ pub fn result_view(window: &ComponentInstance, depth: bool) -> UiResult {
 /// Returns an invalid image or selection binding.
 pub fn clear_image(window: &ComponentInstance) -> UiResult {
     window.set_property("preview", Image::default().into())?;
-    window.set_property("comparison-preview", Image::default().into())?;
     window.set_property("preview-width", 0_i32.into())?;
     window.set_property("preview-height", 0_i32.into())?;
     window.set_property("selected-source", (-1_i32).into())?;

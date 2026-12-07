@@ -71,11 +71,9 @@ fn live_and_retained_actions_follow_displayed_state() -> Result<(), &'static str
     if running.edit
         || running.start
         || running.export
-        || held.compare
         || held.export
         || held.result_views
         || !result.start
-        || !result.compare
         || !result.export
         || !result.result_views
         || live_action(LiveMode::Follow, false, false) != LiveAction::Wait

@@ -247,7 +247,6 @@ impl Session {
         ("select-result", |s, w, args| {
             s.select_result(w, ordinal(args.first())?)
         }),
-        ("compare-preview", Self::compare),
         ("inspect-pixel", Self::inspect_pixel),
         ("select-result-view", |s, w, args| {
             s.jobs.select_effect(w, &s.host, ordinal(args.first())?)
@@ -382,9 +381,6 @@ impl Session {
             Event::PreviewError { id, message } => match self.previews.failed(id) {
                 Some(Target::Selected) => {
                     window.set_property("source-preview-failed", true.into())?;
-                    text(window, "error-message", &message)?;
-                }
-                Some(Target::Compare) if !value::<bool>(window, "inspecting-source")? => {
                     text(window, "error-message", &message)?;
                 }
                 Some(Target::Inspect(file))
@@ -761,9 +757,6 @@ impl Session {
                 self.preview(window, target, source.id)?;
             }
         }
-        if value::<bool>(window, "compare")? {
-            self.compare(window, &[])?;
-        }
         if value::<bool>(window, "inspecting-source")?
             && let Some(file) = self.inspect_file
         {
@@ -788,7 +781,7 @@ impl Session {
     /// Transfer samples into the same picture bindings as their desktop counterparts.
     /// # Errors
     /// Returns a Slint binding or browser operation error.
-    fn paint(&mut self, window: &ComponentInstance, target: Target, picture: Picture) -> UiResult {
+    fn paint(&self, window: &ComponentInstance, target: Target, picture: Picture) -> UiResult {
         if !picture.covers(viewport(window)?) {
             return Ok(());
         }
@@ -804,13 +797,6 @@ impl Session {
                 "hover-preview",
                 picture.into_value(value(window, "hovered-source")?),
             )?,
-            Target::Compare if !value::<bool>(window, "inspecting-source")? => {
-                self.jobs.begin_compare(window, &self.host)?;
-                window.set_property("comparison-preview", picture.image.into())?;
-                window.set_property("comparison-width", picture.width.into())?;
-                window.set_property("comparison-height", picture.height.into())?;
-                window.set_property("compare", true.into())?;
-            }
             Target::Inspect(file)
                 if self.inspect_file == Some(file)
                     && value::<bool>(window, "inspecting-source")? =>
@@ -820,18 +806,9 @@ impl Session {
                     picture.into_value(value(window, "inspect-frame")?),
                 )?;
             }
-            _ => {}
+            Target::Inspect(_) => {}
         }
         Ok(())
-    }
-
-    /// Request the first original behind a selected result.
-    /// # Errors
-    /// Returns a Slint binding or browser operation error.
-    fn compare(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
-        let file = self.jobs.compare_file(window)?;
-        self.clear_hover(window)?;
-        self.preview(window, Target::Compare, file)
     }
 
     /// Coalesce pointer events to one current lookup and one in-flight message.
@@ -867,7 +844,7 @@ impl Session {
         Ok(())
     }
 
-    /// Route an accepted result to the same bounded preview cache used by Compare.
+    /// Request the accepted source frame through the bounded preview cache.
     /// # Errors
     /// Returns an invalid original, workspace binding, or browser dispatch failure.
     fn receive_inspection(

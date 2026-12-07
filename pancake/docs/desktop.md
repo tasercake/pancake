@@ -7,12 +7,10 @@
 1. Shoot the same composition at several focus distances so every part you want sharp is in focus in at least one frame. For a first stack, use a stationary subject, consistent lighting and exposure, and a tripod if you have one.
 2. Click **Open files…** and select two or more frames, or choose **File → Open folder…** to load a folder of frames. Start with JPEGs or TIFFs of the same dimensions.
 3. In the **Stack** inspector, leave **Parfait** selected and click **Start stack**. The result appears in the viewer when processing finishes.
-4. Click **Compare** to inspect a source frame and the result in a split view. Click **1:1** to check fine detail and **Fit** to see the whole image.
+4. Click **1:1** to check fine detail and **Fit** to see the whole image.
 5. Click **Export**. Choose **TIFF** and **16-bit** for a file you can edit further, or **JPEG** for a smaller file to share. Click **Continue…** and choose where to save it.
 
 If you have no stack handy, save both sample frames ([near focus](../../assets/quickstart/focus-near.png) and [far focus](../../assets/quickstart/focus-far.png)) and open them together.
-
-![Pancake Stacker workspace showing a finished Hybrid stack from the near and far sample frames](../../assets/quickstart/pancake-desktop.png)
 
 ## Watch a stack build
 
@@ -38,7 +36,7 @@ preview estimates newly exposed background from visible parts of the photo.
 **Export** saves the fused photo.
 
 For a selected **Parfait** or **Depth map** stack, click **Inspect source**
-beside **Compare**. Hover over the stack on the left to see the original
+in the toolbar. Hover over the stack on the left to see the original
 frame and corresponding point on the right. Parfait shows the frame with
 the largest blend weight and its percentage. Depth map shows the exact
 frame selected by fusion. Zoom in on the stack and drag to pan both views

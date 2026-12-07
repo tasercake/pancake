@@ -67,7 +67,7 @@ pub struct LiveView {
 }
 
 impl LiveView {
-    /// Begin following the stack, clearing a prior comparison.
+    /// Begin following the stack and leave source inspection.
     /// # Errors
     /// Returns an invalid workspace binding.
     pub fn begin(
@@ -77,7 +77,6 @@ impl LiveView {
     ) -> UiResult<Self> {
         presentation::live_mode(window, Some(LiveMode::Follow))?;
         presentation::close_inspection(window)?;
-        window.set_property("compare", false.into())?;
         text(
             window,
             "live-caption",
