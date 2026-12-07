@@ -399,6 +399,109 @@ fn observe_source_inspection(
     if last.get() != outside {
         return Err("Hovering the source pane still inspected the stack.".into());
     }
+    workspace.set_property("inspect-frame", 2_i32.into())?;
+    workspace.window().request_redraw();
+    if !render(adapter)?.contains(&SOURCE) {
+        return Err(
+            "A pending contributor replaced the confirmed source with a blank pane.".into(),
+        );
+    }
+    Ok(())
+}
+
+/// The complete fitted stack occupies the left pane and can be panned at 1:1.
+/// # Errors
+/// Returns a rendering error or an incorrect pan or hit test.
+#[test]
+fn source_inspector_fits_and_pans_a_large_stack() -> Result<(), Box<dyn Error>> {
+    run_offscreen_test(|| exercise_viewer(observe_large_stack_inspection))
+}
+
+/// Probe the full width of a larger-than-viewport result and drag across it.
+/// # Errors
+/// Returns a workspace, renderer, or pointer dispatch error.
+fn observe_large_stack_inspection(
+    workspace: &ComponentInstance,
+    adapter: &MinimalSoftwareWindow,
+) -> Result<(), Box<dyn Error>> {
+    let last = Rc::new(Cell::new([-1_i32, -1_i32]));
+    let received = Rc::clone(&last);
+    workspace.set_callback("inspect-pixel", move |args| {
+        if let [x, y] = args
+            && let (Ok(x), Ok(y)) = (i32::try_from(x.clone()), i32::try_from(y.clone()))
+        {
+            received.set([x, y]);
+        }
+        Value::Void
+    })?;
+    let mut image = SharedPixelBuffer::new(960, 640);
+    image.make_mut_slice().fill(RESULT);
+    workspace.set_property("preview", Image::from_rgb8(image).into())?;
+    workspace.set_property("preview-width", 960_i32.into())?;
+    workspace.set_property("preview-height", 640_i32.into())?;
+    workspace.set_property("selected-result", 0_i32.into())?;
+    workspace.set_property("has-source-inspection", true.into())?;
+    workspace.set_property("inspecting-source", true.into())?;
+    slint::platform::update_timers_and_animations();
+    let pixels = render(adapter)?;
+    let [width, _] = crate::preview::viewport(workspace)?;
+    let row = pixels
+        .as_chunks::<WIDTH>()
+        .0
+        .get(HEIGHT / 2)
+        .ok_or("Missing stack row.")?;
+    let start = row.iter().position(|&pixel| pixel == RESULT);
+    let end = row.iter().rposition(|&pixel| pixel == RESULT);
+    let last_column = usize::try_from(width)?.saturating_sub(2);
+    if start.is_none_or(|start| start > 1) || end.is_none_or(|end| end < last_column) {
+        return Err(format!(
+            "The fitted stack missed the edges of its {width}px pane: {start:?} to {end:?}."
+        )
+        .into());
+    }
+
+    let window = workspace.window();
+    let anchor = LogicalPosition::new(110.25, 300.25);
+    let destination = LogicalPosition::new(142.25, 300.25);
+    let button = PointerEventButton::Left;
+    for event in [
+        WindowEvent::PointerPressed {
+            position: anchor,
+            button,
+        },
+        WindowEvent::PointerReleased {
+            position: anchor,
+            button,
+        },
+        WindowEvent::KeyPressed { text: "1".into() },
+        WindowEvent::KeyReleased { text: "1".into() },
+        WindowEvent::PointerMoved { position: anchor },
+    ] {
+        let _dispatched = window.dispatch_event_with_result(event)?;
+    }
+    slint::platform::update_timers_and_animations();
+    let [before_x, before_y] = last.get();
+    for event in [
+        WindowEvent::PointerPressed {
+            position: anchor,
+            button,
+        },
+        WindowEvent::PointerMoved {
+            position: destination,
+        },
+        WindowEvent::PointerReleased {
+            position: destination,
+            button,
+        },
+        WindowEvent::PointerMoved { position: anchor },
+    ] {
+        let _dispatched = window.dispatch_event_with_result(event)?;
+    }
+    slint::platform::update_timers_and_animations();
+    let [after_x, after_y] = last.get();
+    if after_x.is_negative() || after_x != before_x.saturating_sub(32) || after_y != before_y {
+        return Err(format!("Pan did not move the stack under the same pointer: {before_x},{before_y} to {after_x},{after_y}.").into());
+    }
     Ok(())
 }
 
