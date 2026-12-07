@@ -70,6 +70,21 @@ def run_bench(root, output, *args, env=None):
     )
 
 
+def test_score_explanation_preserves_json_bytes_and_the_previous_file_on_error(tmp_path):
+    path = tmp_path / "details" / "scene.json"
+    explanation = {"score": 1.25e-7, "values": [[-0.0, 2, None, "café"]]}
+    with pytest.raises(ValueError, match="Out of range float"):
+        bench.write_score_explanation(path, {"value": float("inf")})
+    assert not path.exists()
+    bench.write_score_explanation(path, explanation)
+    expected = '{"score":1.25e-07,"values":[[-0.0,2,null,"caf\\u00e9"]]}\n'
+    assert path.read_text() == expected
+    with pytest.raises(ValueError, match="Out of range float"):
+        bench.write_score_explanation(path, {"score": float("nan")})
+    assert path.read_text() == expected
+    assert list(path.parent.iterdir()) == [path]
+
+
 def test_benchmark_callable_matches_cli(corpus, tmp_path, capsys):
     options = ["--dataset", "referenced", "--algorithm", "mean", "--explain-score"]
     cli_output = tmp_path / "cli"

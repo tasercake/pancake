@@ -256,7 +256,8 @@ def write_score_explanation(path, explanation):
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with temporary.open("w", encoding="utf-8") as stream:
-            json.dump(explanation, stream, separators=(",", ":"), allow_nan=False)
+            # dumps uses the C encoder and avoids a write for each token.
+            stream.write(json.dumps(explanation, separators=(",", ":"), allow_nan=False))
             stream.write("\n")
         temporary.replace(path)
     finally:

@@ -88,7 +88,8 @@ runs/<evaluation-id>/
   run.json                                      # Output IDs, stacker builds, settings, and interchange format
   batches/<batch-id>/
     batch.json                                  # Scene scope and requested stacker settings
-    progress.json                               # Batch state and output totals
+    progress.json                               # Batch state, output totals, and batch timings
+    timings/<scene-id>.json                     # Scene staging and per-output phase timings
     <stacker-name>-setup.log                     # Setup output, when needed
   <output-id>/
     images/<scene-id>.tif                       # Full-resolution float32 linear-sRGB RGB
@@ -99,3 +100,5 @@ runs/<evaluation-id>/
 ```
 
 A scene ID includes the dataset ID. The `images/` directory for any output configuration can be passed to [`bokehforge bench --candidate-dir`](benchmark.md) for automated scoring. Select the matching scenes or dataset and a scoring profile appropriate to the output dimensions. The ratings CSV columns `run_id`, `scene_id`, and `stacker` refer to the evaluation ID, scene ID, and output ID.
+
+Batch timings record wall-clock and tool setup seconds, including setup by stacker. Each scene timing records wall-clock seconds and the shared input staging time, including source decoding and TIFF conversion and writing. Its `outputs` entries use the output IDs from `run.json`. They record time in the stacker, normalized TIFF save, and reference scoring. Diagnostic JSON time is included in scoring and is also recorded separately. Each batch keeps its own timings, and a skipped output keeps its previous result. Timing fields are present for phases the batch reached.

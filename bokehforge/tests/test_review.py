@@ -28,7 +28,7 @@ from wsproto.events import AcceptConnection, Request, TextMessage
 from bokehforge.bench import main as bench
 from bokehforge.data import lazy
 from bokehforge.data._canonical import INFINIGEN_DISTANCES
-from bokehforge.review import _zerene, catalog, runs, scores
+from bokehforge.review import _zerene, catalog, images, runs, scores
 from bokehforge.scoring import SCORE_VERSION
 from bokehforge.review import server as review_server
 from bokehforge.review.server import Review, ReviewServer
@@ -129,6 +129,17 @@ def open_review(root, store, *, reload_revision=None, datasets=("Demo",), expect
     return app
 
 
+def test_staged_tiff_matches_the_serial_writer(tmp_path):
+    pixels = np.linspace(-0.01, 1.01, 272 * 513 * 3, dtype=np.float32).reshape(272, 513, 3)
+    expected, actual = tmp_path / "serial.tif", tmp_path / "staged.tif"
+    tifffile.imwrite(expected, images.srgb_samples(pixels, 16), photometric="rgb",
+                     compression="deflate", compressionargs={"level": 2}, maxworkers=1)
+    images.stage_frame(actual, pixels)
+    with tifffile.TiffFile(actual) as staged:
+        assert len(staged.pages[0].dataoffsets) > 1
+    assert actual.read_bytes() == expected.read_bytes()
+
+
 def test_evaluation_retains_per_stacker_failures_and_canonical_outputs(tmp_path, monkeypatch):
     def render(tool, frames, work, log, stop, measure):
         log.parent.mkdir(parents=True, exist_ok=True)
@@ -165,6 +176,22 @@ def test_evaluation_retains_per_stacker_failures_and_canonical_outputs(tmp_path,
     assert summary["options"]["pancake"]["device"] == "cpu"
     assert summary["options"]["lapstack"]["device"] == "cpu"
     assert summary["methods"]["pancake"] == "Depth map"
+    batch = app.runs.directory(job) / "batches" / summary["batch_id"]
+    timing = json.loads((batch / "progress.json").read_text())["timings"]
+    assert timing == summary["timings"]
+    assert 0 < timing["setup_seconds"] <= timing["wall_seconds"]
+    assert timing["stacker_setup_seconds"].keys() == {"lapstack", "pancake"}
+    assert all(seconds > 0 for seconds in timing["stacker_setup_seconds"].values())
+    phases = json.loads((batch / "timings" / f"{scene}.json").read_text())
+    assert 0 < phases["decode_seconds"] + phases["tiff_seconds"] <= phases["staging_seconds"]
+    assert phases["staging_seconds"] <= phases["wall_seconds"] <= timing["wall_seconds"]
+    assert phases["outputs"]["pancake"]["status"] == "ready"
+    assert phases["outputs"]["pancake"]["stacking_seconds"] > 0
+    assert phases["outputs"]["pancake"]["saving_seconds"] > 0
+    assert "scoring_seconds" not in phases["outputs"]["pancake"]
+    assert phases["outputs"]["lapstack"]["status"] == "failed"
+    assert phases["outputs"]["lapstack"]["stacking_seconds"] > 0
+    assert "saving_seconds" not in phases["outputs"]["lapstack"]
 
     inspected = app.scene_details(scene, job)
     assert not inspected["references"]
@@ -317,6 +344,9 @@ def test_stacking_in_an_evaluation_pushes_progress_and_reuses_only_matching_outp
                     return result
 
                 summary = completed()
+                batches = app.runs.directory(run) / "batches"
+                timing_file = batches / summary["batch_id"] / "timings" / f"{demo}.json"
+                saved_timing = timing_file.read_bytes()
                 assert render_calls[0]["method"] == "parfait"
                 assert summary["methods"]["pancake"] == "Parfait"
                 original = {"run": run, "scene": demo, "stacker": "pancake"}
@@ -342,6 +372,10 @@ def test_stacking_in_an_evaluation_pushes_progress_and_reuses_only_matching_outp
                 summary = completed(summary["batch_id"])
                 assert (summary["ready"], summary["skipped"]) == (0, 1)
                 assert len(staged) == 12
+                skipped = json.loads((batches / summary["batch_id"] / "timings" / f"{demo}.json").read_text())
+                assert skipped["outputs"] == {"pancake": {"status": "skipped"}}
+                assert "staging_seconds" not in skipped
+                assert timing_file.read_bytes() == saved_timing
 
                 post({**form, "run": run, "options": {"pancake": {"method": "depth_map", "device": "cpu"}}})
                 summary = completed(summary["batch_id"])
@@ -377,6 +411,39 @@ def test_stacking_in_an_evaluation_pushes_progress_and_reuses_only_matching_outp
             client.close()
             server.shutdown()
             worker.join()
+
+
+def test_cancelled_evaluation_records_elapsed_stacker_time(tmp_path, monkeypatch):
+    root = tmp_path / "data"
+    write_scene(root, 0.25)
+    app = open_review(root, tmp_path / "review")
+    scene = app.scenes[0]["id"]
+    entered = Event()
+
+    def render(tool, frames, work, log, stop, measure):
+        entered.set()
+        with stop.condition:
+            assert stop.condition.wait_for(stop.is_set, 5)
+        raise runs.RunStopped()
+
+    monkeypatch.setattr(runs, "_render", render)
+    run = app.start({"scope": "scene", "scene": scene, "stackers": ["pancake"]})
+    try:
+        assert entered.wait(5)
+        app.runs.cancel(run)
+        app.runs.worker.join(timeout=5)
+        assert not app.runs.worker.is_alive()
+    finally:
+        app.runs.close()
+
+    summary, = app.runs.list()
+    assert summary["status"] == "cancelled"
+    batch = app.runs.directory(run) / "batches" / summary["batch_id"]
+    timings = json.loads((batch / "timings" / f"{scene}.json").read_text())
+    output = timings["outputs"]["pancake"]
+    assert output["status"] == "cancelled"
+    assert 0 < output["stacking_seconds"] < timings["wall_seconds"] <= summary["timings"]["wall_seconds"]
+    assert "saving_seconds" not in output
 
 
 @pytest.mark.parametrize(("old_stacker", "old_method", "old_options"), [
@@ -1138,6 +1205,9 @@ def test_review_pushes_and_caches_the_unweighted_benchmark_score(tmp_path, monke
         assert not app.runs.worker.is_alive()
         completed, = app.runs.list()
         assert completed["status"] == "completed" and completed["diagnostics_failed"] == 0
+        batch = app.runs.directory(run) / "batches" / completed["batch_id"]
+        timing = json.loads((batch / "timings" / f"{scene}.json").read_text())["outputs"]["pancake"]
+        assert 0 < timing["diagnostic_json_seconds"] <= timing["scoring_seconds"]
 
         result, = app.scene_details(scene, run)["outputs"]
         assert result["status"] == "ready"

@@ -305,8 +305,10 @@ class PreviewCache:
 
 
 def stage_frame(path, pixels):
+    # Compress independent strips in parallel while keeping their order and bytes.
+    workers = min(8, tifffile.TIFF.MAXWORKERS)
     tifffile.imwrite(path, srgb_samples(pixels, 16), photometric="rgb",
-                     compression="deflate", compressionargs={"level": 2}, maxworkers=1)
+                     compression="deflate", compressionargs={"level": 2}, maxworkers=workers)
 
 
 def normalize_output(delivery, destination):

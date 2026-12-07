@@ -17,6 +17,7 @@ from ..bench import has_benchmark_reference
 from . import _zerene
 from .images import normalize_output, stage_frame
 from .stacker_setup import RunSignal, RunStopped, StackerSetup, run_logged
+from .timing import measure_seconds
 
 RUN_ID = re.compile(r"\d{8}T\d{12}Z-[a-f0-9]{8}")
 
@@ -273,6 +274,7 @@ class Runs:
             if not isinstance(options, dict) or options.keys() - set(stacker_ids):
                 raise ValueError("Settings must belong to the selected stacking programs")
             tools = [self.stackers[key].with_options(options.get(key, {})) for key in dict.fromkeys(stacker_ids)]
+            started_clock = monotonic()
             started = _now()
             if run_id is None:
                 run_id = started.strftime("%Y%m%dT%H%M%S%fZ-") + uuid4().hex[:8]
@@ -298,14 +300,16 @@ class Runs:
             progress = {"status": "running", "total": len(scene_ids) * len(tools),
                         "ready": 0, "skipped": 0, "failed": 0, "diagnostics_failed": 0,
                         "current_scene": None, "current_stacker": None, "phase": "preparing", "steps": None,
-                        "setup_errors": {}, "prepared": [], "output_ids": {}}
+                        "setup_errors": {}, "prepared": [], "output_ids": {},
+                        "timings": {"stacker_setup_seconds": {}}}
             _write(job / "batch.json", batch)
             _write(job / "progress.json", progress)
             _write(base / "run.json", run)
             self.on_change()
             self.active = (run_id, batch_id)
             self.stop.clear()
-            self.worker = Thread(target=self._worker, args=(base, job, run, catalog, scene_ids, tools, progress),
+            self.worker = Thread(target=self._worker,
+                                 args=(base, job, run, catalog, scene_ids, tools, progress, started_clock),
                                  name="bokehforge-stacking")
             self.worker.start()
             return run_id
@@ -330,20 +334,28 @@ class Runs:
         _write(job / "progress.json", progress)
         self.on_change()
 
-    def _worker(self, base, job, run, catalog, scene_ids, tools, progress):
+    def _worker(self, base, job, run, catalog, scene_ids, tools, progress, started_clock):
+        timings = progress["timings"]
         try:
-            tools = self._prepare_tools(base, job, run, tools, len(scene_ids), progress)
+            with measure_seconds(timings, "setup_seconds"):
+                tools = self._prepare_tools(base, job, run, tools, len(scene_ids), progress)
             for scene_id in scene_ids if tools else ():
                 self._check_stop()
-                progress.update(current_scene=scene_id, phase="checking", steps=None, current_stacker=None)
-                self._save_progress(job, progress)
-                self._evaluate_scene(base, job, catalog, catalog.scene(scene_id), tools, progress)
+                scene_timings = {"outputs": {}}
+                try:
+                    with measure_seconds(scene_timings, "wall_seconds"):
+                        progress.update(current_scene=scene_id, phase="checking", steps=None, current_stacker=None)
+                        self._save_progress(job, progress)
+                        self._evaluate_scene(base, job, catalog, catalog.scene(scene_id), tools, progress, scene_timings)
+                finally:
+                    _write(job / "timings" / f"{scene_id}.json", scene_timings)
             progress["status"] = "completed_with_errors" if progress["failed"] or progress["diagnostics_failed"] else "completed"
         except RunStopped:
             progress["status"] = "cancelled"
         except Exception as exc:
             progress.update(status="error", error=str(exc))
         finally:
+            timings["wall_seconds"] = monotonic() - started_clock
             progress.update(finished_at=_now().isoformat(), current_scene=None, current_stacker=None,
                             setup=None, scoring=None, phase=None, steps=None)
             with self.lock:
@@ -352,6 +364,7 @@ class Runs:
 
     def _prepare_tools(self, base, job, run, tools, scene_count, progress):
         ready = []
+        setup_timings = progress["timings"]["stacker_setup_seconds"]
         for tool in tools:
             self._check_stop()
             log = job / f"{tool.id}-setup.log"
@@ -361,10 +374,11 @@ class Runs:
                 self._save_progress(job, progress)
 
             try:
-                path = self.setup.prepare(tool, log, self.stop, tell)
-                tell(f"Identifying the installed {tool.label} build")
-                version = self.setup.version(tool, path)
-                self._check_stop()
+                with measure_seconds(setup_timings, tool.id):
+                    path = self.setup.prepare(tool, log, self.stop, tell)
+                    tell(f"Identifying the installed {tool.label} build")
+                    version = self.setup.version(tool, path)
+                    self._check_stop()
                 output_id = self._output_id(run["variants"], tool, version)
                 ready.append((output_id, replace(tool, executable=path)))
                 progress["prepared"].append(tool.id)
@@ -386,7 +400,8 @@ class Runs:
         self._save_progress(job, progress)
         return ready
 
-    def _evaluate_scene(self, base, job, catalog, scene, tools, progress):
+    def _evaluate_scene(self, base, job, catalog, scene, tools, progress, timings):
+        output_timings = timings["outputs"]
         fingerprints = None
         pending = []
         for output_id, tool in tools:
@@ -397,6 +412,7 @@ class Runs:
                     fingerprints = compatible_scene_fingerprints(catalog, scene)
                 if previous["scene_fingerprint"] in fingerprints:
                     progress["skipped"] += 1
+                    output_timings[output_id] = {"status": "skipped"}
                     continue
             pending.append((path, output_id, tool))
         if not pending:
@@ -421,21 +437,27 @@ class Runs:
             (work / "frames").mkdir()
             frames = []
             input_error = None
-            try:
-                for ordinal, frame_id in enumerate(scene.frame_ids):
-                    self._check_stop()
-                    path = f"frames/{ordinal:06d}.tif"
-                    stage_frame(work / path, catalog.decode(frame_id).data)
-                    frames.append(path)
-                    measure(len(frames), len(scene.frame_ids))
-            except RunStopped:
-                raise
-            except Exception as exc:
-                input_error = f"Could not prepare {frame_id}: {exc}"
+            with measure_seconds(timings, "staging_seconds"):
+                try:
+                    for ordinal, frame_id in enumerate(scene.frame_ids):
+                        self._check_stop()
+                        path = f"frames/{ordinal:06d}.tif"
+                        with measure_seconds(timings, "decode_seconds"):
+                            pixels = catalog.decode(frame_id).data
+                        with measure_seconds(timings, "tiff_seconds"):
+                            stage_frame(work / path, pixels)
+                        del pixels
+                        frames.append(path)
+                        measure(len(frames), len(scene.frame_ids))
+                except RunStopped:
+                    raise
+                except Exception as exc:
+                    input_error = f"Could not prepare {frame_id}: {exc}"
 
             for result, output_id, tool in pending:
                 self._check_stop()
                 row = {"scene_id": scene.id, "stacker": output_id, "scene_fingerprint": fingerprint}
+                output = output_timings[output_id] = {}
                 if input_error:
                     row.update(status="failed", error=input_error)
                 else:
@@ -445,26 +467,31 @@ class Runs:
                         progress.update(phase="stacking", current_stacker=tool.id, steps=None)
                         last_update = 0.0
                         self._save_progress(job, progress)
-                        delivery = _render(tool, frames, work, log, self.stop, measure)
+                        with measure_seconds(output, "stacking_seconds"):
+                            delivery = _render(tool, frames, work, log, self.stop, measure)
                         self._check_stop()
                         progress.update(phase="saving", steps=None)
                         self._save_progress(job, progress)
                         # Publish an incomplete receipt before replacing a stale delivery.
                         if result.is_file():
                             _write(result, {**row, "status": "unfinished"})
-                        pixel_metadata = normalize_output(delivery, dest)
+                        with measure_seconds(output, "saving_seconds"):
+                            pixel_metadata = normalize_output(delivery, dest)
                         row.update(status="ready", image=dest.relative_to(base).as_posix(), **pixel_metadata)
                     except RunStopped:
+                        output["status"] = "cancelled"
                         raise
                     except Exception as exc:
                         row.update(status="failed", error=str(exc))
                     if log.is_file():
                         row["log"] = log.relative_to(base).as_posix()
+                output["status"] = row["status"]
                 _write(result, row)
                 if self.record_score and row["status"] == "ready" and has_benchmark_reference(scene):
                     progress.update(phase="scoring", scoring=tool.id)
                     self._save_progress(job, progress)
-                    row.update(self.record_score(catalog, scene, base, row))
+                    with measure_seconds(output, "scoring_seconds"):
+                        row.update(self.record_score(catalog, scene, base, row, timings=output))
                     progress["scoring"] = None
                     progress["diagnostics_failed"] += int("score_explanation_error" in row)
                     _write(result, row)

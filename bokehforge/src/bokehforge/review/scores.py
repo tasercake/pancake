@@ -15,6 +15,7 @@ from ..bench import score_saved_output, write_score_explanation
 from ..inspection import Inspection
 from ..scoring import FAMILY_WEIGHTS, INSPECTION_SCORE_VERSION, SCORE_EXPLANATION_VERSION, SCORE_VERSION
 from .images import output_identity, output_revision
+from .timing import measure_seconds
 
 _INVALID_DETAIL_VERSION = 1
 _OVERLAY_GRIDS = {8: "8:0:0", 32: "32:0:0"}
@@ -52,7 +53,7 @@ class Scores:
             return score_saved_output(catalog, scene, image, details=detail,
                                       attention=self.inspection is not None, inspection=self.inspection)
 
-    def record(self, catalog, scene, directory, row):
+    def record(self, catalog, scene, directory, row, *, timings=None):
         """Score a new delivery and publish its complete diagnostic before its result row."""
         try:
             image = directory / row["image"]
@@ -68,7 +69,8 @@ class Scores:
             }}
             if "explanation" in result:
                 path = directory / row["stacker"] / "score-explanations" / (scene.id + ".json")
-                write_score_explanation(path, result["explanation"])
+                with measure_seconds({} if timings is None else timings, "diagnostic_json_seconds"):
+                    write_score_explanation(path, result["explanation"])
                 fields["score_explanation_path"] = path.relative_to(directory).as_posix()
             return fields
         except Exception as exc:
