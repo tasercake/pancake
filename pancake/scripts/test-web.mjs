@@ -592,6 +592,108 @@ for (const [platform, primary] of [["Linux x86_64", 2], ["MacIntel", 4]]) {
     });
 }
 
+async function pressKey(page, key, code, windowsVirtualKeyCode, modifiers = 0) {
+    const event = { key, code, windowsVirtualKeyCode, modifiers };
+    await page("Input.dispatchKeyEvent", { type: "keyDown", ...event });
+    await page("Input.dispatchKeyEvent", { type: "keyUp", ...event });
+}
+
+test("workspace shortcuts open photos, start an eligible stack, and open export options", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, failures } = await openFixture(t, `
+        window.showOpenFilePicker = async () => {
+            window.pickerCalls = (window.pickerCalls || 0) + 1;
+            const data = await pixels();
+            return ["near.png", "far.png"].map(name => ({ getFile: async () => new File([data], name) }));
+        };
+    `);
+    const primary = await evaluate('navigator.platform.startsWith("Mac") ? 4 : 2');
+    const start = () => pressKey(page, "Enter", "Enter", 13, primary);
+    const exportOptions = () => pressKey(page, "E", "KeyE", 69, primary | 8);
+    await evaluate('until(() => control("stack.start"))');
+    await start();
+    await exportOptions();
+    assert.equal(await evaluate('!last("stack") && !control("export.confirm")'), true);
+
+    await pressKey(page, "o", "KeyO", 79, primary);
+    await evaluate('until(() => control("frames.count")?.textContent === "2 frames")');
+    await evaluate(`
+        (async () => {
+            await activate("advanced");
+            await until(() => control("kernel-size"));
+            control("kernel-size").focus();
+        })()
+    `);
+    await start();
+    assert.equal(await evaluate('!!last("stack")'), false, "the focused editor handles its own keys");
+    await evaluate('control("kernel-size").blur()');
+    await start();
+    await evaluate('statusIs("Preparing stack…")');
+    await start();
+    assert.equal(await evaluate('requests.filter(command => command.type === "stack").length'), 1);
+    assert.equal(await evaluate("pickerCalls"), 1);
+
+    await evaluate('complete(last("stack").id)');
+    await exportOptions();
+    await evaluate('until(() => control("export.confirm"))');
+    assert.equal(await evaluate('!!last("export")'), false, "export still requires confirmation");
+    assert.deepEqual(failures, []);
+});
+
+test("focused image viewer shortcuts compare and restore fit and actual pixels", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, failures } = await openFixture(t);
+    await evaluate('(async () => { await loadSamples(); await complete(await stack()); })()');
+    const original = await evaluate('last("preview").id');
+    await pressKey(page, "c", "KeyC", 67);
+    assert.equal(await evaluate('last("preview").id'), original);
+
+    const [x, y] = await evaluate(`(() => {
+        const { x, y, width, height } = control("viewer").getBoundingClientRect();
+        return [x + width / 2, y + height / 2];
+    })()`);
+    await page("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, x, y });
+    await page("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x, y });
+    await pressKey(page, "c", "KeyC", 67);
+    assert.notEqual(await evaluate('last("preview").id'), original);
+    await evaluate('renderOriginal(last("preview")).then(() => until(() => details("viewer").compare))');
+    await pressKey(page, "c", "KeyC", 67);
+    await evaluate('until(() => !details("viewer").compare)');
+
+    const zoom = () => pressKey(page, "+", "Equal", 187, 8);
+    await zoom();
+    await evaluate('until(() => details("viewer").zoom > 1)');
+    await pressKey(page, "1", "Digit1", 49);
+    await evaluate('until(() => details("viewer").zoom === 1)');
+    await zoom();
+    await evaluate('until(() => !details("viewer").fit)');
+    await pressKey(page, "0", "Digit0", 48);
+    await evaluate('until(() => details("viewer").fit)');
+    assert.deepEqual(failures, []);
+});
+
+test("Preferences lists read-only shortcuts and scrolls them on a compact screen", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, failures } = await openFixture(t);
+    await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 640, deviceScaleFactor: 1, mobile: true });
+    await evaluate('until(() => id("canvas").getBoundingClientRect().width === 390)');
+    await evaluate('activate("settings.open")');
+    await evaluate('until(() => control("settings.theme"))');
+    assert.ok(await evaluate('control("settings.shortcuts")'), "Preferences exposes the shortcut section");
+    assert.equal(await evaluate('control("settings.shortcut.open-images").textContent'), "Open files");
+    assert.equal(await evaluate('control("settings.shortcut.open-images.keys").textContent'),
+        await evaluate('navigator.platform.startsWith("Mac") ? "Cmd+O" : "Ctrl+O"'));
+    const themeTop = await evaluate('control("settings.theme").getBoundingClientRect().top');
+    await evaluate('control("settings.theme").focus()');
+    await pressKey(page, "PageDown", "PageDown", 34);
+    await evaluate(`until(() => {
+        const last = control("settings.shortcut.zoom-out");
+        return last && last.getBoundingClientRect().bottom < control("dialog.close").getBoundingClientRect().top;
+    })`);
+    assert.equal(await evaluate('control("settings.shortcut.zoom-out").matches("input, button, [tabindex]")'), false);
+    await page("Input.dispatchMouseEvent", { type: "mouseMoved", x: 170, y: 480 });
+    await page("Input.dispatchMouseEvent", { type: "mouseWheel", deltaY: -850, deltaX: 0, x: 170, y: 480 });
+    await evaluate(`until(() => control("settings.theme")?.getBoundingClientRect().top === ${themeTop})`);
+    assert.deepEqual(failures, []);
+});
+
 test("Slint announces acknowledged pause and resume, holds live frames, and restores after Stop", { timeout: 40_000 }, async (t) => {
     const { evaluate, page, failures } = await openFixture(t);
     await evaluate(`

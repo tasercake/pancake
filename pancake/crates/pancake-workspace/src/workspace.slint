@@ -508,6 +508,49 @@ export global WorkspacePolicy {
     pure callback source-step(int, int, int) -> int;
 }
 
+struct ShortcutHelp {
+    action: string,
+    label: string,
+    keys: string,
+}
+
+export global ShortcutBindings {
+    pure callback description(string) -> string;
+    pure callback viewer-action(string, bool) -> string;
+}
+
+component ShortcutList inherits VerticalLayout {
+    in property <string> title;
+    in property <[ShortcutHelp]> entries;
+
+    spacing: 4px;
+    DeskText { text: root.title; color: Desk.secondary; font-weight: 600; height: 20px; }
+    for entry in root.entries: HorizontalLayout {
+        min-height: 24px;
+        spacing: 12px;
+        DeskText {
+            text: entry.label;
+            wrap: word-wrap;
+            accessible-id: "settings.shortcut.\{entry.action}";
+            horizontal-stretch: 1;
+        }
+        Rectangle {
+            width: key-label.preferred-width + 12px;
+            height: 22px;
+            cross-axis-self-alignment: center;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: Desk.boundary;
+            background: Desk.field;
+            key-label := DeskText {
+                text: entry.keys;
+                horizontal-alignment: center;
+                accessible-id: "settings.shortcut.\{entry.action}.keys";
+            }
+        }
+    }
+}
+
 global PreviewQuality {
     pure public function covers(picture: image, width: int, height: int, viewport: PreviewViewport) -> bool {
         return WorkspacePolicy.covers-raster(picture.width, picture.height, width, height, viewport.width, viewport.height);
@@ -812,6 +855,8 @@ component SourceStrip inherits Rectangle {
 
 // Read-only native state and rendered geometry share the same bindings.
 component ViewCanvas inherits Rectangle {
+    in property <bool> shortcuts-enabled: true;
+    callback toggle-comparison();
     in property <image> primary-image;
     in property <bool> source-open;
     in property <string> loading-label: SharedUi.text-no-preview;
@@ -994,24 +1039,24 @@ component ViewCanvas inherits Rectangle {
 
     viewer-keys := FocusScope {
         key-pressed(event) => {
-            if !root.has-image { return reject; }
-            if event.text == Key.RightArrow {
-                root.next-source(1);
-                return accept;
+            if !root.has-image || !root.shortcuts-enabled
+                || event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
+                return reject;
             }
-            if event.text == Key.LeftArrow {
-                root.next-source(-1);
-                return accept;
+            let key = event.text == Key.LeftArrow ? "ArrowLeft"
+                : event.text == Key.RightArrow ? "ArrowRight" : event.text;
+            let action = ShortcutBindings.viewer-action(key, event.modifiers.shift);
+            if action == "previous-source" { root.next-source(-1); }
+            else if action == "next-source" { root.next-source(1); }
+            else if action == "toggle-comparison" {
+                if !event.repeat { root.toggle-comparison(); }
             }
-            if event.text == "+" || event.text == "=" {
-                root.set-zoom(root.zoom * SharedUi.zoom-step);
-                return accept;
-            }
-            if event.text == "-" {
-                root.set-zoom(root.zoom / SharedUi.zoom-step);
-                return accept;
-            }
-            reject
+            else if action == "fit" { root.fit-image(); }
+            else if action == "actual" { root.set-zoom(root.actual-scale); }
+            else if action == "zoom-in" { root.set-zoom(root.zoom * SharedUi.zoom-step); }
+            else if action == "zoom-out" { root.set-zoom(root.zoom / SharedUi.zoom-step); }
+            else { return reject; }
+            accept
         }
     }
 
@@ -1213,7 +1258,10 @@ export component Workspace inherits Window {
     property <[string]> methods: SharedUi.method-labels;
     property <[string]> method-ids: SharedUi.method-ids;
     in-out property <string> page: "workspace";
-    in property <string> preferences-shortcut;
+    in property <[ShortcutHelp]> workspace-shortcut-help;
+    in property <[ShortcutHelp]> viewer-shortcut-help;
+    out property <bool> workspace-shortcuts-active: root.page == "workspace" && root.prompt == ""
+        && !root.file-open && root.context-index < 0;
     out property <bool> preferences-open: preferences-popup.is-open;
     property <bool> sidebar-visible: false;
     property <bool> advanced-visible: false;
@@ -1252,6 +1300,25 @@ export component Workspace inherits Window {
 
     public function close-preferences() {
         preferences-popup.close();
+    }
+
+    public function open-images() {
+        if root.actions.edit { root.import-files(); }
+    }
+
+    public function start-stack() {
+        if root.actions.start && root.compute-ready { root.stack(); }
+    }
+
+    public function open-export-options() {
+        if root.actions.export { root.page = "export"; }
+    }
+
+    function toggle-comparison() {
+        if root.actions.compare {
+            if root.compare { root.compare = false; }
+            else { root.compare-preview(); }
+        }
     }
 
     public function dismiss-active() -> bool {
@@ -1345,34 +1412,34 @@ export component Workspace inherits Window {
                     ViewCommand {
                         text: root.compact ? "Open" : SharedUi.text-open-files;
                         accessible-label: SharedUi.text-open-files;
+                        accessible-description: ShortcutBindings.description("open-images");
                         glyph: Glyph.folder;
                         flat: true;
                         accessible-id: "import.files";
                         enabled: root.actions.edit;
-                        clicked => { root.import-files(); }
+                        clicked => { root.open-images(); }
                     }
                     Rectangle { width: 1px; background: Desk.divider; }
                     ViewCommand {
                         text: root.compact ? "" : SharedUi.text-compare;
                         accessible-label: SharedUi.text-compare;
+                        accessible-description: ShortcutBindings.description("toggle-comparison");
                         flat: true;
                         glyph: Glyph.compare;
                         checkable: true;
                         checked: root.compare;
                         accessible-id: "mode.compare";
                         enabled: root.actions.compare;
-                        clicked => {
-                            if root.compare { root.compare = false; }
-                            else { root.compare-preview(); }
-                        }
+                        clicked => { root.toggle-comparison(); }
                     }
                     ViewCommand {
                         text: SharedUi.text-export;
                         flat: true;
                         glyph: Glyph.export;
                         accessible-id: "export.start";
+                        accessible-description: ShortcutBindings.description("open-export-options");
                         enabled: root.actions.export;
-                        clicked => { root.page = "export"; }
+                        clicked => { root.open-export-options(); }
                     }
                 }
                 right-commands := HorizontalLayout {
@@ -1389,12 +1456,14 @@ export component Workspace inherits Window {
                     ViewCommand {
                         text: SharedUi.text-fit;
                         accessible-id: "viewer.fit";
+                        accessible-description: ShortcutBindings.description("fit");
                         enabled: root.has-preview;
                         clicked => { canvas.fit-image(); }
                     }
                     ViewCommand {
                         text: "1:1";
                         accessible-id: "viewer.actual";
+                        accessible-description: ShortcutBindings.description("actual");
                         enabled: root.has-preview && !root.fit-live;
                         clicked => { canvas.set-zoom(canvas.actual-scale); }
                     }
@@ -1402,6 +1471,7 @@ export component Workspace inherits Window {
                         text: "−";
                         accessible-id: "viewer.zoom_out";
                         accessible-label: "Zoom out";
+                        accessible-description: ShortcutBindings.description("zoom-out");
                         enabled: root.has-preview && !root.fit-live;
                         clicked => { canvas.set-zoom(canvas.zoom / SharedUi.zoom-step); }
                     }
@@ -1409,6 +1479,7 @@ export component Workspace inherits Window {
                         text: "+";
                         accessible-id: "viewer.zoom_in";
                         accessible-label: "Zoom in";
+                        accessible-description: ShortcutBindings.description("zoom-in");
                         enabled: root.has-preview && !root.fit-live;
                         clicked => { canvas.set-zoom(canvas.zoom * SharedUi.zoom-step); }
                     }
@@ -1417,7 +1488,7 @@ export component Workspace inherits Window {
                         text: SharedUi.text-settings;
                         flat: true;
                         accessible-label: "Preferences";
-                        accessible-description: root.preferences-shortcut;
+                        accessible-description: ShortcutBindings.description("open-preferences");
                         accessible-id: "settings.open";
                         clicked => { root.open-preferences(); }
                     }
@@ -1602,6 +1673,7 @@ export component Workspace inherits Window {
                         canvas := ViewCanvas {
                             width: parent.width;
                             height: parent.height;
+                            shortcuts-enabled: root.workspace-shortcuts-active;
                             init => { root.preview-viewport = self.viewport; }
                             changed viewport => { root.preview-viewport = self.viewport; }
                             primary-image: root.showing-live ? root.live-picture : root.showing-source ? root.viewed-photo.picture : root.preview;
@@ -1624,6 +1696,7 @@ export component Workspace inherits Window {
                             selected-source: root.showing-live ? -1 : root.selected-source;
                             result-method: root.selected-result-method;
                             next-source(step) => { root.change-source(step, false, false); }
+                            toggle-comparison => { root.toggle-comparison(); }
                         }
                         if root.result-controls-visible: ResultViews {
                             x: max(0px, parent.width - self.width - 12px);
@@ -1856,8 +1929,9 @@ export component Workspace inherits Window {
                                 text: SharedUi.text-start-stack;
                                 primary: !root.live-finished;
                                 accessible-id: "stack.start";
+                                accessible-description: ShortcutBindings.description("start-stack");
                                 enabled: root.actions.start && root.compute-ready;
-                                clicked => { root.stack(); }
+                                clicked => { root.start-stack(); }
                             }
                             if root.retry-device-available: ViewCommand {
                                 text: "Retry WebGPU";
@@ -1983,98 +2057,140 @@ export component Workspace inherits Window {
             width: root.width;
             height: root.height;
             close-policy: no-auto-close;
-            forward-focus: preferences-theme;
+            forward-focus: preferences-keys;
 
-            Rectangle { background: Desk.frame; }
-            VerticalLayout {
-                padding: 20px;
-                alignment: start;
-                spacing: 12px;
-                SectionLabel { text: "Preferences"; }
-                HorizontalLayout {
+            preferences-keys := FocusScope {
+                width: root.width;
+                height: root.height;
+                forward-focus: preferences-theme;
+                focus-on-click: false;
+                key-pressed(event) => {
+                    let step = event.text == Key.PageDown ? -1 : event.text == Key.PageUp ? 1 : 0;
+                    if step == 0 { return reject; }
+                    let minimum = min(0px, preferences-scroll.visible-height - preferences-scroll.content-height);
+                    preferences-scroll.content-y = max(minimum, min(0px,
+                        preferences-scroll.content-y + step * preferences-scroll.visible-height));
+                    accept
+                }
+
+                Rectangle { background: Desk.frame; }
+                VerticalLayout {
+                    width: root.width;
+                    height: root.height;
+                    padding: 20px;
                     spacing: 12px;
-                    alignment: start;
-                    DeskText { text: "Theme"; width: 140px; }
-                    preferences-theme := DeskChoice {
-                        width: 205px;
-                        accessible-id: "settings.theme";
-                        accessible-label: "Theme";
-                        model: root.themes;
-                        current-index <=> root.theme-index;
-                        selected(_) => { root.save-preferences(root.themes[root.theme-index], root.devices[root.device-index]); }
+                    SectionLabel { text: "Preferences"; }
+                    preferences-scroll := ScrollView {
+                        vertical-stretch: 1;
+                        content-width: self.visible-width;
+                        horizontal-scrollbar-policy: always-off;
+                        VerticalLayout {
+                            alignment: start;
+                            spacing: 12px;
+                            HorizontalLayout {
+                                spacing: 12px;
+                                alignment: start;
+                                DeskText { text: "Theme"; width: root.width < 430px ? 100px : 140px; wrap: word-wrap; }
+                                preferences-theme := DeskChoice {
+                                    width: root.width < 430px ? 160px : 205px;
+                                    accessible-id: "settings.theme";
+                                    accessible-label: "Theme";
+                                    model: root.themes;
+                                    current-index <=> root.theme-index;
+                                    selected(_) => { root.save-preferences(root.themes[root.theme-index], root.devices[root.device-index]); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                alignment: start;
+                                DeskText { text: "Accent color"; width: root.width < 430px ? 100px : 140px; wrap: word-wrap; }
+                                DeskInput {
+                                    text <=> root.accent-value;
+                                    width: root.width < 430px ? 82px : 105px;
+                                    accessible-id: "settings.accent";
+                                    accessible-label: "Accent color as a hexadecimal RGB value";
+                                    accepted => { root.save-accent(root.accent-value); }
+                                }
+                                Rectangle {
+                                    width: root.width < 430px ? 22px : 28px;
+                                    height: 22px;
+                                    border-width: 1px;
+                                    border-color: Desk.boundary;
+                                    border-radius: 4px;
+                                    background: Desk.accent;
+                                    cross-axis-self-alignment: center;
+                                    accessible-role: image;
+                                    accessible-label: "Applied accent color";
+                                }
+                                ViewCommand {
+                                    text: "Apply";
+                                    accessible-id: "settings.accent.apply";
+                                    clicked => { root.save-accent(root.accent-value); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                alignment: start;
+                                DeskText { text: "Processing device"; width: root.width < 430px ? 100px : 140px; wrap: word-wrap; }
+                                DeskChoice {
+                                    width: root.width < 430px ? 160px : 205px;
+                                    accessible-id: "settings.device";
+                                    accessible-label: "Processing device";
+                                    enabled: !root.browser-host;
+                                    model: root.devices;
+                                    current-index <=> root.device-index;
+                                    selected(_) => { root.save-preferences(root.themes[root.theme-index], root.devices[root.device-index]); }
+                                }
+                            }
+                            Rule {}
+                            SectionLabel { text: "Lightroom Classic"; }
+                            DeskText {
+                                text: root.lightroom-status;
+                                wrap: word-wrap;
+                                font-family: Desk.action-face;
+                                accessible-id: "settings.lightroom.status";
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                ViewCommand {
+                                    text: root.lightroom-installed ? "Reinstall Lightroom plug-in" : "Install Lightroom plug-in";
+                                    accessible-id: "settings.lightroom.action";
+                                    enabled: root.lightroom-installable;
+                                    clicked => { root.install-lightroom(); }
+                                }
+                            }
+                            if root.error-message != "": DeskText {
+                                text: root.error-message;
+                                wrap: word-wrap;
+                                font-family: Desk.action-face;
+                            }
+                            Rule {}
+                            SectionLabel { text: "Keyboard shortcuts"; accessible-id: "settings.shortcuts"; }
+                            FlexboxLayout {
+                                spacing: 20px;
+                                cross-axis-alignment: start;
+                                ShortcutList {
+                                    width: min(340px, root.width - 50px);
+                                    title: "Workspace";
+                                    entries: root.workspace-shortcut-help;
+                                }
+                                ShortcutList {
+                                    width: min(340px, root.width - 50px);
+                                    title: "When the image viewer has focus";
+                                    entries: root.viewer-shortcut-help;
+                                }
+                            }
+                        }
                     }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    alignment: start;
-                    DeskText { text: "Accent color"; width: 140px; }
-                    DeskInput {
-                        text <=> root.accent-value;
-                        width: 105px;
-                        accessible-id: "settings.accent";
-                        accessible-label: "Accent color as a hexadecimal RGB value";
-                        accepted => { root.save-accent(root.accent-value); }
-                    }
-                    Rectangle {
-                        width: 28px;
-                        height: 22px;
-                        border-width: 1px;
-                        border-color: Desk.boundary;
-                        border-radius: 4px;
-                        background: Desk.accent;
-                        cross-axis-self-alignment: center;
-                        accessible-role: image;
-                        accessible-label: "Applied accent color";
-                    }
-                    ViewCommand {
-                        text: "Apply";
-                        accessible-id: "settings.accent.apply";
-                        clicked => { root.save-accent(root.accent-value); }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    alignment: start;
-                    DeskText { text: "Processing device"; width: 140px; }
-                    DeskChoice {
-                        width: 205px;
-                        accessible-id: "settings.device";
-                        accessible-label: "Processing device";
-                        enabled: !root.browser-host;
-                        model: root.devices;
-                        current-index <=> root.device-index;
-                        selected(_) => { root.save-preferences(root.themes[root.theme-index], root.devices[root.device-index]); }
-                    }
-                }
-                Rule {}
-                SectionLabel { text: "Lightroom Classic"; }
-                DeskText {
-                    text: root.lightroom-status;
-                    wrap: word-wrap;
-                    font-family: Desk.action-face;
-                    accessible-id: "settings.lightroom.status";
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    ViewCommand {
-                        text: root.lightroom-installed ? "Reinstall Lightroom plug-in" : "Install Lightroom plug-in";
-                        accessible-id: "settings.lightroom.action";
-                        enabled: root.lightroom-installable;
-                        clicked => { root.install-lightroom(); }
-                    }
-                }
-                if root.error-message != "": DeskText {
-                    text: root.error-message;
-                    wrap: word-wrap;
-                    font-family: Desk.action-face;
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    ViewCommand {
-                        text: "Done";
-                        primary: true;
-                        accessible-id: "dialog.close";
-                        clicked => { root.close-preferences(); }
+                    HorizontalLayout {
+                        alignment: start;
+                        ViewCommand {
+                            text: "Done";
+                            primary: true;
+                            accessible-id: "dialog.close";
+                            accessible-description: ShortcutBindings.description("close-preferences");
+                            clicked => { root.close-preferences(); }
+                        }
                     }
                 }
             }

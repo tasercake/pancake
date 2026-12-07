@@ -58,10 +58,6 @@ pub async fn compile() -> Result<ComponentDefinition, String> {
 pub async fn create() -> Result<ComponentInstance, Box<dyn Error>> {
     let view = compile().await?.create()?;
     view_policy::connect(&view)?;
-    presentation::text(
-        &view,
-        "preferences-shortcut",
-        shortcuts::preferences_description(),
-    )?;
+    shortcuts::connect(&view)?;
     Ok(view)
 }
