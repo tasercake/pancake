@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use pancake::config::{BitDepth, DevicePreference, JobSettings};
 use pancake::job::SourcePixel;
+use pancake::registration::Affine;
 use pancake_ui::{Accent, LiveMode};
 use serde::Deserialize;
 use slint::{Color, Image, ModelRc, SharedString, VecModel};
@@ -174,6 +175,7 @@ pub fn inspect_sample(
     window: &ComponentInstance,
     name: &str,
     sample: SourcePixel,
+    transform: Affine,
 ) -> UiResult<bool> {
     let index = i32::try_from(sample.frame)?;
     let changed = value::<i32>(window, "inspect-frame")? != index;
@@ -184,6 +186,18 @@ pub fn inspect_sample(
             "inspect-source-label",
             &format!("Frame {number} · {name}"),
         )?;
+        let [[a, b, tx], [c, d, ty]] = transform.matrix();
+        let fields = [
+            ("a", a),
+            ("b", b),
+            ("tx", tx),
+            ("c", c),
+            ("d", d),
+            ("ty", ty),
+        ];
+        let transform =
+            Struct::from_iter(fields.map(|(name, value)| (name.to_owned(), value.into())));
+        window.set_property("inspect-transform", transform.into())?;
     }
     let caption = sample.weight.map_or_else(
         || format!("Frame {number} · {name}"),
@@ -202,13 +216,17 @@ pub fn inspect_sample(
     Ok(changed)
 }
 
-/// Publish a confirmed original with a label independent of the current cursor sample.
+/// Publish a confirmed original with its own label and registration geometry.
 /// # Errors
 /// Returns a workspace binding error.
 pub fn show_inspect_preview(window: &ComponentInstance, raster: Value) -> UiResult {
     window.set_property(
         "inspect-preview-label",
         window.get_property("inspect-source-label")?,
+    )?;
+    window.set_property(
+        "inspect-preview-transform",
+        window.get_property("inspect-transform")?,
     )?;
     window.set_property("inspect-preview", raster)?;
     Ok(())

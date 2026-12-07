@@ -496,6 +496,16 @@ struct CanvasPixel {
     y: int,
 }
 
+// The affine map from stack pixel centers to original pixel centers.
+struct SourceTransform {
+    a: float,
+    b: float,
+    tx: float,
+    c: float,
+    d: float,
+    ty: float,
+}
+
 struct WorkspaceActions {
     edit: bool,
     start: bool,
@@ -859,7 +869,7 @@ component SourceStrip inherits Rectangle {
     }
 }
 
-// The source is fitted in its own pane. The marker uses original pixel centers.
+// Fit the original at overview scale and follow the stack in detail view.
 component InspectedSource inherits Rectangle {
     in property <SourcePhoto> photo;
     in property <int> frame: -1;
@@ -867,6 +877,18 @@ component InspectedSource inherits Rectangle {
     in property <string> preview-label;
     in property <float> source-x;
     in property <float> source-y;
+    in property <bool> follow-stack;
+    in property <float> stack-zoom;
+    in property <float> stack-center-x;
+    in property <float> stack-center-y;
+    in property <SourceTransform> preview-transform;
+    // The viewer center is measured from the raster edges. Registration uses pixel centers.
+    private property <float> stack-column: root.stack-center-x - 0.5;
+    private property <float> stack-row: root.stack-center-y - 0.5;
+    private property <float> center-x: root.preview-transform.a * root.stack-column
+        + root.preview-transform.b * root.stack-row + root.preview-transform.tx + 0.5;
+    private property <float> center-y: root.preview-transform.c * root.stack-column
+        + root.preview-transform.d * root.stack-row + root.preview-transform.ty + 0.5;
     private property <bool> has-photo: root.photo.width > 0;
     private property <bool> matching: root.frame >= 0 && root.photo.index == root.frame;
     private property <string> heading: root.has-photo && !root.matching ? "Previous · \{root.preview-label}"
@@ -894,12 +916,15 @@ component InspectedSource inherits Rectangle {
         Rectangle {
             clip: true;
             vertical-stretch: 1;
-            property <float> zoom: WorkspacePolicy.fit(self.width / 1px, self.height / 1px,
+            property <float> zoom: root.follow-stack ? root.stack-zoom : WorkspacePolicy.fit(self.width / 1px, self.height / 1px,
                 root.photo.width, root.photo.height, 1phx / 1px, 1phx / 1px);
             property <length> photo-width: root.photo.width * self.zoom * 1px;
             property <length> photo-height: root.photo.height * self.zoom * 1px;
-            property <length> photo-x: (self.width - self.photo-width) / 2;
-            property <length> photo-y: (self.height - self.photo-height) / 2;
+            property <length> photo-x: root.follow-stack
+                ? self.width / 2 - root.center-x * self.zoom * 1px : (self.width - self.photo-width) / 2;
+            // Align both camera centers in the workspace, including the source header offset.
+            property <length> photo-y: root.follow-stack
+                ? root.height / 2 - self.y - root.center-y * self.zoom * 1px : (self.height - self.photo-height) / 2;
             if root.has-photo: Image {
                 x: parent.photo-x;
                 y: parent.photo-y;
@@ -983,12 +1008,12 @@ component ViewCanvas inherits Rectangle {
         : root.actual-scale;
     // A zero detail scale keeps the image fitted as the viewer changes size.
     property <float> detail-scale: 0;
-    property <bool> fit-mode: root.fit-only || root.detail-scale <= root.fit-scale;
+    out property <bool> fit-mode: root.fit-only || root.detail-scale <= root.fit-scale;
     out property <float> zoom: root.fit-mode ? root.fit-scale : root.detail-scale;
     property <float> manual-x: 0;
     property <float> manual-y: 0;
-    property <float> center-x: root.fit-mode ? root.frame-width / 2 : root.manual-x;
-    property <float> center-y: root.fit-mode ? root.frame-height / 2 : root.manual-y;
+    out property <float> center-x: root.fit-mode ? root.frame-width / 2 : root.manual-x;
+    out property <float> center-y: root.fit-mode ? root.frame-height / 2 : root.manual-y;
     property <float> initial-x;
     property <float> initial-y;
     property <float> split: SharedUi.split-start;
@@ -1292,7 +1317,9 @@ export component Workspace inherits Window {
     in property <string> inspect-preview-label;
     in property <float> inspect-x;
     in property <float> inspect-y;
+    in property <SourceTransform> inspect-transform;
     in property <SourcePhoto> inspect-preview;
+    in property <SourceTransform> inspect-preview-transform;
     in property <int> result-view: 0;
     out property <PreviewViewport> preview-viewport;
     in-out property <float> wiggle-magnitude: SharedUi.wiggle-magnitude;
@@ -1864,6 +1891,11 @@ export component Workspace inherits Window {
                             preview-label: root.inspect-preview-label;
                             source-x: root.inspect-x;
                             source-y: root.inspect-y;
+                            follow-stack: !canvas.fit-mode;
+                            stack-zoom: canvas.zoom;
+                            stack-center-x: canvas.center-x;
+                            stack-center-y: canvas.center-y;
+                            preview-transform: root.inspect-preview-transform;
                         }
                         if root.result-controls-visible: ResultViews {
                             x: max(0px, parent.width - self.width - 12px);

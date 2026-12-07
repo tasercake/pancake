@@ -41,8 +41,9 @@ For a selected **Parfait** or **Depth map** stack, click **Inspect source**
 beside **Compare**. Hover over the stack on the left to see the original
 frame and corresponding point on the right. Parfait shows the frame with
 the largest blend weight and its percentage. Depth map shows the exact
-frame selected by fusion. The inspector is available when the full-size
-frame map fits in the stack's working memory budget.
+frame selected by fusion. Zoom in on the stack and drag to pan both views
+together. The inspector is available when the full-size frame map fits in
+the stack's working memory budget.
 
 ## Browse sources and adjust the workspace
 

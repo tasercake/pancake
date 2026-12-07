@@ -409,7 +409,7 @@ fn observe_source_inspection(
     Ok(())
 }
 
-/// The complete fitted stack occupies the left pane and can be panned at 1:1.
+/// The fitted stack fills its pane, and both views pan together at 1:1.
 /// # Errors
 /// Returns a rendering error or an incorrect pan or hit test.
 #[test]
@@ -434,14 +434,26 @@ fn observe_large_stack_inspection(
         }
         Value::Void
     })?;
-    let mut image = SharedPixelBuffer::new(960, 640);
-    image.make_mut_slice().fill(RESULT);
-    workspace.set_property("preview", Image::from_rgb8(image).into())?;
+    workspace.set_property(
+        "preview",
+        landmark_image([480, 320], RESULT, STACK_LANDMARK)?.into(),
+    )?;
     workspace.set_property("preview-width", 960_i32.into())?;
     workspace.set_property("preview-height", 640_i32.into())?;
     workspace.set_property("selected-result", 0_i32.into())?;
     workspace.set_property("has-source-inspection", true.into())?;
     workspace.set_property("inspecting-source", true.into())?;
+    set_inspection_transform(workspace, 0, [24.0, -16.0])?;
+    pancake_workspace::presentation::show_inspect_preview(
+        workspace,
+        pancake_workspace::presentation::photo(
+            landmark_image([504, 304], Rgb8Pixel::new(42, 42, 42), SOURCE)?,
+            960,
+            640,
+            0,
+            false,
+        ),
+    )?;
     slint::platform::update_timers_and_animations();
     let pixels = render(adapter)?;
     let [width, _] = crate::preview::viewport(workspace)?;
@@ -459,10 +471,21 @@ fn observe_large_stack_inspection(
         )
         .into());
     }
+    observe_shared_pan(workspace, adapter, &last, usize::try_from(width)?)
+}
 
+/// Probe aligned markers at 1:1 and pan with a new contributor still pending.
+/// # Errors
+/// Returns an input dispatch or incorrect camera mapping.
+fn observe_shared_pan(
+    workspace: &ComponentInstance,
+    adapter: &MinimalSoftwareWindow,
+    last: &Cell<[i32; 2]>,
+    pane_width: usize,
+) -> Result<(), Box<dyn Error>> {
     let window = workspace.window();
     let anchor = LogicalPosition::new(110.25, 300.25);
-    let destination = LogicalPosition::new(142.25, 300.25);
+    let destination = LogicalPosition::new(142.25, 320.25);
     let button = PointerEventButton::Left;
     for event in [
         WindowEvent::PointerPressed {
@@ -481,6 +504,18 @@ fn observe_large_stack_inspection(
     }
     slint::platform::update_timers_and_animations();
     let [before_x, before_y] = last.get();
+    let zoomed = render(adapter)?;
+    let [stack_x, stack_y] = observe_landmark(&zoomed, STACK_LANDMARK)?;
+    let [source_x, source_y] = observe_landmark(&zoomed, SOURCE)?;
+    if source_y.abs_diff(stack_y) > 1
+        || source_x
+            .abs_diff(stack_x)
+            .abs_diff(pane_width.saturating_add(1))
+            > 1
+    {
+        return Err("The magnified source and the stack did not align at the marker.".into());
+    }
+    set_inspection_transform(workspace, 1, [-20.0, 20.0])?;
     for event in [
         WindowEvent::PointerPressed {
             position: anchor,
@@ -499,10 +534,97 @@ fn observe_large_stack_inspection(
     }
     slint::platform::update_timers_and_animations();
     let [after_x, after_y] = last.get();
-    if after_x.is_negative() || after_x != before_x.saturating_sub(32) || after_y != before_y {
+    if after_x.is_negative()
+        || after_x != before_x.saturating_sub(32)
+        || after_y != before_y.saturating_sub(20)
+    {
         return Err(format!("Pan did not move the stack under the same pointer: {before_x},{before_y} to {after_x},{after_y}.").into());
     }
+    let expected = [source_x.saturating_add(32), source_y.saturating_add(20)];
+    if observe_landmark(&render(adapter)?, SOURCE)? != expected {
+        return Err("Waiting for a new contributor displaced the panned source.".into());
+    }
+    pancake_workspace::presentation::show_inspect_preview(
+        workspace,
+        pancake_workspace::presentation::photo(
+            landmark_image([460, 340], Rgb8Pixel::new(42, 42, 42), SOURCE)?,
+            960,
+            640,
+            1,
+            false,
+        ),
+    )?;
+    if observe_landmark(&render(adapter)?, SOURCE)? != expected {
+        return Err("The next contributor did not inherit the same camera position.".into());
+    }
     Ok(())
+}
+
+/// Color of the stack's matching landmark in the software renderer.
+const STACK_LANDMARK: Rgb8Pixel = Rgb8Pixel {
+    r: 38,
+    g: 123,
+    b: 214,
+};
+
+/// Request a translated original through the shared inspection presenter.
+/// # Errors
+/// Returns a workspace binding or transform error.
+fn set_inspection_transform(
+    workspace: &ComponentInstance,
+    frame: usize,
+    [dx, dy]: [f32; 2],
+) -> Result<(), Box<dyn Error>> {
+    let transform = pancake::registration::Affine::from_matrix([[1.0, 0.0, dx], [0.0, 1.0, dy]])?;
+    let _changed = pancake_workspace::presentation::inspect_sample(
+        workspace,
+        "original.png",
+        pancake::job::SourcePixel {
+            frame,
+            position: [0.0, 0.0],
+            weight: None,
+        },
+        transform,
+    )?;
+    Ok(())
+}
+
+/// Place a 16 by 16 mark in the stack or in a translated original.
+/// # Errors
+/// Returns an out-of-bounds mark.
+fn landmark_image(
+    [x, y]: [usize; 2],
+    background: Rgb8Pixel,
+    landmark: Rgb8Pixel,
+) -> Result<Image, Box<dyn Error>> {
+    let mut raster = SharedPixelBuffer::new(960, 640);
+    let pixels = raster.make_mut_slice();
+    pixels.fill(background);
+    let (rows, _) = pixels.as_chunks_mut::<960>();
+    for row in rows.iter_mut().skip(y).take(16) {
+        row.get_mut(x..x.saturating_add(16))
+            .ok_or("The source mark is outside the raster.")?
+            .fill(landmark);
+    }
+    Ok(Image::from_rgb8(raster))
+}
+
+/// Find the fully magnified landmark in the actual desktop framebuffer.
+/// # Errors
+/// Returns a missing or incorrectly scaled landmark.
+fn observe_landmark(
+    pixels: &[Rgb8Pixel],
+    landmark: Rgb8Pixel,
+) -> Result<[usize; 2], Box<dyn Error>> {
+    let area = pixels.iter().filter(|&&pixel| pixel == landmark).count();
+    if area != 256 {
+        return Err(format!("Expected a 16 by 16 landmark at 1:1, got {area} pixels.").into());
+    }
+    let start = pixels
+        .iter()
+        .position(|&pixel| pixel == landmark)
+        .ok_or("The landmark is missing.")?;
+    Ok([start % WIDTH, start / WIDTH])
 }
 
 /// Show the comparison workspace, check its pixels, and verify its release.

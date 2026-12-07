@@ -1260,7 +1260,11 @@ fn inspect_pixel(session: &mut Session, window: &ComponentInstance, args: &[Valu
         .file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy();
-    if view::inspect_sample(window, &name, sample)? {
+    let transform = result
+        .stack
+        .source_transform(sample.frame)
+        .ok_or("The source transform is unavailable.")?;
+    if view::inspect_sample(window, &name, sample, transform)? {
         session.filmstrip.inspect(
             i32::try_from(index)?,
             Some((i32::try_from(sample.frame)?, path)),
