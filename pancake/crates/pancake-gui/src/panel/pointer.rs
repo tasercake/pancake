@@ -28,7 +28,7 @@ impl PointerHandoff {
         let mut connection = None;
         let mut last = None;
         let mut forwarded = None;
-        owner.window().on_winit_window_event(move |window, event| {
+        crate::shortcuts::install(owner, move |window, event| {
             match event {
                 NativeEvent::CursorMoved { position, .. } => {
                     let logical = position.to_logical::<f32>(f64::from(window.scale_factor()));

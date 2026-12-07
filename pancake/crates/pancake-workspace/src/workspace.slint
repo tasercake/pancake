@@ -1213,6 +1213,8 @@ export component Workspace inherits Window {
     property <[string]> methods: SharedUi.method-labels;
     property <[string]> method-ids: SharedUi.method-ids;
     in-out property <string> page: "workspace";
+    in property <string> preferences-shortcut;
+    out property <bool> preferences-open: preferences-popup.is-open;
     property <bool> sidebar-visible: false;
     property <bool> advanced-visible: false;
     private property <WorkspaceActions> actions: WorkspacePolicy.command-state(
@@ -1240,6 +1242,16 @@ export component Workspace inherits Window {
         Desk.accent = root.accent-surface;
         Desk.on-accent = root.accent-ink;
         Palette.color-scheme = Desk.dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    public function open-preferences() {
+        if !root.preferences-open {
+            preferences-popup.show();
+        }
+    }
+
+    public function close-preferences() {
+        preferences-popup.close();
     }
 
     public function dismiss-active() -> bool {
@@ -1405,8 +1417,9 @@ export component Workspace inherits Window {
                         text: SharedUi.text-settings;
                         flat: true;
                         accessible-label: "Preferences";
+                        accessible-description: root.preferences-shortcut;
                         accessible-id: "settings.open";
-                        clicked => { root.page = "preferences"; }
+                        clicked => { root.open-preferences(); }
                     }
                     ViewCommand {
                         text: SharedUi.text-about;
@@ -1963,95 +1976,106 @@ export component Workspace inherits Window {
                 }
             }
         }
-        if root.page == "preferences": VerticalLayout {
-            padding: 20px;
-            alignment: start;
-            spacing: 12px;
-            SectionLabel { text: "Preferences"; }
-            HorizontalLayout {
+        // Keep the current page mounted so closing Preferences restores its focus and state.
+        preferences-popup := PopupWindow {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            close-policy: no-auto-close;
+            forward-focus: preferences-theme;
+
+            Rectangle { background: Desk.frame; }
+            VerticalLayout {
+                padding: 20px;
+                alignment: start;
                 spacing: 12px;
-                alignment: start;
-                DeskText { text: "Theme"; width: 140px; }
-                DeskChoice {
-                    width: 205px;
-                    accessible-id: "settings.theme";
-                    accessible-label: "Theme";
-                    model: root.themes;
-                    current-index <=> root.theme-index;
-                    selected(_) => { root.save-preferences(root.themes[root.theme-index], root.devices[root.device-index]); }
+                SectionLabel { text: "Preferences"; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    DeskText { text: "Theme"; width: 140px; }
+                    preferences-theme := DeskChoice {
+                        width: 205px;
+                        accessible-id: "settings.theme";
+                        accessible-label: "Theme";
+                        model: root.themes;
+                        current-index <=> root.theme-index;
+                        selected(_) => { root.save-preferences(root.themes[root.theme-index], root.devices[root.device-index]); }
+                    }
                 }
-            }
-            HorizontalLayout {
-                spacing: 12px;
-                alignment: start;
-                DeskText { text: "Accent color"; width: 140px; }
-                DeskInput {
-                    text <=> root.accent-value;
-                    width: 105px;
-                    accessible-id: "settings.accent";
-                    accessible-label: "Accent color as a hexadecimal RGB value";
-                    accepted => { root.save-accent(root.accent-value); }
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    DeskText { text: "Accent color"; width: 140px; }
+                    DeskInput {
+                        text <=> root.accent-value;
+                        width: 105px;
+                        accessible-id: "settings.accent";
+                        accessible-label: "Accent color as a hexadecimal RGB value";
+                        accepted => { root.save-accent(root.accent-value); }
+                    }
+                    Rectangle {
+                        width: 28px;
+                        height: 22px;
+                        border-width: 1px;
+                        border-color: Desk.boundary;
+                        border-radius: 4px;
+                        background: Desk.accent;
+                        cross-axis-self-alignment: center;
+                        accessible-role: image;
+                        accessible-label: "Applied accent color";
+                    }
+                    ViewCommand {
+                        text: "Apply";
+                        accessible-id: "settings.accent.apply";
+                        clicked => { root.save-accent(root.accent-value); }
+                    }
                 }
-                Rectangle {
-                    width: 28px;
-                    height: 22px;
-                    border-width: 1px;
-                    border-color: Desk.boundary;
-                    border-radius: 4px;
-                    background: Desk.accent;
-                    cross-axis-self-alignment: center;
-                    accessible-role: image;
-                    accessible-label: "Applied accent color";
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    DeskText { text: "Processing device"; width: 140px; }
+                    DeskChoice {
+                        width: 205px;
+                        accessible-id: "settings.device";
+                        accessible-label: "Processing device";
+                        enabled: !root.browser-host;
+                        model: root.devices;
+                        current-index <=> root.device-index;
+                        selected(_) => { root.save-preferences(root.themes[root.theme-index], root.devices[root.device-index]); }
+                    }
                 }
-                ViewCommand {
-                    text: "Apply";
-                    accessible-id: "settings.accent.apply";
-                    clicked => { root.save-accent(root.accent-value); }
+                Rule {}
+                SectionLabel { text: "Lightroom Classic"; }
+                DeskText {
+                    text: root.lightroom-status;
+                    wrap: word-wrap;
+                    font-family: Desk.action-face;
+                    accessible-id: "settings.lightroom.status";
                 }
-            }
-            HorizontalLayout {
-                spacing: 12px;
-                alignment: start;
-                DeskText { text: "Processing device"; width: 140px; }
-                DeskChoice {
-                    width: 205px;
-                    accessible-id: "settings.device";
-                    accessible-label: "Processing device";
-                    enabled: !root.browser-host;
-                    model: root.devices;
-                    current-index <=> root.device-index;
-                    selected(_) => { root.save-preferences(root.themes[root.theme-index], root.devices[root.device-index]); }
+                HorizontalLayout {
+                    alignment: start;
+                    ViewCommand {
+                        text: root.lightroom-installed ? "Reinstall Lightroom plug-in" : "Install Lightroom plug-in";
+                        accessible-id: "settings.lightroom.action";
+                        enabled: root.lightroom-installable;
+                        clicked => { root.install-lightroom(); }
+                    }
                 }
-            }
-            Rule {}
-            SectionLabel { text: "Lightroom Classic"; }
-            DeskText {
-                text: root.lightroom-status;
-                wrap: word-wrap;
-                font-family: Desk.action-face;
-                accessible-id: "settings.lightroom.status";
-            }
-            HorizontalLayout {
-                alignment: start;
-                ViewCommand {
-                    text: root.lightroom-installed ? "Reinstall Lightroom plug-in" : "Install Lightroom plug-in";
-                    accessible-id: "settings.lightroom.action";
-                    enabled: root.lightroom-installable;
-                    clicked => { root.install-lightroom(); }
+                if root.error-message != "": DeskText {
+                    text: root.error-message;
+                    wrap: word-wrap;
+                    font-family: Desk.action-face;
                 }
-            }
-            if root.error-message != "": DeskText {
-                text: root.error-message;
-                wrap: word-wrap;
-                font-family: Desk.action-face;
-            }
-            HorizontalLayout {
-                alignment: start;
-                ViewCommand {
-                    text: "Done";
-                    primary: true;
-                    accessible-id: "dialog.close";
-                    clicked => { root.page = "workspace"; }
+                HorizontalLayout {
+                    alignment: start;
+                    ViewCommand {
+                        text: "Done";
+                        primary: true;
+                        accessible-id: "dialog.close";
+                        clicked => { root.close-preferences(); }
+                    }
                 }
             }
         }

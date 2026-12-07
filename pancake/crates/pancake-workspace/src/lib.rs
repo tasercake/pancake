@@ -10,6 +10,7 @@ pub mod contract;
 pub mod live;
 pub mod presentation;
 pub mod selection;
+pub mod shortcuts;
 pub mod view_policy;
 
 #[cfg(target_family = "wasm")]
@@ -57,5 +58,10 @@ pub async fn compile() -> Result<ComponentDefinition, String> {
 pub async fn create() -> Result<ComponentInstance, Box<dyn Error>> {
     let view = compile().await?.create()?;
     view_policy::connect(&view)?;
+    presentation::text(
+        &view,
+        "preferences-shortcut",
+        shortcuts::preferences_description(),
+    )?;
     Ok(view)
 }

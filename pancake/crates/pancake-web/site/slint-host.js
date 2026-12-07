@@ -154,6 +154,12 @@ async function open() {
             (node, action, value) => view?.accessibility_action(node, action, value),
             (key) => view?.accessibility_key(key));
         view = await BrowserView.open(publish, dispatch, preference("pancake-theme"), preference("pancake-accent"));
+        document.addEventListener("keydown", (event) => {
+            if (!event.defaultPrevented && view.shortcut_key(event)) {
+                event.preventDefault();
+                event.stopPropagation();
+            }
+        }, { capture: true });
         document.getElementById("canvas").tabIndex = -1;
         const fit = () => view.resize(workspace.clientWidth, workspace.clientHeight);
         const layout = new ResizeObserver(fit);

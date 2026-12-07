@@ -9,6 +9,9 @@ use slint::platform::{Key, WindowEvent, WindowEventDispatchResult};
 use slint::{ComponentHandle, LogicalSize};
 use slint_interpreter::ComponentInstance;
 use wasm_bindgen::prelude::*;
+use web_sys::KeyboardEvent;
+
+use crate::shortcuts::{self, Modifiers};
 
 mod accessibility;
 mod previews;
@@ -90,6 +93,20 @@ impl BrowserView {
     pub fn accessibility_action(&self, node: u32, action: &str, value: &str) -> bool {
         self.access
             .action(self.window.window(), node, action, value)
+    }
+
+    /// Send browser key presses to the same app-wide bindings as the native window.
+    #[must_use]
+    pub fn shortcut_key(&self, event: &KeyboardEvent) -> bool {
+        if event.is_composing() {
+            return false;
+        }
+        let mut modifiers = Modifiers::empty();
+        modifiers.set(Modifiers::CONTROL, event.ctrl_key());
+        modifiers.set(Modifiers::META, event.meta_key());
+        modifiers.set(Modifiers::ALT, event.alt_key());
+        modifiers.set(Modifiers::SHIFT, event.shift_key());
+        shortcuts::pressed(&self.window, &event.key(), modifiers, event.repeat())
     }
 
     /// Route keys requiring Slint-specific behavior through its own handlers.

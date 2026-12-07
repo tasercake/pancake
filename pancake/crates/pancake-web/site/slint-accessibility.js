@@ -105,7 +105,7 @@ export function mountAccessibility(root, perform, key) {
     }
 
     root.addEventListener("keydown", (event) => {
-        if (event.defaultPrevented) return;
+        if (event.defaultPrevented || event.isComposing) return;
         if (popup && event.key === "Tab") {
             const controls = tabbable();
             const extreme = event.shiftKey ? controls[0] : controls.at(-1);
@@ -113,7 +113,8 @@ export function mountAccessibility(root, perform, key) {
                 event.preventDefault();
                 (event.shiftKey ? controls.at(-1) : controls[0])?.focus({ preventScroll: true });
             }
-        } else if (event.key === "Escape" || (event.key.startsWith("Arrow") && event.target.getAttribute("role") === "radio")) {
+        } else if ((event.key === "Escape" && !event.repeat)
+            || (event.key.startsWith("Arrow") && event.target.getAttribute("role") === "radio")) {
             actionFocus = event.target;
             if (key(event.key)) event.preventDefault();
         }

@@ -5621,6 +5621,7 @@ dependencies = [
  "i-slint-backend-winit",
  "i-slint-core",
  "js-sys",
+ "keyboard-types",
  "pancake",
  "pancake-ui",
  "serde",
@@ -5629,6 +5630,7 @@ dependencies = [
  "slint-interpreter",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "web-sys",
  "web-time",
 ]
 

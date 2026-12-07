@@ -22,6 +22,7 @@ pub mod panel;
 pub mod preferences;
 pub mod preview;
 pub mod session;
+pub mod shortcuts;
 pub mod sources;
 pub mod sponsor;
 pub mod wiggle;
@@ -211,6 +212,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     slint::set_xdg_app_id("pancake")?;
     branding::register_fonts()?;
     let window = create_workspace()?;
+    #[cfg(not(target_os = "linux"))]
+    shortcuts::install(&window, |_, _| slint::winit_030::EventResult::Propagate);
     window.set_property("native-menu-bar", cfg!(not(target_os = "linux")).into())?;
     window.set_property("app-icon", branding::app_icon()?.into())?;
     window.set_property("wordmark", branding::wordmark()?.into())?;

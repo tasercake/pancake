@@ -11,6 +11,8 @@ publish = false
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+i-slint-core = { version = "=1.19.0", default-features = false }
+keyboard-types = "=0.8.3"
 pancake = { path = "../.." }
 pancake-ui = { path = "../pancake-ui" }
 serde = { version = "=1.0.229", features = ["derive"] }
@@ -20,12 +22,12 @@ slint-interpreter = { version = "=1.19.0", default-features = false, features = 
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 i-slint-backend-winit = { version = "=1.19.0", default-features = false }
-i-slint-core = { version = "=1.19.0", default-features = false }
 js-sys = "=0.3.107"
 slint = { version = "=1.19.0", default-features = false, features = ["backend-winit", "renderer-femtovg"] }
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "=0.4.80"
 web-time = "=1.1.0"
+web-sys = { version = "=0.3.107", features = ["KeyboardEvent"] }
 
 [lints]
 workspace = true

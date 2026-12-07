@@ -555,6 +555,43 @@ test("keyboard commands edit settings and focus returns from Slint pages and pop
     assert.deepEqual(failures, []);
 });
 
+for (const [platform, primary] of [["Linux x86_64", 2], ["MacIntel", 4]]) {
+    test(`the Preferences shortcut returns to the previous screen on ${platform}`, { timeout: 40_000 }, async (t) => {
+        const { evaluate, page, failures } = await openFixture(t, `
+            Object.defineProperty(navigator, "platform", { value: ${JSON.stringify(platform)} });
+        `);
+        const press = async (key, code, windowsVirtualKeyCode, modifiers = 0, autoRepeat = false) => {
+            const event = { key, code, windowsVirtualKeyCode, modifiers };
+            await page("Input.dispatchKeyEvent", { type: "keyDown", autoRepeat, ...event });
+            await page("Input.dispatchKeyEvent", { type: "keyUp", ...event });
+        };
+        const comma = (modifiers) => press(",", "Comma", 188, modifiers);
+        const escape = (autoRepeat) => press("Escape", "Escape", 27, 0, autoRepeat);
+
+        await evaluate(`
+            (async () => {
+                await activate("about.open");
+                await until(() => control("about.window"));
+                control("dialog.close").focus();
+            })()
+        `);
+        await comma(0);
+        await comma(primary | 1);
+        assert.ok(await evaluate('control("about.window") && !control("settings.theme")'));
+        await comma(primary);
+        await evaluate('until(() => control("settings.theme"))');
+        await comma(primary);
+        await escape(true);
+        assert.ok(await evaluate('control("settings.theme") && !control("about.window")'));
+
+        await escape();
+        await evaluate('until(() => control("about.window"))');
+        assert.equal(await evaluate('document.activeElement?.dataset.slintId'), "dialog.close");
+        assert.equal(await evaluate('!!control("settings.theme")'), false);
+        assert.deepEqual(failures, []);
+    });
+}
+
 test("Slint announces acknowledged pause and resume, holds live frames, and restores after Stop", { timeout: 40_000 }, async (t) => {
     const { evaluate, page, failures } = await openFixture(t);
     await evaluate(`
