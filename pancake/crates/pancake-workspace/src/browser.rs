@@ -97,7 +97,7 @@ impl BrowserView {
 
     /// Send browser key presses to the same app-wide bindings as the native window.
     #[must_use]
-    pub fn shortcut_key(&self, event: &KeyboardEvent) -> bool {
+    pub fn shortcut_key(&self, event: &KeyboardEvent, editing: Option<bool>) -> bool {
         if event.is_composing() {
             return false;
         }
@@ -106,7 +106,13 @@ impl BrowserView {
         modifiers.set(Modifiers::META, event.meta_key());
         modifiers.set(Modifiers::ALT, event.alt_key());
         modifiers.set(Modifiers::SHIFT, event.shift_key());
-        shortcuts::pressed(&self.window, &event.key(), modifiers, event.repeat())
+        shortcuts::pressed(
+            &self.window,
+            &event.key(),
+            modifiers,
+            event.repeat(),
+            editing,
+        )
     }
 
     /// Route keys requiring Slint-specific behavior through its own handlers.
@@ -119,6 +125,8 @@ impl BrowserView {
             "ArrowRight" => Key::RightArrow,
             "ArrowUp" => Key::UpArrow,
             "ArrowDown" => Key::DownArrow,
+            "PageUp" => Key::PageUp,
+            "PageDown" => Key::PageDown,
             _ => return false,
         };
         let window = self.window.window();

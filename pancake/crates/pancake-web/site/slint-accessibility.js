@@ -114,6 +114,7 @@ export function mountAccessibility(root, perform, key) {
                 (event.shiftKey ? controls.at(-1) : controls[0])?.focus({ preventScroll: true });
             }
         } else if ((event.key === "Escape" && !event.repeat)
+            || (popup && (event.key === "PageUp" || event.key === "PageDown"))
             || (event.key.startsWith("Arrow") && event.target.getAttribute("role") === "radio")) {
             actionFocus = event.target;
             if (key(event.key)) event.preventDefault();
