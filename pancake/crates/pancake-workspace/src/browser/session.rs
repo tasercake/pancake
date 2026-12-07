@@ -9,6 +9,7 @@ use std::rc::Rc;
 use js_sys::Function;
 use pancake::config::order_sources;
 use pancake::job::SourcePixel;
+use pancake::registration::Affine;
 use pancake_ui::{Accent, confirmation, neighboring_sources, thumbnail_band};
 use serde::Deserialize;
 use serde_json::json;
@@ -54,6 +55,8 @@ struct InspectedPixel {
     position: [f32; 2],
     /// Normalized weight for Parfait, or an exact frame for Depth map.
     weight: Option<f32>,
+    /// Registration from the stack canvas into the original raster.
+    transform: [[f32; 3]; 2],
 }
 
 /// An action that would clear the current workspace.
@@ -887,6 +890,7 @@ impl Session {
             frame,
             position,
             weight,
+            transform,
         }) = sample
         else {
             return self.clear_inspection(window);
@@ -904,6 +908,7 @@ impl Session {
                 position,
                 weight,
             },
+            Affine::from_matrix(transform)?,
         )? {
             self.inspect_file = Some(file);
             self.preview(window, Target::Inspect(file), file)?;

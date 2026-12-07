@@ -277,13 +277,13 @@ test("the packaged worker qualifies software WebGPU and reports source provenanc
                 const ready = await wait("ready", "unavailable");
                 if (ready.type !== "ready") throw new Error(ready.message);
                 const frame = async (name, stripes) => {
-                    const canvas = new OffscreenCanvas(32, 16);
+                    const canvas = new OffscreenCanvas(stripes ? 64 : 32, 16);
                     const context = canvas.getContext("2d");
                     context.fillStyle = "black";
-                    context.fillRect(0, 0, 32, 16);
+                    context.fillRect(0, 0, canvas.width, canvas.height);
                     if (stripes) {
                         context.fillStyle = "white";
-                        for (let x = 0; x < 32; x += 2) context.fillRect(x, 0, 1, 16);
+                        for (let x = 0; x < canvas.width; x += 4) context.fillRect(x, 0, 2, canvas.height);
                     }
                     return new File([await canvas.convertToBlob()], name, { type: "image/png" });
                 };
@@ -309,8 +309,12 @@ test("the packaged worker qualifies software WebGPU and reports source provenanc
     assert.equal(result[0].bytes, 2048);
     assert.equal(result[0].sample.frame, 0);
     assert.deepEqual(result[0].sample.position, [16, 8]);
+    assert.deepEqual(result[0].sample.transform, [[1, 0, 0], [0, 1, 0]]);
     assert.ok(Math.abs(result[0].sample.weight - 0.5) < 0.00002);
-    assert.deepEqual(result[1], { bytes: 2048, sample: { frame: 1, position: [16, 8], weight: null } });
+    assert.deepEqual(result[1], {
+        bytes: 2048,
+        sample: { frame: 1, position: [32.5, 8], weight: null, transform: [[2, 0, 0.5], [0, 1, 0]] },
+    });
 });
 
 test("the Slint workspace imports, stacks, compares, and exports on a hardware WebGPU adapter", { timeout: 120_000 }, async (t) => {
@@ -878,10 +882,12 @@ test("Inspect source follows the latest hover and previews the original behind t
         (async () => {
             const first = last("inspect-pixel");
             const requestsBeforeReply = requests.filter(r => r.type === "inspect-pixel").length;
-            reply({ ...first, type: "inspected-pixel", sample: { frame: 0, position: [0, 0], weight: 0.75 } });
+            reply({ ...first, type: "inspected-pixel",
+                sample: { frame: 0, position: [0, 0], weight: 0.75, transform: [[1, 0, 0], [0, 1, 0]] } });
             await until(() => last("inspect-pixel") !== first);
             const current = last("inspect-pixel");
-            reply({ ...current, type: "inspected-pixel", sample: { frame: 1, position: [70, 57], weight: 0.68 } });
+            reply({ ...current, type: "inspected-pixel",
+                sample: { frame: 1, position: [70, 57], weight: 0.68, transform: [[1, 0, 0], [0, 1, 0]] } });
             await until(() => last("preview")?.target === "inspect");
             const original = last("preview");
             await renderOriginal(original);
@@ -906,7 +912,8 @@ test("Inspect source follows the latest hover and previews the original behind t
         (async () => {
             await until(() => requests.filter(r => r.type === "inspect-pixel").length === 3);
             const current = last("inspect-pixel");
-            reply({ ...current, type: "inspected-pixel", sample: { frame: 0, position: [60, 57], weight: 0.75 } });
+            reply({ ...current, type: "inspected-pixel",
+                sample: { frame: 0, position: [60, 57], weight: 0.75, transform: [[1, 0, 0], [0, 1, 0]] } });
             await until(() => last("preview")?.file?.name !== ${JSON.stringify(result[2])});
             await until(() => control("viewer.inspected-source").getAttribute("aria-label") === ${JSON.stringify(`Previous · Frame 2 · ${result[2]}`)});
             await renderOriginal(last("preview"));
