@@ -598,13 +598,10 @@ fn landmark_image(
     landmark: Rgb8Pixel,
 ) -> Result<Image, Box<dyn Error>> {
     let mut raster = SharedPixelBuffer::new(960, 640);
-    raster.make_mut_slice().fill(background);
-    for row in raster
-        .make_mut_slice()
-        .chunks_exact_mut(960)
-        .skip(y)
-        .take(16)
-    {
+    let pixels = raster.make_mut_slice();
+    pixels.fill(background);
+    let (rows, _) = pixels.as_chunks_mut::<960>();
+    for row in rows.iter_mut().skip(y).take(16) {
         row.get_mut(x..x.saturating_add(16))
             .ok_or("The source mark is outside the raster.")?
             .fill(landmark);
