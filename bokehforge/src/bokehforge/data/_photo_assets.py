@@ -4,11 +4,14 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 from pathlib import Path
 from random import Random
+from shutil import copyfileobj
+from zipfile import ZipFile
 
 import requests
 
 from ._files import safe_path
 from .download import acquire, save_json, session
+from ._procedural_models import NATURE_TYPES, SPECIMENS as MEASURED_SPECIMENS, specimen_names
 
 DIRECTORY = Path(__file__).parent
 CONTEXTS = json.loads((DIRECTORY / "photographic_assets.json").read_text(encoding="utf-8"))
@@ -196,18 +199,45 @@ def _fetch_asset(cache, kind, name, quality):
     return {role: str(safe_path(directory, path)) for role, path in paths.items()}
 
 
+def _prepare_measured(client, cache, record):
+    target = cache / "measured" / record["sha256"] / record["path"]
+    acquire(client, target, record, 0, 3)
+    resolved = {**record, "asset": str(target)}
+    if "maps" in record:
+        with ZipFile(target) as package:
+            for role, name in record["maps"].items():
+                path = safe_path(target.parent, name)
+                if not path.is_file():
+                    pending = path.with_suffix(".tmp")
+                    with package.open(name) as member, pending.open("wb") as output:
+                        copyfileobj(member, output)
+                    pending.replace(path)
+                resolved[role] = str(path)
+    return resolved
+
+
 def prepare_assets(cache, scenes, width, out):
-    catalogs = _catalogs(cache)
-    styles = {scene: _select(spec, catalogs) for scene, spec in scenes.items()}
+    photo_specs = {scene: spec for scene, spec in scenes.items() if spec["scenario"] not in NATURE_TYPES}
+    catalogs = _catalogs(cache) if photo_specs else {}
+    styles = {scene: _select(spec, catalogs) for scene, spec in photo_specs.items()}
+    measured = {}
+    for scene, spec in scenes.items():
+        if spec["scenario"] in NATURE_TYPES:
+            names = specimen_names(spec["scenario"], spec["seed"])
+            styles[scene] = {"specimens": names}
+            for name in names:
+                measured[name] = MEASURED_SPECIMENS[name]
     work = set()
-    for style in styles.values():
+    for scene in photo_specs:
+        style = styles[scene]
         models = [style["subject"], *(name for field in MODEL_FIELDS for name in style[field])]
         work.update(("model", name) for name in models if not name.startswith("procedural:"))
         work.update(("surface", style[key]) for key in ("surface", "foreground", "wall", "fabric") if style[key] is not None)
         work.add(("light", style["light"]))
 
     quality = "4k" if width >= 1920 else "2k"
-    print(f"Preparing {len(work)} selected models, materials, and lights", file=out, flush=True)
+    if work or measured:
+        print(f"Preparing {len(work) + len(measured)} models, materials, and lights", file=out, flush=True)
 
     def prepare(kind, name):
         asset_quality = quality
@@ -231,6 +261,10 @@ def prepare_assets(cache, scenes, width, out):
         return name, files
 
     paths = {}
+    if measured:
+        with _client() as client:
+            for name, record in measured.items():
+                paths[name] = _prepare_measured(client, cache, record)
     with ThreadPoolExecutor(max_workers=5) as pool:
         jobs = [pool.submit(prepare, *item) for item in sorted(work)]
         for i, job in enumerate(as_completed(jobs), 1):

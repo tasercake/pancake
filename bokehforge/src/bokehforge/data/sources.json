@@ -323,7 +323,7 @@
       "transfer": "linear",
       "evaluation_domain": "synthetic_procedural",
       "reference_type": "rendered_all_in_focus",
-      "reference_semantics": "Depth of field disabled at the middle frame's camera pose"
+      "reference_semantics": "Independent direct render at the declared reference view and optical model"
     }
   ]
 }

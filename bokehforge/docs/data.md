@@ -42,39 +42,46 @@ The downloader reports transfer progress and checksum verification in the termin
 
 ## Generate procedural stacks
 
-Install Blender with Cycles and run `data generate` from the BokehForge project. Pass `--blender /path/to/blender` if the executable is outside your path.
+Install Blender 4.5 or later with Cycles and run `data generate` from the BokehForge project. Pass `--blender /path/to/blender` if the executable is outside your path. Transmitted brightfield runs in the BokehForge Python environment.
 
 ```sh
 uv run --frozen bokehforge data generate
-uv run --frozen bokehforge data generate --scenario insects --scenario jewelry --seed 42 --count 10 --width 480
+uv run --frozen bokehforge data generate --seed 42 --count 10 --width 480 --max-frames 5
 uv run --frozen bokehforge review --dataset procedural
 ```
 
-Each seed selects a subject, compatible props, support, material, lighting, and camera. Contexts cover outdoor scenes, interiors, tabletop food, studio products, flowers and foliage, workshops, insects, fungi, textiles, electronics, jewelry, and feathers. Repeat `--scenario` to restrict the draw. `--count` renders consecutive seeds, so a scene can be regenerated on its own with the same seed, asset cache, and options.
+The generator revision and seed determine the scene type. Separate seed-derived draws vary anatomy, placement, materials, lighting, and capture settings. Omit `--seed` to allocate fresh seeds in the data root. `--count` uses consecutive seeds. The command prints its starting seed so you can resume an interrupted run explicitly. Use the same revision, asset cache, render settings, and renderer build for faithful replay.
 
-Blender reuses render data across the focal frames of each scene. The command starts a fresh process for each seed, releasing the previous scene's geometry and textures, and publishes each completed stack as it goes. Rerun the same command to resume an interrupted batch.
+Each seed builds one scene and renders its planned exposures and independent reference. Cycles retains scene data across the sweep. The command publishes each finished stack separately, and a replay of the same request reuses completed stacks and finished exposures. Each published stack includes its resolved `generation-request.json`.
 
-The generator queries Poly Haven catalogs for models and materials that fit the scene, then downloads the chosen assets and HDR panoramas. It also fetches selected models from Objaverse and DISC3D. Textiles include scanned fabric with modeled folds and stitches. Feather variants include geometry for the shaft, barbs, and fine filaments. Use `--asset-cache` to share assets and the catalog snapshots across data roots.
+| Subject | Geometry and capture |
+| --- | --- |
+| Botany | Field flowers with separate anthers and filaments, and veined leaves with branched trichomes and refracting dew |
+| Fungi | Wood-dwelling gilled clusters or bracket fungi with blind pore tubes, a grooved host log, measured bark material, and seeded wetness |
+| Mounted insects | Metric *Musca domestica* and *Chorthippus biguttulus* specimens with pin mounts |
+| Extreme macro | Micro-CT fruit-fly head with separate corneal lenslets, pigment and setae, or butterfly wing with attached laminae, ridges, crossribs and trabeculae |
+| Reflected microscopy | 10× wing-scale or 20× dry pollen mounts rendered with a finite-pupil telecentric approximation |
+| Transmitted microscopy | 10× scalar brightfield propagation through authored thin centric or pennate diatom valves and pollen exine sections |
 
-At 4K, selected shell, rock, laptop, and fabric assets use native 8K maps where available. Selected fungal and beetle scans keep their mapped pigment and use tiled microrelief. Each mushroom cap mask follows its source UVs so the stem and gills keep their own surface finish.
+The other scene types cover outdoor scenes, interiors, tabletop, studio products, workshops, textiles, electronics, jewelry, feathers, and still-life macro. A shared `--asset-cache` retains pinned ingredients and the Poly Haven catalog snapshots used by those types. The pinned inputs supply geometry and material maps for the renderer. [Poly Haven technical standards](https://docs.polyhaven.com/technical-standards/textures)
 
-Renders default to **3840 × 2160**. Set `--width 480` for a 480 × 270 preview, or set `--height` to choose another aspect ratio. Blender selects an available Cycles GPU. Use `--device cpu` to render on CPU or `--device gpu` to require a GPU. `--samples` sets the focal-frame sample ceiling.
+### Capture and reference
 
-Cycles renders a sharp reference with depth of field and motion blur disabled. Its full-resolution camera-space Z pass records the first visible surface at each pixel. Each seed draws 2–150 focal slices, with 15 the most probable count. The sweep brackets the nearest and farthest visible depths and adds distant focus when the HDRI is visible. The generator can choose a smaller sensor and an equivalent focal length to preserve framing, then stop down enough to keep modeled defocus within one output pixel across the full bracket. `--max-frames` lowers the upper bound on the draw.
+The default resolution is **3840 × 2160**. Use `--width` and `--height` to change it. `--samples` controls the Cycles focal-frame sample ceiling. The default Cycles device selects an available GPU or falls back to CPU. `--device cpu` uses CPU and `--device gpu` requires a Cycles GPU. The scalar wave model uses CPU.
 
-Every focal frame uses the same camera position, orientation, focal length, sensor, and aperture. The lens's focus distance changes across the focal frames. The catalog stores lens and sensor settings, depth range, aperture, focus distances, and asset sources. Each scene stores half-float linear RGB EXRs and a float32 `depth.npy` sidecar under `raw/procedural`. Its pixels align with the reference and sky is represented as infinity. Stackroom and the streaming loader read the completed frames and reference. Repeating the command reuses complete scenes with matching sweep settings and regenerates requested scenes captured with earlier sweep pipelines.
+The sweep spans the declared subject depths at fixed aperture. Fixed-camera profiles sample in diopters. Macro rails and reflected objective stages sample in axial distance with the lens held fixed. The rail can introduce a small seeded cross-axis displacement, recorded in the capture metadata. The sampling tolerance uses detector pitch and an aperture-dependent optical resolution scale. Dense subjects may require dozens of exposures or more. `--max-frames` explicitly sparsifies the same bracket and records both the planned and rendered counts. [Cycles camera implementation](https://github.com/blender/blender/blob/main/intern/cycles/kernel/camera/camera.h)
 
-### Curate an evaluation set
+Each focal frame is a half-float linear RGB EXR. The full-float Cycles reference is a direct central-view render with depth of field disabled. The declared subject determines the sweep coverage, while the reference also includes the surrounding scene at that view. Thin brightfield uses an independently evaluated nominal-focus reference through the same specimen and objective. Its forward solver integrates intensity over a finite pupil, three wavelength bands, and 37 partially coherent illumination directions.
 
-1. Draw more seeds than you need. Cover each context and sample across focal lengths, apertures, and depth ranges. Include hard cases such as fine foliage, glossy surfaces, and near objects against distant backgrounds.
-2. Check the sharp reference and near, middle, and far inputs in Stackroom. Keep deliberate detail crops and varied lighting. Drop cases with obscured subjects, implausible placement, or focus sweeps that miss important features.
-3. Record the chosen seeds and render settings. If you split the set for training and testing, keep renders of the same subject scan together. Use D29 alongside the generated set to evaluate on independently rendered scenes.
+The float32 `depth.npy` sidecar records first-hit camera-axis depth in metres and uses infinity where rays miss. It aligns with the reference. The camera and focus metadata are in the procedural manifest and Stackroom catalog. Cycles uses geometric optics with approximate tissue and thin-film materials. The transmitted model assumes a thin mount and a uniform surrounding medium.
 
-### Design basis
+### Procedural asset credits
 
-Infinigen and ProcTHOR demonstrate how geometric and semantic placement constraints produce varied, coherent scenes. We use support and clearance constraints with a library of scanned assets. Infinigen's published optimized examples include several minutes of geometry generation per full outdoor scene on one CPU, so the pilot reuses meshes and textures and spends render time on the focal sweep. [Infinigen Nature](https://arxiv.org/abs/2306.09310), [Infinigen Indoors](https://arxiv.org/abs/2406.11824), [Infinigen performance](https://infinigen.cs.princeton.edu/docs/latest/OptimizedImplementations.html), [ProcTHOR](https://arxiv.org/abs/2206.06994)
-
-Poly Haven supplies photographed PBR maps and HDR panoramas. Objaverse and DISC3D provide specimen and jewelry geometry. Infinigen Defocus shows how to render focal frames and a matching sharp target. The sweep planner uses the perspective aperture and focal-plane geometry implemented in Cycles. [Poly Haven standards](https://docs.polyhaven.com/technical-standards/textures), [Objaverse](https://objaverse.allenai.org/docs/objaverse-1.0/), [DISC3D](https://data.disc3d.org/), [Infinigen Defocus](https://arxiv.org/html/2603.26658v2#A2), [Cycles camera implementation](https://github.com/blender/blender/blob/main/intern/cycles/kernel/camera/camera.h)
+- Pollen geometry uses confocal surface meshes from Wilson, O. (2026), *Microscopy-derived images and three-dimensional surface scans of spores and pollen grains from 23 plant taxa*, NERC EDS Environmental Information Data Centre. Contains data supplied by UK Centre for Ecology & Hydrology. BokehForge restores metric scale and supplies dry-mount pose and materials. [Dataset and citation](https://doi.org/10.5285/da7799f6-9aaf-4eb7-900b-a6aa7e16a597), [Open Government Licence v3](https://eidc.ac.uk/licences/ogl/plain)
+- The two mounted insect scans are from DiNArDa and DISC3D under CC0. BokehForge restores metric scale and removes a detached scan fragment from the housefly. [Housefly](https://sketchfab.com/models/157900941156422fbd9dcdfc38a3be19), [Grasshopper](https://sketchfab.com/models/c6477f41cdea42e89acd2b9352562c42)
+- The fruit-fly geometry is from the NeuroMechFly project under Apache-2.0. The generator applies the upstream body-part transforms and adds optical surfaces. [NeuroMechFly meshes and license](https://github.com/NeLy-EPFL/NeuroMechFly/tree/6fdc6212bcf5b71fcd47bca119876c92092c2cd6)
+- The host log uses ambientCG Bark 015 under CC0. [Measured bark material](https://ambientcg.com/a/Bark015), [ambientCG license](https://docs.ambientcg.com/license/)
+- The authored wing and diatom detail draws on microscopy and optical measurements. [Wing-scale structure and spectra](https://doi.org/10.5061/dryad.bnzs7h4js), [Diatom valve morphology](https://www.nature.com/articles/s41598-017-08960-5), [Fly facet optics](https://doi.org/10.1007/s00359-003-0390-6)
 
 ## Read data from Python
 

@@ -965,27 +965,6 @@ def illumination(scene, assets, name, layout, target, right, front, rng):
     return angle
 
 
-def visible_subject(scene, position, rotation, optics, model, hero, aspect):
-    bpy.context.view_layer.update()
-    depsgraph = bpy.context.evaluated_depsgraph_get()
-    half_width = optics.sensor_width / (2 * optics.lens)
-    half_height = half_width / aspect
-    inverse = Matrix.Rotation(-hero.rotation, 3, "Z")
-    half_x, half_y = hero.dimensions.xy / 2
-    epsilon = max(hero.dimensions) * .002
-    hits = 0
-    for x in np.linspace(-0.86, 0.86, 15):
-        for y in np.linspace(-0.83, 0.83, 11):
-            ray = (rotation @ Vector((x * half_width, y * half_height, -1))).normalized()
-            hit, location, _, _, obj, _ = scene.ray_cast(depsgraph, position, ray, distance=optics.clip_end)
-            if hit and obj.original in model.meshes:
-                local = inverse @ (location - hero.position)
-                if (abs(local.x) <= half_x + epsilon and abs(local.y) <= half_y + epsilon
-                        and -epsilon <= local.z <= hero.dimensions.z + epsilon):
-                    hits += 1
-    return hits
-
-
 def subject_clearance(hero, target, backward):
     """Measure the distance from the framing target to the outside of the subject."""
     rotation = Matrix.Rotation(-hero.rotation, 3, "Z")
@@ -1024,12 +1003,6 @@ def fit_subject(hero, aim, backward, right, focal, sensor, aspect):
                for i in (-1, 1) for j in (-1, 1) for k in (0, 1))
     return max(offset.dot(backward) + scale * max(abs(offset.dot(right)), aspect * abs(offset.dot(up)))
                for offset in offsets)
-
-
-def visible_pose(scene, optics, model, hero, aspect, target, backward, distance):
-    position = target + backward * distance
-    rotation = (-backward).to_track_quat("-Z", "Y")
-    return visible_subject(scene, position, rotation, optics, model, hero, aspect), position, rotation
 
 
 def compose(scene, assets, style, rng, width, height):
@@ -1155,47 +1128,6 @@ def compose(scene, assets, style, rng, width, height):
     camera_data.clip_end = 1500
     camera_data.dof.aperture_blades = rng.choice((0, 7, 9))
     camera_data.dof.aperture_ratio = rng.choice((1.0, 1.0, 1.12, 1.2))
-    group = profile.close_focus or layout.stage or space == "ground"
-    subject_hits = visible_subject(scene, position, rotation, camera_data, model, hero, aspect) if group else None
-    if group and subject_hits < 9:
-        # Compare a steeper view through the subject's footprint before
-        # creating the capture camera.
-        angle = radians(28 if style["cluster"] and layout.stage == "woodland" else 49)
-        direction = -cos(angle) * front + Vector((0, 0, sin(angle)))
-        target = hero.position + Vector((0, 0, hero.dimensions.z * .55))
-        extent = projected_extent(hero, right, direction.cross(right), aspect)
-        working = max(.05, extent * focal / (.72 * profile.sensor_mm), subject_clearance(hero, target, direction) + .03)
-        if whole_subject:
-            working = max(working, fit_subject(hero, target, direction, right, focal, profile.sensor_mm, aspect))
-        hits, location, orientation = visible_pose(scene, camera_data, model, hero, aspect, target, direction, working)
-        if hits > subject_hits:
-            subject_hits, aim, position, rotation = hits, target, location, orientation
-    if space == "ground" and not layout.stage and model.detail_feature is not None and subject_hits < 20:
-        # The plant's full bounds may be mostly stem and empty space. Frame
-        # the upper mesh instead and keep the candidate with more visible plant.
-        center, extent = model.detail_feature
-        target = hero.position + Matrix.Rotation(hero.rotation, 3, "Z") @ center * hero.scale
-        minimum_working_distance = focal / (1000 * .36)
-        for angle, fill in ((34, .72), (53, .87)):
-            steepness = radians(angle)
-            direction = -cos(steepness) * front + Vector((0, 0, sin(steepness)))
-            working = max(minimum_working_distance, extent * hero.scale * focal / (profile.sensor_mm * fill),
-                          subject_clearance(hero, target, direction) + .030)
-            hits, location, orientation = visible_pose(scene, camera_data, model, hero, aspect, target, direction, working)
-            if hits > subject_hits:
-                subject_hits, aim, position, rotation = hits, target, location, orientation
-                whole_subject = False
-    elif style["theme"] == "detail-macro" and subject != "circuit_board" and subject_hits > 125:
-        # Leave some of the subject's outline and supporting surface visible.
-        original_aim = aim
-        span = projected_extent(hero, right, up, 1)
-        offset = right * span * (.24 if hero.rotation > 0 else -.24)
-        for pullback in (1.15, 1.5, 1.9):
-            target = original_aim + offset
-            working = max(distance * pullback, subject_clearance(hero, target, backward) + .025)
-            hits, location, orientation = visible_pose(scene, camera_data, model, hero, aspect, target, backward, working)
-            if abs(hits - 104) < abs(subject_hits - 104):
-                subject_hits, aim, position, rotation = hits, target, location, orientation
     camera_data.clip_start = min(.035, (aim - position).length * .05)
     camera = bpy.data.objects.new("Capture camera", camera_data)
     camera.location = position
@@ -1205,7 +1137,13 @@ def compose(scene, assets, style, rng, width, height):
     scene.camera = camera
     light = style["light"]
     light_angle = illumination(scene, assets, light, layout, aim, right, front, rng)
+    forward = (aim - position).normalized()
+    local_to_world = Matrix.Rotation(hero.rotation, 3, "Z")
+    extent = [forward.dot(hero.position + local_to_world @ Vector((
+        x * hero.dimensions.x / 2, y * hero.dimensions.y / 2, z * hero.dimensions.z)) - position)
+        for x in (-1, 1) for y in (-1, 1) for z in (0, 1)]
     capture = {
+        "target_depth_m": [max(min(extent), camera_data.clip_start), max(extent)],
         "subject": subject, "theme": style["theme"], "stage": layout.stage, "fabric": style["fabric"],
         "assets": [{"name": item.name, "variant": item.variant, "location_m": list(item.position),
                     "yaw_rad": item.rotation, "scale": item.scale} for item in layout.placed],
@@ -1214,7 +1152,7 @@ def compose(scene, assets, style, rng, width, height):
                                  | {material, light, style["foreground"], style["fabric"], style["wall"]} - {None})
                           if name in assets.paths},
         "surface": material, "lighting": light, "lighting_yaw_rad": light_angle, "camera_profile": camera_name,
-        "sensor_width_mm": profile.sensor_mm, "focal_length_mm": focal, "subject_ray_hits": subject_hits,
+        "sensor_width_mm": profile.sensor_mm, "focal_length_mm": focal,
         "framing": "whole subject" if whole_subject else "detail or environmental",
         "camera_location_m": list(position), "camera_target_m": list(aim),
     }

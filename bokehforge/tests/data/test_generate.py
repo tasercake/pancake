@@ -9,6 +9,7 @@ import tifffile
 from bokehforge import DATASET_PROCEDURAL, FusionPairDataset, SceneCatalog, load_dataset
 from bokehforge.data import generate
 from bokehforge.data._photo_assets import _exports, _select, _usable_model
+from bokehforge.data._procedural_models import REVISION, SCENE_TYPES, seed_type
 
 
 def test_materialized_generation_feeds_read_only_loaders(tmp_path, monkeypatch):
@@ -41,14 +42,13 @@ def test_materialized_generation_feeds_read_only_loaders(tmp_path, monkeypatch):
             else:
                 files.append({**meta, "role": "depth" if filename == "depth.npy" else "reference"})
         (request.parent / "rendered.json").write_text(json.dumps(
-            {"files": files, "scenes": {scene: {"capture_mode": "fixed camera",
-                                               "sweep_size": spec["scenes"][scene]["sweep_size"]}}},
+            {"files": files, "scenes": {scene: {**spec["scenes"][scene], "capture_mode": "fixed camera"}}},
         ))
 
     monkeypatch.setattr(generate, "_render", render)
     monkeypatch.setattr(generate.shutil, "which", lambda executable: executable)
     monkeypatch.setattr(generate, "prepare_assets", lambda cache, scenes, width, out: (scenes, {}))
-    args = ["--root", str(root), "--scenario", "tabletop", "--width", "96", "--samples", "4", "--max-frames", "2"]
+    args = ["--root", str(root), "--seed", "23", "--width", "96", "--samples", "4", "--max-frames", "2"]
     assert generate.main(args) == 0
     before = set(root.rglob("*"))
     catalog = SceneCatalog(root, datasets=DATASET_PROCEDURAL)
@@ -57,6 +57,8 @@ def test_materialized_generation_feeds_read_only_loaders(tmp_path, monkeypatch):
     sample, = load_dataset(DATASET_PROCEDURAL)
     assert len(rendered) == 1 and before == set(root.rglob("*"))
     assert scene.metadata["capture"]["capture_mode"] == "fixed camera"
+    assert scene.metadata["capture"]["generator_revision"] == REVISION
+    assert scene.metadata["capture"]["scenario"] == seed_type(23)
     assert scene.metadata["reference_type"] == "rendered_all_in_focus"
     assert len(scene.reference_ids) == 1 and not catalog.quarantine[DATASET_PROCEDURAL]
     assert [catalog.frame(f).metadata["focus_distance_m"] for f in scene.frame_ids] == [0.12, 0.13]
@@ -86,12 +88,16 @@ def test_materialized_generation_feeds_read_only_loaders(tmp_path, monkeypatch):
 
 def test_seed_ranges_append_and_skip_published_scenes(tmp_path, monkeypatch):
     batches = []
+    prepared = []
     resolutions = []
     interrupted_seed = None
 
     def render(_executable, _threads, request, _log, _out):
         spec = json.loads(request.read_text())
         scenes = spec["scenes"]
+        assert len(scenes) == 1
+        for entry in scenes.values():
+            assert entry["scenario"] == seed_type(entry["seed"])
         batches.append({entry["seed"] for entry in scenes.values()})
         resolutions.append((spec["width"], spec["height"], spec["max_frames"]))
         if interrupted_seed in batches[-1]:
@@ -105,18 +111,22 @@ def test_seed_ranges_append_and_skip_published_scenes(tmp_path, monkeypatch):
             files.append({"path": member, "role": "reference", "scene_id": scene})
         (request.parent / "rendered.json").write_text(json.dumps({"files": files, "scenes": scenes}))
 
+    def prepare(_cache, scenes, _width, _out):
+        prepared.extend(spec["seed"] for spec in scenes.values())
+        return scenes, {}
+
     monkeypatch.setattr(generate, "_render", render)
     monkeypatch.setattr(generate.shutil, "which", lambda executable: executable)
-    monkeypatch.setattr(generate, "prepare_assets", lambda cache, scenes, width, out: (scenes, {}))
+    monkeypatch.setattr(generate, "prepare_assets", prepare)
     args = ["--root", str(tmp_path), "--width", "96"]
     assert generate.main([*args, "--seed", "400", "--count", "13"]) == 0
     assert generate.main([*args, "--seed", "409", "--count", "6"]) == 0
     assert batches == [{seed} for seed in range(400, 415)]
     assert generate.main([*args, "--seed", "400", "--count", "15"]) == 0
     assert len(batches) == 15
-    assert resolutions == [(96, 54, 150)] * 15
+    assert resolutions == [(96, 54, None)] * 15
     assert generate.main(["--root", str(tmp_path), "--seed", "400"]) == 0
-    assert resolutions[-1] == (3840, 2160, 150)
+    assert resolutions[-1] == (3840, 2160, None)
 
     interrupted_seed = 416
     more = [*args, "--seed", "415", "--count", "3"]
@@ -126,10 +136,20 @@ def test_seed_ranges_append_and_skip_published_scenes(tmp_path, monkeypatch):
     interrupted_seed = None
     assert generate.main(more) == 0
     assert batches[-2:] == [{416}, {417}]
+    assert prepared[-3:] == [415, 416, 417]
+
+    monkeypatch.setattr(generate, "randbits", lambda n: 800)
+    assert generate.main([*args, "--count", "2"]) == 0
+    assert generate.main(args) == 0
+    assert batches[-3:] == [{800}, {801}, {802}]
+
+
+def test_every_scene_type_is_reachable_by_seed():
+    assert {seed_type(seed) for seed in range(1000)} == set(SCENE_TYPES)
 
 
 @pytest.mark.parametrize("old_mode", ["axial rail", "fixed camera"])
-def test_old_sweep_rerenders_under_the_frame_cap(tmp_path, monkeypatch, old_mode):
+def test_versioned_sweep_keeps_previously_published_stacks(tmp_path, monkeypatch, old_mode):
     legacy = "photo/rail-macro/9/w96h54-s40"
     rendered = []
 
@@ -141,7 +161,7 @@ def test_old_sweep_rerenders_under_the_frame_cap(tmp_path, monkeypatch, old_mode
         reference.parent.mkdir()
         reference.write_bytes(b"fixed")
         (request.parent / "rendered.json").write_text(json.dumps({
-            "scenes": {name: {"capture_mode": "fixed camera", "sweep_size": spec["sweep_size"]}},
+            "scenes": {name: {**spec, "capture_mode": "fixed camera"}},
             "files": [{"path": "frame.exr", "role": "frame", "scene_id": name, "focus_distance_m": .25}],
         }))
 
@@ -158,19 +178,60 @@ def test_old_sweep_rerenders_under_the_frame_cap(tmp_path, monkeypatch, old_mode
     monkeypatch.setattr(generate, "_render", render)
     monkeypatch.setattr(generate.shutil, "which", lambda executable: executable)
     monkeypatch.setattr(generate, "prepare_assets", lambda cache, scenes, width, out: (scenes, {}))
-    args = ["--root", str(tmp_path), "--width", "96", "--scenario", "rail-macro", "--seed", "9", "--max-frames", "2"]
+    args = ["--root", str(tmp_path), "--width", "96", "--seed", "6", "--max-frames", "2"]
     assert generate.main(args) == 0
     assert generate.main(args) == 0
     assert rendered == ["detail-macro"]
     result = json.loads(manifest.read_text())
-    assert result["scenes"] == {legacy: {"capture_mode": "fixed camera", "sweep_size": 2}}
-    frame, = result["files"]
+    assert result["scenes"][legacy] == {"capture_mode": old_mode, "frame_count": 509}
+    assert len(result["scenes"]) == 2
+    assert (root / "old.exr").read_bytes() == b"rail"
+    old_frame, frame = result["files"]
+    assert old_frame["scene_id"] == legacy
     assert frame["focus_distance_m"] == .25
     assert "rail_offset_m" not in frame
 
 
-@pytest.mark.parametrize("maximum", ["1", "151"])
-def test_generate_rejects_out_of_range_max_frames(maximum):
+def test_publish_resumes_after_frames_are_moved(tmp_path, monkeypatch):
+    renders = []
+
+    def render(_executable, _threads, request, _log, _out):
+        scenes = json.loads(request.read_text())["scenes"]
+        scene, = scenes
+        frames = request.parent / "frames"
+        frames.mkdir()
+        (frames / "frame.exr").write_bytes(b"rendered")
+        generate.save_json(request.parent / "rendered.json", {
+            "scenes": scenes, "files": [{"path": "frame.exr", "role": "frame", "scene_id": scene}],
+        })
+        renders.append(scene)
+
+    save_json = generate.save_json
+
+    def fail_publish(path, value):
+        if path.name == "download-manifest.json":
+            raise OSError("publication interrupted")
+        save_json(path, value)
+
+    monkeypatch.setattr(generate, "_render", render)
+    monkeypatch.setattr(generate, "prepare_assets", lambda cache, scenes, width, out: (scenes, {}))
+    monkeypatch.setattr(generate, "save_json", fail_publish)
+    args = ["--root", str(tmp_path), "--seed", "20", "--width", "96"]
+    with pytest.raises(OSError, match="publication interrupted"):
+        generate.main(args)
+    raw = tmp_path / "raw" / DATASET_PROCEDURAL
+    (frame,) = raw.glob("scene-*/frame.exr")
+    written_at = frame.stat().st_mtime_ns
+
+    monkeypatch.setattr(generate, "save_json", save_json)
+    assert generate.main(args) == 0
+    assert len(renders) == 1 and frame.stat().st_mtime_ns == written_at
+    assert not list((tmp_path / ".bokehforge" / "work").iterdir())
+    assert json.loads((raw / "download-manifest.json").read_text())["files"][0]["size"] == 8
+
+
+@pytest.mark.parametrize("maximum", ["1", "0", "-2"])
+def test_generate_rejects_a_sweep_with_fewer_than_two_frames(maximum):
     with pytest.raises(SystemExit) as exc:
         generate.main(["--max-frames", maximum])
     assert exc.value.code == 2

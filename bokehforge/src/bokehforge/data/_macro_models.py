@@ -30,7 +30,7 @@ def mesh(name, vertices, faces, material, *, uv=None, smooth=False):
     return bpy.data.objects.new(name, data)
 
 
-def strands(name, paths, material, *, sides=6):
+def strands(name, paths, material, *, sides=6, capped=False):
     """Turn paths with per-vertex radius into smooth tapered filaments."""
     vertices, faces = [], []
     up = Vector((0, 0, 1))
@@ -48,6 +48,9 @@ def strands(name, paths, material, *, sides=6):
             a = start + j * sides
             faces.extend((a + i, a + (i + 1) % sides, a + sides + (i + 1) % sides, a + sides + i)
                          for i in range(sides))
+        if capped:
+            faces.append(tuple(range(start + sides - 1, start - 1, -1)))
+            faces.append(tuple(range(len(vertices) - sides, len(vertices))))
     return mesh(name, vertices, faces, material, smooth=True)
 
 
