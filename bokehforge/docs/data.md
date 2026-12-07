@@ -13,7 +13,6 @@ Repeat `--dataset` to select individual configured sources. Use `--reserve-gib 1
 
 ```sh
 uv run --frozen bokehforge data download --dataset D30 --dataset D31
-uv run --frozen bokehforge data download --dataset D32
 ```
 
 | Platform | Default dataset directory |
@@ -69,7 +68,7 @@ Every focal frame uses the same camera position, orientation, focal length, sens
 
 1. Draw more seeds than you need. Cover each context and sample across focal lengths, apertures, and depth ranges. Include hard cases such as fine foliage, glossy surfaces, and near objects against distant backgrounds.
 2. Check the sharp reference and near, middle, and far inputs in Stackroom. Keep deliberate detail crops and varied lighting. Drop cases with obscured subjects, implausible placement, or focus sweeps that miss important features.
-3. Record the chosen seeds and render settings. If you split the set for training and testing, keep renders of the same subject scan together. Use D29 and the real ZEDD captures alongside the generated set when reporting transfer to photographic stacks.
+3. Record the chosen seeds and render settings. If you split the set for training and testing, keep renders of the same subject scan together. Use D29 alongside the generated set to evaluate on independently rendered scenes.
 
 ### Design basis
 
@@ -134,9 +133,8 @@ Leakage groups join exact source and reference byte overlaps and known specimen 
 | D29 | [InfinigenDefocus](https://huggingface.co/datasets/venkatsubra/InfinigenDefocus) | 200 views at f/1.4 and f/4, with nine frames per aperture | 9.09 GB |
 | D30 | [MicroSplat](https://huggingface.co/datasets/splatmicro/microsplat/tree/main/synthetic_scans) | One 30-frame rail sweep each for almond, pinecone, and rock | ~180 MB |
 | D31 | [BokehMe BLB](https://juewenpeng.github.io/BokehMe/) | Three Blender scenes with ten focus positions at the third blur setting | ~185 MB |
-| D32 | [ZEDD](https://huggingface.co/datasets/venkatsubra/ZEDD) | 100 indoor and outdoor photographic scenes at f/1.4 and f/4, with nine frames per aperture | 8.54 GB |
 | procedural | `bokehforge data generate` | Seeded photographic scenes and focal sweeps rendered locally | Varies |
 
 D29 exposes 400 stacks from the native archive. Each stack runs from 0.8 m to 8.0 m and has an all-in-focus RGB reference. Frame metadata records the f-number and focus distance, and views from the same scene seed share a leakage group.
 
-MicroSplat and BLB include a rendered sharp reference per stack. MicroSplat uses the sharp render at rail pose 15. ZEDD provides a stopped-down f/16 photograph at the middle focus setting for visual comparison in Stackroom.
+MicroSplat and BLB include a rendered sharp reference per stack. MicroSplat uses the sharp render at rail pose 15.

@@ -8,7 +8,6 @@ _exports = {
     "DATASET_INFINIGEN_DEFOCUS": ".data.datasets",
     "DATASET_MICROSPLAT": ".data.datasets",
     "DATASET_PROCEDURAL": ".data.datasets",
-    "DATASET_ZEDD": ".data.datasets",
     "Batch": ".data.datasets",
     "Dataset": ".data.datasets",
     "DecodedFrame": ".data.lazy",

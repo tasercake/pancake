@@ -29,7 +29,7 @@ The masks are distributed under [CC BY 4.0](https://creativecommons.org/licenses
 
 ## Download data
 
-Download InfinigenDefocus (D29) by default. Select MicroSplat, BokehMe BLB, or ZEDD with `--dataset`. The loaders provide full-resolution float32 linear-sRGB pixels, optional TIFF bytes, and source provenance.
+Download InfinigenDefocus (D29) by default. Select MicroSplat or BokehMe BLB with `--dataset`. The loaders provide full-resolution float32 linear-sRGB pixels, optional TIFF bytes, and source provenance.
 
 ```sh
 uv run --frozen bokehforge data download

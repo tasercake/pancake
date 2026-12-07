@@ -23,12 +23,11 @@ FOCUS_FIELDS = ("aperture_f_number", "focus_distance_m", "rail_offset_m")
 CONVERTER_SHA256 = digest(Path(__file__))
 HELPERS_SHA256 = digest(Path(_files.__file__))
 SUPPORTED_LAYOUTS = {"explicit_frames", "sood_raw", "hrmff", "edmf", "fod500",
-                     "infinigen_defocus", "microsplat", "blb", "zedd", "directory_stacks", "archive_stacks"}
-RETIRED_LAYOUTS = frozenset({"mfi_whu"})
+                     "infinigen_defocus", "microsplat", "blb", "directory_stacks", "archive_stacks"}
+RETIRED_LAYOUTS = frozenset({"mfi_whu", "zedd"})
 INFINIGEN_APERTURES = (1.4, 2.0, 2.8, 4.0, 5.6)
 D29_APERTURES = (1.4, 4.0)
 INFINIGEN_DISTANCES = (0.8, 1.2, 1.7, 2.3, 3.0, 3.8, 4.7, 6.0, 8.0)
-ZEDD_FILE = re.compile(r"img_run_([1-9])_motor_[0-9A-F]+_aperture_F(1\.4|4\.0|16\.0)\.jpg")
 MICROSPLAT_FILE = re.compile(r"synthetic_scans/([^/]+)/(blurred|gt)/(scan\d+)/frame_(\d{5})\.png")
 BLB_FILE = re.compile(r"bokeh_02_0[0-9]\.exr")
 
@@ -83,31 +82,6 @@ def plan_infinigen_scenes(inventory, *, apertures=INFINIGEN_APERTURES):
     return scenes, quarantine
 
 
-def plan_zedd_scenes(inventory):
-    views = {}
-    for item in inventory:
-        path = item["path"]
-        if path.parent.name != "focus_stack":
-            continue
-        match = ZEDD_FILE.fullmatch(path.name)
-        if match:
-            run, aperture = int(match[1]), float(match[2])
-            view = path.parent.parent.name
-            views.setdefault(view, {})[aperture, run] = {**item, "aperture_f_number": aperture}
-    scenes, quarantine = [], []
-    for view, images in sorted(views.items()):
-        reference = images.get((16.0, 5))
-        for aperture in (1.4, 4.0):
-            name = f"{view}/ap-{aperture:.2f}"
-            frames = [images.get((aperture, run)) for run in range(1, 10)]
-            if reference is None or None in frames:
-                quarantine.append({"scene": name, "reason": "incomplete ZEDD focus sweep"})
-                continue
-            scenes.append({"source_scene_id": name, "source_family": view,
-                           "frames": frames, "references": [reference]})
-    return scenes, quarantine
-
-
 def plan_scenes(source, inventory):
     layout = source.get("layout", "directory_stacks")
     if layout not in SUPPORTED_LAYOUTS:
@@ -115,8 +89,6 @@ def plan_scenes(source, inventory):
     if layout == "infinigen_defocus":
         apertures = D29_APERTURES if source.get("id") == "D29" else INFINIGEN_APERTURES
         return plan_infinigen_scenes(inventory, apertures=apertures)
-    if layout == "zedd":
-        return plan_zedd_scenes(inventory)
     grouped, quarantine = {}, []
     for item in inventory:
         p = Path(item.get("member", item["source_path"]))
@@ -347,7 +319,6 @@ def scene_metadata(source, scene, recipe, recipe_hash, has_references):
         family += "/" + scene.get("source_family", scene["source_scene_id"])
     focus_order = {
         "infinigen_defocus": "increasing focus distance in meters",
-        "zedd": "increasing focus distance by capture run",
         "microsplat": "axial sweep in source frame order",
         "blb": "source refocus index order",
     }.get(source.get("layout"), "natural source filename order; physical order requires capture metadata")

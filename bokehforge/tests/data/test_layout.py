@@ -97,13 +97,17 @@ def test_old_lock_only_downloads_sources_in_active_configuration(tmp_path):
     assert not (root / "raw/D09").exists()
 
 
-def test_catalog_ignores_retired_source_from_old_manifests_and_locks(tmp_path):
+@pytest.mark.parametrize(("dataset_id", "layout", "archive"), [
+    ("D09", "mfi_whu", "MFI-WHU.rar"),
+    ("D32", "zedd", "ZEDD.zip"),
+])
+def test_catalog_ignores_retired_source_from_old_manifests_and_locks(tmp_path, dataset_id, layout, archive):
     root = source_fixture(tmp_path)
     assert run_download(root).returncode == 0
     expected_scenes = SceneCatalog(root, config=root / "sources.json").scene_ids
-    retired = {"id": "D09", "status": "available", "layout": "mfi_whu",
-               "files": [{"path": "MFI-WHU.rar"}]}
-    manifest = root / "raw/D09/download-manifest.json"
+    retired = {"id": dataset_id, "status": "available", "layout": layout,
+               "files": [{"path": archive}]}
+    manifest = root / "raw" / dataset_id / "download-manifest.json"
     manifest.parent.mkdir()
     manifest.write_text(json.dumps(retired))
     lock = root / "sources.lock.json"
@@ -117,7 +121,7 @@ def test_catalog_ignores_retired_source_from_old_manifests_and_locks(tmp_path):
     for source_lock in (None, lock):
         assert SceneCatalog(root, lock=source_lock, config=root / "sources.json").scene_ids == expected_scenes
         with pytest.raises(ValueError, match="Unknown or undownloaded datasets"):
-            SceneCatalog(root, datasets="D09", lock=source_lock, config=root / "sources.json")
+            SceneCatalog(root, datasets=dataset_id, lock=source_lock, config=root / "sources.json")
 
 
 def test_data_lock_prevents_concurrent_downloads(tmp_path):

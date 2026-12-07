@@ -16,7 +16,6 @@ from .lazy import SceneCatalog
 DATASET_INFINIGEN_DEFOCUS: Final = "D29"
 DATASET_MICROSPLAT: Final = "D30"
 DATASET_BLB: Final = "D31"
-DATASET_ZEDD: Final = "D32"
 DATASET_PROCEDURAL: Final = "procedural"
 DATASET_ALL: Final = "all"
 

@@ -316,28 +316,6 @@
       ]
     },
     {
-      "id": "D32",
-      "name": "ZEDD",
-      "provider": "huggingface",
-      "repository": "venkatsubra/ZEDD",
-      "revision": "85be029878885c68615268bcbae8c02288a736d7",
-      "layout": "zedd",
-      "transfer": "srgb_assumed",
-      "evaluation_domain": "photographic_focus_brackets",
-      "primary_url": "https://huggingface.co/datasets/venkatsubra/ZEDD",
-      "original_split": "Provider validation and test scenes",
-      "reference_type": "stopped_down_capture",
-      "reference_semantics": "Provider f/16 photograph at the middle focus setting",
-      "files": [
-        {
-          "path": "ZEDD.zip",
-          "size": 8538215962,
-          "sha256": "c9e8a14c0eb32ba1ba2e81849036cf3126ba67499434e4ab87f3d8a97ee10556",
-          "url": "https://huggingface.co/datasets/venkatsubra/ZEDD/resolve/85be029878885c68615268bcbae8c02288a736d7/ZEDD.zip"
-        }
-      ]
-    },
-    {
       "id": "procedural",
       "name": "Procedural Focus Stacks",
       "provider": "generated",

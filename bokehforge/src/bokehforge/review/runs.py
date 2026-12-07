@@ -73,6 +73,10 @@ _COMPATIBLE_RECIPE_CODE = (
     ("487a38c135581a1f94d687c0aa73098de4ade16000e6a990ef30664183b93902",
      "e4b9521f17877f379701b2e171f03ec1cc0f2304e7d1d1ce0a89f3f5f2c0b75d",
      "473e4a8473d1422e9d94638e1c4b18e35984c822c40edddab84c08bff0ee154d"),
+    # Retiring the ZEDD layout preserves frames for the supported layouts.
+    ("82b699fe11431af7b845e2e8385b9b7e0399bbd67ee6a047c4bfa265e919a834",
+     "e4b9521f17877f379701b2e171f03ec1cc0f2304e7d1d1ce0a89f3f5f2c0b75d",
+     "473e4a8473d1422e9d94638e1c4b18e35984c822c40edddab84c08bff0ee154d"),
 )
 
 
