@@ -289,9 +289,14 @@ def normalize(array, transfer, profile, metadata, *, native_png=False):
         raise RuntimeError(f"Unsupported optical frame shape {array.shape}")
     cmyk = metadata.get("source_mode") == "CMYK"
     if array.ndim == 3 and array.shape[2] in {2, 4} and not cmyk:
-        alpha = array[..., -1].astype(np.float32)
-        if np.issubdtype(array.dtype, np.unsignedinteger):
-            alpha /= np.iinfo(array.dtype).max
+        native_alpha = array[..., -1]
+        unsigned = np.issubdtype(native_alpha.dtype, np.unsignedinteger)
+        opaque = np.iinfo(native_alpha.dtype).max if unsigned else 1.0
+        # Check before conversion so rounding cannot hide transparency.
+        if not np.all(native_alpha == opaque):
+            alpha = native_alpha.astype(np.float32)
+            if unsigned:
+                alpha /= opaque
         array = array[..., :-1]
         if array.shape[2] == 1 and table is None:
             array = np.repeat(array, 3, axis=2)

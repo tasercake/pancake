@@ -46,7 +46,9 @@ def corpus(tmp_path):
         for name, level in images.items():
             image = raw / name
             image.parent.mkdir(parents=True, exist_ok=True)
-            if image.suffix == ".png":
+            if image.name == "image_all_in_focus.png":
+                Image.new("RGBA", (4, 3), (level, level, level, 255)).save(image)
+            elif image.suffix == ".png":
                 Image.fromarray(np.full((3, 4, 3), level, np.uint8)).save(image)
             else:
                 tifffile.imwrite(image, np.full((3, 4, 3), level, np.float32), photometric="rgb")

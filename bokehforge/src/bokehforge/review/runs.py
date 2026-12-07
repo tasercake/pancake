@@ -36,7 +36,7 @@ def _write(path, payload):
     pending.replace(path)
 
 
-# These source revisions produce equivalent canonical frames. Match exact
+# These source revisions produce equivalent RGB pixels for Stackroom. Match exact
 # triples so unverified converter, loader, or helper changes invalidate old runs.
 _RECIPE_CODE_FIELDS = ("converter_sha256", "loader_sha256", "shared_helpers_sha256")
 _COMPATIBLE_RECIPE_CODE = (
@@ -66,6 +66,10 @@ _COMPATIBLE_RECIPE_CODE = (
      "473e4a8473d1422e9d94638e1c4b18e35984c822c40edddab84c08bff0ee154d"),
     # New dataset layouts and EXR support preserve existing PNG and TIFF frames.
     ("64439c4205e3a278db010927a7b8937ebb24f1dfbfbc780c0b4dc50fcc370c88",
+     "e4b9521f17877f379701b2e171f03ec1cc0f2304e7d1d1ce0a89f3f5f2c0b75d",
+     "473e4a8473d1422e9d94638e1c4b18e35984c822c40edddab84c08bff0ee154d"),
+    # Omitting fully opaque alpha leaves the RGB pixels used by Stackroom intact.
+    ("487a38c135581a1f94d687c0aa73098de4ade16000e6a990ef30664183b93902",
      "e4b9521f17877f379701b2e171f03ec1cc0f2304e7d1d1ce0a89f3f5f2c0b75d",
      "473e4a8473d1422e9d94638e1c4b18e35984c822c40edddab84c08bff0ee154d"),
 )

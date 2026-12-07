@@ -98,22 +98,24 @@ def test_archived_tiff_indexes_pages_and_preserves_alpha(tmp_path):
     native.parent.mkdir(parents=True)
     with BytesIO() as payload:
         with tifffile.TiffWriter(payload) as writer:
-            for value in (50, 200):
-                array = np.full((5, 7, 4), value, np.uint8)
+            for value in (65535, 65534, 0):
+                array = np.full((5, 7, 4), value, np.uint16)
                 writer.write(array, photometric="rgb", extrasamples=["unassalpha"])
         with ZipFile(native, "w") as archive:
             archive.writestr("scene/stack.tif", payload.getvalue())
     root, _ = write_lock(tmp_path, "fixture", "archive_stacks", [native])
     catalog = SceneCatalog(root, config=tmp_path / "sources.json")
     scene = catalog.scene(catalog.scene_ids[0])
-    sample = FrameWindowDataset(catalog, window_size=2)[0]
-    assert len(scene.frame_ids) == 2 and len(FusionPairDataset(catalog)) == 0
+    sample = FrameWindowDataset(catalog, window_size=3)[0]
+    assert len(scene.frame_ids) == 3 and len(FusionPairDataset(catalog)) == 0
     second = catalog.frame(scene.frame_ids[1])
     frame = catalog.decoder.decode(second)
     assert frame.provenance["page"] == 1
     assert frame.provenance["decode"]["page"] == 1
     assert frame.provenance["source_path"] == "source.zip::scene/stack.tif"
-    assert np.allclose(sample["alpha"][1], 200 / 255)
+    assert sample["alpha"][0] is None
+    assert np.all(sample["alpha"][1] == np.float32(65534 / 65535))
+    assert np.all(sample["alpha"][2] == 0)
     assert np.array_equal(frame.data, sample["frames"][1])
     encoded = catalog.decoder.decode(second, output="tiff")
     assert np.array_equal(tifffile.imread(BytesIO(encoded.alpha)), frame.alpha)
