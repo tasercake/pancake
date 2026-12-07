@@ -39,7 +39,6 @@ fn commands(args: &[Value]) -> Value {
         [
             ("edit", actions.edit),
             ("start", actions.start),
-            ("compare", actions.compare),
             ("export", actions.export),
             ("select-all", actions.select_all),
             ("remove", actions.remove),

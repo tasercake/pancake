@@ -17,8 +17,6 @@ pub(super) enum Target {
     Selected,
     /// Temporary thumbnail hover.
     Hover,
-    /// First original under a computed result's split.
-    Compare,
     /// The actual original behind the current cursor, keyed by its file handle.
     Inspect(u32),
 }
@@ -28,7 +26,7 @@ impl Target {
     const fn queue(self) -> &'static str {
         match self {
             Self::Hover => "hover",
-            Self::Selected | Self::Compare => "source",
+            Self::Selected => "source",
             Self::Inspect(_) => "inspect",
         }
     }
@@ -123,14 +121,14 @@ struct Requested {
     view: [u32; 2],
 }
 
-/// Bounded selection, hover, comparison, and neighboring requests.
+/// Bounded selection, hover, inspection, and neighboring requests.
 #[derive(Debug, Default)]
 pub(super) struct Previews {
     /// Stable keys prevent stale selections from changing the canvas.
     next: u32,
     /// At most one demand per worker queue and two prewarmed neighbors.
     waiting: Vec<Requested>,
-    /// Small, recently used Slint rasters shared between source and compare.
+    /// Recently decoded Slint rasters shared across source views.
     recent: VecDeque<(u32, Picture)>,
 }
 

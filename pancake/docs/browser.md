@@ -16,8 +16,7 @@ fewer samples than the original are shown in Fit until the full result is ready.
 2. In the **Stack** inspector, leave **Parfait** selected for focus stacking or
    choose **Exposure fusion** for an exposure bracket. Use **Alignment** when
    frames shift between shots, then click **Start stack**.
-3. Click **Compare** and drag the divider to inspect the first source beside
-   the result. Use **Fit**, **1:1**, or the zoom buttons to inspect details.
+3. Use **Fit**, **1:1**, or the zoom buttons to inspect the result.
    Click a thumbnail to inspect a source, or a retained result under **Results**
    to return to that stack.
 4. Click **Export**, choose a format and bit depth, then click **Continue…**.

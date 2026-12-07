@@ -563,17 +563,6 @@ impl Jobs {
         Ok(())
     }
 
-    /// Use the first original referenced by the selected result.
-    /// # Errors
-    /// Returns a Slint binding or browser operation error.
-    pub(super) fn compare_file(&self, window: &ComponentInstance) -> UiResult<u32> {
-        let index = Self::selection(window, "selected-result")?.ok_or("No result is selected.")?;
-        self.results
-            .get(index)
-            .and_then(|entry| entry.generation.originals.first().map(|source| source.id))
-            .ok_or_else(|| "The comparison original is unavailable.".into())
-    }
-
     /// Get the active inspector's worker-owned result.
     /// # Errors
     /// Returns invalid mode or selected result bindings.
@@ -595,22 +584,6 @@ impl Jobs {
             .generation
             .originals
             .get(frame)
-    }
-
-    /// Compare original and stacked pixels, resetting any diagnostic view.
-    /// # Errors
-    /// Returns a Slint binding or browser operation error.
-    pub(super) fn begin_compare(
-        &mut self,
-        window: &ComponentInstance,
-        host: &Function,
-    ) -> UiResult {
-        if value::<i32>(window, "result-view")? != 0_i32
-            && let Some(index) = Self::selection(window, "selected-result")?
-        {
-            self.show_result(window, host, index)?;
-        }
-        Ok(())
     }
 
     /// Enable a depth diagnostic only for results with a retained depth map.
@@ -794,9 +767,7 @@ impl Jobs {
         )
     }
 
-    /// Handles still used by a job or comparison.
-    /// # Errors
-    /// Returns a Slint binding or browser operation error.
+    /// Original file handles used by active and retained stacks.
     pub(super) fn files(&self) -> impl Iterator<Item = u32> + '_ {
         self.results
             .iter()

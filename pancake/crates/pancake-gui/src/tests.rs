@@ -249,11 +249,11 @@ fn exercise_result_views() -> Result<(), Box<dyn Error>> {
     if animated <= initial {
         return Err("Wiggle did not advance on the Slint animation clock.".into());
     }
-    workspace.set_property("compare", true.into())?;
+    workspace.set_property("inspecting-source", true.into())?;
     clock.set(Duration::from_millis(160));
     slint::platform::update_timers_and_animations();
     if visible()? || frames.get() != animated {
-        return Err("Result modes remained active during comparison.".into());
+        return Err("Result modes remained active during source inspection.".into());
     }
     workspace.hide()?;
     Ok(())
@@ -281,7 +281,7 @@ fn render(window: &MinimalSoftwareWindow) -> Result<Vec<Rgb8Pixel>, &'static str
         .ok_or("The workspace did not redraw.")
 }
 
-/// Compare one selected viewport pixel against its expected image color.
+/// Check one viewport pixel against its expected image color.
 ///
 /// # Errors
 ///
@@ -298,23 +298,13 @@ fn check_pixel(
         .get(y)
         .and_then(|row| row.get(x))
         .copied()
-        .ok_or("The comparison probe is outside the rendered window.")?;
+        .ok_or("The pixel probe is outside the rendered window.")?;
     if actual != expected {
         return Err(format!(
             "{context} at ({x}, {y}): expected {expected:?}, got {actual:?}"
         ));
     }
     Ok(())
-}
-
-/// The split covers the canvas from its left edge and moves with a drag.
-///
-/// # Errors
-///
-/// Returns window, input dispatch, or framebuffer observation errors.
-#[test]
-fn comparison_clips_source_to_left_of_split() -> Result<(), Box<dyn Error>> {
-    run_offscreen_test(exercise_comparison)
 }
 
 /// Inspect source shows two complete views and reports cropped canvas coordinates.
@@ -627,147 +617,6 @@ fn observe_landmark(
     Ok([start % WIDTH, start / WIDTH])
 }
 
-/// Show the comparison workspace, check its pixels, and verify its release.
-/// # Errors
-/// Returns a window, input dispatch, or framebuffer observation error.
-fn exercise_comparison() -> Result<(), Box<dyn Error>> {
-    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    // The window holds the Slint context, which owns this platform.
-    let platform_window = Rc::downgrade(&adapter);
-    slint::platform::set_platform(Box::new(Offscreen(platform_window.clone(), None)))?;
-    adapter.set_size(PhysicalSize::new(
-        u32::try_from(WIDTH)?,
-        u32::try_from(HEIGHT)?,
-    ));
-    super::branding::register_fonts()?;
-    let workspace = super::create_workspace()?;
-    workspace.set_property("device-index", 1_i32.into())?;
-    if super::session::settings(&workspace)?.method != pancake::config::Method::Parfait {
-        return Err("The stacking inspector did not select Parfait.".into());
-    }
-    workspace.set_property("device-index", 0_i32.into())?;
-    workspace.set_property("native-menu-bar", false.into())?;
-    workspace.set_property("preview", solid(RESULT).into())?;
-    workspace.set_property("comparison-preview", solid(SOURCE).into())?;
-    workspace.set_property("preview-width", 320_i32.into())?;
-    workspace.set_property("preview-height", 40_i32.into())?;
-    let component = workspace.as_weak();
-    let observed = workspace
-        .show()
-        .map_err(Box::<dyn Error>::from)
-        .and_then(|()| observe_comparison(&workspace, &adapter));
-    // The offscreen fixture owns the window lifecycle. Slint retains a strong
-    // component reference while the window is visible.
-    let hidden = workspace.hide().map_err(Box::<dyn Error>::from);
-    drop(workspace);
-    drop(adapter);
-    observed.and(hidden)?;
-    if component.upgrade().is_some() {
-        return Err("The closed comparison workspace is still retained.".into());
-    }
-    if platform_window.upgrade().is_some() {
-        return Err("The closed offscreen window is still retained.".into());
-    }
-    Ok(())
-}
-
-/// Observe the initial split and its response to native pointer events.
-/// # Errors
-/// Returns an input dispatch or framebuffer observation error.
-fn observe_comparison(
-    workspace: &ComponentInstance,
-    adapter: &MinimalSoftwareWindow,
-) -> Result<(), Box<dyn Error>> {
-    let before = render(adapter)?;
-    let rows = before.as_chunks::<WIDTH>().0;
-    let (top, row) = rows
-        .iter()
-        .enumerate()
-        .find(|(_y, row)| row.contains(&RESULT))
-        .ok_or("The result was not visible before comparison.")?;
-    let y = top.saturating_add(6);
-    let left = row
-        .iter()
-        .position(|&pixel| pixel == RESULT)
-        .ok_or("Missing left edge.")?;
-    let right = row
-        .iter()
-        .rposition(|&pixel| pixel == RESULT)
-        .ok_or("Missing right edge.")?;
-    let span = right.saturating_sub(left);
-    if span <= 100 {
-        return Err("The baseline result must occupy the canvas.".into());
-    }
-    let left_probe = left.saturating_add(span / 10);
-    let middle_probe = right.saturating_sub(span.saturating_mul(3) / 8);
-    let right_probe = right.saturating_sub(span / 10);
-
-    workspace.set_property("compare", true.into())?;
-    let centered = render(adapter)?;
-    check_pixel(
-        &centered,
-        left_probe,
-        y,
-        SOURCE,
-        "the default split must show the source at the left edge",
-    )?;
-    check_pixel(
-        &centered,
-        middle_probe,
-        y,
-        RESULT,
-        "the default split must preserve the result to the right of halfway",
-    )?;
-
-    let pointer = |x: usize| -> Result<LogicalPosition, &'static str> {
-        let coordinates = x
-            .to_f32()
-            .zip(y.to_f32())
-            .ok_or("Invalid pointer coordinate.")?;
-        Ok(LogicalPosition::new(coordinates.0, coordinates.1))
-    };
-    let start = pointer(left.saturating_add(span / 2))?;
-    let end = pointer(right.saturating_sub(span / 4))?;
-    let window = workspace.window();
-    for event in [
-        WindowEvent::PointerMoved { position: start },
-        WindowEvent::PointerPressed {
-            position: start,
-            button: PointerEventButton::Left,
-        },
-        WindowEvent::PointerMoved { position: end },
-        WindowEvent::PointerReleased {
-            position: end,
-            button: PointerEventButton::Left,
-        },
-    ] {
-        let _delivered = window.dispatch_event_with_result(event)?;
-    }
-    let dragged = render(adapter)?;
-    check_pixel(
-        &dragged,
-        left_probe,
-        y,
-        SOURCE,
-        "dragging must keep the source at the left edge",
-    )?;
-    check_pixel(
-        &dragged,
-        middle_probe,
-        y,
-        SOURCE,
-        "dragging must reveal the source between the old and new split",
-    )?;
-    check_pixel(
-        &dragged,
-        right_probe,
-        y,
-        RESULT,
-        "the result beyond the dragged split must stay visible",
-    )?;
-    Ok(())
-}
-
 /// The stack inspector reserves space beside the viewer after a toolbar click.
 /// # Errors
 /// Returns a window, input, or inspector layout regression.
@@ -775,6 +624,10 @@ fn observe_comparison(
 fn toolbar_click_keeps_the_stack_inspector_visible() -> Result<(), Box<dyn Error>> {
     run_offscreen_test(|| {
         exercise_viewer(|workspace, adapter| {
+            workspace.set_property("device-index", 1_i32.into())?;
+            if super::session::settings(workspace)?.method != pancake::config::Method::Parfait {
+                return Err("The stacking inspector did not select Parfait.".into());
+            }
             let _shown = render(adapter)?;
             let before = super::preview::viewport(workspace)?;
             let [width, _] = before;
@@ -851,57 +704,6 @@ fn viewer_fit_preserves_native_pixels_on_high_dpi() -> Result<(), Box<dyn Error>
                 return Err(
                     format!("Fit should render 320 physical pixels, got {actual:?}.").into(),
                 );
-            }
-            Ok(())
-        })
-    })
-}
-
-/// Preserve the original's independent dimensions beside a cropped result.
-/// # Errors
-/// Returns an offscreen rendering or comparison geometry mismatch.
-#[test]
-fn comparison_uses_original_geometry_on_high_dpi() -> Result<(), Box<dyn Error>> {
-    run_offscreen_test(|| {
-        exercise_viewer(|workspace, adapter| {
-            let mut crop = SharedPixelBuffer::new(80, 50);
-            crop.make_mut_slice().fill(RESULT);
-            let mut original = SharedPixelBuffer::new(120, 80);
-            original.make_mut_slice().fill(SOURCE);
-            let dimensions: [(&str, i32); 8] = [
-                ("preview-width", 80),
-                ("preview-height", 50),
-                ("preview-x", 10),
-                ("preview-y", 5),
-                ("base-width", 100),
-                ("base-height", 60),
-                ("comparison-width", 120),
-                ("comparison-height", 80),
-            ];
-            for (property, dimension) in dimensions {
-                workspace.set_property(property, dimension.into())?;
-            }
-            workspace.set_property("preview", Image::from_rgb8(crop).into())?;
-            workspace.set_property("comparison-preview", Image::from_rgb8(original).into())?;
-            workspace.set_property("compare", true.into())?;
-            let _scaled =
-                workspace
-                    .window()
-                    .dispatch_event_with_result(WindowEvent::ScaleFactorChanged {
-                        scale_factor: 2.0,
-                    })?;
-            adapter.set_size(PhysicalSize::new(
-                u32::try_from(WIDTH)?,
-                u32::try_from(HEIGHT)?,
-            ));
-            let rows = render(adapter)?;
-            let compared = rows.as_chunks::<WIDTH>().0;
-            let source_height = compared.iter().filter(|row| row.contains(&SOURCE)).count();
-            let result_height = compared.iter().filter(|row| row.contains(&RESULT)).count();
-            if [source_height, result_height] != [80, 50] {
-                return Err(format!(
-                    "Expected original and crop heights of 80 and 50 pixels, got {source_height} and {result_height}."
-                ).into());
             }
             Ok(())
         })

@@ -11,8 +11,6 @@ pub struct Actions {
     pub edit: bool,
     /// At least two sources can be stacked.
     pub start: bool,
-    /// An original and a retained result can be compared.
-    pub compare: bool,
     /// The selected retained result can be exported.
     pub export: bool,
     /// Source selection can be edited in the source list.
@@ -38,7 +36,6 @@ pub const fn actions(
     Actions {
         edit: !running,
         start: sources > 1 && !running,
-        compare: has_sources && result_views,
         export,
         select_all: has_sources && !running,
         remove: selection > 0 && !running,

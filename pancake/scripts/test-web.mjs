@@ -317,7 +317,7 @@ test("the packaged worker qualifies software WebGPU and reports source provenanc
     });
 });
 
-test("the Slint workspace imports, stacks, compares, and exports on a hardware WebGPU adapter", { timeout: 120_000 }, async (t) => {
+test("the Slint workspace imports, stacks, and exports on a hardware WebGPU adapter", { timeout: 120_000 }, async (t) => {
     const { profile, tools, page, evaluate, failures } = await openBrowser(t,
         "window.showOpenFilePicker = undefined; window.showSaveFilePicker = undefined;");
     const control = (id) => `document.querySelector(${JSON.stringify('[data-slint-id="' + id + '"]')})`;
@@ -348,8 +348,6 @@ test("the Slint workspace imports, stacks, compares, and exports on a hardware W
     await evaluate(`until(() => JSON.parse(${control("viewer")}?.getAttribute("data-slint-details") ?? "{}").has_image)`);
     await click("stack.start");
     await evaluate(`until(() => ${control("stack.status")}?.textContent === "Stack complete")`);
-    await click("mode.compare");
-    await evaluate(`until(() => ${control("viewer.split")})`);
     await click("export.start");
     const downloaded = tools.event("Browser.downloadProgress", event => event.state === "completed");
     await click("export.confirm");
@@ -711,12 +709,9 @@ test("workspace shortcuts open photos, start an eligible stack, and open export 
     assert.deepEqual(failures, []);
 });
 
-test("focused image viewer shortcuts compare and restore fit and actual pixels", { timeout: 40_000 }, async (t) => {
+test("focused image viewer shortcuts restore fit and actual pixels", { timeout: 40_000 }, async (t) => {
     const { evaluate, page, failures } = await openFixture(t);
     await evaluate('(async () => { await loadSamples(); await complete(await stack()); })()');
-    const original = await evaluate('last("preview").id');
-    await pressKey(page, "c", "KeyC", 67);
-    assert.equal(await evaluate('last("preview").id'), original);
 
     const [x, y] = await evaluate(`(() => {
         const { x, y, width, height } = control("viewer").getBoundingClientRect();
@@ -724,11 +719,6 @@ test("focused image viewer shortcuts compare and restore fit and actual pixels",
     })()`);
     await page("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, x, y });
     await page("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x, y });
-    await pressKey(page, "c", "KeyC", 67);
-    assert.notEqual(await evaluate('last("preview").id'), original);
-    await evaluate('renderOriginal(last("preview")).then(() => until(() => details("viewer").compare))');
-    await pressKey(page, "c", "KeyC", 67);
-    await evaluate('until(() => !details("viewer").compare)');
 
     const zoom = () => pressKey(page, "+", "Equal", 187, 8);
     await zoom();
@@ -835,33 +825,9 @@ test("Slint announces acknowledged pause and resume, holds live frames, and rest
     assert.deepEqual(failures, []);
 });
 
-test("Compare waits for original pixels and retains the stack while switching views", { timeout: 40_000 }, async (t) => {
-    const { evaluate, failures } = await openFixture(t);
-    assert.deepEqual(await evaluate(`
-        (async () => {
-            await loadSamples();
-            await complete(await stack());
-            const oldRequest = last("preview");
-            await activate("mode.compare");
-            await until(() => last("preview") !== oldRequest);
-            const waiting = details("viewer").compare;
-            await renderOriginal(last("preview"));
-            await until(() => details("viewer").compare);
-            const split = control("viewer.split");
-            split.value = 76;
-            split.dispatchEvent(new Event("input", { bubbles: true }));
-            await until(() => Math.abs(details("viewer").split - 0.76) < 0.001);
-            await activate("mode.compare");
-            await until(() => !details("viewer").compare);
-            return [waiting, details("viewer").has_image, details("viewer").result_method];
-        })()
-    `), [false, true, "parfait"]);
-    assert.deepEqual(failures, []);
-});
-
 test("Inspect source follows the latest hover and previews the original behind the retained result", { timeout: 40_000 }, async (t) => {
     const { page, evaluate, failures } = await openFixture(t);
-    const [x, y] = await evaluate(`
+    const [x, y, modes] = await evaluate(`
         (async () => {
             await loadSamples();
             const id = await stack();
@@ -870,9 +836,12 @@ test("Inspect source follows the latest hover and previews the original behind t
             await activate("mode.inspect-source");
             await until(() => control("viewer.inspected-source"));
             const viewer = control("viewer").getBoundingClientRect();
-            return [viewer.x + viewer.width / 2, viewer.y + viewer.height / 2];
+            const modes = Array.from(document.querySelectorAll('[data-slint-id^="mode."]'),
+                control => control.dataset.slintId);
+            return [viewer.x + viewer.width / 2, viewer.y + viewer.height / 2, modes];
         })()
     `);
+    assert.deepEqual(modes, ["mode.inspect-source"]);
     const hover = (x, y) => page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none" });
     await hover(x, y);
     await evaluate(`until(() => last("inspect-pixel"))`);
@@ -920,8 +889,9 @@ test("Inspect source follows the latest hover and previews the original behind t
             await until(() => control("viewer.inspected-source").getAttribute("aria-label").startsWith("Frame 1 · 75.0%"));
         })()
     `);
-    await evaluate(`activate("mode.compare")`);
+    await evaluate(`activate("mode.inspect-source")`);
     await evaluate(`until(() => !control("viewer.inspected-source"))`);
+    assert.equal(await evaluate('details("viewer").result_method'), "parfait");
     assert.deepEqual(failures, []);
 });
 

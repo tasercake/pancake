@@ -213,13 +213,6 @@ const SHORTCUTS: &[Shortcut] = {
             Plain,
             &[Named(NamedKey::ArrowRight)],
         ),
-        Shortcut::new(
-            "toggle-comparison",
-            "Toggle comparison",
-            Viewer,
-            Plain,
-            &[Character('c')],
-        ),
         Shortcut::new("fit", "Fit image", Viewer, Plain, &[Character('0')]),
         Shortcut::new(
             "actual",

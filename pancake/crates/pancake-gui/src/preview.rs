@@ -276,10 +276,9 @@ impl<T: Clone> Recent<T> {
     }
 }
 
-/// Renderer images for recent results and comparison sources.
+/// Renderer images for recent stack results.
 ///
-/// The viewer can additionally reference its two displayed images and stage
-/// one new raster. These lifetimes are independent of full-precision results.
+/// Display rasters have lifetimes independent of full-precision results.
 #[derive(Debug, Default)]
 pub struct Cache {
     /// Least recently accessed previews first.

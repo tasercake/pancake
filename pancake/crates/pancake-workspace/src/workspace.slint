@@ -17,7 +17,7 @@ component Rule inherits Rectangle {
     background: Desk.divider;
 }
 
-enum Glyph { none, folder, list, compare, inspect, export, chevron, heart }
+enum Glyph { none, folder, list, inspect, export, chevron, heart }
 
 component IconLine inherits Path {
     width: 16px;
@@ -39,7 +39,6 @@ component ToolIcon inherits Rectangle {
     accessible-role: none;
     if root.glyph == Glyph.folder: IconLine { stroke: root.ink; commands: Desk.icon-folder; }
     if root.glyph == Glyph.list: IconLine { stroke: root.ink; commands: Desk.icon-list; }
-    if root.glyph == Glyph.compare: IconLine { stroke: root.ink; commands: Desk.icon-compare; }
     if root.glyph == Glyph.inspect: IconLine { stroke: root.ink; commands: Desk.icon-inspect; }
     if root.glyph == Glyph.export: IconLine { stroke: root.ink; commands: Desk.icon-export; }
     if root.glyph == Glyph.chevron: IconLine { stroke: root.ink; commands: Desk.icon-chevron; }
@@ -509,7 +508,6 @@ struct SourceTransform {
 struct WorkspaceActions {
     edit: bool,
     start: bool,
-    compare: bool,
     export: bool,
     select-all: bool,
     remove: bool,
@@ -967,7 +965,6 @@ component InspectedSource inherits Rectangle {
 // Read-only native state and rendered geometry share the same bindings.
 component ViewCanvas inherits Rectangle {
     in property <bool> shortcuts-enabled: true;
-    callback toggle-comparison();
     in property <image> primary-image;
     in property <bool> source-open;
     in property <string> loading-label: SharedUi.text-no-preview;
@@ -980,10 +977,6 @@ component ViewCanvas inherits Rectangle {
     in property <int> frame-width: image-width;
     in property <int> frame-height: image-height;
     in property <int> selected-source: -1;
-    in property <image> comparison-image;
-    in property <int> comparison-width;
-    in property <int> comparison-height;
-    in property <bool> compare;
     in property <bool> inspect;
     in property <bool> cropped;
     in property <string> result-method: "";
@@ -997,8 +990,6 @@ component ViewCanvas inherits Rectangle {
         height: ceil(root.height / root.physical-pixel),
     };
     property <bool> has-image: root.live-preview || PreviewQuality.covers(root.primary-image, root.image-width, root.image-height, root.viewport);
-    property <bool> comparing: root.compare && root.has-image
-        && PreviewQuality.covers(root.comparison-image, root.comparison-width, root.comparison-height, root.viewport);
     property <float> max-scale: SharedUi.max-scale;
     private property <float> live-pixel-scale: WorkspacePolicy.fit(
         root.primary-image.width, root.primary-image.height, root.image-width, root.image-height, 1, 1);
@@ -1016,7 +1007,6 @@ component ViewCanvas inherits Rectangle {
     out property <float> center-y: root.fit-mode ? root.frame-height / 2 : root.manual-y;
     property <float> initial-x;
     property <float> initial-y;
-    property <float> split: SharedUi.split-start;
     property <length> picture-x: root.width / 2 - root.center-x * root.zoom * 1px;
     property <length> picture-y: root.height / 2 - root.center-y * root.zoom * 1px;
     private property <float> mouse-column: (gestures.mouse-x - root.picture-x) / (root.zoom * 1px);
@@ -1034,12 +1024,11 @@ component ViewCanvas inherits Rectangle {
     background: Desk.matte;
     accessible-role: groupbox;
     accessible-id: "viewer";
-    accessible-label: !root.has-image ? "Image viewer" : root.comparing ? "Image viewer, comparison"
+    accessible-label: !root.has-image ? "Image viewer"
         : root.selected-source >= 0 ? "Image viewer, source preview" : "Image viewer, stack preview";
     accessible-description:
         "{\"has_image\":\{root.has-image ? "true" : "false"},"
         + "\"zoom\":\{root.zoom},\"center\":[\{root.center-x},\{root.center-y}],"
-        + "\"compare\":\{root.comparing ? "true" : "false"},\"split\":\{root.split},"
         + "\"fit\":\{root.fit-mode ? "true" : "false"},"
         + "\"source_index\":\{root.selected-source < 0 ? "null" : "\{root.selected-source + 1}"},"
         + "\"result_method\":\"\{root.result-method}\","
@@ -1063,10 +1052,6 @@ component ViewCanvas inherits Rectangle {
         root.focus-viewer();
     }
 
-    function set-split(position: float) {
-        root.split = min(SharedUi.split-max, max(SharedUi.split-min, position));
-    }
-
     if root.has-image: Image {
         x: root.picture-x + root.image-x * root.zoom * 1px;
         y: root.picture-y + root.image-y * root.zoom * 1px;
@@ -1075,81 +1060,6 @@ component ViewCanvas inherits Rectangle {
         source: root.primary-image;
         image-fit: fill;
         accessible-role: none;
-    }
-    if root.comparing: Rectangle {
-        x: 0px;
-        y: 0px;
-        width: root.width * root.split;
-        height: root.height;
-        clip: true;
-        Image {
-            x: root.picture-x;
-            y: root.picture-y;
-            width: root.comparison-width * root.zoom * 1px;
-            height: root.comparison-height * root.zoom * 1px;
-            source: root.comparison-image;
-            image-fit: fill;
-            accessible-role: none;
-        }
-    }
-    if root.comparing: Rectangle {
-        x: root.width * root.split;
-        y: 0;
-        width: SharedUi.divider-width * 1px;
-        height: root.height;
-        background: Desk.keyline;
-        forward-focus: split-keys;
-        accessible-id: "viewer.split";
-        accessible-role: slider;
-        accessible-label: "Comparison divider";
-        accessible-value: root.split * 100;
-        accessible-value-minimum: SharedUi.split-min * 100;
-        accessible-value-maximum: SharedUi.split-max * 100;
-        accessible-value-step: SharedUi.split-step * 100;
-        accessible-action-set-value(value) => {
-            if value.is-float() { root.set-split(value.to-float() / 100); }
-        }
-        accessible-action-increment => { root.set-split(root.split + SharedUi.split-step); }
-        accessible-action-decrement => { root.set-split(root.split - SharedUi.split-step); }
-        split-keys := FocusScope {
-            key-pressed(event) => {
-                if event.text == Key.LeftArrow {
-                    root.set-split(root.split - SharedUi.split-step);
-                } else if event.text == Key.RightArrow {
-                    root.set-split(root.split + SharedUi.split-step);
-                } else if event.text == Key.Home {
-                    root.set-split(SharedUi.split-min);
-                } else if event.text == Key.End {
-                    root.set-split(SharedUi.split-max);
-                } else {
-                    return reject;
-                }
-                accept
-            }
-        }
-        Rectangle {
-            x: 1px;
-            width: 1px;
-            height: parent.height;
-            background: split-keys.has-focus ? Desk.accent : #ffffff;
-        }
-        Rectangle {
-            x: -SharedUi.handle-inset * 1px;
-            width: SharedUi.handle-width * 1px;
-            height: SharedUi.handle-height * 1px;
-            border-width: 1px;
-            border-color: Desk.keyline;
-            background: #ffffff;
-        }
-        Rectangle {
-            x: -SharedUi.handle-inset * 1px;
-            y: parent.height - self.height;
-            width: SharedUi.handle-width * 1px;
-            height: SharedUi.handle-height * 1px;
-            border-width: 1px;
-            border-color: Desk.keyline;
-            background: #ffffff;
-        }
     }
     if !root.has-image: Text {
         width: parent.width;
@@ -1172,9 +1082,6 @@ component ViewCanvas inherits Rectangle {
             if action == "previous-source" { root.next-source(-1); }
             else if action == "next-source" { root.next-source(1); }
             else if !root.has-image { return reject; }
-            else if action == "toggle-comparison" {
-                if !event.repeat { root.toggle-comparison(); }
-            }
             else if action == "fit" { root.fit-image(); }
             else if action == "actual" { root.set-zoom(root.actual-scale); }
             else if action == "zoom-in" { root.set-zoom(root.zoom * SharedUi.zoom-step); }
@@ -1194,9 +1101,7 @@ component ViewCanvas inherits Rectangle {
             }
         }
         moved => {
-            if root.comparing {
-                root.set-split(self.mouse-x / root.width);
-            } else if !root.fit-mode {
+            if !root.fit-mode {
                 root.manual-x = max(0, min(root.frame-width, root.initial-x + (self.pressed-x - self.mouse-x) / (root.zoom * 1px)));
                 root.manual-y = max(0, min(root.frame-height, root.initial-y + (self.pressed-y - self.mouse-y) / (root.zoom * 1px)));
             }
@@ -1298,9 +1203,6 @@ export component Workspace inherits Window {
     in property <int> preview-y;
     in property <int> base-width: preview-width;
     in property <int> base-height: preview-height;
-    in property <image> comparison-preview;
-    in property <int> comparison-width: base-width;
-    in property <int> comparison-height: base-height;
     in property <int> selected-source: -1;
     in property <SourcePhoto> source-preview;
     in property <bool> source-preview-failed;
@@ -1325,7 +1227,7 @@ export component Workspace inherits Window {
     in-out property <float> wiggle-magnitude: SharedUi.wiggle-magnitude;
     in-out property <float> wiggle-speed: SharedUi.wiggle-speed;
     in-out property <float> wiggle-pivot: SharedUi.wiggle-pivot;
-    out property <bool> result-controls-visible: root.actions.result-views && !root.compare && !root.inspecting-source && !root.showing-hover;
+    out property <bool> result-controls-visible: root.actions.result-views && !root.inspecting-source && !root.showing-hover;
     private property <int> wiggle-frame: root.result-controls-visible && root.result-view == 2
         ? floor(mod(animation-tick(), 3600s) / (SharedUi.wiggle-interval-ms * 1ms)) : -1;
     changed wiggle-frame => { if root.wiggle-frame >= 0 { root.render-wiggle(); } }
@@ -1385,7 +1287,6 @@ export component Workspace inherits Window {
     callback confirm-transition();
     callback cancel-transition();
     callback export-before-transition();
-    callback compare-preview();
     callback stack();
     callback export-save(int, int);
 
@@ -1405,7 +1306,6 @@ export component Workspace inherits Window {
     private property <WorkspaceActions> actions: WorkspacePolicy.command-state(
         root.frames.length, root.selection-count, root.selected-result >= 0,
         root.running || root.host-busy, root.live-mode != "");
-    in-out property <bool> compare: false;
     property <bool> all-selected: root.frames.length > 0 && root.selection-count == root.frames.length;
     property <int> export-format-index: SharedUi.default-format;
     property <int> export-depth-index: SharedUi.default-depth;
@@ -1457,20 +1357,11 @@ export component Workspace inherits Window {
         if root.actions.export { root.page = "export"; }
     }
 
-    function toggle-comparison() {
-        if root.actions.compare {
-            root.inspecting-source = false;
-            if root.compare { root.compare = false; }
-            else { root.compare-preview(); }
-        }
-    }
-
     function toggle-source-inspection() {
         if root.actions.result-views && root.has-source-inspection {
             if root.inspecting-source {
                 root.inspecting-source = false;
             } else {
-                root.compare = false;
                 if root.result-view != 0 { root.select-result-view(0); }
                 root.inspecting-source = true;
             }
@@ -1582,18 +1473,6 @@ export component Workspace inherits Window {
                         clicked => { root.open-images(); }
                     }
                     Rectangle { width: 1px; background: Desk.divider; }
-                    ViewCommand {
-                        text: root.compact ? "" : SharedUi.text-compare;
-                        accessible-label: SharedUi.text-compare;
-                        accessible-description: ShortcutBindings.description("toggle-comparison");
-                        flat: true;
-                        glyph: Glyph.compare;
-                        checkable: true;
-                        checked: root.compare;
-                        accessible-id: "mode.compare";
-                        enabled: root.actions.compare;
-                        clicked => { root.toggle-comparison(); }
-                    }
                     ViewCommand {
                         text: root.compact ? "" : SharedUi.text-inspect-source;
                         accessible-label: SharedUi.text-inspect-source;
@@ -1863,16 +1742,11 @@ export component Workspace inherits Window {
                             image-y: root.showing-live || root.showing-source ? 0 : root.preview-y;
                             frame-width: root.showing-live ? root.live-width : root.showing-source ? root.viewed-photo.width : root.base-width;
                             frame-height: root.showing-live ? root.live-height : root.showing-source ? root.viewed-photo.height : root.base-height;
-                            comparison-image: root.comparison-preview;
-                            comparison-width: root.comparison-width;
-                            comparison-height: root.comparison-height;
-                            compare: root.compare && !root.showing-hover && root.live-mode == "";
                             inspect: root.inspecting-source;
                             cropped: root.result-cropped && !root.showing-hover && !root.showing-live;
                             selected-source: root.showing-source ? root.viewed-source-index : -1;
                             result-method: root.selected-result-method;
                             next-source(step) => { root.change-source(step, false, false); }
-                            toggle-comparison => { root.toggle-comparison(); }
                             inspect-pixel(x, y) => { root.inspect-pixel(x, y); }
                         }
                         if root.inspecting-source: Rectangle {

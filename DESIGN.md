@@ -108,7 +108,7 @@ accent for actions and states.
   controls with spacing and alignment. Avoid applying a heavy border to each
   section.
 - Draw small consistent line icons for open, source frames, stack,
-  compare, crop, zoom, and export. A stack of offset outlines is the
+  source inspection, crop, zoom, and export. A stack of offset outlines is the
   workspace motif. Use existing platform icons when a control is host owned.
 - Give focus a visible outline distinct from a selection fill. Give the
   current frame a clear border and its index. Keep thumbnails in capture
@@ -116,8 +116,7 @@ accent for actions and states.
   and filenames in accessible labels. Leave a stable labeled placeholder
   while a thumbnail is unavailable.
 - Keep photo previews and thumbnails on a neutral matte. Preserve
-  aspect ratio and independent photo color. Keep comparison lines thin and
-  legible over both light and dark detail. Use separate, short captions for
+  aspect ratio and independent photo color. Use separate, short captions for
   paired review images and keep any diagnostic overlays explicitly selectable.
 - Keep dialogs close to the work. Retain focus on return, group field labels
   and values, and apply the primary action style to the confirmation.
