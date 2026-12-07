@@ -598,6 +598,45 @@ async function pressKey(page, key, code, windowsVirtualKeyCode, modifiers = 0) {
     await page("Input.dispatchKeyEvent", { type: "keyUp", ...event });
 }
 
+test("Question mark jumps to keyboard shortcuts and Escape restores the previous screen", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, failures } = await openFixture(t);
+    await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 640, deviceScaleFactor: 1, mobile: true });
+    await evaluate('until(() => id("canvas").getBoundingClientRect().width === 390)');
+    await evaluate(`
+        (async () => {
+            await activate("about.open");
+            await until(() => control("about.window"));
+            control("dialog.close").focus();
+        })()
+    `);
+    const referenceVisible = () => evaluate(`until(() => {
+        const last = control("settings.shortcut.zoom-out");
+        return last && last.getBoundingClientRect().bottom < control("dialog.close").getBoundingClientRect().top;
+    })`);
+    await pressKey(page, "?", "Slash", 191, 8);
+    await referenceVisible();
+    assert.equal(await evaluate('control("settings.shortcut.open-shortcut-help.keys").textContent'), "?");
+
+    await pressKey(page, "PageUp", "PageUp", 33);
+    await evaluate(`until(() => control("settings.theme")?.getBoundingClientRect().top > 0
+        && !control("settings.shortcut.zoom-out"))`);
+    await pressKey(page, "?", "Slash", 191);
+    await referenceVisible();
+    await pressKey(page, "Escape", "Escape", 27);
+    await evaluate('until(() => control("about.window"))');
+    assert.equal(await evaluate('document.activeElement?.dataset.slintId'), "dialog.close");
+
+    const primary = await evaluate('navigator.platform.startsWith("Mac") ? 4 : 2');
+    await pressKey(page, ",", "Comma", 188, primary);
+    await evaluate('until(() => control("settings.theme"))');
+    assert.equal(await evaluate('!!control("settings.shortcut.zoom-out")'), false);
+    await evaluate('control("settings.accent").focus()');
+    assert.equal(await evaluate(`control("settings.accent").dispatchEvent(new KeyboardEvent("keydown", {
+        key: "?", code: "Slash", shiftKey: true, bubbles: true, cancelable: true
+    }))`), true, "the focused editor keeps the question mark");
+    assert.deepEqual(failures, []);
+});
+
 test("workspace shortcuts open photos, start an eligible stack, and open export options", { timeout: 40_000 }, async (t) => {
     const { evaluate, page, failures } = await openFixture(t, `
         window.showOpenFilePicker = async () => {

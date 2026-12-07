@@ -122,7 +122,8 @@ export function mountAccessibility(root, perform, key) {
     });
 
     return (snapshot) => {
-        const priorFocus = root.contains(document.activeElement) ? document.activeElement : actionFocus;
+        const activeElement = document.activeElement;
+        const priorFocus = root.contains(activeElement) ? activeElement : actionFocus;
         actionFocus = null;
         const tree = JSON.parse(snapshot);
         popup = tree.popup;
@@ -145,6 +146,9 @@ export function mountAccessibility(root, perform, key) {
                 restore.push(priorFocus.dataset.slintId);
             }
             (returning || controls[0])?.focus({ preventScroll: true });
+        } else if (priorFocus && priorFocus === activeElement && document.activeElement === document.body) {
+            // A scroll can reposition a retained node and drop its DOM focus.
+            priorFocus.focus({ preventScroll: true });
         }
     };
 }
