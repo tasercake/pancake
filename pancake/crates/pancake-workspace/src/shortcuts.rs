@@ -14,6 +14,8 @@ pub use keyboard_types::Modifiers;
 enum Scope {
     /// Open Preferences from any workspace page.
     OpenPreferences,
+    /// Open the shortcut reference outside text editing.
+    ShortcutHelp,
     /// Close Preferences when it is the topmost surface.
     ClosePreferences,
     /// Invoke a command on the active workspace page.
@@ -151,7 +153,7 @@ impl Trigger {
 /// Command bindings, ordered as they appear in Preferences.
 const SHORTCUTS: &[Shortcut] = {
     use Chord::{Plain, Primary, PrimaryShift};
-    use Scope::{ClosePreferences, OpenPreferences, Viewer, Workspace};
+    use Scope::{ClosePreferences, OpenPreferences, ShortcutHelp, Viewer, Workspace};
     use Trigger::{Character, Named};
 
     &[
@@ -182,6 +184,13 @@ const SHORTCUTS: &[Shortcut] = {
             OpenPreferences,
             Primary,
             &[Character(',')],
+        ),
+        Shortcut::new(
+            "open-shortcut-help",
+            "Show keyboard shortcuts",
+            ShortcutHelp,
+            Plain,
+            &[Character('?')],
         ),
         Shortcut::new(
             "close-preferences",
@@ -284,12 +293,15 @@ pub fn pressed(
             window.get_property("preferences-open"),
             Ok(Value::Bool(true))
         );
+    let can_open_preferences = popup_count == 0 || preferences_active;
+    let is_editing = || editing.unwrap_or_else(|| inner.text_input_focused());
     let available = match shortcut.scope {
-        Scope::OpenPreferences => popup_count == 0 || preferences_active,
+        Scope::OpenPreferences => can_open_preferences,
+        Scope::ShortcutHelp => can_open_preferences && !is_editing(),
         Scope::ClosePreferences => preferences_active,
         Scope::Workspace => {
             popup_count == 0
-                && !editing.unwrap_or_else(|| inner.text_input_focused())
+                && !is_editing()
                 && matches!(
                     window.get_property("workspace-shortcuts-active"),
                     Ok(Value::Bool(true))
@@ -305,8 +317,7 @@ fn viewer_action(args: &[Value]) -> Value {
     let [Value::String(key), Value::Bool(shift)] = args else {
         return SharedString::default().into();
     };
-    // On some layouts Shift is part of typing the logical plus character.
-    let modifiers = if *shift && key.as_str() != "+" {
+    let modifiers = if *shift {
         Modifiers::SHIFT
     } else {
         Modifiers::empty()
@@ -318,7 +329,11 @@ fn viewer_action(args: &[Value]) -> Value {
 }
 
 /// Test the catalog's exact modifiers and logical keys.
-fn match_press(key: &str, modifiers: Modifiers) -> Option<&'static Shortcut> {
+fn match_press(key: &str, mut modifiers: Modifiers) -> Option<&'static Shortcut> {
+    // Match these logical characters whether Shift was needed to type them.
+    if matches!(key, "+" | "?") {
+        modifiers.remove(Modifiers::SHIFT);
+    }
     let key = key.parse().ok()?;
     let primary = if i_slint_core::is_apple_platform() {
         Modifiers::META

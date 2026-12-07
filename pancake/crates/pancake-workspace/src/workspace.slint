@@ -1263,6 +1263,7 @@ export component Workspace inherits Window {
     out property <bool> workspace-shortcuts-active: root.page == "workspace" && root.prompt == ""
         && !root.file-open && root.context-index < 0;
     out property <bool> preferences-open: preferences-popup.is-open;
+    private property <bool> shortcut-help-request;
     property <bool> sidebar-visible: false;
     property <bool> advanced-visible: false;
     private property <WorkspaceActions> actions: WorkspacePolicy.command-state(
@@ -1294,8 +1295,14 @@ export component Workspace inherits Window {
 
     public function open-preferences() {
         if !root.preferences-open {
+            root.shortcut-help-request = false;
             preferences-popup.show();
         }
+    }
+
+    public function open-shortcut-help() {
+        root.open-preferences();
+        root.shortcut-help-request = !root.shortcut-help-request;
     }
 
     public function close-preferences() {
@@ -2064,12 +2071,22 @@ export component Workspace inherits Window {
                 height: root.height;
                 forward-focus: preferences-theme;
                 focus-on-click: false;
+                private property <bool> shortcut-help-request: root.shortcut-help-request;
+
+                function scroll-to(offset: length) {
+                    let minimum = min(0px, preferences-scroll.visible-height - preferences-scroll.content-height);
+                    preferences-scroll.content-y = max(minimum, min(0px, offset));
+                }
+
+                changed shortcut-help-request => {
+                    self.scroll-to(-shortcut-help-heading.y);
+                    shortcut-help-heading.focus();
+                }
+
                 key-pressed(event) => {
                     let step = event.text == Key.PageDown ? -1 : event.text == Key.PageUp ? 1 : 0;
                     if step == 0 { return reject; }
-                    let minimum = min(0px, preferences-scroll.visible-height - preferences-scroll.content-height);
-                    preferences-scroll.content-y = max(minimum, min(0px,
-                        preferences-scroll.content-y + step * preferences-scroll.visible-height));
+                    self.scroll-to(preferences-scroll.content-y + step * preferences-scroll.visible-height);
                     accept
                 }
 
@@ -2165,7 +2182,25 @@ export component Workspace inherits Window {
                                 font-family: Desk.action-face;
                             }
                             Rule {}
-                            SectionLabel { text: "Keyboard shortcuts"; accessible-id: "settings.shortcuts"; }
+                            shortcut-help-heading := FocusScope {
+                                height: 24px;
+                                cross-axis-self-alignment: start;
+                                focus-on-click: false;
+                                focus-on-tab-navigation: false;
+                                accessible-role: groupbox;
+                                accessible-label: shortcut-help-title.text;
+                                accessible-id: "settings.shortcuts";
+                                shortcut-help-title := SectionLabel {
+                                    text: "Keyboard shortcuts";
+                                    accessible-role: none;
+                                }
+                                if shortcut-help-heading.has-focus: Rectangle {
+                                    y: parent.height - 1px;
+                                    height: 1px;
+                                    width: shortcut-help-title.preferred-width;
+                                    background: Desk.accent;
+                                }
+                            }
                             FlexboxLayout {
                                 spacing: 20px;
                                 cross-axis-alignment: start;
