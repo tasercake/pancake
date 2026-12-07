@@ -42,7 +42,7 @@ let comparisonReference, comparisonHoldKey = "";
 let sceneRequest, scoreRevision, stopping = "";
 let startingRun = false;
 let warmupTimer, warming = [];
-let catalogRevision = -1, lastDownload, rateTimeout, startingDownload = false;
+let catalogRevision = -1, catalogLoading = true, lastDownload, rateTimeout, startingDownload = false;
 let catalogProgress = { phase: "connecting" }, catalogNotice = null;
 let outputLoading = false;
 let runOptions = "", outputState = "", candidateState = "";
@@ -252,8 +252,11 @@ function restoreView(state) {
 function beginRestore() {
   const restore = restoringView;
   if (!restore || restore.started || !runsLoaded || !scenes.length) return;
-  restore.started = true;
   const { state } = restore;
+  const waitingForScene = state.scene && !scenes.some(item => item.id === state.scene);
+  const waitingForDataset = state.dataset && !scenes.some(item => item.dataset === state.dataset);
+  if (catalogLoading && (waitingForScene || waitingForDataset)) return;
+  restore.started = true;
   const dataset = $("dataset");
   dataset.value = state.dataset ?? "";
   if (dataset.selectedIndex < 0 || (dataset.value && !scenes.some(item => item.dataset === dataset.value))) {
@@ -1900,7 +1903,10 @@ async function stopRun() {
 }
 
 function applyCatalog(catalog) {
-  ratingAutosave.setReady(catalog.status === "ready" || Boolean(catalog.scenes?.length));
+  catalogLoading = catalog.status === "indexing";
+  const indexedScenes = catalog.scenes ?? [];
+  ratingAutosave.setReady(catalog.status === "ready" || indexedScenes.length > 0,
+    catalogLoading ? new Set(indexedScenes.map(item => item.id)) : null);
   if (catalog.revision === catalogRevision && catalog.image_version === imageVersion) return;
   const selectedScene = scene?.id;
   if (imageVersion && catalog.image_version !== imageVersion) {
@@ -1910,7 +1916,7 @@ function applyCatalog(catalog) {
   catalogRevision = catalog.revision;
   imageVersion = catalog.image_version;
   for (const tool of catalog.stackers) tools.set(tool.id, tool);
-  scenes = catalog.scenes ?? [];
+  scenes = indexedScenes;
   $("show-scenes").disabled = !scenes.length;
   $("scene-bar").hidden = !scenes.length;
   $("active-scene").hidden = $("scene-navigation").hidden = !scenes.length;
@@ -1925,8 +1931,10 @@ function applyCatalog(catalog) {
       .map(([id, name]) => new Option(name === id ? id : `${name} (${id})`, id)));
     dataset.value = selected ?? "";
     if (dataset.selectedIndex < 0) dataset.value = "";
-    if (restoringView) beginRestore();
-    else {
+    if (restoringView) {
+      beginRestore();
+      if (restoringView && !restoringView.started && runsLoaded) filterScenes(selectedScene);
+    } else {
       filterScenes(selectedScene);
       remember();
     }
@@ -1934,10 +1942,10 @@ function applyCatalog(catalog) {
     catalogNotice = ["Download a dataset to get started", "Scenes appear after their dataset has been downloaded and verified."];
   } else if (catalog.error) {
     catalogNotice = ["Could not open the scene catalog", catalog.error];
-  } else if (catalog.status !== "indexing") {
+  } else if (!catalogLoading) {
     catalogNotice = ["No scenes available", "The local datasets contain no usable scenes."];
   }
-  if (!scenes.length && restoringView && catalog.status !== "indexing") {
+  if (!scenes.length && restoringView && !catalogLoading) {
     restoringView = null;
     remember();
   }

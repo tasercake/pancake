@@ -28,7 +28,7 @@ from wsproto.events import AcceptConnection, Request, TextMessage
 from bokehforge.bench import main as bench
 from bokehforge.data import lazy
 from bokehforge.data._canonical import INFINIGEN_DISTANCES
-from bokehforge.review import _zerene, runs, scores
+from bokehforge.review import _zerene, catalog, runs, scores
 from bokehforge.scoring import SCORE_VERSION
 from bokehforge.review import server as review_server
 from bokehforge.review.server import Review, ReviewServer
@@ -110,7 +110,7 @@ class ReviewStream:
         return reply
 
 
-def open_review(root, store, *, reload_revision=None, datasets=("Demo",)):
+def open_review(root, store, *, reload_revision=None, datasets=("Demo",), expected_status="ready"):
     store.mkdir(exist_ok=True)
     config = root / "sources.json"
     config.write_text(json.dumps({"datasets": [{"id": dataset} for dataset in datasets]}))
@@ -124,7 +124,7 @@ def open_review(root, store, *, reload_revision=None, datasets=("Demo",)):
             catalog = next((event_payload(message)[1] for message in messages
                             if message[0] == "catalog"), None)
             if catalog is not None and catalog["status"] != "indexing":
-                assert catalog["status"] == "ready", catalog
+                assert catalog["status"] == expected_status, catalog
                 break
     return app
 
@@ -588,7 +588,14 @@ def test_review_image_caches_and_revalidates_without_decoding(tmp_path, monkeypa
     assert mime in {"image/png", "image/webp"}
     assert Image.open(BytesIO(original)).size == (8, 6)
 
-    warmed = open_review(root, store)
+    def unexpected_inventory(*_args):
+        raise AssertionError("A warm review should reuse its verified scene index")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lazy, "_native_inventory", unexpected_inventory)
+        warmed = open_review(root, store)
+    assert warmed.catalog.scene_ids == app.catalog.scene_ids
+    assert warmed.catalog.frame(first) == app.catalog.frame(first)
 
     def unexpected_decode(*_args):
         pytest.fail("A warm preview should not read the original")
@@ -622,6 +629,81 @@ def test_review_image_caches_and_revalidates_without_decoding(tmp_path, monkeypa
     write_scene(root, 0.5)
     changed = open_review(root, store)
     assert changed.image(query)[1] != original
+
+
+@pytest.mark.parametrize("change", ["cache", "manifest", "native"])
+def test_review_rebuilds_an_invalid_scene_index(tmp_path, monkeypatch, change):
+    root, store = tmp_path / "data", tmp_path / "review"
+    write_scene(root, 0.25)
+    cold = open_review(root, store)
+    scene_id = cold.catalog.scene_ids[0]
+    with monkeypatch.context() as patch:
+        inventory = lazy._native_inventory
+        scans = []
+
+        def record_scan(*args):
+            scans.append(args[1]["id"])
+            return inventory(*args)
+
+        patch.setattr(lazy, "_native_inventory", record_scan)
+        if change == "cache":
+            index_path, = (store / catalog.INDEX_DIRECTORY).glob("*.index")
+            index_path.write_bytes(index_path.read_bytes()[:-1])
+        elif change == "manifest":
+            manifest = root / "raw/Demo/download-manifest.json"
+            manifest.write_text(json.dumps({**json.loads(manifest.read_text()), "transfer": "srgb_assumed"}))
+        else:
+            native = root / "raw/Demo/other/frame0.tif"
+            content = native.read_bytes()
+            native.write_bytes(content[:-1] + bytes([content[-1] ^ 1]))
+
+        reopened = open_review(root, store, expected_status="error" if change == "native" else "ready")
+        assert scans == ["Demo"]
+    if change == "native":
+        assert "mismatched source SHA-256" in reopened.catalog_status["error"]
+        assert not reopened.scenes
+    elif change == "manifest":
+        assert reopened.catalog.scene(scene_id).metadata["recipe"]["transfer"] == "srgb_assumed"
+    else:
+        assert reopened.catalog.scene(scene_id) == cold.catalog.scene(scene_id)
+
+
+def test_review_opens_cached_scenes_while_another_dataset_is_verified(tmp_path, monkeypatch):
+    root, store = tmp_path / "data", tmp_path / "review"
+    write_scene(root, 0.25)
+    original = open_review(root, store)
+    write_scene(root, 0.5, dataset="Another")
+    config = original.args.config
+    config.write_text(json.dumps({"datasets": [{"id": "Another"}, {"id": "Demo"}]}))
+    verify = Event()
+    inventory = lazy._native_inventory
+
+    def pause_verification(raw, source, progress):
+        assert source["id"] == "Another"
+        progress("verifying")
+        assert verify.wait(8), "The review did not expose its cached scenes"
+        return inventory(raw, source, progress)
+
+    monkeypatch.setattr(lazy, "_native_inventory", pause_verification)
+    with ReviewServer(("127.0.0.1", 0)) as server:
+        server.app = Review(Namespace(**{**vars(original.args), "dataset": None}))
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            with ReviewStream(server.server_port) as events:
+                partial = events.expect("catalog", lambda data: bool(data.get("scenes")))
+                assert partial["status"] == "indexing"
+                assert partial["scenes"] == original.scenes
+                events.expect("catalog-progress", lambda data: data and data["phase"] == "verifying")
+                frame = partial["scenes"][0]["first_frame"]
+                assert server.app.image({"frame": frame, "size": "panel"})[1]
+                verify.set()
+                completed = events.expect("catalog", lambda data: data["status"] == "ready")
+                assert {scene["dataset"] for scene in completed["scenes"]} == {"Another", "Demo"}
+        finally:
+            verify.set()
+            server.shutdown()
+            worker.join()
 
 
 @pytest.mark.parametrize("valid_checksum", [True, False])
@@ -768,7 +850,7 @@ def test_review_downloads_missing_data_while_existing_scenes_remain_open(tmp_pat
                 assert request("/api/scene?scene=" + before["scenes"][0]["id"])[0] == 200
 
                 gate.set()
-                after = events.expect("catalog", lambda item: not item["missing"])
+                after = events.expect("catalog", lambda item: item["status"] == "ready" and not item["missing"])
                 finished = events.expect("download", lambda item: item["status"] == "complete")
                 assert set(after["datasets"]) == {"Demo", "New"}
                 assert after["revision"] > before["revision"]

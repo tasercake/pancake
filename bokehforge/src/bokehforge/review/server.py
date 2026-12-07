@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import suppress
+from functools import partial
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address
@@ -14,12 +15,9 @@ from threading import Lock, Thread
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 
-from .. import SceneCatalog
 from ..bench import has_benchmark_reference
-from ..data._canonical import RETIRED_LAYOUTS
-from ..data._config import DEFAULT_CONFIG, data_root, read_config
-from ..data._files import safe_path
-from ..data.layout import local_source
+from ..data._config import DEFAULT_CONFIG, data_root
+from .catalog import CachedIndex, local_sources, SceneIndex
 from .downloads import Downloads
 from .events import Events
 from .images import (
@@ -54,40 +52,6 @@ ALL_INTERFACES = "0.0.0.0"
 CLIENT_DISCONNECTS = (BrokenPipeError, ConnectionAbortedError, ConnectionResetError)
 
 
-def local_sources(args, progress):
-    config = args.config or DEFAULT_CONFIG
-    policies = {source["id"]: source for source in read_config(config)["datasets"]
-                if source.get("layout") not in RETIRED_LAYOUTS}
-    selected = set(args.dataset or policies)
-    if selected - policies.keys():
-        raise ValueError(f"Unknown dataset IDs: {sorted(selected - policies.keys())}")
-    locked = (json.loads(args.lock.read_text())["datasets"]
-              if args.lock is not None and args.lock.is_file() else [])
-    by_id = {source["id"]: source for source in locked}
-    present, missing = {}, {}
-    for dataset_id in sorted(selected):
-        policy = policies[dataset_id]
-        if policy.get("provider") == "disabled":
-            continue
-        progress("checking", dataset=dataset_id)
-        raw = safe_path(args.root / "raw", dataset_id)
-        path = raw / "download-manifest.json"
-        source = by_id.get(dataset_id, {}) if args.lock is not None else (
-            json.loads(path.read_text()) if path.is_file() else {})
-        if source.get("status") == "disabled":
-            continue
-        pins = policy if config == DEFAULT_CONFIG and args.lock is None else None
-        if local_source(args.root, dataset_id, snapshot=source, pins=pins):
-            present[dataset_id] = source.get("name") or policy.get("name") or dataset_id
-        elif policy.get("provider") == "generated":
-            if args.dataset:
-                raise FileNotFoundError(f"Dataset {dataset_id} is missing or incomplete in {args.root}. "
-                                        "Run 'bokehforge data generate' first.")
-        else:
-            missing[dataset_id] = policy.get("name") or dataset_id
-    return present, missing
-
-
 class CatalogPending(RuntimeError):
     pass
 
@@ -95,9 +59,7 @@ class CatalogPending(RuntimeError):
 class Review:
     def __init__(self, args, *, reload_revision=None):
         self.args = args
-        self.catalog = None
-        self.catalog_status = {"status": "indexing", "root": str(args.root), "revision": 0, "missing": {}}
-        self.scenes = []
+        self._catalog_state = (None, {"status": "indexing", "root": str(args.root), "revision": 0, "missing": {}})
         self.catalog_lock = Lock()
         self.jobs_lock = Lock()
         self.draining_jobs = False
@@ -122,6 +84,18 @@ class Review:
         self.events.publish("ratings", self.rating_state)
         self.events.publish("catalog", self.catalog_data)
         self.refresh_catalog()
+
+    @property
+    def catalog(self):
+        return self._catalog_state[0]
+
+    @property
+    def catalog_status(self):
+        return self._catalog_state[1]
+
+    @property
+    def scenes(self):
+        return self.catalog_status.get("scenes", [])
 
     def catalog_data(self):
         return {**self.catalog_status, "stackers": self.runs.tooling(), "image_version": self.image_version}
@@ -148,7 +122,6 @@ class Review:
             with self.catalog_lock:
                 self.refresh_requested = False
             self._load()
-            self.events.publish("catalog", self.catalog_data)
             with self.catalog_lock:
                 pending = self.refresh_requested
                 if not pending:
@@ -174,38 +147,70 @@ class Review:
                 "phase": phase, "dataset": dataset, "file": file, "completed": completed, "total": total,
             })
 
-        args = self.args
-        revision = self.catalog_status["revision"] + 1
-        summary = {"root": str(args.root), "revision": revision, "missing": {}}
         try:
             progress("discovering")
-            present, missing = local_sources(args, progress)
-            summary["missing"] = missing
-            if not present:
-                self.catalog = None
-                self.scenes = []
-                self.catalog_status = {**summary, "status": "missing" if missing else "empty"}
-                return
-            catalog = SceneCatalog(args.root, datasets=tuple(present), config=args.config, lock=args.lock,
-                                   progress=progress)
-            scenes = [catalog.scene(scene_id) for scene_id in catalog.scene_ids]
-            entries = [
-                {"id": scene.id, "name": scene.metadata["source_scene_id"],
-                 "dataset": scene.metadata["dataset_id"], "frames": len(scene.frame_ids),
-                 "first_frame": scene.frame_ids[0],
-                 "first_reference": next(iter(scene.reference_ids), None),
-                 "preview_frame": scene.frame_ids[len(scene.frame_ids) // 2]}
-                for scene in scenes
-            ]
-            self.catalog = catalog
-            self.scenes = entries
-            self.catalog_status = {**summary, "status": "ready" if entries else "empty",
-                                   "scenes": entries, "datasets": present}
+            present, missing, errors = local_sources(self.args, progress)
         except Exception as exc:
-            if self.catalog is None:
-                self.catalog_status = {**summary, "status": "error", "error": str(exc)}
-            else:
-                self.catalog_status = {**self.catalog_status, **summary, "error": str(exc)}
+            catalog, status = self._catalog_state
+            self._publish_catalog(catalog, {**status, "status": "ready" if self.scenes else "error",
+                                            "missing": {}, "error": str(exc)})
+            return
+
+        ready, pending = {}, {}
+        for dataset_id, source in present.items():
+            try:
+                index = CachedIndex(self.args.store, source)
+                catalog = index.load()
+                if catalog is None:
+                    pending[dataset_id] = index
+                else:
+                    ready[dataset_id] = catalog
+            except Exception as exc:
+                errors[dataset_id] = str(exc)
+
+        if ready and pending:
+            self._publish_indexes(ready, present, missing, errors, indexing=True)
+        for position, (dataset_id, index) in enumerate(pending.items(), 1):
+            try:
+                ready[dataset_id] = index.build(self.args, partial(progress, dataset=dataset_id))
+            except Exception as exc:
+                errors[dataset_id] = str(exc)
+                continue
+            if position < len(pending):
+                self._publish_indexes(ready, present, missing, errors, indexing=True)
+        self._publish_indexes(ready, present, missing, errors)
+
+    def _publish_indexes(self, indexes, sources, missing, errors, *, indexing=False):
+        catalog = SceneIndex.combine(indexes) if indexes else None
+        entries = []
+        if catalog is not None:
+            for scene_id in catalog.scene_ids:
+                scene = catalog.scene(scene_id)
+                entries.append({
+                    "id": scene.id, "name": scene.metadata["source_scene_id"],
+                    "dataset": scene.metadata["dataset_id"], "frames": len(scene.frame_ids),
+                    "first_frame": scene.frame_ids[0],
+                    "first_reference": next(iter(scene.reference_ids), None),
+                    "preview_frame": scene.frame_ids[len(scene.frame_ids) // 2],
+                })
+        if indexing:
+            status = "indexing"
+        elif entries:
+            status = "ready"
+        elif errors:
+            status = "error"
+        else:
+            status = "missing" if missing and not indexes else "empty"
+        summary = {"status": status, "missing": missing, "scenes": entries,
+                   "datasets": {dataset_id: sources[dataset_id].name for dataset_id in sorted(indexes)}}
+        if errors:
+            summary["error"] = "\n".join(f"{dataset_id}: {error}" for dataset_id, error in errors.items())
+        self._publish_catalog(catalog, summary)
+
+    def _publish_catalog(self, catalog, status):
+        summary = {**status, "root": str(self.args.root), "revision": self.catalog_status["revision"] + 1}
+        self._catalog_state = (catalog, summary)
+        self.events.publish("catalog", self.catalog_data)
 
     def download_status(self):
         catalog = self.catalog_status
@@ -222,9 +227,10 @@ class Review:
         return self.download_status()
 
     def require_catalog(self):
-        if self.catalog is None:
-            raise CatalogPending(self.catalog_status.get("error", "The scene catalog is unavailable"))
-        return self.catalog
+        catalog, status = self._catalog_state
+        if catalog is None:
+            raise CatalogPending(status.get("error", "The scene catalog is unavailable"))
+        return catalog
 
     def scene_details(self, scene_id, run_id):
         catalog = self.require_catalog()

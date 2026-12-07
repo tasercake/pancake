@@ -16,9 +16,10 @@ export class RatingAutosave {
     }
   }
 
-  setReady(ready) {
-    if (this.ready === ready) return;
+  setReady(ready, availableScenes = null) {
+    if (this.ready === ready && this.availableScenes === availableScenes) return;
     this.ready = ready;
+    this.availableScenes = availableScenes;
     this.pump();
     this.onChange();
   }
@@ -109,6 +110,7 @@ export class RatingAutosave {
     if (!this.ready || this.writing) return;
     let next, deadline = Infinity;
     for (const [key, draft] of this.pending) {
+      if (this.availableScenes && !this.availableScenes.has(JSON.parse(key)[1])) continue;
       const due = draft.sent ? 0 : draft.due;
       if (!draft.error && due < deadline) [next, deadline] = [key, due];
     }

@@ -22,7 +22,7 @@ When configured data is missing, select **Download dataset** in Stackroom. The m
 
 Open **Scenes** in the command bar to scroll through scene previews and filter by dataset. Select a scene, enter a scene number, or press Up and Down to switch scenes. Scroll the filmstrip horizontally or press Left and Right to scrub the source frames in focus order.
 
-While Stackroom opens the scene catalog, it reports the current step in the workspace. Checksum progress shows bytes read from the current file. Archive inspection and scene indexing show counts as the server processes them.
+Stackroom saves a verified scene index after opening a dataset. On later launches it reuses the index while the source files, dataset configuration, and loader match. You can browse indexed scenes while Stackroom verifies new or changed datasets. Checksum progress shows bytes read from the current file, and archive inspection and indexing show counts as they advance.
 
 Choose an **Evaluation** in the scene bar below the command bar, then select an output in the sidebar. The left pane follows your selection in **Sources**. Hover over a source or reference thumbnail to preview it in the left pane, or hover over a ready stacker button to preview its output in the right pane. Move away to return to the selected images. The available reference comes first, followed by the input frames. Use Left and Right to move through the strip. Hold the period key (`.`) to view the reference in the right pane, then release it to return to the stacker output. The scene bar indicates when ground truth is unavailable.
 
@@ -81,6 +81,7 @@ By default Stackroom writes to `artifacts/bokehforge-review/`. Use `--store` to 
 
 ```text
 ratings.sqlite3
+scene-index-v1/                                 # Verified scene indexes, rebuilt as needed
 previews-v2/                                    # Bounded display cache, rebuilt as needed
 tools/                                          # Automatically installed stackers
 runs/<evaluation-id>/
