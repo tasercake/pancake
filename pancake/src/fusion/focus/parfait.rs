@@ -44,6 +44,7 @@ impl Context {
         frame: &TensorHandle,
         local_radius: usize,
         first: bool,
+        source_index: u32,
     ) {
         let client = &state.client;
         let (groups, dim) = elementwise(client, shape.area);
@@ -87,6 +88,10 @@ impl Context {
             self.radius,
             false,
         );
+        let sources = state
+            .inspection
+            .as_ref()
+            .map(|inspect| inspect.records.clone().binding().into_buffer_arg());
         composite::launch(
             client,
             groups,
@@ -97,6 +102,8 @@ impl Context {
             state.energy.clone().into_arg(),
             state.scores.clone().into_arg(),
             state.image.clone().into_arg(),
+            sources.into(),
+            source_index,
             shape.width,
             shape.height,
             self.radius / 2,
@@ -342,6 +349,8 @@ fn composite(
     context: &Tensor<f32>,
     totals: &mut Tensor<f32>,
     output: &mut Tensor<f32>,
+    sources: ComptimeOption<Box<[u32]>>,
+    source_index: u32,
     width: usize,
     height: usize,
     distance: usize,
@@ -387,6 +396,18 @@ fn composite(
         strength * strength + floor * floor * quiet
     };
     let offset = pixel * 3;
+    #[comptime]
+    if let ComptimeOption::Some(mut records) = sources {
+        let best = pixel + local.len();
+        let mut replaces = true;
+        if first == 0 {
+            replaces = weight > f32::reinterpret(records[best]);
+        }
+        if replaces {
+            records[pixel] = source_index;
+            records[best] = u32::reinterpret(weight);
+        }
+    }
     if first != 0 {
         totals[pixel] = weight;
         for channel in 0..3 {

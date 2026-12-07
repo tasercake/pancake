@@ -4,6 +4,7 @@ use std::error::Error;
 use std::time::Duration;
 
 use pancake::config::{BitDepth, DevicePreference, JobSettings};
+use pancake::job::SourcePixel;
 use pancake_ui::{Accent, LiveMode};
 use serde::Deserialize;
 use slint::{Color, Image, ModelRc, SharedString, VecModel};
@@ -147,6 +148,64 @@ pub fn preview_for_source(window: &ComponentInstance, index: i32) -> UiResult<Va
     Ok(photo(Image::default(), 0, 0, -1, false))
 }
 
+/// Read the hovered canvas pixel. A negative pair clears the inspector.
+/// # Errors
+/// Returns a malformed coordinate.
+pub fn inspection_point(args: &[Value]) -> UiResult<Option<[usize; 2]>> {
+    if args == [Value::from(-1_i32), Value::from(-1_i32)] {
+        return Ok(None);
+    }
+    let [x, y] = args else {
+        return Err("Source inspection requires two canvas coordinates.".into());
+    };
+    Ok(Some([ordinal(Some(x))?, ordinal(Some(y))?]))
+}
+
+/// Show the contribution and original-space marker. Returns whether the frame changed.
+/// # Errors
+/// Returns an out-of-range frame or a workspace binding error.
+pub fn inspect_sample(
+    window: &ComponentInstance,
+    name: &str,
+    sample: SourcePixel,
+) -> UiResult<bool> {
+    let index = i32::try_from(sample.frame)?;
+    let changed = value::<i32>(window, "inspect-frame")? != index;
+    let number = sample.frame.saturating_add(1);
+    let caption = sample.weight.map_or_else(
+        || format!("Frame {number} · {name}"),
+        |weight| {
+            format!(
+                "Frame {number} · {:.1}% blend weight · {name}",
+                weight * 100.0
+            )
+        },
+    );
+    text(window, "inspect-caption", &caption)?;
+    let [x, y] = sample.position;
+    window.set_property("inspect-x", x.into())?;
+    window.set_property("inspect-y", y.into())?;
+    window.set_property("inspect-frame", index.into())?;
+    Ok(changed)
+}
+
+/// Clear the current source sample while keeping the user's chosen viewer mode.
+/// # Errors
+/// Returns a workspace binding error.
+pub fn clear_inspect_sample(window: &ComponentInstance) -> UiResult {
+    window.set_property("inspect-frame", (-1_i32).into())?;
+    window.set_property("inspect-preview", photo(Image::default(), 0, 0, -1, false))?;
+    Ok(())
+}
+
+/// Leave the inspector and release the displayed original.
+/// # Errors
+/// Returns a workspace binding error.
+pub(crate) fn close_inspection(window: &ComponentInstance) -> UiResult {
+    window.set_property("inspecting-source", false.into())?;
+    clear_inspect_sample(window)
+}
+
 /// Geometry shared by stacked, cropped, and original preview layers.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -166,6 +225,9 @@ pub struct Geometry {
     /// Retained depth data, when the method supports it.
     #[serde(default)]
     pub depth_bytes: u64,
+    /// Retained per-pixel source information.
+    #[serde(default)]
+    pub inspection_bytes: u64,
 }
 
 /// Show the result's placement, depth capability, and method across both builds.
@@ -177,6 +239,7 @@ pub fn result(
     method: &str,
     geometry: Geometry,
 ) -> UiResult {
+    close_inspection(window)?;
     window.set_property("preview-width", geometry.width.into())?;
     window.set_property("preview-height", geometry.height.into())?;
     window.set_property("preview-x", geometry.x.into())?;
@@ -191,6 +254,10 @@ pub fn result(
         (geometry.width != geometry.base_width || geometry.height != geometry.base_height).into(),
     )?;
     window.set_property("compare", false.into())?;
+    window.set_property(
+        "has-source-inspection",
+        (geometry.inspection_bytes > 0).into(),
+    )?;
     result_view(window, geometry.depth_bytes > 0)
 }
 
@@ -198,10 +265,12 @@ pub fn result(
 /// # Errors
 /// Returns an invalid binding.
 pub fn original(window: &ComponentInstance) -> UiResult {
+    close_inspection(window)?;
     text(window, "selected-result-method", "")?;
     window.set_property("selected-result", (-1_i32).into())?;
     window.set_property("result-cropped", false.into())?;
     window.set_property("compare", false.into())?;
+    window.set_property("has-source-inspection", false.into())?;
     result_view(window, false)
 }
 

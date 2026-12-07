@@ -72,7 +72,7 @@ struct Session {
     pointer: panel::PointerHandoff,
     /// Active result ordinal when the viewer displays a result.
     selected: Option<usize>,
-    /// Sum of retained full-precision RGB and preview depth bytes.
+    /// Sum of retained RGB, depth and source attribution bytes.
     retained_bytes: usize,
     /// Background renderer for the selected full-resolution result.
     wiggle: WiggleFrames,
@@ -220,6 +220,7 @@ impl Session {
             x: u32::try_from(crop.x())?,
             y: u32::try_from(crop.y())?,
             depth_bytes: u64::from(result.stack.depth().is_some()),
+            inspection_bytes: u64::try_from(result.stack.source_inspection_bytes())?,
         };
         self.filmstrip.clear_view(window)?;
         self.clear_effect();
@@ -286,6 +287,7 @@ impl Session {
     fn retain(&mut self, result: StackResult) -> UiResult<usize> {
         let bytes = size_of_val(result.image().samples())
             .checked_add(result.depth().map_or(0, DepthMap::retained_bytes))
+            .and_then(|bytes| bytes.checked_add(result.source_inspection_bytes()))
             .ok_or("Retained result size overflowed.")?;
         let retained = self
             .retained_bytes
@@ -614,6 +616,7 @@ pub fn configure(
 ) -> UiResult {
     let previews = Cache::for_runtime(options.prepared_wgpu.as_ref());
     options.preview_depth = true;
+    options.inspect_source = true;
     let mut session = Session {
         sources: Sources::default(),
         worker: stack_worker(window, options)?,
@@ -669,6 +672,7 @@ pub fn configure(
         ("cancel", cancel),
         ("export-save", save),
         ("compare-preview", compare_preview),
+        ("inspect-pixel", inspect_pixel),
         ("close-request", close),
         ("preview-sponsor", preview_sponsor),
         ("dismiss-sponsor", dismiss_sponsor),
@@ -859,6 +863,19 @@ fn resize_previews(session: &mut Session, window: &ComponentInstance) -> UiResul
             )?
         {
             configure_comparison(window, session.comparison(index)?)?;
+        }
+        if value::<bool>(window, "inspecting-source")? {
+            let frame: i32 = value(window, "inspect-frame")?;
+            if let Ok(source) = usize::try_from(frame)
+                && let Some(path) = session
+                    .results
+                    .get(index)
+                    .and_then(|entry| entry.stack.sources().get(source))
+            {
+                session
+                    .filmstrip
+                    .inspect(i32::try_from(index)?, Some((frame, path)))?;
+            }
         }
     }
     Ok(())
@@ -1213,6 +1230,42 @@ fn compare_preview(session: &mut Session, window: &ComponentInstance, _: &[Value
     }
     configure_comparison(window, comparison)?;
     window.set_property("compare", true.into())?;
+    Ok(())
+}
+
+/// Resolve one canvas pixel and decode its original only when the winning frame changes.
+/// # Errors
+/// Returns an invalid coordinate, source ordinal, or workspace binding.
+fn inspect_pixel(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
+    let point = view::inspection_point(args)?;
+    let Some(index) = session.selected else {
+        return view::clear_inspect_sample(window);
+    };
+    let result = session.results.get(index).ok_or("No result is selected.")?;
+    let inspected = if value::<bool>(window, "inspecting-source")? {
+        point.and_then(|point| result.stack.source_at(point))
+    } else {
+        None
+    };
+    let Some(sample) = inspected else {
+        session.filmstrip.inspect(i32::try_from(index)?, None)?;
+        return view::clear_inspect_sample(window);
+    };
+    let path = result
+        .stack
+        .sources()
+        .get(sample.frame)
+        .ok_or("The source frame is unavailable.")?;
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    if view::inspect_sample(window, &name, sample)? {
+        session.filmstrip.inspect(
+            i32::try_from(index)?,
+            Some((i32::try_from(sample.frame)?, path)),
+        )?;
+    }
     Ok(())
 }
 

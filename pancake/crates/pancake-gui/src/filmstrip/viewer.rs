@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
-use slint::{ComponentHandle as _, Weak};
+use slint::{ComponentHandle as _, Image, Weak};
 use slint_interpreter::{ComponentInstance, Value};
 
 use crate::preview::{ImageKey, Preview, PreviewRaster, Recent, viewport};
@@ -83,6 +83,18 @@ impl SourceViewer {
         Ok(())
     }
 
+    /// Request an original from a retained result's immutable source list.
+    /// # Errors
+    /// Returns a preview queue error.
+    pub(super) fn inspect(
+        &self,
+        result: i32,
+        frame: Option<(i32, &Path)>,
+        size: [u32; 2],
+    ) -> Result<(), &'static str> {
+        self.0.submit(Target::Inspect(result), frame, size)
+    }
+
     /// Requeue both active previews at the new size without changing selection.
     /// # Errors
     /// Returns a workspace binding or preview queue error.
@@ -141,6 +153,7 @@ impl SourceViewer {
     pub(super) fn clear(&self, window: &ComponentInstance) -> Result<(), Box<dyn Error>> {
         self.hover(window, -1, &[], [0; 2])?;
         self.0.submit(Target::Selected, None, [0; 2])?;
+        self.0.submit(Target::Inspect(-1), None, [0; 2])?;
         self.0.warm(VecDeque::new())?;
         window.set_property("selected-source", (-1_i32).into())?;
         window.set_property("source-preview", Preview::default().into_source())?;
@@ -165,18 +178,22 @@ impl Drop for SourceViewer {
     }
 }
 
-/// The two independent intents, with committed selection scheduled first.
+/// Independent preview intents, with committed selection scheduled first.
 #[derive(Clone, Copy, Debug)]
 enum Target {
     /// A frame chosen by click or keyboard.
     Selected,
     /// The most recent mouse preview.
     Hover,
+    /// Original used by the current retained result, identified by result ordinal.
+    Inspect(i32),
 }
 
 /// One source and the catalog revision that gave its ordinal meaning.
 #[derive(Debug)]
 struct Request {
+    /// View that requested these pixels.
+    target: Target,
     /// Source ordinal in the current workspace.
     index: i32,
     /// Absolute path recorded when the request was submitted.
@@ -194,6 +211,8 @@ struct Pending {
     selected: Option<Request>,
     /// Newest transient preview, if any.
     hover: Option<Request>,
+    /// Latest focus attribution preview, if any.
+    inspect: Option<Request>,
     /// Up to two neighbors to predecode when there is no interactive request.
     neighbors: VecDeque<(PathBuf, [u32; 2])>,
     /// Drop the cache before reading more sources.
@@ -240,6 +259,7 @@ impl Mailbox {
         let request = frame
             .filter(|_| !viewport.contains(&0))
             .map(|(index, path)| Request {
+                target,
                 index,
                 path: path.to_path_buf(),
                 revision: self.revision.load(Ordering::Acquire),
@@ -248,6 +268,7 @@ impl Mailbox {
         match target {
             Target::Selected => state.selected = request,
             Target::Hover => state.hover = request,
+            Target::Inspect(_) => state.inspect = request,
         }
         drop(state);
         if frame.is_some() {
@@ -282,6 +303,7 @@ impl Mailbox {
         let _previous = self.revision.fetch_add(1, Ordering::AcqRel);
         state.selected = None;
         state.hover = None;
+        state.inspect = None;
         state.neighbors.clear();
         state.reset = true;
         drop(state);
@@ -299,6 +321,7 @@ impl Mailbox {
                     && !state.reset
                     && state.selected.is_none()
                     && state.hover.is_none()
+                    && state.inspect.is_none()
                     && state.neighbors.is_empty()
             })
             .ok()?;
@@ -310,6 +333,7 @@ impl Mailbox {
             state
                 .selected
                 .take()
+                .or_else(|| state.inspect.take())
                 .or_else(|| state.hover.take())
                 .map(Work::Preview)
                 .or_else(|| {
@@ -362,7 +386,7 @@ fn decode_requests(mailbox: &Arc<Mailbox>, window: &Weak<ComponentInstance>) {
         if window
             .upgrade_in_event_loop(move |window| {
                 if request.revision == delivery.revision.load(Ordering::Acquire)
-                    && let Err(error) = publish(&window, request.index, preview)
+                    && let Err(error) = publish(&window, &request, preview)
                 {
                     show_error(&window, &error.to_string());
                 }
@@ -386,9 +410,29 @@ fn showing(window: &ComponentInstance, property: &str, index: i32) -> bool {
 /// Returns the committed frame's decode error or a workspace binding error.
 fn publish(
     window: &ComponentInstance,
-    index: i32,
+    request: &Request,
     preview: Result<PreviewRaster, String>,
 ) -> Result<(), Box<dyn Error>> {
+    let index = request.index;
+    if let Target::Inspect(result) = request.target {
+        if window.get_property("inspecting-source")? == true.into()
+            && showing(window, "selected-result", result)
+            && showing(window, "inspect-frame", index)
+        {
+            match preview {
+                Ok(raster) if raster.covers(viewport(window)?) => {
+                    window
+                        .set_property("inspect-preview", raster.into_preview().with_index(index))?;
+                }
+                Ok(_) => {}
+                Err(_) => window.set_property(
+                    "inspect-preview",
+                    pancake_workspace::presentation::photo(Image::default(), 0, 0, index, true),
+                )?,
+            }
+        }
+        return Ok(());
+    }
     let (property, raster) = if showing(window, "selected-source", index) {
         window.set_property("source-preview-failed", preview.is_err().into())?;
         ("source-preview", preview?)

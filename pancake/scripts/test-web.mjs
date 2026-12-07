@@ -259,7 +259,7 @@ test("Slint keeps the import, stack, and export commands inside a narrow browser
     assert.deepEqual(failures, []);
 });
 
-test("the packaged worker qualifies a software WebGPU adapter", { timeout: 40_000 }, async (t) => {
+test("the packaged worker qualifies software WebGPU and reports source provenance", { timeout: 40_000 }, async (t) => {
     const { evaluate } = await openBrowser(t, undefined, [
         "--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader",
         "--enable-unsafe-swiftshader", "--use-angle=swiftshader",
@@ -270,18 +270,47 @@ test("the packaged worker qualifies a software WebGPU adapter", { timeout: 40_00
             if (!adapter?.info.isFallbackAdapter) throw new Error("Chromium must expose software WebGPU.");
             const worker = new Worker("./worker.js", { type: "module" });
             try {
-                return await new Promise((resolve, reject) => {
-                    worker.onmessage = ({ data }) => {
-                        if (data.type === "ready" || data.type === "unavailable") resolve(data);
-                    };
+                const wait = (...types) => new Promise((resolve, reject) => {
+                    worker.onmessage = ({ data }) => { if (types.includes(data.type)) resolve(data); };
                     worker.onerror = ({ message }) => reject(new Error(message));
                 });
+                const ready = await wait("ready", "unavailable");
+                if (ready.type !== "ready") throw new Error(ready.message);
+                const frame = async (name, stripes) => {
+                    const canvas = new OffscreenCanvas(32, 16);
+                    const context = canvas.getContext("2d");
+                    context.fillStyle = "black";
+                    context.fillRect(0, 0, 32, 16);
+                    if (stripes) {
+                        context.fillStyle = "white";
+                        for (let x = 0; x < 32; x += 2) context.fillRect(x, 0, 1, 16);
+                    }
+                    return new File([await canvas.convertToBlob()], name, { type: "image/png" });
+                };
+                const first = await frame("first.png", false);
+                const point = [16, 8];
+                const samples = [];
+                for (const [id, method] of [[1, "parfait"], [2, "depth_map"]]) {
+                    const result = wait("result", "stack-error");
+                    worker.postMessage({ type: "stack", id, settings: { method },
+                        files: [first, await frame("second.png", method === "depth_map")] });
+                    const computed = await result;
+                    if (computed.type !== "result") throw new Error(computed.message);
+                    const inspected = wait("inspected-pixel");
+                    worker.postMessage({ type: "inspect-pixel", result: id, point });
+                    samples.push({ bytes: computed.geometry.inspectionBytes, sample: (await inspected).sample });
+                }
+                return samples;
             } finally {
                 worker.terminate();
             }
         })()
     `);
-    assert.equal(result.type, "ready", result.message);
+    assert.equal(result[0].bytes, 2048);
+    assert.equal(result[0].sample.frame, 0);
+    assert.deepEqual(result[0].sample.position, [16, 8]);
+    assert.ok(Math.abs(result[0].sample.weight - 0.5) < 0.00002);
+    assert.deepEqual(result[1], { bytes: 2048, sample: { frame: 1, position: [16, 8], weight: null } });
 });
 
 test("the Slint workspace imports, stacks, compares, and exports on a hardware WebGPU adapter", { timeout: 120_000 }, async (t) => {
@@ -794,6 +823,52 @@ test("Compare waits for original pixels and retains the stack while switching vi
             return [waiting, details("viewer").has_image, details("viewer").result_method];
         })()
     `), [false, true, "parfait"]);
+    assert.deepEqual(failures, []);
+});
+
+test("Inspect source follows the latest hover and previews the original behind the retained result", { timeout: 40_000 }, async (t) => {
+    const { page, evaluate, failures } = await openFixture(t);
+    const [x, y] = await evaluate(`
+        (async () => {
+            await loadSamples();
+            const id = await stack();
+            reply({ type: "result", id, ...await samplePixels(), geometry: { ...geometry, inspectionBytes: 98304 } });
+            await statusIs("Stack complete");
+            await activate("mode.inspect-source");
+            await until(() => control("viewer.inspected-source"));
+            const viewer = control("viewer").getBoundingClientRect();
+            return [viewer.x + viewer.width / 2, viewer.y + viewer.height / 2];
+        })()
+    `);
+    const hover = (x, y) => page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none" });
+    await hover(x, y);
+    await evaluate(`until(() => last("inspect-pixel"))`);
+    await hover(x + 12, y);
+    await hover(x + 24, y);
+    const result = await evaluate(`
+        (async () => {
+            const first = last("inspect-pixel");
+            const requestsBeforeReply = requests.filter(r => r.type === "inspect-pixel").length;
+            reply({ ...first, type: "inspected-pixel", sample: { frame: 0, position: [0, 0], weight: 0.75 } });
+            await until(() => last("inspect-pixel") !== first);
+            const current = last("inspect-pixel");
+            reply({ ...current, type: "inspected-pixel", sample: { frame: 1, position: [70, 57], weight: 0.68 } });
+            await until(() => last("preview")?.target === "inspect");
+            const original = last("preview");
+            await renderOriginal(original);
+            await until(() => control("viewer.inspected-source").getAttribute("aria-label").includes("68.0%"));
+            return [requestsBeforeReply, current.point[0] - first.point[0], original.file.name,
+                control("viewer.inspected-source").getAttribute("aria-label"),
+                requests.filter(r => r.type === "preview" && r.target === "inspect").length];
+        })()
+    `);
+    assert.equal(result[0], 1);
+    assert.equal(result[1], 24);
+    assert.match(result[2], /focus-(near|far)\.png/u);
+    assert.equal(result[3], `Frame 2 · 68.0% blend weight · ${result[2]}`);
+    assert.equal(result[4], 1);
+    await evaluate(`activate("mode.compare")`);
+    await evaluate(`until(() => !control("viewer.inspected-source"))`);
     assert.deepEqual(failures, []);
 });
 

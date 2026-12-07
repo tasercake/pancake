@@ -103,6 +103,12 @@ self.addEventListener("message", ({ data }) => {
         case "result-preview":
             deliver(data);
             break;
+        case "inspect-pixel": {
+            const { result, point } = data;
+            const sample = JSON.parse(retained.get(result)?.source_at(...point) ?? "null");
+            postMessage({ type: "inspected-pixel", result, point, sample });
+            break;
+        }
         case "result-effect":
             renderEffect(data);
             break;
@@ -165,7 +171,7 @@ function sendLatestPreview(request) {
 
 function decodeNextPreview() {
     if (active || previewing) return;
-    const request = previews.get("source") || previews.get("hover")
+    const request = previews.get("source") || previews.get("inspect") || previews.get("hover")
         || thumbnails.values().next().value || nearby.values().next().value;
     if (!request) return;
     if (request.type === "preview") {
@@ -221,7 +227,7 @@ async function stack({ id, files, settings }) {
         // Commit ownership only after the stack fits and its preview is ready.
         try {
             const geometry = JSON.parse(image.geometry());
-            const size = geometry.width * geometry.height * 12 + geometry.depthBytes;
+            const size = geometry.width * geometry.height * 12 + geometry.depthBytes + geometry.inspectionBytes;
             checkRetention(size);
             sendRaster({ type: "result", id, geometry, viewport, total: files.length }, image.preview_raster(...viewport));
             retained.set(id, image);

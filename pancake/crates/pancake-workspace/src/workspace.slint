@@ -17,7 +17,7 @@ component Rule inherits Rectangle {
     background: Desk.divider;
 }
 
-enum Glyph { none, folder, list, compare, export, chevron, heart }
+enum Glyph { none, folder, list, compare, inspect, export, chevron, heart }
 
 component IconLine inherits Path {
     width: 16px;
@@ -40,6 +40,7 @@ component ToolIcon inherits Rectangle {
     if root.glyph == Glyph.folder: IconLine { stroke: root.ink; commands: Desk.icon-folder; }
     if root.glyph == Glyph.list: IconLine { stroke: root.ink; commands: Desk.icon-list; }
     if root.glyph == Glyph.compare: IconLine { stroke: root.ink; commands: Desk.icon-compare; }
+    if root.glyph == Glyph.inspect: IconLine { stroke: root.ink; commands: Desk.icon-inspect; }
     if root.glyph == Glyph.export: IconLine { stroke: root.ink; commands: Desk.icon-export; }
     if root.glyph == Glyph.chevron: IconLine { stroke: root.ink; commands: Desk.icon-chevron; }
     // GitHub Octicons heart-16. See ../licenses/octicons.txt.
@@ -490,6 +491,11 @@ struct PreviewViewport {
     height: int,
 }
 
+struct CanvasPixel {
+    x: int,
+    y: int,
+}
+
 struct WorkspaceActions {
     edit: bool,
     start: bool,
@@ -853,6 +859,82 @@ component SourceStrip inherits Rectangle {
     }
 }
 
+// The source is fitted in its own pane. The marker uses original pixel centers.
+component InspectedSource inherits Rectangle {
+    in property <SourcePhoto> photo;
+    in property <int> frame: -1;
+    in property <string> caption;
+    in property <float> source-x;
+    in property <float> source-y;
+    private property <bool> ready: root.frame >= 0 && root.photo.index == root.frame && root.photo.width > 0;
+
+    background: Desk.matte;
+    accessible-role: groupbox;
+    accessible-id: "viewer.inspected-source";
+    accessible-label: root.frame >= 0 ? root.caption : "Source inspector";
+
+    VerticalLayout {
+        Rectangle {
+            height: 28px;
+            background: Desk.pane;
+            DeskText {
+                x: 10px;
+                width: parent.width - 20px;
+                height: parent.height;
+                overflow: elide;
+                text: root.frame >= 0 ? root.caption : "Source";
+                accessible-role: none;
+            }
+        }
+        Rule {}
+        Rectangle {
+            clip: true;
+            vertical-stretch: 1;
+            property <float> zoom: WorkspacePolicy.fit(self.width / 1px, self.height / 1px,
+                root.photo.width, root.photo.height, 1phx / 1px, 1phx / 1px);
+            property <length> photo-width: root.photo.width * self.zoom * 1px;
+            property <length> photo-height: root.photo.height * self.zoom * 1px;
+            property <length> photo-x: (self.width - self.photo-width) / 2;
+            property <length> photo-y: (self.height - self.photo-height) / 2;
+            if root.ready: Image {
+                x: parent.photo-x;
+                y: parent.photo-y;
+                width: parent.photo-width;
+                height: parent.photo-height;
+                image-fit: fill;
+                source: root.photo.picture;
+                accessible-role: none;
+            }
+            if root.ready: Rectangle {
+                x: parent.photo-x + (clamp(root.source-x, 0, root.photo.width - 1) + 0.5) * parent.zoom * 1px - self.width / 2;
+                y: parent.photo-y + (clamp(root.source-y, 0, root.photo.height - 1) + 0.5) * parent.zoom * 1px - self.height / 2;
+                width: 15px;
+                height: 15px;
+                Rectangle {
+                    y: 6px; width: 15px; height: 3px; background: Desk.keyline;
+                    Rectangle { y: 1px; width: parent.width; height: 1px; background: #ffffff; }
+                }
+                Rectangle {
+                    x: 6px; width: 3px; height: 15px; background: Desk.keyline;
+                    Rectangle { x: 1px; width: 1px; height: parent.height; background: #ffffff; }
+                }
+            }
+            if !root.ready: Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.frame < 0 ? "Hover over the stack"
+                    : root.photo.index == root.frame && root.photo.failed
+                    ? "Source preview unavailable" : SharedUi.text-loading-source;
+                font-family: Desk.action-face;
+                color: #c2c2c2;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
 // Read-only native state and rendered geometry share the same bindings.
 component ViewCanvas inherits Rectangle {
     in property <bool> shortcuts-enabled: true;
@@ -873,9 +955,11 @@ component ViewCanvas inherits Rectangle {
     in property <int> comparison-width;
     in property <int> comparison-height;
     in property <bool> compare;
+    in property <bool> inspect;
     in property <bool> cropped;
     in property <string> result-method: "";
     callback next-source(int);
+    callback inspect-pixel(int, int);
 
     property <length> physical-pixel: 1phx;
     out property <float> actual-scale: root.physical-pixel / 1px;
@@ -906,6 +990,16 @@ component ViewCanvas inherits Rectangle {
     property <float> split: SharedUi.split-start;
     property <length> picture-x: root.width / 2 - root.center-x * root.zoom * 1px;
     property <length> picture-y: root.height / 2 - root.center-y * root.zoom * 1px;
+    private property <float> mouse-column: (gestures.mouse-x - root.picture-x) / (root.zoom * 1px);
+    private property <float> mouse-row: (gestures.mouse-y - root.picture-y) / (root.zoom * 1px);
+    private property <bool> over-stack: root.inspect && root.has-image && gestures.has-hover
+        && gestures.mouse-x >= 0px && gestures.mouse-x < root.width
+        && gestures.mouse-y >= 0px && gestures.mouse-y < root.height
+        && root.mouse-column >= root.image-x && root.mouse-column < root.image-x + root.image-width
+        && root.mouse-row >= root.image-y && root.mouse-row < root.image-y + root.image-height;
+    private property <CanvasPixel> inspected-pixel: root.over-stack
+        ? { x: floor(root.mouse-column), y: floor(root.mouse-row) } : { x: -1, y: -1 };
+    changed inspected-pixel => { root.inspect-pixel(root.inspected-pixel.x, root.inspected-pixel.y); }
 
     clip: true;
     background: Desk.matte;
@@ -1185,12 +1279,19 @@ export component Workspace inherits Window {
     in property <string> selected-result-method;
     in property <int> selected-result: -1;
     in property <bool> has-result-depth;
+    in property <bool> has-source-inspection;
+    in-out property <bool> inspecting-source;
+    in-out property <int> inspect-frame: -1;
+    in property <string> inspect-caption;
+    in property <float> inspect-x;
+    in property <float> inspect-y;
+    in property <SourcePhoto> inspect-preview;
     in property <int> result-view: 0;
     out property <PreviewViewport> preview-viewport;
     in-out property <float> wiggle-magnitude: SharedUi.wiggle-magnitude;
     in-out property <float> wiggle-speed: SharedUi.wiggle-speed;
     in-out property <float> wiggle-pivot: SharedUi.wiggle-pivot;
-    out property <bool> result-controls-visible: root.actions.result-views && !root.compare && !root.showing-hover;
+    out property <bool> result-controls-visible: root.actions.result-views && !root.compare && !root.inspecting-source && !root.showing-hover;
     private property <int> wiggle-frame: root.result-controls-visible && root.result-view == 2
         ? floor(mod(animation-tick(), 3600s) / (SharedUi.wiggle-interval-ms * 1ms)) : -1;
     changed wiggle-frame => { if root.wiggle-frame >= 0 { root.render-wiggle(); } }
@@ -1198,7 +1299,7 @@ export component Workspace inherits Window {
     private property <SourcePhoto> selected-photo:
         PreviewQuality.covers(root.source-preview.picture, root.source-preview.width, root.source-preview.height, root.preview-viewport)
             ? root.source-preview : root.empty-photo;
-    private property <bool> showing-hover: root.live-mode == "" && root.hovered-source >= 0
+    private property <bool> showing-hover: root.live-mode == "" && !root.inspecting-source && root.hovered-source >= 0
         && root.hover-preview.index >= 0
         && PreviewQuality.covers(root.hover-preview.picture, root.hover-preview.width, root.hover-preview.height, root.preview-viewport);
     private property <bool> showing-live: (root.live-mode == "follow" || root.live-mode == "hold")
@@ -1224,6 +1325,7 @@ export component Workspace inherits Window {
     callback resize-preview();
     callback select-source(int, bool, bool);
     callback hover-source(int);
+    callback inspect-pixel(int, int);
     callback select-result(int);
     callback stack-updated();
     callback live-view-action();
@@ -1323,8 +1425,21 @@ export component Workspace inherits Window {
 
     function toggle-comparison() {
         if root.actions.compare {
+            root.inspecting-source = false;
             if root.compare { root.compare = false; }
             else { root.compare-preview(); }
+        }
+    }
+
+    function toggle-source-inspection() {
+        if root.actions.result-views && root.has-source-inspection {
+            if root.inspecting-source {
+                root.inspecting-source = false;
+            } else {
+                root.compare = false;
+                if root.result-view != 0 { root.select-result-view(0); }
+                root.inspecting-source = true;
+            }
         }
     }
 
@@ -1342,6 +1457,12 @@ export component Workspace inherits Window {
     }
 
     changed preview-viewport => { root.resize-preview(); }
+    changed inspecting-source => {
+        if !root.inspecting-source {
+            root.inspect-frame = -1;
+            root.inspect-pixel(-1, -1);
+        }
+    }
 
     function change-source(step: int, shift: bool, toggle: bool) {
         let index = WorkspacePolicy.source-step(root.selected-source, step, root.frames.length);
@@ -1438,6 +1559,17 @@ export component Workspace inherits Window {
                         accessible-id: "mode.compare";
                         enabled: root.actions.compare;
                         clicked => { root.toggle-comparison(); }
+                    }
+                    ViewCommand {
+                        text: root.compact ? "" : SharedUi.text-inspect-source;
+                        accessible-label: SharedUi.text-inspect-source;
+                        flat: true;
+                        glyph: Glyph.inspect;
+                        checkable: true;
+                        checked: root.inspecting-source;
+                        accessible-id: "mode.inspect-source";
+                        enabled: root.actions.result-views && root.has-source-inspection;
+                        clicked => { root.toggle-source-inspection(); }
                     }
                     ViewCommand {
                         text: SharedUi.text-export;
@@ -1678,7 +1810,7 @@ export component Workspace inherits Window {
                     Rectangle {
                         vertical-stretch: 1;
                         canvas := ViewCanvas {
-                            width: parent.width;
+                            width: root.inspecting-source ? (parent.width - 1px) / 2 : parent.width;
                             height: parent.height;
                             shortcuts-enabled: root.workspace-shortcuts-active;
                             init => { root.preview-viewport = self.viewport; }
@@ -1699,11 +1831,29 @@ export component Workspace inherits Window {
                             comparison-width: root.comparison-width;
                             comparison-height: root.comparison-height;
                             compare: root.compare && !root.showing-hover && root.live-mode == "";
+                            inspect: root.inspecting-source;
                             cropped: root.result-cropped && !root.showing-hover && !root.showing-live;
                             selected-source: root.showing-live ? -1 : root.selected-source;
                             result-method: root.selected-result-method;
                             next-source(step) => { root.change-source(step, false, false); }
                             toggle-comparison => { root.toggle-comparison(); }
+                            inspect-pixel(x, y) => { root.inspect-pixel(x, y); }
+                        }
+                        if root.inspecting-source: Rectangle {
+                            x: canvas.width;
+                            width: 1px;
+                            height: parent.height;
+                            background: Desk.divider;
+                        }
+                        if root.inspecting-source: InspectedSource {
+                            x: canvas.width + 1px;
+                            width: parent.width - self.x;
+                            height: parent.height;
+                            photo: root.inspect-preview;
+                            frame: root.inspect-frame;
+                            caption: root.inspect-caption;
+                            source-x: root.inspect-x;
+                            source-y: root.inspect-y;
                         }
                         if root.result-controls-visible: ResultViews {
                             x: max(0px, parent.width - self.width - 12px);

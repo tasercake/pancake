@@ -37,6 +37,13 @@ it loops. **Pivot depth** sets the depth the camera keeps centered. A pivot of
 preview estimates newly exposed background from visible parts of the photo.
 **Export** saves the fused photo.
 
+For a selected **Parfait** or **Depth map** stack, click **Inspect source**
+beside **Compare**. Hover over the stack on the left to see the original
+frame and corresponding point on the right. Parfait shows the frame with
+the largest blend weight and its percentage. Depth map shows the exact
+frame selected by fusion. The inspector is available when the full-size
+frame map fits in the stack's working memory budget.
+
 ## Browse sources and adjust the workspace
 
 The filmstrip shows source frames in processing order. Hover over a thumbnail

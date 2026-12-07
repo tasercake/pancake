@@ -26,8 +26,8 @@ struct Generation {
     method: String,
     /// Display name of the selected method.
     label: SharedString,
-    /// Local file handles in processing order.
-    originals: Vec<u32>,
+    /// Immutable original metadata in processing order.
+    originals: Vec<Source>,
 }
 
 /// A stack whose linear pixels and source geometry remain in the worker.
@@ -199,7 +199,7 @@ impl Jobs {
             self.show_result(window, host, finished)?;
         }
         let id = self.request_id()?;
-        let originals: Vec<_> = sources.iter().map(|source| source.id).collect();
+        let files: Vec<_> = sources.iter().map(|source| source.id).collect();
         let previous = if let Some(index) = Self::selection(window, "selected-result")? {
             PreviousView::Result(index)
         } else {
@@ -210,7 +210,7 @@ impl Jobs {
         send(
             host,
             &json!({
-                "type": "stack", "id": id, "files": originals,
+                "type": "stack", "id": id, "files": files,
                 "settings": {
                     "method": method.id, "alignment": alignment.id, "auto_crop": settings.auto_crop,
                     "kernel_size": settings.kernel_size, "pyramid_levels": settings.pyramid_levels,
@@ -222,7 +222,7 @@ impl Jobs {
             id,
             method: method.id.clone(),
             label: method.label.as_str().into(),
-            originals,
+            originals: sources.to_vec(),
         });
         self.live = Some(LiveView::begin(window, previous, settings)?);
         view::job_status(
@@ -570,8 +570,31 @@ impl Jobs {
         let index = Self::selection(window, "selected-result")?.ok_or("No result is selected.")?;
         self.results
             .get(index)
-            .and_then(|entry| entry.generation.originals.first().copied())
+            .and_then(|entry| entry.generation.originals.first().map(|source| source.id))
             .ok_or_else(|| "The comparison original is unavailable.".into())
+    }
+
+    /// Get the active inspector's worker-owned result.
+    /// # Errors
+    /// Returns invalid mode or selected result bindings.
+    pub(super) fn inspection_result(&self, window: &ComponentInstance) -> UiResult<Option<u32>> {
+        if !value::<bool>(window, "inspecting-source")? {
+            return Ok(None);
+        }
+        Ok(Self::selection(window, "selected-result")?
+            .and_then(|index| self.results.get(index))
+            .filter(|result| result.geometry.inspection_bytes > 0)
+            .map(|result| result.generation.id))
+    }
+
+    /// Resolve an attribution using the original order of the completed run.
+    pub(super) fn inspection_source(&self, result: u32, frame: usize) -> Option<&Source> {
+        self.results
+            .iter()
+            .find(|entry| entry.generation.id == result)?
+            .generation
+            .originals
+            .get(frame)
     }
 
     /// Compare original and stacked pixels, resetting any diagnostic view.
@@ -714,13 +737,19 @@ impl Jobs {
         let index = Self::selection(window, "selected-result")?.ok_or("No result is selected.")?;
         let id = self.request_id()?;
         let entry = self.results.get(index).ok_or("Result no longer exists.")?;
+        let originals: Vec<_> = entry
+            .generation
+            .originals
+            .iter()
+            .map(|source| source.id)
+            .collect();
         send(
             host,
             &json!({
                 "type": "export", "id": id, "result": entry.generation.id, "extension": format.id,
                 "depth": if depth == BitDepth::Sixteen { "16" } else { "8" },
                 "name": format!("pancake.{}", format.extension),
-                "originals": entry.generation.originals,
+                "originals": originals,
             }),
         )?;
         self.publication = Some((id, index));
@@ -773,7 +802,7 @@ impl Jobs {
             .iter()
             .map(|entry| &entry.generation)
             .chain(self.active.iter())
-            .flat_map(|generation| generation.originals.iter().copied())
+            .flat_map(|generation| generation.originals.iter().map(|source| source.id))
     }
 
     /// Clear jobs and previews without allowing stale worker replies to change the view.

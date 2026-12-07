@@ -25,6 +25,9 @@ fewer samples than the original are shown in Fit until the full result is ready.
    Pancake requests a download and keeps the result protected until you choose
    to discard it.
 
+With a **Parfait** or **Depth map** result selected, **Inspect source** opens
+the same hover-driven source viewer as the desktop app. [Inspect a stack](desktop.md#inspect-result-depth-and-motion).
+
 Hover over a thumbnail for a temporary preview, or click to keep that frame
 in the viewer. Each thumbnail's hit area extends to the midpoint of the
 padding beside it. The viewer returns to the previous image 100 ms after you

@@ -76,6 +76,7 @@ impl LiveView {
         settings: JobSettings,
     ) -> UiResult<Self> {
         presentation::live_mode(window, Some(LiveMode::Follow))?;
+        presentation::close_inspection(window)?;
         window.set_property("compare", false.into())?;
         text(
             window,

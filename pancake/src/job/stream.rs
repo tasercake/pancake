@@ -38,6 +38,8 @@ pub(super) struct Resources {
     pub(super) bytes: usize,
     /// Whether to retain a bounded relative depth result.
     pub(super) preview_depth: bool,
+    /// Whether the caller wants true frame attribution.
+    pub(super) inspect_source: bool,
 }
 
 /// Send completed counters and sample a bounded composite when it can be shown.
@@ -116,6 +118,8 @@ struct Plan {
     registration_bytes: usize,
     /// Full logical budget after active accumulators have been released.
     working_bytes: usize,
+    /// Provenance is collected for a pass over the original frames.
+    inspect_source: bool,
 }
 
 impl Plan {
@@ -171,6 +175,7 @@ impl Plan {
         } else {
             fusion_bytes
         };
+        let inspect_source = resources.inspect_source && slabs.len() == 1;
         Ok(Self {
             canvas,
             slabs,
@@ -180,6 +185,7 @@ impl Plan {
             accumulator_bytes,
             registration_bytes,
             working_bytes: bytes,
+            inspect_source,
         })
     }
 }
@@ -220,13 +226,13 @@ impl Accumulator {
             Method::WeightedAverage => FocusMethod::WeightedAverage,
             Method::DepthMap => FocusMethod::DepthMap,
         };
-        FocusAccumulator::new(
+        FocusAccumulator::for_job(
             device,
-            plan.canvas.width(),
-            plan.canvas.height(),
+            [plan.canvas.width(), plan.canvas.height()],
             focus,
             u32::try_from(plan.kernel_size).map_err(|error| error.to_string())?,
             plan.accumulator_bytes,
+            plan.inspect_source,
         )
         .map(|focus| Self::Focus(Box::new(focus)))
     }
@@ -262,10 +268,13 @@ impl Accumulator {
     /// # Errors
     ///
     /// Returns numerical or device completion errors.
-    async fn finish(self) -> Result<Vec<f32>, String> {
+    async fn finish(self) -> Result<(Vec<f32>, Option<Vec<u32>>), String> {
         match self {
             Self::Focus(accumulator) => (*accumulator).finish_async().await,
-            Self::Advanced(accumulator) => (*accumulator).finish_async().await,
+            Self::Advanced(accumulator) => (*accumulator)
+                .finish_async()
+                .await
+                .map(|samples| (samples, None)),
         }
     }
 
@@ -408,6 +417,8 @@ pub(super) struct Product {
     pub(super) image: RgbImage,
     /// Optional preview depth extracted in the original registered canvas.
     pub(super) depth: Option<DepthMap>,
+    /// Optional packed source information in the original registered canvas.
+    pub(super) source_codes: Option<Vec<u32>>,
     /// Canvas shared by all normalized images.
     pub(super) canvas: Bounds,
     /// Bounds of the retained result within the original canvas.
@@ -497,21 +508,21 @@ pub(super) async fn process(
         control
             .checkpoint_at_async(stage, Some(group_activity))
             .await?;
-        let result = accumulator.finish().await?;
+        let fused = accumulator.finish().await?;
         if let Some(accumulator) = &mut final_accumulator {
             control.checkpoint_async(Stage::Fuse).await?;
-            accumulator.add_frame(result, None).await?;
+            accumulator.add_frame(fused.0, None).await?;
             updates
                 .capture(accumulator, plan.canvas, control.snapshot()?)
                 .await;
         } else {
-            single_slab_result = Some(result);
+            single_slab_result = Some(fused);
         }
     }
     control
         .checkpoint_at_async(Stage::Finalize, Some(Activity::default()))
         .await?;
-    let samples = if let Some(accumulator) = final_accumulator {
+    let (samples, source_codes) = if let Some(accumulator) = final_accumulator {
         accumulator.finish().await?
     } else {
         single_slab_result.ok_or("stack produced no fusion result")?
@@ -524,7 +535,7 @@ pub(super) async fn process(
         device,
         &plan,
         originals.alignment.into_transforms(),
-        samples,
+        (samples, source_codes),
         depth,
         settings,
         control,
@@ -553,7 +564,7 @@ async fn finish(
     device: &cubecl::Device,
     plan: &Plan,
     transforms: Vec<SourceMap>,
-    mut samples: Vec<f32>,
+    (mut samples, source_codes): (Vec<f32>, Option<Vec<u32>>),
     depth: Option<DepthMap>,
     settings: &JobSettings,
     control: &JobControl,
@@ -593,6 +604,7 @@ async fn finish(
     Ok(Product {
         image,
         depth,
+        source_codes,
         canvas,
         crop,
         safe_crop: valid,

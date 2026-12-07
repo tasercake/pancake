@@ -56,6 +56,8 @@ pub struct Options {
     pub prepared_wgpu: Option<SelectedRuntime>,
     /// Estimate relative depth for graphical result inspection.
     pub preview_depth: bool,
+    /// Retain frame attribution for supported single-pass focus stacks within the budget.
+    pub inspect_source: bool,
     /// Optional case-owned JSON Lines diagnostics destination.
     pub events_path: Option<PathBuf>,
 }
@@ -69,6 +71,7 @@ impl Default for Options {
             runtime: None,
             prepared_wgpu: None,
             preview_depth: false,
+            inspect_source: false,
             events_path: None,
         }
     }
@@ -106,6 +109,8 @@ pub struct StackResult {
     image: RgbImage,
     /// Optional display-sized focus depth in full canvas coordinates.
     depth: Option<crate::result_view::DepthMap>,
+    /// One packed original index and optional blend weight per untrimmed canvas pixel.
+    source_codes: Option<Vec<u32>>,
     /// Ordered original sources and validated settings for this result.
     #[cfg(not(target_family = "wasm"))]
     config: JobConfig,
@@ -128,6 +133,17 @@ pub struct StackResult {
     warnings: Vec<String>,
 }
 
+/// An original's contribution to one pixel in a completed focus stack.
+#[derive(Clone, Copy, Debug)]
+pub struct SourcePixel {
+    /// Zero-based original frame index in the order used to compute the stack.
+    pub frame: usize,
+    /// Position in the original raster, in pixel-center coordinates before border clamping.
+    pub position: [f32; 2],
+    /// Largest normalized Parfait blend weight. Depth map copies the whole sample.
+    pub weight: Option<f32>,
+}
+
 impl StackResult {
     /// Read the immutable full-precision result.
     #[must_use]
@@ -139,6 +155,38 @@ impl StackResult {
     #[must_use]
     pub const fn depth(&self) -> Option<&crate::result_view::DepthMap> {
         self.depth.as_ref()
+    }
+
+    /// Retained storage for source inspection, or zero when it is unavailable.
+    #[must_use]
+    pub fn source_inspection_bytes(&self) -> usize {
+        self.source_codes
+            .as_ref()
+            .map_or(0, |codes| size_of_val(codes.as_slice()))
+    }
+
+    /// Inspect the winner at a pixel on the untrimmed first-frame canvas.
+    ///
+    /// Parfait returns the largest contribution, and Depth map returns its selected
+    /// original. Ties keep the earlier frame. Other stacks may have no attribution.
+    #[must_use]
+    pub fn source_at(&self, [x, y]: [usize; 2]) -> Option<SourcePixel> {
+        let codes = self.source_codes.as_ref()?;
+        if x >= self.canvas.width() || y >= self.canvas.height() {
+            return None;
+        }
+        let address = y.checked_mul(self.canvas.width())?.checked_add(x)?;
+        let [frame_lo, frame_hi, weight_lo, weight_hi] = codes.get(address)?.to_le_bytes();
+        let frame = usize::from(u16::from_le_bytes([frame_lo, frame_hi]));
+        let transform = self.source_transform(frame)?;
+        let [column, row] = [x, y].map(|axis| u16::try_from(axis).map(f32::from).ok());
+        let weight = (self.settings().method == crate::config::Method::Parfait)
+            .then(|| f32::from(u16::from_le_bytes([weight_lo, weight_hi])) / f32::from(u16::MAX));
+        Some(SourcePixel {
+            frame,
+            position: transform.point(column?, row?),
+            weight,
+        })
     }
 
     /// Read the ordered originals used in the job.
@@ -392,6 +440,7 @@ fn execute(
             stream::Resources {
                 bytes: options.working_bytes,
                 preview_depth: options.preview_depth,
+                inspect_source: options.inspect_source,
             },
             control,
             stream::Updates::new(progress, preview),
@@ -429,6 +478,7 @@ fn execute(
     Ok(StackResult {
         image: product.image,
         depth: product.depth,
+        source_codes: product.source_codes,
         config,
         canvas: product.canvas,
         crop: product.crop,

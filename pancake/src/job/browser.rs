@@ -109,7 +109,7 @@ async fn execute(
         };
         control.checkpoint_at_async(Stage::Decode, Some(Activity { frame: Some(0), slab: None })).await?;
         let first = (frames.load)(0).await?.into_rgb()?;
-        let resources = stream::Resources { bytes: WORKING_BYTES, preview_depth: true };
+        let resources = stream::Resources { bytes: WORKING_BYTES, preview_depth: true, inspect_source: true };
         let product = stream::process(settings, &mut frames, first, runtime, resources, control, updates).await?;
         runtime.synchronize_async().await.map_err(|error| error.to_string())?;
         control.checkpoint_async(Stage::Finalize).await?;
@@ -117,6 +117,7 @@ async fn execute(
         Ok(StackResult {
             image: product.image,
             depth: product.depth,
+            source_codes: product.source_codes,
             settings: *settings,
             canvas: product.canvas,
             crop: product.crop,

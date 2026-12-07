@@ -317,6 +317,91 @@ fn comparison_clips_source_to_left_of_split() -> Result<(), Box<dyn Error>> {
     run_offscreen_test(exercise_comparison)
 }
 
+/// Inspect source shows two complete views and reports cropped canvas coordinates.
+/// # Errors
+/// Returns a rendering, input dispatch, or coordinate error.
+#[test]
+fn source_inspector_tracks_hover_in_the_left_image() -> Result<(), Box<dyn Error>> {
+    run_offscreen_test(|| exercise_viewer(observe_source_inspection))
+}
+
+/// Move the pointer across the rendered result, the source pane, and the matte.
+/// # Errors
+/// Returns a workspace binding error or incorrect layout/hover behavior.
+fn observe_source_inspection(
+    workspace: &ComponentInstance,
+    adapter: &MinimalSoftwareWindow,
+) -> Result<(), Box<dyn Error>> {
+    let outside = [-1_i32, -1_i32];
+    let last = Rc::new(Cell::new(outside));
+    let received = Rc::clone(&last);
+    workspace.set_callback("inspect-pixel", move |args| {
+        if let [x, y] = args
+            && let (Ok(x), Ok(y)) = (i32::try_from(x.clone()), i32::try_from(y.clone()))
+        {
+            received.set([x, y]);
+        }
+        Value::Void
+    })?;
+    workspace.set_property("preview", solid(RESULT).into())?;
+    workspace.set_property("preview-width", 192_i32.into())?;
+    workspace.set_property("preview-height", 40_i32.into())?;
+    workspace.set_property("preview-x", 20_i32.into())?;
+    workspace.set_property("preview-y", 10_i32.into())?;
+    workspace.set_property("base-width", 232_i32.into())?;
+    workspace.set_property("base-height", 60_i32.into())?;
+    workspace.set_property("selected-result", 0_i32.into())?;
+    workspace.set_property("has-source-inspection", true.into())?;
+    workspace.set_property("inspecting-source", true.into())?;
+    workspace.set_property("inspect-frame", 1_i32.into())?;
+    workspace.set_property(
+        "inspect-preview",
+        pancake_workspace::presentation::photo(solid(SOURCE), 192, 40, 1, false),
+    )?;
+    let pixels = render(adapter)?;
+    let result = pixels
+        .iter()
+        .position(|&pixel| pixel == RESULT)
+        .ok_or("Left image is missing.")?;
+    let source = pixels
+        .iter()
+        .position(|&pixel| pixel == SOURCE)
+        .ok_or("Right image is missing.")?;
+    let result_left = result % WIDTH;
+    let source_left = source % WIDTH;
+    if result_left.saturating_add(192) > source_left {
+        return Err(
+            format!("Stack and source begin at x = {result_left} and {source_left}.").into(),
+        );
+    }
+    let move_to = |x: usize, y: usize| -> Result<(), Box<dyn Error>> {
+        let position = LogicalPosition::new(
+            f32::from(u16::try_from(x)?) + 0.25,
+            f32::from(u16::try_from(y)?) + 0.5,
+        );
+        let _moved = workspace
+            .window()
+            .dispatch_event_with_result(WindowEvent::PointerMoved { position })?;
+        slint::platform::update_timers_and_animations();
+        Ok(())
+    };
+    move_to(
+        result_left.saturating_add(41),
+        (result / WIDTH).saturating_add(9),
+    )?;
+    if last.get() != [61_i32, 19_i32] {
+        return Err(format!("Hover missed the crop offset: {:?}.", last.get()).into());
+    }
+    move_to(
+        source_left.saturating_add(25),
+        (source / WIDTH).saturating_add(9),
+    )?;
+    if last.get() != outside {
+        return Err("Hovering the source pane still inspected the stack.".into());
+    }
+    Ok(())
+}
+
 /// Show the comparison workspace, check its pixels, and verify its release.
 /// # Errors
 /// Returns a window, input dispatch, or framebuffer observation error.

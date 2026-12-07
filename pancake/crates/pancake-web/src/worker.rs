@@ -216,8 +216,23 @@ impl BrowserImage {
             "baseWidth": canvas.width(), "baseHeight": canvas.height(),
             "x": crop.x(), "y": crop.y(),
             "depthBytes": self.result.depth().map_or(0, DepthMap::retained_bytes),
+            "inspectionBytes": self.result.source_inspection_bytes(),
         })
         .to_string()
+    }
+
+    /// Read one retained attribution without transferring a full-resolution map.
+    #[must_use]
+    pub fn source_at(&self, x: usize, y: usize) -> String {
+        self.result.source_at([x, y]).map_or_else(
+            || "null".into(),
+            |sample| {
+                serde_json::json!({
+                    "frame": sample.frame, "position": sample.position, "weight": sample.weight,
+                })
+                .to_string()
+            },
+        )
     }
 
     /// Prepare transferable color and depth for the separate animation worker.

@@ -109,7 +109,7 @@ impl Affine {
     }
 
     /// Apply the map to one x/y point.
-    const fn point(self, column: f32, row: f32) -> [f32; 2] {
+    pub(crate) const fn point(self, column: f32, row: f32) -> [f32; 2] {
         let [[a, b, horizontal_offset], [c, d, vertical_offset]] = self.rows;
         [
             a.mul_add(column, b.mul_add(row, horizontal_offset)),

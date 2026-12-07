@@ -123,6 +123,111 @@ fn depth_preview_is_optional_and_independent_of_rgb_fusion() -> Result<(), Strin
     )
 }
 
+/// The inspector reports the actual fusion decision without changing output bits.
+///
+/// # Errors
+/// Returns a setup, computation or source-attribution contract error.
+#[test]
+fn source_inspection_tracks_parfait_weights_and_depth_winners() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let width = 32;
+    let height = 16;
+    let first = directory.path().join("frame-a.png");
+    let second = directory.path().join("frame-b.png");
+    let flat = vec![[0.0; 3]; width * height].into_flattened();
+    let textured = (0..height)
+        .flat_map(|_| (0..width).map(|x| [if x % 2 == 0 { 1.0 } else { 0.5 }; 3]))
+        .collect::<Vec<_>>()
+        .into_flattened();
+    for (path, samples) in [(&first, flat), (&second, textured)] {
+        export(
+            path,
+            &RgbImage::new(width, height, samples)?,
+            BitDepth::Sixteen,
+            95,
+            &[],
+        )?;
+    }
+    let run_stack = |paths: &[PathBuf], method, options: &Options| {
+        let settings = JobSettings {
+            device: DevicePreference::Cpu,
+            method,
+            ..JobSettings::default()
+        };
+        run(JobConfig::new(paths, None, settings)?, options, |_| {})
+            .map_err(|error| error.to_string())
+    };
+    let paths = [first.clone(), second];
+    let xy = [16, 8];
+    let baseline = Options::default();
+    let inspection = Options {
+        inspect_source: true,
+        ..Options::default()
+    };
+    for method in [Method::Parfait, Method::DepthMap] {
+        let reference = run_stack(&paths, method, &baseline)?;
+        let stack = run_stack(&paths, method, &inspection)?;
+        let sample = stack.source_at(xy).ok_or("Source inspection is missing.")?;
+        require(
+            reference.source_at(xy).is_none()
+                && reference
+                    .image()
+                    .samples()
+                    .iter()
+                    .map(|value| value.to_bits())
+                    .eq(stack.image().samples().iter().map(|value| value.to_bits()))
+                && sample.frame == 1
+                && sample.position.map(f32::to_bits) == [16.0_f32.to_bits(), 8.0_f32.to_bits()]
+                && stack.source_at([width, 0]).is_none()
+                && stack.source_at([0, height]).is_none(),
+            "Inspection changed output bits or reported the wrong frame or position.",
+        )?;
+        let red = *stack
+            .image()
+            .samples()
+            .get((8 * width + 16) * 3)
+            .ok_or("Missing output pixel.")?;
+        require(
+            if method == Method::Parfait {
+                // The two registered red values are 0 and 1, so the result is the second frame's weight.
+                sample
+                    .weight
+                    .is_some_and(|weight| (weight - red).abs() < 0.000_02)
+            } else {
+                sample.weight.is_none() && (red - 1.0).abs() < f32::EPSILON
+            },
+            "The reported blend weight or exact frame does not match the fused pixel.",
+        )?;
+    }
+    let bounded = run_stack(
+        &paths,
+        Method::Parfait,
+        &Options {
+            working_bytes: 52_000,
+            ..inspection.clone()
+        },
+    )?;
+    require(
+        bounded.source_inspection_bytes() == 0 && bounded.source_at(xy).is_none(),
+        "Attribution must stay within the fusion budget while the stack still completes.",
+    )?;
+    let identical = directory.path().join("frame-c.png");
+    let _copied = std::fs::copy(&first, &identical).map_err(|error| error.to_string())?;
+    let tie = [first, identical];
+    for method in [Method::Parfait, Method::DepthMap] {
+        let stack = run_stack(&tie, method, &inspection)?;
+        let sample = stack.source_at(xy).ok_or("Missing tied source.")?;
+        require(
+            sample.frame == 0
+                && sample
+                    .weight
+                    .is_none_or(|weight| (weight - 0.5).abs() < 0.000_02),
+            "Equal focus evidence did not keep the earlier frame.",
+        )?;
+    }
+    Ok(())
+}
+
 /// A completed weighted stack preserves identity, publishes and then logs.
 ///
 /// # Errors

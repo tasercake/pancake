@@ -19,14 +19,17 @@ pub(super) enum Target {
     Hover,
     /// First original under a computed result's split.
     Compare,
+    /// The actual original behind the current cursor, keyed by its file handle.
+    Inspect(u32),
 }
 
 impl Target {
-    /// One worker queue for selection and comparison, and one for hover.
+    /// Coalesce repeated demands independently of other viewer modes.
     const fn queue(self) -> &'static str {
         match self {
             Self::Hover => "hover",
             Self::Selected | Self::Compare => "source",
+            Self::Inspect(_) => "inspect",
         }
     }
 }

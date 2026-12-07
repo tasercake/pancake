@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use js_sys::Function;
 use pancake::config::order_sources;
+use pancake::job::SourcePixel;
 use pancake_ui::{Accent, confirmation, neighboring_sources, thumbnail_band};
 use serde::Deserialize;
 use serde_json::json;
@@ -33,6 +34,26 @@ struct Source {
     name: String,
     /// Relative path used by the shared capture-order algorithm.
     path: PathBuf,
+}
+
+/// Identity shared by a single worker lookup and its reply.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+struct InspectionRequest {
+    /// Worker result generation.
+    result: u32,
+    /// Pixel in the untrimmed first-frame canvas.
+    point: [usize; 2],
+}
+
+/// Frame attribution returned from the numerical worker.
+#[derive(Clone, Copy, Deserialize)]
+struct InspectedPixel {
+    /// Zero-based position in the result's original source list.
+    frame: usize,
+    /// Pixel-center position in that original.
+    position: [f32; 2],
+    /// Normalized weight for Parfait, or an exact frame for Depth map.
+    weight: Option<f32>,
 }
 
 /// An action that would clear the current workspace.
@@ -107,6 +128,14 @@ enum Event {
         /// Diagnostic supplied by the adapter.
         message: String,
     },
+    /// Source lookup from the worker retaining the full-size map.
+    InspectedPixel {
+        /// Result and coordinate that were looked up.
+        #[serde(flatten)]
+        request: InspectionRequest,
+        /// No sample if the result is no longer available.
+        sample: Option<InspectedPixel>,
+    },
     /// The persisted number of stacks made this prompt due.
     ShowSponsor,
     /// Failure in a local platform operation outside file selection.
@@ -136,6 +165,12 @@ pub(super) struct Session {
     selection: Selection,
     /// Independent selected and hovered viewer requests.
     previews: Previews,
+    /// Latest pointer position, superseding unsent worker requests.
+    inspect_latest: Option<InspectionRequest>,
+    /// At most one lookup message awaiting a reply.
+    inspect_pending: Option<InspectionRequest>,
+    /// File behind the current inspection preview request.
+    inspect_file: Option<u32>,
     /// Transfer of job checkpoints, retained result metadata, and exports.
     jobs: Jobs,
     /// User confirmation before disposing of unsaved results.
@@ -210,6 +245,7 @@ impl Session {
             s.select_result(w, ordinal(args.first())?)
         }),
         ("compare-preview", Self::compare),
+        ("inspect-pixel", Self::inspect_pixel),
         ("select-result-view", |s, w, args| {
             s.jobs.select_effect(w, &s.host, ordinal(args.first())?)
         }),
@@ -255,6 +291,9 @@ impl Session {
             band: 0..0,
             selection: Selection::new(window)?,
             previews: Previews::default(),
+            inspect_latest: None,
+            inspect_pending: None,
+            inspect_file: None,
             jobs: Jobs::default(),
             pending: None,
             replacing: false,
@@ -337,15 +376,28 @@ impl Session {
                     self.paint(window, target, picture)?;
                 }
             }
-            Event::PreviewError { id, message } => {
-                if let Some(target) = self.previews.failed(id)
-                    && target != Target::Hover
-                {
-                    if target == Target::Selected {
-                        window.set_property("source-preview-failed", true.into())?;
-                    }
+            Event::PreviewError { id, message } => match self.previews.failed(id) {
+                Some(Target::Selected) => {
+                    window.set_property("source-preview-failed", true.into())?;
                     text(window, "error-message", &message)?;
                 }
+                Some(Target::Compare) if !value::<bool>(window, "inspecting-source")? => {
+                    text(window, "error-message", &message)?;
+                }
+                Some(Target::Inspect(file))
+                    if self.inspect_file == Some(file)
+                        && value::<bool>(window, "inspecting-source")? =>
+                {
+                    let frame = value(window, "inspect-frame")?;
+                    window.set_property(
+                        "inspect-preview",
+                        photo(Image::default(), 0, 0, frame, true),
+                    )?;
+                }
+                _ => {}
+            },
+            Event::InspectedPixel { request, sample } => {
+                self.receive_inspection(window, request, sample)?;
             }
             Event::ShowSponsor => {
                 window.set_property("sponsor-available", true.into())?;
@@ -709,6 +761,11 @@ impl Session {
         if value::<bool>(window, "compare")? {
             self.compare(window, &[])?;
         }
+        if value::<bool>(window, "inspecting-source")?
+            && let Some(file) = self.inspect_file
+        {
+            self.preview(window, Target::Inspect(file), file)?;
+        }
         self.jobs.resize(window, &self.host)
     }
 
@@ -744,13 +801,23 @@ impl Session {
                 "hover-preview",
                 picture.into_value(value(window, "hovered-source")?),
             )?,
-            Target::Compare => {
+            Target::Compare if !value::<bool>(window, "inspecting-source")? => {
                 self.jobs.begin_compare(window, &self.host)?;
                 window.set_property("comparison-preview", picture.image.into())?;
                 window.set_property("comparison-width", picture.width.into())?;
                 window.set_property("comparison-height", picture.height.into())?;
                 window.set_property("compare", true.into())?;
             }
+            Target::Inspect(file)
+                if self.inspect_file == Some(file)
+                    && value::<bool>(window, "inspecting-source")? =>
+            {
+                window.set_property(
+                    "inspect-preview",
+                    picture.into_value(value(window, "inspect-frame")?),
+                )?;
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -762,6 +829,97 @@ impl Session {
         let file = self.jobs.compare_file(window)?;
         self.clear_hover(window)?;
         self.preview(window, Target::Compare, file)
+    }
+
+    /// Coalesce pointer events to one current lookup and one in-flight message.
+    /// # Errors
+    /// Returns a malformed coordinate, binding error, or browser dispatch failure.
+    fn inspect_pixel(&mut self, window: &ComponentInstance, args: &[Value]) -> UiResult {
+        self.inspect_latest = self
+            .jobs
+            .inspection_result(window)?
+            .zip(view::inspection_point(args)?)
+            .map(|(result, point)| InspectionRequest { result, point });
+        if self.inspect_latest.is_none() {
+            return self.clear_inspection(window);
+        }
+        self.dispatch_inspection()
+    }
+
+    /// Let the worker read one map entry when the previous reply has settled.
+    /// # Errors
+    /// Returns a browser dispatch failure.
+    fn dispatch_inspection(&mut self) -> UiResult {
+        if self.inspect_pending.is_none()
+            && let Some(request) = self.inspect_latest
+        {
+            send(
+                &self.host,
+                &json!({
+                    "type": "inspect-pixel", "result": request.result, "point": request.point,
+                }),
+            )?;
+            self.inspect_pending = Some(request);
+        }
+        Ok(())
+    }
+
+    /// Route an accepted result to the same bounded preview cache used by Compare.
+    /// # Errors
+    /// Returns an invalid original, workspace binding, or browser dispatch failure.
+    fn receive_inspection(
+        &mut self,
+        window: &ComponentInstance,
+        request: InspectionRequest,
+        sample: Option<InspectedPixel>,
+    ) -> UiResult {
+        if self.inspect_pending != Some(request) {
+            return Ok(());
+        }
+        self.inspect_pending = None;
+        if self.inspect_latest != Some(request) {
+            return self.dispatch_inspection();
+        }
+        if self.jobs.inspection_result(window)? != Some(request.result) {
+            return Ok(());
+        }
+        let Some(InspectedPixel {
+            frame,
+            position,
+            weight,
+        }) = sample
+        else {
+            return self.clear_inspection(window);
+        };
+        let original = self
+            .jobs
+            .inspection_source(request.result, frame)
+            .ok_or("The source frame is unavailable.")?;
+        let file = original.id;
+        if view::inspect_sample(
+            window,
+            &original.name,
+            SourcePixel {
+                frame,
+                position,
+                weight,
+            },
+        )? {
+            self.inspect_file = Some(file);
+            self.preview(window, Target::Inspect(file), file)?;
+        }
+        Ok(())
+    }
+
+    /// Clear the visible source and revoke any queued raster after leaving the image.
+    /// # Errors
+    /// Returns a binding or worker dispatch failure.
+    fn clear_inspection(&mut self, window: &ComponentInstance) -> UiResult {
+        if let Some(file) = self.inspect_file.take() {
+            self.previews
+                .drop_target(&self.host, Target::Inspect(file))?;
+        }
+        view::clear_inspect_sample(window)
     }
 
     /// Restore a retained result and any live inspection caption.
