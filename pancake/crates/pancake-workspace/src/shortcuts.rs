@@ -309,7 +309,15 @@ pub fn pressed(
         }
         Scope::Viewer => false,
     };
-    available && (repeat || window.invoke(shortcut.action, &[]).is_ok())
+    if !available || repeat {
+        return available;
+    }
+    let invoked = window.invoke(shortcut.action, &[]).is_ok();
+    if invoked && shortcut.scope == Scope::ShortcutHelp {
+        // The scroll runs in Slint's change handler, which needs a frame even in idle Settings.
+        window.window().request_redraw();
+    }
+    invoked
 }
 
 /// Resolve a key delivered to the image viewer's own focus scope.

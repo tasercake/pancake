@@ -1263,7 +1263,7 @@ export component Workspace inherits Window {
     out property <bool> workspace-shortcuts-active: root.page == "workspace" && root.prompt == ""
         && !root.file-open && root.context-index < 0;
     out property <bool> preferences-open: preferences-popup.is-open;
-    private property <bool> shortcut-help-request;
+    private property <int> shortcut-help-request;
     property <bool> sidebar-visible: false;
     property <bool> advanced-visible: false;
     private property <WorkspaceActions> actions: WorkspacePolicy.command-state(
@@ -1295,14 +1295,14 @@ export component Workspace inherits Window {
 
     public function open-preferences() {
         if !root.preferences-open {
-            root.shortcut-help-request = false;
+            root.shortcut-help-request = 0;
             preferences-popup.show();
         }
     }
 
     public function open-shortcut-help() {
         root.open-preferences();
-        root.shortcut-help-request = !root.shortcut-help-request;
+        root.shortcut-help-request += 1;
     }
 
     public function close-preferences() {
@@ -2071,7 +2071,7 @@ export component Workspace inherits Window {
                 height: root.height;
                 forward-focus: preferences-theme;
                 focus-on-click: false;
-                private property <bool> shortcut-help-request: root.shortcut-help-request;
+                private property <int> shortcut-help-request: root.shortcut-help-request;
 
                 function scroll-to(offset: length) {
                     let minimum = min(0px, preferences-scroll.visible-height - preferences-scroll.content-height);

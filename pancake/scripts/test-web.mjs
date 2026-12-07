@@ -618,7 +618,8 @@ test("Question mark jumps to keyboard shortcuts and Escape restores the previous
     assert.equal(await evaluate('control("settings.shortcut.open-shortcut-help.keys").textContent'), "?");
 
     await pressKey(page, "PageUp", "PageUp", 33);
-    await evaluate('until(() => control("settings.theme")?.getBoundingClientRect().top > 0)');
+    await evaluate(`until(() => control("settings.theme")?.getBoundingClientRect().top > 0
+        && !control("settings.shortcut.zoom-out"))`);
     await pressKey(page, "?", "Slash", 191);
     await referenceVisible();
     await pressKey(page, "Escape", "Escape", 27);
