@@ -421,8 +421,10 @@ fn publish(
         {
             match preview {
                 Ok(raster) if raster.covers(viewport(window)?) => {
-                    window
-                        .set_property("inspect-preview", raster.into_preview().with_index(index))?;
+                    pancake_workspace::presentation::show_inspect_preview(
+                        window,
+                        raster.into_preview().with_index(index),
+                    )?;
                 }
                 Ok(_) => {}
                 Err(_) => window.set_property(

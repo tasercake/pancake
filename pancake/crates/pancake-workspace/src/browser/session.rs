@@ -812,8 +812,8 @@ impl Session {
                 if self.inspect_file == Some(file)
                     && value::<bool>(window, "inspecting-source")? =>
             {
-                window.set_property(
-                    "inspect-preview",
+                view::show_inspect_preview(
+                    window,
                     picture.into_value(value(window, "inspect-frame")?),
                 )?;
             }

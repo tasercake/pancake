@@ -303,6 +303,7 @@ fn exercise_previews() -> Result<(), Box<dyn Error>> {
     until(&receive, || {
         Ok(picture_width(&workspace.get_property("source-preview")?)? == SOURCE_WIDTH)
     })?;
+    exercise_fast_source_navigation(&workspace, &adapter, &receive)?;
 
     let Value::Model(thumbnails) = workspace.get_property("thumbnails")? else {
         return Err("No filmstrip photos were published.".into());
@@ -357,11 +358,10 @@ fn exercise_previews() -> Result<(), Box<dyn Error>> {
     })?;
     click(&workspace, 2, &[])?;
     check_selection(&workspace, &[2])?;
-    if picture_width(&workspace.get_property("source-preview")?)? != 0 {
-        return Err("The click promoted the held hover image for a different source.".into());
-    }
+    check_view(&workspace, &adapter, COLORS[0_usize])?;
+    check_filename(&workspace, "0.png")?;
     until(&receive, || {
-        Ok(picture_width(&workspace.get_property("source-preview")?)? == SOURCE_WIDTH)
+        Ok(workspace.get_property("viewed-source-name")? == Value::String("2.png".into()))
     })?;
     check_view(&workspace, &adapter, COLORS[2_usize])?;
 
@@ -373,7 +373,7 @@ fn exercise_previews() -> Result<(), Box<dyn Error>> {
     click(&workspace, 0, &[])?;
     check_selection(&workspace, &[0])?;
     until(&receive, || {
-        Ok(picture_width(&workspace.get_property("source-preview")?)? == SOURCE_WIDTH)
+        Ok(workspace.get_property("viewed-source-name")? == Value::String("0.png".into()))
     })?;
     check_view(&workspace, &adapter, COLORS[0_usize])?;
     exercise_live_stack(&workspace, &receive)?;
@@ -386,6 +386,46 @@ fn exercise_previews() -> Result<(), Box<dyn Error>> {
     drop(workspace);
     exercise_stable_filmstrip_target(&adapter, &receive)?;
     exercise_cpu_retry(&adapter, &receive)
+}
+
+/// Step twice while the decoder's event deliveries are held.
+/// # Errors
+/// Returns a selection, rendering, or superseded-preview failure.
+fn exercise_fast_source_navigation(
+    workspace: &ComponentInstance,
+    adapter: &MinimalSoftwareWindow,
+    events: &Receiver<Event>,
+) -> Result<(), Box<dyn Error>> {
+    click_at(workspace, CANVAS, &[])?;
+    let window = workspace.window();
+    let key = Key::RightArrow;
+    for index in [1_i32, 2_i32] {
+        let _press =
+            window.dispatch_event_with_result(WindowEvent::KeyPressed { text: key.into() })?;
+        let _release =
+            window.dispatch_event_with_result(WindowEvent::KeyReleased { text: key.into() })?;
+        slint::platform::update_timers_and_animations();
+        if workspace.get_property("selected-source")? != index.into() {
+            return Err("The viewer stopped handling arrow keys during a preview request.".into());
+        }
+        check_view(workspace, adapter, COLORS[0_usize])?;
+        check_filename(workspace, "0.png")?;
+    }
+    until(events, || {
+        let name = workspace.get_property("viewed-source-name")?;
+        if name == Value::String("1.png".into()) {
+            return Err("A superseded arrow step replaced the visible preview.".into());
+        }
+        Ok(name == Value::String("2.png".into()))
+    })?;
+    check_view(workspace, adapter, COLORS[2_usize])?;
+    click(workspace, 0, &[])?;
+    check_view(workspace, adapter, COLORS[2_usize])?;
+    check_filename(workspace, "2.png")?;
+    until(events, || {
+        Ok(workspace.get_property("viewed-source-name")? == Value::String("0.png".into()))
+    })?;
+    check_view(workspace, adapter, COLORS[0_usize])
 }
 
 /// Verify the inspector names the image actually painted by the viewer.

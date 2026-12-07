@@ -864,14 +864,18 @@ component InspectedSource inherits Rectangle {
     in property <SourcePhoto> photo;
     in property <int> frame: -1;
     in property <string> caption;
+    in property <string> preview-label;
     in property <float> source-x;
     in property <float> source-y;
-    private property <bool> ready: root.frame >= 0 && root.photo.index == root.frame && root.photo.width > 0;
+    private property <bool> has-photo: root.photo.width > 0;
+    private property <bool> matching: root.frame >= 0 && root.photo.index == root.frame;
+    private property <string> heading: root.has-photo && !root.matching ? "Previous · \{root.preview-label}"
+        : root.frame >= 0 ? root.caption : "Source";
 
     background: Desk.matte;
     accessible-role: groupbox;
     accessible-id: "viewer.inspected-source";
-    accessible-label: root.frame >= 0 ? root.caption : "Source inspector";
+    accessible-label: root.has-photo || root.frame >= 0 ? root.heading : "Source inspector";
 
     VerticalLayout {
         Rectangle {
@@ -882,7 +886,7 @@ component InspectedSource inherits Rectangle {
                 width: parent.width - 20px;
                 height: parent.height;
                 overflow: elide;
-                text: root.frame >= 0 ? root.caption : "Source";
+                text: root.heading;
                 accessible-role: none;
             }
         }
@@ -896,7 +900,7 @@ component InspectedSource inherits Rectangle {
             property <length> photo-height: root.photo.height * self.zoom * 1px;
             property <length> photo-x: (self.width - self.photo-width) / 2;
             property <length> photo-y: (self.height - self.photo-height) / 2;
-            if root.ready: Image {
+            if root.has-photo: Image {
                 x: parent.photo-x;
                 y: parent.photo-y;
                 width: parent.photo-width;
@@ -905,7 +909,7 @@ component InspectedSource inherits Rectangle {
                 source: root.photo.picture;
                 accessible-role: none;
             }
-            if root.ready: Rectangle {
+            if root.has-photo && root.matching: Rectangle {
                 x: parent.photo-x + (clamp(root.source-x, 0, root.photo.width - 1) + 0.5) * parent.zoom * 1px - self.width / 2;
                 y: parent.photo-y + (clamp(root.source-y, 0, root.photo.height - 1) + 0.5) * parent.zoom * 1px - self.height / 2;
                 width: 15px;
@@ -919,11 +923,11 @@ component InspectedSource inherits Rectangle {
                     Rectangle { x: 1px; width: 1px; height: parent.height; background: #ffffff; }
                 }
             }
-            if !root.ready: Text {
+            if !root.has-photo: Text {
                 width: parent.width;
                 height: parent.height;
                 text: root.frame < 0 ? "Hover over the stack"
-                    : root.photo.index == root.frame && root.photo.failed
+                    : root.matching && root.photo.failed
                     ? "Source preview unavailable" : SharedUi.text-loading-source;
                 font-family: Desk.action-face;
                 color: #c2c2c2;
@@ -1133,7 +1137,7 @@ component ViewCanvas inherits Rectangle {
 
     viewer-keys := FocusScope {
         key-pressed(event) => {
-            if !root.has-image || !root.shortcuts-enabled
+            if (!root.has-image && !root.source-open) || !root.shortcuts-enabled
                 || event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
                 return reject;
             }
@@ -1142,6 +1146,7 @@ component ViewCanvas inherits Rectangle {
             let action = ShortcutBindings.viewer-action(key, event.modifiers.shift);
             if action == "previous-source" { root.next-source(-1); }
             else if action == "next-source" { root.next-source(1); }
+            else if !root.has-image { return reject; }
             else if action == "toggle-comparison" {
                 if !event.repeat { root.toggle-comparison(); }
             }
@@ -1283,6 +1288,8 @@ export component Workspace inherits Window {
     in-out property <bool> inspecting-source;
     in-out property <int> inspect-frame: -1;
     in property <string> inspect-caption;
+    in property <string> inspect-source-label;
+    in property <string> inspect-preview-label;
     in property <float> inspect-x;
     in property <float> inspect-y;
     in property <SourcePhoto> inspect-preview;
@@ -1297,21 +1304,21 @@ export component Workspace inherits Window {
     changed wiggle-frame => { if root.wiggle-frame >= 0 { root.render-wiggle(); } }
     private property <SourcePhoto> empty-photo;
     private property <SourcePhoto> selected-photo:
-        PreviewQuality.covers(root.source-preview.picture, root.source-preview.width, root.source-preview.height, root.preview-viewport)
+        !root.source-preview-failed
+        && PreviewQuality.covers(root.source-preview.picture, root.source-preview.width, root.source-preview.height, root.preview-viewport)
             ? root.source-preview : root.empty-photo;
-    private property <bool> showing-hover: root.live-mode == "" && !root.inspecting-source && root.hovered-source >= 0
+    out property <bool> showing-hover: root.live-mode == "" && !root.inspecting-source && root.hovered-source >= 0
         && root.hover-preview.index >= 0
         && PreviewQuality.covers(root.hover-preview.picture, root.hover-preview.width, root.hover-preview.height, root.preview-viewport);
     private property <bool> showing-live: (root.live-mode == "follow" || root.live-mode == "hold")
         && root.live-picture.width > 0;
     private property <bool> fit-live: root.showing-live
         && (root.live-picture.width < root.live-width || root.live-picture.height < root.live-height);
-    private property <string> source-name: root.selected-source >= 0 && root.selected-source < root.frames.length
-        ? root.frames[root.selected-source] : "";
     private property <bool> showing-result: PreviewQuality.covers(root.preview, root.preview-width, root.preview-height, root.preview-viewport);
     private property <bool> showing-source: !root.showing-live && (root.showing-hover || root.selected-source >= 0);
     private property <SourcePhoto> viewed-photo: root.showing-hover ? root.hover-preview : root.selected-photo;
-    private property <int> viewed-source-index: root.showing-hover ? root.hover-preview.index : root.selected-source;
+    private property <int> viewed-source-index: root.showing-source && root.viewed-photo.width > 0
+        ? root.viewed-photo.index : root.selected-source;
     out property <string> viewed-source-name: root.viewed-source-index >= 0 && root.viewed-source-index < root.frames.length
         ? root.frames[root.viewed-source-index] : "No source selected";
     property <bool> has-preview: root.showing-live || (root.showing-source ? root.viewed-photo.width > 0 : root.showing-result);
@@ -1810,6 +1817,8 @@ export component Workspace inherits Window {
                     Rectangle {
                         vertical-stretch: 1;
                         canvas := ViewCanvas {
+                            x: 0px;
+                            y: 0px;
                             width: root.inspecting-source ? (parent.width - 1px) / 2 : parent.width;
                             height: parent.height;
                             shortcuts-enabled: root.workspace-shortcuts-active;
@@ -1833,7 +1842,7 @@ export component Workspace inherits Window {
                             compare: root.compare && !root.showing-hover && root.live-mode == "";
                             inspect: root.inspecting-source;
                             cropped: root.result-cropped && !root.showing-hover && !root.showing-live;
-                            selected-source: root.showing-live ? -1 : root.selected-source;
+                            selected-source: root.showing-source ? root.viewed-source-index : -1;
                             result-method: root.selected-result-method;
                             next-source(step) => { root.change-source(step, false, false); }
                             toggle-comparison => { root.toggle-comparison(); }
@@ -1852,6 +1861,7 @@ export component Workspace inherits Window {
                             photo: root.inspect-preview;
                             frame: root.inspect-frame;
                             caption: root.inspect-caption;
+                            preview-label: root.inspect-preview-label;
                             source-x: root.inspect-x;
                             source-y: root.inspect-y;
                         }
@@ -1880,9 +1890,10 @@ export component Workspace inherits Window {
                                 overflow: elide;
                                 color: Desk.secondary;
                                 text: root.live-mode == "" ? (root.showing-hover ? "Hover preview · \{root.viewed-source-name}"
-                                    : root.source-name != "" ? "Source · \{root.source-name}"
+                                    : root.selected-source >= 0 ? "Source · \{root.viewed-source-name}"
                                     : root.selected-result-method != "" ? "\{root.selected-result-method} stack" : "")
                                     : root.live-mode == "follow" && !root.showing-live ? SharedUi.text-waiting-preview
+                                    : root.live-mode == "inspect" && root.showing-source ? "Pinned · \{root.viewed-source-name}"
                                     : root.fit-live ? "\{root.live-caption} · \{SharedUi.text-fit-only}" : root.live-caption;
                                 accessible-label: self.text;
                             }

@@ -738,6 +738,35 @@ test("focused image viewer shortcuts compare and restore fit and actual pixels",
     assert.deepEqual(failures, []);
 });
 
+test("rapid viewer arrow keys keep the last decoded source until the latest arrives", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, failures } = await openFixture(t);
+    const [x, y] = await evaluate(`
+        (async () => {
+            const data = await pixels();
+            dropFiles(["frame-a.png", "frame-b.png", "frame-c.png"].map(name => new File([data], name)));
+            await until(() => control("frames.count")?.textContent === "3 frames");
+            await renderOriginal(last("preview"));
+            await until(() => details("viewer").has_image);
+            const rect = control("viewer").getBoundingClientRect();
+            return [rect.x + rect.width / 2, rect.y + rect.height / 2];
+        })()
+    `);
+    await page("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, x, y });
+    await page("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x, y });
+    await pressKey(page, "ArrowRight", "ArrowRight", 39);
+    await evaluate(`until(() => last("preview").file.name === "frame-b.png").then(() => window.earlierSource = last("preview"))`);
+    await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+    assert.equal(await evaluate('details("viewer").has_image'), true);
+    assert.equal(await evaluate('control("viewer.live-caption").textContent'), "Source · frame-a.png");
+    await pressKey(page, "ArrowRight", "ArrowRight", 39);
+    await evaluate(`until(() => last("preview").file.name === "frame-c.png")`);
+    await evaluate(`renderOriginal(earlierSource)`);
+    assert.equal(await evaluate('details("viewer").source_index'), 1);
+    await evaluate(`renderOriginal(last("preview")).then(() => until(() => details("viewer").source_index === 3))`);
+    assert.equal(await evaluate('control("viewer.live-caption").textContent'), "Source · frame-c.png");
+    assert.deepEqual(failures, []);
+});
+
 test("Preferences lists read-only shortcuts and scrolls them on a compact screen", { timeout: 40_000 }, async (t) => {
     const { evaluate, page, failures } = await openFixture(t);
     await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 640, deviceScaleFactor: 1, mobile: true });
@@ -867,6 +896,23 @@ test("Inspect source follows the latest hover and previews the original behind t
     assert.match(result[2], /focus-(near|far)\.png/u);
     assert.equal(result[3], `Frame 2 · 68.0% blend weight · ${result[2]}`);
     assert.equal(result[4], 1);
+    const [stackEnd, sourceStart] = await evaluate(`
+        [control("viewer").getBoundingClientRect().right,
+            control("viewer.inspected-source").getBoundingClientRect().left]
+    `);
+    assert.ok(Math.abs(sourceStart - stackEnd - 1) < 1, "the panes must meet at the divider");
+    await hover(x - 24, y);
+    await evaluate(`
+        (async () => {
+            await until(() => requests.filter(r => r.type === "inspect-pixel").length === 3);
+            const current = last("inspect-pixel");
+            reply({ ...current, type: "inspected-pixel", sample: { frame: 0, position: [60, 57], weight: 0.75 } });
+            await until(() => last("preview")?.file?.name !== ${JSON.stringify(result[2])});
+            await until(() => control("viewer.inspected-source").getAttribute("aria-label") === ${JSON.stringify(`Previous · Frame 2 · ${result[2]}`)});
+            await renderOriginal(last("preview"));
+            await until(() => control("viewer.inspected-source").getAttribute("aria-label").startsWith("Frame 1 · 75.0%"));
+        })()
+    `);
     await evaluate(`activate("mode.compare")`);
     await evaluate(`until(() => !control("viewer.inspected-source"))`);
     assert.deepEqual(failures, []);

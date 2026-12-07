@@ -133,19 +133,25 @@ pub fn photo(picture: Image, width: u32, height: u32, index: i32, failed: bool) 
     Value::Struct(fields.into_iter().collect::<Struct>())
 }
 
-/// Preserve a displayed raster when its original is selected again or promoted from hover.
+/// Reuse the matching hover raster or keep the last confirmed selection during navigation.
 /// # Errors
 /// Returns an invalid Slint source binding.
 pub fn preview_for_source(window: &ComponentInstance, index: i32) -> UiResult<Value> {
-    if value::<i32>(window, "selected-source")? == index {
+    let selected = value::<i32>(window, "selected-source")?;
+    if selected == index {
         return Ok(window.get_property("source-preview")?);
     }
     let hover = window.get_property("hover-preview")?;
     if matches!(&hover, Value::Struct(picture) if picture.get_field("index") == Some(&index.into()))
+        && value::<bool>(window, "showing-hover")?
     {
         return Ok(hover);
     }
-    Ok(photo(Image::default(), 0, 0, -1, false))
+    if selected >= 0 {
+        Ok(window.get_property("source-preview")?)
+    } else {
+        Ok(photo(Image::default(), 0, 0, -1, false))
+    }
 }
 
 /// Read the hovered canvas pixel. A negative pair clears the inspector.
@@ -172,6 +178,13 @@ pub fn inspect_sample(
     let index = i32::try_from(sample.frame)?;
     let changed = value::<i32>(window, "inspect-frame")? != index;
     let number = sample.frame.saturating_add(1);
+    if changed {
+        text(
+            window,
+            "inspect-source-label",
+            &format!("Frame {number} · {name}"),
+        )?;
+    }
     let caption = sample.weight.map_or_else(
         || format!("Frame {number} · {name}"),
         |weight| {
@@ -189,12 +202,26 @@ pub fn inspect_sample(
     Ok(changed)
 }
 
-/// Clear the current source sample while keeping the user's chosen viewer mode.
+/// Publish a confirmed original with a label independent of the current cursor sample.
+/// # Errors
+/// Returns a workspace binding error.
+pub fn show_inspect_preview(window: &ComponentInstance, raster: Value) -> UiResult {
+    window.set_property(
+        "inspect-preview-label",
+        window.get_property("inspect-source-label")?,
+    )?;
+    window.set_property("inspect-preview", raster)?;
+    Ok(())
+}
+
+/// Clear the cursor sample, retaining the last original until the mode closes.
 /// # Errors
 /// Returns a workspace binding error.
 pub fn clear_inspect_sample(window: &ComponentInstance) -> UiResult {
     window.set_property("inspect-frame", (-1_i32).into())?;
-    window.set_property("inspect-preview", photo(Image::default(), 0, 0, -1, false))?;
+    if !value::<bool>(window, "inspecting-source")? {
+        window.set_property("inspect-preview", photo(Image::default(), 0, 0, -1, false))?;
+    }
     Ok(())
 }
 
