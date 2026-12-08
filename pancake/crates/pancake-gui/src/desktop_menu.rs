@@ -1,15 +1,49 @@
 //! Native source reveal and Linux file/context menus.
 
+use std::borrow::Cow;
+use std::path::Path;
+
+/// Convert an internal canonical path to the spelling the shell expects.
+#[cfg(target_os = "windows")]
+pub(crate) fn shell_path(path: &Path) -> Cow<'_, Path> {
+    use std::ffi::OsString;
+    use std::path::{Component, PathBuf, Prefix};
+
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return Cow::Borrowed(path);
+    };
+    let mut ordinary = match prefix.kind() {
+        Prefix::VerbatimDisk(letter) => PathBuf::from(format!("{}:\\", char::from(letter))),
+        Prefix::VerbatimUNC(server, share) => {
+            let mut network = OsString::from(r"\\");
+            network.push(server);
+            network.push(r"\");
+            network.push(share);
+            PathBuf::from(network)
+        }
+        _ => return Cow::Borrowed(path),
+    };
+    ordinary.extend(components.filter(|part| !matches!(part, Component::RootDir)));
+    Cow::Owned(ordinary)
+}
+
+/// Preserve canonical spelling on hosts without a separate verbatim prefix.
+#[cfg(not(target_os = "windows"))]
+pub(crate) const fn shell_path(path: &Path) -> Cow<'_, Path> {
+    Cow::Borrowed(path)
+}
+
 /// Reveal the actual source in the platform's file manager.
 ///
 /// # Errors
 ///
 /// Returns an inaccessible source path or desktop service error.
-pub fn reveal(path: &std::path::Path) -> Result<(), String> {
+pub fn reveal(path: &Path) -> Result<(), String> {
     let full = path
         .canonicalize()
         .map_err(|error| format!("Could not locate {}: {error}", path.display()))?;
-    reveal_native(&full)
+    reveal_native(shell_path(&full).as_ref())
 }
 
 /// Use the Linux file-manager service and fall back to the directory handler.
@@ -18,7 +52,7 @@ pub fn reveal(path: &std::path::Path) -> Result<(), String> {
 ///
 /// Returns an error if neither native route can open the folder.
 #[cfg(target_os = "linux")]
-fn reveal_native(path: &std::path::Path) -> Result<(), String> {
+fn reveal_native(path: &Path) -> Result<(), String> {
     use gtk::gio::{self, prelude::FileExt as _};
     use gtk::glib::variant::ToVariant as _;
 
@@ -52,7 +86,7 @@ fn reveal_native(path: &std::path::Path) -> Result<(), String> {
 ///
 /// Returns an open command failure or rejected Finder request.
 #[cfg(target_os = "macos")]
-fn reveal_native(path: &std::path::Path) -> Result<(), String> {
+fn reveal_native(path: &Path) -> Result<(), String> {
     let status = std::process::Command::new("open")
         .arg("-R")
         .arg(path)
@@ -73,7 +107,7 @@ fn reveal_native(path: &std::path::Path) -> Result<(), String> {
 ///
 /// Returns an error if the native file manager could not launch.
 #[cfg(target_os = "windows")]
-fn reveal_native(path: &std::path::Path) -> Result<(), String> {
+fn reveal_native(path: &Path) -> Result<(), String> {
     let mut select = std::ffi::OsString::from("/select,");
     select.push(path);
     let _explorer = std::process::Command::new("explorer.exe")
@@ -113,6 +147,10 @@ mod linux {
         OpenRecent(PathBuf),
         /// Clear the active profile's recent folders.
         ClearRecent,
+        /// Open the shared export sheet for the preferred finished result.
+        Export,
+        /// Open a sequence for all finished result images.
+        ExportAll,
         /// Request workspace close through its normal close workflow.
         Close,
     }
@@ -142,10 +180,11 @@ mod linux {
     /// Returns an unavailable GTK desktop or pointer.
     pub fn open_file(
         recent: &[PathBuf],
+        result_count: usize,
         completion: impl FnOnce(Option<FileAction>) + 'static,
     ) -> Result<(), String> {
-        let initial = build_file_popup(None)?;
-        let expanded = build_file_popup(Some(recent))?;
+        let initial = build_file_popup(None, result_count)?;
+        let expanded = build_file_popup(Some(recent), result_count)?;
         let anchor = Anchor::pointer()?;
         initial.present(&anchor, {
             let anchor = anchor.clone();
@@ -174,7 +213,10 @@ mod linux {
     /// # Errors
     ///
     /// Returns a GTK initialization error.
-    fn build_file_popup(recent: Option<&[PathBuf]>) -> Result<Popup<FileChoice>, String> {
+    fn build_file_popup(
+        recent: Option<&[PathBuf]>,
+        result_count: usize,
+    ) -> Result<Popup<FileChoice>, String> {
         let popup = Popup::new()?;
         popup.action(
             "Open Images…",
@@ -211,6 +253,20 @@ mod linux {
             popup.action("Open Recent", "recent.open", FileChoice::ShowRecent);
         }
         popup.menu.append(&SeparatorMenuItem::new());
+        if result_count > 0 {
+            popup.action(
+                "Export…",
+                "export.start",
+                FileChoice::Dispatch(FileAction::Export),
+            );
+        }
+        if result_count > 1 {
+            popup.action(
+                "Export all results…",
+                "export.all",
+                FileChoice::Dispatch(FileAction::ExportAll),
+            );
+        }
         popup.action(
             "Close Window",
             "window.close",
@@ -389,6 +445,29 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::reveal;
+
+    /// Windows shell surfaces receive normal drive and network path spellings.
+    /// # Errors
+    /// Returns a path with a retained verbatim prefix or missing path component.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn shell_path_preserves_drive_and_network_components() -> Result<(), &'static str> {
+        use super::{Path, shell_path};
+
+        let examples = [
+            (r"\\?\D:\Stacks\stack.tif", r"D:\Stacks\stack.tif"),
+            (
+                r"\\?\UNC\Studio\Photos\Stacks\stack.tif",
+                r"\\Studio\Photos\Stacks\stack.tif",
+            ),
+        ];
+        for (canonical, expected) in examples {
+            if shell_path(Path::new(canonical)).as_ref() != Path::new(expected) {
+                return Err("The Windows shell expects an ordinary drive or UNC path.");
+            }
+        }
+        Ok(())
+    }
 
     /// Reject a missing source before dispatching to a desktop service.
     /// # Errors

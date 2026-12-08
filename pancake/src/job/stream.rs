@@ -181,7 +181,9 @@ impl Plan {
         } else {
             fusion_bytes
         };
-        let inspect_source = resources.inspect_source && slabs.len() == 1;
+        let inspect_source = resources.inspect_source
+            && settings.method.supports_source_attribution()
+            && slabs.len() == 1;
         let slab_inspection = if resources.inspect_source && slabs.len() > 1 {
             let area = width
                 .checked_mul(height)

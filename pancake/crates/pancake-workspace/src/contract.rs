@@ -267,12 +267,33 @@ impl Contract {
             .map(|format| format.label.as_str())
             .collect();
         let depths: Vec<bool> = self.formats.iter().map(|format| format.bit_depth).collect();
+        let extensions: Vec<&str> = self
+            .formats
+            .iter()
+            .map(|format| format.extension.as_str())
+            .collect();
+        let fixed_precision: Vec<&str> = self
+            .formats
+            .iter()
+            .map(|format| match format.id.as_str() {
+                "jpg" => "8-bit",
+                "exr" => "32-bit float",
+                _ => "",
+            })
+            .collect();
         let selected = self
             .formats
             .iter()
             .position(|format| format.id == self.defaults.format)
             .ok_or("The default output format is missing from the workspace.")?;
         write_property(source, "[string]", "output-formats", &formats)?;
+        write_property(source, "[string]", "output-extensions", &extensions)?;
+        write_property(
+            source,
+            "[string]",
+            "output-fixed-precision",
+            &fixed_precision,
+        )?;
         write_property(source, "[bool]", "format-bit-depth", &depths)?;
         write_property(source, "int", "default-format", &selected)?;
         write_property(
@@ -303,6 +324,23 @@ mod tests {
     use std::error::Error;
 
     use pancake::config::{AlignmentMode, JobSettings, Method};
+
+    /// The sheet displays the actual filename and effective fixed precision.
+    /// # Errors
+    /// Returns invalid workspace metadata or a missing delivery choice.
+    #[test]
+    fn export_sheet_displays_format_suffix_and_fixed_precision() -> Result<(), Box<dyn Error>> {
+        let slint = super::load()?.slint("")?;
+        for property in [
+            r#"output-extensions: ["png","jpg","tif","exr"]"#,
+            r#"output-fixed-precision: ["","8-bit","","32-bit float"]"#,
+        ] {
+            if !slint.contains(property) {
+                return Err(format!("The export sheet is missing {property}.").into());
+            }
+        }
+        Ok(())
+    }
 
     /// A workspace metadata edit has to preserve the engine's defaults and bounds.
     /// # Errors

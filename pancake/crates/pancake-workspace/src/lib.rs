@@ -7,6 +7,7 @@ use slint_interpreter::{Compiler, ComponentDefinition, ComponentInstance};
 
 pub mod branding;
 pub mod contract;
+pub mod delivery;
 pub mod live;
 pub mod presentation;
 pub mod retouch;
