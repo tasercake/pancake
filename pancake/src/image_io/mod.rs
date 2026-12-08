@@ -529,7 +529,7 @@ fn profile_from_tiff<R: Read + Seek>(decoder: Decoder<R>) -> Option<Vec<u8>> {
 /// # Errors
 ///
 /// Rejects empty, oversized, or unaddressable dimensions.
-fn checked_pixel_count(width: usize, height: usize) -> Result<usize, String> {
+pub(crate) fn checked_pixel_count(width: usize, height: usize) -> Result<usize, String> {
     let pixels = width
         .checked_mul(height)
         .ok_or_else(|| "image area overflowed".to_owned())?;

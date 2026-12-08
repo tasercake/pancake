@@ -30,6 +30,8 @@ async function open() {
         let view;
         let unsaved = false;
         let unsavedRetouch = false;
+        let unsavedProjectTabs = false;
+        let selectedEditorFile = null;
         let publication = null;
         let retouchSamples = null;
         let pendingPaint = null;
@@ -220,12 +222,48 @@ async function open() {
                     : command.operation === "import-mask" ? ".png" : "image/*,.tif,.exr,.dng,.cr3";
                 const file = await chooseFile(accept);
                 if (file) {
-                    if (command.operation !== "open") files.protectRetouchSource(file);
-                    worker.postMessage({ ...command, type: "retouch-project", file });
+                    if (command.operation === "open") {
+                        const header = await file.slice(0, 8).text();
+                        if (!header.trimStart().startsWith("{")) {
+                            selectedEditorFile = file;
+                            receive({ type: "open-edit-tab", name: file.name });
+                            selectedEditorFile = null;
+                        } else {
+                            if (file.size > 32 * 1024 * 1024) throw new Error("The stack project metadata is too large.");
+                            receive({ type: "stack-project-file", state: await availableRenders(await file.text()) });
+                        }
+                    } else {
+                        files.protectRetouchSource(file);
+                        worker.postMessage({ ...command, type: "retouch-project", file });
+                    }
                 } else retouchStatus(command, "File selection cancelled.");
             } catch (error) {
                 retouchStatus(command, diagnostic(error), "retouch-error");
             }
+        }
+
+        async function availableRenders(serialized) {
+            let data;
+            try { data = JSON.parse(serialized); }
+            catch { return serialized; }
+            if (!Array.isArray(data?.variants) || data.variants.length > 128) return serialized;
+            let directory;
+            try {
+                const root = await navigator.storage.getDirectory();
+                directory = await root.getDirectoryHandle("pancake-stack-results");
+            } catch {
+                directory = null;
+            }
+            await Promise.all(data.variants.map(async variant => {
+                if (!variant?.backing) return;
+                try {
+                    if (!directory) throw new Error("Local result storage is unavailable.");
+                    await directory.getFileHandle(variant.backing);
+                } catch {
+                    delete variant.backing;
+                }
+            }));
+            return JSON.stringify(data);
         }
 
         function trackSponsor() {
@@ -237,6 +275,35 @@ async function open() {
             };
             void Promise.resolve().then(() => navigator.locks
                 ? navigator.locks.request(sponsorKey, record) : record()).catch(() => {});
+        }
+
+        async function saveStackProject({ name, state }) {
+            try {
+                const target = await files.chooseDestination({
+                    name, mime: "application/octet-stream", suffixes: ["pancake"],
+                });
+                if (target) {
+                    const stream = await target.createWritable();
+                    try {
+                        await stream.write(state);
+                        await stream.close();
+                    } catch (error) {
+                        await stream.abort().catch(() => {});
+                        throw error;
+                    }
+                    receive({ type: "stack-project-saved", message: "Saved " + target.name });
+                } else {
+                    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+                    downloadUrl = URL.createObjectURL(new Blob([state], { type: "application/octet-stream" }));
+                    const link = Object.assign(document.createElement("a"), { href: downloadUrl, download: name });
+                    document.body.append(link);
+                    link.click();
+                    link.remove();
+                    receive({ type: "stack-project-saved", message: "Download requested. Check your downloads for the project." });
+                }
+            } catch (error) {
+                if (error?.name !== "AbortError") receive({ type: "error", message: diagnostic(error) });
+            }
         }
 
         function dispatch(serialized) {
@@ -252,6 +319,17 @@ async function open() {
             switch (command.type) {
                 case "open-files": void files.openFiles(); break;
                 case "open-folder": void files.openFolder(command.recent); break;
+                case "open-brackets": void files.openFolder(null, "bracket-files"); break;
+                case "relink-stack": void files.openFolder(null, "relink-files"); break;
+                case "store-stack-session": files.storeStackSession(command.state, command.ids, command.write); break;
+                case "save-stack-project": void saveStackProject(command); break;
+                case "unsaved-project-tabs": unsavedProjectTabs = command.value; break;
+                case "open-tab-editor":
+                    if (selectedEditorFile) worker.postMessage({ ...command, type: "retouch-project", operation: "open", file: selectedEditorFile });
+                    break;
+                case "restore-result":
+                    worker.postMessage({ ...command, sourceIds: command.files, files: command.files.map(files.optionalFile) });
+                    break;
                 case "prepare-recent-export": void files.prepareRecent(command.id, command.recent); break;
                 case "forget-prepared-folder": files.forgetPrepared(command.id); break;
                 case "open-prepared-folder": void files.openPreparedFolder(command.recent); break;
@@ -342,7 +420,7 @@ async function open() {
             receive({ type: "unavailable", message });
         });
         window.addEventListener("beforeunload", (event) => {
-            if (unsaved || unsavedRetouch) {
+            if (unsaved || unsavedRetouch || unsavedProjectTabs) {
                 event.preventDefault();
                 event.returnValue = "";
             }
@@ -350,6 +428,7 @@ async function open() {
         const publish = mountAccessibility(document.getElementById("accessibility"),
             (node, action, value) => view?.accessibility_action(node, action, value),
             (key) => view?.accessibility_key(key));
+        await files.restoreStackSession();
         view = await BrowserView.open(publish, dispatch, preference("pancake-theme"), preference("pancake-accent"));
         delivery({
             stage: "configured",

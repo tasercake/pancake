@@ -77,7 +77,7 @@ impl FromStr for AlignmentMode {
 
 /// Frame used when estimating registration transforms.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(try_from = "String", into = "String")]
+#[serde(try_from = "StoredReference", into = "String")]
 pub enum AlignmentReference {
     /// Register each frame to the first source.
     #[default]
@@ -90,11 +90,28 @@ pub enum AlignmentReference {
     Frame(u32),
 }
 
-impl TryFrom<String> for AlignmentReference {
+/// Accept the original stack project enum representation and the portable string.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredReference {
+    /// Named or numbered anchor.
+    Name(String),
+    /// Frame anchor in an earlier stack project.
+    Frame {
+        /// One-based frame ordinal.
+        frame: u32,
+    },
+}
+
+impl TryFrom<StoredReference> for AlignmentReference {
     type Error = &'static str;
 
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        value.parse()
+    fn try_from(value: StoredReference) -> Result<Self, Self::Error> {
+        match value {
+            StoredReference::Name(name) => name.parse(),
+            StoredReference::Frame { frame } if frame > 0 => Ok(Self::Frame(frame)),
+            StoredReference::Frame { .. } => Err("expected a one-based frame number"),
+        }
     }
 }
 
@@ -160,10 +177,10 @@ impl FromStr for DevicePreference {
 pub enum BitDepth {
     /// Eight bits per channel.
     #[default]
-    #[serde(rename = "8")]
+    #[serde(rename = "8", alias = "eight")]
     Eight,
     /// Sixteen bits per channel.
-    #[serde(rename = "16")]
+    #[serde(rename = "16", alias = "sixteen")]
     Sixteen,
 }
 
@@ -337,6 +354,20 @@ pub struct JobConfig {
 }
 
 impl JobConfig {
+    /// Reopen completed-result metadata even when the originals are offline.
+    ///
+    /// Only the cache reader uses this to restore an immutable result. Requests
+    /// submitted to the engine still resolve and validate their input paths.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) const fn restored(inputs: Vec<PathBuf>, settings: JobSettings) -> Self {
+        Self {
+            inputs,
+            output: None,
+            replace_output: false,
+            settings,
+        }
+    }
+
     /// Validate options and resolve literal paths and glob inputs.
     ///
     /// A missing output destination requests an in-memory result.

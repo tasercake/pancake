@@ -11,7 +11,7 @@ use pancake::config::order_sources;
 use pancake::job::SourcePixel;
 use pancake::registration::Affine;
 use pancake_ui::{Accent, confirmation, neighboring_sources};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use slint::{ComponentHandle as _, Image, Model as _, ModelRc, SharedString, VecModel};
 use slint_interpreter::{ComponentInstance, Value};
@@ -24,11 +24,12 @@ use crate::presentation::{self as view, UiResult, ordinal, photo, text, value, v
 use crate::selection::Selection;
 
 mod jobs;
+mod projects;
 mod retouch;
 use jobs::{DeliveryOutcome, Jobs, Next};
 
 /// One accepted file. The JS adapter alone owns the browser File and its permission.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 struct Source {
     /// Host-side file handle key.
     id: u32,
@@ -36,9 +37,19 @@ struct Source {
     name: String,
     /// Relative path used by the shared capture-order algorithm.
     path: PathBuf,
+    /// Stable recipe link for two files whose original relative paths coincide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recipe_path: Option<PathBuf>,
     /// Kept in the catalog but omitted from future stacks.
     #[serde(default)]
     excluded: bool,
+}
+
+impl Source {
+    /// Refer to the exact capture without changing its natural sort path.
+    fn link(&self) -> &std::path::Path {
+        self.recipe_path.as_deref().unwrap_or(self.path.as_path())
+    }
 }
 
 /// Identity shared by a single worker lookup and its reply.
@@ -68,6 +79,8 @@ struct InspectedPixel {
 enum Transition {
     /// Start an empty workspace.
     New,
+    /// Close only the visible project tab.
+    CloseProject,
     /// Load an explicit recent folder.
     Recent(usize),
 }
@@ -110,6 +123,41 @@ enum Event {
     /// A recipe operation reached a user-visible disposition.
     StackRecipeStatus {
         /// Confirmed write or download request.
+        message: String,
+    },
+    /// One containing folder selected for multi-bracket import.
+    BracketFiles {
+        /// Supported originals and their paths relative to the selected root.
+        sources: Vec<Source>,
+    },
+    /// The photographer selected a folder to relink saved originals.
+    RelinkFiles {
+        /// Accepted matching files supplied by the host.
+        sources: Vec<Source>,
+    },
+    /// A saved project and source catalog were restored from browser storage.
+    StackSession {
+        /// JSON metadata stored with the File records by the host.
+        state: String,
+    },
+    /// Browser storage committed a stack queue snapshot.
+    StackSessionSaved {
+        /// Latest host write identity.
+        write: u32,
+    },
+    /// A standalone stack recipe was selected.
+    StackProjectFile {
+        /// Versioned recipe data.
+        state: String,
+    },
+    /// A binary Retouch workfile needs its own document ID.
+    OpenEditTab {
+        /// Original workfile display name.
+        name: String,
+    },
+    /// A stack project file write or download completed.
+    StackProjectSaved {
+        /// Confirmed write or download status.
         message: String,
     },
     /// Profile-scoped folder history.
@@ -251,6 +299,8 @@ pub(super) struct Session {
     inspect_file: Option<u32>,
     /// Transfer of job checkpoints, retained result metadata, and exports.
     jobs: Jobs,
+    /// Shared tab and queue state, independent of browser-owned files.
+    projects: projects::State,
     /// Browser editing mode with worker-owned documents.
     retouch: retouch::Retouch,
     /// User confirmation before disposing of unsaved results.
@@ -270,6 +320,7 @@ impl Session {
     const ACTIONS: &'static [(&'static str, Action)] = &[
         ("import-files", |s, w, _| s.open(w, "open-files", None)),
         ("import-folder", |s, w, _| s.open(w, "open-folder", None)),
+        ("project-command", projects::command),
         ("import-samples", |s, w, _| s.open(w, "open-samples", None)),
         ("open-stack-recipe", |session, window, _| {
             session.open(window, "open-stack-recipe", None)
@@ -324,9 +375,7 @@ impl Session {
             s.remove(w, &s.selection.indices().clone())
         }),
         ("toggle-all-sources", |s, w, _| s.selection.toggle_all(w)),
-        ("stack", |s, w, _| {
-            s.jobs.start(w, &s.host, &s.sources, false)
-        }),
+        ("stack", |s, w, _| projects::start(s, w)),
         ("review-frames", |s, w, _| {
             s.jobs.start(w, &s.host, &s.sources, true)
         }),
@@ -398,6 +447,7 @@ impl Session {
             inspect_pending: None,
             inspect_file: None,
             jobs: Jobs::default(),
+            projects: projects::State::new()?,
             retouch: retouch::Retouch::default(),
             pending: None,
             leave_photos_complete: false,
@@ -406,6 +456,7 @@ impl Session {
             appearance,
         }));
         Self::bind(window, &session)?;
+        session.borrow().projects.show(window)?;
         Ok(session)
     }
 
@@ -448,16 +499,7 @@ impl Session {
             Event::Version { version } => text(window, "app-version", &version)?,
             Event::Unavailable { message } => self.device_unavailable(window, &message)?,
             Event::FileCancelled => self.finish_picker(window)?,
-            Event::FileOpening => {
-                if value::<bool>(window, "running")?
-                    || value::<bool>(window, "host-busy")?
-                    || value::<bool>(window, "delivery-visible")?
-                {
-                    return Ok(false);
-                }
-                window.set_property("host-busy", true.into())?;
-                text(window, "error-message", "")?;
-            }
+            Event::FileOpening => return Self::admit_drop(window),
             Event::FileError { message } => {
                 self.finish_picker(window)?;
                 text(window, "error-message", &message)?;
@@ -469,6 +511,7 @@ impl Session {
                     return Ok(false);
                 }
                 self.import(window, sources, replacing)?;
+                projects::sync(self, window)?;
             }
             Event::StackRecipeRead { recipe } => {
                 self.finish_picker(window)?;
@@ -478,6 +521,29 @@ impl Session {
                 self.finish_picker(window)?;
                 text(window, "stack-recipe-status", &message)?;
             }
+            Event::BracketFiles { sources } => {
+                self.finish_picker(window)?;
+                projects::import(self, window, sources)?;
+            }
+            Event::RelinkFiles { sources } => {
+                self.finish_picker(window)?;
+                projects::relink(self, window, sources)?;
+            }
+            Event::StackSession { state } => projects::restore(self, window, &state)?,
+            Event::StackSessionSaved { write } => projects::acknowledge(self, window, write)?,
+            Event::StackProjectFile { state } => {
+                window.set_property("retouch-busy", false.into())?;
+                projects::open_file(self, window, &state)?;
+            }
+            Event::OpenEditTab { name } => {
+                window.set_property("retouch-busy", false.into())?;
+                let document = projects::open_editor(self, window, &name)?;
+                send(
+                    &self.host,
+                    &json!({ "type": "open-tab-editor", "document": document, "viewport": viewport(window)? }),
+                )?;
+            }
+            Event::StackProjectSaved { message } => text(window, "stack-status", &message)?,
             Event::Recent { folders } => view::names(
                 window,
                 "recent-folders",
@@ -518,15 +584,41 @@ impl Session {
             }
             Event::Error { message } => text(window, "error-message", &message)?,
             Event::Delivery { reply } => self.receive_delivery(window, reply)?,
-            Event::Job => {
-                if retouch::receive(self, window, serialized, pixels)? {
-                    return Ok(true);
-                }
-                if let Some(previous) = self.jobs.receive(window, &self.host, serialized, pixels)? {
-                    self.restore(window, previous)?;
-                }
-            }
+            Event::Job => self.receive_worker(window, serialized, pixels)?,
         }
+        Ok(true)
+    }
+
+    /// Route worker output to the editor or stack and settle the active project.
+    /// # Errors
+    /// Returns an invalid worker event or failed workspace update.
+    fn receive_worker(
+        &mut self,
+        window: &ComponentInstance,
+        serialized: &str,
+        pixels: &[u8],
+    ) -> UiResult {
+        if retouch::receive(self, window, serialized, pixels)? {
+            return Ok(());
+        }
+        if let Some(previous) = self.jobs.receive(window, &self.host, serialized, pixels)? {
+            self.restore(window, previous)?;
+        }
+        projects::finished(self, window, serialized)
+    }
+
+    /// Accept a file drop only once the current view can receive its sources.
+    /// # Errors
+    /// Returns a failed Slint binding.
+    fn admit_drop(window: &ComponentInstance) -> UiResult<bool> {
+        if value::<bool>(window, "running")?
+            || value::<bool>(window, "host-busy")?
+            || value::<bool>(window, "delivery-visible")?
+        {
+            return Ok(false);
+        }
+        window.set_property("host-busy", true.into())?;
+        text(window, "error-message", "")?;
         Ok(true)
     }
 
@@ -696,7 +788,8 @@ impl Session {
             .collect::<Result<_, String>>()?;
         self.manual_order = true;
         self.install_sources(window, sources)?;
-        view::apply_stack_recipe(window, &recipe)
+        view::apply_stack_recipe(window, &recipe)?;
+        projects::sync(self, window)
     }
 
     /// Validate the entire import before publishing capture order or clearing results.
@@ -825,13 +918,14 @@ impl Session {
                 window,
                 self.sources.iter().map(|file| !file.excluded).collect(),
             )?;
-            return Ok(());
+            return projects::sync(self, window);
         }
         let mut sources = self.sources.clone();
         let index = view::move_source(&mut sources, &action, index)?;
         self.manual_order = true;
         self.install_sources(window, sources)?;
-        self.select_source(window, index, false, false)
+        self.select_source(window, index, false, false)?;
+        projects::sync(self, window)
     }
 
     /// Keep file handles needed by the session's catalog or immutable retained results.
@@ -843,6 +937,7 @@ impl Session {
             .iter()
             .map(|source| source.id)
             .chain(self.jobs.files())
+            .chain(self.projects.files())
             .collect();
         send(&self.host, &json!({ "type": "retain-files", "ids": ids }))
     }
@@ -864,7 +959,8 @@ impl Session {
             .filter(|(row, _)| !removed.contains(row))
             .map(|(_, file)| file.clone())
             .collect();
-        self.install_sources(window, retained)
+        self.install_sources(window, retained)?;
+        projects::removed_sources(self, window)
     }
 
     /// Request both bounded bands, retaining thumbnails useful to either.
@@ -1205,7 +1301,9 @@ impl Session {
         if self.retouch.active()
             && let Some(result) = self.jobs.retained_id(window)?
         {
-            self.retouch.start(window, &self.host, result)?;
+            let recipe = projects::edit_recipe(self, result);
+            self.retouch
+                .start(window, &self.host, result, recipe.as_ref())?;
         }
         Ok(())
     }
@@ -1243,12 +1341,15 @@ impl Session {
             return Ok(());
         }
         let replacing = matches!(action, Transition::Recent(_));
+        let queued = matches!(action, Transition::CloseProject) && self.projects.active_is_queued();
         let unsaved = self.jobs.undelivered_count();
-        if confirmation(
-            !self.sources.is_empty(),
-            self.retouch.dirty() || unsaved > 0,
-            replacing,
-        ) {
+        if queued
+            || confirmation(
+                !self.sources.is_empty(),
+                self.retouch.dirty() || unsaved > 0,
+                replacing,
+            )
+        {
             self.pending = Some(action);
             self.leave_photos_complete = false;
             self.show_transition_prompt(window, action)
@@ -1265,13 +1366,15 @@ impl Session {
         window.set_property("prompt-has-unsaved", (unsaved > 0).into())?;
         window.set_property("prompt-unsaved-count", i32::try_from(unsaved)?.into())?;
         window.set_property("prompt-dirty-retouch", self.retouch.dirty().into())?;
+        let queued = matches!(action, Transition::CloseProject) && self.projects.active_is_queued();
+        window.set_property("prompt-queued", queued.into())?;
         text(
             window,
             "prompt",
-            if matches!(action, Transition::Recent(_)) {
-                "replace"
-            } else {
-                "new"
+            match action {
+                Transition::Recent(_) => "replace",
+                Transition::CloseProject => "close-project",
+                Transition::New => "new",
             },
         )
     }
@@ -1285,6 +1388,7 @@ impl Session {
                 self.clear(window)?;
                 self.install_sources(window, Vec::new())
             }
+            Transition::CloseProject => projects::close(self, window),
             Transition::Recent(index) => self.open(window, "open-folder", Some(index)),
         }
     }
@@ -1294,9 +1398,17 @@ impl Session {
     /// Returns a Slint binding or browser operation error.
     fn clear(&mut self, window: &ComponentInstance) -> UiResult {
         self.manual_order = false;
+        if self.projects.has_inactive() {
+            send(
+                &self.host,
+                &json!({ "type": "drop-results", "ids": [], "documents": self.retouch.document_ids() }),
+            )?;
+        }
         self.retouch.clear(window)?;
         self.retouch.notify_unsaved(&self.host)?;
-        self.jobs.reset(window, &self.host)?;
+        self.jobs
+            .reset(window, &self.host, self.projects.has_inactive())?;
+        projects::reset(self, window)?;
         self.previews.clear();
         self.clear_hover(window)?;
         view::clear_image(window)?;

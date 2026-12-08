@@ -12,7 +12,8 @@ use pancake::job::{
     Generation, JobError, JobSnapshot, JobState, Options, StackResult, StackWorker,
 };
 use pancake::preview::viewport_size;
-use pancake::result_view::{DepthMap, Wiggle};
+use pancake::project::Phase;
+use pancake::result_view::Wiggle;
 use pancake_ui::confirmation;
 use pancake_workspace::live::{Frame, LiveView, Navigation, PreviousView};
 use pancake_workspace::presentation::{
@@ -32,6 +33,7 @@ use super::wiggle::WiggleFrames;
 use super::{contract, desktop_menu, sponsor};
 
 mod delivery;
+mod projects;
 mod retouch;
 
 /// Every published view property describes the same workspace state.
@@ -54,6 +56,8 @@ struct Session {
     live: Option<LiveView>,
     /// Full-precision result ownership independent of any rendered preview.
     results: Vec<Retained>,
+    /// Durable tab and queue state, independent of display rasters.
+    projects: projects::State,
     /// Native Retouch controller and its background pixel owner.
     retouch: retouch::Jobs,
     /// Profile-local recently opened directories.
@@ -80,8 +84,8 @@ struct Session {
     pointer: panel::PointerHandoff,
     /// Active result ordinal when the viewer displays a result.
     selected: Option<usize>,
-    /// Sum of retained RGB, depth and source attribution bytes.
-    retained_bytes: usize,
+    /// One currently displayed full-resolution result shared with pixel readers.
+    resident_result: Option<Arc<StackResult>>,
     /// Background renderer for the selected full-resolution result.
     wiggle: WiggleFrames,
     /// Previous render time and phase in turns for the live wiggle.
@@ -91,10 +95,10 @@ struct Session {
 /// Immutable stack result and its export state.
 #[derive(Debug)]
 struct Retained {
-    /// Stable result identity independent of its current list position.
-    id: u64,
-    /// Original complete computation.
-    stack: Arc<StackResult>,
+    /// Cache handle for the original complete computation.
+    stack: projects::Cached,
+    /// Saved variant ordinal in the active tab.
+    variant: usize,
     /// Last confirmed delivery of each generated artifact.
     receipts: delivery::Receipts,
 }
@@ -106,6 +110,8 @@ enum Transition {
     New,
     /// Close the application window.
     Close,
+    /// Close only the selected project tab.
+    CloseProject,
     /// Replace the workspace with one actual recent folder.
     Replace(PathBuf),
 }
@@ -136,6 +142,12 @@ enum FileRequest {
     OpenFiles,
     /// Import accepted folder contents.
     OpenFolder,
+    /// Import a parent folder into separate bracket tabs.
+    ImportBrackets,
+    /// Write the exact current recipe to this location.
+    SaveProject,
+    /// Relink sources from a confirmed folder.
+    RelinkProject,
     /// Set the destination of the current export sheet.
     ExportFolder,
     /// Restore the processing settings saved beside the current originals.
@@ -222,7 +234,7 @@ impl Session {
             "result-identities",
             self.results
                 .iter()
-                .map(|result| result.id.to_string().into())
+                .map(|result| result.stack.identity().into())
                 .collect(),
         )?;
         delivery::refresh_receipts(self, window)
@@ -285,11 +297,11 @@ impl Session {
             base_height: u32::try_from(canvas.height())?,
             x: u32::try_from(crop.x())?,
             y: u32::try_from(crop.y())?,
-            depth_bytes: u64::from(result.stack.depth().is_some()),
+            depth_bytes: u64::from(result.stack.has_depth()),
             inspection_bytes: u64::try_from(result.stack.source_inspection_bytes())?,
         };
         view::result(window, index, method, geometry)?;
-        view::alignment(window, Some(&result.stack.frame_review()), |frame| {
+        view::alignment(window, Some(result.stack.frame_review()), |frame| {
             result.stack.sources().get(frame).map(|path| {
                 path.file_name()
                     .unwrap_or(path.as_os_str())
@@ -308,9 +320,11 @@ impl Session {
     fn show_stacked_preview(&mut self, window: &ComponentInstance, index: usize) -> UiResult {
         let result = self.results.get(index).ok_or("Result no longer exists.")?;
         let viewport = self.filmstrip.viewport();
+        let stack = result.stack.load()?;
         let preview = self.previews.get(ImageKey::Result(index), viewport, || {
-            Preview::new(result.stack.image(), viewport)
+            Preview::new(stack.image(), viewport)
         })?;
+        self.resident_result = Some(stack);
         configure_image(window, &preview)
     }
 
@@ -319,11 +333,9 @@ impl Session {
     /// Returns a missing depth map, invalid crop, or dynamic binding error.
     fn show_depth_preview(&self, window: &ComponentInstance, index: usize) -> UiResult {
         let result = self.results.get(index).ok_or("Result no longer exists.")?;
-        let depth = result
-            .stack
-            .depth()
-            .ok_or("No depth estimate is available.")?;
-        let [width, height] = viewport_size(result.stack.image(), self.filmstrip.viewport())?;
+        let stack = result.stack.load()?;
+        let depth = stack.depth().ok_or("No depth estimate is available.")?;
+        let [width, height] = viewport_size(stack.image(), self.filmstrip.viewport())?;
         let size = [usize::try_from(width)?, usize::try_from(height)?];
         let pixels = depth.preview_at(result.stack.crop(), size)?;
         window.set_property("preview", effect_image(size, &pixels)?.into())?;
@@ -334,42 +346,6 @@ impl Session {
     fn clear_effect(&mut self) {
         self.wiggle.reset();
         self.orbit = None;
-    }
-
-    /// Admit a decoded result without evicting older results implicitly.
-    ///
-    /// # Errors
-    ///
-    /// Returns a retained-data limit or arithmetic error.
-    fn retain(&mut self, result: StackResult) -> UiResult<usize> {
-        /// Preserve result identity across workspace transitions and windows.
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let bytes = size_of_val(result.image().samples())
-            .checked_add(result.depth().map_or(0, DepthMap::retained_bytes))
-            .and_then(|bytes| bytes.checked_add(result.source_inspection_bytes()))
-            .ok_or("Retained result size overflowed.")?;
-        let retained = self
-            .retained_bytes
-            .checked_add(bytes)
-            .ok_or("Retained result size overflowed.")?;
-        if retained > 2_147_483_648 {
-            return Err("Retained result storage exceeds the workspace's 2 GiB limit.".into());
-        }
-        let index = self.results.len();
-        let id = NEXT
-            .try_update(
-                std::sync::atomic::Ordering::Relaxed,
-                std::sync::atomic::Ordering::Relaxed,
-                |id| id.checked_add(1),
-            )
-            .map_err(|_| "Result identity capacity is exhausted.")?;
-        self.results.push(Retained {
-            id,
-            stack: Arc::new(result),
-            receipts: delivery::Receipts::default(),
-        });
-        self.retained_bytes = retained;
-        Ok(index)
     }
 
     /// Observe a worker notification and consume one matching completed calculation.
@@ -400,6 +376,7 @@ impl Session {
         if snapshot.state == JobState::Idle {
             self.settle(window)?;
             self.restore_live_view(window)?;
+            let _returned = projects::settle(self, window, Phase::Waiting)?;
         } else if let Some(outcome) = update.result {
             self.settle(window)?;
             let result = match outcome {
@@ -429,7 +406,7 @@ impl Session {
                 }
                 return view::text(window, "stack-status", "Frame review complete");
             }
-            let index = match self.retain(result) {
+            let index = match projects::retain(self, result) {
                 Ok(index) => index,
                 Err(error) => {
                     return self.stack_failed(window, error);
@@ -448,6 +425,9 @@ impl Session {
             window.set_property("stack-status", SharedString::from("Stack complete").into())?;
             if !cfg!(debug_assertions) && self.sponsor.completed().unwrap_or(false) {
                 window.set_property("sponsor-available", true.into())?;
+            }
+            if !projects::settle(self, window, Phase::Complete)? {
+                projects::publish(self, window)?;
             }
         } else if let Some(live) = &mut self.live
             && let Some(preview) = update.preview
@@ -471,6 +451,13 @@ impl Session {
     /// # Errors
     /// Returns the job failure if no CPU recovery applies, or a workspace binding error.
     fn stack_failed(&mut self, window: &ComponentInstance, error: Box<dyn Error>) -> UiResult {
+        if projects::owns_queue(self) {
+            self.restore_live_view(window)?;
+            view::text(window, "stack-status", "Stack failed")?;
+            let _acknowledged = projects::settle(self, window, Phase::Failed(error.to_string()))?;
+            return Ok(());
+        }
+        projects::clear_work(self);
         self.cpu_retry = self
             .live
             .as_ref()
@@ -668,6 +655,9 @@ impl Session {
                 remember_inputs(self, window, &paths)
             }
             FileRequest::OpenFolder => import_chosen_folder(self, window, first),
+            FileRequest::ImportBrackets => projects::import(self, window, first),
+            FileRequest::SaveProject => projects::save(self, window, first),
+            FileRequest::RelinkProject => projects::relink(self, window, first),
             FileRequest::ExportFolder => Ok(()),
             FileRequest::OpenRecipe => {
                 let recipe = pancake::config::recipe::StackRecipe::read_file(first)?;
@@ -675,7 +665,8 @@ impl Session {
                 self.refresh_lists(window)?;
                 view::source_membership(window, self.sources.membership())?;
                 self.show_first_source(window)?;
-                view::apply_stack_recipe(window, &recipe)
+                view::apply_stack_recipe(window, &recipe)?;
+                projects::sync(self, window)
             }
             FileRequest::SaveRecipe => {
                 let sources = self.sources.paths();
@@ -705,6 +696,10 @@ impl Session {
                     &format!("Saved stack recipe to {}.", written.display()),
                 )
             }
+            FileRequest::Retouch {
+                operation: retouch::Operation::Open,
+                ..
+            } => projects::open_file(self, window, first),
             FileRequest::Retouch {
                 operation,
                 document,
@@ -761,6 +756,13 @@ pub fn configure(
     let previews = Cache::for_runtime(options.prepared_wgpu.as_ref());
     options.preview_depth = true;
     options.inspect_source = true;
+    let projects = projects::State::open(profile).unwrap_or_else(|error| {
+        show_error(
+            window,
+            &format!("Could not reopen the saved stack session. {error}"),
+        );
+        projects::State::blank(&profile.join("session-recovery"))
+    });
     let mut session = Session {
         sources: Sources::default(),
         worker: stack_worker(window, options)?,
@@ -769,6 +771,7 @@ pub fn configure(
         cpu_retry: None,
         live: None,
         results: Vec::new(),
+        projects,
         retouch: retouch::Jobs::new(window, profile)?,
         history: RecentFolders::open(profile)?,
         sponsor: sponsor::Prompt::active(profile)?,
@@ -783,7 +786,7 @@ pub fn configure(
         #[cfg(target_os = "linux")]
         pointer: panel::PointerHandoff::install(window),
         selected: None,
-        retained_bytes: 0,
+        resident_result: None,
         wiggle: WiggleFrames::new(window)?,
         orbit: None,
     };
@@ -791,13 +794,9 @@ pub fn configure(
     if let Err(error) = session.sources.add(paths) {
         show_error(window, &error);
     }
-    session.refresh_lists(window)?;
-    if !session.sources.paths().is_empty() {
-        if let Err(error) = session.show_first_source(window) {
-            show_error(window, &error.to_string());
-        } else if remember_startup {
-            remember_inputs(&mut session, window, paths)?;
-        }
+    projects::initialize(&mut session, window, !paths.is_empty())?;
+    if remember_startup && !paths.is_empty() {
+        remember_inputs(&mut session, window, paths)?;
     }
 
     let session = Rc::new(RefCell::new(session));
@@ -806,7 +805,16 @@ pub fn configure(
     retouch::configure(window, &session)?;
     register_stack_updates(window, &session)?;
     register_filmstrip_events(window, &session)?;
-    let wiggle_session = Rc::clone(&session);
+    register_effects(window, &session)?;
+    register_window_close(window, &session);
+    Ok(())
+}
+
+/// Bind on-demand Wiggle rendering and restore the static image on failure.
+/// # Errors
+/// Returns a missing Slint callback or binding error.
+fn register_effects(window: &ComponentInstance, session: &Rc<RefCell<Session>>) -> UiResult {
+    let wiggle_session = Rc::clone(session);
     let wiggle_window = window.as_weak();
     window.set_callback("render-wiggle", move |_| {
         if let Some(window) = wiggle_window.upgrade()
@@ -820,7 +828,6 @@ pub fn configure(
         }
         Value::Void
     })?;
-    register_window_close(window, &session);
     Ok(())
 }
 
@@ -833,6 +840,7 @@ fn register_workspace_actions(
 ) -> UiResult {
     let actions: &[(&str, Action)] = &[
         ("select-source", select_source),
+        ("project-command", projects::command),
         ("show-alignment-source", show_alignment_source),
         ("select-result", select_result),
         ("select-result-view", select_result_view),
@@ -1119,15 +1127,15 @@ fn show_alignment_source(
 fn select_result(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
     if session.retouch.is_active() {
         let index = ordinal(args.first())?;
-        let stack = Arc::clone(
-            &session
-                .results
-                .get(index)
-                .ok_or("Result no longer exists.")?
-                .stack,
-        );
+        let stack = session
+            .results
+            .get(index)
+            .ok_or("Result no longer exists.")?
+            .stack
+            .load()?;
         session.show_result(window, index)?;
-        return session.retouch.start(window, index, stack);
+        let recipe = projects::edit_recipe(session, index)?;
+        return session.retouch.start(window, index, stack, recipe);
     }
     let index = ordinal(args.first())?;
     session.show_result(window, index)?;
@@ -1189,7 +1197,7 @@ fn add_sources(session: &mut Session, window: &ComponentInstance, files: &[PathB
     session.refresh_lists(window)?;
     session.show_first_source(window)?;
     show_error(window, "");
-    Ok(())
+    projects::sync(session, window)
 }
 
 /// Remove the specific source targeted by its context command.
@@ -1236,7 +1244,7 @@ fn after_source_removal(session: &mut Session, window: &ComponentInstance) -> Ui
     } else {
         session.show_first_source(window)?;
     }
-    Ok(())
+    projects::sync(session, window)
 }
 
 /// Capture a validated snapshot of the current native processing controls.
@@ -1250,7 +1258,7 @@ pub(super) fn settings(window: &ComponentInstance) -> UiResult<JobSettings> {
             .ok()
             .map_or(Ok(DevicePreference::Auto), |name| name.parse())?,
         1_i32 => DevicePreference::Cpu,
-        2_i32 => DevicePreference::Auto,
+        2_i32 => DevicePreference::Gpu,
         _ => return Err("Invalid processing device preference.".into()),
     };
     view::settings(window, device)
@@ -1262,7 +1270,7 @@ pub(super) fn settings(window: &ComponentInstance) -> UiResult<JobSettings> {
 ///
 /// Returns stack settings, inputs or worker errors.
 fn start(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
-    launch(session, window, settings(window)?, false)
+    projects::start(session, window)
 }
 
 /// Check the current bracket and preview the selected frame before fusing.
@@ -1291,7 +1299,8 @@ fn edit_source_order(
     let index = session.sources.edit(&action, ordinal(Some(index))?)?;
     session.refresh_lists(window)?;
     view::source_membership(window, session.sources.membership())?;
-    session.show_source(window, index, false, false)
+    session.show_source(window, index, false, false)?;
+    projects::sync(session, window)
 }
 
 /// Retain the failed request's settings for one explicitly requested CPU stack.
@@ -1329,6 +1338,20 @@ fn launch(
         .map(|(index, (path, _))| (index, path.clone()))
         .unzip();
     let config = JobConfig::ordered(&paths, None, settings)?;
+    launch_config(session, window, config, indices, retry)
+}
+
+/// Bind an already frozen recipe to the worker and its live preview.
+/// # Errors
+/// Returns worker startup or workspace binding errors.
+fn launch_config(
+    session: &mut Session,
+    window: &ComponentInstance,
+    config: JobConfig,
+    indices: Vec<usize>,
+    retry: bool,
+) -> UiResult {
+    let settings = *config.settings();
     window.set_property("review-open", false.into())?;
     if let Some(finished) = session.live.as_ref().and_then(|live| live.finished) {
         session.clear_live_view(window)?;
@@ -1416,8 +1439,10 @@ fn inspect_pixel(session: &mut Session, window: &ComponentInstance, args: &[Valu
         return view::clear_inspect_sample(window);
     };
     let result = session.results.get(index).ok_or("No result is selected.")?;
-    let inspected = if value::<bool>(window, "inspecting-source")? {
-        point.and_then(|point| result.stack.source_at(point))
+    let inspected = if value::<bool>(window, "inspecting-source")?
+        && let Some(point) = point
+    {
+        result.stack.load()?.source_at(point)
     } else {
         None
     };
@@ -1436,6 +1461,7 @@ fn inspect_pixel(session: &mut Session, window: &ComponentInstance, args: &[Valu
         .to_string_lossy();
     let transform = result
         .stack
+        .load()?
         .source_transform(sample.frame)
         .ok_or("The source transform is unavailable.")?;
     if view::inspect_sample(window, &name, sample, transform)? {
@@ -1473,7 +1499,7 @@ fn select_result_view(
         .results
         .get(index)
         .ok_or("Result no longer exists.")?;
-    if result.stack.depth().is_none() {
+    if !result.stack.has_depth() {
         return Err("No depth estimate is available.".into());
     }
     if mode == 1 {
@@ -1515,7 +1541,7 @@ fn render_wiggle(session: &mut Session, window: &ComponentInstance) -> UiResult 
         elapsed.mul_add(speed, turn).fract()
     });
     let view = Wiggle::new(turn, magnitude / 100.0, pivot / 100.0)?;
-    session.wiggle.request(Arc::clone(&result.stack), view)?;
+    session.wiggle.request(result.stack.load()?, view)?;
     session.orbit = Some((now, turn));
     Ok(())
 }
@@ -1526,6 +1552,12 @@ fn render_wiggle(session: &mut Session, window: &ComponentInstance) -> UiResult 
 ///
 /// Returns a transition or platform shutdown error.
 fn close(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
+    if session.projects.inactive_dirty() {
+        return Err("Save the Retouch edits in the other open tabs before closing Pancake.".into());
+    }
+    if session.generation.is_none() {
+        projects::sync(session, window)?;
+    }
     dismiss_sponsor(session, window, &[])?;
     transition(session, window, Transition::Close)
 }
@@ -1637,19 +1669,24 @@ fn transition(session: &mut Session, window: &ComponentInstance, action: Transit
         .filter(|result| !result.receipts.has_image())
         .count();
     let dirty = unsaved > 0 || session.retouch.dirty();
-    if confirmation(
-        !session.sources.paths().is_empty(),
-        dirty,
-        matches!(action, Transition::Replace(_)),
-    ) {
+    let queued = matches!(action, Transition::CloseProject) && session.projects.active_is_queued();
+    if queued
+        || confirmation(
+            !session.sources.paths().is_empty(),
+            dirty,
+            matches!(action, Transition::Replace(_)),
+        )
+    {
         let prompt = match action {
             Transition::New => "new",
             Transition::Close => "close",
+            Transition::CloseProject => "close-project",
             Transition::Replace(_) => "replace",
         };
         session.pending = Some(action);
         window.set_property("prompt-has-unsaved", dirty.into())?;
         window.set_property("prompt-dirty-retouch", session.retouch.dirty().into())?;
+        window.set_property("prompt-queued", queued.into())?;
         window.set_property("prompt-unsaved-count", i32::try_from(unsaved)?.into())?;
         set_prompt(window, prompt)
     } else {
@@ -1681,6 +1718,9 @@ fn apply_transition(
         slint::quit_event_loop()?;
         return Ok(());
     }
+    if matches!(action, Transition::CloseProject) {
+        return projects::close_tab(session, window);
+    }
     let mut new_sources = Sources::default();
     if let Transition::Replace(folder) = action {
         let files = folder_files(&folder)?;
@@ -1700,7 +1740,7 @@ fn apply_transition(
     session.clear_live_view(window)?;
     view::text(window, "stack-status", "")?;
     session.previews.clear();
-    session.retained_bytes = 0;
+    session.resident_result = None;
     session.clear_effect();
     clear_image(window)?;
     session.refresh_lists(window)?;
@@ -1708,7 +1748,7 @@ fn apply_transition(
     if !session.sources.paths().is_empty() {
         session.show_first_source(window)?;
     }
-    Ok(())
+    projects::reset_current(session, window)
 }
 
 /// Publish names derived from the committed folder history.

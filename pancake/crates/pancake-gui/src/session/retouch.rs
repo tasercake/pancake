@@ -57,7 +57,7 @@ const COMPUTE_BYTES: usize = 2 * 1024 * 1024 * 1024;
 #[derive(Debug)]
 enum Work {
     /// Prepare a finished result without copying the automatic raster.
-    Start(Arc<StackResult>),
+    Start(Arc<StackResult>, Box<pancake::project::Project>),
     /// Edit, view, or navigate one committed document.
     Input(Input),
     /// Use a compatible retained render as the active source.
@@ -224,8 +224,12 @@ impl Project {
     ///
     /// # Errors
     /// Returns incompatible result placement or dimensions.
-    fn from_stack(base: Arc<StackResult>) -> Result<Self, String> {
-        let document = Document::from_stack(&base)?;
+    fn from_stack(
+        base: Arc<StackResult>,
+        recipe: pancake::project::Project,
+    ) -> Result<Self, String> {
+        let mut document = Document::from_stack(&base)?;
+        document.set_stack_project(recipe)?;
         let names = base
             .sources()
             .iter()
@@ -481,10 +485,16 @@ impl Project {
             Work::File(kind, path) => self.file(kind, &path),
             Work::Restack {
                 frames,
-                settings,
+                mut settings,
                 apply,
                 stop,
             } => {
+                if let Some(recipe) = self.editor.document().stack_project() {
+                    settings = JobSettings {
+                        method: settings.method,
+                        ..recipe.recipe.settings
+                    };
+                }
                 let check = || {
                     if stop.load(Ordering::Acquire) {
                         Err("Restack cancelled.".into())
@@ -506,7 +516,7 @@ impl Project {
                 Ok(true)
             }
             Work::View => Ok(true),
-            Work::Start(_) | Work::Clear | Work::Recover | Work::Deliver { .. } => {
+            Work::Start(..) | Work::Clear | Work::Recover | Work::Deliver { .. } => {
                 Err("Invalid editor command order.".into())
             }
         }
@@ -789,13 +799,14 @@ impl Jobs {
         window: &ComponentInstance,
         index: usize,
         stack: Arc<StackResult>,
+        recipe: Box<pancake::project::Project>,
     ) -> UiResult {
         self.active = Some(index);
         self.standalone = false;
         window.set_property("retouch-active", true.into())?;
         window.set_property("retouch-ready", false.into())?;
         window.set_property("inspecting-source", false.into())?;
-        self.request(window, Work::Start(stack))
+        self.request(window, Work::Start(stack, recipe))
     }
 
     /// Request a display refresh only in response to changing viewport state.
@@ -1011,17 +1022,17 @@ fn apply(
 ) -> Result<Patch, String> {
     let compare = matches!(
         &request.work,
-        Work::Start(_) | Work::File(Operation::Open, _) | Work::Recover | Work::View
+        Work::Start(..) | Work::File(Operation::Open, _) | Work::Recover | Work::View
     );
     let mut render = true;
     let mut recovery_error = None;
     let mut publication = None;
     match request.work {
-        Work::Start(base) => {
+        Work::Start(base, recipe) => {
             if let std::collections::btree_map::Entry::Vacant(slot) =
                 projects.entry(request.document)
             {
-                let _new = slot.insert(Project::from_stack(base)?);
+                let _new = slot.insert(Project::from_stack(base, *recipe)?);
             }
         }
         Work::File(Operation::Open, path) => {
@@ -1237,9 +1248,10 @@ pub(super) fn toggle(session: &mut Session, window: &ComponentInstance, _: &[Val
         session
             .results
             .get(index)
-            .map(|result| (index, Arc::clone(&result.stack)))
+            .map(|result| (index, &result.stack))
     }) {
-        session.retouch.start(window, index, stack)
+        let recipe = super::projects::edit_recipe(session, index)?;
+        session.retouch.start(window, index, stack.load()?, recipe)
     } else {
         window.set_property("retouch-active", true.into())?;
         window.set_property("retouch-ready", false.into())?;
@@ -1278,15 +1290,15 @@ pub(super) fn focus_unsaved(session: &mut Session, window: &ComponentInstance) -
         window.set_property("retouch-ready", false.into())?;
         session.retouch.request(window, Work::View)?;
     } else {
-        let stack = Arc::clone(
-            &session
-                .results
-                .get(document)
-                .ok_or("Edited result is unavailable.")?
-                .stack,
-        );
+        let stack = session
+            .results
+            .get(document)
+            .ok_or("Edited result is unavailable.")?
+            .stack
+            .load()?;
         session.show_result(window, document)?;
-        session.retouch.start(window, document, stack)?;
+        let recipe = super::projects::edit_recipe(session, document)?;
+        session.retouch.start(window, document, stack, recipe)?;
     }
     Ok(document)
 }
@@ -1355,7 +1367,7 @@ pub(super) fn input(session: &mut Session, window: &ComponentInstance, args: &[V
                 .stack;
             session
                 .retouch
-                .request(window, Work::Alternate(Arc::clone(other)))
+                .request(window, Work::Alternate(other.load()?))
         }
         _ => session.retouch.request(window, Work::Input(input)),
     }

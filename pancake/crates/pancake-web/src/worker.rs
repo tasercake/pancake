@@ -18,6 +18,8 @@ use pancake::runtime::{SelectedRuntime, prepare_browser_runtime};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
+
+mod backing;
 use web_sys::File;
 mod retouch;
 
@@ -279,6 +281,29 @@ impl ExportRequest {
 
 #[wasm_bindgen]
 impl BrowserImage {
+    /// Stream a sealed result to browser-owned storage in bounded blocks.
+    /// # Errors
+    /// Returns an unavailable writer or invalid result metadata.
+    pub fn write_cache(&self, sink: Function) -> Result<(), JsValue> {
+        self.result
+            .write_cache(backing::Sink(sink))
+            .map_err(js_error)
+    }
+
+    /// Restore an exact result from a local backing reader.
+    /// # Errors
+    /// Returns an incomplete read, checksum failure or invalid capture labels.
+    pub fn read_cache(source: Function, names: Vec<String>) -> Result<Self, JsValue> {
+        let result = StackResult::read_cache(backing::Source(source)).map_err(js_error)?;
+        if result.source_count() != names.len() {
+            return Err(js_error("Stored result is missing its original labels."));
+        }
+        Ok(Self {
+            result,
+            source_labels: names,
+        })
+    }
+
     /// Describe the exact alignment applied to the submitted bracket.
     ///
     /// # Errors

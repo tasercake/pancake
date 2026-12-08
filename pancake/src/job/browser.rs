@@ -100,7 +100,7 @@ async fn execute(
                     .ok_or("frame exceeds browser addressing")?;
                 if packed > runtime.max_allocation_bytes() {
                     return Err(format!(
-                        "a {} × {} frame exceeds this adapter's WebGPU buffer limit. Resize the inputs and try again",
+                        "A {} × {} frame exceeds this browser's WebGPU buffer limit. Open the bracket on the desktop and use CPU processing to keep its capture resolution.",
                         image.width(), image.height(),
                     ));
                 }

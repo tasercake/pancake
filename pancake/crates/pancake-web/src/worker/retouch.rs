@@ -154,6 +154,48 @@ impl BrowserRetouch {
         Ok(Self::new(Document::open(&bytes).map_err(js_error)?))
     }
 
+    /// Open a project in bounded reads and page large donors from its immutable File.
+    /// # Errors
+    /// Returns invalid project bytes or an unavailable file reader.
+    pub fn open_backed(source: Function, page: &Function) -> Result<Self, JsValue> {
+        let document =
+            Document::read_project_backed(super::backing::Source(source), |offset, bytes| {
+                let value = |number: u64| {
+                    u32::try_from(number)
+                        .map(JsValue::from)
+                        .map_err(|error| error.to_string())
+                };
+                let handle = page
+                    .call2(&JsValue::NULL, &value(offset)?, &value(bytes)?)
+                    .map_err(|error| browser_storage_error(&error))?;
+                Ok(Box::new(
+                    BrowserBacking::new(handle).map_err(|error| browser_storage_error(&error))?,
+                ))
+            })
+            .map_err(js_error)?;
+        Ok(Self::new(document))
+    }
+
+    /// Attach a frozen ordered bracket to the editable workfile.
+    /// # Errors
+    /// Returns invalid stack-project metadata.
+    pub fn set_stack_project(&mut self, serialized: &str) -> Result<(), JsValue> {
+        let project = pancake::project::Project::decode(serialized.as_bytes()).map_err(js_error)?;
+        self.settings = project.recipe.settings;
+        self.editor.set_stack_project(project).map_err(js_error)
+    }
+
+    /// Workfile recipe needed to reopen its owning tab.
+    /// # Errors
+    /// Returns an invalid or oversized project.
+    pub fn stack_project(&self) -> Result<Option<String>, JsValue> {
+        self.editor
+            .document()
+            .stack_project()
+            .map(|project| String::from_utf8(project.encode().map_err(js_error)?).map_err(js_error))
+            .transpose()
+    }
+
     /// Open a completed local recovery manifest and its immutable image chunks.
     ///
     /// # Errors
@@ -660,12 +702,15 @@ impl BrowserRetouch {
     /// Initialize durable status from the document's current revision.
     fn new(document: Document) -> Self {
         let saved = document.save_point();
+        let settings = document
+            .stack_project()
+            .map_or_else(JobSettings::default, |project| project.recipe.settings);
         Self {
             editor: Editor::new(document),
             saved,
             frames: BTreeMap::new(),
             fingerprints: BTreeMap::new(),
-            settings: JobSettings::default(),
+            settings,
         }
     }
 }

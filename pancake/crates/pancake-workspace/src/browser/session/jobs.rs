@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use js_sys::Function;
-use pancake::config::DevicePreference;
+use pancake::config::{DevicePreference, JobSettings};
 use pancake::job::StackReview;
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
@@ -41,7 +41,7 @@ struct Generation {
 
 /// A stack whose linear pixels and source geometry remain in the worker.
 #[derive(Debug)]
-struct Retained {
+pub(super) struct Retained {
     /// The request that produced the result.
     generation: Generation,
     /// Crop and canvas coordinates.
@@ -193,6 +193,20 @@ impl Jobs {
         sources: &[Source],
         check_frames: bool,
     ) -> UiResult {
+        self.start_with(window, host, sources, check_frames, None)
+    }
+
+    /// Submit an immutable recipe through the normal browser worker.
+    /// # Errors
+    /// Returns a rejected setting, unavailable worker or Slint binding error.
+    pub(super) fn start_with(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+        sources: &[Source],
+        check_frames: bool,
+        frozen: Option<JobSettings>,
+    ) -> UiResult {
         if self.active.is_some()
             || self.delivery.busy()
             || sources
@@ -206,7 +220,8 @@ impl Jobs {
         {
             return Ok(());
         }
-        let mut settings = view::settings(window, DevicePreference::Gpu)?;
+        let mut settings =
+            frozen.map_or_else(|| view::settings(window, DevicePreference::Gpu), Ok)?;
         settings.check_frames = check_frames;
         if check_frames {
             let included: Vec<_> = sources.iter().map(|source| !source.excluded).collect();
@@ -692,6 +707,118 @@ impl Jobs {
         self.results.get(index).map(|result| result.generation.id)
     }
 
+    /// Numerical generation currently attached to the shared browser view.
+    pub(super) fn active_id(&self) -> Option<u32> {
+        self.active.as_ref().map(|generation| generation.id)
+    }
+
+    /// Move result metadata away from the active tab without deleting worker data.
+    pub(super) fn take_project(&mut self) -> Vec<Retained> {
+        self.display = None;
+        self.live = None;
+        self.preview = None;
+        self.preferred_result = None;
+        self.delivery.clear();
+        std::mem::take(&mut self.results)
+    }
+
+    /// Install prior immutable results while preserving the monotone request identity.
+    /// # Errors
+    /// Returns a binding or browser dispatch error.
+    pub(super) fn install_project(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+        results: Vec<Retained>,
+    ) -> UiResult {
+        self.clear_effect(host)?;
+        self.results = results;
+        view::live_mode(window, None)?;
+        view::names(
+            window,
+            "results",
+            self.results
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| {
+                    SharedString::from(result_label(entry.generation.label.as_str(), index))
+                })
+                .collect(),
+        )?;
+        self.refresh_delivery_receipts(window)?;
+        self.notify_unsaved(host)?;
+        if let Some(index) = self.results.len().checked_sub(1) {
+            self.show_result(window, host, index)?;
+        }
+        Ok(())
+    }
+
+    /// Register metadata of a stored image without loading its full-resolution arrays.
+    /// # Errors
+    /// Returns an invalid recipe, exhausted identity or browser dispatch error.
+    pub(super) fn stored(
+        &mut self,
+        host: &Function,
+        variant: &pancake::project::Variant,
+        originals: Vec<Source>,
+    ) -> UiResult<Option<Retained>> {
+        let Some((key, record)) = variant.backing.as_ref().zip(variant.geometry.as_ref()) else {
+            return Ok(None);
+        };
+        let [x, y, width, height] = record.crop.map(u32::try_from);
+        let [base_width, base_height] = record.review.canvas.map(u32::try_from);
+        let geometry = Geometry {
+            width: width?,
+            height: height?,
+            x: x?,
+            y: y?,
+            base_width: base_width?,
+            base_height: base_height?,
+            depth_bytes: u64::try_from(record.depth_bytes)?,
+            inspection_bytes: u64::try_from(record.attribution_bytes)?,
+        };
+        let method = contract::load()?.method(variant.recipe.settings.method)?;
+        let id = self.request_id()?;
+        let size = u64::from(geometry.width)
+            .saturating_mul(u64::from(geometry.height))
+            .saturating_mul(12)
+            .saturating_add(geometry.depth_bytes)
+            .saturating_add(geometry.inspection_bytes);
+        send(
+            host,
+            &json!({
+                "type": "restore-result", "result": id, "backing": key, "size": size,
+                "files": originals.iter().map(|source| source.id).collect::<Vec<_>>(),
+                "names": variant.recipe.included_paths().map(|path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()).collect::<Vec<_>>(),
+            }),
+        )?;
+        Ok(Some(Retained {
+            generation: Generation {
+                id,
+                method: method.id.clone(),
+                label: method.label.as_str().into(),
+                originals,
+                indices: Vec::new(),
+            },
+            geometry,
+            embedded_profile: record.embedded_profile,
+            review: Some(record.review.clone()),
+            receipts: BTreeMap::new(),
+        }))
+    }
+
+    /// Worker IDs retained away from the current project.
+    pub(super) fn project_ids(results: &[Retained]) -> impl Iterator<Item = u32> + '_ {
+        results.iter().map(|entry| entry.generation.id)
+    }
+
+    /// Worker file handles associated with cached results in inactive projects.
+    pub(super) fn project_files(results: &[Retained]) -> impl Iterator<Item = u32> + '_ {
+        results
+            .iter()
+            .flat_map(|entry| entry.generation.originals.iter().map(|source| source.id))
+    }
+
     /// Get the active inspector's worker-owned result.
     /// # Errors
     /// Returns invalid mode or selected result bindings.
@@ -845,8 +972,18 @@ impl Jobs {
     /// Clear jobs and previews without allowing stale worker replies to change the view.
     /// # Errors
     /// Returns a worker dispatch or workspace binding error.
-    pub(super) fn reset(&mut self, window: &ComponentInstance, host: &Function) -> UiResult {
-        send(host, &json!({ "type": "clear" }))?;
+    pub(super) fn reset(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+        other_tabs: bool,
+    ) -> UiResult {
+        if other_tabs {
+            let ids = Self::project_ids(&self.results).collect::<Vec<_>>();
+            send(host, &json!({ "type": "drop-results", "ids": ids }))?;
+        } else {
+            send(host, &json!({ "type": "clear" }))?;
+        }
         let next = self.next;
         let mut delivery = std::mem::take(&mut self.delivery);
         delivery.clear();

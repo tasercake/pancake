@@ -37,6 +37,9 @@ struct Manifest {
     /// Hash-verified original links, with optional portable donor assets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     captures: Option<Arc<super::CaptureCatalog>>,
+    /// Frozen stack recipe and associated named renders when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stack_project: Option<Arc<crate::project::Project>>,
     /// Records correspond to the order of following raster chunks.
     assets: Vec<AssetRecord>,
     /// Shared masks, indexed by the records below.
@@ -225,12 +228,58 @@ impl Document {
     pub fn read_project(input: impl Read) -> Result<Self, String> {
         let mut input = BufReader::new(input);
         let manifest = read_manifest(&mut input)?;
-        validate_manifest(&manifest)?;
-        let document = Self::restore(manifest, |_, record| read_asset(&mut input, record))?;
+        validate_manifest(&manifest, !cfg!(target_family = "wasm"))?;
+        let document = Self::restore(manifest, |index, record| {
+            read_storage(&mut input, record, index)
+        })?;
         if input.read(&mut [0]).map_err(string)? != 0 {
             return Err("Unexpected data after the final retouch asset.".into());
         }
         Ok(document)
+    }
+
+    /// Read just the checked stack recipe without loading any full-resolution images.
+    /// # Errors
+    /// Returns an invalid workfile header or recipe.
+    pub fn read_stack_project(
+        mut input: impl Read,
+    ) -> Result<Option<Arc<crate::project::Project>>, String> {
+        let manifest = read_manifest(&mut input)?;
+        if let Some(project) = &manifest.stack_project {
+            let _validated = project.encode()?;
+        }
+        Ok(manifest.stack_project)
+    }
+
+    /// Stream a document while leaving large immutable donors in platform-owned backing.
+    ///
+    /// The callback receives the byte offset and length of an already verified
+    /// RGB plane. The first asset remains in memory as the active edit base.
+    /// # Errors
+    /// Returns invalid project data or an unavailable storage adapter.
+    pub fn read_project_backed(
+        input: impl Read,
+        mut backing: impl FnMut(u64, u64) -> Result<Box<dyn super::RasterBacking>, String>,
+    ) -> Result<Self, String> {
+        let mut input = Counting { input, offset: 0 };
+        let manifest = read_manifest(&mut input)?;
+        validate_manifest(&manifest, true)?;
+        let result = Self::restore(manifest, |index, record| {
+            let count = sample_count(record)?;
+            if index == 0 || count.saturating_mul(4) <= super::storage::DONOR_RESIDENT_LIMIT {
+                return read_asset(&mut input, record).map(super::storage::RasterData::Resident);
+            }
+            let offset = input
+                .offset
+                .saturating_add(u64::try_from(record.profile_bytes).map_err(string)?);
+            let profile = read_asset_chunks(&mut input, record, |_| Ok(()))?;
+            let bytes = u64::try_from(count.saturating_mul(4)).map_err(string)?;
+            super::storage::RasterData::paged(record.size, profile, backing(offset, bytes)?)
+        })?;
+        if input.read(&mut [0]).map_err(string)? != 0 {
+            return Err("Unexpected data after the final retouch asset.".into());
+        }
+        Ok(result)
     }
 
     /// Recover the last published manifest over separately written asset chunks.
@@ -242,9 +291,9 @@ impl Document {
         mut asset: impl FnMut(usize) -> Result<R, String>,
     ) -> Result<Self, String> {
         let manifest = read_manifest(&mut header)?;
-        validate_manifest(&manifest)?;
+        validate_manifest(&manifest, !cfg!(target_family = "wasm"))?;
         Self::restore(manifest, |index, record| {
-            read_asset(&mut asset(index)?, record)
+            read_storage(&mut asset(index)?, record, index)
         })
     }
 
@@ -254,22 +303,29 @@ impl Document {
     /// Rejects invalid geometry, asset handles, or history data.
     fn restore(
         manifest: Manifest,
-        mut read: impl FnMut(usize, &AssetRecord) -> Result<Arc<RgbImage>, String>,
+        mut read: impl FnMut(usize, &AssetRecord) -> Result<super::storage::RasterData, String>,
     ) -> Result<Self, String> {
         let crop = rect_from(manifest.crop)?;
         let mut assets = manifest.assets.into_iter().enumerate();
         let (index, base) = assets
             .next()
             .ok_or("Project is missing its automatic stack.")?;
-        let image = read(index, &base)?;
+        let super::storage::RasterData::Resident(image) = read(index, &base)? else {
+            return Err("The base must be resident while editing.".into());
+        };
         let mut document = Self::with_encoding(image, crop, base.encoding)?;
         if document.asset(0)?.map.matrix() != base.transform {
             return Err("Project original placement differs from its crop.".into());
         }
         for (index, record) in assets {
-            let image = read(index, &record)?;
+            let data = read(index, &record)?;
             let map = Affine::from_matrix(record.transform)?;
-            let _id = document.add_with_encoding(&record.name, image, map, record.encoding)?;
+            let _id = document.add_asset(super::Asset {
+                name: record.name,
+                data,
+                map,
+                encoding: record.encoding,
+            })?;
         }
         let mut history = Vec::with_capacity(manifest.history.len());
         let mut next = manifest
@@ -328,6 +384,7 @@ impl Document {
         document.redo = manifest.redo;
         document.names = manifest.versions;
         document.captures = manifest.captures;
+        document.stack_project = manifest.stack_project;
         if let Some(depth) = manifest.depth {
             let map = crate::result_view::DepthMap::from_grid(
                 rect_from(depth.canvas)?,
@@ -386,6 +443,7 @@ impl Document {
         Manifest {
             crop: rect_values(self.crop),
             captures: self.captures.clone(),
+            stack_project: self.stack_project.clone(),
             depth: self.depth.as_ref().map(|depth| {
                 let (size, values) = depth.grid();
                 DepthRecord {
@@ -450,7 +508,10 @@ fn read_manifest(input: &mut impl Read) -> Result<Manifest, String> {
 ///
 /// # Errors
 /// Rejects invalid document geometry, history, or resource sizes.
-fn validate_manifest(manifest: &Manifest) -> Result<(), String> {
+fn validate_manifest(manifest: &Manifest, backed: bool) -> Result<(), String> {
+    if let Some(project) = &manifest.stack_project {
+        let _checked = project.encode()?;
+    }
     if let Some(captures) = &manifest.captures {
         captures.validate(rect_from(manifest.crop)?, manifest.assets.len())?;
     }
@@ -484,7 +545,7 @@ fn validate_manifest(manifest: &Manifest) -> Result<(), String> {
             )
             .ok_or("Project sample storage exceeds address space.")?;
     }
-    let limit = if cfg!(target_family = "wasm") {
+    let limit = if cfg!(target_family = "wasm") && !backed {
         u64::try_from(MAX_ASSET_BYTES).map_err(string)?
     } else {
         48 * 1024 * 1024 * 1024
@@ -533,23 +594,11 @@ fn validate_manifest(manifest: &Manifest) -> Result<(), String> {
 /// # Errors
 /// Rejects truncated rasters, invalid samples, or incorrect checksums.
 fn read_asset(input: &mut impl Read, asset: &AssetRecord) -> Result<Arc<RgbImage>, String> {
-    let mut hash = Sha256::new();
-    let mut profile = vec![0; asset.profile_bytes];
-    input.read_exact(&mut profile).map_err(string)?;
-    hash.update(&profile);
-    let count = sample_count(asset)?;
     let mut samples = Vec::new();
-    samples.try_reserve_exact(count).map_err(string)?;
-    let mut block = [0_u8; 8_192];
-    let rows = count.div_ceil(block.len() / 4);
-    for _ in 0..rows {
-        let remaining = count.saturating_sub(samples.len()).saturating_mul(4);
-        let length = remaining.min(block.len());
-        let bytes = block
-            .get_mut(..length)
-            .ok_or("Invalid retouch raster chunk.")?;
-        input.read_exact(bytes).map_err(string)?;
-        hash.update(&*bytes);
+    samples
+        .try_reserve_exact(sample_count(asset)?)
+        .map_err(string)?;
+    let profile = read_asset_chunks(input, asset, |bytes| {
         samples.extend(
             bytes
                 .as_chunks::<4>()
@@ -558,6 +607,68 @@ fn read_asset(input: &mut impl Read, asset: &AssetRecord) -> Result<Arc<RgbImage
                 .copied()
                 .map(f32::from_le_bytes),
         );
+        Ok(())
+    })?;
+    let [width, height] = asset.size;
+    let mut image = RgbImage::new(width, height, samples)?;
+    image.set_icc_profile(profile);
+    image.metadata = asset.metadata.clone();
+    Ok(Arc::new(image))
+}
+
+/// Keep the base resident and stream large desktop donors into sealed files.
+/// # Errors
+/// Returns a malformed image, checksum failure, or disk error.
+fn read_storage(
+    input: &mut impl Read,
+    asset: &AssetRecord,
+    #[cfg(not(target_family = "wasm"))] index: usize,
+    #[cfg(target_family = "wasm")] _index: usize,
+) -> Result<super::storage::RasterData, String> {
+    #[cfg(not(target_family = "wasm"))]
+    if cfg!(target_endian = "little")
+        && index > 0
+        && sample_count(asset)?.saturating_mul(4) > super::storage::DONOR_RESIDENT_LIMIT
+    {
+        let mut file = tempfile::tempfile().map_err(string)?;
+        let profile =
+            read_asset_chunks(input, asset, |bytes| file.write_all(bytes).map_err(string))?;
+        return super::storage::file_storage(asset.size, profile, file);
+    }
+    read_asset(input, asset).map(super::storage::RasterData::Resident)
+}
+
+/// Verify a raster incrementally without requiring the reader to retain it.
+/// # Errors
+/// Rejects truncated data, nonfinite floating-point samples, or a changed checksum.
+fn read_asset_chunks(
+    input: &mut impl Read,
+    asset: &AssetRecord,
+    mut consume: impl FnMut(&[u8]) -> Result<(), String>,
+) -> Result<Option<Vec<u8>>, String> {
+    let mut hash = Sha256::new();
+    let mut profile = vec![0; asset.profile_bytes];
+    input.read_exact(&mut profile).map_err(string)?;
+    hash.update(&profile);
+    let mut remaining = sample_count(asset)?.saturating_mul(4);
+    let mut block = [0_u8; 16 * 1024];
+    while remaining > 0 {
+        let length = remaining.min(block.len());
+        let bytes = block
+            .get_mut(..length)
+            .ok_or("Invalid retouch raster chunk.")?;
+        input.read_exact(bytes).map_err(string)?;
+        hash.update(&*bytes);
+        if bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|word| !f32::from_le_bytes(*word).is_finite())
+        {
+            return Err("Retouch asset contains nonfinite samples.".into());
+        }
+        consume(bytes)?;
+        remaining = remaining.saturating_sub(length);
     }
     let expected = read_array::<DIGEST_BYTES>(input)?;
     if <[u8; DIGEST_BYTES]>::from(hash.finalize()) != expected {
@@ -566,11 +677,26 @@ fn read_asset(input: &mut impl Read, asset: &AssetRecord) -> Result<Arc<RgbImage
             asset.name
         ));
     }
-    let [width, height] = asset.size;
-    let mut image = RgbImage::new(width, height, samples)?;
-    image.set_icc_profile((!profile.is_empty()).then_some(profile));
-    image.metadata = asset.metadata.clone();
-    Ok(Arc::new(image))
+    Ok((!profile.is_empty()).then_some(profile))
+}
+
+/// Track consumed project bytes for storage adapters that page from exact offsets.
+struct Counting<R> {
+    /// Underlying decoder source.
+    input: R,
+    /// Bytes verified so far.
+    offset: u64,
+}
+
+impl<R: Read> Read for Counting<R> {
+    /// Count bytes as they are consumed without seeking or preloading.
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.input.read(bytes)?;
+        self.offset = self
+            .offset
+            .saturating_add(u64::try_from(read).map_err(std::io::Error::other)?);
+        Ok(read)
+    }
 }
 
 /// Number of RGB float samples in a checked asset record.

@@ -1,0 +1,848 @@
+//! Native tab activation, project files, and event-driven batch processing.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Read as _},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use pancake::{
+    config::{DevicePreference, JobSettings},
+    job::StackResult,
+    project::{
+        Batch, Capture, Geometry, Phase, Project, Recipe, discover_brackets, read_document,
+        write_document,
+    },
+};
+use pancake_workspace::{
+    presentation::{self as view, UiResult},
+    projects as ui,
+};
+use slint_interpreter::{ComponentInstance, Value};
+
+use super::{
+    FileRequest, Picker, Retained, Session, Sources, Transition, clear_image, delivery,
+    launch_config, retouch, settings, transition,
+};
+
+mod cache;
+pub(super) use cache::Cached;
+
+/// Initial title for a project that has no imported sources.
+const UNTITLED: &str = "Untitled stack";
+
+/// Transient editor and delivery state for a tab away from the viewport.
+#[derive(Debug)]
+struct Inactive {
+    /// Cached render handles and their delivery receipts.
+    results: Vec<Retained>,
+    /// Original editing controller and undo history.
+    retouch: retouch::Jobs,
+    /// Previously viewed result.
+    selected: Option<usize>,
+}
+
+/// Native persistence and the one active submission.
+#[derive(Debug)]
+pub(super) struct State {
+    /// Shared versioned catalog and queue.
+    batch: Batch,
+    /// Native local storage for metadata, cached results and retouch journals.
+    profile: PathBuf,
+    /// Inactive per-tab state, retaining no extra display rasters.
+    inactive: BTreeMap<u32, Inactive>,
+    /// Run further queue entries when the worker reports completion.
+    continuing: bool,
+    /// Frozen recipe of the generation currently admitted to the engine.
+    work: Option<Recipe>,
+    /// Variant selected for explicit re-running with its recorded recipe.
+    rerun: Option<usize>,
+}
+
+impl State {
+    /// Restore interrupted jobs as waiting, leaving corrupt metadata available for inspection.
+    /// # Errors
+    /// Returns an invalid session or unexpected filesystem failure.
+    pub(super) fn open(profile: &Path) -> Result<Self, String> {
+        let path = profile.join("stack-session.json");
+        let batch = if path.exists() {
+            Batch::decode(&read_document(&path)?)?
+        } else {
+            Batch::default()
+        };
+        Ok(Self {
+            batch,
+            profile: profile.to_path_buf(),
+            inactive: BTreeMap::new(),
+            continuing: false,
+            work: None,
+            rerun: None,
+        })
+    }
+
+    /// Prepare a temporary catalog when the on-disk profile needs recovery.
+    pub(super) fn blank(profile: &Path) -> Self {
+        Self {
+            batch: Batch::default(),
+            profile: profile.to_path_buf(),
+            inactive: BTreeMap::new(),
+            continuing: false,
+            work: None,
+            rerun: None,
+        }
+    }
+
+    /// Publish changed admissions before telling the UI what can be resumed.
+    /// # Errors
+    /// Returns filesystem, document or binding failures.
+    fn persist(&self, window: &ComponentInstance) -> UiResult {
+        fs::create_dir_all(&self.profile)?;
+        write_document(
+            &self.profile.join("stack-session.json"),
+            &self.batch.encode()?,
+            true,
+        )?;
+        ui::show(window, &self.batch, self.continuing)
+    }
+
+    /// Get the selected tab's durable identity.
+    /// # Errors
+    /// Returns a missing active document.
+    fn active(&self) -> Result<u32, String> {
+        self.batch
+            .active()
+            .ok_or_else(|| "Open a stack project first.".into())
+    }
+
+    /// Whether closing this tab removes an unfinished stack from the queue.
+    pub(super) fn active_is_queued(&self) -> bool {
+        ui::active_is_queued(&self.batch)
+    }
+
+    /// Check for edits at risk in a tab other than the visible one.
+    pub(super) fn inactive_dirty(&self) -> bool {
+        self.inactive.values().any(|tab| tab.retouch.dirty())
+    }
+}
+
+/// Install the restored or first empty tab, without starting its waiting jobs.
+/// # Errors
+/// Returns an invalid restored document or a failed workspace update.
+pub(super) fn initialize(
+    session: &mut Session,
+    window: &ComponentInstance,
+    startup: bool,
+) -> UiResult {
+    if startup || session.projects.batch.active().is_none() {
+        let project = Project::new(source_title(&session.sources), capture(session, window)?);
+        let _id = session.projects.batch.open(project)?;
+    }
+    let id = session.projects.active()?;
+    let tab = session.projects.batch.tab(id)?.clone();
+    session.retouch = retouch::Jobs::new(window, &journal_directory(&session.projects, id))?;
+    session.sources = Sources::from_recipe(&tab.document.recipe);
+    session.results = restored_results(&session.projects, &tab.document)?;
+    set_controls(window, tab.document.recipe.settings)?;
+    session.refresh_lists(window)?;
+    if let Some(index) = session.results.len().checked_sub(1) {
+        session.show_result(window, index)?;
+    } else if !session.sources.paths().is_empty() {
+        session.show_first_source(window)?;
+    }
+    open_edit_file(session, window, tab.location.as_deref())?;
+    session.projects.persist(window)
+}
+
+/// Apply shared project and queue commands to the current tab.
+/// # Errors
+/// Returns a busy workspace, stale command, or a file or worker failure.
+pub(super) fn command(
+    session: &mut Session,
+    window: &ComponentInstance,
+    args: &[Value],
+) -> UiResult {
+    let (action, id) = ui::command(args)?;
+    match action.as_str() {
+        "pause-queue" => {
+            session.projects.continuing = false;
+            session.projects.persist(window)
+        }
+        "remove" => {
+            session.projects.batch.remove_job(id)?;
+            session.projects.persist(window)
+        }
+        _ if !ui::can_switch(window)? || session.file_panel.is_some() => Ok(()),
+        "select" => select(session, window, id),
+        "new" => open_many(
+            session,
+            window,
+            vec![Project::new(UNTITLED, Recipe::default())],
+        ),
+        "close" => transition(session, window, Transition::CloseProject),
+        "import" => session.open_file_panel(window, Picker::Brackets, FileRequest::ImportBrackets),
+        "save" => request_save(session, window),
+        "relink" => session.open_file_panel(window, Picker::Folder, FileRequest::RelinkProject),
+        "variant" => variant(session, window, usize::try_from(id)?),
+        "queue" => {
+            sync(session, window)?;
+            session.projects.batch.enqueue(session.projects.active()?)?;
+            window.set_property("queue-visible", true.into())?;
+            session.projects.persist(window)
+        }
+        "queue-all" => enqueue_open(session, window),
+        "retry" => {
+            session.projects.batch.retry(id)?;
+            session.projects.persist(window)
+        }
+        "run-queue" => {
+            sync(session, window)?;
+            session.projects.continuing = true;
+            next(session, window)
+        }
+        _ => Err("Unknown stack project action.".into()),
+    }
+}
+
+/// Add each usable open bracket that does not already have a waiting job.
+/// # Errors
+/// Returns an inspector or profile write failure.
+fn enqueue_open(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    sync(session, window)?;
+    let ids = session
+        .projects
+        .batch
+        .tabs()
+        .iter()
+        .filter(|tab| tab.document.recipe.validate_stack().is_ok())
+        .filter(|tab| {
+            !session.projects.batch.jobs().iter().any(|job| {
+                job.project == tab.id && matches!(job.phase, Phase::Waiting | Phase::Running)
+            })
+        })
+        .map(|tab| tab.id)
+        .collect::<Vec<_>>();
+    for id in ids {
+        session.projects.batch.enqueue(id)?;
+    }
+    window.set_property("queue-visible", true.into())?;
+    session.projects.persist(window)
+}
+
+/// Save the currently visible sources and settings when they change or before leaving.
+/// # Errors
+/// Returns an invalid inspector field or persistence failure.
+pub(super) fn sync(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    let id = session.projects.active()?;
+    let recipe = capture(session, window)?;
+    let project = session.projects.batch.project_mut(id)?;
+    if project.name == UNTITLED && !recipe.frames.is_empty() {
+        project.name = source_title(&session.sources);
+    }
+    project.recipe = recipe;
+    session.projects.persist(window)
+}
+
+/// Capture exact current settings and visible brackets before a stack starts.
+/// # Errors
+/// Returns an unusable inspector value.
+fn capture(session: &Session, window: &ComponentInstance) -> UiResult<Recipe> {
+    let mut existing = session
+        .projects
+        .batch
+        .active()
+        .and_then(|id| session.projects.batch.tab(id).ok())
+        .map_or_else(JobSettings::default, |tab| tab.document.recipe.settings);
+    existing.device = settings(window)?.device;
+    if existing.device == DevicePreference::Cpu {
+        existing.gpu_id = None;
+    }
+    let settings = ui::capture(window, existing)?;
+    let frames = session
+        .sources
+        .paths()
+        .iter()
+        .cloned()
+        .zip(session.sources.membership())
+        .map(|(path, included)| Capture { path, included })
+        .collect();
+    Ok(Recipe { settings, frames })
+}
+
+/// Open a parent folder as one tab per contained bracket.
+/// # Errors
+/// Returns a traversal, capacity, or workspace error.
+pub(super) fn import(session: &mut Session, window: &ComponentInstance, folder: &Path) -> UiResult {
+    let projects = discover_brackets(folder)?;
+    let count = projects.len();
+    open_many(session, window, projects)?;
+    view::text(
+        window,
+        "stack-status",
+        &format!("Opened {count} bracket projects"),
+    )
+}
+
+/// Open a new recipe or an earlier editable Retouch workfile in its own tab.
+/// # Errors
+/// Returns an invalid file or project-tab error.
+pub(super) fn open_file(
+    session: &mut Session,
+    window: &ComponentInstance,
+    path: &Path,
+) -> UiResult {
+    if let Some(tab) = session
+        .projects
+        .batch
+        .tabs()
+        .iter()
+        .find(|tab| tab.location.as_deref() == Some(path))
+    {
+        return select(session, window, tab.id);
+    }
+    let standalone_edit = retouch_file(path)?;
+    let project = if standalone_edit {
+        let recipe = pancake::retouch::Document::read_stack_project(fs::File::open(path)?)?;
+        recipe.map_or_else(
+            || {
+                let title = path.file_stem().map_or_else(
+                    || UNTITLED.into(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                Project::new(title, Recipe::default())
+            },
+            |project| (*project).clone(),
+        )
+    } else {
+        Project::decode(&read_document(path)?)?
+    };
+    open_many(session, window, vec![project])?;
+    let id = session.projects.active()?;
+    session.projects.batch.locate(id, path.to_path_buf())?;
+    session.projects.persist(window)?;
+    if standalone_edit {
+        session
+            .retouch
+            .file(window, retouch::Operation::Open, None, path)?;
+    }
+    Ok(())
+}
+
+/// Stage a batch import as one catalog mutation.
+/// # Errors
+/// Returns invalid sources, settings, or exceeded tab capacity.
+fn open_many(
+    session: &mut Session,
+    window: &ComponentInstance,
+    projects: Vec<Project>,
+) -> UiResult {
+    sync(session, window)?;
+    let old = session.projects.active()?;
+    let reuse = session.results.is_empty()
+        && session.sources.paths().is_empty()
+        && !session.retouch.is_active()
+        && session.projects.batch.tab(old)?.location.is_none()
+        && projects
+            .iter()
+            .any(|project| !project.recipe.frames.is_empty());
+    let mut batch = session.projects.batch.clone();
+    let mut first = None;
+    for project in projects {
+        let id = if reuse && first.is_none() {
+            *batch.project_mut(old)? = project;
+            old
+        } else {
+            batch.open(project)?
+        };
+        let _first = first.get_or_insert(id);
+    }
+    let id = first.ok_or("Choose at least one bracket folder.")?;
+    batch.select(id)?;
+    session.projects.batch = batch;
+    activate(session, window, Some(old), id)?;
+    session.projects.persist(window)
+}
+
+/// Switch views while keeping other projects and queue entries suspended.
+/// # Errors
+/// Returns a stale identity or failed workspace update.
+fn select(session: &mut Session, window: &ComponentInstance, id: u32) -> UiResult {
+    let old = session.projects.active()?;
+    if old == id {
+        return Ok(());
+    }
+    sync(session, window)?;
+    session.projects.batch.select(id)?;
+    activate(session, window, Some(old), id)?;
+    session.projects.persist(window)
+}
+
+/// Install the selected tab's state on the shared native window.
+/// # Errors
+/// Returns a worker, cached result, or binding failure.
+fn activate(
+    session: &mut Session,
+    window: &ComponentInstance,
+    old: Option<u32>,
+    id: u32,
+) -> UiResult {
+    let tab = session.projects.batch.tab(id)?.clone();
+    let inactive = session.projects.inactive.remove(&id);
+    let fresh = inactive.is_none();
+    let next = if let Some(inactive) = inactive {
+        inactive
+    } else {
+        let results = restored_results(&session.projects, &tab.document)?;
+        let selected = results.len().checked_sub(1);
+        Inactive {
+            results,
+            selected,
+            retouch: retouch::Jobs::new(window, &journal_directory(&session.projects, id))?,
+        }
+    };
+    if let Some(previous) = old.filter(|previous| *previous != id) {
+        let _old_state = session.projects.inactive.insert(
+            previous,
+            Inactive {
+                results: std::mem::take(&mut session.results),
+                selected: session.selected,
+                retouch: std::mem::replace(&mut session.retouch, next.retouch),
+            },
+        );
+    } else {
+        session.retouch = next.retouch;
+    }
+    session.selected = None;
+    session.results = next.results;
+    session.resident_result = None;
+    session.sources = Sources::from_recipe(&tab.document.recipe);
+    session.clear_live_view(window)?;
+    session.clear_effect();
+    session.previews.clear();
+    session.filmstrip.reset(window)?;
+    session.delivery.clear_documents();
+    clear_image(window)?;
+    view::text(window, "stack-status", "")?;
+    window.set_property("retouch-active", session.retouch.is_active().into())?;
+    window.set_property("retouch-ready", false.into())?;
+    set_controls(window, tab.document.recipe.settings)?;
+    session.refresh_lists(window)?;
+    if session.retouch.is_active() {
+        session.retouch.resize(window)?;
+    } else if let Some(index) = next.selected {
+        session.show_result(window, index)?;
+    } else if !session.sources.paths().is_empty() {
+        session.show_first_source(window)?;
+    }
+    if fresh {
+        open_edit_file(session, window, tab.location.as_deref())?;
+    }
+    Ok(())
+}
+
+/// Restore per-tab jobs and their exact device setting on the native surface.
+/// # Errors
+/// Returns an invalid Slint binding.
+fn set_controls(window: &ComponentInstance, settings: JobSettings) -> UiResult {
+    ui::restore(window, settings)?;
+    window.set_property(
+        "device-index",
+        match settings.device {
+            DevicePreference::Auto => 0_i32,
+            DevicePreference::Cpu => 1_i32,
+            DevicePreference::Gpu => 2_i32,
+        }
+        .into(),
+    )?;
+    Ok(())
+}
+
+/// Close the current tab after the shared discard or delivery confirmation.
+/// # Errors
+/// Returns an active queue entry or a failed workspace update.
+pub(super) fn close_tab(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    let id = session.projects.active()?;
+    session.projects.batch.close(id)?;
+    let next = if let Some(next) = session.projects.batch.active() {
+        next
+    } else {
+        session
+            .projects
+            .batch
+            .open(Project::new(UNTITLED, Recipe::default()))?
+    };
+    activate(session, window, None, next)?;
+    session.projects.persist(window)
+}
+
+/// Start a normal stack, optionally based on a frozen saved variant.
+/// # Errors
+/// Returns an invalid recipe, original, or worker error.
+pub(super) fn start(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    sync(session, window)?;
+    let recipe = session
+        .projects
+        .batch
+        .tab(session.projects.active()?)?
+        .document
+        .recipe
+        .clone();
+    launch_recipe(session, window, recipe)
+}
+
+/// Bind the actual job to the frozen recipe, keeping source-view ordinals stable.
+/// # Errors
+/// Returns a missing original, invalid job, or worker startup failure.
+fn launch_recipe(session: &mut Session, window: &ComponentInstance, recipe: Recipe) -> UiResult {
+    let config = recipe.job(None)?;
+    let indices = config
+        .inputs()
+        .iter()
+        .map(|path| {
+            session
+                .sources
+                .paths()
+                .iter()
+                .position(|entry| entry == path)
+                .unwrap_or(usize::MAX)
+        })
+        .collect();
+    session.resident_result = None;
+    launch_config(session, window, config, indices, false)?;
+    session.projects.work = Some(recipe);
+    Ok(())
+}
+
+/// Complete one submission and dispatch the next waiting job from the worker event.
+/// # Errors
+/// Returns a stale ticket or a failed project write.
+pub(super) fn settle(
+    session: &mut Session,
+    window: &ComponentInstance,
+    phase: Phase,
+) -> UiResult<bool> {
+    session.projects.work = None;
+    session.projects.rerun = None;
+    let Some(id) = session
+        .projects
+        .batch
+        .jobs()
+        .iter()
+        .find(|entry| entry.phase == Phase::Running)
+        .map(|entry| entry.project)
+    else {
+        return Ok(false);
+    };
+    if phase == Phase::Waiting {
+        session.projects.continuing = false;
+    }
+    session.projects.batch.finish(id, phase)?;
+    next(session, window)?;
+    Ok(true)
+}
+
+/// Admit the next persistent job and advance past bracket-specific admission failures.
+/// # Errors
+/// Returns profile, tab, or queue state errors.
+fn next(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    while session.projects.continuing {
+        let Some(entry) = session.projects.batch.start_next()? else {
+            session.projects.continuing = false;
+            break;
+        };
+        select(session, window, entry.project)?;
+        session.projects.persist(window)?;
+        match launch_recipe(session, window, entry.recipe) {
+            Ok(()) => return Ok(()),
+            Err(error) => session
+                .projects
+                .batch
+                .finish(entry.project, Phase::Failed(error.to_string()))?,
+        }
+    }
+    session.projects.persist(window)
+}
+
+/// Publish a full-precision render and associate it with its exact recipe.
+/// # Errors
+/// Returns unavailable disk storage or invalid project data.
+pub(super) fn retain(session: &mut Session, result: StackResult) -> UiResult<usize> {
+    let id = session.projects.active()?;
+    let recipe = session
+        .projects
+        .work
+        .take()
+        .unwrap_or_else(|| Recipe::new(result.sources().to_vec(), *result.settings()));
+    let result = Arc::new(result);
+    let geometry = Geometry::from_stack(&result);
+    let (stack, key) = Cached::store(&session.projects.profile.join("stack-results"), &result)?;
+    let document = session.projects.batch.project_mut(id)?;
+    let rerun = session.projects.rerun.take();
+    let variant = if let Some(index) = rerun {
+        let variant = document
+            .variants
+            .get_mut(index)
+            .ok_or("The saved render was removed.")?;
+        variant.geometry = Some(geometry);
+        variant.recipe = recipe;
+        index
+    } else {
+        document.add_variant(
+            document.next_render_name(recipe.settings.method),
+            recipe,
+            Some(geometry),
+        )?;
+        document.variants.len().saturating_sub(1)
+    };
+    let stored = document
+        .variants
+        .get_mut(variant)
+        .ok_or("The saved render was not recorded.")?;
+    stored.backing = Some(key);
+    let index = session.results.len();
+    session.results.push(Retained {
+        stack,
+        variant,
+        receipts: delivery::Receipts::default(),
+    });
+    session.resident_result = Some(result);
+    Ok(index)
+}
+
+/// Open a retained render or recreate it using its saved settings and original order.
+/// # Errors
+/// Returns an invalid saved variant or a failed re-run.
+fn variant(session: &mut Session, window: &ComponentInstance, index: usize) -> UiResult {
+    if let Some(ordinal) = session
+        .results
+        .iter()
+        .position(|entry| entry.variant == index)
+    {
+        return session.show_result(window, ordinal);
+    }
+    sync(session, window)?;
+    let recipe = session
+        .projects
+        .batch
+        .tab(session.projects.active()?)?
+        .document
+        .variants
+        .get(index)
+        .ok_or("Choose a saved render.")?
+        .recipe
+        .clone();
+    launch_recipe(session, window, recipe)?;
+    session.projects.rerun = Some(index);
+    Ok(())
+}
+
+/// Rebuild compact rows for locally available full-resolution data.
+/// # Errors
+/// Returns invalid persisted render geometry.
+fn restored_results(state: &State, project: &Project) -> UiResult<Vec<Retained>> {
+    let mut results = Vec::new();
+    for (index, variant) in project.variants.iter().enumerate() {
+        if let Some(stack) = Cached::restore(&state.profile.join("stack-results"), variant)? {
+            results.push(Retained {
+                stack,
+                variant: index,
+                receipts: delivery::Receipts::default(),
+            });
+        }
+    }
+    Ok(results)
+}
+
+/// Save an existing recipe to its known destination or ask where to write it.
+/// # Errors
+/// Returns an invalid recipe or file picker failure.
+fn request_save(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    sync(session, window)?;
+    let tab = session.projects.batch.tab(session.projects.active()?)?;
+    let location = tab.location.clone();
+    if let Some(path) = location.as_deref()
+        && path.is_file()
+        && !retouch_file(path)?
+    {
+        return save(session, window, path);
+    }
+    let title = tab.document.name.replace(['/', '\\', ':'], "-");
+    session.open_file_panel(
+        window,
+        Picker::SaveProject(format!("{title}.pancake")),
+        FileRequest::SaveProject,
+    )
+}
+
+/// Atomically publish a selected stack recipe, protecting existing originals and unrelated files.
+/// # Errors
+/// Returns an invalid destination, path collision, or write failure.
+pub(super) fn save(session: &mut Session, window: &ComponentInstance, path: &Path) -> UiResult {
+    let path = if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pancake"))
+    {
+        path.to_path_buf()
+    } else {
+        path.with_extension("pancake")
+    };
+    let tab = session.projects.batch.tab(session.projects.active()?)?;
+    let originals = tab
+        .document
+        .recipe
+        .frames
+        .iter()
+        .map(|frame| frame.path.clone())
+        .collect::<Vec<_>>();
+    let physical = pancake::result_export::validate_destination(&path, &originals)?;
+    let replace = tab.location.as_ref() == Some(&physical) && !retouch_file(&physical)?;
+    write_document(&physical, &tab.document.encode()?, replace)?;
+    session.projects.batch.locate(tab.id, physical)?;
+    session.projects.persist(window)?;
+    view::text(window, "stack-status", "Stack project saved")
+}
+
+/// Relink missing or moved originals by basename in a photographer-chosen directory.
+/// # Errors
+/// Returns an unmatched, missing or ambiguous capture.
+pub(super) fn relink(session: &mut Session, window: &ComponentInstance, folder: &Path) -> UiResult {
+    sync(session, window)?;
+    let id = session.projects.active()?;
+    let mut project = session.projects.batch.tab(id)?.document.clone();
+    let mut replacements = BTreeMap::new();
+    let find = |path: &Path| -> Result<PathBuf, String> {
+        let name = path
+            .file_name()
+            .ok_or("A source lacks its original name.")?;
+        let candidate = folder
+            .join(name)
+            .canonicalize()
+            .map_err(|error| format!("{}: {error}", name.to_string_lossy()))?;
+        if !candidate.is_file() {
+            return Err(format!("{} is not an image file.", name.to_string_lossy()));
+        }
+        Ok(candidate)
+    };
+    for capture in project.recipe.frames.iter_mut().chain(
+        project
+            .variants
+            .iter_mut()
+            .flat_map(|variant| &mut variant.recipe.frames),
+    ) {
+        if !capture.path.is_file() {
+            let path = find(&capture.path)?;
+            let _old = replacements.insert(capture.path.clone(), path.clone());
+            capture.path = path;
+        }
+    }
+    let _valid = project.encode()?;
+    session.projects.batch.relink(id, &replacements)?;
+    session.sources = Sources::from_recipe(&project.recipe);
+    *session.projects.batch.project_mut(id)? = project;
+    session.refresh_lists(window)?;
+    if !session.sources.paths().is_empty() {
+        session.show_first_source(window)?;
+    }
+    session.projects.persist(window)
+}
+
+/// Preserve a new working bracket after an accepted legacy New or Replace command.
+/// # Errors
+/// Returns an active queue entry or failed workspace write.
+pub(super) fn reset_current(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    let id = session.projects.active()?;
+    session.projects.batch.remove_job(id)?;
+    session.projects.batch.close(id)?;
+    let _id = session.projects.batch.open(Project::new(
+        source_title(&session.sources),
+        capture(session, window)?,
+    ))?;
+    session.projects.persist(window)
+}
+
+/// Publish an ordinary completed stack when no persistent queue owns it.
+/// # Errors
+/// Returns a profile or view update error.
+pub(super) fn publish(session: &Session, window: &ComponentInstance) -> UiResult {
+    session.projects.persist(window)
+}
+
+/// Whether the pending worker operation belongs to a durable submission.
+pub(super) fn owns_queue(session: &Session) -> bool {
+    session
+        .projects
+        .batch
+        .jobs()
+        .iter()
+        .any(|job| job.phase == Phase::Running)
+}
+
+/// Release the recipe of a failed ordinary render.
+pub(super) fn clear_work(session: &mut Session) {
+    session.projects.work = None;
+    session.projects.rerun = None;
+}
+
+/// Copy the edited result's exact recipe and related render variants into the editor.
+/// # Errors
+/// Returns a missing result or its saved bracket.
+pub(super) fn edit_recipe(session: &Session, index: usize) -> UiResult<Box<Project>> {
+    let stored = session
+        .results
+        .get(index)
+        .ok_or("Choose a retained result.")?;
+    let mut document = session
+        .projects
+        .batch
+        .tab(session.projects.active()?)?
+        .document
+        .clone();
+    let variant = document
+        .variants
+        .get(stored.variant)
+        .ok_or("The render recipe is missing.")?;
+    document.recipe = variant.recipe.clone();
+    Ok(Box::new(document))
+}
+
+/// Name ordinary imports with their containing folder when one is available.
+fn source_title(sources: &Sources) -> String {
+    sources
+        .paths()
+        .first()
+        .and_then(|path| path.parent().and_then(Path::file_name))
+        .map_or_else(
+            || UNTITLED.into(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+}
+
+/// Keep recovery journals scoped to their tab rather than replacing a sibling's journal.
+fn journal_directory(state: &State, id: u32) -> PathBuf {
+    state.profile.join("stack-tabs").join(id.to_string())
+}
+
+/// Distinguish a binary edit workfile from a JSON stack recipe with one bounded read.
+/// # Errors
+/// Returns a file open or read error.
+fn retouch_file(path: &Path) -> io::Result<bool> {
+    let mut file = fs::File::open(path)?;
+    let mut magic = [0; 8];
+    let count = file.read(&mut magic)?;
+    Ok(count == magic.len() && magic == *b"PCAKE\0\x01\n")
+}
+
+/// Reopen a previously saved editable tab only when it was selected.
+/// # Errors
+/// Returns a workfile or worker error.
+fn open_edit_file(session: &Session, window: &ComponentInstance, path: Option<&Path>) -> UiResult {
+    if let Some(path) = path
+        && retouch_file(path).unwrap_or(false)
+    {
+        session
+            .retouch
+            .file(window, retouch::Operation::Open, None, path)?;
+    }
+    Ok(())
+}

@@ -53,6 +53,8 @@ struct Node {
     value: Option<String>,
     /// An optional interactive state.
     checked: Option<bool>,
+    /// Selected item state for tabs.
+    selected: Option<bool>,
     /// Whether the corresponding Slint action is enabled.
     enabled: bool,
     /// Expanded state for a popup control.
@@ -249,6 +251,7 @@ impl Items {
             checked: flag(item, Property::Checkable)
                 .filter(|checked| *checked)
                 .and_then(|_| flag(item, Property::Checked)),
+            selected: flag(item, Property::ItemSelected),
             enabled: flag(item, Property::Enabled) != Some(false),
             expanded: flag(item, Property::Expandable)
                 .filter(|expanded| *expanded)
@@ -295,6 +298,8 @@ const fn role(role: AccessibleRole) -> &'static str {
         AccessibleRole::TextInput => "textbox",
         AccessibleRole::RadioButton => "radio",
         AccessibleRole::RadioGroup => "radiogroup",
+        AccessibleRole::Tab => "tab",
+        AccessibleRole::TabList => "tablist",
         _ => "group",
     }
 }

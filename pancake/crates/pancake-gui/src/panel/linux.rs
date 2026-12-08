@@ -86,6 +86,18 @@ fn build(kind: &Picker) -> Result<(Dialog, FileChooserWidget, Entry), String> {
             "Save",
             FileChooserAction::Save,
         ),
+        Picker::Brackets => (
+            "Choose a folder with one subfolder per bracket",
+            "Directory",
+            "Import Brackets",
+            FileChooserAction::SelectFolder,
+        ),
+        Picker::SaveProject(_) => (
+            "Save stack project",
+            "File name",
+            "Save",
+            FileChooserAction::Save,
+        ),
     };
     let dialog = Dialog::builder()
         .title(title)
@@ -109,6 +121,10 @@ fn build(kind: &Picker) -> Result<(Dialog, FileChooserWidget, Entry), String> {
     entry.set_activates_default(true);
     if matches!(kind, Picker::SaveRecipe) {
         chooser.set_current_name("stack.json");
+    }
+    if let Picker::SaveProject(name) = kind {
+        chooser.set_do_overwrite_confirmation(true);
+        chooser.set_current_name(name);
     }
     if let Picker::ExportFolder(Some(path)) = kind {
         let _moved = chooser.set_current_folder(path);

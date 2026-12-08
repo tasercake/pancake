@@ -110,6 +110,7 @@ component ViewCommand inherits Rectangle {
     in property <string> accessible-name: root.text;
     out property <bool> hint-active: pointer.has-hover || keys.has-focus;
     callback clicked();
+    callback horizontal-step(int) -> bool;
 
     private property <color> ink: !root.enabled ? Desk.secondary : root.primary ? Desk.on-accent : Desk.foreground;
 
@@ -174,6 +175,10 @@ component ViewCommand inherits Rectangle {
         width: 0px;
         enabled: root.enabled;
         key-pressed(event) => {
+            if (event.text == Key.LeftArrow || event.text == Key.RightArrow)
+                && root.horizontal-step(event.text == Key.RightArrow ? 1 : -1) {
+                return accept;
+            }
             if event.text == Key.Space || event.text == Key.Return {
                 root.clicked();
                 return accept;
@@ -301,6 +306,9 @@ struct FileMenuEntry {
     divider: bool,
     section: FileMenuSection,
 }
+
+struct ProjectTab { id: int, title: string, selected: bool }
+struct QueuedStack { id: int, title: string, status: string, retry: bool, removable: bool }
 
 component FileMenuRow inherits Rectangle {
     in property <string> label;
@@ -2363,6 +2371,7 @@ export component Workspace inherits Window {
     out property <int> frame-count: root.frames.length;
     in property <[string]> review-labels;
     in property <string> review-status;
+    in property <string> review-resources;
     in property <string> review-caption;
     in-out property <bool> review-open;
     in property <image> review-before;
@@ -2399,6 +2408,7 @@ export component Workspace inherits Window {
     in property <bool> prompt-has-unsaved;
     in property <int> prompt-unsaved-count;
     in property <bool> prompt-dirty-retouch;
+    in property <bool> prompt-queued;
     in property <bool> sponsor-available;
     in property <bool> sponsor-open;
     in-out property <bool> sponsor-opt-out;
@@ -2528,6 +2538,18 @@ export component Workspace inherits Window {
     callback source-menu(int);
     callback reveal-source(int);
     callback import-folder();
+    callback project-command(string, int);
+    in property <bool> projects-enabled;
+    in property <bool> project-has-recipe;
+    in property <[ProjectTab]> project-tabs;
+    in property <[QueuedStack]> queue-jobs;
+    in property <[string]> project-variants;
+    in property <int> queue-waiting;
+    in property <bool> queue-running;
+    in property <string> queue-save-status;
+    in-out property <bool> queue-visible;
+    private property <bool> can-switch-project: !root.running && !root.retouch-busy && !root.host-busy
+        && !root.delivery-visible && root.prompt == "";
     callback remove-sources(int);
     callback remove-selected-sources();
     callback toggle-all-sources();
@@ -2665,11 +2687,14 @@ export component Workspace inherits Window {
         { label: SharedUi.text-new, identifier: "workspace.new", enabled: root.actions.edit },
         { label: SharedUi.text-open-files, identifier: "file.import.files", enabled: root.actions.edit },
         { label: SharedUi.text-open-folder, identifier: "import.folder", enabled: root.actions.edit },
+        { label: "Import bracket folders…", identifier: "project.import", enabled: root.can-switch-project, hidden: !root.projects-enabled },
         { label: "Open sample frames", identifier: "import.samples", enabled: root.actions.edit, hidden: !root.browser-host },
         { label: "Recent folders", identifier: "recent.open", enabled: root.actions.edit, section: FileMenuSection.recent },
         { label: "Open stack recipe…", identifier: "recipe.open", enabled: root.actions.edit && root.frames.length >= 2 },
         { label: "Save stack recipe…", identifier: "recipe.save", enabled: root.actions.edit && root.frames.length >= 2 },
         { label: "Open project…", identifier: "retouch.open", enabled: root.project-file-enabled, divider: true },
+        { label: "Save stack project…", identifier: "project.save", enabled: root.can-switch-project && root.project-tabs.length > 0, hidden: !root.projects-enabled },
+        { label: "Relink stack sources…", identifier: "project.relink", enabled: root.can-switch-project && root.project-has-recipe, hidden: !root.projects-enabled },
         { label: "Save project…", identifier: "retouch.save", enabled: root.project-save-enabled },
         { label: "Save portable project…", identifier: "retouch.portable", enabled: root.project-save-enabled },
         { label: "Recover edits", identifier: "retouch.recover", enabled: root.project-file-enabled },
@@ -2790,6 +2815,9 @@ export component Workspace inherits Window {
         if identifier == "workspace.new" { root.new-request(); }
         else if identifier == "file.import.files" { root.open-images(); }
         else if identifier == "import.folder" { root.import-folder(); }
+        else if identifier == "project.import" { root.project-command("import", 0); }
+        else if identifier == "project.save" { root.project-command("save", 0); }
+        else if identifier == "project.relink" { root.project-command("relink", 0); }
         else if identifier == "import.samples" { root.import-samples(); }
         else if identifier == "recipe.open" { root.open-stack-recipe(); }
         else if identifier == "recipe.save" { root.save-stack-recipe(); }
@@ -2823,6 +2851,7 @@ export component Workspace inherits Window {
     public function dismiss-active() -> bool {
         if root.delivery-visible { root.delivery-dismiss(); return true; }
         if root.prompt != "" { root.cancel-transition(); return true; }
+        if root.queue-visible { root.queue-visible = false; return true; }
         if root.error-message != "" { root.error-message = ""; return true; }
         if root.context-index >= 0 { root.context-index = -1; return true; }
         if root.page != "workspace" { root.page = "workspace"; return true; }
@@ -3030,6 +3059,156 @@ export component Workspace inherits Window {
                     }
                 }
             }
+            if root.projects-enabled: Rectangle {
+                height: 38px;
+                min-width: 0px;
+                preferred-width: 0px;
+                background: Desk.toolbar;
+                accessible-role: tab-list;
+                accessible-label: "Stack projects";
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-top: 3px;
+                    padding-bottom: 3px;
+                    spacing: 4px;
+                    ScrollView {
+                        horizontal-scrollbar-policy: as-needed;
+                        vertical-scrollbar-policy: always-off;
+                        min-width: 1px;
+                        horizontal-stretch: 1;
+                        content-width: tabs.preferred-width;
+                        tabs := HorizontalLayout {
+                            alignment: start;
+                            spacing: 4px;
+                            for tab[index] in root.project-tabs: ViewCommand {
+                                text: tab.title;
+                                accessible-id: "project.tab.\{tab.id}";
+                                accessible-label: tab.title;
+                                accessible-role: AccessibleRole.tab;
+                                accessible-item-selectable: true;
+                                accessible-item-selected: tab.selected;
+                                checkable: true;
+                                checked: tab.selected;
+                                enabled: root.can-switch-project;
+                                horizontal-step(step) => {
+                                    let next = index + step;
+                                    if next < 0 || next >= root.project-tabs.length { return false; }
+                                    root.project-command("select", root.project-tabs[next].id);
+                                    return true;
+                                }
+                                clicked => { root.project-command("select", tab.id); }
+                            }
+                        }
+                    }
+                    ViewCommand {
+                        text: "New tab";
+                        accessible-id: "project.new";
+                        accessible-label: "New stack project tab";
+                        enabled: root.can-switch-project;
+                        clicked => { root.project-command("new", 0); }
+                    }
+                    ViewCommand {
+                        text: "Close";
+                        accessible-id: "project.close";
+                        accessible-label: "Close current project tab";
+                        enabled: root.can-switch-project && root.project-tabs.length > 0;
+                        clicked => { root.project-command("close", 0); }
+                    }
+                    ViewCommand {
+                        text: "Import brackets…";
+                        accessible-id: "project.import_brackets";
+                        accessible-label: "Import bracket folders as stack projects";
+                        enabled: root.can-switch-project;
+                        clicked => { root.project-command("import", 0); }
+                    }
+                    ViewCommand {
+                        text: root.queue-waiting > 0 ? "Queue (\{root.queue-waiting})" : "Queue";
+                        accessible-id: "queue.open";
+                        accessible-label: "Stack queue";
+                        checkable: true;
+                        checked: root.queue-visible;
+                        clicked => { root.queue-visible = !root.queue-visible; }
+                    }
+                }
+                Rule { y: parent.height - 1px; width: parent.width; }
+            }
+            if root.projects-enabled && root.queue-visible: Rectangle {
+                background: Desk.pane;
+                min-width: 0px;
+                preferred-width: 0px;
+                accessible-role: groupbox;
+                accessible-label: "Stack queue";
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        SectionLabel { text: "Stack queue"; horizontal-stretch: 1; }
+                        ViewCommand {
+                            text: "Queue open brackets";
+                            accessible-id: "queue.add_all";
+                            enabled: root.can-switch-project && root.project-tabs.length > 0;
+                            clicked => { root.project-command("queue-all", 0); }
+                        }
+                        ViewCommand {
+                            text: root.queue-running ? "Pause after this stack" : "Run queue";
+                            accessible-id: "queue.run";
+                            primary: true;
+                            enabled: root.queue-running || (root.can-switch-project && root.queue-waiting > 0 && root.compute-ready);
+                            clicked => { root.project-command(root.queue-running ? "pause-queue" : "run-queue", 0); }
+                        }
+                    }
+                    if root.queue-jobs.length == 0: DeskText {
+                        text: "Add the current stack or queue all open brackets. Review each result in its tab.";
+                        wrap: word-wrap;
+                        color: Desk.secondary;
+                    }
+                    if root.queue-save-status != "": DeskText {
+                        text: root.queue-save-status;
+                        color: Desk.secondary;
+                        accessible-id: "queue.save_status";
+                    }
+                    if root.queue-jobs.length > 0: ScrollView {
+                        height: min(148px, root.queue-jobs.length * 44px);
+                        horizontal-scrollbar-policy: always-off;
+                        content-height: jobs.preferred-height;
+                        jobs := VerticalLayout {
+                            spacing: 3px;
+                            for job in root.queue-jobs: HorizontalLayout {
+                                min-height: 40px;
+                                spacing: 4px;
+                                ViewCommand {
+                                    text: job.title;
+                                    accessible-id: "queue.project.\{job.id}";
+                                    enabled: root.can-switch-project;
+                                    clicked => { root.project-command("select", job.id); }
+                                }
+                                DeskText {
+                                    text: job.status;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                    accessible-id: "queue.status.\{job.id}";
+                                    accessible-live-region: polite;
+                                }
+                                if job.retry: ViewCommand {
+                                    text: "Retry";
+                                    accessible-id: "queue.retry.\{job.id}";
+                                    enabled: root.can-switch-project;
+                                    clicked => { root.project-command("retry", job.id); }
+                                }
+                                ViewCommand {
+                                    text: "Remove";
+                                    accessible-id: "queue.remove.\{job.id}";
+                                    accessible-label: "Remove \{job.title} from queue";
+                                    enabled: job.removable;
+                                    clicked => { root.project-command("remove", job.id); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if root.prompt != "": Rectangle {
                 background: Desk.pane;
                 VerticalLayout {
@@ -3039,7 +3218,9 @@ export component Workspace inherits Window {
                         font-family: Desk.action-face;
                         text: root.prompt == "replace" ? SharedUi.text-replace-workspace
                             : !root.delivery-enabled ? SharedUi.text-save-workspace
-                            : root.prompt == "new" ? "Start a new workspace?" : "Close this workspace?";
+                            : root.prompt == "new" ? "Start a new workspace?"
+                            : root.prompt == "close-project" ? "Close this project tab?"
+                            : "Close this workspace?";
                     }
                     if root.delivery-enabled && root.prompt-unsaved-count > 0: DeskText {
                         text: root.prompt-unsaved-count == 1 ? "One result is awaiting export."
@@ -3051,6 +3232,12 @@ export component Workspace inherits Window {
                         text: "This Retouch project has unsaved edits.";
                         color: Desk.secondary;
                         accessible-id: "export.before-transition.retouch";
+                    }
+                    if root.prompt-queued: DeskText {
+                        text: "Closing this tab removes its pending stack from the queue.";
+                        color: Desk.secondary;
+                        wrap: word-wrap;
+                        accessible-id: "queue.close_warning";
                     }
                     HorizontalLayout {
                         alignment: start;
@@ -3071,12 +3258,13 @@ export component Workspace inherits Window {
                             clicked => { root.export-before-transition(); }
                         }
                         ViewCommand {
-                            text: root.prompt == "replace" ? SharedUi.text-replace : SharedUi.text-discard;
+                            text: root.prompt == "replace" ? SharedUi.text-replace
+                                : root.prompt-queued ? "Remove and close" : SharedUi.text-discard;
                             primary: !root.prompt-dirty-retouch
                                 && (!root.prompt-has-unsaved || (root.running && !root.delivery-enabled));
                             accessible-id: root.prompt == "replace"
                                 ? "dialog.replace"
-                                : root.prompt == "close" ? "dialog.discard_close" : "dialog.discard";
+                                : root.prompt == "close" || root.prompt == "close-project" ? "dialog.discard_close" : "dialog.discard";
                             clicked => { root.confirm-transition(); }
                         }
                     }
@@ -3165,6 +3353,12 @@ export component Workspace inherits Window {
                             wrap: word-wrap;
                             accessible-id: "review.summary";
                             accessible-live-region: polite;
+                        }
+                        if root.review-resources != "" && root.review-labels.length > 0: DeskText {
+                            text: root.review-resources;
+                            wrap: word-wrap;
+                            color: Desk.secondary;
+                            accessible-id: "review.resources";
                         }
                         HorizontalLayout {
                             spacing: 4px;
@@ -3694,6 +3888,12 @@ export component Workspace inherits Window {
                                     enabled: root.actions.start && root.included-count != 0 && root.included-count != 1;
                                     clicked => { root.review-frames(); }
                                 }
+                                if root.projects-enabled && root.project-has-recipe && root.frames.length == 0: ViewCommand {
+                                    text: "Relink originals…";
+                                    accessible-id: "project.relink_missing";
+                                    enabled: root.can-switch-project;
+                                    clicked => { root.project-command("relink", 0); }
+                                }
                                 DeskCheck {
                                     text: "Advanced settings";
                                     accessible-id: "advanced";
@@ -3717,13 +3917,13 @@ export component Workspace inherits Window {
                                         enabled: root.actions.edit;
                                         accessible-id: "alignment.region";
                                         accessible-label: "Alignment region: left, top, right, bottom percentages";
+                                    }
+                                }
                                 if root.advanced-visible && root.alignment-index != 0: DeskCheck {
                                     text: "Higher alignment precision";
                                     accessible-id: "alignment.precision";
                                     checked <=> root.alignment-precision;
                                     enabled: root.actions.edit;
-                                }
-                                    }
                                 }
                                 if root.advanced-visible && SharedUi.kernel-size-methods[root.method-index]: Parameter {
                                     label: SharedUi.label-kernel-size;
@@ -3853,6 +4053,15 @@ export component Workspace inherits Window {
                                         }
                                     }
                                 }
+                                if root.projects-enabled && root.project-variants.length > 0: DeskChoice {
+                                    model: root.project-variants;
+                                    current-index: -1;
+                                    placeholder: "Saved renders";
+                                    accessible-id: "project.variants";
+                                    accessible-label: "Saved stack renders";
+                                    enabled: root.can-switch-project;
+                                    choose-index(index) => { root.project-command("variant", index); return false; }
+                                }
                             }
                         }
                         Rule {}
@@ -3922,13 +4131,22 @@ export component Workspace inherits Window {
                                 if root.can-resume: ViewCommand { text: "Resume"; accessible-id: "stack.resume"; clicked => { root.resume(); } }
                                 ViewCommand { text: "Stop"; accessible-id: "stack.stop"; enabled: root.can-cancel; clicked => { root.cancel(); } }
                             }
-                            if !root.running: ViewCommand {
-                                text: SharedUi.text-start-stack;
-                                primary: !root.live-finished;
-                                accessible-id: "stack.start";
-                                accessible-description: ShortcutBindings.description("start-stack");
-                                enabled: root.actions.start && root.included-count != 0 && root.included-count != 1 && root.compute-ready;
-                                clicked => { root.start-stack(); }
+                            if !root.running: HorizontalLayout {
+                                spacing: 4px;
+                                ViewCommand {
+                                    text: SharedUi.text-start-stack;
+                                    primary: !root.live-finished;
+                                    accessible-id: "stack.start";
+                                    accessible-description: ShortcutBindings.description("start-stack");
+                                    enabled: root.actions.start && root.included-count != 0 && root.included-count != 1 && root.compute-ready;
+                                    clicked => { root.start-stack(); }
+                                }
+                                if root.projects-enabled: ViewCommand {
+                                    text: "Add to queue";
+                                    accessible-id: "queue.add_current";
+                                    enabled: root.can-switch-project && root.included-count >= 2;
+                                    clicked => { root.project-command("queue", 0); }
+                                }
                             }
                             if root.retry-device-available: ViewCommand {
                                 text: "Retry WebGPU";

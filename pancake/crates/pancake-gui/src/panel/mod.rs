@@ -18,6 +18,10 @@ pub enum Picker {
     Files,
     /// A source or destination directory.
     Folder,
+    /// Folder containing one subfolder per bracket.
+    Brackets,
+    /// One project recipe destination.
+    SaveProject(String),
     /// Destination folder, initially focused on the current export location.
     ExportFolder(Option<PathBuf>),
     /// One JSON stack recipe to open.
@@ -83,6 +87,18 @@ pub fn open(
         Picker::Folder => panel
             .set_title("Choose folder")
             .pick_folder()
+            .into_iter()
+            .collect(),
+        Picker::Brackets => panel
+            .set_title("Choose a folder with one subfolder per bracket")
+            .pick_folder()
+            .into_iter()
+            .collect(),
+        Picker::SaveProject(name) => panel
+            .set_title("Save stack project")
+            .set_file_name(name)
+            .add_filter("Pancake project", &["pancake"])
+            .save_file()
             .into_iter()
             .collect(),
         Picker::ExportFolder(initial) => {

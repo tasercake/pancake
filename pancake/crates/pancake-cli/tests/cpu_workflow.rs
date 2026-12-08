@@ -40,12 +40,14 @@ fn success(output: Output) -> Result<Vec<u8>, Box<dyn Error>> {
 fn help_and_reference_include_subcommands() -> Result<(), Box<dyn Error>> {
     let help = String::from_utf8(success(cli().arg("--help").output()?)?)?;
     let reference = String::from_utf8(success(cli().arg("reference").output()?)?)?;
-    for name in ["retouch", "reference", "--dry-run", "--events"] {
+    for name in ["retouch", "project", "reference", "--dry-run", "--events"] {
         if !help.contains(name) || !reference.contains(name) {
             return Err(format!("Help or reference is missing {name}.").into());
         }
     }
-    if !reference.contains("pancake-cli retouch render") {
+    if !reference.contains("pancake-cli retouch render")
+        || !reference.contains("pancake-cli project queue run")
+    {
         return Err("The reference must describe nested commands.".into());
     }
     let checked_in = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/cli-reference.md");

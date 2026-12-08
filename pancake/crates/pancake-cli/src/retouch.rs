@@ -162,6 +162,8 @@ fn open_project(project: &Path) -> Result<Document, String> {
 /// Returns an invalid result or capture registration.
 pub fn stack_project(stack: &pancake::job::StackResult) -> Result<Editor, String> {
     let mut document = Document::from_stack(stack)?;
+    let recipe = pancake::project::Recipe::new(stack.sources().iter().cloned(), *stack.settings());
+    document.set_stack_project(pancake::project::Project::new("Stack", recipe))?;
     let canvas = stack.canvas();
     let originals = stack
         .sources()

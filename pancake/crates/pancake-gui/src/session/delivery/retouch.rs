@@ -138,7 +138,7 @@ fn begin(
     window.set_property(
         "delivery-has-profile",
         result
-            .is_some_and(|result| result.stack.image().icc_profile().is_some())
+            .is_some_and(|result| result.stack.has_profile())
             .into(),
     )?;
     window.set_property("delivery-revealable", false.into())?;

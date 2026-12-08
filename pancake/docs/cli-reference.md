@@ -12,6 +12,7 @@ Usage: pancake-cli [OPTIONS]
 
 Commands:
   retouch    Inspect, edit or render a Pancake project
+  project    Manage saved stack projects and batch queues
   reference  Print the Markdown command reference generated from this executable
   help       Print this message or the help of the given subcommand(s)
 
@@ -167,6 +168,8 @@ Reporting:
 
 To stack two images, run
   pancake-cli --input near.tif far.tif --output stacked.tif
+For stack recipes and batch jobs, see pancake-cli project --help.
+For saved edits, see pancake-cli retouch --help.
 ```
 
 ## `pancake-cli retouch`
@@ -622,6 +625,223 @@ Options:
       --replace-diagnostics
           Permit replacing existing layered TIFF, patch bundle, or project copy files
 
+  -h, --help
+          Print help
+```
+
+## `pancake-cli project`
+
+```text
+Manage saved stack projects and batch queues
+
+Usage: pancake-cli project <COMMAND>
+
+Commands:
+  create   Save an ordered bracket and processing settings before rendering
+  import   Create one editable project per folder containing a bracket
+  inspect  Print the saved recipe, named variants, and exact registration as JSON
+  run      Re-run a saved bracket or one of its named variants
+  queue    Add, inspect, or process a queue across separate invocations
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+```
+
+## `pancake-cli project create`
+
+```text
+Save an ordered bracket and processing settings before rendering
+
+Usage: pancake-cli project create [OPTIONS] --input <INPUT> <INPUT>... --output <OUTPUT>
+
+Options:
+      --input <INPUT> <INPUT>...
+          Literal files or quoted globs, as in an ordinary stack
+
+      --output <OUTPUT>
+          Destination for the re-runnable .pancake document
+
+      --keep-order
+          Preserve literal input order
+
+      --method <METHOD>
+          Stacking method, using the ordinary option vocabulary
+
+      --alignment-mode <ALIGNMENT_MODE>
+          Registration model, using the ordinary option vocabulary
+
+      --settings-from <SETTINGS_FROM>
+          Copy numerical and delivery settings from an existing project
+
+  -h, --help
+          Print help
+```
+
+## `pancake-cli project import`
+
+```text
+Create one editable project per folder containing a bracket
+
+Usage: pancake-cli project import --output-directory <OUTPUT_DIRECTORY> <FOLDER>
+
+Arguments:
+  <FOLDER>
+          Parent folder with one containing folder per bracket
+
+Options:
+      --output-directory <OUTPUT_DIRECTORY>
+          Directory that receives the .pancake files
+
+  -h, --help
+          Print help
+```
+
+## `pancake-cli project inspect`
+
+```text
+Print the saved recipe, named variants, and exact registration as JSON
+
+Usage: pancake-cli project inspect <PROJECT>
+
+Arguments:
+  <PROJECT>
+          A saved .pancake stack project
+
+Options:
+  -h, --help
+          Print help
+```
+
+## `pancake-cli project run`
+
+```text
+Re-run a saved bracket or one of its named variants
+
+Usage: pancake-cli project run [OPTIONS] --output <OUTPUT> <PROJECT>
+
+Arguments:
+  <PROJECT>
+          A saved .pancake stack project
+
+Options:
+      --output <OUTPUT>
+          Destination of the full-resolution fused image
+
+      --variant <VARIANT>
+          Name of a saved render recipe
+
+      --cpu
+          Use the CPU on this machine
+
+      --replace-output
+          Replace an already existing fused image
+
+  -h, --help
+          Print help
+```
+
+## `pancake-cli project queue`
+
+```text
+Add, inspect, or process a queue across separate invocations
+
+Usage: pancake-cli project queue --file <FILE> <COMMAND>
+
+Commands:
+  add     Add one or more saved projects with settings frozen at submission
+  list    Print all entries and their statuses as JSON
+  run     Process waiting entries and write each successful result as a TIFF
+  retry   Retry one failed bracket with its frozen settings
+  remove  Remove a submission by identity
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --file <FILE>
+          File that stores durable queue status
+
+  -h, --help
+          Print help
+```
+
+## `pancake-cli project queue add`
+
+```text
+Add one or more saved projects with settings frozen at submission
+
+Usage: pancake-cli project queue --file <FILE> add <PROJECTS>...
+
+Arguments:
+  <PROJECTS>...
+          Stack workfiles in processing order
+
+Options:
+  -h, --help
+          Print help
+```
+
+## `pancake-cli project queue list`
+
+```text
+Print all entries and their statuses as JSON
+
+Usage: pancake-cli project queue --file <FILE> list
+
+Options:
+  -h, --help
+          Print help
+```
+
+## `pancake-cli project queue run`
+
+```text
+Process waiting entries and write each successful result as a TIFF
+
+Usage: pancake-cli project queue --file <FILE> run [OPTIONS] --output-directory <OUTPUT_DIRECTORY>
+
+Options:
+      --output-directory <OUTPUT_DIRECTORY>
+          Folder that receives the full-resolution results
+
+      --cpu
+          Use the CPU for all submitted jobs on this machine
+
+  -h, --help
+          Print help
+```
+
+## `pancake-cli project queue retry`
+
+```text
+Retry one failed bracket with its frozen settings
+
+Usage: pancake-cli project queue --file <FILE> retry <ID>
+
+Arguments:
+  <ID>
+          Project identity reported by list
+
+Options:
+  -h, --help
+          Print help
+```
+
+## `pancake-cli project queue remove`
+
+```text
+Remove a submission by identity
+
+Usage: pancake-cli project queue --file <FILE> remove <ID>
+
+Arguments:
+  <ID>
+          Project identity reported by list
+
+Options:
   -h, --help
           Print help
 ```

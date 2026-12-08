@@ -1,0 +1,379 @@
+//! Persistent, re-runnable stack documents and batch submissions.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::config::{
+    AlignmentReference, JobConfig, JobSettings, MAX_INPUT_COUNT, order_source_paths,
+};
+use crate::job::{StackResult, StackReview};
+use crate::registration::{Affine, Bounds};
+
+mod batch;
+#[cfg(not(target_family = "wasm"))]
+mod files;
+
+pub use batch::{Batch, Entry, Phase, Tab};
+#[cfg(not(target_family = "wasm"))]
+pub use files::{discover_brackets, read_document, write_document};
+
+/// Largest recipe document the app accepts, excluding pixel caches.
+pub const MAX_DOCUMENT_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum saved revisions in one project.
+const MAX_VARIANTS: usize = 128;
+/// Distinguish stack recipes from editable Retouch workfiles and unrelated JSON.
+const PROJECT_FORMAT: &str = "pancake-stack-project/1";
+
+/// One source in the project, including any excluded captures.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Capture {
+    /// Original path or a browser-relative link.
+    pub path: PathBuf,
+    /// Whether to submit this frame when running the recipe.
+    pub included: bool,
+}
+
+/// Exact source order, membership and numerical parameters for a render.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recipe {
+    /// Display and processing order including reversible exclusions.
+    pub frames: Vec<Capture>,
+    /// All numerical and export options used when submitting this recipe.
+    pub settings: JobSettings,
+}
+
+impl Recipe {
+    /// Start with all supplied sources included in the given order.
+    #[must_use]
+    pub fn new(paths: impl IntoIterator<Item = PathBuf>, mut settings: JobSettings) -> Self {
+        settings.check_frames = false;
+        settings.review_frame = None;
+        Self {
+            frames: paths
+                .into_iter()
+                .map(|path| Capture {
+                    path,
+                    included: true,
+                })
+                .collect(),
+            settings,
+        }
+    }
+
+    /// Files submitted to the numerical stacker in this exact order.
+    pub fn included_paths(&self) -> impl Iterator<Item = &Path> {
+        self.frames
+            .iter()
+            .filter(|frame| frame.included)
+            .map(|frame| frame.path.as_path())
+    }
+
+    /// Ensure this recipe can start an ordinary stack before it is queued.
+    /// # Errors
+    /// Returns conflicting settings, references, or a bracket with fewer than two included frames.
+    pub fn validate_stack(&self) -> Result<(), String> {
+        self.validate()?;
+        let included = self.included_paths().count();
+        if included < 2 {
+            return Err(
+                "Include at least two frames before adding this stack to the queue.".into(),
+            );
+        }
+        if let AlignmentReference::Frame(ordinal) = self.settings.alignment_reference
+            && (ordinal == 0 || usize::try_from(ordinal).map_or(true, |index| index > included))
+        {
+            return Err("The selected alignment reference is outside the included bracket.".into());
+        }
+        Ok(())
+    }
+
+    /// Build a job using the exact included source order.
+    /// # Errors
+    /// Returns an invalid recipe, source path, or output.
+    pub fn job(&self, output: Option<PathBuf>) -> Result<JobConfig, String> {
+        self.validate_stack()?;
+        let paths = self
+            .included_paths()
+            .map(Path::to_path_buf)
+            .collect::<Vec<_>>();
+        JobConfig::ordered(&paths, output, self.settings)
+    }
+
+    /// Admit a draft, including brackets that have yet to receive their first frame.
+    /// # Errors
+    /// Returns invalid settings or duplicate and unusable references.
+    fn validate(&self) -> Result<(), String> {
+        self.settings.validate()?;
+        if self.settings.check_frames || self.settings.review_frame.is_some() {
+            return Err("A project recipe must describe a render.".into());
+        }
+        if self.frames.len() > usize::try_from(MAX_INPUT_COUNT).unwrap_or_default() {
+            return Err("The project contains too many original frames.".into());
+        }
+        let mut seen = BTreeSet::new();
+        for capture in &self.frames {
+            if capture.path.file_name().is_none()
+                || capture.path.as_os_str().len() > 4096
+                || !seen.insert(&capture.path)
+            {
+                return Err("The project contains an invalid or repeated original path.".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Canvas and registration saved with a completed render.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Geometry {
+    /// Rectangle actually delivered by fusion, before any viewer scaling.
+    pub crop: [usize; 4],
+    /// Reference canvas, usable crop, and exact source transforms in processing order.
+    pub review: StackReview,
+    /// Backing bytes for the optional focus-depth grid.
+    #[serde(default)]
+    pub depth_bytes: usize,
+    /// Backing bytes for optional per-pixel frame attribution.
+    #[serde(default)]
+    pub attribution_bytes: usize,
+    /// Whether the rendered color contains an embedded ICC profile.
+    #[serde(default)]
+    pub embedded_profile: bool,
+}
+
+impl Geometry {
+    /// Extract the frozen geometry from the result owned by the job engine.
+    #[must_use]
+    pub fn from_stack(stack: &StackResult) -> Self {
+        let crop = stack.crop();
+        Self {
+            crop: [crop.x(), crop.y(), crop.width(), crop.height()],
+            review: stack.frame_review(),
+            depth_bytes: stack
+                .depth()
+                .map_or(0, crate::result_view::DepthMap::retained_bytes),
+            attribution_bytes: stack.source_inspection_bytes(),
+            embedded_profile: stack.image().icc_profile().is_some(),
+        }
+    }
+
+    /// Check persisted transforms and their placement.
+    /// # Errors
+    /// Returns an inconsistent registration grid or invalid affine map.
+    fn validate(&self, frame_count: usize) -> Result<(), String> {
+        let [width, height] = self.review.canvas;
+        let _canvas = Bounds::new(0, 0, width, height)?;
+        for [x, y, w, h] in std::iter::once(self.crop).chain(self.review.crop) {
+            let _crop = Bounds::new(x, y, w, h)?;
+            if x.saturating_add(w) > width || y.saturating_add(h) > height {
+                return Err("The saved crop is outside the canvas.".into());
+            }
+        }
+        if self.review.frames.len() != frame_count {
+            return Err("The project render has the wrong number of registered originals.".into());
+        }
+        for frame in &self.review.frames {
+            let _inverse = Affine::from_matrix(frame.transform)?.inverse()?;
+        }
+        Ok(())
+    }
+}
+
+/// A named render recipe and, once completed, its exact alignment.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Variant {
+    /// Unique name within the project.
+    pub name: String,
+    /// Saved settings and capture membership, independent of later edits.
+    pub recipe: Recipe,
+    /// Placement and source geometry of the saved calculation.
+    pub geometry: Option<Geometry>,
+    /// Optional opaque lossless render backing in the local workspace profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backing: Option<String>,
+}
+
+/// One focus bracket, its editable settings, and recorded render variants.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    /// Versioned identifier for the stack project format.
+    format: String,
+    /// Project tab and file display name.
+    pub name: String,
+    /// Recipe currently being edited.
+    pub recipe: Recipe,
+    /// Immutable render recipes in completion order.
+    pub variants: Vec<Variant>,
+}
+
+impl Project {
+    /// Create a draft with no completed variants.
+    #[must_use]
+    pub fn new(name: impl Into<String>, recipe: Recipe) -> Self {
+        Self {
+            format: PROJECT_FORMAT.into(),
+            name: name.into(),
+            recipe,
+            variants: Vec::new(),
+        }
+    }
+
+    /// Record a render without changing the current stack settings.
+    /// # Errors
+    /// Returns an invalid recipe, variant limit, or name collision.
+    pub fn add_variant(
+        &mut self,
+        name: String,
+        recipe: Recipe,
+        geometry: Option<Geometry>,
+    ) -> Result<(), String> {
+        name_valid(&name)?;
+        recipe.validate_stack()?;
+        if let Some(geometry) = &geometry {
+            geometry.validate(recipe.included_paths().count())?;
+        }
+        if self.variants.len() >= MAX_VARIANTS
+            || self.variants.iter().any(|variant| variant.name == name)
+        {
+            return Err("Choose a unique render name or remove an older variant.".into());
+        }
+        self.variants.push(Variant {
+            name,
+            recipe,
+            geometry,
+            backing: None,
+        });
+        Ok(())
+    }
+
+    /// Build a unique display name from the chosen method.
+    #[must_use]
+    pub fn next_render_name(&self, method: crate::config::Method) -> String {
+        let label = match method {
+            crate::config::Method::Parfait => "Parfait",
+            crate::config::Method::ExposureFusion => "Exposure Fusion",
+        };
+        (1..=MAX_VARIANTS)
+            .map(|index| format!("{label} {index}"))
+            .find(|name| self.variants.iter().all(|variant| variant.name != *name))
+            .unwrap_or_else(|| label.into())
+    }
+
+    /// Produce the standalone, versioned recipe document.
+    /// # Errors
+    /// Returns an invalid project or exceeded metadata budget.
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        self.validate()?;
+        encode(self)
+    }
+
+    /// Read a project draft or saved set of renders.
+    /// # Errors
+    /// Returns an invalid, unsupported or oversized workfile.
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let project: Self = decode(bytes)?;
+        project.validate()?;
+        Ok(project)
+    }
+
+    /// Verify every immutable recipe and unique variant name.
+    /// # Errors
+    /// Returns malformed project or render data.
+    fn validate(&self) -> Result<(), String> {
+        if self.format != PROJECT_FORMAT || self.variants.len() > MAX_VARIANTS {
+            return Err("Unsupported stack project format or too many variants.".into());
+        }
+        name_valid(&self.name)?;
+        self.recipe.validate()?;
+        let mut names = BTreeSet::new();
+        for variant in &self.variants {
+            name_valid(&variant.name)?;
+            variant.recipe.validate_stack()?;
+            if let Some(geometry) = &variant.geometry {
+                geometry.validate(variant.recipe.included_paths().count())?;
+            }
+            if !names.insert(&variant.name) {
+                return Err("The stack project has two renders with the same name.".into());
+            }
+            if variant.backing.as_ref().is_some_and(|key| {
+                key.is_empty()
+                    || key.len() > 120
+                    || !key
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            }) {
+                return Err("The project contains an invalid result backing identifier.".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Group by the physical containing folder and ignore folders without a bracket.
+/// Paths are ordered by the shared capture-order algorithm within each folder.
+#[must_use]
+pub fn group_brackets(paths: impl IntoIterator<Item = PathBuf>) -> Vec<Project> {
+    let mut groups: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
+    for path in paths {
+        if let Some(parent) = path.parent() {
+            let _inserted = groups.entry(parent.to_path_buf()).or_default().insert(path);
+        }
+    }
+    groups
+        .into_iter()
+        .filter(|(_, frames)| frames.len() >= 2)
+        .map(|(folder, frames)| {
+            let name = folder
+                .file_name()
+                .map_or_else(|| "Stack".into(), |name| name.to_string_lossy());
+            let mut paths: Vec<_> = frames.into_iter().collect();
+            order_source_paths(&mut paths);
+            Project::new(name, Recipe::new(paths, JobSettings::default()))
+        })
+        .collect()
+}
+
+/// Check identifiers before presenting or persisting them.
+/// # Errors
+/// Returns a blank or overlong name or embedded control character.
+fn name_valid(name: &str) -> Result<(), String> {
+    if name.trim().is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
+        return Err("Give the project or render a name of up to 256 bytes.".into());
+    }
+    Ok(())
+}
+
+/// Apply the shared size limit to serialized metadata.
+/// # Errors
+/// Returns JSON serialization failure or over-budget data.
+fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
+    let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+    check_length(bytes.len())?;
+    Ok(bytes)
+}
+
+/// Apply the shared size limit before deserializing a project.
+/// # Errors
+/// Returns invalid JSON or over-budget data.
+fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
+    check_length(bytes.len())?;
+    serde_json::from_slice(bytes)
+        .map_err(|error| format!("Could not read the stack document: {error}"))
+}
+
+/// Deny oversized metadata before passing it to a parser or store.
+/// # Errors
+/// Returns a metadata budget violation.
+fn check_length(bytes: usize) -> Result<(), String> {
+    if bytes > MAX_DOCUMENT_BYTES {
+        return Err("The stack document exceeds its metadata limit.".into());
+    }
+    Ok(())
+}

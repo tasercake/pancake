@@ -1,9 +1,10 @@
-import init, { BrowserRetouch, BrowserStacker, app_version, preview_file, source_order } from "./engine.js";
+import init, { BrowserImage, BrowserRetouch, BrowserStacker, app_version, preview_file, source_order } from "./engine.js";
 
 // Leave room for the shared stack working set, preview conversion and exports.
 const maxRetainedBytes = 512 * 1024 * 1024;
 const maxSingleResultBytes = 768 * 1024 * 1024;
 const retained = new Map();
+const resultBackings = new Map();
 const retainedFiles = new Map();
 const captureIds = new Map();
 const cancelledRestacks = new Set();
@@ -109,16 +110,28 @@ self.addEventListener("message", ({ data }) => {
             break;
         case "export":
         case "result-preview":
-            deliver(data);
+            enqueueResult(() => deliver(data));
             break;
-        case "inspect-pixel": {
-            const { result, point } = data;
-            const sample = JSON.parse(retained.get(result)?.source_at(...point) ?? "null");
-            postMessage({ type: "inspected-pixel", result, point, sample });
+        case "inspect-pixel":
+            enqueueResult(async () => {
+                const { result, point } = data;
+                const sample = JSON.parse((await cachedResult(result))?.source_at(...point) ?? "null");
+                postMessage({ type: "inspected-pixel", result, point, sample });
+            });
             break;
-        }
+        case "restore-result":
+            resultBackings.set(data.result, { key: data.backing, size: data.size, names: data.names });
+            retainedFiles.set(data.result, data.files);
+            captureIds.set(data.result, data.sourceIds);
+            break;
+        case "drop-results":
+            enqueueResult(() => {
+                for (const id of data.ids) forgetResult(id);
+                for (const id of data.documents || []) forgetEditor(id);
+            });
+            break;
         case "result-effect":
-            renderEffect(data);
+            enqueueResult(() => renderEffect(data));
             break;
         case "clear-result-effect":
             releaseEffect();
@@ -155,8 +168,9 @@ self.addEventListener("message", ({ data }) => {
                 journals.clear();
                 retainedFiles.clear();
                 captureIds.clear();
+                resultBackings.clear();
                 cancelledRestacks.clear();
-                for (const image of retained.values()) image.free();
+                for (const { image } of retained.values()) image.free();
                 retained.clear();
                 retainedBytes = 0;
             });
@@ -255,6 +269,8 @@ async function stack({ id, files, settings, sourceIds }) {
     active = request;
     try {
         await previewing?.done;
+        await retouchTail;
+        evictResults(0, [], true);
         const stacker = await engine;
         request.task = stacker.start(files, JSON.stringify(settings), (serialized) => {
             const snapshot = JSON.parse(serialized);
@@ -277,12 +293,19 @@ async function stack({ id, files, settings, sourceIds }) {
             }
             const geometry = JSON.parse(image.geometry());
             const size = geometry.width * geometry.height * 12 + geometry.depthBytes + geometry.inspectionBytes;
-            checkRetention(size);
+            const names = files.map(file => file.name);
+            const key = await writeResult(image);
+            await retouchTail;
+            evictResults(size);
+            if (!key && retainedBytes + size > Math.max(maxSingleResultBytes, size)) {
+                throw new Error("Browser storage is full. Close a project whose results you have saved, then retry this stack.");
+            }
             sendRaster({
                 type: "result", id, geometry, viewport, total: files.length, review,
-                embeddedProfile: image.has_embedded_profile(),
+                embeddedProfile: image.has_embedded_profile(), backing: key,
             }, image.preview_raster(...viewport));
-            retained.set(id, image);
+            if (key) resultBackings.set(id, { key, size, names });
+            retained.set(id, { image, size });
             retainedFiles.set(id, files);
             captureIds.set(id, sourceIds);
             retainedBytes += size;
@@ -304,10 +327,104 @@ async function stack({ id, files, settings, sourceIds }) {
     }
 }
 
-function checkRetention(additional) {
-    const budget = retained.size ? maxRetainedBytes : maxSingleResultBytes;
-    if (retainedBytes + additional > budget) {
-        throw new Error("The result exceeds the workspace's retention budget. Export any results you need, then start a new workspace.");
+function enqueueResult(action) {
+    retouchTail = retouchTail.then(action).catch(error => {
+        postMessage({ type: "error", message: diagnostic(error) });
+    });
+}
+
+function forgetResident(id) {
+    const entry = retained.get(id);
+    if (entry) {
+        entry.image.free();
+        retained.delete(id);
+        retainedBytes -= entry.size;
+    }
+}
+
+function forgetEditor(id) {
+    retouch.get(id)?.free();
+    retouch.delete(id);
+    projectNames.delete(id);
+    releaseCheckpoint(id);
+    journals.delete(id);
+}
+
+function forgetResult(id) {
+    forgetResident(id);
+    forgetEditor(id);
+    resultBackings.delete(id);
+    retainedFiles.delete(id);
+    captureIds.delete(id);
+}
+
+function evictResults(incoming, keep = [], flush = false) {
+    for (const id of retained.keys()) {
+        if (!flush && retainedBytes + incoming <= Math.max(maxRetainedBytes, incoming)) break;
+        if (!keep.includes(id) && resultBackings.has(id)) forgetResident(id);
+    }
+}
+
+async function resultFile(key, create) {
+    if (!/^[A-Za-z0-9_-]{1,120}$/.test(key)) throw new Error("Invalid result backing.");
+    const root = await navigator.storage.getDirectory();
+    const directory = await root.getDirectoryHandle("pancake-stack-results", { create });
+    return directory.getFileHandle(key, { create });
+}
+
+async function writeResult(image) {
+    const key = crypto.randomUUID();
+    let handle;
+    try {
+        const file = await resultFile(key, true);
+        handle = await file.createSyncAccessHandle();
+        let offset = 0;
+        image.write_cache(bytes => {
+            const count = handle.write(bytes, { at: offset });
+            if (count !== bytes.length) throw new Error("Browser storage could not write the entire result.");
+            offset += count;
+        });
+        handle.truncate(offset);
+        handle.flush();
+        return key;
+    } catch {
+        return null;
+    } finally {
+        handle?.close();
+    }
+}
+
+async function cachedResult(id, keep = []) {
+    await wasm;
+    const entry = retained.get(id);
+    if (entry) {
+        retained.delete(id);
+        retained.set(id, entry);
+        return entry.image;
+    }
+    const backing = resultBackings.get(id);
+    if (!backing) return null;
+    evictResults(backing.size, keep);
+    let file;
+    try {
+        file = await resultFile(backing.key, false);
+    } catch {
+        throw new Error("This render is missing from local storage. Rerun it from its saved recipe.");
+    }
+    const handle = await file.createSyncAccessHandle();
+    let offset = 0;
+    try {
+        const image = BrowserImage.read_cache(limit => {
+            const bytes = new Uint8Array(limit);
+            const read = handle.read(bytes, { at: offset });
+            offset += read;
+            return bytes.subarray(0, read);
+        }, backing.names);
+        retained.set(id, { image, size: backing.size });
+        retainedBytes += backing.size;
+        return image;
+    } finally {
+        handle.close();
     }
 }
 
@@ -364,10 +481,10 @@ function requestWiggle(image, request) {
     renderer.result = request.result;
 }
 
-function renderEffect(request) {
+async function renderEffect(request) {
     const { id, result, mode, viewport: size = viewport } = request;
     try {
-        const image = retained.get(result);
+        const image = await cachedResult(result);
         if (!image) throw new Error("Select a retained result first.");
         if (mode === "depth") {
             const preview = image.depth_preview(...size);
@@ -385,9 +502,9 @@ function renderEffect(request) {
     }
 }
 
-function deliver({ type, id, result, artifact, name, viewport: size = viewport }) {
+async function deliver({ type, id, result, artifact, name, viewport: size = viewport }) {
     try {
-        const image = retained.get(result);
+        const image = await cachedResult(result);
         if (!image) throw new Error("Select a retained result first.");
         if (type === "result-preview") {
             sendRaster({ type, id, result, viewport: size, geometry: JSON.parse(image.geometry()) }, image.preview_raster(...size));
@@ -417,15 +534,16 @@ async function edit(command) {
     const { type, document, file, result, viewport: size = viewport } = command;
     let editor = retouch.get(document);
     if (type === "retouch-start" && !editor) {
-        const stack = retained.get(result);
+        const stack = await cachedResult(result);
         if (!stack) throw new Error("Select a completed stack.");
         editor = stack.retouch();
+        if (command.project) editor.set_stack_project(JSON.stringify(command.project));
         editor.set_capture_labels(JSON.stringify(retainedFiles.get(result).map(file => file.name)));
         retouch.set(document, editor);
     }
     if (type === "retouch-project" && command.operation === "open") {
         if (editor?.dirty()) throw new Error("Save the open Retouch project before opening another workspace.");
-        const opened = await BrowserRetouch.open(file);
+        const opened = openRetouchFile(file);
         releaseCheckpoint(document);
         editor?.free();
         retouch.set(document, opened);
@@ -448,7 +566,7 @@ async function edit(command) {
         case "retouch-input": {
             if (command.input.action === "capture") {
                 const frame = command.input.numbers[0];
-                const source = retained.get(result);
+                const source = await cachedResult(result);
                 const original = retainedFiles.get(result)?.[frame];
                 if (source && original) {
                     editor.pin(await editor.admit_frame(source, await engine, frame, original, scratchBacking));
@@ -459,7 +577,7 @@ async function edit(command) {
             const point = editor.stack_brush_start(input);
             if (point) {
                 const [x, y] = point;
-                const source = retained.get(result);
+                const source = await cachedResult(result);
                 const files = retainedFiles.get(result);
                 const candidates = [];
                 if (source && files) {
@@ -484,7 +602,10 @@ async function edit(command) {
                 !base.every((id, index) => id === other[index])) {
                 throw new Error("Choose a different render made from the same captures and order.");
             }
-            editor.pin_alternate(retained.get(result), retained.get(command.alternate));
+            const current = await cachedResult(result);
+            const alternate = await cachedResult(command.alternate, [result]);
+            if (!current || !alternate) throw new Error("The alternate render is unavailable.");
+            editor.pin_alternate(current, alternate);
             break;
         }
         case "retouch-samples":
@@ -495,7 +616,7 @@ async function edit(command) {
             break;
         case "retouch-background": {
             const files = retainedFiles.get(result);
-            const source = retained.get(result);
+            const source = await cachedResult(result);
             const index = (files?.length ?? editor.capture_count()) - 1;
             if (index < 0) throw new Error("Open a project with original frames to repair the background.");
             if (files && source) await editor.admit_frame(source, await engine, index, files[index], scratchBacking);
@@ -505,7 +626,7 @@ async function edit(command) {
         case "retouch-restack": {
             cancelledRestacks.delete(document);
             const inputs = retainedFiles.get(result);
-            const source = retained.get(result);
+            const source = await cachedResult(result);
             const frames = captureRange(command.frames, inputs?.length ?? editor.capture_count());
             if (inputs && source) {
                 for (const frame of frames) {
@@ -533,7 +654,7 @@ async function edit(command) {
             let prepared = actual;
             if (artifact.kind === "project") {
                 try {
-                    const stack = retained.get(result);
+                    const stack = await cachedResult(result);
                     const files = retainedFiles.get(result);
                     if (stack && files) await linkCaptures(editor, stack, files, artifact.portable);
                     if (artifact.portable) editor.check_portable();
@@ -572,13 +693,15 @@ async function edit(command) {
 }
 
 function retouchState(editor, { type, document, operation, detail }) {
+    const opening = type === "retouch-recover" || (type === "retouch-project" && operation === "open");
     return {
         type: "retouch-state", document, state: JSON.parse(editor.state()), dirty: editor.dirty(),
-        opening: type === "retouch-recover" || (type === "retouch-project" && operation === "open"),
+        opening,
         bounds: detail || [...editor.bounds()], detailed: Boolean(detail), revision: editor.revision(),
         savePoint: Array.from(editor.save_point()), hasSelection: editor.has_export_mask(),
         outputBounds: Array.from(editor.bounds()),
         projectName: projectNames.get(document),
+        stackProject: opening ? editor.stack_project() : undefined,
     };
 }
 
@@ -597,6 +720,23 @@ async function linkCaptures(editor, stack, files, portable) {
         links.push([file.name, digest.length ? [...digest] : null]);
     }
     editor.catalog(stack, JSON.stringify(links));
+}
+
+function openRetouchFile(file) {
+    if (file.size > 1024 * 1024 * 1024) throw new Error("The workfile exceeds this browser's supported size.");
+    const reader = new FileReaderSync();
+    let offset = 0;
+    return BrowserRetouch.open_backed(limit => {
+        const bytes = new Uint8Array(reader.readAsArrayBuffer(file.slice(offset, offset + limit)));
+        offset += bytes.length;
+        return bytes;
+    }, (start, size) => ({
+        read(at, count) {
+            if (at < 0 || at + count > size) throw new Error("Retouch storage page is outside the original donor.");
+            return new Uint8Array(reader.readAsArrayBuffer(file.slice(start + at, start + at + count)));
+        },
+        dispose() {},
+    }));
 }
 
 function captureRange(text, count) {

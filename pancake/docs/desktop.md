@@ -12,6 +12,35 @@
 
 If you have no stack handy, save both sample frames ([near focus](../../assets/quickstart/focus-near.png) and [far focus](../../assets/quickstart/focus-far.png)) and open them together.
 
+## Work on several brackets
+
+Use **New tab** to start another stack in the same window. Each tab has one
+bracket, its own settings, and its own results. **Import brackets…** opens
+several projects in one step. Pick a parent folder with one subfolder per focus
+sweep. Pancake groups images by the folder containing them and creates a tab
+for each folder with at least two images.
+
+Click **Add to queue** for the current bracket or **Queue open brackets** in the
+queue. **Run queue** processes them in order. The queue shows when a stack is
+ready to review or gives the error next to the bracket. Use **Retry** after
+fixing a failed job. **Pause after this stack** finishes the current render and
+keeps the remaining entries waiting. An interrupted stack returns to **Waiting**
+on reopening. Select **Run queue** to resume.
+
+**File → Save stack project…** saves the editable bracket, including processing
+order, excluded frames, settings, and named render recipes with their measured
+registration. Open it with **File → Open project…**. Use **Saved renders** to
+open a local render or rerun its recipe. Use **Relink stack sources…** when the
+originals have moved. Confirm the folder containing the same original filenames.
+The browser stores the queue and its imported files on the current origin.
+
+Finished images are cached losslessly on this device and loaded at capture
+resolution for review and export. A stack recipe can move to another device
+with its original images. Pancake rebuilds the saved variants there. Use
+**Save project…** inside Retouch for a workfile containing the editable layers,
+the rendered base, and the stack recipe. **Check frames** also reports the
+estimated storage and fusion memory for large originals.
+
 ## Work with the keyboard
 
 Use Tab and Shift+Tab to move among visible controls. Press Enter or Space

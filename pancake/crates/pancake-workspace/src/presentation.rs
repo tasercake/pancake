@@ -318,6 +318,18 @@ pub fn frame_review(
         };
     }
     let warnings = review.warnings().len();
+    let resources = review
+        .resources
+        .filter(|estimate| estimate.full_resolution_bytes >= 128 * 1024 * 1024);
+    let memory = resources.map_or_else(String::new, |estimate| {
+        let mib = 1024 * 1024;
+        format!(
+            "Full-size render ~{} MiB · Fusion starts at ~{} MiB",
+            estimate.full_resolution_bytes.div_ceil(mib),
+            estimate.fusion_bytes.div_ceil(mib)
+        )
+    });
+    text(window, "review-resources", &memory)?;
     text(
         window,
         "review-status",

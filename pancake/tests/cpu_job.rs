@@ -1,5 +1,8 @@
 //! Real shared numerical stack, filesystem publication, and optional observer.
 
+#[path = "common/project_cases.rs"]
+mod project_cases;
+
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};

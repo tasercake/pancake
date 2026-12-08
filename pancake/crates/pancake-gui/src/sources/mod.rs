@@ -1,9 +1,9 @@
 //! Deterministic imported source collection.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use pancake::config::order_source_paths;
 
@@ -19,11 +19,28 @@ pub struct Sources {
     excluded: BTreeSet<PathBuf>,
     /// Preserve the photographer's explicit order when adding more sources.
     manual_order: bool,
-    /// Stable row identities, keyed by the canonical path while a source is present.
-    identities: BTreeMap<PathBuf, u64>,
 }
 
 impl Sources {
+    /// Restore the exact catalog even when a linked file has moved or is offline.
+    #[must_use]
+    pub fn from_recipe(recipe: &pancake::project::Recipe) -> Self {
+        Self {
+            files: recipe
+                .frames
+                .iter()
+                .map(|frame| frame.path.clone())
+                .collect(),
+            excluded: recipe
+                .frames
+                .iter()
+                .filter(|frame| !frame.included)
+                .map(|frame| frame.path.clone())
+                .collect(),
+            manual_order: !recipe.frames.is_empty(),
+        }
+    }
+
     /// Source order visible in the sidebar and chosen for a stack.
     #[must_use]
     pub fn paths(&self) -> &[PathBuf] {
@@ -32,9 +49,11 @@ impl Sources {
 
     /// Return the source identity in the current processing order.
     pub fn identities(&self) -> impl Iterator<Item = u64> + '_ {
-        self.files
-            .iter()
-            .filter_map(|path| self.identities.get(path).copied())
+        self.files.iter().map(|path| {
+            let mut identity = DefaultHasher::new();
+            path.hash(&mut identity);
+            identity.finish()
+        })
     }
 
     /// Add a user selection transactionally and collapse filesystem aliases.
@@ -43,8 +62,6 @@ impl Sources {
     ///
     /// Returns an inaccessible, unsupported or non-file path, or a limit error.
     pub fn add(&mut self, paths: &[PathBuf]) -> Result<(), String> {
-        /// Native row identities never get reused in another workspace window.
-        static NEXT: AtomicU64 = AtomicU64::new(0);
         let contract = crate::contract::load().map_err(ToString::to_string)?;
         if paths.len() > contract.import_limit {
             return Err("The selection has too many paths.".into());
@@ -72,17 +89,6 @@ impl Sources {
                 ));
             }
         }
-        let added = files
-            .iter()
-            .filter(|path| !self.identities.contains_key(*path))
-            .map(|path| {
-                let id = NEXT
-                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-                    .map_err(|_| "Source identity capacity is exhausted.")?;
-                Ok((path.clone(), id))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        self.identities.extend(added);
         if self.manual_order {
             files.retain(|path| !self.files.contains(path));
             let mut incoming: Vec<_> = files.into_iter().collect();
@@ -105,7 +111,6 @@ impl Sources {
             return Err("The source selection changed.".into());
         }
         let removed = self.files.remove(index);
-        let _id = self.identities.remove(&removed);
         let _excluded = self.excluded.remove(&removed);
         if !self.manual_order {
             order_source_paths(&mut self.files);
@@ -131,8 +136,6 @@ impl Sources {
             index = index.saturating_add(1);
             keep
         });
-        let kept: BTreeSet<_> = self.files.iter().collect();
-        self.identities.retain(|path, _| kept.contains(path));
         self.excluded.retain(|path| self.files.contains(path));
         if !self.manual_order {
             order_source_paths(&mut self.files);

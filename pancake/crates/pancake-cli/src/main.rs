@@ -1,5 +1,6 @@
 //! Headless Pancake argument parsing and job execution.
 
+pub mod projects;
 pub mod reporting;
 pub mod retouch;
 
@@ -33,7 +34,7 @@ use reporting::OutputMode;
     name = "pancake-cli",
     subcommand_negates_reqs = true,
     args_conflicts_with_subcommands = true,
-    after_help = "To stack two images, run\n  pancake-cli --input near.tif far.tif --output stacked.tif",
+    after_help = "To stack two images, run\n  pancake-cli --input near.tif far.tif --output stacked.tif\nFor stack recipes and batch jobs, see pancake-cli project --help.\nFor saved edits, see pancake-cli retouch --help.",
     group(ArgGroup::new("machine_output").args(["json", "events"])),
     group(ArgGroup::new("fused_destination").args(["output", "recipe"]).multiple(true)),
     group(ArgGroup::new("additional_destination")
@@ -254,6 +255,8 @@ struct Arguments {
 enum Command {
     /// Inspect, edit or render a Pancake project.
     Retouch(retouch::RetouchArgs),
+    /// Manage saved stack projects and batch queues.
+    Project(projects::ProjectArgs),
     /// Print the Markdown command reference generated from this executable.
     Reference {
         /// Verify that a checked-in reference matches the generated Markdown.
@@ -554,6 +557,7 @@ fn main() -> ExitCode {
     };
     match arguments.command.take() {
         Some(Command::Retouch(command)) => return retouch::run(command),
+        Some(Command::Project(command)) => return projects::dispatch(command),
         Some(Command::Reference { check }) => {
             return reporting::reference(Arguments::command(), check);
         }

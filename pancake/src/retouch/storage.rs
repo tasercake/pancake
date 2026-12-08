@@ -238,11 +238,27 @@ pub(super) fn store(image: Arc<RgbImage>) -> Result<RasterData, String> {
         let mut file = tempfile::tempfile().map_err(|error| error.to_string())?;
         file.write_all(bytemuck::cast_slice(image.samples()))
             .map_err(|error| error.to_string())?;
-        return RasterData::paged(
+        return file_storage(
             [image.width(), image.height()],
             image.icc_profile().map(<[u8]>::to_vec),
-            Box::new(FileBacking(std::sync::Mutex::new(file))),
+            file,
         );
     }
     Ok(RasterData::Resident(image))
+}
+
+/// Use a sealed native file as the read-only backing for a decoded donor.
+/// # Errors
+/// Returns invalid geometry or oversized profile.
+#[cfg(not(target_family = "wasm"))]
+pub(super) fn file_storage(
+    size: [usize; 2],
+    profile: Option<Vec<u8>>,
+    file: std::fs::File,
+) -> Result<RasterData, String> {
+    RasterData::paged(
+        size,
+        profile,
+        Box::new(FileBacking(std::sync::Mutex::new(file))),
+    )
 }

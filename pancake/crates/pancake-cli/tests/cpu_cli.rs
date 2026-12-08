@@ -1,5 +1,8 @@
 //! Public command-line tests exercise the built binary without a display.
 
+#[path = "common/project_cases.rs"]
+mod project_cases;
+
 use std::error::Error;
 use std::process::{Command, Output};
 

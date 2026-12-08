@@ -278,6 +278,27 @@ impl ExposureAccumulator {
 /// # Errors
 /// Returns an error if the working set exceeds the budget or host addressing.
 fn validate_budget(grids: &[ImageShape], grid: ImageShape, available: usize) -> Result<(), String> {
+    let required = budget(grids, grid)?;
+    if required > available {
+        return Err(format!(
+            "fusion working-data budget exceeded: needs {required} bytes, have {available}"
+        ));
+    }
+    Ok(())
+}
+
+/// Compute the same conservative estimate used to admit an exposure bracket.
+/// # Errors
+/// Returns an invalid layout or overflow.
+pub(crate) fn minimum_bytes(dimensions: [usize; 2], levels: usize) -> Result<usize, String> {
+    let grid = ImageShape::new(dimensions)?;
+    budget(&grids(grid, levels)?, grid)
+}
+
+/// Count persistent planes and peak staging before allocating the multiscale pyramid.
+/// # Errors
+/// Returns working-byte overflow.
+fn budget(grids: &[ImageShape], grid: ImageShape) -> Result<usize, String> {
     let persistent_bytes_per_pixel = 16;
     let total_persistent = grids
         .iter()
@@ -289,15 +310,9 @@ fn validate_budget(grids: &[ImageShape], grid: ImageShape, available: usize) -> 
         .area
         .checked_mul(80)
         .ok_or("fusion scratch byte count overflow")?;
-    let required = total_persistent
+    total_persistent
         .checked_add(scratch_and_staging)
-        .ok_or("fusion byte count overflow")?;
-    if required > available {
-        return Err(format!(
-            "fusion working-data budget exceeded: needs {required} bytes, have {available}"
-        ));
-    }
-    Ok(())
+        .ok_or_else(|| "fusion byte count overflow".into())
 }
 
 /// Require the largest packed source or coefficient allocation to fit a page.

@@ -86,6 +86,33 @@ step to standard error. With `--alignment-ref previous`, subsequent frames
 match the last verified reference. If `--auto-crop` finds no usable common
 area, the CLI warns and saves the full canvas.
 
+## Work with stack projects and queues
+
+Use `project create` to save an ordered bracket before rendering. Open these
+files in the graphical app or use `project run` to re-run a saved recipe.
+`project inspect` prints the recorded settings, exclusions, geometry, and
+named variants as JSON. Pass `--variant "Parfait 1"` to run a particular
+variant. `--settings-from` copies the settings from an existing stack project.
+
+```sh
+pancake-cli project create --keep-order --input near.tif far.tif --output fern.pancake
+pancake-cli project run fern.pancake --cpu --output fern.tif
+```
+
+For a directory tree containing several brackets, each containing folder
+becomes one project. Queue files survive between invocations.
+
+```sh
+pancake-cli project import captures --output-directory projects
+pancake-cli project queue --file stack-queue.json add projects/fern.pancake projects/moss.pancake
+pancake-cli project queue --file stack-queue.json run --output-directory results --cpu
+pancake-cli project queue --file stack-queue.json list
+```
+
+Successful queue entries deliver a TIFF named for the project and its queue
+ID. If a bracket fails, the others continue. Use `retry ID` or `remove ID` on
+the queue file to act on one entry. Interrupted entries return to waiting.
+
 ## Render a retouch project
 
 Use the same renderer as the editor to check an editable project or export one
