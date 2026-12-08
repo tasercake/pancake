@@ -11,76 +11,6 @@ use slint_interpreter::{ComponentInstance, Value};
 use crate::contract;
 use crate::presentation::{UiResult, ordinal, value};
 
-#[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use pancake::config::BitDepth;
-    use pancake::image_io::ExportFormat;
-    use pancake::result_export::Artifact;
-
-    use super::{UiResult, build_draft, result_label, suggest_stem};
-
-    /// A second stack from the same source still has a separate result identity.
-    #[test]
-    fn names_distinguish_repeated_results() {
-        let source = Path::new("capture/My specimen 007.tiff");
-        assert_eq!(result_label("Parfait", 0), "Parfait · 01", "first label");
-        assert_eq!(result_label("Parfait", 1), "Parfait · 02", "second label");
-        assert_eq!(
-            suggest_stem(source, "Parfait", 1),
-            "My-specimen-007-parfait-02",
-            "suggestion includes source, method, and run"
-        );
-    }
-
-    /// A draft accepts a portable stem and uses the encoder's own suffix.
-    /// # Errors
-    /// Returns a rejected valid name or an accepted invalid one.
-    #[test]
-    fn export_filename_uses_the_artifact_and_rejects_ambiguous_stems() -> UiResult {
-        let image = Artifact::Image {
-            format: ExportFormat::Tiff,
-            depth: BitDepth::Sixteen,
-            quality: 95,
-        };
-        for stem in [
-            "",
-            "  subject",
-            "subject.",
-            "../source",
-            "a\\b",
-            "CON",
-            "LPT9.notes",
-            "subject.jpg",
-        ] {
-            if build_draft(image, stem).is_ok() {
-                return Err(format!("Accepted an invalid filename stem {stem:?}.").into());
-            }
-        }
-        let tiff_alias = build_draft(image, "capture.TIFF")?;
-        assert_eq!(
-            tiff_alias.file_name, "capture.TIFF",
-            "retain a matching explicit suffix"
-        );
-        let jpeg = Artifact::Image {
-            format: ExportFormat::Jpeg,
-            depth: BitDepth::Eight,
-            quality: 92,
-        };
-        for (artifact, name) in [
-            (image, "genus.species.tif"),
-            (jpeg, "genus.species.jpg"),
-            (Artifact::Depth, "genus.species-depth.png"),
-        ] {
-            let draft = build_draft(artifact, "genus.species")?;
-            assert_eq!(draft.file_name, name, "filename follows the recipe");
-            draft.artifact.validate_path(Path::new(name))?;
-        }
-        Ok(())
-    }
-}
-
 /// Leave room for the field's fixed suffix and filesystem collision suffixes.
 const MAX_STEM_BYTES: usize = 220;
 
@@ -256,4 +186,113 @@ fn segment(label: &str, bytes: usize) -> String {
     }
     value.truncate(value.trim_end_matches('-').len());
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use pancake::config::BitDepth;
+    use pancake::image_io::ExportFormat;
+    use pancake::result_export::Artifact;
+    use slint_interpreter::Value;
+
+    use super::{UiResult, build_draft, photo_artifact, result_label, suggest_stem};
+
+    /// A second stack from the same source still has a separate result identity.
+    /// # Errors
+    /// Returns a missing run number or capture name.
+    #[test]
+    fn names_distinguish_repeated_results() -> UiResult {
+        let source = Path::new("capture/My specimen 007.tiff");
+        if result_label("Parfait", 0) != "Parfait · 01"
+            || result_label("Parfait", 1) != "Parfait · 02"
+            || suggest_stem(source, "Parfait", 1) != "My-specimen-007-parfait-02"
+        {
+            return Err("A repeated result lost its distinct capture and run label.".into());
+        }
+        Ok(())
+    }
+
+    /// A draft accepts a portable stem and uses the encoder's own suffix.
+    /// # Errors
+    /// Returns a rejected valid name or an accepted invalid one.
+    #[test]
+    fn export_filename_uses_the_artifact_and_rejects_ambiguous_stems() -> UiResult {
+        let image = Artifact::Image {
+            format: ExportFormat::Tiff,
+            depth: BitDepth::Sixteen,
+            quality: 95,
+        };
+        for stem in [
+            "",
+            "  subject",
+            "subject.",
+            "../source",
+            "a\\b",
+            "CON",
+            "LPT9.notes",
+            "subject.jpg",
+        ] {
+            if build_draft(image, stem).is_ok() {
+                return Err(format!("Accepted an invalid filename stem {stem:?}.").into());
+            }
+        }
+        let tiff_alias = build_draft(image, "capture.TIFF")?;
+        if tiff_alias.file_name != "capture.TIFF" {
+            return Err("The draft changed a matching explicit suffix.".into());
+        }
+        let jpeg = Artifact::Image {
+            format: ExportFormat::Jpeg,
+            depth: BitDepth::Eight,
+            quality: 92,
+        };
+        for (artifact, name) in [
+            (image, "genus.species.tif"),
+            (jpeg, "genus.species.jpg"),
+            (Artifact::Depth, "genus.species-depth.png"),
+        ] {
+            let draft = build_draft(artifact, "genus.species")?;
+            if draft.file_name != name {
+                return Err(format!("The artifact should use {name} as its filename.").into());
+            }
+            draft.artifact.validate_path(Path::new(name))?;
+        }
+        Ok(())
+    }
+
+    /// Fixed encodings ignore the previous integer depth, and JPEG validates quality.
+    /// # Errors
+    /// Returns invalid shared formats or options that contradict their encoder.
+    #[test]
+    fn format_readback_uses_applicable_options() -> UiResult {
+        let formats = &crate::contract::load()?.formats;
+        let ordinal = |id: &str| -> UiResult<Value> {
+            let index = formats
+                .iter()
+                .position(|format| format.id == id)
+                .ok_or("Missing format.")?;
+            Ok(i32::try_from(index)?.into())
+        };
+        let jpeg = ordinal("jpg")?;
+        if photo_artifact(&jpeg, &1_i32.into(), &101_i32.into()).is_ok() {
+            return Err("Accepted JPEG quality above 100.".into());
+        }
+        let image = photo_artifact(&jpeg, &1_i32.into(), &84_i32.into())?;
+        if !matches!(
+            image,
+            Artifact::Image {
+                format: ExportFormat::Jpeg,
+                depth: BitDepth::Eight,
+                quality: 84
+            }
+        ) {
+            return Err("JPEG inherited a previously selected integer depth.".into());
+        }
+        let tiff = ordinal("tiff")?;
+        if photo_artifact(&tiff, &2_i32.into(), &95_i32.into()).is_ok() {
+            return Err("Accepted an unknown TIFF depth option.".into());
+        }
+        Ok(())
+    }
 }

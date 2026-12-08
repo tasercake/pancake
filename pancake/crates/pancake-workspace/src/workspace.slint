@@ -1237,7 +1237,7 @@ export component Workspace inherits Window {
     in-out property <float> wiggle-speed: SharedUi.wiggle-speed;
     in-out property <float> wiggle-pivot: SharedUi.wiggle-pivot;
     out property <bool> result-controls-visible: root.actions.result-views && !root.inspecting-source && !root.showing-hover;
-    private property <int> wiggle-frame: root.result-controls-visible && root.result-view == 2
+    private property <int> wiggle-frame: root.result-controls-visible && root.result-view == 2 && !root.delivery-visible
         ? floor(mod(animation-tick(), 3600s) / (SharedUi.wiggle-interval-ms * 1ms)) : -1;
     changed wiggle-frame => { if root.wiggle-frame >= 0 { root.render-wiggle(); } }
     private property <SourcePhoto> empty-photo;
@@ -1642,10 +1642,15 @@ export component Workspace inherits Window {
                     spacing: 8px;
                     SectionLabel {
                         font-family: Desk.action-face;
-                        text: root.delivery-enabled && root.prompt-unsaved-count > 0
-                            ? (root.prompt-unsaved-count == 1 ? "One result has yet to be exported."
-                                : "\{root.prompt-unsaved-count} results have yet to be exported.")
-                            : (root.prompt == "replace" ? SharedUi.text-replace-workspace : SharedUi.text-save-workspace);
+                        text: root.prompt == "replace" ? SharedUi.text-replace-workspace
+                            : !root.delivery-enabled ? SharedUi.text-save-workspace
+                            : root.prompt == "new" ? "Start a new workspace?" : "Close this workspace?";
+                    }
+                    if root.delivery-enabled && root.prompt-unsaved-count > 0: DeskText {
+                        text: root.prompt-unsaved-count == 1 ? "One result is awaiting export."
+                            : "\{root.prompt-unsaved-count} results are awaiting export.";
+                        color: Desk.secondary;
+                        accessible-id: "export.before-transition.count";
                     }
                     HorizontalLayout {
                         alignment: start;
@@ -1655,15 +1660,16 @@ export component Workspace inherits Window {
                             accessible-id: "dialog.cancel";
                             clicked => { root.cancel-transition(); }
                         }
-                        if root.prompt-has-unsaved && !root.running: ViewCommand {
-                            text: root.delivery-enabled ? "Export and continue" : SharedUi.text-export-before;
+                        if root.prompt-has-unsaved && (!root.running || root.delivery-enabled): ViewCommand {
+                            text: root.delivery-enabled && root.width >= 490px ? "Export and continue" : SharedUi.text-export-before;
                             primary: true;
                             accessible-id: "export.before-transition";
+                            accessible-label: root.delivery-enabled ? "Export and continue" : self.text;
                             clicked => { root.export-before-transition(); }
                         }
                         ViewCommand {
                             text: root.prompt == "replace" ? SharedUi.text-replace : SharedUi.text-discard;
-                            primary: !root.prompt-has-unsaved || root.running;
+                            primary: !root.prompt-has-unsaved || (root.running && !root.delivery-enabled);
                             accessible-id: root.prompt == "replace"
                                 ? "dialog.replace"
                                 : root.prompt == "close" ? "dialog.discard_close" : "dialog.discard";
