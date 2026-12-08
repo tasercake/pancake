@@ -131,6 +131,34 @@ def verify_close_confirmation(desktop, window):
     desktop.entry("stack.status", role.LABEL, "Stack complete")
 
 
+def verify_quality(desktop):
+    role = Atspi.Role
+    opened = desktop.wait(lambda: desktop.control("quality.open"), "quality report")
+    if opened.get_role() != role.PUSH_BUTTON or not opened.get_name().startswith("Stack quality"):
+        raise RuntimeError("The result should expose a named quality report button")
+    if not opened.grab_focus():
+        raise RuntimeError("The quality report should accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("quality.open"), "focus on the quality report")
+    desktop.key("Return")
+    desktop.entry("quality.details", role.PANEL, "Stack quality")
+    frames = desktop.control("quality.show-frames")
+    if frames is not None:
+        if frames.get_role() != role.TOGGLE_BUTTON or not frames.grab_focus():
+            raise RuntimeError("The quality frames tab should expose a keyboard control")
+        desktop.wait(lambda: desktop.focused("quality.show-frames"), "focus on the quality frames tab")
+        desktop.key("space")
+    frame = desktop.wait(lambda: desktop.control("quality.frame.0"), "first quality row")
+    if "Sharpness" not in frame.get_name():
+        raise RuntimeError("Frame quality should expose measured sharpness")
+    close = desktop.entry("quality.close", role.PUSH_BUTTON, "Close")
+    if not close.grab_focus():
+        raise RuntimeError("Close quality report should accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("quality.close"), "focus inside the quality report")
+    desktop.key("Escape")
+    desktop.wait(lambda: not desktop.control("quality.details") and desktop.focused("quality.open"),
+                 "Escape to dismiss the quality report and restore focus")
+
+
 def verify(pid):
     role = Atspi.Role
     desktop = Desktop(pid)
@@ -168,6 +196,16 @@ def verify(pid):
     desktop.key("Return")
     close_preview = desktop.entry("review.close", role.PUSH_BUTTON, "Close alignment preview")
     desktop.entry("review.frame", role.COMBO_BOX, "Frame to compare")
+    horizontal_shift = desktop.entry("review.shift-x", role.ENTRY, "Move frame horizontally in pixels")
+    desktop.entry("review.shift-y", role.ENTRY, "Move frame vertically in pixels")
+    desktop.entry("review.preview-shift", role.PUSH_BUTTON, "Preview shift")
+    if not horizontal_shift.grab_focus():
+        raise RuntimeError("Horizontal shift should accept keyboard focus")
+    desktop.wait(lambda: desktop.focused("review.shift-x"), "focus on horizontal shift")
+    desktop.key("3", "Return")
+    apply_shift = desktop.entry("review.apply-shift", role.PUSH_BUTTON, "Use shift in next stack")
+    desktop.wait(lambda: apply_shift.get_state_set().contains(Atspi.StateType.SENSITIVE),
+                 "the confirmed comparison enables applying the shift")
     if not close_preview.grab_focus():
         raise RuntimeError("Close alignment preview should accept accessibility focus")
     desktop.wait(lambda: desktop.focused("review.close"), "focus on Close alignment preview")
@@ -180,6 +218,7 @@ def verify(pid):
     desktop.wait(lambda: desktop.focused("stack.start"), "focus on Start stack")
     desktop.key("Return")
     desktop.entry("stack.status", role.LABEL, "Stack complete")
+    verify_quality(desktop)
     verify_close_confirmation(desktop, window)
     inspect = desktop.entry("mode.inspect-source", role.TOGGLE_BUTTON, "Inspect source")
     if not inspect.grab_focus():

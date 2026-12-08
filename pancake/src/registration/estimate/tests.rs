@@ -2,6 +2,52 @@
 
 use super::{Affine, Coordinates, Extent, Model, Parameters, is_plausible};
 
+/// Recover on coarse structure and refine again on its original proxy grid.
+/// # Errors
+/// Returns a missing refinement or a displacement error.
+#[test]
+fn coarse_recovery_returns_to_the_finest_supported_sampling_grid() -> Result<(), String> {
+    use super::{FitOptions, Thumbnail, recover_coarse};
+
+    let device = cubecl::Device::cpu().map_err(|error| error.to_string())?;
+    let extent = Extent::new(123, 105)?;
+    let texture = |dx: f32, dy: f32| {
+        let mut samples = Vec::new();
+        for y in (0..extent.height).map(f32::from) {
+            for x in (0..extent.width).map(f32::from) {
+                let u = x - dx;
+                let v = y - dy;
+                let first = 0.02_f32.mul_add(u.sin(), 0.27_f32.mul_add(u, v * 0.03).sin());
+                let second = 0.07_f32.mul_add(u, -0.11 * v).cos();
+                samples.push(second.mul_add((v * 0.21).cos(), first));
+            }
+        }
+        Thumbnail {
+            extent,
+            canvas: extent,
+            pixels: samples,
+        }
+    };
+    let (fit, measured_extent) = cubecl::future::block_on(recover_coarse(
+        &device,
+        &texture(0.0, 0.0),
+        &texture(4.25, -2.75),
+        FitOptions {
+            model: Model::Translation,
+            max_scale_step: 0.05,
+            max_precision: true,
+        },
+    ))?
+    .ok_or("No bidirectionally supported translation.")?;
+    let [[_, _, x], [_, _, y]] = fit.estimate.transform.matrix();
+    if measured_extent != extent || (x - 4.25).abs().max((y + 2.75).abs()) > 0.2 {
+        return Err(format!(
+            "Expected fine [4.25, −2.75], got {fit:?} at {measured_extent:?}."
+        ));
+    }
+    Ok(())
+}
+
 /// A Euclidean candidate rotates in pixel-center coordinates without scaling.
 ///
 /// # Errors

@@ -12,7 +12,7 @@ use crate::registration::Bounds;
 use crate::result_view::DepthMap;
 use crate::runtime::Backend;
 
-use super::{FrameReview, StackResult, registration::SourceMap};
+use super::{FrameReview, QualityReport, StackResult, registration::SourceMap};
 
 /// Versioned magic for a cached result, independent of edit document formats.
 const MAGIC: [u8; 8] = *b"PCSTACK1";
@@ -54,6 +54,12 @@ struct Header {
     profile_bytes: usize,
     /// Optional quality report for this exact render.
     sharpness: Option<f32>,
+    /// Original and pixel identities for verified rebuilds of this result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provenance: Option<crate::project::Provenance>,
+    /// Advisory analysis restored with the exact image and crop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quality: Option<QualityReport>,
     /// Nonfatal job diagnostics.
     warnings: Vec<String>,
 }
@@ -176,6 +182,8 @@ impl Header {
             metadata: result.image.metadata.clone(),
             profile_bytes: result.image.icc_profile().map_or(0, <[u8]>::len),
             sharpness: result.sharpness,
+            provenance: result.provenance.clone(),
+            quality: result.quality.clone(),
             warnings: result.warnings.clone(),
         }
     }
@@ -198,8 +206,16 @@ impl Header {
             || !(2..=MAX_INPUT_COUNT).contains(&frame_count)
             || self.settings.check_frames
             || self
+                .provenance
+                .as_ref()
+                .is_some_and(|record| record.sources.len() != self.frames.len())
+            || self
                 .depth
                 .is_some_and(|[w, h]| !(1..=1024).contains(&w) || !(1..=1024).contains(&h))
+            || self
+                .quality
+                .as_ref()
+                .is_some_and(|quality| !quality.plausible(self.frames.len(), canvas))
         {
             return Err("Invalid stack-result backing dimensions or metadata.".into());
         }
@@ -268,6 +284,8 @@ impl Header {
             transforms,
             backend: self.backend,
             sharpness: self.sharpness,
+            provenance: self.provenance,
+            quality: self.quality,
             warnings: self.warnings,
             review_preview: None,
         })

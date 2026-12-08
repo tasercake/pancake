@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use crate::config::{AlignmentMode, AlignmentReference, JobSettings};
+use crate::config::{AlignmentCorrection, AlignmentMode, AlignmentReference, JobSettings};
 use crate::image_io::{Original, RgbImage};
 use crate::registration::{
     Affine, AlignmentIssue, Bounds, Coverage, Frame, Model, ResidentRgb, Thumbnail, fit_pair,
@@ -12,6 +12,9 @@ use crate::registration::{
 use super::{
     Activity, FrameReview, JobControl, JobError, RegistrationStatus, Stage, stream::Frames,
 };
+
+mod recovery;
+mod replay;
 
 /// Registration metadata shared between a candidate and the applied geometry.
 #[derive(Clone, Copy, Debug)]
@@ -102,6 +105,8 @@ struct Reference {
     common: Affine,
     /// Whether the proxy's resize preserves the source aspect ratio.
     same_aspect: bool,
+    /// Bounded original-resolution landmarks retained for automatic verification.
+    native: recovery::fine::Landmarks,
 }
 
 /// Pair evidence and allocations awaiting a successful warp.
@@ -175,6 +180,12 @@ pub(super) struct Alignment {
     region: Option<[u8; 4]>,
     /// Previously applied maps, indexed by monotonic source order.
     transforms: Vec<SourceMap>,
+    /// Source maps supplied by a verified saved render.
+    frozen: Option<Vec<SourceMap>>,
+    /// Displacement requested for one original before its fit is recorded.
+    correction: Option<AlignmentCorrection>,
+    /// Nearby sources verified against the fixed automatic anchor.
+    recent: std::collections::VecDeque<Reference>,
 }
 
 impl Alignment {
@@ -195,16 +206,29 @@ impl Alignment {
         budget: usize,
         control: &JobControl,
     ) -> Result<Self, JobError> {
-        let model = match settings.alignment {
-            AlignmentMode::Off => None,
-            AlignmentMode::Translation => Some(Model::Translation),
-            AlignmentMode::Euclidean => Some(Model::Euclidean),
-            AlignmentMode::Similarity => Some(Model::Similarity),
-            AlignmentMode::Affine => Some(Model::Affine),
-            AlignmentMode::Breathing => Some(Model::Breathing),
-        };
+        let model = model_for(settings.alignment);
         let reference = settings.alignment_reference;
+        if settings.alignment_correction.is_some_and(|correction| {
+            usize::try_from(correction.frame()).map_or(true, |frame| frame > frames.count)
+        }) {
+            return Err("The alignment shift refers to a frame outside this bracket.".into());
+        }
+        let proxy = recovery::Proxy {
+            canvas,
+            scale_factor,
+            budget,
+        };
+        let automatic = if reference == AlignmentReference::Auto {
+            if let Some(model) = model {
+                recovery::anchor(device, frames, proxy, settings, model, control).await?
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let anchor = match (model, reference) {
+            (_, AlignmentReference::Auto) => automatic.as_ref().map_or(0, |entry| entry.index),
             (Some(_), AlignmentReference::Middle) => frames.count / 2,
             (Some(_), AlignmentReference::Frame(frame)) if frame > 0 => {
                 let index =
@@ -216,8 +240,8 @@ impl Alignment {
             }
             _ => 0,
         };
-        let trusted = if anchor == 0 {
-            None
+        let trusted = if automatic.is_some() || anchor == 0 {
+            automatic
         } else {
             control
                 .checkpoint_at_async(
@@ -238,6 +262,7 @@ impl Alignment {
                     thumbnail,
                     common: Affine::IDENTITY,
                     same_aspect: matches_canvas_aspect(canvas, &image),
+                    native: recovery::fine::Landmarks::default(),
                 })
         };
         Ok(Self {
@@ -251,6 +276,9 @@ impl Alignment {
             scale_factor,
             region: settings.alignment_region,
             transforms: Vec::with_capacity(frames.count),
+            frozen: None,
+            correction: settings.alignment_correction,
+            recent: std::collections::VecDeque::new(),
         })
     }
 
@@ -262,7 +290,10 @@ impl Alignment {
         index: usize,
         size: [usize; 2],
     ) -> Result<bool, JobError> {
-        if self.model.is_some() || size != [self.canvas.width(), self.canvas.height()] {
+        if self.model.is_some()
+            || self.correction_for(index).is_some()
+            || size != [self.canvas.width(), self.canvas.height()]
+        {
             return Ok(false);
         }
         if let Some(map) = self.transforms.get(index) {
@@ -270,6 +301,13 @@ impl Alignment {
         }
         if index != self.transforms.len() {
             return Err("registration inputs were not presented in order".into());
+        }
+        if let Some(map) = self.frozen_source(index, size)? {
+            if map.original != Affine::IDENTITY || map.evidence.status != RegistrationStatus::Off {
+                return Ok(false);
+            }
+            self.transforms.push(map);
+            return Ok(true);
         }
         self.record(
             Candidate::original(RegistrationStatus::Off),
@@ -304,15 +342,38 @@ impl Alignment {
         control.checkpoint_async(stage).await?;
         let matching_canvas =
             [image.width(), image.height()] == [self.canvas.width(), self.canvas.height()];
+        let size = [image.width(), image.height()];
         if let Some(previous) = self.transforms.get(index) {
             // Slab overlaps reuse the first pass's geometry and outcome.
+            if previous.size != size {
+                return Err("An input changed dimensions during stacking.".into());
+            }
             let pixels = self
-                .render(device, &image, previous.original, admission.budget)
+                .render(
+                    device,
+                    &image,
+                    previous.original,
+                    admission.budget,
+                    previous.corrected(),
+                )
                 .await?;
             return Ok((pixels.unwrap_or_else(|| image.into_samples()), None));
         }
         if index != self.transforms.len() {
             return Err("registration inputs were not presented in order".into());
+        }
+        if let Some(map) = self.frozen_source(index, size)? {
+            let pixels = self
+                .render(
+                    device,
+                    &image,
+                    map.original,
+                    admission.budget,
+                    map.corrected(),
+                )
+                .await?;
+            self.transforms.push(map);
+            return Ok((pixels.unwrap_or_else(|| image.into_samples()), None));
         }
         let mut candidate = self
             .estimate(
@@ -324,11 +385,19 @@ impl Alignment {
                 admission.retain_input && matching_canvas,
             )
             .await?;
+        self.apply_correction(index, &mut candidate)?;
         let mut original = self.original_map(candidate.common, &image)?;
+        let corrected = candidate.evidence.status == RegistrationStatus::Corrected;
+        if corrected && Coverage::measure_partial(self.canvas, original, size)? == Some(0) {
+            return Err("The alignment shift moves the frame outside the canvas.".into());
+        }
         if !admission.allow_partial
             && candidate.common != Affine::IDENTITY
             && !Coverage::fully_covers(self.canvas, original, [image.width(), image.height()])?
         {
+            if corrected {
+                return Err("The working memory budget cannot blend the shifted frame.".into());
+            }
             candidate.fallback(AlignmentIssue::CoverageUnavailable);
             original = self.original_map(candidate.common, &image)?;
         }
@@ -337,22 +406,22 @@ impl Alignment {
         }
         control.checkpoint_async(stage).await?;
         let pixels = match self
-            .render(device, &image, original, admission.budget)
+            .render(device, &image, original, admission.budget, corrected)
             .await
         {
             Ok(pixels) => pixels,
-            Err(error) if candidate.common != Affine::IDENTITY => {
+            Err(error) if !corrected && candidate.common != Affine::IDENTITY => {
                 candidate.fallback(AlignmentIssue::WarpUnavailable);
                 original = self.original_map(candidate.common, &image)?;
                 control.checkpoint_async(stage).await?;
-                self.render(device, &image, original, admission.budget)
+                self.render(device, &image, original, admission.budget, false)
                     .await
                     .map_err(|_| error)?
             }
             Err(error) => return Err(error.into()),
         };
         let resident = candidate.resident.take();
-        self.record(candidate, original, [image.width(), image.height()], None);
+        self.record(candidate, original, size, None);
         Ok((pixels.unwrap_or_else(|| image.into_samples()), resident))
     }
 
@@ -365,13 +434,14 @@ impl Alignment {
         image: &RgbImage,
         original: Affine,
         budget: usize,
+        corrected: bool,
     ) -> Result<Option<Vec<f32>>, String> {
         if original == Affine::IDENTITY
             && [image.width(), image.height()] == [self.canvas.width(), self.canvas.height()]
         {
             return Ok(None);
         }
-        if self.model.is_some() || !matches_canvas_aspect(self.canvas, image) {
+        if self.model.is_some() || corrected || !matches_canvas_aspect(self.canvas, image) {
             warp_async(device, frame(image)?, original, self.canvas, budget)
                 .await
                 .map(Some)
@@ -408,17 +478,23 @@ impl Alignment {
         }
         match image {
             Ok(image) => {
-                let candidate = self
+                let size = [image.width(), image.height()];
+                if let Some(map) = self.frozen_source(index, size)? {
+                    self.transforms.push(map);
+                    return Ok(());
+                }
+                let mut candidate = self
                     .estimate(device, index, image, budget, control, false)
                     .await?;
+                self.apply_correction(index, &mut candidate)?;
                 let original = self.original_map(candidate.common, image)?;
-                let size = [image.width(), image.height()];
                 let covered_pixels = Coverage::measure_partial(self.canvas, original, size)?;
                 self.record(candidate, original, size, None);
                 if let Some(map) = self.transforms.last_mut() {
                     map.covered_pixels = covered_pixels;
                 }
             }
+            Err(error) if self.frozen.is_some() => return Err(error.into()),
             Err(error) => self.record(
                 Candidate::original(RegistrationStatus::Unreadable),
                 Affine::IDENTITY,
@@ -439,6 +515,16 @@ impl Alignment {
         self.transforms.get(index).is_some_and(|map| {
             map.report()
                 .needs_attention([self.canvas.width(), self.canvas.height()])
+        })
+    }
+
+    /// Whether this source has geometry fit for a bounded motion comparison.
+    pub(super) fn motion_comparable(&self, index: usize) -> bool {
+        self.transforms.get(index).is_some_and(|map| {
+            !matches!(
+                map.evidence.status,
+                RegistrationStatus::Uncertain | RegistrationStatus::Unreadable
+            )
         })
     }
 
@@ -496,6 +582,18 @@ impl Alignment {
         };
         candidate.resident = resident;
         control.checkpoint_async(Stage::Register).await?;
+        if self.reference == AlignmentReference::Auto {
+            self.estimate_automatic(
+                device,
+                index,
+                (source, image),
+                model,
+                &mut candidate,
+                control,
+            )
+            .await?;
+            return Ok(candidate);
+        }
         let fit = if let Some(region) = self.region {
             fit_region(
                 device,
@@ -541,6 +639,7 @@ impl Alignment {
                 thumbnail: source,
                 common,
                 same_aspect: true,
+                native: recovery::fine::Landmarks::default(),
             });
         }
         Ok(candidate)
@@ -559,7 +658,7 @@ impl Alignment {
         retain_input: bool,
     ) -> Candidate {
         let mut anchor = Candidate::original(RegistrationStatus::Reference);
-        if self.anchor == 0
+        if self.trusted.is_none()
             && let Ok((thumbnail, resident)) = make_proxy(
                 device,
                 image,
@@ -575,6 +674,7 @@ impl Alignment {
                 thumbnail,
                 common: Affine::IDENTITY,
                 same_aspect: true,
+                native: recovery::fine::Landmarks::default(),
             });
             anchor.resident = resident;
         }
@@ -646,13 +746,33 @@ impl Alignment {
             covered_pixels: None,
         });
         if let Some(reference) = candidate.next {
-            self.trusted = Some(reference);
+            if self.reference == AlignmentReference::Auto && self.trusted.is_some() {
+                const RECENT_REFERENCES: usize = 2;
+                if self.recent.len() == RECENT_REFERENCES {
+                    drop(self.recent.pop_back());
+                }
+                self.recent.push_front(reference);
+            } else {
+                self.trusted = Some(reference);
+            }
         }
     }
 
     /// Release the reference and take the evidence recorded for the result.
     pub(super) fn into_transforms(self) -> Vec<SourceMap> {
         self.transforms
+    }
+}
+
+/// Translate a configured alignment mode into its numerical degrees of freedom.
+const fn model_for(mode: AlignmentMode) -> Option<Model> {
+    match mode {
+        AlignmentMode::Off => None,
+        AlignmentMode::Translation => Some(Model::Translation),
+        AlignmentMode::Euclidean => Some(Model::Euclidean),
+        AlignmentMode::Similarity => Some(Model::Similarity),
+        AlignmentMode::Affine => Some(Model::Affine),
+        AlignmentMode::Breathing => Some(Model::Breathing),
     }
 }
 

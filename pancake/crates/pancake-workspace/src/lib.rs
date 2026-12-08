@@ -13,6 +13,8 @@ pub mod delivery;
 pub mod live;
 pub mod presentation;
 pub mod projects;
+pub mod proof;
+pub mod quality_review;
 pub mod retouch;
 pub mod selection;
 pub mod shortcuts;

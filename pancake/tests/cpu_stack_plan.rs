@@ -246,6 +246,7 @@ fn previous_reference_reports_a_flat_frame_and_recovers_after_it() -> Result<(),
         method: Method::Parfait,
         alignment: AlignmentMode::Translation,
         alignment_reference: AlignmentReference::Previous,
+        review_policy: pancake::config::ReviewPolicy::AllowWarnings,
         device: DevicePreference::Cpu,
         max_precision: true,
         ..JobSettings::default()
@@ -288,6 +289,131 @@ fn previous_reference_reports_a_flat_frame_and_recovers_after_it() -> Result<(),
         (2.0..=4.0).contains(&dx) && dy.abs() < 1.0,
         "a rejected frame broke the previous-reference trajectory",
     )
+}
+
+/// Choose an observable anchor and retain the captured order when a reference is flat.
+///
+/// # Errors
+/// Returns an unrecognized reference mode, a failed stack, or incorrect applied maps.
+#[test]
+fn automatic_reference_uses_shared_detail_instead_of_a_flat_first_capture() -> Result<(), String> {
+    use pancake::job::RegistrationStatus;
+
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let original = textured(113, 95, 0)?;
+    let shifted = textured(113, 95, 3)?;
+    let flat = RgbImage::new(113, 95, vec![0.5; 113 * 95 * 3])?;
+    let inputs = create_sources(directory.path(), [&flat, &original, &shifted, &original])?;
+    let settings = JobSettings {
+        alignment: AlignmentMode::Translation,
+        alignment_reference: "auto".parse().map_err(str::to_owned)?,
+        device: DevicePreference::Cpu,
+        ..JobSettings::default()
+    };
+    let result = run(
+        JobConfig::ordered(&inputs, None, settings)?,
+        &Options::default(),
+        |_| {},
+    )
+    .map_err(|error| error.to_string())?;
+    let review = result.frame_review();
+    let [flat, original, shifted, last] = review.frames.as_slice() else {
+        return Err("Automatic reference changed capture order or membership.".into());
+    };
+    let delta = |frame: &pancake::job::FrameReview| [frame.transform[0][2], frame.transform[1][2]];
+    let [ox, oy] = delta(original);
+    let [sx, sy] = delta(shifted);
+    let [lx, ly] = delta(last);
+    require(
+        flat.status == RegistrationStatus::Uncertain
+            && [original, shifted, last]
+                .iter()
+                .any(|frame| frame.status == RegistrationStatus::Reference)
+            && (sx - ox - 3.0).abs() < 0.5
+            && (sy - oy).abs() < 0.5
+            && (ox - lx).abs().max((oy - ly).abs()) < 0.5,
+        &format!("Automatic reference lost three-pixel shared geometry: {review:?}"),
+    )
+}
+
+/// Recover a frame whose visible detail matches a neighbor more strongly than the anchor.
+///
+/// # Errors
+/// Returns an invalid stack or incorrect verified relative motion.
+#[test]
+fn automatic_reference_recovers_a_link_the_fixed_anchor_cannot_support() -> Result<(), String> {
+    use pancake::job::RegistrationStatus;
+
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let anchor = changing_texture(0.0, 0.0)?;
+    let bridge = changing_texture(25.0, 3.0)?;
+    let distant = changing_texture(50.0, 6.0)?;
+    let inputs = create_sources(
+        directory.path(),
+        [&anchor, &anchor, &anchor, &bridge, &distant],
+    )?;
+    let check = |alignment_reference| -> Result<pancake::job::FrameReview, String> {
+        let settings = JobSettings {
+            alignment: AlignmentMode::Translation,
+            alignment_reference,
+            check_frames: true,
+            device: DevicePreference::Cpu,
+            ..JobSettings::default()
+        };
+        let result = run(
+            JobConfig::ordered(&inputs, None, settings)?,
+            &Options::default(),
+            |_| {},
+        )
+        .map_err(|error| error.to_string())?;
+        result
+            .frame_review()
+            .frames
+            .pop()
+            .ok_or_else(|| "Missing late capture outcome.".into())
+    };
+    let direct = check(AlignmentReference::Middle)?;
+    let recovered = check(AlignmentReference::Auto)?;
+    let [[_, _, horizontal], [_, _, vertical]] = recovered.transform;
+    require(
+        direct.status == RegistrationStatus::Uncertain
+            && recovered.status == RegistrationStatus::Aligned
+            && recovered.reference == Some(3)
+            && (horizontal - 6.0).abs().max(vertical.abs()) < 0.5,
+        &format!("Expected an alternate reference near six pixels: {direct:?}, {recovered:?}"),
+    )
+}
+
+/// Blend two independent, nonrepeating texture fields under a known translation.
+/// # Errors
+/// Returns invalid fixture sample bounds.
+fn changing_texture(angle: f32, translation: f32) -> Result<RgbImage, String> {
+    let [width, height] = [187_u16, 149];
+    let (mix_b, mix_a) = angle.to_radians().sin_cos();
+    let mut values = Vec::new();
+    for y in (0..height).map(f32::from) {
+        for x in (0..width).map(f32::from) {
+            let x = x - translation;
+            let texture_a = 0.12_f32
+                .mul_add(x, 0.13_f32.mul_add(y, 0.002 * x * y))
+                .sin();
+            let detail_a = 0.16_f32
+                .mul_add(x, (-0.07_f32).mul_add(y, 0.004 * y * y))
+                .sin();
+            let texture_b = 0.05_f32
+                .mul_add(x, (-0.18_f32).mul_add(y, 0.003 * x * x))
+                .sin();
+            let detail_b = 0.08_f32
+                .mul_add(x, 0.19_f32.mul_add(y, 0.003 * y * y))
+                .sin();
+            let texture_a = 0.72_f32.mul_add(detail_a, texture_a);
+            let texture_b = 0.72_f32.mul_add(detail_b, texture_b);
+            let mixed = mix_a.mul_add(texture_a, mix_b * texture_b);
+            let sample = 40.0_f32.mul_add(mixed, 128.0).round() / 255.0;
+            values.extend([sample; 3]);
+        }
+    }
+    RgbImage::new(usize::from(width), usize::from(height), values)
 }
 
 /// A failed warp uses the original pixels when the fusion buffer still fits.

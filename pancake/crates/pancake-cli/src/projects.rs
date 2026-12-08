@@ -2,18 +2,21 @@
 
 use std::{
     fs::{self, OpenOptions},
-    io::{self, Read as _, Seek as _, Write},
+    io::{self, Seek as _, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use clap::{Args, Subcommand};
 use pancake::{
-    config::{AlignmentMode, DevicePreference, JobConfig, JobSettings, Method},
+    config::{
+        AlignmentCorrection, AlignmentMode, DevicePreference, JobConfig, JobSettings, Method,
+        ReviewPolicy,
+    },
     job::{Options, StackResult, run},
     project::{
-        Batch, Project, Recipe, discover_bracket_report, missing_replacements, read_document,
-        write_document,
+        Batch, Entry, Phase, Project, Recipe, Variant, discard_delivery, discover_bracket_report,
+        missing_replacements, publish_delivery, read_document, stage_delivery, write_document,
     },
 };
 
@@ -46,6 +49,9 @@ enum Operation {
         /// Registration model, using the ordinary option vocabulary.
         #[arg(long)]
         alignment_mode: Option<AlignmentMode>,
+        /// Choose require-review or allow-warnings for rendered delivery.
+        #[arg(long)]
+        delivery_policy: Option<ReviewPolicy>,
         /// Copy numerical and delivery settings from an existing project.
         #[arg(long)]
         settings_from: Option<PathBuf>,
@@ -73,6 +79,12 @@ enum Operation {
         /// Name of a saved render recipe.
         #[arg(long)]
         variant: Option<String>,
+        /// Move one included source in the variant's saved geometry.
+        #[arg(long, requires = "variant", value_name = "FRAME,DX,DY")]
+        alignment_correction: Option<AlignmentCorrection>,
+        /// Choose require-review or allow-warnings for this delivery.
+        #[arg(long)]
+        delivery_policy: Option<ReviewPolicy>,
         /// Use the CPU on this machine.
         #[arg(long)]
         cpu: bool,
@@ -125,6 +137,11 @@ enum QueueCommand {
         /// Job identity reported by list.
         id: u32,
     },
+    /// Publish the exact sealed result held for review.
+    Approve {
+        /// Job identity reported by list.
+        id: u32,
+    },
     /// Relink missing originals in this job's frozen recipe.
     Relink {
         /// Job identity reported by list.
@@ -171,6 +188,7 @@ impl Operation {
                 keep_order,
                 method,
                 alignment_mode,
+                delivery_policy,
                 settings_from,
             } => {
                 let mut settings = settings_from
@@ -180,6 +198,7 @@ impl Operation {
                     .map_or_else(JobSettings::default, |project| project.recipe.settings);
                 settings.method = method.unwrap_or(settings.method);
                 settings.alignment = alignment_mode.unwrap_or(settings.alignment);
+                settings.review_policy = delivery_policy.unwrap_or(settings.review_policy);
                 let config = if keep_order {
                     JobConfig::ordered(&input, None, settings)?
                 } else {
@@ -201,21 +220,49 @@ impl Operation {
                 project,
                 output,
                 variant,
+                alignment_correction,
+                delivery_policy,
                 cpu,
                 replace_output,
             } => {
-                let project = read(&project)?;
-                let recipe = variant.map_or(Ok(&project.recipe), |name| {
-                    project
-                        .variants
-                        .iter()
-                        .find(|variant| variant.name == name)
-                        .map(|variant| &variant.recipe)
-                        .ok_or_else(|| format!("Saved render {name} was not found."))
-                })?;
-                let result = render(recipe, &output, cpu, replace_output)?;
-                line(out, output.to_string_lossy().as_bytes())?;
-                print_warnings(diagnostics, result.warnings())
+                let project = read_resolved(&project)?;
+                let variant = variant
+                    .as_deref()
+                    .map(|name| {
+                        project
+                            .variants
+                            .iter()
+                            .find(|variant| variant.name == name)
+                            .ok_or_else(|| format!("Saved render {name} was not found."))
+                    })
+                    .transpose()?;
+                let recipe = variant.map_or(&project.recipe, |variant| &variant.recipe);
+                let replace = super::delivery::fused_destination(
+                    &output,
+                    &recipe
+                        .included_paths()
+                        .map(Path::to_path_buf)
+                        .collect::<Vec<_>>(),
+                    replace_output,
+                )?;
+                let result = render(recipe, variant, cpu, delivery_policy, alignment_correction)?;
+                print_warnings(diagnostics, result.warnings())?;
+                if result.needs_delivery_review() {
+                    return Err("Stack needs review. Choose --delivery-policy allow-warnings to deliver the fallback.".into());
+                }
+                let artifact = pancake::result_export::Artifact::Image {
+                    format: pancake::image_io::ExportFormat::from_path(&output)?,
+                    depth: result.settings().bit_depth,
+                    quality: result.settings().quality,
+                };
+                let encoded =
+                    pancake::result_export::prepare(&result, artifact, &output, |_, _| true)?;
+                if replace {
+                    encoded.publish()?;
+                } else {
+                    let _file = encoded.publish_no_replace()?;
+                }
+                line(out, output.to_string_lossy().as_bytes())
             }
             Self::Queue { file, action } => action.execute(&file, out, diagnostics),
         }
@@ -254,7 +301,7 @@ impl QueueCommand {
                 cpu,
             } => {
                 for path in projects {
-                    let project = read(&path)?;
+                    let project = read_resolved(&path)?;
                     let id = batch.open(project)?;
                     batch.locate(id, path)?;
                     let _job = batch.enqueue(id)?;
@@ -290,12 +337,31 @@ impl QueueCommand {
                     .ok_or("The job has no saved result at its recorded location.")?;
                 return line(out, output.to_string_lossy().as_bytes());
             }
+            Self::Approve { id } => {
+                let job = batch.job(id)?.clone();
+                if job.phase != Phase::NeedsReview {
+                    return Err("Choose a result held for review.".into());
+                }
+                let output = commit_delivery(&mut batch, &job)?;
+                save_queue(path, &batch)?;
+                return line(out, output.to_string_lossy().as_bytes());
+            }
             Self::Relink { id, folder } => {
                 let replacements = missing_replacements(&batch.job(id)?.recipe, &folder)?;
                 batch.relink_job(id, &replacements)?;
             }
             Self::Retry { id } => batch.retry(id)?,
-            Self::Remove { id } => batch.remove_job(id)?,
+            Self::Remove { id } => {
+                let delivery = batch.job(id)?.delivery.clone();
+                batch.remove_job(id)?;
+                save_queue(path, &batch)?;
+                if let Some(delivery) = delivery
+                    && let Err(error) = discard_delivery(&delivery)
+                {
+                    line(diagnostics, format!("warning: {error}").as_bytes())?;
+                }
+                return Ok(());
+            }
         }
         save_queue(path, &batch)
     }
@@ -352,36 +418,49 @@ fn run_queue(
     fs::create_dir_all(directory).map_err(message)?;
     let directory = directory.canonicalize().map_err(message)?;
     let mut failures = 0_usize;
+    let mut reviews = 0_usize;
     while let Some(job) = batch.start_next()? {
         save_queue(path, batch)?;
         let name = &batch.tab(job.project)?.document.name;
         let output = directory.join(format!("{}-{}.tif", safe_stem(name), job.id));
-        let (receipt, warnings) = match render(&job.recipe, &output, cpu, false) {
-            Ok(result) => {
-                let project = batch.project_mut(job.project)?;
-                let mut recipe = job.recipe.clone();
-                recipe.settings = *result.settings();
-                project.add_variant(
-                    project.next_render_name(result.settings().method),
-                    recipe,
-                    Some(pancake::project::Geometry::from_stack(&result)),
-                )?;
-                let variant = project.variants.len().saturating_sub(1);
-                let receipt = format!("{} saved {}", job.id, output.display());
-                batch.complete(job.id, variant, Some(output))?;
-                (receipt, result.warnings().to_vec())
+        let outcome = if job.delivery.is_none() {
+            prepare_job(batch, &job, &output, cpu).and_then(|(variant, needs_review, warnings)| {
+                print_warnings(diagnostics, &warnings)?;
+                if needs_review {
+                    reviews = reviews.saturating_add(1);
+                    batch.hold_for_review(job.id, variant)?;
+                }
+                Ok(needs_review)
+            })
+        } else {
+            Ok(false)
+        };
+        let outcome = match outcome {
+            Ok(held) => {
+                save_queue(path, batch)?;
+                if held {
+                    Ok(format!("{} needs review", job.id))
+                } else {
+                    let prepared = batch.job(job.id)?.clone();
+                    commit_delivery(batch, &prepared)
+                        .map(|file| format!("{} saved {}", job.id, file.display()))
+                }
             }
+            Err(error) => Err(error),
+        };
+        let receipt = match outcome {
+            Ok(receipt) => receipt,
             Err(error) => {
                 failures = failures.saturating_add(1);
-                let missing = job.recipe.included_paths().any(|path| !path.is_file());
+                let missing = batch.job(job.id)?.delivery.is_none()
+                    && job.recipe.included_paths().any(|path| !path.is_file());
                 let receipt = format!("{} failed {error}", job.id);
                 batch.fail(job.id, error, missing)?;
-                (receipt, Vec::new())
+                receipt
             }
         };
         save_queue(path, batch)?;
         line(out, receipt.as_bytes())?;
-        let _reported = print_warnings(diagnostics, &warnings);
         if one {
             break;
         }
@@ -391,7 +470,60 @@ fn run_queue(
             "{failures} stack(s) failed. See the queue for the error and retry by job ID."
         ));
     }
+    if reviews > 0 {
+        return Err(format!(
+            "{reviews} stack(s) need review. See the queue for the held results."
+        ));
+    }
     Ok(())
+}
+
+/// Render and seal a queue-owned result without making its final filename visible.
+/// # Errors
+/// Returns invalid originals, an unsafe destination, or an incomplete render.
+fn prepare_job(
+    batch: &mut Batch,
+    job: &Entry,
+    output: &Path,
+    cpu: bool,
+) -> Result<(usize, bool, Vec<String>), String> {
+    let sources: Vec<_> = job.recipe.included_paths().map(Path::to_path_buf).collect();
+    let _new = super::delivery::fused_destination(output, &sources, false)?;
+    let result = render(&job.recipe, None, cpu, None, None)?;
+    let project = batch.project_mut(job.project)?;
+    let mut recipe = job.recipe.clone();
+    recipe.settings = *result.settings();
+    project.add_variant(
+        project.next_render_name(result.settings().method),
+        recipe,
+        Some(pancake::project::Geometry::from_stack(&result)),
+    )?;
+    let variant = project.variants.len().saturating_sub(1);
+    let pending = stage_delivery(&result, output, variant)?;
+    batch.prepare_delivery(job.id, pending)?;
+    Ok((
+        variant,
+        result.needs_delivery_review(),
+        result.warnings().to_vec(),
+    ))
+}
+
+/// Reconcile the exact pending bytes and record the confirmed path.
+/// # Errors
+/// Returns an unowned or damaged delivery, a collision, or an invalid journal.
+fn commit_delivery(batch: &mut Batch, job: &Entry) -> Result<PathBuf, String> {
+    let pending = job
+        .delivery
+        .as_ref()
+        .ok_or("The queue job has no sealed result.")?;
+    let sources = job
+        .recipe
+        .included_paths()
+        .map(Path::to_path_buf)
+        .collect::<Vec<_>>();
+    let output = publish_delivery(pending, &sources)?;
+    batch.complete(job.id, pending.variant, Some(output.clone()))?;
+    Ok(output)
 }
 
 /// Preserve the machine-readable receipt stream while reporting shared findings.
@@ -404,23 +536,43 @@ fn print_warnings(diagnostics: &mut impl Write, warnings: &[String]) -> Result<(
     Ok(())
 }
 
-/// Submit a frozen recipe with the normal CLI's no-clobber delivery.
+/// Render an immutable source order without publishing a final file.
 /// # Errors
-/// Returns an invalid source, runtime, or failed publication.
-fn render(recipe: &Recipe, path: &Path, cpu: bool, replace: bool) -> Result<StackResult, String> {
+/// Returns an invalid recipe, original, geometry, or compute failure.
+fn render(
+    recipe: &Recipe,
+    variant: Option<&Variant>,
+    cpu: bool,
+    policy: Option<ReviewPolicy>,
+    correction: Option<AlignmentCorrection>,
+) -> Result<StackResult, String> {
     let mut recipe = recipe.clone();
     if cpu {
         recipe.settings.device = DevicePreference::Cpu;
         recipe.settings.gpu_id = None;
     }
-    let config = recipe.job(Some(path.to_path_buf()))?;
-    let replace = super::delivery::fused_destination(path, config.inputs(), replace)?;
-    run(
-        config.with_output_replacement(replace),
-        &Options::from_env()?,
-        |_| {},
-    )
-    .map_err(message)
+    recipe.settings.review_policy = policy.unwrap_or(recipe.settings.review_policy);
+    if correction.is_some() {
+        recipe.settings.alignment_correction = None;
+    }
+    let config = recipe.job(None)?;
+    let config = match (variant, correction) {
+        (Some(variant), Some(correction)) => {
+            let geometry = variant.frozen_geometry()?;
+            let known_sources = geometry
+                .provenance
+                .as_ref()
+                .map(|record| record.sources.clone());
+            let applied = geometry.review.with_alignment_correction(correction)?;
+            config.with_applied_registration(applied, known_sources)
+        }
+        (Some(variant), None) => config.with_frozen_geometry(variant.frozen_geometry()?)?,
+        (None, Some(_)) => {
+            return Err("Choose a saved variant before supplying an alignment correction.".into());
+        }
+        (None, None) => config,
+    };
+    run(config, &Options::from_env()?, |_| {}).map_err(message)
 }
 
 /// Decode the named workfile.
@@ -428,15 +580,29 @@ fn render(recipe: &Recipe, path: &Path, cpu: bool, replace: bool) -> Result<Stac
 /// Returns invalid or inaccessible project data.
 fn read(path: &Path) -> Result<Project, String> {
     let mut file = fs::File::open(path).map_err(message)?;
-    let mut header = [0_u8; 8];
-    let read = file.read(&mut header).map_err(message)?;
-    if read == header.len() && header == *b"PCAKE\0\x01\n" {
+    if pancake::retouch::Document::is_workfile(&mut file).map_err(message)? {
         file.rewind().map_err(message)?;
         return pancake::retouch::Document::read_stack_project(file)?
             .map(|project| (*project).clone())
             .ok_or_else(|| "This older Retouch workfile has no saved stack recipe.".into());
     }
     Project::decode(&read_document(path)?)
+}
+
+/// Resolve relative paths without changing the saved stack recipe on disk.
+/// # Errors
+/// Returns an unreadable workfile or an invalid containing directory.
+fn read_resolved(path: &Path) -> Result<Project, String> {
+    let mut project = read(path)?;
+    let canonical = path.canonicalize().map_err(message)?;
+    let folder = canonical
+        .parent()
+        .ok_or("The project has no containing directory.")?;
+    project.recipe.resolve_sources_from(folder);
+    for variant in &mut project.variants {
+        variant.recipe.resolve_sources_from(folder);
+    }
+    Ok(project)
 }
 
 /// Commit the exact queue journal before running or reporting a result.

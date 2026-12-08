@@ -427,7 +427,7 @@ function tiff16Contents(bytes) {
     return { width, height, samples };
 }
 
-async function openBrowser(t, setupScript, extraFlags = []) {
+async function openBrowser(t, setupScript, extraFlags = [], startPath = "/") {
     const profile = await mkdtemp(join(tmpdir(), "pancake-chrome-"));
     const server = await serve();
     const browser = spawn(process.env.PANCAKE_CHROME || "google-chrome", [
@@ -471,7 +471,7 @@ async function openBrowser(t, setupScript, extraFlags = []) {
         await page("Page.addScriptToEvaluateOnNewDocument", { source: setupScript });
     }
     const loaded = tools.event("Page.loadEventFired");
-    await page("Page.navigate", { url: origin + "/" });
+    await page("Page.navigate", { url: origin + startPath });
     await loaded;
 
     const evaluate = async (expression) => {
@@ -508,7 +508,7 @@ async function openBrowser(t, setupScript, extraFlags = []) {
     await page("Page.addScriptToEvaluateOnNewDocument", { source: helpers });
     await evaluate(helpers);
     try {
-        await evaluate('until(() => !id("workspace").inert)');
+        if (startPath === "/") await evaluate('until(() => !id("workspace").inert)');
     } catch (error) {
         throw new Error([error.message, ...failures, ...resourceErrors, stderr].join("\n"), { cause: error });
     }
@@ -567,6 +567,78 @@ const softwareWebGpu = [
     "--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader",
     "--enable-unsafe-swiftshader", "--use-angle=swiftshader",
 ];
+
+test("the worker rejects an oversized capture from its header before blending", { timeout: 40_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, undefined, softwareWebGpu, "/examples/focus-far.png");
+    const result = await evaluate(`
+        (async () => {
+            const worker = new Worker("/worker.js", { type: "module" });
+            try {
+                await new Promise((resolve, reject) => {
+                    worker.onmessage = ({ data }) => {
+                        if (data.type === "ready") resolve();
+                        if (data.type === "unavailable") reject(new Error(data.message));
+                    };
+                });
+                const sample = await fetch("/examples/focus-far.png").then(response => response.arrayBuffer());
+                const png = new Uint8Array(sample);
+                const header = new DataView(sample);
+                header.setUint32(16, 9504);
+                header.setUint32(20, 6336);
+                let checksum = -1;
+                for (const byte of png.subarray(12, 29)) {
+                    checksum ^= byte;
+                    for (let bit = 0; bit < 8; bit++) checksum = checksum >>> 1 ^
+                        (checksum & 1 ? 0xedb88320 : 0);
+                }
+                header.setUint32(29, (checksum ^ -1) >>> 0);
+                const ifd = 131072;
+                const fields = [
+                    [256, 4, 9504], [257, 4, 6336], [258, 3, 8],
+                    [259, 3, 1], [262, 3, 1], [273, 4, 8],
+                    [277, 3, 1], [278, 4, 6336], [279, 4, 9504 * 6336],
+                ];
+                const tiff = new ArrayBuffer(ifd + 2 + fields.length * 12 + 4);
+                const directory = new DataView(tiff);
+                directory.setUint16(0, 0x4949);
+                directory.setUint16(2, 42, true);
+                directory.setUint32(4, ifd, true);
+                directory.setUint16(ifd, fields.length, true);
+                fields.forEach(([tag, kind, value], index) => {
+                    const offset = ifd + 2 + index * 12;
+                    directory.setUint16(offset, tag, true);
+                    directory.setUint16(offset + 2, kind, true);
+                    directory.setUint32(offset + 4, 1, true);
+                    directory.setUint32(offset + 8, value, true);
+                });
+                const fixture = [new File([png], "full-resolution.png"), new File([tiff], "late-directory.tif")];
+                const results = [];
+                for (const [index, file] of fixture.entries()) {
+                    const result = await new Promise((resolve, reject) => {
+                        let updates = 0;
+                        worker.onmessage = ({ data }) => {
+                            if (data.type === "job-state") updates++;
+                            if (data.type === "result") reject(new Error("Prematurely returned a render."));
+                            if (data.type === "stack-error") resolve({ data, updates });
+                        };
+                        worker.onerror = ({ message }) => reject(new Error(message));
+                        worker.postMessage({ type: "stack", id: index + 1, settings: {}, files: [file, file] });
+                    });
+                    results.push(result);
+                }
+                return results;
+            } finally {
+                worker.terminate();
+            }
+        })()
+    `);
+    for (const [index, name] of ["full-resolution.png", "late-directory.tif"].entries()) {
+        assert.equal(result[index].data.needsDesktop, true, result[index].data.message);
+        assert.ok(result[index].data.message.includes(name));
+        assert.match(result[index].data.message, /9504×6336/);
+        assert.equal(result[index].updates, 0);
+    }
+});
 
 test("the packaged worker qualifies software WebGPU, reports provenance, and exports retained artifacts", { timeout: 40_000 }, async (t) => {
     const { evaluate } = await openBrowser(t, undefined, softwareWebGpu);
@@ -819,6 +891,55 @@ const controls = `
         id("canvas").dispatchEvent(new DragEvent("drop", { bubbles: true, dataTransfer }));
     };
 `;
+
+test("regional proof and saved A/B share an accessible stable viewport", { timeout: 75_000 }, async (t) => {
+    const setup = `
+        window.proofs = [];
+        window.Worker = class extends Worker {
+            constructor(...args) {
+                super(...args);
+                this.addEventListener("message", ({ data }) => {
+                    if (data.type === "proof-ready") {
+                        proofs.push([data.pair, data.previewWidth, data.previewHeight, data.bytes.length]);
+                    }
+                });
+            }
+        };
+    `;
+    const { evaluate, page, failures } = await openBrowser(t, setup, softwareWebGpu);
+    await evaluate(controls);
+    await evaluate(`
+        (async () => {
+            await loadSamples();
+            await activate("proof.open");
+            await until(() => control("proof.column"));
+            for (const [field, value] of [["column","11"],["row","17"],["width","21"],["height","19"]]) {
+                const input = control("proof." + field);
+                input.value = value;
+                input.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+            await activate("proof.render");
+            await until(() => control("proof.status")?.textContent === "21 × 19 px");
+            await activate("proof.close");
+            for (const index of [0, 1]) {
+                await activate("stack.start");
+                await until(() => control("result." + index));
+            }
+            await activate("proof.open");
+            await activate("proof.compare");
+            await until(() => control("proof.show_a")?.getAttribute("aria-pressed") === "true");
+            control("proof.show_b").focus();
+        })()
+    `);
+    const pose = await evaluate("viewerDescription()");
+    await pressKey(page, "Enter", "Enter", 13);
+    await evaluate('until(() => control("proof.show_b")?.getAttribute("aria-pressed") === "true")');
+    assert.equal(await evaluate("viewerDescription()"), pose);
+    assert.deepEqual(await evaluate("proofs"), [[false, 21, 19, 21 * 19 * 4], [true, 21, 19, 21 * 19 * 8]]);
+    await pressKey(page, "Escape", "Escape", 27);
+    await evaluate('until(() => !control("proof.close"))');
+    assert.deepEqual(failures, []);
+});
 
 // Hold worker replies to drive specific pause, preview, and publication transitions.
 const workerFixture = `
@@ -1543,6 +1664,45 @@ test("Completed stacks keep actionable alignment warnings with the affected resu
     assert.deepEqual(failures, []);
 });
 
+test("Quality findings stay on their result and open the exact Retouch region", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, failures } = await openFixture(t);
+    await evaluate(`
+        (async () => {
+            await loadSamples();
+            const id = await stack();
+            const frame = { size: [192, 128], status: "off", confidence: 0,
+                transform: [[1, 0, 0], [0, 1, 0]], error: null };
+            reply({ type: "result", id, ...await samplePixels(), geometry,
+                review: { canvas: [192, 128], crop: [0, 0, 192, 128], frames: [frame, frame],
+                    quality: { frames: [{ sharpness: 0.25, dominant_share: 0.34 },
+                        { sharpness: 0.32, dominant_share: 0.66, exposure_deviation: -0.31 }],
+                        regions: [{ bounds: [32, 48, 24, 20], issue: "weak_focus", related_frames: [1], donor: 1 }] } } });
+            await statusIs("Stack complete");
+            await until(() => control("quality.open"));
+            await activate("quality.open");
+            await until(() => control("quality.repair.0"));
+            await activate("quality.show-frames");
+            await until(() => control("quality.frame.1"));
+        })()
+    `);
+    assert.match(await evaluate('control("quality.frame.1").getAttribute("aria-label")'), /66% dominant.*Brightness change/);
+    await evaluate('activate("quality.show-areas").then(() => until(() => control("quality.repair.0")))');
+    await evaluate('control("quality.repair.0").focus()');
+    await pressKey(page, "Escape", "Escape", 27);
+    await evaluate('until(() => !control("quality.details") && document.activeElement?.dataset.slintId === "quality.open")');
+    await evaluate('activate("quality.open").then(() => activate("quality.region.0"))');
+    await evaluate('until(() => control("viewer.live-caption")?.textContent.includes("Weak focus · Column 32, row 48"))');
+    const owner = await evaluate('last("stack").id');
+    await evaluate('stack().then(id => complete(id))');
+    await evaluate('until(() => !control("quality.open") && !control("viewer.live-caption")?.textContent.includes("Weak focus"))');
+    await evaluate('activate("result.0").then(() => until(() => control("quality.open")))');
+    await evaluate('activate("quality.open").then(() => activate("quality.repair.0"))');
+    const command = await evaluate('until(() => last("retouch-start")).then(() => last("retouch-start"))');
+    assert.deepEqual(command.area, [32, 48, 24, 20]);
+    assert.equal(command.result, owner);
+    assert.deepEqual(failures, []);
+});
+
 test("Advanced settings reveals alignment details and the preview returns focus on Escape", { timeout: 40_000 }, async (t) => {
     const { evaluate, page, failures } = await openBrowser(t, undefined, softwareWebGpu);
     await evaluate(controls);
@@ -1645,6 +1805,64 @@ test("Advanced alignment controls reach the shared stack request", { timeout: 40
     assert.equal(settings.alignment_reference, "previous");
     assert.equal(settings.max_precision, true);
     assert.equal(settings.auto_crop, true);
+    assert.deepEqual(failures, []);
+});
+
+test("an alignment shift must be previewed for the same source before applying it", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t);
+    const outcome = await evaluate(`
+        (async () => {
+            const ready = (what, condition) => until(condition).catch(error => {
+                const shift = control("review.shift-x");
+                const preview = control("review.preview-shift");
+                const apply = control("review.apply-shift");
+                throw new Error(what + ": " + error.message + " " + JSON.stringify({
+                    shift: shift?.value, preview: preview?.disabled, apply: apply?.disabled,
+                    caption: control("review.caption")?.textContent,
+                    note: control("review.finding")?.textContent,
+                    requests: requests.filter(entry => entry.type === "alignment-preview").map(entry => entry.sample.transform),
+                }));
+            });
+            await loadSamples();
+            await activate("advanced");
+            await activate("alignment.preview");
+            const canvas = [192, 128];
+            const frame = { size: canvas, status: "stationary", confidence: 0, transform: [[1, 0, 0], [0, 1, 0]], error: null };
+            const advisory = { ...frame, status: "aligned", transform: [[1, 0, 4], [0, 1, 0]] };
+            reply({type: "frame-review", id: last("stack").id,
+                review: { canvas, crop: [0, 0, ...canvas], frames: [frame, advisory] }});
+            await ready("open shift controls", () => control("review.shift-x") && last("alignment-preview"));
+            await activate("frame.1");
+            await ready("select the advisory frame", () => last("alignment-preview").sample.transform[0][2] === 4);
+            const earlier = last("alignment-preview").id;
+            const input = control("review.shift-x");
+            input.value = "3.5";
+            input.dispatchEvent(new Event("input", {bubbles: true}));
+            await activate("review.preview-shift");
+            await ready("submit adjusted comparison", () => last("alignment-preview").id !== earlier);
+            const request = last("alignment-preview");
+            const { bytes, previewWidth, previewHeight } = await samplePixels();
+            const pair = new Uint8Array(bytes.length * 2);
+            pair.set(bytes);
+            pair.set(bytes, bytes.length);
+            const priorDisabled = control("review.apply-shift").disabled;
+            reply({type: "alignment-preview", id: request.id, bytes: pair, previewWidth, previewHeight});
+            await ready("enable the confirmed shift", () => control("review.apply-shift")?.disabled === false);
+            const updateShift = value => {
+                const field = control("review.shift-x");
+                field.value = value;
+                field.dispatchEvent(new Event("input", {bubbles: true}));
+            };
+            updateShift("4");
+            await ready("reject an edited shift", () => control("review.apply-shift")?.disabled === true);
+            updateShift("3.5");
+            await ready("allow the same previewed shift", () => control("review.apply-shift")?.disabled === false);
+            await activate("review.apply-shift");
+            await ready("return to the updated bracket", () => control("alignment.correction"));
+            return [request.sample.transform, priorDisabled, control("alignment.correction").value];
+        })()
+    `);
+    assert.deepEqual(outcome, [[[1, 0, -3.5], [0, 1, 0]], true, "2,3.5,0"]);
     assert.deepEqual(failures, []);
 });
 
@@ -1886,6 +2104,41 @@ test("a stack recipe restores processing order and keeps frame identities", { ti
     assert.deepEqual(await evaluate('last("stack").files.map(file => file.name)'), ["focus-near.png", "focus-far.png"]);
     assert.equal(await evaluate('last("stack").settings.alignment_reference'), "2");
     assert.equal(await evaluate('last("stack").settings.kernel_size'), 5);
+    assert.deepEqual(failures, []);
+});
+
+test("a WebGPU capacity refusal saves the current project for desktop CPU", { timeout: 40_000 }, async (t) => {
+    const setup = `
+        window.desktopProject = null;
+        window.showSaveFilePicker = async ({ suggestedName }) => ({
+            name: suggestedName,
+            async createWritable() {
+                return {
+                    async write(state) { window.desktopProject = JSON.parse(state); },
+                    async close() {}, async abort() {},
+                };
+            },
+        });
+    `;
+    const { page, evaluate, failures } = await openFixture(t, setup);
+    await evaluate(`
+        (async () => {
+            await loadSamples();
+            const id = await stack();
+            reply({ type: "stack-error", id, needsDesktop: true,
+                message: "capture.tif exceeds this WebGPU adapter’s buffer limit." });
+            await until(() => control("stack.desktop_project"));
+            control("stack.desktop_project").focus();
+        })()
+    `);
+    const tree = await page("Accessibility.getFullAXTree");
+    assert.ok(tree.nodes.some(node => node.role?.value === "button" &&
+        node.name?.value === "Save desktop project…"));
+    await pressKey(page, "Enter", "Enter", 13);
+    const project = await evaluate('until(() => desktopProject).then(() => desktopProject)');
+    assert.deepEqual(project.recipe.frames.map(frame => [frame.path, frame.included]),
+        [["focus-far.png", true], ["focus-near.png", true]]);
+    assert.equal(project.recipe.settings.device, "cpu");
     assert.deepEqual(failures, []);
 });
 

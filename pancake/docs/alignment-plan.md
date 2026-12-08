@@ -19,6 +19,8 @@ revisions. [Workspace design](../../DESIGN.md)
 | Mixed aspect ratios | Sources are centered and scaled uniformly on the first-frame canvas. A fit that would compare stretched proxies uses original placement with an explanation. Result details and JSON reviews report partial coverage on the full canvas. | [Source placement](../src/job/registration.rs) · [Review metadata](../src/job/review.rs) |
 | Pair estimation | The estimator can accept small measurable gains, evaluates breathing candidates within their scale limit, and preserves useful HDR texture. Reduced thumbnails integrate the source footprint before smoothing. | [Estimator](../src/registration/estimate.rs) · [Proxy kernels](../src/registration/kernels.rs) · [CPU registration tests](../tests/cpu_registration_contract.rs) |
 | Fit validation | Candidate and original placement are compared on identical valid pixels. Search includes the outer bands when the interior lacks detail or fails to verify a fit. A weak fine-proxy match can recover at one of four reduced levels if both fitted directions agree across the frame. Motion limits use the reference center. | [Estimator](../src/registration/estimate.rs) · [Browser worker checks](../scripts/test-web.mjs) |
+| Automatic reference | With an alignment model enabled, `auto` chooses an anchor from the first, middle, and last captures by matching shared detail. It retains the anchor and up to two recent verified references, checks both directions of each fit, and flags disagreements on the common canvas. Verified coarse fits are refined at each supported finer level. On large captures, a bounded lattice of original-resolution landmarks checks and refines local translations across the frame. | [Reference recovery](../src/job/registration/recovery.rs) · [Native landmarks](../src/job/registration/recovery/fine.rs) |
+| Manual correction | The synchronized alignment comparison previews a shift for the selected frame. A preflight shift is saved in the next stack's settings. A shift applied to a completed result creates a new variant using the recorded source order and maps, including earlier corrections. | [Comparison](../crates/pancake-workspace/src/alignment_review.rs) · [Replay and correction](../src/job/registration/replay.rs) |
 
 The warning belongs to the retained stack that produced it. The CLI prints
 per-frame fallbacks to stderr and keeps its progress output separate. An
@@ -112,13 +114,12 @@ follows the job's existing error contract.
   edge overshoot, fine detail, and 45–61 MP inputs.
   [Warp and limits](../src/registration/kernels.rs) · [Fusion pipeline](../src/job/stream.rs)
 
-### 2. Refine and validate fits across resolutions
+### 2. Extend refinement and validation across resolutions
 
-- Use the fallback pyramid to seed refinement back through finer levels.
-  Refine on bounded full-resolution tiles. Keep several coarse
-  phase-correlation peaks and seed rotation and scale when useful. Jointly
-  refine model parameters with robust weights and locally normalized
-  intensity or gradient evidence.
+- Evaluate rotation, scale, and bounded affine residuals on the full-resolution
+  landmarks. Keep several coarse phase-correlation peaks and seed rotation
+  and scale when useful. Jointly refine model parameters with robust weights
+  and locally normalized intensity or gradient evidence.
   Check moving-scene and exposure-bracket cases for clipping and occlusion.
 - Require distributed evidence from independently sampled cells and reject
   poorly constrained axes. Apply held-out residual and forward–reverse checks
@@ -131,14 +132,8 @@ follows the job's existing error contract.
   [Direct and feature-based alignment](https://www.microsoft.com/en-us/research/publication/image-alignment-and-stitching-a-tutorial/)
   · [ECC reference](https://pubmed.ncbi.nlm.nih.gov/18703836/)
 
-### 3. Recover through alternate references and perspective change
+### 3. Extend recovery to perspective change
 
-- Keep a fixed anchor and a bounded set of verified nearby references.
-  In **Auto**, select a reference using shared informative coverage across
-  the sweep. Verify links against multiple neighbors and the anchor, use
-  cycle consistency to detect drift, and fit stable source-to-anchor maps.
-  Keep capture order for fusion and record each applied map before its
-  preview or slab pass consumes it.
 - Add a projective model with deterministic feature initialization when
   direct matching cannot start. Verify distributed correspondences,
   denominator safety, spatial support, and improvement over affine before
@@ -158,10 +153,8 @@ follows the job's existing error contract.
   attached to the exact result. Use versioned applied maps and preserve
   older affine recipes, their sampling, and crop coordinates on reopen.
   Update depth, retouch projection and source relinking alongside new maps.
-- Add a linked comparison of source and applied geometry, and open a retry
-  from the result's frozen source list and settings. Suggest a different
-  reference or model only when the evidence supports the change. Preserve
-  the previous result so both can be reviewed or exported.
+- Suggest a different reference or model only when the available evidence
+  supports the change.
   [Job lifecycle](../src/job/lifecycle.rs) · [Retouch project](../src/retouch/project.rs)
   · [Export workflow](export-plan.md)
 

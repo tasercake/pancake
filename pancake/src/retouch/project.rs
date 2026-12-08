@@ -238,6 +238,22 @@ impl Document {
         Ok(document)
     }
 
+    /// Identify a binary Retouch workfile while leaving version validation to the reader.
+    ///
+    /// Consumes at most the signature bytes. Openers that need the same stream
+    /// afterward must rewind it before decoding.
+    ///
+    /// # Errors
+    /// Returns an I/O error other than a short signature.
+    pub fn is_workfile(mut input: impl Read) -> std::io::Result<bool> {
+        let mut header = [0; MAGIC.len()];
+        match input.read_exact(&mut header) {
+            Ok(()) => Ok(header.get(..6) == MAGIC.get(..6)),
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Read just the checked stack recipe without loading any full-resolution images.
     /// # Errors
     /// Returns an invalid workfile header or recipe.
@@ -529,10 +545,8 @@ fn validate_manifest(manifest: &Manifest, backed: bool) -> Result<(), String> {
         check_label(&asset.name)?;
         let _inverse = Affine::from_matrix(asset.transform)?.inverse()?;
         let [width, height] = asset.size;
-        let _size = rect_from([0, 0, width, height])?;
-        if width > 32_768 || height > 32_768 || width.saturating_mul(height) > 50_000_000 {
-            return Err("Unsupported retouch donor dimensions.".into());
-        }
+        let _pixels = crate::image_io::checked_pixel_count(width, height)
+            .map_err(|error| format!("Unsupported retouch donor dimensions. {error}"))?;
         if asset.profile_bytes > 4 * 1024 * 1024 {
             return Err("Retouch profile exceeds its size limit.".into());
         }

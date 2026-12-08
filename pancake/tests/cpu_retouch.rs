@@ -6,6 +6,55 @@ use pancake::image_io::RgbImage;
 use pancake::registration::{Affine, Bounds};
 use pancake::retouch::{Brush, Dab, Document, Mode};
 
+/// Deterministic donor data from a large paged capture.
+#[derive(Debug)]
+struct FullResolutionBacking;
+
+impl pancake::retouch::RasterBacking for FullResolutionBacking {
+    /// Sample values are independent of the size of the backing page.
+    fn read(&self, first: usize, pixels: &mut [[f32; 3]]) -> Result<(), String> {
+        for (offset, pixel) in pixels.iter_mut().enumerate() {
+            let index = first.saturating_add(offset);
+            *pixel = if index.is_multiple_of(2) {
+                [0.75; 3]
+            } else {
+                [0.5; 3]
+            };
+        }
+        Ok(())
+    }
+}
+
+/// A native Retouch donor can contribute from the far edge of a 102 MP capture.
+///
+/// # Errors
+/// Returns a geometry, storage, or rendering mismatch.
+#[test]
+fn native_retouch_samples_paged_medium_format_donor() -> Result<(), String> {
+    let base = Arc::new(RgbImage::new(2, 2, vec![0.0; 12])?);
+    let bounds = Bounds::new(11_646, 8_734, 2, 2)?;
+    let mut document = Document::new(base, bounds)?;
+    let donor = document.add_backed(
+        "Medium-format capture",
+        Affine::IDENTITY,
+        pancake::retouch::Encoding::Linear,
+        [11_648, 8_736],
+        None,
+        Box::new(FullResolutionBacking),
+    )?;
+    document.paint(
+        "Far edge",
+        donor,
+        Mode::Pixels,
+        Brush::hard(1),
+        &[Dab::at(11_646.0, 8_734.0, 1.0)?],
+    )?;
+    if document.render()?.samples().get(..3) != Some(&[0.75; 3]) {
+        return Err("Retouch did not sample the full-resolution donor at the far edge.".into());
+    }
+    Ok(())
+}
+
 /// A pinned donor stays beside the edited image and supplies the next stroke.
 /// # Errors
 /// Returns a failed editor command or a mismatched paint result.

@@ -34,6 +34,7 @@ use super::{contract, desktop_menu, sponsor};
 
 mod delivery;
 mod projects;
+mod proof;
 mod retouch;
 
 /// Every published view property describes the same workspace state.
@@ -60,6 +61,8 @@ struct Session {
     results: Vec<Retained>,
     /// Durable tab and queue state, independent of display rasters.
     projects: projects::State,
+    /// Transient proof and comparison jobs with immutable results.
+    proof: proof::State,
     /// Native Retouch controller and its background pixel owner.
     retouch: retouch::Jobs,
     /// Profile-local recently opened directories.
@@ -471,7 +474,7 @@ impl Session {
             result.frame_review(),
             sources,
             view::review_mode(result.settings().alignment),
-            false,
+            None,
         )?);
         self.compare_frame(window, preferred)?;
         view::text(window, "stack-status", "Alignment preview ready")
@@ -804,6 +807,7 @@ pub fn configure(
     });
     let mut session = Session {
         sources: Sources::default(),
+        proof: proof::State::new(options.clone()),
         worker: stack_worker(window, options)?,
         generation: None,
         processing_indices: Vec::new(),
@@ -879,6 +883,7 @@ fn register_workspace_actions(
     session: &Rc<RefCell<Session>>,
 ) -> UiResult {
     let actions: &[(&str, Action)] = &[
+        ("proof-command", proof::command),
         ("select-source", select_source),
         ("project-command", projects::command),
         ("show-alignment-source", show_alignment_source),
@@ -899,6 +904,8 @@ fn register_workspace_actions(
         ("preview-alignment", preview_alignment),
         ("select-review-frame", select_review_frame),
         ("compare-result-alignment", compare_result_alignment),
+        ("preview-alignment-correction", preview_alignment_correction),
+        ("apply-alignment-correction", apply_alignment_correction),
         ("edit-source-order", edit_source_order),
         ("retry-cpu", retry_cpu),
         ("live-view-action", live_view_action),
@@ -1187,7 +1194,7 @@ fn select_result(session: &mut Session, window: &ComponentInstance, args: &[Valu
             .load()?;
         session.show_result(window, index)?;
         let recipe = projects::edit_recipe(session, index)?;
-        return session.retouch.start(window, index, stack, recipe);
+        return session.retouch.start(window, index, stack, recipe, None);
     }
     let index = ordinal(args.first())?;
     session.show_result(window, index)?;
@@ -1330,6 +1337,7 @@ fn start(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiRe
 /// Returns an invalid order, view binding, or worker request.
 fn preview_alignment(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
     let mut settings = settings(window)?;
+    settings.alignment_correction = None;
     settings.check_frames = true;
     launch(session, window, settings, false)
 }
@@ -1378,9 +1386,74 @@ fn compare_result_alignment(
         review,
         sources,
         "Applied alignment",
-        true,
+        Some(u32::try_from(result.variant)?),
     )?);
     session.compare_frame(window, ordinal(args.first())?)
+}
+
+/// Show a pending manual adjustment in the current comparison without committing it.
+/// # Errors
+/// Returns a stale review, invalid shift, or preview error.
+fn preview_alignment_correction(
+    session: &mut Session,
+    window: &ComponentInstance,
+    _: &[Value],
+) -> UiResult {
+    let review = session
+        .review
+        .as_ref()
+        .ok_or("Open an alignment comparison first.")?;
+    if let Some(request) = review.preview_correction(window)?
+        && let Err(error) = session.filmstrip.compare(&request)
+    {
+        alignment_review::deliver(window, request.id, Err(error.into()))?;
+    }
+    Ok(())
+}
+
+/// Apply only an explicitly compared shift to the exact bracket or retained result.
+/// # Errors
+/// Returns a stale original selection, settings or worker error.
+fn apply_alignment_correction(
+    session: &mut Session,
+    window: &ComponentInstance,
+    _: &[Value],
+) -> UiResult {
+    let review = session
+        .review
+        .as_ref()
+        .ok_or("Open an alignment comparison first.")?;
+    let correction = review.confirmed_correction(window)?;
+    if let Some(variant) = review.result() {
+        let result = session
+            .selected
+            .and_then(|index| session.results.get(index))
+            .ok_or("Select the result used for this comparison.")?;
+        if u32::try_from(result.variant)? != variant
+            || result.stack.frame_review() != review.report()
+            || !review.matches_files(result.stack.sources())
+        {
+            return Err(
+                "Select the result used for this comparison and preview its shift again.".into(),
+            );
+        }
+        let report = review.report().with_alignment_correction(correction)?;
+        return projects::retry_alignment(session, window, report);
+    }
+    let included = session
+        .sources
+        .paths()
+        .iter()
+        .zip(session.sources.membership())
+        .filter_map(|(path, include)| include.then_some(path));
+    if !review.matches_files(included) {
+        return Err(
+            "The included frames changed. Preview alignment again before applying a shift.".into(),
+        );
+    }
+    view::text(window, "alignment-correction", &correction.to_string())?;
+    window.set_property("review-open", false.into())?;
+    projects::sync(session, window)
 }
 
 /// Keep the filename and the immutable original path together.
@@ -1474,6 +1547,7 @@ fn launch_config(
         session.show_result(window, finished)?;
     }
     let previous = session.previous_view(window)?;
+    let config = config.with_recorded_provenance();
     let generation = if retry {
         session.worker.retry_on_cpu(config)?
     } else {

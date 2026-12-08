@@ -18,6 +18,16 @@ pancake-cli --cpu --input "near.tif" "far.tif" --output "stacked.tif" --bit-dept
 
 For an entire series, you can pass a quoted glob such as `"frames/*.tif"`. The output extension selects the format.
 
+Native CPU processing supports captures up to 110 megapixels when the bracket
+fits the selected method's working memory. Start with **16-bit TIFF** for
+full-resolution interchange. For larger brackets, `--check-frames` reports
+the first frame's decoded byte count and estimated working memory. The estimate
+depends on the method, alignment, and slabs.
+
+The browser's **Save desktop project…** produces a project with CPU selected.
+Keep it with the photos in the original relative folder structure and run
+`pancake-cli project run browser-desktop.pancake --output stacked.tif`.
+
 ## Preview and replay a stack
 
 Keep a recipe beside the source files. Use `--dry-run` to check the inputs,
@@ -41,7 +51,11 @@ streams progress as one JSON object per line and ends with the outcome and
 committed artifacts. Diagnostics go to standard error. An invalid request
 exits with code 2, and a failed operation exits with code 1. Ctrl+C requests
 cancellation at a processing boundary and exits with code 130 when acknowledged.
-An individual export counts as `saved` after the file commits. If delivery
+A direct stack held for review exits with code 3 and reports `needs_review`.
+Requested rendered files stay unpublished. An editable `--project-output`
+can still be saved for inspection. Use `--delivery-policy allow-warnings`
+to explicitly deliver a fallback, or resolve the alignment findings and render
+again. An individual export counts as `saved` after the file commits. If delivery
 stops partway through, the final record keeps the saved paths, identifies the
 failed or cancelled artifact, and marks later files as `not_attempted`.
 
@@ -75,6 +89,14 @@ The CLI writes each completed diagnostic path to standard error so progress outp
   usable area. In the app, **Crop aligned margins** is under **Alignment details**
   in **Advanced settings**. [Desktop alignment settings](desktop.md#browse-sources-and-adjust-the-workspace)
 - Add `--alignment-mode breathing` to account for changes in scale as focus moves.
+- Choose `--alignment-ref auto` with an alignment mode to select a fixed anchor
+  using shared detail and verify fits against nearby sources. Conflicting
+  geometry is reported as an uncertain fit.
+- Use `--alignment-correction 2,3.5,-2` to move the second included frame 3.5
+  canvas pixels right and 2 pixels up relative to its estimated placement.
+  The registration report records the applied map and `corrected` status.
+  With `project run --variant NAME`, the same option uses the saved geometry
+  and verifies the originals before rendering the adjusted image to `--output`.
 - Run `--check-frames` for a standalone JSON report of the bracket's source and
   alignment findings and shared crop. Pass the source files and omit the
   output path. With alignment off, this explicit report estimates Translation.
@@ -98,15 +120,23 @@ its original position. The CLI prints the frame, attempted reference, reason, an
 step to standard error. With `--alignment-ref previous`, subsequent frames
 match the last verified reference. Use `--auto-crop` to retain the largest
 rectangle shared by the frames. If there is no usable common area, the CLI
-warns and saves the full canvas.
+keeps the full canvas and holds delivery for review under the default policy.
+The same hold applies when a frame was used at its original position after
+a failed fit, or a frame has zero usable coverage. The registration report in
+a held result shows the recorded fit and crop.
 
 ## Work with stack projects and queues
 
 Use `project create` to save an ordered bracket before rendering. Open these
 files in the graphical app or use `project run` to re-run a saved recipe.
-`project inspect` prints the recorded settings, exclusions, geometry, and
-named variants as JSON. Pass `--variant "Parfait 1"` to run a particular
-variant. `--settings-from` copies the settings from an existing stack project.
+`project inspect` reads stack recipes and editable workfiles and prints the
+settings, exclusions, geometry, and named variants as JSON. Pass
+`--variant "Parfait 1"` to verify the saved originals, reuse the recorded
+registration, and check the rebuilt pixels and crop before exporting. Relative
+source links resolve beside the workfile. Older variants without source
+identities can still be opened from a retained image. Use the current recipe
+without `--variant` to compute a new render. `--settings-from` copies the
+settings from an existing stack project.
 
 ```sh
 pancake-cli project create --keep-order --input near.tif far.tif --output fern.pancake
@@ -129,9 +159,58 @@ Use `queue run --one --output-directory results` to process one waiting stack.
 
 Each TIFF is named for the project and its job ID. Use `queue result ID` to
 look up its exact saved path. For moved originals, use `queue relink ID FOLDER`,
-then `queue retry ID` and resume with `queue run`. An interrupted job returns
-to waiting with its interrupted status recorded. `queue remove ID` removes
-the submission from the queue.
+then `queue retry ID` and resume with `queue run`. An interrupted render
+returns to waiting. If the queue already sealed its TIFF, it verifies and completes that delivery on resume. If an unrelated
+file occupies the destination, move it and retry the job. The queue preserves
+the previously sealed bytes.
+
+A job with failed registration or unusable common coverage has status
+`needs_review`. Use `queue list` to see its findings and sealed file path.
+After inspecting it, run `queue approve ID` to publish those exact bytes.
+Set `--delivery-policy allow-warnings` at project creation to opt into
+automatic delivery for that bracket. `queue remove ID` removes the submission
+and its unpublished staging file.
+
+## Review source quality
+
+`--check-frames` includes a `quality` object in the bracket report.
+For a finished stack, use `--json --registration-report` to read the same
+object under `registration`. Its `frames` array follows the report's source
+order. `sharpness` is the sampled fine luminance contrast from zero to one.
+`brightness` is the median sampled luminance. `exposure_deviation` is the
+signed fractional brightness change from the adjacent frames when they
+corroborate an isolated change. It is omitted for exposure-fusion jobs.
+
+`dominant_share` is the fraction of sampled, covered result pixels where
+the original has the largest Parfait weight. It is available on finished
+results when attribution fits the working budget.
+
+`regions` identifies `weak_focus` and `possible_motion` candidates with a
+column, row, width, and height in the reference canvas. `related_frames` and
+`donor` refer to zero-based original indices. Measurements are advisory and
+remain attached to that exact bracket or result. Use
+`retouch inspect … --region X Y WIDTH HEIGHT` on a saved Retouch workfile,
+or open the area in the graphical
+[Retouch workspace](desktop.md#review-bracket-and-stack-quality).
+
+## Proof a region and compare saved renders
+
+Use four comma-separated values for the zero-based column, row, width, and
+height in the capture canvas. The proof uses original-scale Parfait with
+Slabs off and equally sized upright originals. Use `--recipe stack.json` to
+reuse a saved stack recipe's source order, Parfait settings, and alignment.
+The selected rectangle can contain up to 1,048,576 pixels.
+
+```sh
+pancake-cli proof render --cpu --input "frames/*.tif" --region 320,160,512,384 --output proof.tif
+pancake-cli proof compare --a first.pancake --b second.pancake --region 320,160,512,384 --output-a a.tif --output-b b.tif
+```
+
+The comparison reads the automatic image sealed in each Retouch snapshot,
+at the same coordinates inside both delivered crops. Use snapshots from the
+same capture canvas. TIFF and PNG proofs use 16-bit channels and the working
+ICC profile. EXR proofs use floating-point linear RGB. Existing files are
+protected. Each accepted output is reported after it commits.
 
 ## Render a retouch project
 

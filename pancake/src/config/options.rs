@@ -47,10 +47,11 @@ impl AlignmentMode {
 
 impl AlignmentReference {
     /// Available registration anchors.
-    pub const CHOICES: [Choice<Self>; 3] = [
+    pub const CHOICES: [Choice<Self>; 4] = [
         choice("first", "First", Self::First),
         choice("middle", "Middle", Self::Middle),
         choice("previous", "Previous", Self::Previous),
+        choice("auto", "Automatic", Self::Auto),
     ];
 }
 
@@ -60,6 +61,14 @@ impl DevicePreference {
         choice("auto", "Automatic", Self::Auto),
         choice("cpu", "CPU", Self::Cpu),
         choice("gpu", "GPU", Self::Gpu),
+    ];
+}
+
+impl super::ReviewPolicy {
+    /// Delivery policies shared by the graphical workspace and CLI.
+    pub const CHOICES: [Choice<Self>; 2] = [
+        choice("require-review", "Require review", Self::RequireReview),
+        choice("allow-warnings", "Allow warnings", Self::AllowWarnings),
     ];
 }
 

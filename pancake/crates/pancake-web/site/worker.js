@@ -16,6 +16,7 @@ let writingCheckpoint = false;
 let retouchTail = Promise.resolve();
 let retainedBytes = 0;
 let active = null;
+let afterProof = null;
 let previewing = null;
 let sourceInspector = null;
 let viewport = [1, 1];
@@ -99,7 +100,23 @@ self.addEventListener("message", ({ data }) => {
             if (!sourceOnly && !active) engine = openDevice();
             break;
         case "stack":
-            if (engine && !active) void stack(data);
+            if (active?.proof) {
+                if (!afterProof) afterProof = data;
+                else postMessage({ type: "stack-error", id: data.id, message: "A stack is already waiting for the regional proof." });
+            } else if (engine && !active) void stack(data);
+            break;
+        case "proof-render":
+            if (engine && !active) void renderProof(data);
+            else postMessage({ type: "proof-error", id: data.id, message: "Wait for the current render before starting a proof." });
+            break;
+        case "proof-compare":
+            enqueueResult(() => compareProof(data));
+            break;
+        case "proof-cancel":
+            if (active?.proof && active.id === data.id) {
+                active.cancelled = true;
+                active.task?.cancel();
+            }
             break;
         case "live-preview-received":
             if (active?.id === data.id) {
@@ -110,7 +127,12 @@ self.addEventListener("message", ({ data }) => {
         case "pause":
         case "resume":
         case "cancel":
-            if (active?.id === data.id) control(data.type, active);
+            if (active?.proof) {
+                if (data.type === "cancel" && afterProof?.id === data.id) {
+                    afterProof = null;
+                    postMessage({ type: "cancelled", id: data.id });
+                }
+            } else if (active?.id === data.id) control(data.type, active);
             break;
         case "export":
         case "result-preview":
@@ -205,6 +227,55 @@ function sendRaster(message, raster) {
     }
 }
 
+async function renderProof({ id, files, settings, region }) {
+    const request = { id, proof: true, cancelled: false, task: null };
+    active = request;
+    try {
+        const stacker = await engine;
+        if (request.cancelled) return;
+        request.task = stacker.start_proof(files, JSON.stringify(settings), JSON.stringify(region), serialized => {
+            if (request.cancelled) return;
+            const { completed, total } = JSON.parse(serialized);
+            postMessage({ type: "proof-progress", id, completed, total });
+        });
+        const preview = await request.task.done;
+        if (request.cancelled) preview.free();
+        else sendRaster({ type: "proof-ready", id, pair: false }, preview);
+    } catch (error) {
+        if (!request.cancelled) postMessage({ type: "proof-error", id, message: diagnostic(error) });
+    } finally {
+        request.task?.free();
+        active = null;
+        const next = afterProof;
+        afterProof = null;
+        if (next) void stack(next);
+        else decodeNextPreview();
+    }
+}
+
+async function compareProof({ id, results, region }) {
+    let left;
+    let right;
+    try {
+        const coordinates = JSON.stringify(region);
+        left = (await cachedResult(results[0]))?.proof_region(coordinates);
+        right = (await cachedResult(results[1]))?.proof_region(coordinates);
+        if (!left || !right) throw new Error("Open both saved renders before comparing them.");
+        const [previewWidth, previewHeight] = left.raster_dimensions();
+        const a = left.take_bytes();
+        const b = right.take_bytes();
+        const bytes = new Uint8Array(a.length + b.length);
+        bytes.set(a);
+        bytes.set(b, a.length);
+        sendBytes({ type: "proof-ready", id, pair: true, previewWidth, previewHeight }, bytes);
+    } catch (error) {
+        postMessage({ type: "proof-error", id, message: diagnostic(error) });
+    } finally {
+        left?.free();
+        right?.free();
+    }
+}
+
 function inspectSource(request) {
     try {
         if (!sourceInspector) {
@@ -266,7 +337,10 @@ function decodeNextPreview() {
 
 async function control(action, request) {
     try {
-        if (!request.task) return;
+        if (!request.task) {
+            if (action === "cancel") request.cancelled = true;
+            return;
+        }
         if (action === "pause") await request.task.pause();
         else if (action === "resume") request.task.resume();
         else if (action === "cancel") request.task.cancel();
@@ -275,26 +349,39 @@ async function control(action, request) {
     }
 }
 
-async function stack({ id, files, settings, sourceIds, background = false }) {
+async function stack({ id, files, settings, sourceIds, background = false, replay }) {
     const request = { id, task: null, cancelled: false, previewInFlight: false, latestPreview: null };
     active = request;
     try {
         await previewing?.done;
         await retouchTail;
-        evictResults(0, [], true);
         const stacker = await engine;
-        request.task = stacker.start(files, JSON.stringify(settings), (serialized) => {
+        const serializedSettings = JSON.stringify(settings);
+        for (const [index, file] of files.entries()) {
+            const message = await stacker.capacity_error(file, serializedSettings, files.length, index === 0);
+            if (request.cancelled) {
+                postMessage({ type: "cancelled", id });
+                return;
+            }
+            if (message) {
+                postMessage({ type: "stack-error", id, needsDesktop: true, message });
+                return;
+            }
+        }
+        evictResults(0, [], true);
+        request.task = stacker.start(files, serializedSettings, (serialized) => {
             const snapshot = JSON.parse(serialized);
             request.cancelled = snapshot.state === "Idle" && snapshot.cancel_acknowledged;
             postMessage({ type: "job-state", id, snapshot });
         }, background ? undefined : (info, bytes) => {
             request.latestPreview = { ...JSON.parse(info), bytes };
             sendLatestPreview(request);
-        }, background);
+        }, background, replay ? JSON.stringify(replay) : undefined);
         const image = await request.task.done;
         // Commit ownership only after the stack fits and its preview is ready.
         try {
             const review = JSON.parse(image.frame_review());
+            const provenance = JSON.parse(image.provenance());
             if (settings.check_frames) {
                 const preview = image.alignment_preview_size();
                 sendBytes({ type: "frame-review", id, review, preview: preview ? Array.from(preview) : null },
@@ -309,7 +396,7 @@ async function stack({ id, files, settings, sourceIds, background = false }) {
             if (background) {
                 if (!key) throw new Error("Could not save the full-resolution result. Free browser storage and retry.");
                 postMessage({
-                    type: "result", id, geometry, review, backing: key,
+                    type: "result", id, geometry, review, provenance, backing: key,
                     embeddedProfile: image.has_embedded_profile(),
                 });
                 image.free();
@@ -321,7 +408,7 @@ async function stack({ id, files, settings, sourceIds, background = false }) {
                 throw new Error("Browser storage is full. Close a project whose results you have saved, then retry this stack.");
             }
             sendRaster({
-                type: "result", id, geometry, viewport, total: files.length, review,
+                type: "result", id, geometry, viewport, total: files.length, review, provenance,
                 embeddedProfile: image.has_embedded_profile(), backing: key,
             }, image.preview_raster(...viewport));
             if (key) resultBackings.set(id, { key, size, names });
@@ -580,6 +667,10 @@ async function edit(command) {
         editor = recovered;
     }
     if (!editor) throw new Error("Finish a stack or open a Retouch project.");
+    if (type === "retouch-start" && command.area) {
+        editor.input(JSON.stringify({ action: "select-rectangle", text: command.area.join(" "),
+            numbers: [0, 0, 0] }));
+    }
     const before = editor.save_point();
     let image = true;
     switch (type) {

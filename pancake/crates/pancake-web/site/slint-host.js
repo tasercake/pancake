@@ -378,6 +378,14 @@ async function open() {
                         requests: command.requests.map((preview) => ({ ...preview, file: files.file(preview.file) })),
                     });
                     break;
+                case "proof-render": {
+                    const originals = command.files.map(files.optionalFile);
+                    if (originals.some(file => !file)) {
+                        queueMicrotask(() => receive({ type: "proof-error", id: command.id,
+                            message: "A proof original is unavailable. Relink the bracket folder." }));
+                    } else worker.postMessage({ ...command, files: originals });
+                    break;
+                }
                 case "stack": {
                     const originals = command.files.map(files.optionalFile);
                     if (command.background && originals.some(file => !file)) {

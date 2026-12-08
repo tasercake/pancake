@@ -11,14 +11,14 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
 
 use pancake::config::{AlignmentMode, DevicePreference, JobSettings, Method};
-use pancake::image_io::{MAX_ENCODED_BYTES, decode_bytes};
 use pancake::job::StackResult;
 use pancake::preview::Raster;
-use pancake::registration::Affine;
+use pancake::registration::{Affine, Bounds};
 use pancake::retouch::delivery::{self as encoding, Artifact};
 use pancake::retouch::{
-    CaptureCatalog, Document, Editor, Encoding, Input, OriginalCapture, Update, fingerprint,
-    fingerprint_file, resize_original_native, stack_brush_candidates, stack_brush_frames,
+    CaptureCatalog, Document, Editor, Encoding, Input, OriginalCapture, Update,
+    decode_capture_file, fingerprint_file, resize_original_native, stack_brush_candidates,
+    stack_brush_frames,
 };
 use pancake::runtime::select_runtime;
 use pancake_workspace::presentation::{UiResult, ordinal, text, value, viewport};
@@ -37,6 +37,7 @@ mod recovery;
 pub(super) fn configure(window: &ComponentInstance, session: &Rc<RefCell<Session>>) -> UiResult {
     let actions: &[(&str, Action)] = &[
         ("retouch-toggle", toggle),
+        ("retouch-quality-area", quality_area),
         ("retouch-input", input),
         ("retouch-file", file),
         ("retouch-updated", receive),
@@ -56,8 +57,12 @@ const COMPUTE_BYTES: usize = 2 * 1024 * 1024 * 1024;
 /// Requests for the native editor's backing thread.
 #[derive(Debug)]
 enum Work {
-    /// Prepare a finished result without copying the automatic raster.
-    Start(Arc<StackResult>, Box<pancake::project::Project>),
+    /// Prepare a finished result, optionally selecting the area that brought it into Retouch.
+    Start(
+        Arc<StackResult>,
+        Box<pancake::project::Project>,
+        Option<Bounds>,
+    ),
     /// Edit, view, or navigate one committed document.
     Input(Input),
     /// Use a compatible retained render as the active source.
@@ -306,23 +311,22 @@ impl Project {
         let map = stack
             .source_transform(index)
             .ok_or("Original registration is unavailable.")?;
-        let bytes = bounded_read(path, u64::from(MAX_ENCODED_BYTES))?;
-        let digest = fingerprint(&bytes);
-        if let Some(previous) = self
+        let expected = self
             .editor
             .document()
             .capture_catalog()
             .and_then(|c| c.originals.get(index))
-            .and_then(|f| f.fingerprint)
-            && previous != digest
-        {
-            return Err("This file differs from the recorded original. Use Relink original to choose a matching file.".into());
-        }
+            .and_then(|f| f.fingerprint);
         let name = path
             .file_name()
             .unwrap_or(path.as_os_str())
             .to_string_lossy();
-        let image = decode_bytes(&name, bytes)?;
+        let (image, digest) = decode_capture_file(path, &name, |digest| {
+            if expected.is_some_and(|previous| previous != digest) {
+                return Err("This file differs from the recorded original. Use Relink original to choose a matching file.".into());
+            }
+            Ok(())
+        })?;
         let (image, map) = if stack.resizes_source(&image) {
             let runtime = select_runtime(DevicePreference::Cpu, None, COMPUTE_BYTES, None)?;
             let resized =
@@ -424,10 +428,8 @@ impl Project {
             .capture_catalog()
             .cloned()
             .ok_or("Save the project before relinking its originals.")?;
-        let bytes = bounded_read(path, u64::from(MAX_ENCODED_BYTES))?;
-        let capture = catalog.match_original(index, &bytes)?;
-        if capture.embedded.is_none() {
-            let image = decode_bytes(&capture.name, bytes)?;
+        let (capture, image) = catalog.open_original(index, path)?;
+        if let Some(image) = image {
             let canvas = catalog.canvas_bounds()?;
             let (image, transform) = if catalog.resize_unregistered
                 && [image.width(), image.height()] != [canvas.width(), canvas.height()]
@@ -800,13 +802,14 @@ impl Jobs {
         index: usize,
         stack: Arc<StackResult>,
         recipe: Box<pancake::project::Project>,
+        area: Option<Bounds>,
     ) -> UiResult {
         self.active = Some(index);
         self.standalone = false;
         window.set_property("retouch-active", true.into())?;
         window.set_property("retouch-ready", false.into())?;
         window.set_property("inspecting-source", false.into())?;
-        self.request(window, Work::Start(stack, recipe))
+        self.request(window, Work::Start(stack, recipe, area))
     }
 
     /// Request a display refresh only in response to changing viewport state.
@@ -1028,11 +1031,15 @@ fn apply(
     let mut recovery_error = None;
     let mut publication = None;
     match request.work {
-        Work::Start(base, recipe) => {
-            if let std::collections::btree_map::Entry::Vacant(slot) =
-                projects.entry(request.document)
-            {
-                let _new = slot.insert(Project::from_stack(base, *recipe)?);
+        Work::Start(base, recipe, area) => {
+            let project = match projects.entry(request.document) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(Project::from_stack(base, *recipe)?)
+                }
+                std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+            };
+            if let Some(area) = area {
+                project.editor.select_rectangle(area)?;
             }
         }
         Work::File(Operation::Open, path) => {
@@ -1120,8 +1127,7 @@ fn render_display(
     detail: Option<[usize; 4]>,
     compare: bool,
 ) -> Result<Display, String> {
-    let detail =
-        detail.and_then(|[x, y, w, h]| pancake::registration::Bounds::new(x, y, w, h).ok());
+    let detail = detail.and_then(|[x, y, w, h]| Bounds::new(x, y, w, h).ok());
     let (bounds, raster) = editor.preview(viewport, detail)?;
     let comparison = compare
         .then(|| editor.comparison_preview(viewport, detail))
@@ -1251,7 +1257,9 @@ pub(super) fn toggle(session: &mut Session, window: &ComponentInstance, _: &[Val
             .map(|result| (index, &result.stack))
     }) {
         let recipe = super::projects::edit_recipe(session, index)?;
-        session.retouch.start(window, index, stack.load()?, recipe)
+        session
+            .retouch
+            .start(window, index, stack.load()?, recipe, None)
     } else {
         window.set_property("retouch-active", true.into())?;
         window.set_property("retouch-ready", false.into())?;
@@ -1261,6 +1269,29 @@ pub(super) fn toggle(session: &mut Session, window: &ComponentInstance, _: &[Val
             "Finish a stack or open a project.",
         )
     }
+}
+
+/// Enter Retouch on the exact selected result with an advisory area selected.
+/// # Errors
+/// Returns a stale result, invalid rectangle, or Retouch worker error.
+fn quality_area(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
+    let index = ordinal(args.first())?;
+    let region = ordinal(args.get(1))?;
+    if session.selected != Some(index) {
+        return Err("The quality report is for a different result.".into());
+    }
+    let stack = &session
+        .results
+        .get(index)
+        .ok_or("Choose a retained result.")?
+        .stack;
+    let [x, y, width, height] =
+        pancake_workspace::quality_review::area(Some(stack.frame_review()), region)?;
+    let area = Bounds::new(x, y, width, height)?;
+    let recipe = super::projects::edit_recipe(session, index)?;
+    session
+        .retouch
+        .start(window, index, stack.load()?, recipe, Some(area))
 }
 
 /// Make the actual dirty project available for the original leave request.
@@ -1298,7 +1329,9 @@ pub(super) fn focus_unsaved(session: &mut Session, window: &ComponentInstance) -
             .load()?;
         session.show_result(window, document)?;
         let recipe = super::projects::edit_recipe(session, document)?;
-        session.retouch.start(window, document, stack, recipe)?;
+        session
+            .retouch
+            .start(window, document, stack, recipe, None)?;
     }
     Ok(document)
 }

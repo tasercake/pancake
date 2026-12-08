@@ -1,6 +1,7 @@
 //! Headless Pancake argument parsing and job execution.
 
 pub mod projects;
+pub mod proof;
 pub mod reporting;
 pub mod retouch;
 
@@ -14,8 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use clap::builder::{PossibleValuesParser, TypedValueParser as _};
 use clap::{ArgGroup, CommandFactory as _, Parser, Subcommand, ValueEnum};
 use pancake::config::{
-    AlignmentMode, AlignmentReference, BitDepth, DevicePreference, JobConfig, JobSettings, Method,
-    options,
+    AlignmentCorrection, AlignmentMode, AlignmentReference, BitDepth, DevicePreference, JobConfig,
+    JobSettings, Method, ReviewPolicy, options,
     recipe::{RecipeOutput, StackRecipe, portable_name},
 };
 use pancake::image_io::ExportFormat;
@@ -65,7 +66,7 @@ struct Arguments {
             "method", "align", "alignment_mode", "alignment_reference", "kernel_size",
             "pyramid_levels", "scale_factor", "max_scale_step", "max_precision",
             "slab_size", "slab_overlap", "auto", "auto_crop", "quality", "bit_depth",
-            "rotation_scale", "alignment_region", "keep_order",
+            "rotation_scale", "alignment_region", "alignment_correction", "keep_order",
         ]
     )]
     recipe: Option<PathBuf>,
@@ -80,6 +81,9 @@ struct Arguments {
     /// Permit replacing an existing fused image.
     #[arg(long, requires = "fused_destination", help_heading = "Output")]
     replace_output: bool,
+    /// Hold rendered files for review on uncertain alignment or allow warnings.
+    #[arg(long, help_heading = "Output", value_parser = PossibleValuesParser::new(options::ids(&ReviewPolicy::CHOICES)).try_map(|id| id.parse::<ReviewPolicy>()))]
+    delivery_policy: Option<ReviewPolicy>,
     /// Print a standalone frame report as JSON and exit before fusion.
     #[arg(long, conflicts_with_all = ["output", "diagnostic_outputs"], help_heading = "Sources")]
     check_frames: bool,
@@ -145,6 +149,9 @@ struct Arguments {
     /// Restrict alignment to left,top,right,bottom percentages of the first frame.
     #[arg(long, value_name = "PERCENTAGES", help_heading = "Alignment")]
     alignment_region: Option<String>,
+    /// Move an included frame right and down by signed pixel offsets.
+    #[arg(long, value_name = "FRAME,DX,DY", help_heading = "Alignment")]
+    alignment_correction: Option<AlignmentCorrection>,
     /// Focus measurement window size.
     #[arg(long, value_name = "PIXELS", help_heading = "Stack", help = options::KERNEL_SIZE.description())]
     kernel_size: Option<u32>,
@@ -245,7 +252,7 @@ struct Arguments {
     /// Report the dominant source at a reference-canvas pixel for a Parfait stack.
     #[arg(long, num_args = 2, value_names = ["X", "Y"], help_heading = "Reporting")]
     inspect_pixel: Vec<usize>,
-    /// Include per-frame alignment status and transforms in structured results.
+    /// Include per-frame alignment and advisory quality evidence in structured results.
     #[arg(long, requires = "machine_output", help_heading = "Reporting")]
     registration_report: bool,
 }
@@ -253,6 +260,8 @@ struct Arguments {
 /// Public commands alongside the original flag-based stack invocation.
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Render a 1:1 area of a focus bracket or compare saved render snapshots.
+    Proof(proof::ProofArgs),
     /// Inspect, edit or render a Pancake project.
     Retouch(retouch::RetouchArgs),
     /// Manage saved stack projects and batch queues.
@@ -338,6 +347,7 @@ impl Arguments {
             alignment_region: pancake::config::parse_alignment_region(
                 self.alignment_region.as_deref().unwrap_or_default(),
             )?,
+            alignment_correction: self.alignment_correction,
             check_frames: self.check_frames,
             review_frame: None,
             kernel_size: self.kernel_size.unwrap_or(defaults.kernel_size),
@@ -354,11 +364,17 @@ impl Arguments {
             bit_depth: self.bit_depth.unwrap_or(defaults.bit_depth),
             device,
             gpu_id: self.gpu_id,
+            review_policy: self.delivery_policy.unwrap_or_default(),
         };
         let config = if self.keep_order {
             JobConfig::ordered(&self.input, self.output.take(), settings)?
         } else {
             JobConfig::new(&self.input, self.output.take(), settings)?
+        };
+        let config = if self.project_output.is_some() {
+            config.with_recorded_provenance()
+        } else {
+            config
         };
         let replace_output = config.output().map_or(Ok(false), |path| {
             delivery::fused_destination(path, config.inputs(), self.replace_output)
@@ -417,6 +433,7 @@ impl Arguments {
             };
         }
         settings.gpu_id = self.gpu_id.or(settings.gpu_id);
+        settings.review_policy = self.delivery_policy.unwrap_or(settings.review_policy);
         settings.quality_report |= self.quality_report;
         settings.check_frames |= self.check_frames;
         let config = JobConfig::ordered(&files, None, settings)?;
@@ -462,6 +479,11 @@ impl Arguments {
             },
             Artifact::validate_path,
         )?;
+        let config = if project.is_some() {
+            config.with_recorded_provenance()
+        } else {
+            config
+        };
         self.finish_request(config, diagnostics, project)
     }
 
@@ -556,6 +578,7 @@ fn main() -> ExitCode {
         }
     };
     match arguments.command.take() {
+        Some(Command::Proof(command)) => return proof::dispatch(command),
         Some(Command::Retouch(command)) => return retouch::run(command),
         Some(Command::Project(command)) => return projects::dispatch(command),
         Some(Command::Reference { check }) => {
@@ -620,7 +643,7 @@ fn main() -> ExitCode {
         &mut receipts,
     );
     match outcome {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(needs_review) => ExitCode::from(if needs_review { 3 } else { 0 }),
         Err(error) => {
             let message = error.message();
             if mode != OutputMode::Text {
@@ -649,7 +672,7 @@ fn execute(
     diagnostics: &mut impl Write,
     mode: OutputMode,
     receipts: &mut Vec<Value>,
-) -> Result<(), ExecutionError> {
+) -> Result<bool, ExecutionError> {
     let Request {
         config,
         diagnostics: outputs,
@@ -665,7 +688,8 @@ fn execute(
                 Artifact::Depth | Artifact::Wiggle { .. }
             )
         });
-    options.inspect_source = inspect.is_some()
+    options.inspect_source = registration
+        || inspect.is_some()
         || outputs
             .iter()
             .any(|delivery| matches!(delivery.artifact(), Artifact::SourceAttribution));
@@ -673,26 +697,7 @@ fn execute(
     let check_frames = config.settings().check_frames;
     let cancelled = Arc::new(AtomicBool::new(false));
     let stream_failed = Arc::new(AtomicBool::new(false));
-    let failed = Arc::clone(&stream_failed);
-    let control = JobControl::observed(
-        Generation::from_counter(1),
-        config.inputs().len(),
-        Arc::new(move |snapshot| {
-            if mode == OutputMode::Events
-                && !failed.load(Ordering::Relaxed)
-                && reporting::progress(&mut io::stdout().lock(), mode, snapshot).is_err()
-            {
-                failed.store(true, Ordering::Relaxed);
-            }
-        }),
-    )?;
-    let requested = Arc::clone(&cancelled);
-    let interrupt = control.clone();
-    ctrlc::set_handler(move || {
-        requested.store(true, Ordering::Release);
-        let _acknowledged = interrupt.cancel();
-    })
-    .map_err(|error| error.to_string())?;
+    let control = execution_control(config.inputs().len(), mode, &cancelled, &stream_failed)?;
     let destination = config.output().map(std::path::Path::to_path_buf);
     let result = run_controlled(config, &options, &control, |snapshot| {
         if mode == OutputMode::Text && !check_frames && progress.is_ok() {
@@ -705,7 +710,8 @@ fn execute(
     })?;
     if check_frames {
         let review = result.frame_review();
-        return reporting::frame_review(output, mode, &review).map_err(Into::into);
+        reporting::frame_review(output, mode, &review)?;
+        return Ok(false);
     }
     let progress_and_quality = progress.and_then(|()| {
         if mode != OutputMode::Text {
@@ -715,12 +721,21 @@ fn execute(
             writeln!(output, "sharpness {sharpness:.9}")
         })
     });
+    let needs_review = result.needs_delivery_review();
     if let Some(path) = destination {
-        let format = ExportFormat::from_path(&path)?;
-        let depth = reporting::precision(format, result.settings().bit_depth);
-        let path = path.canonicalize().unwrap_or(path);
-        receipts.push(reporting::receipt("image", &path, format.suffix(), depth));
+        receipts.push(image_receipt(&result, path, needs_review)?);
     }
+    let outputs = if needs_review {
+        receipts.extend(outputs.into_iter().map(|delivery| {
+            reporting::pending(reporting::diagnostic_receipt(
+                delivery.artifact(),
+                delivery.path(),
+            ))
+        }));
+        Vec::new()
+    } else {
+        outputs
+    };
     let diagnostic_writes = deliver_stack(
         &result,
         outputs,
@@ -746,7 +761,69 @@ fn execute(
         reporting::line(output, &reporting::point(&result, point))
             .map_err(|error| error.to_string())?;
     }
-    Ok(())
+    if needs_review {
+        writeln!(
+            diagnostics,
+            "Stack needs review. Check the alignment and common crop, or use --delivery-policy allow-warnings to deliver this fallback."
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(needs_review)
+}
+
+/// Connect progress and cancellation to the operation's immutable ticket.
+/// # Errors
+/// Returns an invalid controller or an unavailable interrupt handler.
+fn execution_control(
+    count: usize,
+    mode: OutputMode,
+    cancelled: &Arc<AtomicBool>,
+    stream_failed: &Arc<AtomicBool>,
+) -> Result<JobControl, ExecutionError> {
+    let failed = Arc::clone(stream_failed);
+    let control = JobControl::observed(
+        Generation::from_counter(1),
+        count,
+        Arc::new(move |snapshot| {
+            if mode == OutputMode::Events
+                && !failed.load(Ordering::Relaxed)
+                && reporting::progress(&mut io::stdout().lock(), mode, snapshot).is_err()
+            {
+                failed.store(true, Ordering::Relaxed);
+            }
+        }),
+    )?;
+    let requested = Arc::clone(cancelled);
+    let interrupt = control.clone();
+    ctrlc::set_handler(move || {
+        requested.store(true, Ordering::Release);
+        let _acknowledged = interrupt.cancel();
+    })
+    .map_err(|error| error.to_string())?;
+    Ok(control)
+}
+
+/// Record an immediate image request as pending when the result requires review.
+/// # Errors
+/// Returns an unrecognized output extension.
+fn image_receipt(
+    result: &pancake::job::StackResult,
+    path: PathBuf,
+    needs_review: bool,
+) -> Result<Value, String> {
+    let format = ExportFormat::from_path(&path)?;
+    let depth = reporting::precision(format, result.settings().bit_depth);
+    if needs_review {
+        Ok(reporting::pending(reporting::receipt(
+            "image",
+            &path,
+            format.suffix(),
+            depth,
+        )))
+    } else {
+        let path = path.canonicalize().unwrap_or(path);
+        Ok(reporting::receipt("image", &path, format.suffix(), depth))
+    }
 }
 
 /// Publish the exact result through the same encoders used by the workspace.

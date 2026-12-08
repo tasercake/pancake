@@ -24,9 +24,9 @@ mod storage;
 use storage::RasterData;
 
 pub use assist::Candidate;
-#[cfg(not(target_family = "wasm"))]
-pub use captures::fingerprint_file;
 pub use captures::{CaptureCatalog, OriginalCapture, fingerprint};
+#[cfg(not(target_family = "wasm"))]
+pub use captures::{decode_capture_file, fingerprint_file};
 pub use editor::{Editor, Input, Update};
 pub use mask::{Brush, Dab, Mask, OPAQUE, Refinement};
 pub use project::MAX_PROJECT_BYTES;
@@ -34,8 +34,12 @@ pub use render::{Region, View};
 pub use restack::Variant;
 pub use storage::{DONOR_RESIDENT_LIMIT, PAGE_PIXELS, RasterBacking};
 
-/// Hard storage ceiling for admitted donor rasters.
-const MAX_ASSET_BYTES: usize = 768 * 1024 * 1024;
+/// Hard resident storage ceiling, including the original render and paged donor caches.
+const MAX_ASSET_BYTES: usize = if cfg!(target_family = "wasm") {
+    768 * 1024 * 1024
+} else {
+    1536 * 1024 * 1024
+};
 /// Total mask samples admitted across the revision graph.
 const MAX_HISTORY_BYTES: usize = 128 * 1024 * 1024;
 /// Bound the serialized history graph independently of its raster data.
@@ -377,6 +381,10 @@ impl Document {
         if [image.width(), image.height()] != [crop.width(), crop.height()] {
             return Err("Base image dimensions differ from the retained stack bounds.".into());
         }
+        let asset_bytes = size_of_val(image.samples());
+        if asset_bytes > MAX_ASSET_BYTES {
+            return Err("The automatic render exceeds the Retouch resident storage limit.".into());
+        }
         let map =
             Affine::from_matrix([[1.0, 0.0, -real(crop.x())?], [0.0, 1.0, -real(crop.y())?]])?;
         Ok(Self {
@@ -385,7 +393,7 @@ impl Document {
             captures: None,
             stack_project: None,
             capture_version: 0,
-            asset_bytes: size_of_val(image.samples()),
+            asset_bytes,
             assets: vec![Asset {
                 name: "Original stack".into(),
                 data: RasterData::Resident(image),

@@ -1,8 +1,10 @@
-//! Evidence that lets photographers verify registration before or after fusion.
+//! Evidence that lets photographers verify a bracket before or after fusion.
 
 use crate::preview::Raster;
 use crate::registration::AlignmentIssue;
 use serde::{Deserialize, Serialize};
+
+use super::QualityReport;
 
 /// Registered and unregistered display samples on the same canvas.
 #[derive(Debug)]
@@ -27,6 +29,8 @@ pub enum RegistrationStatus {
     Stationary,
     /// Registration measured and applied a non-identity transform.
     Aligned,
+    /// A user chose the frame's final displacement.
+    Corrected,
     /// The matching evidence was insufficient to choose a reliable transform.
     Uncertain,
     /// The codec could not read this frame during review.
@@ -72,6 +76,9 @@ pub struct StackReview {
     /// Size estimates based on the decoded capture geometry and requested method.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<MemoryEstimate>,
+    /// Advisory sharpness, contribution and outlier evidence for this exact bracket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<QualityReport>,
 }
 
 /// Core memory estimates available before the stack is blended.
@@ -81,6 +88,9 @@ pub struct MemoryEstimate {
     pub full_resolution_bytes: usize,
     /// Minimum working bytes for one fusion accumulator without diagnostics.
     pub fusion_bytes: usize,
+    /// Full bracket working budget, including simultaneous fusion and registration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_working_bytes: Option<u64>,
 }
 
 impl MemoryEstimate {
@@ -116,9 +126,18 @@ impl MemoryEstimate {
                 exposure::minimum_bytes(dimensions, levels.map_err(|error| error.to_string())?)?
             }
         };
+        let full_resolution_bytes = area.saturating_mul(size_of::<[f32; 3]>());
         Ok(Self {
-            full_resolution_bytes: area.saturating_mul(size_of::<[f32; 3]>()),
+            full_resolution_bytes,
             fusion_bytes,
+            minimum_working_bytes: Some(super::capacity::minimum_working_bytes(
+                dimensions,
+                count,
+                settings,
+                full_resolution_bytes,
+                fusion_bytes,
+                false,
+            )?),
         })
     }
 }

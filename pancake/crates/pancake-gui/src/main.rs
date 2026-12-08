@@ -248,7 +248,8 @@ fn configure_backend(options: &mut pancake::job::Options) -> Result<(), Box<dyn 
         BackendSelector::new().select()?;
         return Ok(());
     }
-    if let Ok(runtime) = pancake::runtime::prepare_wgpu_runtime(None, options.working_bytes)
+    if let Ok(runtime) =
+        pancake::runtime::prepare_wgpu_runtime(None, options.renderer_working_bytes())
         && let Some(setup) = runtime.wgpu_setup()
     {
         BackendSelector::new()
