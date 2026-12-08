@@ -1,6 +1,7 @@
 //! Invoke the distributed CLI against the same versioned workfile as the app.
 
-use std::process::Command;
+use std::path::Path;
+use std::process::{Command, Output};
 use std::sync::Arc;
 
 use pancake::image_io::RgbImage;
@@ -16,25 +17,7 @@ fn validate_and_export_named_retouch_revision() -> Result<(), Box<dyn std::error
     let root = tempfile::tempdir()?;
     let project = root.path().join("retouch.pancake");
     let output = root.path().join("edited.tif");
-    let original = Arc::new(RgbImage::new(2, 2, vec![0.0; 12])?);
-    let mut edit = Document::new(original, Bounds::new(0, 0, 2, 2)?)?;
-    let donor = edit.add_donor(
-        "White donor",
-        Arc::new(RgbImage::new(2, 2, vec![1.0; 12])?),
-        Affine::IDENTITY,
-    )?;
-    edit.paint(
-        "Retouch",
-        donor,
-        Mode::Pixels,
-        Brush::hard(1),
-        &[Dab::at(1.0, 1.0, 1.0)?],
-    )?;
-    edit.keep("first repair")?;
-    if !(edit.undo()) {
-        return Err("The named revision can be exported while another revision is active".into());
-    }
-    edit.save_file(&project)?;
+    write_project(&project)?;
     let validation = Command::new(env!("CARGO_BIN_EXE_pancake-cli"))
         .args(["retouch", "validate"])
         .arg(&project)
@@ -59,5 +42,166 @@ fn validate_and_export_named_retouch_revision() -> Result<(), Box<dyn std::error
     if !(image.samples().first() == Some(&0.0)) {
         return Err("The named revision leaves unrelated pixels alone".into());
     }
+    Ok(())
+}
+
+/// Export layered delivery files and a copy of the named editable revision together.
+/// # Errors
+/// Returns a fixture, codec, or preserved history error.
+#[test]
+fn render_exports_layered_tiff_patch_bundle_and_project_copy()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("retouch.pancake");
+    write_project(&project)?;
+    let outcome = render_in(
+        root.path(),
+        &[
+            "--revision",
+            "first repair",
+            "--output",
+            "rendered.png",
+            "--layered-tiff-output",
+            "layers.tiff",
+            "--patch-bundle-output",
+            "patches.tar",
+            "--project-output",
+            "copy.pancake",
+        ],
+    )?;
+    let diagnostics = String::from_utf8(outcome.stderr)?;
+    if !outcome.status.success()
+        || !["layers.tiff", "patches.tar", "copy.pancake"]
+            .into_iter()
+            .all(|name| diagnostics.contains(name))
+        || !String::from_utf8(outcome.stdout)?.contains("revision 1")
+    {
+        return Err(format!("Retouch deliveries failed: {diagnostics}").into());
+    }
+    let layered = root.path().join("layers.tiff");
+    let tiff = std::fs::read(&layered)?;
+    let marker = b"Adobe Photoshop Document Data Block\0";
+    let layered_image = pancake::image_io::decode(&layered)?;
+    let flattened = pancake::image_io::decode(&root.path().join("rendered.png"))?;
+    if !tiff.windows(marker.len()).any(|bytes| bytes == marker)
+        || layered_image.samples().get(9..12) != Some(&[1.0, 1.0, 1.0])
+        || layered_image.samples() != flattened.samples()
+    {
+        return Err("The layered TIFF lost its layers or named revision pixels.".into());
+    }
+    let archive = std::fs::read(root.path().join("patches.tar"))?;
+    let archive = String::from_utf8_lossy(&archive);
+    if !["0001.tiff", "0001.png", "manifest.json"]
+        .into_iter()
+        .all(|name| archive.contains(name))
+    {
+        return Err("The patch bundle lost its raster, mask, or manifest.".into());
+    }
+    let copy = Document::read_project(std::fs::File::open(root.path().join("copy.pancake"))?)?;
+    let original = Document::read_project(std::fs::File::open(project)?)?;
+    if copy.versions().get("first repair") != Some(&copy.revision())
+        || copy.layers().len() != 1
+        || original.revision() == copy.revision()
+    {
+        return Err("The project copy failed to preserve the named revision independently.".into());
+    }
+    Ok(())
+}
+
+/// Preflight protects existing files and an input workfile even with explicit replacement.
+/// # Errors
+/// Returns a fixture, CLI, or unexpected output mutation error.
+#[test]
+fn retouch_diagnostic_preflight_protects_the_project_and_destinations()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("retouch.pancake");
+    write_project(&project)?;
+    let original = std::fs::read(&project)?;
+    let earlier = root.path().join("earlier.tar");
+    std::fs::write(&earlier, b"keep the earlier archive")?;
+    std::fs::hard_link(&project, root.path().join("alias.pancake"))?;
+    for (args, expected) in [
+        (
+            &["--patch-bundle-output", "earlier.tar"][..],
+            "already exists",
+        ),
+        (
+            &["--project-output", "alias.pancake", "--replace-diagnostics"][..],
+            "aliases input",
+        ),
+        (
+            &[
+                "--layered-tiff-output",
+                "same.tif",
+                "--output",
+                "./same.tif",
+            ][..],
+            "same destination",
+        ),
+    ] {
+        let outcome = render_in(root.path(), args)?;
+        let diagnostic = String::from_utf8(outcome.stderr)?;
+        if outcome.status.success() || !outcome.stdout.is_empty() || !diagnostic.contains(expected)
+        {
+            return Err(
+                format!("An unsafe request was not rejected: {args:?}: {diagnostic}").into(),
+            );
+        }
+    }
+    if std::fs::read(project)? != original
+        || std::fs::read(&earlier)? != b"keep the earlier archive"
+        || root.path().join("same.tif").exists()
+    {
+        return Err("Retouch preflight allowed an unsafe publication.".into());
+    }
+    let replacement = render_in(
+        root.path(),
+        &[
+            "--patch-bundle-output",
+            "earlier.tar",
+            "--replace-diagnostics",
+        ],
+    )?;
+    if !replacement.status.success() || std::fs::read(&earlier)? == b"keep the earlier archive" {
+        return Err("Explicit diagnostic replacement failed.".into());
+    }
+    Ok(())
+}
+
+/// Render the local fixture with a particular set of CLI choices.
+/// # Errors
+/// Returns a child-process launch or output error.
+fn render_in(directory: &Path, args: &[&str]) -> std::io::Result<Output> {
+    Command::new(env!("CARGO_BIN_EXE_pancake-cli"))
+        .current_dir(directory)
+        .args(["retouch", "render", "retouch.pancake"])
+        .args(args)
+        .output()
+}
+
+/// Store an edited revision while keeping a different revision active.
+/// # Errors
+/// Returns a fixture, history, or serialization error.
+fn write_project(project: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let original = Arc::new(RgbImage::new(2, 2, vec![0.0; 12])?);
+    let mut edit = Document::new(original, Bounds::new(0, 0, 2, 2)?)?;
+    let donor = edit.add_donor(
+        "White donor",
+        Arc::new(RgbImage::new(2, 2, vec![1.0; 12])?),
+        Affine::IDENTITY,
+    )?;
+    edit.paint(
+        "Retouch",
+        donor,
+        Mode::Pixels,
+        Brush::hard(1),
+        &[Dab::at(1.0, 1.0, 1.0)?],
+    )?;
+    edit.keep("first repair")?;
+    if !(edit.undo()) {
+        return Err("The named revision can be exported while another revision is active".into());
+    }
+    edit.save_file(project)?;
     Ok(())
 }

@@ -2,12 +2,15 @@
 
 use std::ffi::OsString;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use pancake::config::BitDepth;
-use pancake::retouch::Document;
+use pancake::retouch::delivery::{self as retouch_delivery, Artifact};
+use pancake::retouch::{Document, Editor};
+
+use crate::delivery;
 
 /// Inspect or render a saved editable Pancake project.
 #[derive(Debug, Parser)]
@@ -27,19 +30,48 @@ enum Command {
         project: PathBuf,
     },
     /// Render a stored revision or the current project head.
-    Render {
-        /// Pancake retouch project.
-        project: PathBuf,
-        /// Export file path, including the desired format extension.
-        #[arg(long)]
-        output: PathBuf,
-        /// Revision number or name.
-        #[arg(long)]
-        revision: Option<String>,
-        /// Integer-channel precision.
-        #[arg(long, default_value = "16")]
-        bit_depth: BitDepth,
-    },
+    Render(Render),
+}
+
+/// Files to deliver from a single selected revision.
+#[derive(Args, Debug)]
+struct Render {
+    /// Pancake retouch project.
+    project: PathBuf,
+    /// Flattened image destination. Its extension selects the format.
+    #[arg(
+        long,
+        required_unless_present = "retouch_diagnostics",
+        value_name = "PATH"
+    )]
+    output: Option<PathBuf>,
+    /// Revision number or name.
+    #[arg(long)]
+    revision: Option<String>,
+    /// Flattened TIFF or PNG integer-channel precision (default 16).
+    #[arg(long, requires = "output")]
+    bit_depth: Option<BitDepth>,
+    /// Optional deliveries that retain more than the merged raster.
+    #[command(flatten)]
+    diagnostics: DiagnosticPaths,
+    /// Permit replacing existing layered TIFF, patch bundle, or project copy files.
+    #[arg(long, requires = "retouch_diagnostics")]
+    replace_diagnostics: bool,
+}
+
+/// Additional destinations available for a saved revision.
+#[derive(Args, Debug)]
+#[group(id = "retouch_diagnostics", multiple = true)]
+struct DiagnosticPaths {
+    /// Save a layered 16-bit TIFF with editable masks for compatible editors.
+    #[arg(long = "layered-tiff-output", value_name = "PATH")]
+    layered_tiff: Option<PathBuf>,
+    /// Save a TAR archive with resolved patches, masks, and placement metadata.
+    #[arg(long = "patch-bundle-output", value_name = "PATH")]
+    patch_bundle: Option<PathBuf>,
+    /// Save an editable Pancake project copy with its named versions.
+    #[arg(long = "project-output", value_name = "PATH")]
+    project_copy: Option<PathBuf>,
 }
 
 /// Parse and execute headless Retouch using the usual output streams.
@@ -65,7 +97,12 @@ pub(super) fn run(program: OsString, arguments: impl Iterator<Item = OsString>) 
             );
         }
     };
-    match execute(&arguments.command, &mut io::stdout().lock()) {
+    let outcome = execute(
+        arguments.command,
+        &mut io::stdout().lock(),
+        &mut io::stderr().lock(),
+    );
+    match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => super::report(
             &mut io::stderr().lock(),
@@ -79,20 +116,47 @@ pub(super) fn run(program: OsString, arguments: impl Iterator<Item = OsString>) 
 ///
 /// # Errors
 /// Returns malformed project, revision, encoding, or output errors.
-fn execute(command: &Command, status: &mut impl Write) -> Result<(), String> {
-    let project = match command {
-        Command::Validate { project } | Command::Render { project, .. } => project,
-    };
+fn execute(
+    command: Command,
+    status: &mut impl Write,
+    diagnostics: &mut impl Write,
+) -> Result<(), String> {
+    match command {
+        Command::Validate { project } => report_revision(&open_project(&project)?, status),
+        Command::Render(request) => request.deliver(status, diagnostics),
+    }
+}
+
+/// Read a complete workfile with the shared Retouch decoder.
+/// # Errors
+/// Returns a file access or project validation error.
+fn open_project(project: &Path) -> Result<Document, String> {
     let input = std::fs::File::open(project).map_err(|error| error.to_string())?;
-    let mut document = Document::read_project(input)?;
-    if let Command::Render {
-        output,
-        revision,
-        bit_depth,
-        ..
-    } = command
-    {
-        if let Some(revision) = revision {
+    Document::read_project(input)
+}
+
+impl Render {
+    /// Publish the requested artifacts from one stored revision.
+    /// # Errors
+    /// Returns an invalid project, recipe, destination, or publication error.
+    fn deliver(self, status: &mut impl Write, diagnostics: &mut impl Write) -> Result<(), String> {
+        let sources = std::slice::from_ref(&self.project);
+        let files = delivery::preflight(
+            self.output.as_deref(),
+            sources,
+            [
+                (self.diagnostics.layered_tiff, Artifact::LayeredTiff),
+                (self.diagnostics.patch_bundle, Artifact::PatchBundle),
+                (
+                    self.diagnostics.project_copy,
+                    Artifact::Project { portable: false },
+                ),
+            ],
+            self.replace_diagnostics,
+            Artifact::validate_path,
+        )?;
+        let mut document = open_project(&self.project)?;
+        if let Some(revision) = &self.revision {
             let index = document
                 .versions()
                 .get(revision)
@@ -101,15 +165,33 @@ fn execute(command: &Command, status: &mut impl Write) -> Result<(), String> {
                 .ok_or("Unknown retouch revision.")?;
             document.select_revision(index)?;
         }
-        let raster = document.render()?;
-        pancake::image_io::export(
-            output,
-            &raster,
-            *bit_depth,
-            95,
-            std::slice::from_ref(project),
-        )?;
+        if let Some(output) = &self.output {
+            pancake::image_io::export(
+                output,
+                &document.render()?,
+                self.bit_depth.unwrap_or(BitDepth::Sixteen),
+                95,
+                sources,
+            )?;
+        }
+        let editor = Editor::new(document);
+        let mut diagnostic_writes = Ok(());
+        for file in files {
+            let path = file.publish(|artifact, path| {
+                retouch_delivery::prepare(&editor, artifact, path, sources, |_, _| true)
+            })?;
+            diagnostic_writes = diagnostic_writes
+                .and_then(|()| writeln!(diagnostics, "exported {}", path.display()));
+        }
+        report_revision(editor.document(), status)
+            .and_then(|()| diagnostic_writes.map_err(|error| error.to_string()))
     }
+}
+
+/// Preserve the revision summary written by Retouch validation and rendering.
+/// # Errors
+/// Returns a failure to write to the status stream.
+fn report_revision(document: &Document, status: &mut impl Write) -> Result<(), String> {
     writeln!(
         status,
         "revision {} · {} layers",
