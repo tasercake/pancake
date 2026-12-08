@@ -1112,6 +1112,7 @@ test("Completed stacks keep actionable alignment warnings with the affected resu
                         reference: 0, issue: "low-detail" },
                 ] } });
             await statusIs("Stack complete");
+            await until(() => control("alignment.warning")?.getAttribute("aria-label")?.includes("1 frame unaligned"));
             return {
                 warnings: names('[data-slint-id^="alignment."]'),
                 expanded: Boolean(control("alignment.details")),
@@ -1121,14 +1122,19 @@ test("Completed stacks keep actionable alignment warnings with the affected resu
     `);
     assert.equal(warning.expanded, false);
     assert.ok(warning.warnings.some(name => name.includes("1 frame unaligned")), JSON.stringify(warning));
-    await evaluate('activate("alignment.warning").then(() => until(() => control("alignment.details")))');
+    await evaluate('activate("alignment.warning").then(() => until(() => control("alignment.frame.1")))');
     const expanded = await evaluate(`
         [Boolean(control("alignment.details")), names('[data-slint-id^="alignment.frame."]')]
     `);
     assert.ok(expanded[0], JSON.stringify(expanded));
     assert.ok(expanded[1].some(name => name.includes("Used at its original position")), JSON.stringify(expanded));
     const expectedName = await evaluate('last("stack").files[1].name');
-    await evaluate('activate("alignment.source.1").then(() => until(() => !control("alignment.details")))');
+    await evaluate(`
+        activate("alignment.source.1").then(() => until(() => !control("alignment.details")
+            && (control("viewer.live-caption")?.textContent === "Source · " + last("stack").files[1].name
+                || requests.some(request => request.type === "preview" && request.target === "source"
+                    && request.file.name === last("stack").files[1].name))))
+    `);
     const opened = await evaluate(`
         [control("viewer.live-caption")?.textContent, requests.filter(request => request.type === "preview")
             .map(request => [request.target, request.file.name])]
