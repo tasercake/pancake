@@ -193,7 +193,9 @@ async function openBrowser(t, setupScript, extraFlags = []) {
             observer.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
             const deadline = setTimeout(() => {
                 observer.disconnect();
-                const details = [...document.querySelectorAll('[data-slint-id="stack.status"], [data-slint-id="dialog.error"]')]
+                const details = [...document.querySelectorAll(
+                    '[data-slint-id="stack.status"], [data-slint-id="dialog.error"], [data-slint-id="export.status"], [data-slint-id="export.error"]',
+                )]
                     .map(node => node.textContent).filter(Boolean).join(". ");
                 reject(new Error(details || document.getElementById("status").textContent));
             }, 27000);
@@ -264,7 +266,7 @@ const softwareWebGpu = [
     "--enable-unsafe-swiftshader", "--use-angle=swiftshader",
 ];
 
-test("the packaged worker qualifies software WebGPU and reports source provenance", { timeout: 40_000 }, async (t) => {
+test("the packaged worker qualifies software WebGPU, reports provenance, and exports retained artifacts", { timeout: 40_000 }, async (t) => {
     const { evaluate } = await openBrowser(t, undefined, softwareWebGpu);
     const result = await evaluate(`
         (async () => {
@@ -308,28 +310,60 @@ test("the packaged worker qualifies software WebGPU and reports source provenanc
                     worker.postMessage({ type: "inspect-pixel", result: id, point });
                     samples.push({ bytes: computed.geometry.inspectionBytes, sample: (await inspected).sample });
                 }
-                return samples;
+                const artifacts = [];
+                for (const [name, artifact] of [
+                    ["photo.tif", { kind: "image", suffix: "tif", depth: "16", quality: 95 }],
+                    ["depth.png", { kind: "depth" }],
+                    ["loop.png", { kind: "wiggle", magnitude: 0.05, speed: 1, pivot: 0.5 }],
+                ]) {
+                    const delivery = wait("export", "operation-error");
+                    worker.postMessage({ type: "export", id: artifacts.length + 5, result: 2, name, artifact });
+                    const exported = await delivery;
+                    if (exported.type !== "export") throw new Error(exported.message);
+                    artifacts.push(Array.from(exported.bytes));
+                }
+                return { samples, artifacts };
             } finally {
                 worker.terminate();
             }
         })()
     `);
-    assert.equal(result[0].bytes, 2048);
-    assert.equal(result[0].sample.frame, 0);
-    assert.deepEqual(result[0].sample.position, [16, 8]);
-    assert.deepEqual(result[0].sample.transform, [[1, 0, 0], [0, 1, 0]]);
-    assert.ok(Math.abs(result[0].sample.weight - 0.5) < 0.00002);
-    assert.deepEqual(result[1], {
+    const { samples, artifacts } = result;
+    assert.equal(samples[0].bytes, 2048);
+    assert.equal(samples[0].sample.frame, 0);
+    assert.deepEqual(samples[0].sample.position, [16, 8]);
+    assert.deepEqual(samples[0].sample.transform, [[1, 0, 0], [0, 1, 0]]);
+    assert.ok(Math.abs(samples[0].sample.weight - 0.5) < 0.00002);
+    assert.deepEqual(samples[1], {
         bytes: 2048,
         sample: { frame: 1, position: [32.5, 8], weight: null, transform: [[2, 0, 0.5], [0, 1, 0]] },
     });
-    assert.equal(result[2].bytes, 2048);
-    assert.equal(result[2].sample.frame, 1);
-    assert.ok(Math.abs(result[2].sample.weight - 0.5) < 0.00002);
-    assert.deepEqual(result[3], {
+    assert.equal(samples[2].bytes, 2048);
+    assert.equal(samples[2].sample.frame, 1);
+    assert.ok(Math.abs(samples[2].sample.weight - 0.5) < 0.00002);
+    assert.deepEqual(samples[3], {
         bytes: 2048,
         sample: { frame: 2, position: [32.5, 8], weight: null, transform: [[2, 0, 0.5], [0, 1, 0]] },
     });
+    const [photo, depth, wiggle] = artifacts.map(bytes => Buffer.from(bytes));
+    const { width, height } = tiff16Contents(photo);
+    const pngHeader = [137, 80, 78, 71, 13, 10, 26, 10];
+    for (const file of [depth, wiggle]) {
+        assert.deepEqual(Array.from(file.subarray(0, 8)), pngHeader);
+        assert.equal(file.readUInt32BE(16), width);
+        assert.equal(file.readUInt32BE(20), height);
+    }
+    assert.deepEqual(Array.from(depth.subarray(24, 26)), [16, 0]); // Gray samples.
+    assert.deepEqual(Array.from(wiggle.subarray(24, 26)), [8, 6]); // RGBA frames.
+    const animation = new Map();
+    for (let offset = 8; offset + 12 <= wiggle.length;) {
+        const length = wiggle.readUInt32BE(offset);
+        const type = wiggle.toString("ascii", offset + 4, offset + 8);
+        animation.set(type, wiggle.subarray(offset + 8, offset + 8 + length));
+        offset += 12 + length;
+    }
+    assert.equal(animation.get("acTL").readUInt32BE(0), 24);
+    assert.equal(animation.get("acTL").readUInt32BE(4), 0);
 });
 
 test("the Slint workspace imports, stacks, and exports on a hardware WebGPU adapter", { timeout: 120_000 }, async (t) => {
@@ -432,7 +466,11 @@ test("the Wiggle worker renders the native-sized crop independently of WebGPU", 
 const controls = `
     window.control = name => document.querySelector('[data-slint-id="' + name + '"]');
     window.activate = async name => {
-        await until(() => control(name)?.matches(":enabled"));
+        try {
+            await until(() => control(name)?.matches(":enabled"));
+        } catch (error) {
+            throw new Error("Could not activate " + name + ": " + error.message);
+        }
         control(name).click();
     };
     window.details = name => JSON.parse(control(name)?.dataset.slintDetails || "{}");
@@ -496,7 +534,7 @@ const fixtures = `
     window.startExport = async () => {
         await activate("export.start");
         await activate("export.confirm");
-        await statusIs("Preparing export…");
+        await until(() => last("export"));
     };
 `;
 
@@ -978,10 +1016,61 @@ test("an unconfirmed or denied download leaves its retained result unsaved", { t
             await startExport();
             const request = last("export");
             reply({ type: "export", id: request.id, bytes: new Uint8Array([1, 2, 3]) });
-            await statusIs("Download requested for pancake.tif.");
+            await until(() => control("export.status")?.textContent === "Download requested for " + request.name);
             return unsaved();
         })()
     `), true);
+    assert.deepEqual(failures, []);
+});
+
+test("the export save picker constrains TIFF and rejects a mismatched destination before encoding", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t, `
+        window.showSaveFilePicker = options => {
+            window.saveOptions = options;
+            return Promise.resolve({ name: "wrong.jpg" });
+        };
+    `);
+    assert.deepEqual(await evaluate(`
+        (async () => {
+            await loadSamples();
+            await complete(await stack());
+            await activate("export.start");
+            await activate("export.confirm");
+            await until(() => window.saveOptions && (last("export") ||
+                (control("export.error")?.textContent ?? control("dialog.error")?.textContent)));
+            return [saveOptions.types?.[0]?.accept?.["image/tiff"] ?? null,
+                saveOptions.excludeAcceptAllOption ?? false, Boolean(last("export")), unsaved()];
+        })()
+    `), [[".tif", ".tiff"], true, false, true]);
+    assert.deepEqual(failures, []);
+});
+
+test("a failed write aborts the staging stream without replacing the stack status", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t, `
+        window.showSaveFilePicker = async () => ({
+            name: "writable.TIFF",
+            createWritable: async () => ({
+                write: async () => { throw new Error("Volume is full."); },
+                close: async () => { window.committed = true; },
+                abort: async () => { window.aborted = true; },
+            }),
+        });
+    `);
+    assert.deepEqual(await evaluate(`
+        (async () => {
+            await loadSamples();
+            await complete(await stack());
+            await activate("export.start");
+            await activate("export.confirm");
+            await until(() => last("export"));
+            reply({ type: "export", id: last("export").id, bytes: new Uint8Array([1, 2, 3]) });
+            await until(() => [control("export.error"), control("dialog.error")]
+                .some(node => node?.textContent.includes("Volume is full.")));
+            await activate("export.cancel");
+            await statusIs("Stack complete");
+            return [Boolean(window.aborted), Boolean(window.committed), control("stack.status")?.textContent, unsaved()];
+        })()
+    `), [true, false, "Stack complete", true]);
     assert.deepEqual(failures, []);
 });
 
@@ -1003,10 +1092,10 @@ test("export clears the unload guard only after the destination confirms a file 
             await startExport();
             const request = last("export");
             reply({ type: "export", id: request.id, bytes: new Uint8Array([1, 2, 3]) });
-            await new Promise(resolve => queueMicrotask(resolve));
+            await until(() => window.confirmWrite);
             const before = unsaved();
             confirmWrite();
-            await statusIs("Exported written.tif.");
+            await until(() => control("export.status")?.textContent === "Saved written.tif");
             return [before, unsaved(), writtenBytes];
         })()
     `), [true, false, 3]);
@@ -1027,10 +1116,253 @@ test("the export picker rejects an original file as the destination", { timeout:
             await complete(await stack());
             await activate("export.start");
             await activate("export.confirm");
-            await until(() => control("dialog.error")?.textContent.includes("original source"));
+            await until(() => control("export.error")?.textContent.includes("original source"));
             return [Boolean(last("export")), unsaved()];
         })()
     `), [false, true]);
+    assert.deepEqual(failures, []);
+});
+
+test("the export picker also protects a matching original brought in without a handle", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t, `
+        window.showSaveFilePicker = async () => ({
+            name: "source.png",
+            getFile: () => window.original,
+        });
+    `);
+    await evaluate(`
+        (async () => {
+            const data = await pixels();
+            window.original = new File([data], "source.png", { lastModified: 1000 });
+            dropFiles([original, new File([data], "second.png", { lastModified: 1000 })]);
+            await until(() => control("frames.count")?.textContent === "2 frames");
+            await complete(await stack());
+            await activate("export.start");
+            await activate("export.confirm");
+            await until(() => control("export.error")?.textContent.includes("matches an original"));
+        })()
+    `);
+    assert.equal(await evaluate('Boolean(last("export"))'), false);
+    assert.deepEqual(failures, []);
+});
+
+test("a row exports its own specialist artifact and Export all keeps the retained order", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t, `
+        window.showSaveFilePicker = async ({ suggestedName }) => ({
+            name: suggestedName,
+            createWritable: async () => ({
+                write: async () => {},
+                close: async () => {},
+            }),
+        });
+    `);
+    const labels = await evaluate(`
+        (async () => {
+            await loadSamples();
+            const first = await stack();
+            await complete(first);
+            const second = await stack();
+            await complete(second);
+            await activate("result.0.export");
+            await activate("export.artifact");
+            const depth = () => document.querySelector('[role="radio"][aria-label="Relative depth map"]');
+            await until(depth);
+            depth().click();
+            await activate("export.confirm");
+            await until(() => last("export")?.artifact.kind === "depth");
+            const request = last("export");
+            if (request.result !== first) throw new Error("The row must export the earlier result.");
+            reply({ type: "export", id: request.id, bytes: new Uint8Array([1]) });
+            await until(() => control("export.status")?.textContent.startsWith("Saved "));
+            if (!unsaved()) throw new Error("A depth file does not deliver a fused photo.");
+            await activate("export.cancel");
+            await activate("export.all");
+            for (const result of [first, second]) {
+                await activate("export.confirm");
+                await until(() => last("export")?.result === result && last("export").artifact.kind === "image");
+                reply({ type: "export", id: last("export").id, bytes: new Uint8Array([1]) });
+            }
+            await until(() => !control("export.sheet") && !unsaved());
+            return [control("result.0.receipt").textContent, control("result.1.receipt").textContent];
+        })()
+    `);
+    assert.match(labels[0], /Fused image.*Depth map/u);
+    assert.match(labels[1], /^Fused image · Saved /u);
+    assert.deepEqual(failures, []);
+});
+
+test("export and continue resumes the original New action after every retained result is saved", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t, `
+        window.savedNames = [];
+        window.showSaveFilePicker = async ({ suggestedName }) => ({
+            name: suggestedName,
+            createWritable: async () => ({
+                write: async () => {},
+                close: async () => { savedNames.push(suggestedName); },
+            }),
+        });
+    `);
+    const saved = await evaluate(`
+        (async () => {
+            await loadSamples();
+            const first = await stack();
+            await complete(first);
+            const second = await stack();
+            await complete(second);
+            await activate("workspace.new");
+            await activate("export.before-transition");
+            await until(() => control("export.queue")?.textContent === "Result 1 of 2");
+            await activate("export.confirm");
+            await until(() => last("export")?.result === first);
+            reply({ type: "export", id: last("export").id, bytes: new Uint8Array([1]) });
+            await until(() => control("export.queue")?.textContent === "Result 2 of 2");
+            if (!unsaved()) throw new Error("New must still protect the other result.");
+            await activate("export.confirm");
+            await until(() => last("export")?.result === second);
+            reply({ type: "export", id: last("export").id, bytes: new Uint8Array([2]) });
+            await until(() => last("clear") && !unsaved());
+            return savedNames;
+        })()
+    `);
+    assert.equal(saved.length, 2);
+    assert.notEqual(saved[0], saved[1]);
+    assert.deepEqual(failures, []);
+});
+
+test("export before replacement obtains the exact recent folder before the asynchronous save", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t, `
+        window.directoryPermissions = [];
+        const requestPermission = FileSystemDirectoryHandle.prototype.requestPermission;
+        FileSystemDirectoryHandle.prototype.requestPermission = function (options) {
+            directoryPermissions.push([this.name, Boolean(window.didSave)]);
+            return requestPermission.call(this, options);
+        };
+        window.showDirectoryPicker = async () => {
+            const data = await pixels();
+            const store = await navigator.storage.getDirectory();
+            const directory = await store.getDirectoryHandle("sample-folder", { create: true });
+            for (const name of ["image-01.png", "image-02.png"]) {
+                const file = await directory.getFileHandle(name, { create: true });
+                const writer = await file.createWritable();
+                await writer.write(data);
+                await writer.close();
+            }
+            return directory;
+        };
+        window.showSaveFilePicker = async ({ suggestedName }) => {
+            const store = await navigator.storage.getDirectory();
+            const file = await store.getFileHandle(suggestedName, { create: true });
+            const createWritable = file.createWritable.bind(file);
+            file.createWritable = async options => {
+                const writable = await createWritable(options);
+                const close = writable.close.bind(writable);
+                writable.close = async () => {
+                    await close();
+                    window.didSave = true;
+                };
+                return writable;
+            };
+            return file;
+        };
+    `);
+    assert.deepEqual(await evaluate(`
+        (async () => {
+            await activate("file.menu");
+            await activate("import.folder");
+            await until(() => control("frames.count")?.textContent === "2 frames");
+            await complete(await stack());
+            await activate("file.menu");
+            await activate("recent.folder.0");
+            await activate("export.before-transition");
+            await until(() => control("export.confirm"));
+            await activate("export.confirm");
+            await until(() => last("export"));
+            reply({ type: "export", id: last("export").id, bytes: new Uint8Array([1]) });
+            await until(() => last("clear"));
+            return directoryPermissions;
+        })()
+    `), [["sample-folder", false]]);
+    assert.deepEqual(failures, []);
+});
+
+test("delivering all fused images still protects unsaved Retouch edits", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t, `
+        window.showSaveFilePicker = async ({ suggestedName }) => ({
+            name: suggestedName,
+            createWritable: async () => ({
+                write: async () => {},
+                close: async () => {},
+            }),
+        });
+    `);
+    assert.deepEqual(await evaluate(`
+        (async () => {
+            await loadSamples();
+            const document = await stack();
+            await complete(document);
+            await activate("mode.retouch");
+            reply({ type: "retouch-state", document, dirty: true,
+                state: {
+                    donors: [], captures: [], donor: -1, layers: [], versions: {},
+                    brush: { diameter: 30 }, undo: true, redo: false, status: "Retouch revision",
+                    automatic_depth: true,
+                },
+                bounds: [0, 0, 192, 128], ...await samplePixels(),
+            });
+            await activate("workspace.new");
+            await activate("export.before-transition");
+            await activate("export.confirm");
+            await until(() => last("export")?.result === document);
+            reply({ type: "export", id: last("export").id, bytes: new Uint8Array([1]) });
+            await until(() => control("dialog.error")?.textContent.includes("Retouch project"));
+            return [unsaved(), Boolean(last("clear")), Boolean(control("dialog.cancel"))];
+        })()
+    `), [true, false, true]);
+    assert.deepEqual(failures, []);
+});
+
+test("a transition waits for explicit acknowledgement of an unconfirmed download", { timeout: 40_000 }, async (t) => {
+    const { evaluate, tools, failures } = await openFixture(t, 'window.showSaveFilePicker = undefined;');
+    await tools.call("Browser.setDownloadBehavior", { behavior: "deny" });
+    assert.equal(await evaluate(`
+        (async () => {
+            await loadSamples();
+            await complete(await stack());
+            await activate("workspace.new");
+            await activate("export.before-transition");
+            await activate("export.confirm");
+            await until(() => last("export"));
+            reply({ type: "export", id: last("export").id, bytes: new Uint8Array([1]) });
+            await until(() => control("export.status")?.textContent.startsWith("Download requested"));
+            if (last("clear") || !unsaved()) throw new Error("A download request cannot confirm delivery.");
+            await activate("export.acknowledge");
+            await until(() => last("clear"));
+            return unsaved();
+        })()
+    `), false);
+    assert.deepEqual(failures, []);
+});
+
+test("cancelling an export ignores the stale encoder reply and preserves the draft", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t, `
+        window.showSaveFilePicker = async () => ({
+            name: "cancelled.tif",
+            createWritable: async () => { window.writeStarted = true; },
+        });
+    `);
+    assert.deepEqual(await evaluate(`
+        (async () => {
+            await loadSamples();
+            await complete(await stack());
+            await startExport();
+            const request = last("export");
+            await activate("export.cancel");
+            await until(() => control("export.status")?.textContent === "Export cancelled.");
+            reply({ type: "export", id: request.id, bytes: new Uint8Array([1]) });
+            await Promise.resolve();
+            return [Boolean(window.writeStarted), Boolean(control("export.sheet")), unsaved()];
+        })()
+    `), [false, true, true]);
     assert.deepEqual(failures, []);
 });
 
@@ -1176,7 +1508,10 @@ test("the packaged worker preserves methods, checkpoints, crops, and precise cod
             const result = id => receive(data => data.type === "result" && data.id === id);
             const exported = async id => {
                 const request = ++serial;
-                worker.postMessage({ type: "export", id: request, result: id, extension: "tiff", depth: "16" });
+                worker.postMessage({
+                    type: "export", id: request, result: id, name: "stack.tif",
+                    artifact: { kind: "image", suffix: "tif", depth: "16", quality: 95 },
+                });
                 const data = await receive(data => data.type === "export" && data.id === request);
                 return Array.from(data.bytes);
             };

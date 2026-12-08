@@ -1,18 +1,19 @@
 //! Safe Rust types at the browser worker boundary.
 
 use std::fmt::Display;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::str::FromStr;
 
 use js_sys::{Array, Function, Promise, Uint8Array};
 use pancake::config::{BitDepth, DevicePreference, JobSettings, order_sources};
-use pancake::image_io::{ExportFormat, MAX_ENCODED_BYTES, RgbImage, decode_bytes, encode_bytes};
+use pancake::image_io::{ExportFormat, MAX_ENCODED_BYTES, RgbImage, decode_bytes};
 use pancake::job::{
     Generation, JobControl, JobSnapshot, LivePreview, StackResult, run_browser, run_browser_live,
 };
 use pancake::preview::{Quality, Raster, viewport_size};
 use pancake::registration::Bounds;
+use pancake::result_export::{self, Artifact};
 use pancake::result_view::{DepthMap, Scene, Wiggle, scene_colors};
 use pancake::runtime::{SelectedRuntime, prepare_browser_runtime};
 use serde::{Deserialize, Serialize};
@@ -205,8 +206,69 @@ pub struct BrowserImage {
     result: StackResult,
 }
 
+/// The selected artifact settings transferred from the workspace to its worker.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+enum ExportRequest {
+    /// Encode the full-precision fused pixels.
+    Image {
+        /// Canonical suffix of the selected encoder.
+        suffix: String,
+        /// Requested integer precision.
+        depth: String,
+        /// JPEG quality in percent.
+        quality: u8,
+    },
+    /// Encode the retained relative depth in result crop coordinates.
+    Depth,
+    /// Encode one complete orbit of the retained scene.
+    Wiggle {
+        /// Parallax range as a fraction of the image's long edge.
+        magnitude: f32,
+        /// Orbit speed from the workspace controls.
+        speed: f32,
+        /// Relative depth at the anchor plane.
+        pivot: f32,
+    },
+}
+
+impl ExportRequest {
+    /// Resolve the copied wire settings to the canonical encoder settings.
+    /// # Errors
+    /// Returns an unrecognized fused image format.
+    fn resolve(self) -> Result<Artifact, String> {
+        match self {
+            Self::Image {
+                suffix,
+                depth,
+                quality,
+            } => Ok(Artifact::Image {
+                format: ExportFormat::from_path(Path::new(&format!("image.{suffix}")))?,
+                depth: depth.parse::<BitDepth>()?,
+                quality,
+            }),
+            Self::Depth => Ok(Artifact::Depth),
+            Self::Wiggle {
+                magnitude,
+                speed,
+                pivot,
+            } => Ok(Artifact::Wiggle {
+                magnitude,
+                speed,
+                pivot,
+            }),
+        }
+    }
+}
+
 #[wasm_bindgen]
 impl BrowserImage {
+    /// Whether a compatible image encoder has a common profile to embed.
+    #[must_use]
+    pub fn has_embedded_profile(&self) -> bool {
+        self.result.image().icc_profile().is_some()
+    }
+
     /// Dimensions and crop placement in the original first-frame canvas.
     #[must_use]
     pub fn geometry(&self) -> String {
@@ -309,25 +371,26 @@ impl BrowserImage {
             .map_err(js_error)
     }
 
-    /// Encode the full-resolution result with the shared export settings.
+    /// Encode the selected artifact and verify the picker name against its encoder.
     ///
     /// # Errors
-    /// Returns an unsupported format or an encoding error.
-    pub fn export(&self, extension: &str, depth: &str) -> Result<Vec<u8>, JsValue> {
-        let format = match extension {
-            "tiff" => ExportFormat::Tiff,
-            "png" => ExportFormat::Png,
-            "jpg" => ExportFormat::Jpeg,
-            "exr" => ExportFormat::Exr,
-            _ => return Err(js_error("unsupported export format")),
-        };
-        let depth = depth.parse::<BitDepth>().map_err(js_error)?;
-        encode_bytes(
-            self.result.image(),
-            format,
-            depth,
-            self.result.settings().quality,
-        )
+    /// Returns an unsupported artifact, invalid destination or encoding error.
+    pub fn export(
+        &self,
+        recipe: &str,
+        destination: &str,
+        progress: &Function,
+    ) -> Result<Vec<u8>, JsValue> {
+        let request: ExportRequest = serde_json::from_str(recipe).map_err(js_error)?;
+        let artifact = request.resolve().map_err(js_error)?;
+        artifact
+            .validate_path(Path::new(destination))
+            .map_err(js_error)?;
+        result_export::encode(&self.result, artifact, |completed, total| {
+            progress
+                .call2(&JsValue::UNDEFINED, &completed.into(), &total.into())
+                .is_ok()
+        })
         .map_err(js_error)
     }
 }

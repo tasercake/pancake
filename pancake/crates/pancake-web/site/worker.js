@@ -107,8 +107,6 @@ self.addEventListener("message", ({ data }) => {
             if (active?.id === data.id) control(data.type, active);
             break;
         case "export":
-            if (!active) deliver(data);
-            break;
         case "result-preview":
             deliver(data);
             break;
@@ -266,7 +264,10 @@ async function stack({ id, files, settings, sourceIds = [] }) {
             const geometry = JSON.parse(image.geometry());
             const size = geometry.width * geometry.height * 12 + geometry.depthBytes + geometry.inspectionBytes;
             checkRetention(size);
-            sendRaster({ type: "result", id, geometry, viewport, total: files.length }, image.preview_raster(...viewport));
+            sendRaster({
+                type: "result", id, geometry, viewport, total: files.length,
+                embeddedProfile: image.has_embedded_profile(),
+            }, image.preview_raster(...viewport));
             retained.set(id, image);
             retainedFiles.set(id, files);
             captureIds.set(id, sourceIds);
@@ -370,14 +371,17 @@ function renderEffect(request) {
     }
 }
 
-function deliver({ type, id, result, extension, depth, viewport: size = viewport }) {
+function deliver({ type, id, result, artifact, name, viewport: size = viewport }) {
     try {
         const image = retained.get(result);
         if (!image) throw new Error("Select a retained result first.");
         if (type === "result-preview") {
             sendRaster({ type, id, result, viewport: size, geometry: JSON.parse(image.geometry()) }, image.preview_raster(...size));
         } else {
-            sendBytes({ type: "export", id, extension }, image.export(extension, depth));
+            const progress = (completed, total) => {
+                postMessage({ type: "export-progress", id, completed, total });
+            };
+            sendBytes({ type: "export", id }, image.export(JSON.stringify(artifact), name, progress));
         }
     } catch (error) {
         postMessage({
