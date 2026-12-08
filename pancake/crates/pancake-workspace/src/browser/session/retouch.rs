@@ -1,8 +1,7 @@
 //! Browser transport for the same Retouch workspace and project state.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use pancake::config::BitDepth;
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use slint_interpreter::{ComponentInstance, Value};
@@ -16,8 +15,22 @@ use super::Session;
 
 /// Reserved routing identifier for a portable workfile opened outside a stack.
 const PROJECT: u32 = u32::MAX;
-/// Disjoint IDs for Retouch save requests.
-const FIRST_SAVE: u32 = 1_000_000_000;
+/// Exact worker state an export draft can address.
+#[derive(Clone, Debug)]
+pub(super) struct Snapshot {
+    /// Worker-owned identifier of a retained editor.
+    pub(super) document: u32,
+    /// Displayed revision label used to identify the artifact.
+    pub(super) revision: u32,
+    /// Workfile name reported from a standalone project import.
+    pub(super) project_name: Option<String>,
+    /// Worker save-point token containing the revision and branch state.
+    pub(super) save_point: Vec<u32>,
+    /// Width and height of the uncached output.
+    pub(super) dimensions: [usize; 2],
+    /// The current selection or layer has a mask to export.
+    pub(super) has_selection: bool,
+}
 
 /// State between the Slint surface and the editor's compute worker.
 #[derive(Debug, Default)]
@@ -30,8 +43,8 @@ pub(super) struct Retouch {
     frame: usize,
     /// Unsaved document revisions reported by the worker.
     dirty: BTreeSet<u32>,
-    /// Next save identity for a native browser picker.
-    sequence: u32,
+    /// Published immutable state of every editor still retained by the worker.
+    snapshots: BTreeMap<u32, Snapshot>,
 }
 
 impl Retouch {
@@ -43,6 +56,41 @@ impl Retouch {
     /// Include edits in the browser's explicit discard confirmation.
     pub(super) fn dirty(&self) -> bool {
         !self.dirty.is_empty()
+    }
+
+    /// Freeze the active revision, or the first unsaved project in result order.
+    pub(super) fn delivery_snapshot(&self, leaving: bool) -> Option<Snapshot> {
+        let document = if leaving {
+            self.dirty.first().copied()
+        } else {
+            self.active
+        }?;
+        self.snapshots.get(&document).cloned()
+    }
+
+    /// Acknowledge a published project without declaring newer edits saved.
+    /// # Errors
+    /// Returns a browser host dispatch error.
+    pub(super) fn acknowledge_project(
+        &mut self,
+        host: &js_sys::Function,
+        snapshot: &Snapshot,
+    ) -> UiResult {
+        send(
+            host,
+            &json!({
+                "type": "retouch-saved", "document": snapshot.document, "savePoint": snapshot.save_point,
+            }),
+        )?;
+        if self
+            .snapshots
+            .get(&snapshot.document)
+            .is_some_and(|latest| latest.save_point == snapshot.save_point)
+        {
+            let _before = self.dirty.remove(&snapshot.document);
+            self.notify_unsaved(host)?;
+        }
+        Ok(())
     }
 
     /// Communicate editable-project status independently of fused deliveries.
@@ -62,6 +110,7 @@ impl Retouch {
     pub(super) fn clear(&mut self, window: &ComponentInstance) -> UiResult {
         self.active = None;
         self.dirty.clear();
+        self.snapshots.clear();
         self.standalone = false;
         window.set_property("retouch-active", false.into())?;
         window.set_property("retouch-ready", false.into())?;
@@ -161,6 +210,20 @@ enum Reply {
         state: Json,
         /// Dirty flag at this acknowledged revision.
         dirty: bool,
+        /// Exact history identifier for export labeling.
+        revision: u32,
+        /// Original filename of a standalone workfile.
+        #[serde(default, rename = "projectName")]
+        project_name: Option<String>,
+        /// Full save point echoed by successful project exports.
+        #[serde(rename = "savePoint")]
+        save_point: Vec<u32>,
+        /// Availability of a temporary selection or selected layer mask.
+        #[serde(rename = "hasSelection")]
+        has_selection: bool,
+        /// Full crop even while a viewport-detail raster is displayed.
+        #[serde(default, rename = "outputBounds")]
+        output_bounds: Option<[usize; 4]>,
         /// Whether this state successfully opened a new standalone workfile.
         #[serde(default)]
         opening: bool,
@@ -222,12 +285,29 @@ pub(super) fn receive(
             document,
             state,
             dirty,
+            revision,
+            project_name,
+            save_point,
+            has_selection,
+            output_bounds,
             opening,
             bounds,
             detailed,
             preview_width,
             preview_height,
         } => {
+            let [_, _, width, height] = output_bounds.unwrap_or(bounds);
+            let _previous = session.retouch.snapshots.insert(
+                document,
+                Snapshot {
+                    document,
+                    revision,
+                    project_name,
+                    save_point,
+                    dimensions: [width, height],
+                    has_selection,
+                },
+            );
             if dirty {
                 let _new = session.retouch.dirty.insert(document);
             } else {
@@ -422,92 +502,6 @@ pub(super) fn file(session: &mut Session, window: &ComponentInstance, args: &[Va
                 json!({ "type": "retouch-picker", "operation": "relink", "frame": frame }),
             )
         }
-        "save" => publish(session, window, "save", "pancake", "retouch.pancake", "16"),
-        "portable" => publish(
-            session,
-            window,
-            "portable",
-            "pancake",
-            "retouch-portable.pancake",
-            "16",
-        ),
-        "bundle" => publish(
-            session,
-            window,
-            "bundle",
-            "tar",
-            "retouched-patches.tar",
-            "16",
-        ),
-        "layered" => publish(
-            session,
-            window,
-            "layered",
-            "tiff",
-            "retouched-layers.tif",
-            "16",
-        ),
-        "export-mask" => publish(session, window, "export-mask", "png", "selection.png", "16"),
         _ => Err("Unsupported Retouch file action.".into()),
     }
-}
-
-/// Export the visible edited revision with the result export dialog's settings.
-///
-/// # Errors
-/// Returns invalid export settings or a dispatch error.
-pub(super) fn export(
-    session: &mut Session,
-    window: &ComponentInstance,
-    args: &[Value],
-) -> UiResult {
-    let (format, depth) = crate::presentation::export_options(args)?;
-    let name = format!("pancake-retouched.{}", format.extension);
-    publish(
-        session,
-        window,
-        "flattened",
-        &format.id,
-        &name,
-        if depth == BitDepth::Sixteen {
-            "16"
-        } else {
-            "8"
-        },
-    )
-}
-
-/// Choose the file and protect known originals using the ordinary browser picker.
-///
-/// # Errors
-/// Returns an invalid save request, missing editor, or host error.
-fn publish(
-    session: &mut Session,
-    window: &ComponentInstance,
-    operation: &str,
-    extension: &str,
-    name: &str,
-    depth: &str,
-) -> UiResult {
-    let (mime, suffixes): (_, &[_]) = match extension {
-        "tiff" | "tif" => ("image/tiff", &["tif", "tiff"]),
-        "jpg" | "jpeg" => ("image/jpeg", &["jpg", "jpeg"]),
-        "png" => ("image/png", &["png"]),
-        "exr" => ("image/x-exr", &["exr"]),
-        "tar" => ("application/x-tar", &["tar"]),
-        "pancake" => ("application/octet-stream", &["pancake"]),
-        _ => return Err("Unsupported Retouch output format.".into()),
-    };
-    let id = FIRST_SAVE
-        .checked_add(session.retouch.sequence)
-        .ok_or("Export request limit reached.")?;
-    session.retouch.sequence = session.retouch.sequence.saturating_add(1);
-    session.retouch.command(
-        window,
-        &session.host,
-        json!({
-            "type": "retouch-save-picker", "id": id, "operation": operation,
-            "extension": extension, "name": name, "depth": depth, "mime": mime, "suffixes": suffixes,
-        }),
-    )
 }

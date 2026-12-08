@@ -25,7 +25,7 @@ use crate::selection::Selection;
 
 mod jobs;
 mod retouch;
-use jobs::{DeliveryOutcome, Jobs};
+use jobs::{DeliveryOutcome, Jobs, Next};
 
 /// One accepted file. The JS adapter alone owns the browser File and its permission.
 #[derive(Clone, Debug, Deserialize)]
@@ -176,6 +176,15 @@ enum DeliveryEvent {
         /// Current stage visible beside this draft.
         message: String,
     },
+    /// Linking required captures updated the exact prepared project save point.
+    RetouchPrepared {
+        /// Document prepared by the worker for the current draft.
+        document: u32,
+        /// The editor state captured when the request began.
+        before: Vec<u32>,
+        /// The exact writable project state after linking captures.
+        after: Vec<u32>,
+    },
     /// The destination or worker settled one export request.
     Finished {
         /// Frozen export request identity.
@@ -228,6 +237,8 @@ pub(super) struct Session {
     retouch: retouch::Retouch,
     /// User confirmation before disposing of unsaved results.
     pending: Option<Transition>,
+    /// Acknowledged photo deliveries for the pending transition.
+    leave_photos_complete: bool,
     /// Recent folder permission request kept across a sequence of writes.
     prepared_recent: Option<u32>,
     /// A browser picker is replacing the entire catalog when it succeeds.
@@ -309,13 +320,8 @@ impl Session {
             s.jobs.select_effect(w, &s.host, ordinal(args.first())?)
         }),
         ("render-wiggle", |s, w, _| s.jobs.effect(w, &s.host)),
-        ("export-save", |s, w, args| {
-            if s.retouch.active() {
-                retouch::export(s, w, args)?;
-            }
-            Ok(())
-        }),
         ("delivery-open", Self::open_delivery),
+        ("delivery-open-retouch", Self::open_retouch_delivery),
         ("delivery-save", Self::save_delivery),
         ("delivery-dismiss", Self::dismiss_delivery),
         ("delivery-acknowledge", Self::acknowledge_delivery),
@@ -343,6 +349,7 @@ impl Session {
         view::appearance(window, appearance.0, appearance.1)?;
         window.set_property("browser-host", true.into())?;
         window.set_property("delivery-enabled", true.into())?;
+        window.set_property("delivery-retouch-enabled", true.into())?;
         window.set_property("device-index", 2_i32.into())?;
         window.set_property("compute-ready", false.into())?;
         text(
@@ -366,6 +373,7 @@ impl Session {
             jobs: Jobs::default(),
             retouch: retouch::Retouch::default(),
             pending: None,
+            leave_photos_complete: false,
             prepared_recent: None,
             replacing: false,
             appearance,
@@ -502,17 +510,22 @@ impl Session {
             DeliveryEvent::Status { id, message } => {
                 self.jobs.delivery_status(window, id, &message)?;
             }
+            DeliveryEvent::RetouchPrepared {
+                document,
+                before,
+                after,
+            } => {
+                self.jobs.retouch_prepared(document, &before, after);
+            }
             DeliveryEvent::Finished {
                 id,
                 outcome,
                 detail,
             } => {
-                if self
+                let next = self
                     .jobs
-                    .settle_delivery(window, &self.host, id, outcome, &detail)?
-                {
-                    self.resume_transition(window)?;
-                }
+                    .settle_delivery(window, &self.host, id, outcome, &detail)?;
+                self.continue_delivery(window, next)?;
             }
             DeliveryEvent::FolderReady { id } if self.prepared_recent == Some(id) => {
                 window.set_property("host-busy", false.into())?;
@@ -1080,6 +1093,7 @@ impl Session {
             replacing,
         ) {
             self.pending = Some(action);
+            self.leave_photos_complete = false;
             self.show_transition_prompt(window, action)
         } else {
             self.transition(window, action)
@@ -1093,6 +1107,7 @@ impl Session {
         let unsaved = self.jobs.undelivered_count();
         window.set_property("prompt-has-unsaved", (unsaved > 0).into())?;
         window.set_property("prompt-unsaved-count", i32::try_from(unsaved)?.into())?;
+        window.set_property("prompt-dirty-retouch", self.retouch.dirty().into())?;
         text(
             window,
             "prompt",
@@ -1166,11 +1181,19 @@ impl Session {
     /// Returns a Slint binding or delivery error.
     fn start_delivery_before_transition(&mut self, window: &ComponentInstance) -> UiResult {
         if self.pending.is_some() {
-            self.jobs.open_delivery_before_leave(window)?;
-            text(window, "prompt", "")?;
-            if self.jobs.undelivered_count() == 0 {
-                self.resume_transition(window)?;
+            if self.retouch.dirty() {
+                let project = self
+                    .retouch
+                    .delivery_snapshot(true)
+                    .ok_or("Wait for the Retouch revision before saving the project.")?;
+                self.jobs
+                    .open_retouch_delivery(window, project, 7_i32, true)?;
+            } else if !self.leave_photos_complete && self.jobs.undelivered_count() != 0 {
+                self.jobs.open_delivery_before_leave(window)?;
+            } else {
+                return self.resume_transition(window);
             }
+            text(window, "prompt", "")?;
         }
         Ok(())
     }
@@ -1186,6 +1209,19 @@ impl Session {
         )
         .map_err(|_| "The export target must be an integer.")?;
         self.jobs.open_delivery(window, selector)
+    }
+
+    /// Open a separate workfile or edited-output draft for the active revision.
+    /// # Errors
+    /// Returns an unavailable active editor or invalid sheet binding.
+    fn open_retouch_delivery(&mut self, window: &ComponentInstance, args: &[Value]) -> UiResult {
+        let kind = i32::try_from(ordinal(args.first())?)?;
+        let revision = self
+            .retouch
+            .delivery_snapshot(false)
+            .ok_or("Open a Retouch revision before exporting.")?;
+        self.jobs
+            .open_retouch_delivery(window, revision, kind, false)
     }
 
     /// Validate the sheet's draft without disturbing the stack's status or selection.
@@ -1214,8 +1250,29 @@ impl Session {
     /// # Errors
     /// Returns a pending transition or Slint binding error.
     fn acknowledge_delivery(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
-        if self.jobs.acknowledge_delivery(window)? {
-            self.resume_transition(window)?;
+        let next = self.jobs.acknowledge_delivery(window)?;
+        self.continue_delivery(window, next)
+    }
+
+    /// Apply the next step after the common receipt is recorded.
+    /// # Errors
+    /// Returns a Slint binding or project acknowledgment failure.
+    fn continue_delivery(&mut self, window: &ComponentInstance, next: Next) -> UiResult {
+        match next {
+            Next::Stay => {}
+            Next::Leave => {
+                self.leave_photos_complete = true;
+                self.resume_transition(window)?;
+            }
+            Next::Project {
+                snapshot,
+                continuing,
+            } => {
+                self.retouch.acknowledge_project(&self.host, &snapshot)?;
+                if continuing {
+                    self.start_delivery_before_transition(window)?;
+                }
+            }
         }
         Ok(())
     }
@@ -1224,17 +1281,11 @@ impl Session {
     /// # Errors
     /// Returns a workspace transition or Slint binding error.
     fn resume_transition(&mut self, window: &ComponentInstance) -> UiResult {
+        if self.retouch.dirty() {
+            return self.start_delivery_before_transition(window);
+        }
         if let Some(action) = self.pending.take() {
-            if self.retouch.dirty() {
-                self.pending = Some(action);
-                self.forget_prepared_folder(window)?;
-                self.show_transition_prompt(window, action)?;
-                return text(
-                    window,
-                    "error-message",
-                    "Save the Retouch project before continuing, or discard its edits.",
-                );
-            }
+            text(window, "prompt", "")?;
             if matches!(action, Transition::Recent(_))
                 && let Some(id) = self.prepared_recent.take()
             {
