@@ -2796,6 +2796,11 @@ export component Workspace inherits Window {
     in property <bool> prompt-has-unsaved;
     in property <int> prompt-unsaved-count;
     in property <bool> prompt-dirty-retouch;
+    private property <string> transition-title: root.prompt == "replace" ? SharedUi.text-replace-workspace
+        : !root.delivery-enabled ? SharedUi.text-save-workspace
+        : root.prompt == "new" ? "Start a new workspace?"
+        : root.prompt == "close-project" ? "Close this project tab?"
+        : "Close this workspace?";
     in property <bool> sponsor-available;
     in property <bool> sponsor-open;
     in-out property <bool> sponsor-opt-out;
@@ -3137,6 +3142,11 @@ export component Workspace inherits Window {
 
     changed accent-surface => { root.update-theme(); }
     changed accent-ink => { root.update-theme(); }
+
+    changed prompt => {
+        if root.prompt == "" { transition-popup.close(); }
+        else if !transition-popup.is-open { transition-popup.show(); }
+    }
 
     changed sponsor-open => {
         if root.sponsor-open { sponsor-popup.show(); }
@@ -3541,60 +3551,6 @@ export component Workspace inherits Window {
                     }
                 }
                 Rule { y: parent.height - 1px; width: parent.width; }
-            }
-            if root.prompt != "": Rectangle {
-                background: Desk.pane;
-                VerticalLayout {
-                    padding: 12px;
-                    spacing: 8px;
-                    SectionLabel {
-                        font-family: Desk.action-face;
-                        text: root.prompt == "replace" ? SharedUi.text-replace-workspace
-                            : !root.delivery-enabled ? SharedUi.text-save-workspace
-                            : root.prompt == "new" ? "Start a new workspace?"
-                            : root.prompt == "close-project" ? "Close this project tab?"
-                            : "Close this workspace?";
-                    }
-                    if root.delivery-enabled && root.prompt-unsaved-count > 0: DeskText {
-                        text: root.prompt-unsaved-count == 1 ? "One result is awaiting export."
-                            : "\{root.prompt-unsaved-count} results are awaiting export.";
-                        color: Desk.secondary;
-                        accessible-id: "export.before-transition.count";
-                    }
-                    if root.prompt-dirty-retouch: DeskText {
-                        text: "This Retouch project has unsaved edits.";
-                        color: Desk.secondary;
-                        accessible-id: "export.before-transition.retouch";
-                    }
-                    HorizontalLayout {
-                        alignment: start;
-                        spacing: 8px;
-                        ViewCommand {
-                            text: SharedUi.text-keep-working;
-                            accessible-id: "dialog.cancel";
-                            clicked => { root.cancel-transition(); }
-                        }
-                        if (root.prompt-has-unsaved || root.prompt-dirty-retouch)
-                            && (!root.running || root.delivery-enabled || root.prompt-dirty-retouch): ViewCommand {
-                            text: root.prompt-dirty-retouch ? (root.width >= 490px ? "Save and continue" : "Save project…")
-                                : root.delivery-enabled && root.width >= 490px ? "Export and continue" : SharedUi.text-export-before;
-                            primary: true;
-                            accessible-id: "export.before-transition";
-                            accessible-label: root.prompt-dirty-retouch ? "Save Retouch project and continue"
-                                : root.delivery-enabled ? "Export and continue" : self.text;
-                            clicked => { root.export-before-transition(); }
-                        }
-                        ViewCommand {
-                            text: root.prompt == "replace" ? SharedUi.text-replace : SharedUi.text-discard;
-                            primary: !root.prompt-dirty-retouch
-                                && (!root.prompt-has-unsaved || (root.running && !root.delivery-enabled));
-                            accessible-id: root.prompt == "replace"
-                                ? "dialog.replace"
-                                : root.prompt == "close" || root.prompt == "close-project" ? "dialog.discard_close" : "dialog.discard";
-                            clicked => { root.confirm-transition(); }
-                        }
-                    }
-                }
             }
             if root.context-index >= 0: HorizontalLayout {
                 alignment: start;
@@ -4913,6 +4869,104 @@ export component Workspace inherits Window {
                     primary: true;
                     accessible-id: "dialog.close";
                     clicked => { root.page = "workspace"; }
+                }
+            }
+        }
+    }
+
+    transition-popup := PopupWindow {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        forward-focus: transition-keys;
+
+        transition-keys := FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            forward-focus: keep-working;
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.cancel-transition();
+                    return accept;
+                }
+                return reject;
+            }
+
+            Rectangle {
+                background: #0008;
+                TouchArea { clicked => { root.cancel-transition(); } }
+            }
+
+            Rectangle {
+                width: min(460px, parent.width - 24px);
+                height: transition-content.preferred-height;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                background: Desk.pane;
+                border-color: Desk.boundary;
+                border-width: 1px;
+                border-radius: 4px;
+                accessible-role: groupbox;
+                accessible-id: "confirmation.dialog";
+                accessible-label: root.transition-title;
+
+                // Absorb clicks on the card's text and padding before they reach the backdrop.
+                TouchArea {}
+                transition-content := VerticalLayout {
+                    padding: root.width < 490px ? 12px : 16px;
+                    spacing: 10px;
+                    DeskText {
+                        font-family: Desk.action-face;
+                        font-size: 15px;
+                        font-weight: 600;
+                        min-height: 24px;
+                        wrap: word-wrap;
+                        text: root.transition-title;
+                        accessible-role: none;
+                    }
+                    if root.delivery-enabled && root.prompt-unsaved-count > 0: DeskText {
+                        text: root.prompt-unsaved-count == 1 ? "One result is awaiting export."
+                            : "\{root.prompt-unsaved-count} results are awaiting export.";
+                        color: Desk.secondary;
+                        wrap: word-wrap;
+                        accessible-id: "export.before-transition.count";
+                    }
+                    if root.prompt-dirty-retouch: DeskText {
+                        text: "This Retouch project has unsaved edits.";
+                        color: Desk.secondary;
+                        wrap: word-wrap;
+                        accessible-id: "export.before-transition.retouch";
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        keep-working := ViewCommand {
+                            text: SharedUi.text-keep-working;
+                            accessible-id: "dialog.cancel";
+                            clicked => { root.cancel-transition(); }
+                        }
+                        if (root.prompt-has-unsaved || root.prompt-dirty-retouch)
+                            && (!root.running || root.delivery-enabled || root.prompt-dirty-retouch): ViewCommand {
+                            text: root.prompt-dirty-retouch ? (root.width >= 490px ? "Save and continue" : "Save project…")
+                                : root.delivery-enabled && root.width >= 490px ? "Export and continue" : SharedUi.text-export-before;
+                            primary: true;
+                            accessible-id: "export.before-transition";
+                            accessible-label: root.prompt-dirty-retouch ? "Save Retouch project and continue"
+                                : root.delivery-enabled ? "Export and continue" : self.text;
+                            clicked => { root.export-before-transition(); }
+                        }
+                        ViewCommand {
+                            text: root.prompt == "replace" ? SharedUi.text-replace : SharedUi.text-discard;
+                            primary: !root.prompt-dirty-retouch
+                                && (!root.prompt-has-unsaved || (root.running && !root.delivery-enabled));
+                            accessible-id: root.prompt == "replace"
+                                ? "dialog.replace"
+                                : root.prompt == "close" || root.prompt == "close-project" ? "dialog.discard_close" : "dialog.discard";
+                            clicked => { root.confirm-transition(); }
+                        }
+                    }
                 }
             }
         }

@@ -1671,6 +1671,9 @@ fn render_wiggle(session: &mut Session, window: &ComponentInstance) -> UiResult 
 ///
 /// Returns a transition or platform shutdown error.
 fn close(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
+    if !value::<SharedString>(window, "prompt")?.is_empty() {
+        return Ok(());
+    }
     if session.projects.inactive_dirty() {
         return Err("Save the Retouch edits in the other open tabs before closing Pancake.".into());
     }

@@ -100,6 +100,37 @@ class Desktop:
         return node is not None and node.get_state_set().contains(Atspi.StateType.FOCUSED)
 
 
+def verify_close_confirmation(desktop, window):
+    role = Atspi.Role
+    file = desktop.entry("file.menu", role.PUSH_BUTTON, "File")
+
+    def open_prompt():
+        if not file.grab_focus():
+            raise RuntimeError("File should accept accessibility focus")
+        desktop.wait(lambda: desktop.focused("file.menu"), "focus on File")
+        desktop.key("Return")
+        desktop.entry("window.close", role.PUSH_BUTTON, "Close window")
+        desktop.key("Up", "Return")
+        desktop.entry("confirmation.dialog", role.PANEL, "Close this workspace?")
+        desktop.entry("dialog.cancel", role.PUSH_BUTTON, "Keep working")
+        desktop.wait(lambda: desktop.focused("dialog.cancel"), "safe focus on Keep working")
+
+    def dismissed():
+        return (not desktop.control("confirmation.dialog") and desktop.focused("file.menu")
+                and not desktop.control("window.close"))
+
+    open_prompt()
+    desktop.key("Shift+Tab")
+    desktop.wait(lambda: desktop.focused("dialog.discard_close"), "focus stays in the confirmation")
+    desktop.key("Escape")
+    desktop.wait(dismissed, "Escape to dismiss the confirmation and restore focus to File")
+
+    open_prompt()
+    subprocess.run(["xdotool", "mousemove", "--window", window, "20", "18", "click", "1"], check=True)
+    desktop.wait(dismissed, "a click over the toolbar to dismiss the confirmation without opening File")
+    desktop.entry("stack.status", role.LABEL, "Stack complete")
+
+
 def verify(pid):
     role = Atspi.Role
     desktop = Desktop(pid)
@@ -149,6 +180,7 @@ def verify(pid):
     desktop.wait(lambda: desktop.focused("stack.start"), "focus on Start stack")
     desktop.key("Return")
     desktop.entry("stack.status", role.LABEL, "Stack complete")
+    verify_close_confirmation(desktop, window)
     inspect = desktop.entry("mode.inspect-source", role.TOGGLE_BUTTON, "Inspect source")
     if not inspect.grab_focus():
         raise RuntimeError("Inspect source should accept accessibility focus")

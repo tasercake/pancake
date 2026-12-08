@@ -870,6 +870,10 @@ fn exercise_delivery(
     if workspace.get_property("prompt-unsaved-count")? != 2_i32.into() {
         return Err("Two unexported results must be reflected in the leave prompt.".into());
     }
+    drop(workspace.invoke("close-request", &[])?);
+    if workspace.get_property("prompt")? != Value::String("new".into()) {
+        return Err("A window close must leave the open workspace confirmation in place.".into());
+    }
     drop(workspace.invoke("export-before-transition", &[])?);
     if workspace.get_property("delivery-scope")? != Value::String("project".into()) {
         return Err("A dirty Retouch project must be saved before the image sequence.".into());

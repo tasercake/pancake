@@ -121,10 +121,14 @@ fails, adjust its choices and retry from the same sheet. If you replace the
 only recorded file for an earlier result, that result needs delivery again.
 
 Use **Export all…** to work through the fused images from your retained
-results. When starting over, closing, or replacing sources with unexported
-results, **Export and continue** keeps the requested transition pending while
-you deliver the remaining fused images. If a Retouch project has unsaved edits,
-**Save and continue** saves the editable work before exporting those images.
+results. When you have unsaved work, Pancake asks for confirmation before you
+start a new workspace or close a project tab or the workspace. It also asks
+before replacing the current source frames from **Recent folders**. Choose
+**Keep working**, press Escape, or click outside the dialog to cancel the action.
+
+**Export and continue** delivers the remaining fused images before carrying out
+the requested action. If a Retouch project has unsaved edits, **Save and continue**
+saves the editable work before exporting those images.
 
 ## Inspect result depth and motion
 

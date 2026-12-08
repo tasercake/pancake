@@ -1100,6 +1100,84 @@ async function pressKey(page, key, code, windowsVirtualKeyCode, modifiers = 0) {
     await page("Input.dispatchKeyEvent", { type: "keyUp", ...event });
 }
 
+test("workspace transition confirmations cover the app and safely dismiss in Chromium", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, failures } = await openFixture(t);
+    await page("Emulation.setDeviceMetricsOverride", { width: 350, height: 780, deviceScaleFactor: 1, mobile: true });
+    await evaluate(`(async () => {
+        await loadSamples();
+        await complete(await stack());
+        await until(() => id("canvas").width === 350 && control("export.start")?.matches(":enabled"));
+    })()`);
+    const bounds = name => evaluate(`control(${JSON.stringify(name)}).getBoundingClientRect().toJSON()`);
+    const click = async (x, y) => {
+        for (const type of ["mousePressed", "mouseReleased"]) {
+            await page("Input.dispatchMouseEvent", { type, button: "left", clickCount: 1, x, y });
+        }
+    };
+    const activeTab = () => evaluate('document.querySelector(\'[role="tab"][aria-selected="true"]\').dataset.slintId');
+    const tab = await activeTab();
+    const close = tab.replace(".tab.", ".close.");
+    const openClosePrompt = async () => {
+        await evaluate(`control(${JSON.stringify(close)}).focus()`);
+        await pressKey(page, "Enter", "Enter", 13);
+        await evaluate('until(() => control("dialog.cancel"))');
+    };
+    const verifyPreserved = async () => {
+        await evaluate('until(() => !control("dialog.cancel") && control("frames.count")?.textContent === "2 frames")');
+        assert.equal(await activeTab(), tab);
+        assert.equal(await evaluate('unsaved() && !control("settings.theme")'), true);
+    };
+
+    await openClosePrompt();
+    const { nodes } = await page("Accessibility.getFullAXTree");
+    assert.ok(nodes.some(node => node.role?.value === "dialog" && node.name?.value === "Close this project tab?"
+        && node.properties?.some(property => property.name === "modal" && property.value.value)),
+        "the close confirmation is exposed as a named modal dialog");
+    assert.equal(await evaluate('Boolean(control("settings.open"))'), false);
+    assert.equal(await evaluate('document.activeElement?.dataset.slintId'), "dialog.cancel");
+    const card = await bounds("confirmation.dialog");
+    assert.ok(card.left > 0 && card.top > 0 && card.right < 350 && card.bottom < 780);
+    assert.ok(Math.abs(card.left + card.right - 350) <= 1 && Math.abs(card.top + card.bottom - 780) <= 1);
+    for (const id of ["dialog.cancel", "export.before-transition", "dialog.discard_close"]) {
+        const action = await bounds(id);
+        assert.ok(card.left <= action.left && action.right <= card.right, `${id} fits inside the compact dialog`);
+    }
+    await click(card.left + 6, card.top + 6);
+    assert.equal(await evaluate('Boolean(control("dialog.cancel"))'), true, "clicking inside keeps the dialog open");
+    await evaluate('control("dialog.cancel").focus()');
+    await pressKey(page, "Tab", "Tab", 9, 8);
+    assert.equal(await evaluate('document.activeElement?.dataset.slintId'), "dialog.discard_close");
+    await pressKey(page, "Escape", "Escape", 27);
+    await verifyPreserved();
+    assert.equal(await evaluate('document.activeElement?.dataset.slintId'), close);
+
+    const settings = await bounds("settings.open");
+    await openClosePrompt();
+    assert.equal(await evaluate(`(() => {
+        let read = false;
+        const drop = new Event("drop", { bubbles: true, cancelable: true });
+        Object.defineProperty(drop, "dataTransfer", { value: {
+            types: ["Files"], files: [], get items() { read = true; return []; },
+        } });
+        id("canvas").dispatchEvent(drop);
+        return read;
+    })()`), false, "the app does not read a file drop through the modal");
+    await click(settings.left + settings.width / 2, settings.top + settings.height / 2);
+    await verifyPreserved();
+    assert.equal(await evaluate('document.activeElement?.dataset.slintId'), close);
+
+    await evaluate('activateFile("workspace.new")');
+    await evaluate('until(() => control("confirmation.dialog")?.getAttribute("aria-label") === "Start a new workspace?")');
+    await page("Emulation.setDeviceMetricsOverride", { width: 550, height: 820, deviceScaleFactor: 1, mobile: true });
+    await evaluate(`until(() => {
+        const { left, right, top, bottom } = control("confirmation.dialog").getBoundingClientRect();
+        return Math.abs(left + right - 550) <= 1 && Math.abs(top + bottom - 820) <= 1;
+    })`);
+    await evaluate('activate("dialog.cancel")');
+    await verifyPreserved();
+    assert.deepEqual(failures, []);
+});
+
 test("File opens an anchored menu that closes with File, an outside click, or Escape", { timeout: 40_000 }, async (t) => {
     const { evaluate, page, failures } = await openFixture(t);
     const bounds = name => evaluate(`control(${JSON.stringify(name)})?.getBoundingClientRect().toJSON()`);

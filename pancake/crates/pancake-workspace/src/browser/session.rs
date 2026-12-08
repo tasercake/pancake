@@ -651,6 +651,7 @@ impl Session {
         if value::<bool>(window, "running")?
             || value::<bool>(window, "host-busy")?
             || value::<bool>(window, "delivery-visible")?
+            || !value::<SharedString>(window, "prompt")?.is_empty()
         {
             return Ok(false);
         }

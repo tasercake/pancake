@@ -161,6 +161,8 @@ export function mountAccessibility(root, perform, key) {
         const priorFocus = root.contains(activeElement) ? activeElement : actionFocus;
         actionFocus = null;
         const tree = JSON.parse(snapshot);
+        // A backdrop click can move DOM focus to the canvas before the popup closes.
+        const returnFromCanvas = popup && !tree.popup && activeElement?.tagName === "CANVAS" && restore.length > 0;
         popup = tree.popup;
         attribute(root, "role", popup ? "dialog" : null);
         attribute(root, "aria-modal", popup ? true : null);
@@ -180,12 +182,12 @@ export function mountAccessibility(root, perform, key) {
             requested.focus({ preventScroll: true });
             // The returning control can arrive in a later accessibility snapshot.
             if (document.activeElement === requested) focusSerial = nextFocusSerial;
-        } else if (priorFocus && !priorFocus.isConnected) {
+        } else if (returnFromCanvas || (priorFocus && !priorFocus.isConnected)) {
             const controls = tabbable();
             const returning = controls.find(element => element.dataset.slintId
                 && element.dataset.slintId === restore.at(-1));
             if (returning) restore.pop();
-            else if (priorFocus.dataset.slintId && restore.at(-1) !== priorFocus.dataset.slintId) {
+            else if (priorFocus?.dataset.slintId && restore.at(-1) !== priorFocus.dataset.slintId) {
                 restore.push(priorFocus.dataset.slintId);
             }
             (returning || controls[0])?.focus({ preventScroll: true });
