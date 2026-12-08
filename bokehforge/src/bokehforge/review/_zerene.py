@@ -14,18 +14,20 @@ INSTALL_HINT = "Install Zerene Stacker on this computer, open it once with an ac
 
 
 def supported():
-    return platform.system() in {"Darwin", "Windows"}
+    return platform.system() in {"Darwin", "Linux", "Windows"}
 
 
 def preferences_directory():
     system = platform.system()
     if system == "Darwin":
         return Path.home() / "Library/Preferences/ZereneStacker"
+    if system == "Linux":
+        return Path.home() / ".ZereneStacker"
     if system == "Windows" and (appdata := os.environ.get("APPDATA")):
         return Path(appdata) / "ZereneStacker"
     if system == "Windows":
         raise ValueError("Run Stackroom from a Windows desktop session with APPDATA set.")
-    raise ValueError("Zerene Stacker evaluation requires Stackroom to run on macOS or Windows.")
+    raise ValueError("Zerene Stacker evaluation requires Stackroom to run on Linux, macOS, or Windows.")
 
 
 def _windows_argv(recorded):

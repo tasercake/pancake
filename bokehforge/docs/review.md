@@ -58,7 +58,7 @@ Stackroom builds Pancake Stacker with its pinned Rust toolchain and lockfile. Th
 
 Use `--pancake`, `--lapstack`, or `--openfocus` to use an existing executable. Stackroom also recognizes the repository's standard build and submodule environment paths, and looks for the `pancake-cli`, `lapstack`, and `openfocus` commands on `PATH`. A source checkout builds a current Pancake executable if the automatically discovered one cannot run Parfait. Pancake offers Parfait for focus stacks and Exposure Fusion for exposure brackets.
 
-On macOS and Windows, **Zerene Stacker** uses the licensed or trial installation on the computer running Stackroom. Sign in to the desktop on that computer, open Zerene once to record its launch settings, then quit the interactive app before starting an evaluation. Stackroom runs its local Java batch process and saves the result alongside the other stackers. The Zerene option is hidden on Linux. See the [Zerene Batch API](https://zerenesystems.com/cms/stacker/docs/batchapi).
+On Linux, macOS, and Windows, **Zerene Stacker** uses the licensed or trial installation on the computer running Stackroom. Sign in to the desktop on that computer, open Zerene once to record its launch settings, then quit the interactive app before starting an evaluation. On Linux, Stackroom reads `~/.ZereneStacker/zerenstk.launchcmd`. Stackroom runs the local Java batch process and saves the result alongside the other stackers. See the [Zerene Batch API](https://zerenesystems.com/cms/stacker/docs/batchapi).
 
 ## Configure an evaluation
 

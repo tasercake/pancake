@@ -1075,21 +1075,23 @@ def test_review_serves_bundled_fonts_and_notices():
             worker.join()
 
 
-def test_linux_rejects_zerene_and_invalid_stacker_settings(tmp_path, monkeypatch):
+def test_linux_lists_stackers_and_rejects_invalid_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(_zerene.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     root, store = tmp_path / "data", tmp_path / "review"
     write_scene(root, 0.25)
     app = open_review(root, store)
     tools = {tool["id"]: tool for tool in app.catalog_data()["stackers"]}
-    assert set(tools) == {"pancake", "lapstack", "openfocus"}
+    assert set(tools) == {"pancake", "lapstack", "openfocus", "zerene"}
+    assert not tools["zerene"]["available"]
     for stacker in ("pancake", "openfocus"):
         assert tools[stacker]["options"]["device"]["default"] == "auto"
     assert tools["lapstack"]["options"]["device"]["default"] == "cpu"
 
     form = {"scope": "scene", "scene": app.scenes[0]["id"], "stackers": ["lapstack"]}
-    for retired_or_unavailable in ("focus-stack", "shinestacker", "zerene"):
+    for retired in ("focus-stack", "shinestacker"):
         with pytest.raises(ValueError, match="supported stacker"):
-            app.start({**form, "stackers": [retired_or_unavailable]})
+            app.start({**form, "stackers": [retired]})
     with pytest.raises(ValueError, match="selected stacking programs"):
         app.start({**form, "options": {"pancake": {"device": "cpu"}}})
     with pytest.raises(ValueError, match="Invalid settings"):
@@ -1100,18 +1102,25 @@ def test_linux_rejects_zerene_and_invalid_stacker_settings(tmp_path, monkeypatch
     assert app.runs.list() == []
 
 
-@pytest.mark.parametrize("system", ["Darwin", "Windows"])
+@pytest.mark.parametrize("system", ["Darwin", "Linux", "Windows"])
 def test_zerene_uses_a_local_batch_and_normalizes_the_output(tmp_path, monkeypatch, system):
-    preferences = tmp_path / "Zerene Preferences"
-    preferences.mkdir()
-    java = preferences / ("java" if system == "Darwin" else "java.exe")
+    home = tmp_path / "User Home"
+    appdata = tmp_path / "AppData"
+    monkeypatch.setattr(_zerene.platform, "system", lambda: system)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setenv("APPDATA", str(appdata))
+    preferences = {
+        "Darwin": home / "Library/Preferences/ZereneStacker",
+        "Linux": home / ".ZereneStacker",
+        "Windows": appdata / "ZereneStacker",
+    }[system]
+    preferences.mkdir(parents=True)
+    java = preferences / ("java.exe" if system == "Windows" else "java")
     java.touch()
     launch = preferences / "zerenstk.launchcmd"
-    java_launcher = java if system == "Darwin" else java.with_name("javaw.exe")
+    java_launcher = java.with_name("javaw.exe") if system == "Windows" else java
     recorded = f'"{java_launcher}" -classpath "Local Zerene Jar" {_zerene.MAIN_CLASS} -ignored'
     launch.write_text(recorded, encoding="utf-16" if system == "Windows" else "utf-8")
-    monkeypatch.setattr(_zerene.platform, "system", lambda: system)
-    monkeypatch.setattr(_zerene, "preferences_directory", lambda: preferences)
     if system == "Windows":
         def windows_argv(text):
             assert text == recorded
