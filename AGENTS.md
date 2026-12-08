@@ -41,7 +41,9 @@ When adding a Pancake output, register it in the shared export workflow and
 specify its eligible results, name, formats, precision, metadata, and safe
 resource limits. Bind export to the exact result and use the same validation
 and encoders on desktop and browser. Test matching names and bytes, collision
-handling, cancellation, and confirmed versus requested delivery. See the
+handling, cancellation, and confirmed versus requested delivery. Keep editable
+project saves distinct from rendered delivery and preserve pending workspace
+actions across successful saves. See the
 [Pancake export feature plan](pancake/docs/export-plan.md).
 
 ## Real-time data and events

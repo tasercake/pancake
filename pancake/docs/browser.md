@@ -21,10 +21,10 @@ fewer samples than the original are shown in Fit until the full result is ready.
 3. Use **Fit**, **1:1**, or the zoom buttons to inspect the result.
    Click a thumbnail to inspect a source, or a retained result under **Results**
    to return to that stack.
-4. Click **Export**, choose a format and bit depth, then click **Continue…**.
-   Choose a destination if your browser provides a save dialog. Otherwise,
-   Pancake requests a download and keeps the result protected until you choose
-   to discard it.
+4. Open **Export** for the named result. Review the artifact, filename, and
+   effective precision, then export. If your browser offers a save picker,
+   choose the destination there. Otherwise Pancake requests a download with
+   the proposed filename.
 
 With a **Parfait** or **Depth map** result selected, **Inspect source** opens
 the same hover-driven source viewer as the desktop app. [Inspect a stack](desktop.md#inspect-result-depth-and-motion).
@@ -44,8 +44,13 @@ Use **Settings** to change the theme or accent. **Recent folders** can reopen a
 folder when the browser supports persistent directory handles and grants access.
 
 The browser build opens JPEG, PNG, TIFF, BMP, OpenEXR, NumPy arrays, and
-supported DNG and Canon CR3 files. It exports TIFF, PNG, JPEG, and OpenEXR.
-TIFF and PNG exports can use 16-bit samples.
+supported DNG and Canon CR3 files. It uses the same [export formats and result
+options](desktop.md#export-results) as the desktop workspace. A file written
+through a save picker gets a confirmed receipt after the write completes. When
+Pancake requests a download, your browser manages the location and the final
+filename. Check the browser's downloads to verify it completed. If you're
+exporting before leaving the workspace, confirm the download in Pancake after
+you have checked it.
 
 A working WebGPU adapter is required. A stack's supported resolution depends
 on the adapter's buffer limits, the chosen method, and working memory. The workspace
