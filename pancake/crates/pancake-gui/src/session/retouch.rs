@@ -157,6 +157,8 @@ struct Patch {
     original_paths: Arc<[PathBuf]>,
     /// Committed revision displayed alongside its project identity.
     revision: Revision,
+    /// Checkpoint of the editable project after a successful open or save.
+    saved: [usize; 4],
 }
 
 /// Worker-owned identity of the editable revision shown in the workspace.
@@ -632,6 +634,24 @@ impl Project {
     }
 }
 
+/// Known workfiles that contain exactly the same editable checkpoint.
+#[derive(Debug)]
+struct ProjectCopies {
+    /// Saved head, history, named versions and capture catalog version.
+    checkpoint: [usize; 4],
+    /// Confirmed paths hosting the saved state.
+    files: BTreeSet<PathBuf>,
+}
+
+impl ProjectCopies {
+    /// Report when replacement removes the final known copy of the checkpoint.
+    fn lose(&mut self, displaced: &BTreeSet<PathBuf>) -> bool {
+        let held_copy = !self.files.is_empty();
+        self.files.retain(|path| !displaced.contains(path));
+        held_copy && self.files.is_empty()
+    }
+}
+
 /// Native editor bridge. The Slint event thread owns only command routing and thumbnails.
 #[derive(Debug)]
 pub(super) struct Jobs {
@@ -655,6 +675,10 @@ pub(super) struct Jobs {
     original_paths: BTreeMap<usize, Arc<[PathBuf]>>,
     /// Committed identities retained even after a document leaves the viewport.
     revisions: BTreeMap<usize, Revision>,
+    /// Verified saved project paths keyed by their original editor document.
+    project_copies: BTreeMap<usize, ProjectCopies>,
+    /// The edited checkpoint remains in memory, but its last workfile was replaced.
+    lost_workfiles: BTreeSet<usize>,
 }
 
 impl Jobs {
@@ -690,6 +714,8 @@ impl Jobs {
             has_mask: false,
             original_paths: BTreeMap::new(),
             revisions: BTreeMap::new(),
+            project_copies: BTreeMap::new(),
+            lost_workfiles: BTreeSet::new(),
         })
     }
 
@@ -705,7 +731,12 @@ impl Jobs {
 
     /// Include unfinished retouching in the workspace's discard confirmation.
     pub(super) fn dirty(&self) -> bool {
-        !self.dirty.is_empty()
+        !self.dirty.is_empty() || !self.lost_workfiles.is_empty()
+    }
+
+    /// A document needs saving if its edits or its most recent workfile are at risk.
+    fn needs_save(&self, document: usize) -> bool {
+        self.dirty.contains(&document) || self.lost_workfiles.contains(&document)
     }
 
     /// Clear the explicit Retouch mode, retaining its current revision state.
@@ -740,6 +771,8 @@ impl Jobs {
         self.has_mask = false;
         self.original_paths.clear();
         self.revisions.clear();
+        self.project_copies.clear();
+        self.lost_workfiles.clear();
         self.standalone = false;
         self.send.send(Request {
             document: PROJECT,
@@ -808,7 +841,7 @@ impl Jobs {
         path: &Path,
     ) -> UiResult {
         let document = if matches!(operation, Operation::Open) {
-            if self.dirty.contains(&PROJECT) {
+            if self.needs_save(PROJECT) {
                 return Err("Save the open Retouch project before replacing it.".into());
             }
             window.set_property("retouch-busy", true.into())?;
@@ -871,9 +904,46 @@ impl Jobs {
         self.original_paths.values().flat_map(|paths| paths.iter())
     }
 
-    /// An editable project save was durably recorded by the owning worker.
-    pub(super) fn confirm_saved(&mut self, document: usize) {
+    /// Keep all known exact copies of the latest confirmed editable checkpoint.
+    pub(super) fn record_project_copy(
+        &mut self,
+        document: usize,
+        checkpoint: [usize; 4],
+        path: PathBuf,
+    ) {
+        let copies = self
+            .project_copies
+            .entry(document)
+            .or_insert_with(|| ProjectCopies {
+                checkpoint,
+                files: BTreeSet::new(),
+            });
+        if copies.checkpoint != checkpoint {
+            copies.checkpoint = checkpoint;
+            copies.files.clear();
+        }
+        let _added = copies.files.insert(path);
         let _stored = self.dirty.remove(&document);
+        let _recovered = self.lost_workfiles.remove(&document);
+    }
+
+    /// All currently known copies should participate in replacement detection.
+    pub(super) fn project_paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.project_copies
+            .values()
+            .flat_map(|copies| &copies.files)
+    }
+
+    /// Protect a retained project if another write replaces its last known copy.
+    pub(super) fn invalidate_project_copies(&mut self, displaced: &BTreeSet<PathBuf>) {
+        if displaced.is_empty() {
+            return;
+        }
+        for (document, copies) in &mut self.project_copies {
+            if copies.lose(displaced) {
+                let _lost = self.lost_workfiles.insert(*document);
+            }
+        }
     }
 
     /// Stop a region fusion at its next validated work boundary.
@@ -988,16 +1058,23 @@ fn apply(
             revision,
             publication: delivery,
         } => {
+            let mut checkpoint = None;
             let outcome = projects
                 .get_mut(&request.document)
                 .ok_or_else(|| "Open a Retouch document first.".to_owned())
-                .and_then(|project| project.deliver(artifact, revision, &delivery));
+                .and_then(|project| {
+                    let path = project.deliver(artifact, revision, &delivery)?;
+                    if matches!(artifact, Artifact::Project { .. }) {
+                        checkpoint = Some(project.saved);
+                    }
+                    Ok(path)
+                });
             publication = outcome
                 .as_ref()
                 .ok()
                 .and_then(|path| path.file_name())
                 .map(|name| format!("Saved {}", name.to_string_lossy()));
-            delivery.finish(outcome);
+            delivery.finish(outcome, checkpoint);
             render = false;
         }
         command => {
@@ -1047,6 +1124,7 @@ fn apply(
         },
         has_mask: project.editor.has_export_mask(),
         original_paths: Arc::clone(&project.original_paths),
+        saved: project.saved,
         recovery_error,
         publication: publication.map(|name| {
             format!(
@@ -1086,6 +1164,15 @@ pub(super) fn receive(session: &mut Session, window: &ComponentInstance, _: &[Va
         let show_open = opening && value::<bool>(window, "retouch-active")?;
         match outcome {
             Ok(patch) => {
+                if opening {
+                    let _previous_copies = session.retouch.project_copies.remove(&key);
+                    let _previous_loss = session.retouch.lost_workfiles.remove(&key);
+                    if let Some(path) = &patch.revision.workfile {
+                        session
+                            .retouch
+                            .record_project_copy(key, patch.saved, path.to_path_buf());
+                    }
+                }
                 let _previous_revision = session.retouch.revisions.insert(key, patch.revision);
                 let _previous_paths = session
                     .retouch
@@ -1178,8 +1265,15 @@ pub(super) fn focus_unsaved(session: &mut Session, window: &ComponentInstance) -
     let document = session
         .retouch
         .active
-        .filter(|index| session.retouch.dirty.contains(index))
-        .or_else(|| session.retouch.dirty.first().copied())
+        .filter(|index| session.retouch.needs_save(*index))
+        .or_else(|| {
+            session
+                .retouch
+                .dirty
+                .union(&session.retouch.lost_workfiles)
+                .next()
+                .copied()
+        })
         .ok_or("There is no dirty Retouch document.")?;
     if session.retouch.active == Some(document) {
         return Ok(document);
@@ -1291,7 +1385,7 @@ pub(super) fn file(session: &mut Session, window: &ComponentInstance, args: &[Va
         .and_then(|arg| slint::SharedString::try_from(arg.clone()).ok())
         .ok_or("Invalid file action.")?;
     if name == "recover" {
-        if session.retouch.dirty.contains(&PROJECT) {
+        if session.retouch.needs_save(PROJECT) {
             return Err("Save the open project before recovering another workspace.".into());
         }
         window.set_property("retouch-busy", true.into())?;
@@ -1399,4 +1493,30 @@ fn method(index: f32) -> Result<Method, Box<dyn std::error::Error>> {
         .ok_or("Invalid restack method.")?
         .id;
     Ok(id.parse()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BTreeSet, PathBuf, ProjectCopies};
+
+    /// Replacing a project raises the leave guard when its last exact copy disappears.
+    /// # Errors
+    /// Returns an early, missing or repeated loss notification.
+    #[test]
+    fn replacement_tracks_loss_of_the_last_project_copy() -> Result<(), &'static str> {
+        let first = PathBuf::from("saved.pancake");
+        let second = PathBuf::from("saved-copy.pancake");
+        let mut copies = ProjectCopies {
+            checkpoint: [1, 2, 0, 1],
+            files: BTreeSet::from([first.clone(), second.clone()]),
+        };
+        if copies.lose(&BTreeSet::from([first])) {
+            return Err("A second copy still preserves the editable checkpoint.");
+        }
+        let replaced = BTreeSet::from([second]);
+        if !copies.lose(&replaced) || copies.lose(&replaced) {
+            return Err("Losing the last file must be reported exactly once.");
+        }
+        Ok(())
+    }
 }

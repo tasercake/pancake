@@ -15,6 +15,7 @@ use pancake::result_export::{self, Artifact};
 use pancake::retouch::delivery::Artifact as RetouchArtifact;
 use pancake_workspace::delivery::{self, Draft};
 use pancake_workspace::presentation::{self as view, UiResult, text};
+use same_file::Handle;
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle as _, SharedString, Weak};
 use slint_interpreter::{ComponentInstance, Value};
@@ -264,6 +265,10 @@ enum Update {
 struct Written {
     /// Canonical absolute path of the completed file.
     path: PathBuf,
+    /// Earlier receipts whose names now resolve to the newly written file.
+    displaced: BTreeSet<PathBuf>,
+    /// Exact worker save point if the written file is an editable project.
+    project_checkpoint: Option<[usize; 4]>,
     /// Defaults updated from the actual output.
     defaults: Defaults,
     /// A profile failure leaves the successful output available.
@@ -804,6 +809,11 @@ fn start(
         profile: session.delivery.profile.clone(),
         defaults: session.delivery.defaults.clone(),
         sources: protected_sources(session),
+        receipts: if replace {
+            receipt_paths(session)
+        } else {
+            Vec::new()
+        },
         cancelled: Arc::clone(&cancelled),
         events: Arc::clone(&events),
     };
@@ -823,7 +833,7 @@ fn start(
                     let outcome = publication.stage(|path, progress| {
                         result_export::prepare(&stack, artifact, path, progress)
                     });
-                    publication.finish(outcome);
+                    publication.finish(outcome, None);
                 })?;
         }
         Output::Retouch(document, revision, artifact) => {
@@ -861,6 +871,45 @@ fn protected_sources(session: &Session) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Snapshot actual prior output paths before a worker publishes a replacement.
+fn receipt_paths(session: &Session) -> Vec<PathBuf> {
+    session
+        .results
+        .iter()
+        .flat_map(|result| &result.receipts.files)
+        .map(|(_, path)| path)
+        .chain(
+            session
+                .delivery
+                .editor_receipts
+                .values()
+                .flatten()
+                .map(|(_, path)| path),
+        )
+        .chain(session.retouch.project_paths())
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// Match both the path and filesystem aliases of the newly written entry.
+fn replaced_receipts(
+    receipts: impl IntoIterator<Item = PathBuf>,
+    destination: &Path,
+) -> BTreeSet<PathBuf> {
+    let written = Handle::from_path(destination).ok();
+    receipts
+        .into_iter()
+        .filter(|old| {
+            old == destination
+                || written
+                    .as_ref()
+                    .is_some_and(|id| Handle::from_path(old).ok().as_ref() == Some(id))
+        })
+        .collect()
+}
+
 /// Native atomic write used by both the image and Retouch worker threads.
 pub(super) struct Publication {
     /// Destination validation and replacement policy fixed by the sheet.
@@ -875,6 +924,8 @@ pub(super) struct Publication {
     defaults: Defaults,
     /// Sources owned by the whole workspace, in addition to each worker's originals.
     sources: Vec<PathBuf>,
+    /// Previous output paths whose receipts may need invalidating after replacement.
+    receipts: Vec<PathBuf>,
     /// Stop at an encoder boundary or before publication.
     cancelled: Arc<AtomicBool>,
     /// Latest progress or completion awaiting the Slint callback.
@@ -938,15 +989,26 @@ impl Publication {
     }
 
     /// Deliver the filesystem outcome and update defaults after a confirmed write.
-    pub(super) fn finish(mut self, result: Result<PathBuf, String>) {
+    pub(super) fn finish(
+        mut self,
+        result: Result<PathBuf, String>,
+        project_checkpoint: Option<[usize; 4]>,
+    ) {
         let outcome = result.map(|path| {
             self.defaults.folder = path.parent().map(Path::to_path_buf);
             if let Some(photo) = self.output.photo_recipe() {
                 self.defaults.photo = Some(photo);
             }
             let profile_error = self.defaults.store(&self.profile).err();
+            let displaced = if self.replace {
+                replaced_receipts(self.receipts, &path)
+            } else {
+                BTreeSet::new()
+            };
             Written {
                 path,
+                displaced,
+                project_checkpoint,
                 defaults: self.defaults,
                 profile_error,
             }
@@ -1005,11 +1067,16 @@ fn complete(
     written: Written,
 ) -> UiResult {
     for result in &mut session.results {
-        let _invalidated = result.receipts.invalidate(&written.path);
+        for path in &written.displaced {
+            let _invalidated = result.receipts.invalidate(path);
+        }
     }
     for receipts in session.delivery.editor_receipts.values_mut() {
-        receipts.retain(|(_, path)| path != &written.path);
+        receipts.retain(|(_, path)| !written.displaced.contains(path));
     }
+    session
+        .retouch
+        .invalidate_project_copies(&written.displaced);
     session.delivery.defaults = written.defaults;
     text(
         window,
@@ -1030,9 +1097,14 @@ fn complete(
         Output::Stack(index, artifact) => {
             complete_stack(session, window, index, artifact, written.path)
         }
-        Output::Retouch(document, _, artifact) => {
-            retouch::complete(session, window, document, artifact, written.path)
-        }
+        Output::Retouch(document, _, artifact) => retouch::complete(
+            session,
+            window,
+            document,
+            artifact,
+            written.path,
+            written.project_checkpoint,
+        ),
     }
 }
 

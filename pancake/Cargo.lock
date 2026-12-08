@@ -5594,6 +5594,7 @@ dependencies = [
  "pancake-ui",
  "pancake-workspace",
  "rfd",
+ "same-file",
  "serde",
  "serde_json",
  "slint",

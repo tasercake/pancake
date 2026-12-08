@@ -175,6 +175,7 @@ pub(super) fn complete(
     document: usize,
     artifact: Artifact,
     path: PathBuf,
+    project_checkpoint: Option<[usize; 4]>,
 ) -> UiResult {
     let draft = session
         .delivery
@@ -194,10 +195,12 @@ pub(super) fn complete(
         }
         _ => std::mem::discriminant(previous) != std::mem::discriminant(&artifact),
     });
-    receipts.insert(0, (artifact, path));
-    if matches!(artifact, Artifact::Project { .. }) {
-        session.retouch.confirm_saved(document);
+    if let Some(checkpoint) = project_checkpoint {
+        session
+            .retouch
+            .record_project_copy(document, checkpoint, path.clone());
     }
+    receipts.insert(0, (artifact, path));
     refresh_receipts(session, window)?;
     window.set_property("delivery-revealable", true.into())?;
     if draft.continue_transition {
