@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pancake::config::{BitDepth, DevicePreference, JobConfig, JobSettings};
-use pancake::image_io::export;
 use pancake::job::{
     Generation, JobError, JobSnapshot, JobState, Options, StackResult, StackWorker,
 };
@@ -32,6 +31,7 @@ use super::sources::{Sources, folder_files};
 use super::wiggle::WiggleFrames;
 use super::{contract, desktop_menu, sponsor};
 
+mod delivery;
 mod retouch;
 
 /// Every published view property describes the same workspace state.
@@ -66,6 +66,8 @@ struct Session {
     source_selection: Selection,
     /// User transition awaiting an explicit confirmation.
     pending: Option<Transition>,
+    /// Per-result delivery workflow and background publication.
+    delivery: delivery::State,
     /// One native file panel and state captured by its invoking action.
     file_panel: Option<FilePanel>,
     /// Real GTK popup awaiting dismissal or a selected command.
@@ -89,8 +91,8 @@ struct Session {
 struct Retained {
     /// Original complete computation.
     stack: Arc<StackResult>,
-    /// Whether the result has been written successfully.
-    saved: bool,
+    /// Last confirmed delivery of each generated artifact.
+    receipts: delivery::Receipts,
 }
 
 /// User-reversible workspace transition.
@@ -137,13 +139,8 @@ enum FileRequest {
     OpenFiles,
     /// Import accepted folder contents.
     OpenFolder,
-    /// Publish this specific retained result at the chosen precision.
-    Save {
-        /// Retained result captured when the panel opened.
-        index: usize,
-        /// Integer sample precision used by the shared encoder.
-        depth: BitDepth,
-    },
+    /// Set the destination of the current export sheet.
+    ExportFolder,
 }
 
 /// A native popup result associated with the actual selection context.
@@ -159,6 +156,15 @@ enum MenuOutcome {
 }
 
 impl Session {
+    /// Collect results whose fused image still needs a confirmed export.
+    fn unsaved_indices(&self) -> Vec<usize> {
+        self.results
+            .iter()
+            .enumerate()
+            .filter_map(|(index, result)| (!result.receipts.has_image()).then_some(index))
+            .collect()
+    }
+
     /// Render names and available result choices from actual collections.
     ///
     /// # Errors
@@ -180,10 +186,16 @@ impl Session {
         let results = self
             .results
             .iter()
-            .map(|result| {
+            .enumerate()
+            .map(|(index, result)| {
                 contract
                     .method(result.stack.settings().method)
-                    .map(|choice| SharedString::from(choice.label.as_str()))
+                    .map(|choice| {
+                        SharedString::from(pancake_workspace::delivery::result_label(
+                            &choice.label,
+                            index,
+                        ))
+                    })
             })
             .collect::<Result<Vec<_>, _>>()?;
         if self
@@ -195,7 +207,8 @@ impl Session {
             window.set_property("retry-cpu-available", false.into())?;
         }
         view::names(window, "frames", names)?;
-        view::names(window, "results", results)
+        view::names(window, "results", results)?;
+        delivery::refresh_receipts(self, window)
     }
 
     /// Commit a source and its selection, with preview pixels delivered independently.
@@ -244,6 +257,7 @@ impl Session {
         self.clear_effect();
         view::result(window, index, method, geometry)?;
         self.selected = Some(index);
+        self.delivery.recent_result = Some(index);
         Ok(())
     }
 
@@ -301,7 +315,7 @@ impl Session {
         let index = self.results.len();
         self.results.push(Retained {
             stack: Arc::new(result),
-            saved: false,
+            receipts: delivery::Receipts::default(),
         });
         self.retained_bytes = retained;
         Ok(index)
@@ -467,7 +481,8 @@ impl Session {
     fn receive_desktop_action(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
         #[cfg(target_os = "linux")]
         self.finish_menu(window)?;
-        self.finish_file_panel(window)
+        self.finish_file_panel(window)?;
+        delivery::advance(self, window)
     }
 
     /// Consume a single GTK menu dismissal outside the native event dispatch.
@@ -555,6 +570,9 @@ impl Session {
             .ok_or("File selection lost its request.")?;
         #[cfg(target_os = "linux")]
         self.pointer.restore_focus(window);
+        if matches!(dialog.request, FileRequest::ExportFolder) {
+            return delivery::folder_result(self, window, outcome);
+        }
         let paths = outcome?;
         let Some(first) = paths.first() else {
             self.pending = None;
@@ -566,7 +584,7 @@ impl Session {
                 remember_inputs(self, window, &paths)
             }
             FileRequest::OpenFolder => import_chosen_folder(self, window, first),
-            FileRequest::Save { index, depth } => publish_result(self, index, depth, first),
+            FileRequest::ExportFolder => Ok(()),
             FileRequest::Retouch {
                 operation,
                 document,
@@ -640,6 +658,7 @@ pub fn configure(
         filmstrip: Filmstrip::new(window)?,
         source_selection: Selection::new(window)?,
         pending: None,
+        delivery: delivery::State::new(profile),
         file_panel: None,
         #[cfg(target_os = "linux")]
         menu: None,
@@ -665,10 +684,6 @@ pub fn configure(
 
     let session = Rc::new(RefCell::new(session));
     let actions: &[(&str, Action)] = &[
-        ("retouch-toggle", retouch::toggle),
-        ("retouch-input", retouch::input),
-        ("retouch-file", retouch::file),
-        ("retouch-updated", retouch::receive),
         ("select-source", select_source),
         ("select-result", select_result),
         ("select-result-view", select_result_view),
@@ -684,7 +699,6 @@ pub fn configure(
         ("pause", pause),
         ("resume", resume),
         ("cancel", cancel),
-        ("export-save", save),
         ("inspect-pixel", inspect_pixel),
         ("close-request", close),
         ("preview-sponsor", preview_sponsor),
@@ -703,6 +717,8 @@ pub fn configure(
     for &(name, action) in actions {
         register(window, &session, name, action)?;
     }
+    delivery::configure(window, &session)?;
+    retouch::configure(window, &session)?;
     register_stack_updates(window, &session)?;
     register_filmstrip_events(window, &session)?;
     let wiggle_session = Rc::clone(&session);
@@ -1189,54 +1205,6 @@ fn cancel(session: &mut Session, _: &ComponentInstance, _: &[Value]) -> UiResult
     Ok(())
 }
 
-/// Encode full-precision pixels using the shared atomic exporter.
-///
-/// # Errors
-///
-/// Returns invalid format or a native panel and publication error.
-fn save(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
-    let (format, depth) = view::export_options(args)?;
-    if let Some(document) = session.retouch.document() {
-        return session.open_file_panel(
-            window,
-            Picker::Save(format!("pancake-retouched.{}", format.extension)),
-            FileRequest::RetouchExport { document, depth },
-        );
-    }
-    let index = session.selected.ok_or("No computed result is selected.")?;
-    session.open_file_panel(
-        window,
-        Picker::Save(format!("pancake.{}", format.extension)),
-        FileRequest::Save { index, depth },
-    )
-}
-
-/// Complete a former export request after a path is actually confirmed.
-///
-/// # Errors
-///
-/// Returns a missing retained result, encode, or publication error.
-fn publish_result(
-    session: &mut Session,
-    index: usize,
-    depth: BitDepth,
-    destination: &Path,
-) -> UiResult {
-    let result = session
-        .results
-        .get_mut(index)
-        .ok_or("The selected result was removed.")?;
-    export(
-        destination,
-        result.stack.image(),
-        depth,
-        result.stack.settings().quality,
-        result.stack.sources(),
-    )?;
-    result.saved = true;
-    Ok(())
-}
-
 /// Resolve one canvas pixel and decode its original only when the winning frame changes.
 /// # Errors
 /// Returns an invalid coordinate, source ordinal, or workspace binding.
@@ -1324,7 +1292,7 @@ fn select_result_view(
 ///
 /// Returns an invalid control value or a disconnected worker error.
 fn render_wiggle(session: &mut Session, window: &ComponentInstance) -> UiResult {
-    if session.wiggle.busy() {
+    if session.wiggle.busy() || session.delivery.writing() {
         return Ok(());
     }
     let Some(result) = session
@@ -1409,22 +1377,31 @@ fn cancel_transition(session: &mut Session, window: &ComponentInstance, _: &[Val
     set_prompt(window, "")
 }
 
-/// Export the first unsaved retained result before the user retries a transition.
+/// Begin exporting every unsaved fused result while preserving the transition.
 /// # Errors
-/// Returns a workspace binding or preview error.
+/// Returns a workspace binding or missing draft error.
 fn export_before_transition(
     session: &mut Session,
     window: &ComponentInstance,
     _: &[Value],
 ) -> UiResult {
-    if session.generation.is_none()
-        && let Some(index) = session.results.iter().position(|result| !result.saved)
-    {
-        session.show_result(window, index)?;
-        cancel_transition(session, window, &[])?;
-        window.set_property("page", SharedString::from("export").into())?;
+    if session.generation.is_some() || session.pending.is_none() {
+        return Ok(());
     }
-    Ok(())
+    if session.retouch.dirty() {
+        cancel_transition(session, window, &[])?;
+        return view::text(
+            window,
+            "stack-status",
+            "Save the edited project from Retouch before continuing.",
+        );
+    }
+    let indices = session.unsaved_indices();
+    if indices.is_empty() {
+        return confirm_transition(session, window, &[]);
+    }
+    delivery::begin(session, window, indices, true)?;
+    set_prompt(window, "")
 }
 
 /// Commit a transition explicitly acknowledged by the user.
@@ -1449,10 +1426,23 @@ fn transition(session: &mut Session, window: &ComponentInstance, action: Transit
     if session.generation.is_some() && !matches!(action, Transition::Close) {
         return Err("Wait for the running stack to finish or stop it first.".into());
     }
-    let unsaved = session.retouch.dirty() || session.results.iter().any(|result| !result.saved);
+    if session.delivery.writing() {
+        return view::text(
+            window,
+            "delivery-error",
+            "Finish or cancel the current export before continuing.",
+        );
+    }
+    delivery::close_sheet(session, window)?;
+    let unsaved = session
+        .results
+        .iter()
+        .filter(|result| !result.receipts.has_image())
+        .count();
+    let dirty = unsaved > 0 || session.retouch.dirty();
     if confirmation(
         !session.sources.paths().is_empty(),
-        unsaved,
+        dirty,
         matches!(action, Transition::Replace(_)),
     ) {
         let prompt = match action {
@@ -1461,7 +1451,8 @@ fn transition(session: &mut Session, window: &ComponentInstance, action: Transit
             Transition::Replace(_) => "replace",
         };
         session.pending = Some(action);
-        window.set_property("prompt-has-unsaved", unsaved.into())?;
+        window.set_property("prompt-has-unsaved", dirty.into())?;
+        window.set_property("prompt-unsaved-count", i32::try_from(unsaved)?.into())?;
         set_prompt(window, prompt)
     } else {
         apply_transition(session, window, action)
@@ -1506,6 +1497,7 @@ fn apply_transition(
     session.sources = new_sources;
     session.selected = None;
     session.results.clear();
+    session.delivery.recent_result = None;
     session.retouch.clear(window)?;
     session.clear_live_view(window)?;
     session.previews.clear();
@@ -1576,13 +1568,14 @@ fn file_menu(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> 
     let ready = Arc::clone(&selection);
     let owner = window.as_weak();
     let recent = session.history.entries().to_vec();
+    let result_count = session.results.len();
     Timer::single_shot(Duration::ZERO, move || {
         let receiver = owner.clone();
         let output = Arc::clone(&ready);
         if let Err(error) = panel::dispatch(move || {
             let completion = Arc::clone(&output);
             let window = receiver.clone();
-            if let Err(error) = desktop_menu::open_file(&recent, move |action| {
+            if let Err(error) = desktop_menu::open_file(&recent, result_count, move |action| {
                 publish_desktop_action(&window, &completion, MenuOutcome::File(action));
             }) {
                 publish_desktop_action(&receiver, &output, MenuOutcome::Failed(error));
@@ -1614,6 +1607,8 @@ fn dispatch_file_menu(
             transition(session, window, Transition::Replace(path))
         }
         Some(FileAction::ClearRecent) => clear_recent(session, window, &[]),
+        Some(FileAction::Export) => delivery::open(session, window, &[(-1_i32).into()]),
+        Some(FileAction::ExportAll) => delivery::open(session, window, &[(-2_i32).into()]),
         Some(FileAction::Close) => close(session, window, &[]),
         None => Ok(()),
     }
