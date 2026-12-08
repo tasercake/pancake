@@ -696,6 +696,7 @@ fn exercise_delivery(
             Ok(workspace.get_property("stack-status")? == Value::String("Stack complete".into()))
         })?;
     }
+    check_viewer_export_defaults(&workspace)?;
     exercise_retouch_export_routes(&workspace, receive, profile.path())?;
     click(&workspace, 1, &[])?;
     exercise_specialist_delivery(&workspace, receive, profile.path())?;
@@ -775,6 +776,33 @@ fn exercise_delivery(
         return Err("New must complete only after the last confirmed export.".into());
     }
     workspace.hide()?;
+    Ok(())
+}
+
+/// Open the toolbar sheet from each result tab and check its suggested filename.
+/// # Errors
+/// Returns an invalid workspace binding or a draft that differs from the viewer.
+fn check_viewer_export_defaults(workspace: &ComponentInstance) -> Result<(), Box<dyn Error>> {
+    drop(workspace.invoke("open-export-options", &[])?);
+    slint::platform::update_timers_and_animations();
+    let Value::String(photo_name) = workspace.get_property("delivery-name")? else {
+        return Err("The photo draft must have a suggested name.".into());
+    };
+    drop(workspace.invoke("delivery-dismiss", &[])?);
+    slint::platform::update_timers_and_animations();
+    for (mode, suffix) in [(1_i32, "-depth"), (2_i32, "-wiggle"), (0_i32, "")] {
+        drop(workspace.invoke("select-result-view", &[mode.into()])?);
+        drop(workspace.invoke("open-export-options", &[])?);
+        slint::platform::update_timers_and_animations();
+        let expected = Value::String(format!("{photo_name}{suffix}").into());
+        if workspace.get_property("delivery-kind")? != mode.into()
+            || workspace.get_property("delivery-name")? != expected
+        {
+            return Err(format!("The export draft must match viewer tab {mode}.").into());
+        }
+        drop(workspace.invoke("delivery-dismiss", &[])?);
+        slint::platform::update_timers_and_animations();
+    }
     Ok(())
 }
 
