@@ -28,7 +28,9 @@ interval of [−2.629, −0.453] px. Against OpenFocus Homography it was −0.56
 with an interval of [−1.080, 0.112] px. The sample covers eight scenes and
 the latter interval spans zero. The six observable rigid, breathing, and
 affine frames had Pancake landmark medians of 0.013–0.035 px and P95 errors of
-0.027–0.049 px.
+0.027–0.049 px. A separate pixel-grid check confirmed that all 13 computed
+crops had the largest supported area for their applied maps, with zero
+unsupported crop pixels.
 
 Pancake recovered 14 of 15 observable synthetic frames. It retained one
 occluded frame at original placement after the nearby and fixed references

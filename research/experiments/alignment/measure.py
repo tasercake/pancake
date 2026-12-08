@@ -113,8 +113,39 @@ def read_pancake(cli, files, folder, model):
     complete = subprocess.run(args, check=True, text=True, capture_output=True)
     (folder / f"pancake-{model}.json").write_text(complete.stdout)
     report = json.loads(complete.stdout)
-    return [(np.asarray(frame.get("projective_transform") or [*frame["transform"], [0., 0., 1.]]),
+    maps = [(np.asarray(frame.get("projective_transform") or [*frame["transform"], [0., 0., 1.]]),
              frame["status"]) for frame in report["frames"]]
+    crop = check_crop(report, [matrix for matrix, _ in maps])
+    (folder / f"pancake-{model}-crop.json").write_text(json.dumps(crop, indent=2) + "\n")
+    return maps
+
+
+def check_crop(report, maps):
+    """Enumerate every canvas pixel and independently find the largest shared rectangle."""
+    width, height = report["canvas"]
+    rows, cols = np.mgrid[:height, :width]
+    grid = np.array([cols.ravel(), rows.ravel(), np.ones(width * height)])
+    valid = np.ones((height, width), dtype=bool)
+    for matrix, frame in zip(maps, report["frames"], strict=True):
+        rays = matrix @ grid
+        x, y = (rays[:2] / rays[2]).reshape(2, height, width)
+        source_width, source_height = frame["size"]
+        valid &= ((x >= 0) & (x <= source_width - 1)
+                  & (y >= 0) & (y <= source_height - 1) & (rays[2].reshape(height, width) > 0))
+    # Each row of the intersected affine and projective footprints is an interval.
+    nonempty = valid.any(axis=1)
+    start = np.where(nonempty, np.argmax(valid, axis=1), width)
+    end = np.where(nonempty, width - np.argmax(valid[:, ::-1], axis=1), 0)
+    largest = 0
+    for row in range(height):
+        usable = np.maximum(0, np.minimum.accumulate(end[row:]) - np.maximum.accumulate(start[row:]))
+        largest = max(largest, int(np.max(usable * np.arange(1, height - row + 1))))
+    left, top, crop_width, crop_height = report["crop"]
+    crop_area = crop_width * crop_height
+    present = int(np.sum(valid[top:top + crop_height, left:left + crop_width]))
+    return {"maximum_supported_area": largest,
+            "retained_area_ratio": present / largest if largest else None,
+            "unsupported_crop_pixels": crop_area - present}
 
 
 def read_lapstack(cli, files, folder, dimensions, model):

@@ -377,8 +377,9 @@ impl BrowserImage {
             "frame": sample.frame, "position": sample.position, "weight": sample.weight,
             "transform": transform.linear_rows(),
         });
-        if let Some(rows) = transform.perspective_rows() {
-            value["projective_transform"] = serde_json::json!(rows);
+        if let (Some(rows), Some(fields)) = (transform.perspective_rows(), value.as_object_mut()) {
+            let _previous =
+                fields.insert("projective_transform".to_owned(), serde_json::json!(rows));
         }
         value.to_string()
     }
