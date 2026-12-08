@@ -1013,7 +1013,7 @@ impl Jobs {
 
 impl Retained {
     /// Keep known good copies even when another file is requested or replaced.
-    fn has_fused_copy(&self) -> bool {
+    pub(in crate::browser::session) fn has_fused_copy(&self) -> bool {
         self.receipts.get(&Kind::Image).is_some_and(|receipts| {
             receipts
                 .iter()

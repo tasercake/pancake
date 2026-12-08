@@ -16,7 +16,9 @@ if ! sudo timeout 120 apt-get "${apt_options[@]}" install --yes --no-install-rec
     if [[ -f /etc/apt/sources.list.d/ubuntu.sources ]]; then
         fallback_sources=$(mktemp --suffix=.sources)
         trap 'rm -f "$fallback_sources"' EXIT
-        sed -E 's#https?://([a-z0-9.-]+\.ec2|azure)\.archive\.ubuntu\.com/ubuntu#https://archive.ubuntu.com/ubuntu#g' \
+        sed -E \
+            -e 's#mirror\+file:/etc/apt/apt-mirrors\.txt#https://archive.ubuntu.com/ubuntu#g' \
+            -e 's#https?://([a-z0-9.-]+\.ec2|azure)\.archive\.ubuntu\.com/ubuntu#https://archive.ubuntu.com/ubuntu#g' \
             /etc/apt/sources.list.d/ubuntu.sources > "$fallback_sources"
         chmod a+r "$fallback_sources"
         apt_options+=(-o "Dir::Etc::sourcelist=$fallback_sources" -o Dir::Etc::sourceparts=-)

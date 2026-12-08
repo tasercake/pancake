@@ -18,7 +18,7 @@ component Rule inherits Rectangle {
 }
 
 enum Glyph {
-    none, folder, list, inspect, export, chevron, heart, warning,
+    none, folder, list, inspect, export, chevron, heart, warning, plus, close,
     hand, brush, clone, heal, eraser, restore, rectangle, lasso, tone,
 }
 
@@ -45,6 +45,8 @@ component ToolIcon inherits Rectangle {
     if root.glyph == Glyph.inspect: IconLine { stroke: root.ink; commands: Desk.icon-inspect; }
     if root.glyph == Glyph.export: IconLine { stroke: root.ink; commands: Desk.icon-export; }
     if root.glyph == Glyph.chevron: IconLine { stroke: root.ink; commands: Desk.icon-chevron; }
+    if root.glyph == Glyph.plus: IconLine { stroke: root.ink; commands: "M12 5v14M5 12h14"; }
+    if root.glyph == Glyph.close: IconLine { stroke: root.ink; commands: "M6 6l12 12M18 6 6 18"; }
     if root.glyph == Glyph.hand: IconLine {
         stroke: root.ink;
         commands: "M7 14V7a1.5 1.5 0 0 1 3 0v5-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v6c0 4-3 7-7 7h-1l-6-6a1.5 1.5 0 0 1 2-2Z";
@@ -309,6 +311,123 @@ struct FileMenuEntry {
 
 struct ProjectTab { id: int, title: string, selected: bool }
 struct QueuedStack { id: int, title: string, status: string, retry: bool, removable: bool }
+
+component ProjectTabTitle inherits ViewCommand {
+    in property <string> title;
+
+    min-width: 40px;
+    flat: true;
+    accessible-name: root.title;
+
+    DeskText {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        text: root.title;
+        overflow: elide;
+        color: root.enabled ? Desk.foreground : Desk.secondary;
+        accessible-role: none;
+    }
+}
+
+// Keep the new-tab button within reach even when the tab strip overflows.
+component ProjectTabs inherits Rectangle {
+    in property <[ProjectTab]> tabs;
+    in property <int> selected-index: -1;
+    in property <bool> enabled;
+    callback command(string, int);
+
+    private property <length> gap: 4px;
+    private property <length> add-width: 32px;
+    private property <length> tab-space: max(0px, root.width - root.add-width - root.gap);
+    private property <length> tab-width:
+        clamp((root.tab-space + root.gap) / max(1, root.tabs.length) - root.gap, 108px, 166px);
+    private property <length> stride: root.tab-width + root.gap;
+    private property <length> tabs-width: max(0px, root.stride * root.tabs.length - root.gap);
+
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+
+    function reveal-selected() {
+        if root.selected-index < 0 || strip.visible-width < root.tab-width { return; }
+        let start = root.selected-index * root.stride;
+        let end = start + root.tab-width;
+        if start < -strip.content-x {
+            strip.content-x = -start;
+        } else if end > -strip.content-x + strip.visible-width {
+            strip.content-x = strip.visible-width - end;
+        }
+    }
+    changed selected-index => { root.reveal-selected(); }
+
+    strip := ScrollView {
+        x: 0px;
+        y: 0px;
+        width: min(root.tab-space, root.tabs-width);
+        height: parent.height;
+        content-width: root.tabs-width;
+        content-height: self.visible-height;
+        horizontal-scrollbar-policy: as-needed;
+        vertical-scrollbar-policy: always-off;
+        accessible-role: tab-list;
+        accessible-label: "Stack projects";
+        changed visible-width => { root.reveal-selected(); }
+
+        for tab[index] in root.tabs: Rectangle {
+            x: index * root.stride;
+            width: root.tab-width;
+            height: 30px;
+            border-radius: 4px;
+            background: tab.selected ? Desk.field : transparent;
+
+            HorizontalLayout {
+                ProjectTabTitle {
+                    title: tab.title;
+                    horizontal-stretch: 1;
+                    accessible-id: "project.tab.\{tab.id}";
+                    accessible-role: AccessibleRole.tab;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: tab.selected;
+                    enabled: root.enabled;
+                    horizontal-step(step) => {
+                        let next = mod(max(0, root.selected-index) + step + root.tabs.length, root.tabs.length);
+                        root.command("select", root.tabs[next].id);
+                        return true;
+                    }
+                    clicked => { root.command("select", tab.id); }
+                }
+                ViewCommand {
+                    glyph: Glyph.close;
+                    flat: true;
+                    accessible-id: "project.close.\{tab.id}";
+                    accessible-name: "Close \{tab.title}";
+                    enabled: root.enabled;
+                    clicked => { root.command("close", tab.id); }
+                }
+            }
+            if tab.selected: Rectangle {
+                y: parent.height - self.height;
+                width: parent.width;
+                height: 2px;
+                background: Desk.accent;
+            }
+        }
+    }
+
+    add := ViewCommand {
+        x: strip.width + root.gap;
+        y: 0px;
+        width: root.add-width;
+        height: 30px;
+        glyph: Glyph.plus;
+        flat: true;
+        accessible-id: "project.new";
+        accessible-name: "New stack project tab";
+        enabled: root.enabled;
+        clicked => { root.command("new", 0); }
+    }
+}
 
 component FileMenuRow inherits Rectangle {
     in property <string> label;
@@ -2542,6 +2661,7 @@ export component Workspace inherits Window {
     in property <bool> projects-enabled;
     in property <bool> project-has-recipe;
     in property <[ProjectTab]> project-tabs;
+    in property <int> selected-project-tab: -1;
     in property <[QueuedStack]> queue-jobs;
     in property <[string]> project-variants;
     in property <int> queue-waiting;
@@ -2683,11 +2803,12 @@ export component Workspace inherits Window {
     private property <bool> toolbar-export-available:
         root.retouch-active && root.delivery-retouch-enabled ? root.retouch-delivery-available
         : root.retouch-active || !root.delivery-enabled ? root.legacy-export-available : root.delivery-available;
+    private property <string> import-brackets-label: "Import bracket folders…";
     private property <[FileMenuEntry]> file-entries: [
         { label: SharedUi.text-new, identifier: "workspace.new", enabled: root.actions.edit },
         { label: SharedUi.text-open-files, identifier: "file.import.files", enabled: root.actions.edit },
         { label: SharedUi.text-open-folder, identifier: "import.folder", enabled: root.actions.edit },
-        { label: "Import bracket folders…", identifier: "project.import", enabled: root.can-switch-project, hidden: !root.projects-enabled },
+        { label: root.import-brackets-label, identifier: "project.import", enabled: root.can-switch-project, hidden: !root.projects-enabled },
         { label: "Open sample frames", identifier: "import.samples", enabled: root.actions.edit, hidden: !root.browser-host },
         { label: "Recent folders", identifier: "recent.open", enabled: root.actions.edit, section: FileMenuSection.recent },
         { label: "Open stack recipe…", identifier: "recipe.open", enabled: root.actions.edit && root.frames.length >= 2 },
@@ -2907,6 +3028,11 @@ export component Workspace inherits Window {
         Menu {
             title: SharedUi.text-file;
             MenuItem {
+                title: root.import-brackets-label;
+                enabled: root.projects-enabled && root.page == "workspace" && root.can-switch-project;
+                activated => { root.file-command("project.import"); }
+            }
+            MenuItem {
                 title: "Close window";
                 shortcut: @keys(Control + W);
                 activated => { root.close-request(); }
@@ -3064,63 +3190,17 @@ export component Workspace inherits Window {
                 min-width: 0px;
                 preferred-width: 0px;
                 background: Desk.toolbar;
-                accessible-role: tab-list;
-                accessible-label: "Stack projects";
                 HorizontalLayout {
                     padding-left: 8px;
                     padding-right: 8px;
                     padding-top: 3px;
                     padding-bottom: 3px;
                     spacing: 4px;
-                    ScrollView {
-                        horizontal-scrollbar-policy: as-needed;
-                        vertical-scrollbar-policy: always-off;
-                        min-width: 1px;
-                        horizontal-stretch: 1;
-                        content-width: tabs.preferred-width;
-                        tabs := HorizontalLayout {
-                            alignment: start;
-                            spacing: 4px;
-                            for tab[index] in root.project-tabs: ViewCommand {
-                                text: tab.title;
-                                accessible-id: "project.tab.\{tab.id}";
-                                accessible-label: tab.title;
-                                accessible-role: AccessibleRole.tab;
-                                accessible-item-selectable: true;
-                                accessible-item-selected: tab.selected;
-                                checkable: true;
-                                checked: tab.selected;
-                                enabled: root.can-switch-project;
-                                horizontal-step(step) => {
-                                    let next = index + step;
-                                    if next < 0 || next >= root.project-tabs.length { return false; }
-                                    root.project-command("select", root.project-tabs[next].id);
-                                    return true;
-                                }
-                                clicked => { root.project-command("select", tab.id); }
-                            }
-                        }
-                    }
-                    ViewCommand {
-                        text: "New tab";
-                        accessible-id: "project.new";
-                        accessible-label: "New stack project tab";
+                    ProjectTabs {
+                        tabs: root.project-tabs;
+                        selected-index: root.selected-project-tab;
                         enabled: root.can-switch-project;
-                        clicked => { root.project-command("new", 0); }
-                    }
-                    ViewCommand {
-                        text: "Close";
-                        accessible-id: "project.close";
-                        accessible-label: "Close current project tab";
-                        enabled: root.can-switch-project && root.project-tabs.length > 0;
-                        clicked => { root.project-command("close", 0); }
-                    }
-                    ViewCommand {
-                        text: "Import brackets…";
-                        accessible-id: "project.import_brackets";
-                        accessible-label: "Import bracket folders as stack projects";
-                        enabled: root.can-switch-project;
-                        clicked => { root.project-command("import", 0); }
+                        command(action, id) => { root.project-command(action, id); }
                     }
                     ViewCommand {
                         text: root.queue-waiting > 0 ? "Queue (\{root.queue-waiting})" : "Queue";
