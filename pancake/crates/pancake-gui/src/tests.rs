@@ -628,7 +628,7 @@ fn set_inspection_transform(
         pancake::job::SourcePixel {
             frame,
             position: [0.0, 0.0],
-            weight: None,
+            weight: 0.5,
         },
         transform,
     )?;

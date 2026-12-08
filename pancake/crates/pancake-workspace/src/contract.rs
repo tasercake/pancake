@@ -325,6 +325,23 @@ mod tests {
 
     use pancake::config::{AlignmentMode, JobSettings, Method};
 
+    /// Both workspace frontends offer exactly the supported fusion methods.
+    /// # Errors
+    /// Returns invalid workspace metadata or an unexpected method choice.
+    #[test]
+    fn workspace_offers_parfait_and_exposure_fusion() -> Result<(), Box<dyn Error>> {
+        let workspace = super::load()?;
+        let choices = workspace
+            .methods
+            .iter()
+            .map(|choice| choice.id.as_str())
+            .collect::<Vec<_>>();
+        if choices != ["parfait", "exposure_fusion"] {
+            return Err(format!("Unexpected stack methods: {choices:?}.").into());
+        }
+        Ok(())
+    }
+
     /// The sheet displays the actual filename and effective fixed precision.
     /// # Errors
     /// Returns invalid workspace metadata or a missing delivery choice.
@@ -355,7 +372,7 @@ mod tests {
         {
             return Err("Workspace and engine default stack choices differ.".into());
         }
-        if workspace.parameters.len() != 5 {
+        if workspace.parameters.len() != 4 {
             return Err("Workspace and engine numeric settings differ.".into());
         }
         for field in &workspace.parameters {
@@ -363,7 +380,6 @@ mod tests {
             let number: fn(&mut JobSettings) -> &mut u32 = match field.id.as_str() {
                 "kernel_size" => |settings| &mut settings.kernel_size,
                 "pyramid_levels" => |settings| &mut settings.pyramid_levels,
-                "scale_factor" => |settings| &mut settings.scale_factor,
                 "slab_size" => {
                     initial.slab_size = field.default;
                     |settings| &mut settings.slab_size

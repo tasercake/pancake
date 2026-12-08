@@ -28,7 +28,7 @@ test("round-trips the comparison, lightbox and evaluation drafts", () => {
   const draft = { ...defaults, scene: "demo/leaf-1", evaluation: {
     scope: "dataset", tools: [{
       id: "pancake", selected: false, expanded: true,
-      settings: { fusion: "hybrid", device: "cpu", align: false, threshold: "1.25" },
+      settings: { method: "exposure_fusion", device: "cpu", align: false, threshold: "1.25" },
     }],
   } };
   assert.deepEqual(roundTrip(draft), draft);

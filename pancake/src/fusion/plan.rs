@@ -1,4 +1,4 @@
-//! Checked stage planning for focus fusion.
+//! Checked stack planning for focus, exposure, and registration.
 
 use std::ops::Range;
 

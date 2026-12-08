@@ -10,26 +10,22 @@ pub(super) struct Inspection {
     pub(super) records: TensorHandle,
     /// Whether the first plane contains winner indices.
     pub(super) records_sources: bool,
-    /// Whether the winner record includes a normalized weight at publication.
-    weighted: bool,
 }
 
 impl Inspection {
-    /// Allocate only the planes used by this method.
+    /// Allocate the requested winner and frame-weight planes.
     pub(super) fn new(
         client: &Client,
         area: usize,
-        weighted: bool,
         records_sources: bool,
         capture_weights: bool,
     ) -> Self {
         let planes = usize::from(records_sources)
-            .saturating_add(usize::from(records_sources && weighted))
+            .saturating_mul(2)
             .saturating_add(usize::from(capture_weights));
         Self {
             records: TensorHandle::empty(client, [area.saturating_mul(planes)], u32::cube_type()),
             records_sources,
-            weighted,
         }
     }
 
@@ -42,16 +38,14 @@ impl Inspection {
         totals: &TensorHandle,
         area: usize,
     ) -> Result<Vec<u32>, String> {
-        if self.weighted {
-            let (groups, dim) = elementwise(client, area);
-            pack_weight::launch(
-                client,
-                groups,
-                dim,
-                self.records.clone().into_arg(),
-                totals.clone().into_arg(),
-            );
-        }
+        let (groups, dim) = elementwise(client, area);
+        pack_weight::launch(
+            client,
+            groups,
+            dim,
+            self.records.clone().into_arg(),
+            totals.clone().into_arg(),
+        );
         self.read(client, area, 0, 1).await
     }
 

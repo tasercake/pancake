@@ -79,7 +79,7 @@ struct Arguments {
     /// Permit replacing existing diagnostic files.
     #[arg(long, requires = "diagnostic_outputs", help_heading = "Output")]
     replace_diagnostics: bool,
-    /// Combine with parfait (default), laplacian, hybrid, `weighted_average`, `depth_map`, or `exposure_fusion`.
+    /// Combine with parfait (default) or `exposure_fusion`.
     #[arg(long, value_name = "METHOD", help_heading = "Stack")]
     method: Option<Method>,
     /// Align inputs with a translation model unless a model is supplied.
@@ -98,7 +98,7 @@ struct Arguments {
     /// Focus measurement window size.
     #[arg(long, value_name = "PIXELS", help_heading = "Stack")]
     kernel_size: Option<u32>,
-    /// Number of levels in the focus pyramid.
+    /// Number of pyramid levels for Exposure Fusion.
     #[arg(long, value_name = "LEVELS", help_heading = "Stack")]
     pyramid_levels: Option<u32>,
     /// Registration downsampling factor.
@@ -230,9 +230,7 @@ impl Arguments {
         if self.source_attribution_output.is_some()
             && !config.settings().method.supports_source_attribution()
         {
-            return Err(
-                "Source attribution requires --method parfait or --method depth_map.".into(),
-            );
+            return Err("Source attribution requires --method parfait.".into());
         }
         let diagnostics = delivery::preflight(
             config.output(),

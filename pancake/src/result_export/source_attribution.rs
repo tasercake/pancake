@@ -1,15 +1,14 @@
 //! Exact packed source records in a portable RGB16 PNG with a UTF-8 manifest.
 //!
 //! Red is the zero-based frame index. Green is the retained Parfait weight
-//! code divided by 65535 when interpreted as a fraction, or zero for Depth
-//! map. Blue is 65535 for valid records and zero for missing records. The
+//! code divided by 65535 when interpreted as a fraction. Blue is 65535 for
+//! valid records and zero for missing records. The
 //! affine rows map full-canvas pixel centers to the indexed original, before
 //! border clamping. Add the crop origin to PNG coordinates before mapping.
 
 use std::borrow::Cow;
 use std::io::Write;
 
-use crate::config::Method;
 use crate::job::{StackResult, unpack_source_record};
 use crate::registration::{Affine, Bounds};
 
@@ -30,8 +29,6 @@ struct Attribution<'a> {
     frames: Vec<Cow<'a, str>>,
     /// Canvas-to-original transforms in matching order.
     transforms: Vec<[[f32; 3]; 2]>,
-    /// Whether the method computed a normalized original weight.
-    weighted: bool,
 }
 
 /// Stream the finished result's attribution without another full-size plane.
@@ -70,7 +67,6 @@ pub(super) fn write(
         records,
         frames,
         transforms: transforms.map(Affine::matrix).collect(),
-        weighted: result.settings().method == Method::Parfait,
     }
     .encode(sink, progress)
 }
@@ -107,7 +103,7 @@ impl Attribution<'_> {
             "crop": [self.crop.x(), self.crop.y(), self.crop.width(), self.crop.height()],
             "frames": self.frames,
             "canvas_to_original": self.transforms,
-            "weight": if self.weighted { "parfait-normalized-u16" } else { "unweighted" },
+            "weight": "parfait-normalized-u16",
         })
         .to_string()
     }
@@ -160,7 +156,7 @@ impl Attribution<'_> {
             for &record in cropped {
                 let [frame, weight] = unpack_source_record(record);
                 let pixel = if usize::from(frame) < self.frames.len() {
-                    [frame, if self.weighted { weight } else { 0 }, u16::MAX]
+                    [frame, weight, u16::MAX]
                 } else {
                     [0; 3]
                 };
@@ -206,13 +202,12 @@ mod tests {
             0,
         ];
         let transform = Affine::from_matrix([[1.0, 0.0, -2.0], [0.0, 1.0, 3.0]])?;
-        let mut attribution = Attribution {
+        let attribution = Attribution {
             canvas,
             crop,
             records: &records,
             frames: vec![Cow::Borrowed("前.png"), Cow::Borrowed("후.png")],
             transforms: vec![Affine::IDENTITY.matrix(), transform.matrix()],
-            weighted: true,
         };
         let expected = [
             [1, 0x1234, u16::MAX],
@@ -220,22 +215,15 @@ mod tests {
             [0, 0x4321, u16::MAX],
             [1, u16::MAX, u16::MAX],
         ];
-        check_png(&attribution, expected, "parfait-normalized-u16")?;
-        attribution.weighted = false;
-        check_png(
-            &attribution,
-            expected.map(|[frame, _, valid]| [frame, 0, valid]),
-            "unweighted",
-        )
+        check_png(&attribution, expected)
     }
 
-    /// Decode the raw samples and metadata to check both attribution variants.
+    /// Decode the raw samples and metadata to check the attribution format.
     /// # Errors
     /// Returns codec or contract comparison failures.
     fn check_png(
         attribution: &Attribution<'_>,
         expected: [[u16; 3]; 4],
-        weight: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut encoded = Vec::new();
         let mut updates = Vec::new();
@@ -269,7 +257,7 @@ mod tests {
                     "frames": ["前.png", "후.png"],
                     "canvas_to_original": [[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
                                            [[1.0, 0.0, -2.0], [0.0, 1.0, 3.0]]],
-                    "weight": weight,
+                    "weight": "parfait-normalized-u16",
                 })
         {
             Ok(())

@@ -110,7 +110,7 @@ def test_setup_refreshes_a_managed_pancake_build_only_if_parfait_is_missing(tmp_
     monkeypatch.setattr(setup, "_pancake", build)
 
     assert setup.prepare(override.with_options({}), log, stop, messages.append) == str(installed)
-    assert setup.prepare(managed.with_options({"method": "hybrid"}), log, stop, messages.append) == str(installed)
+    assert setup.prepare(managed.with_options({"method": "exposure_fusion"}), log, stop, messages.append) == str(installed)
     assert probes == [] and builds == []
 
     assert setup.prepare(managed.with_options({}), log, stop, messages.append) == str(installed)

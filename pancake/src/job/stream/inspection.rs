@@ -4,72 +4,14 @@ use std::collections::BTreeMap;
 
 use cubecl::num_traits::ToPrimitive as _;
 
-use crate::fusion::{FocusMethod, FocusTracking};
-
-/// The supported interpretation of a pixel in the final blend.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Mode {
-    /// Trace the exact selection through both Depth map passes.
-    DepthMap,
-    /// Combine each original's Parfait weights across both passes.
-    Parfait,
-}
-
-impl Mode {
-    /// Weight and index tracking needed while fusing originals within a slab.
-    pub(super) const fn slab_tracking(self) -> FocusTracking {
-        match self {
-            Self::DepthMap => FocusTracking::Source,
-            Self::Parfait => FocusTracking::SlabSources,
-        }
-    }
-
-    /// Reserve host tracking data and leave both active passes enough device memory.
-    ///
-    /// The number of retained weight planes is bounded by overlap, independent
-    /// of the number of slabs. A slab can share frames with both neighbors.
-    pub(super) fn reserve(
-        self,
-        area: usize,
-        kernel_size: u16,
-        fusion_bytes: usize,
-        size: usize,
-        overlap: usize,
-    ) -> Option<usize> {
-        let method = match self {
-            Self::DepthMap => FocusMethod::DepthMap,
-            Self::Parfait => FocusMethod::Parfait,
-        };
-        let result_bytes = size_of::<Winner>().saturating_add(size_of::<u32>());
-        let overhead = match self {
-            Self::DepthMap => result_bytes,
-            Self::Parfait => {
-                let shared = size.min(overlap.saturating_mul(2));
-                // Keep the incoming and outgoing shared weights in this slab
-                // and only unfinished combined weights from earlier slabs.
-                result_bytes
-                    .saturating_add(size_of::<f32>().saturating_mul(shared))
-                    .saturating_add(size_of::<f64>().saturating_mul(overlap))
-                    .saturating_add(size_of::<f64>())
-            }
-        };
-        let extra = area.checked_mul(overhead)?;
-        let available = fusion_bytes.checked_sub(extra)?.checked_div(2)?;
-        for tracking in [self.slab_tracking(), FocusTracking::SlabMerge] {
-            method
-                .check_budget(area, kernel_size, available, tracking)
-                .ok()?;
-        }
-        Some(available)
-    }
-}
+use crate::fusion::{FocusTracking, ParfaitAccumulator};
 
 /// A pixel's current winner and its score before final normalization.
 #[derive(Clone, Copy)]
 struct Winner {
     /// Original index in the whole bracket.
     frame: u32,
-    /// Final-pass Depth map score or effective, unnormalized Parfait weight.
+    /// Effective, unnormalized Parfait weight.
     weight: f64,
 }
 
@@ -126,6 +68,32 @@ pub(super) struct Inspection {
 }
 
 impl Inspection {
+    /// Reserve host tracking data and leave both active passes enough device memory.
+    ///
+    /// The number of retained weight planes is bounded by overlap, independent
+    /// of the number of slabs. A slab can share frames with both neighbors.
+    pub(super) fn reserve(
+        area: usize,
+        kernel_size: u16,
+        fusion_bytes: usize,
+        size: usize,
+        overlap: usize,
+    ) -> Option<usize> {
+        let shared = size.min(overlap.saturating_mul(2));
+        // Keep shared weights in this slab and unfinished sums from earlier slabs.
+        let overhead = size_of::<Winner>()
+            .saturating_add(size_of::<u32>())
+            .saturating_add(size_of::<f32>().saturating_mul(shared))
+            .saturating_add(size_of::<f64>().saturating_mul(overlap))
+            .saturating_add(size_of::<f64>());
+        let extra = area.checked_mul(overhead)?;
+        let available = fusion_bytes.checked_sub(extra)?.checked_div(2)?;
+        for tracking in [FocusTracking::SlabSources, FocusTracking::SlabMerge] {
+            ParfaitAccumulator::check_budget(area, kernel_size, available, tracking).ok()?;
+        }
+        Some(available)
+    }
+
     /// Allocate a winner per pixel before starting fusion.
     ///
     /// # Errors
@@ -143,34 +111,6 @@ impl Inspection {
         })
     }
 
-    /// Keep the original picked by the slab selected in the outer Depth map pass.
-    ///
-    /// # Errors
-    /// Returns mismatched source or weight planes, or an invalid original index.
-    pub(super) fn depth_slab(
-        &mut self,
-        start: usize,
-        sources: &[u32],
-        scores: &[f32],
-    ) -> Result<(), String> {
-        if sources.len() != self.best.len() || scores.len() != self.best.len() {
-            return Err("Depth map inspection does not match the canvas.".to_owned());
-        }
-        let start = u32::try_from(start).map_err(|error| error.to_string())?;
-        for ((best, &source), &score) in self.best.iter_mut().zip(sources).zip(scores) {
-            let weight = f64::from(score);
-            // Match the outer kernel's first input and strict comparison,
-            // including infinite or NaN focus scores from extended RGB.
-            if best.frame == u32::MAX || weight > best.weight {
-                let frame = start
-                    .checked_add(source)
-                    .ok_or("Invalid slab original index.")?;
-                *best = Winner { frame, weight };
-            }
-        }
-        Ok(())
-    }
-
     /// Compose Parfait weights using the original device weights and the slab's
     /// own normalization. For originals appearing once, the slab leader
     /// suffices. A frame that ties or beats a single-slab original inside its
@@ -178,7 +118,7 @@ impl Inspection {
     ///
     /// # Errors
     /// Returns a malformed plane, invalid frame index or allocation failure.
-    pub(super) fn parfait_slab(
+    pub(super) fn add_slab(
         &mut self,
         slab: SlabWeights,
         winners: &[u32],
@@ -257,13 +197,10 @@ impl Inspection {
     ///
     /// # Errors
     /// Returns unfinished overlap, invalid scores or unaddressable indices.
-    pub(super) fn finish(self, totals: Option<&[f32]>) -> Result<Vec<u32>, String> {
+    pub(super) fn finish(self, totals: &[f32]) -> Result<Vec<u32>, String> {
         if !self.pending.is_empty() {
             return Err("Unfinished overlap in the source map.".to_owned());
         }
-        let Some(totals) = totals else {
-            return Ok(self.best.into_iter().map(|winner| winner.frame).collect());
-        };
         if totals.len() != self.best.len() {
             return Err("Final Parfait weights do not match the canvas.".to_owned());
         }
@@ -301,7 +238,7 @@ mod tests {
     use std::cmp::Reverse;
 
     use super::{Inspection, SlabWeights};
-    use crate::fusion::advanced::slab_ranges;
+    use crate::fusion::slab_ranges;
 
     /// The largest final contribution can come from a frame that led neither slab.
     ///
@@ -312,11 +249,11 @@ mod tests {
         let mut inspection = Inspection::new(1)?;
         let mut left = SlabWeights::new(0, 0, 1);
         left.record(1, vec![0.45]);
-        inspection.parfait_slab(left, &[0, 0.55_f32.to_bits()], &[1.0], &[3.0])?;
+        inspection.add_slab(left, &[0, 0.55_f32.to_bits()], &[1.0], &[3.0])?;
         let mut right = SlabWeights::new(1, 2, 3);
         right.record(1, vec![0.60]);
-        inspection.parfait_slab(right, &[1, 0.90_f32.to_bits()], &[1.5], &[2.0])?;
-        let packed = inspection.finish(Some(&[5.0]))?;
+        inspection.add_slab(right, &[1, 0.90_f32.to_bits()], &[1.5], &[2.0])?;
+        let packed = inspection.finish(&[5.0])?;
         let [code] = packed.as_slice() else {
             return Err("The source map must contain one pixel.".to_owned());
         };
@@ -378,7 +315,7 @@ mod tests {
                 .max_by_key(|&(frame, weight)| (weight, Reverse(frame)))
                 .ok_or("Empty slab.")?;
             let total = weights.into_iter().sum::<u16>();
-            inspection.parfait_slab(
+            inspection.add_slab(
                 slab,
                 &[
                     u32::try_from(winner).map_err(|error| error.to_string())?,
@@ -402,7 +339,7 @@ mod tests {
             .ok_or("The fixture has zero total weight.")?;
         let frame = u32::try_from(frame).map_err(|error| error.to_string())?;
         let total = u16::try_from(total).map_err(|error| error.to_string())?;
-        if inspection.finish(Some(&[f32::from(total)]))? != [frame | (encoded << u16::BITS)] {
+        if inspection.finish(&[f32::from(total)])? != [frame | (encoded << u16::BITS)] {
             return Err(format!(
                 "Attribution mismatch for {count} frames, slab size {size}, overlap {overlap}."
             ));

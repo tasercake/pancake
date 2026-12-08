@@ -26,19 +26,17 @@ pancake-cli --input near.tif far.tif --output stacked.tif --bit-depth 16 --depth
 
 - `--depth-output` writes a 16-bit grayscale PNG at the cropped result size. White represents the first focus plane and black represents the last. The values describe relative focus depth.
 - `--wiggle-output` writes a looping 8-bit animated PNG at the result size, up to 8,388,608 pixels per frame. Use either `.apng` or `.png` for its filename. Set `--wiggle-magnitude` as a percentage of the long edge, `--wiggle-speed` in turns per second, and `--wiggle-pivot` as a percentage of the depth range. Their defaults are 3, 1, and 50.
-- `--source-attribution-output` writes an RGB16 data PNG. Red is the zero-based frame index. Divide green by 65,535 for the Parfait contribution weight. Blue is 65,535 for a valid record and zero if unavailable. The embedded manifest gives the ordered original filenames, crop, and registration transforms. This output requires Parfait or Depth map and enough memory to retain the records.
+- `--source-attribution-output` writes an RGB16 data PNG. Red is the zero-based frame index. Divide green by 65,535 for the Parfait contribution weight. Blue is 65,535 for a valid record and zero if unavailable. The embedded manifest gives the ordered original filenames, crop, and registration transforms. This output requires Parfait and enough memory to retain the records.
 - Omit `--output` to save only the requested diagnostic files. Use distinct paths in existing folders. Existing diagnostic files are protected by default. Pass `--replace-diagnostics` to opt in to replacement. Each file commits independently, so earlier files remain available if a later write fails.
 
 The CLI writes each completed diagnostic path to standard error so progress output on standard output stays machine-readable.
 
 ## Choose settings
 
-- Parfait is the default for focus stacks. Use `--method hybrid` to select the previous default.
-- Use `--kernel-size` to adjust Parfait’s focus neighborhood. `--pyramid-levels` applies to the pyramid-based methods.
-
+- Parfait is the default for focus stacks. Use `--kernel-size` to adjust its focus neighborhood.
+- Use `--method exposure_fusion` for an exposure bracket shot at the same focus distance. Use `--pyramid-levels` to set the number of pyramid levels.
 - Add `--align --auto-crop` to align shifts between frames and crop to the usable area.
 - Add `--alignment-mode breathing` to account for changes in scale as focus moves.
-- Use `--method exposure_fusion` for one exposure bracket shot at the same focus distance.
 - Run `pancake-cli --help` for the full list of methods, alignment modes, device choices, and output options.
 
 ## Render a retouch project

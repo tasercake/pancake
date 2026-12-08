@@ -17,17 +17,9 @@ mod tests;
 /// The algorithm that combines an ordered series of input frames.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Method {
-    /// Laplacian pyramid fusion.
-    Laplacian,
     /// Coherent focus evidence with whole-pixel RGB composition.
     #[default]
     Parfait,
-    /// Weighted fusion refined by Laplacian detail.
-    Hybrid,
-    /// Per-pixel focus-weighted average.
-    WeightedAverage,
-    /// Focus selection regularized by depth.
-    DepthMap,
     /// Exposure fusion of a bracketed sequence.
     ExposureFusion,
 }
@@ -38,7 +30,7 @@ impl Method {
     /// Retention also depends on the job's inspection option and resource budget.
     #[must_use]
     pub const fn supports_source_attribution(self) -> bool {
-        matches!(self, Self::Parfait | Self::DepthMap)
+        matches!(self, Self::Parfait)
     }
 }
 
@@ -48,14 +40,8 @@ impl FromStr for Method {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "parfait" => Ok(Self::Parfait),
-            "laplacian" => Ok(Self::Laplacian),
-            "hybrid" => Ok(Self::Hybrid),
-            "weighted_average" => Ok(Self::WeightedAverage),
-            "depth_map" => Ok(Self::DepthMap),
             "exposure_fusion" => Ok(Self::ExposureFusion),
-            _ => Err(
-                "expected parfait, laplacian, hybrid, weighted_average, depth_map, or exposure_fusion",
-            ),
+            _ => Err("expected parfait or exposure_fusion"),
         }
     }
 }
@@ -184,7 +170,7 @@ pub struct JobSettings {
     pub alignment_reference: AlignmentReference,
     /// Focus measurement window diameter in pixels.
     pub kernel_size: u32,
-    /// Number of pyramid levels requested.
+    /// Number of pyramid levels requested for exposure fusion.
     pub pyramid_levels: u32,
     /// Registration downsampling factor.
     pub scale_factor: u32,

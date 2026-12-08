@@ -292,16 +292,17 @@ test("the packaged worker qualifies software WebGPU, reports provenance, and exp
                     return new File([await canvas.convertToBlob()], name, { type: "image/png" });
                 };
                 const first = await frame("first.png", false);
+                const textured = await frame("textured.png", true);
+                const last = await frame("last.png", false);
                 const point = [16, 8];
                 const samples = [];
-                for (const [id, method, slabbed] of [
-                    [1, "parfait", false], [2, "depth_map", false],
-                    [3, "parfait", true], [4, "depth_map", true],
+                for (const [id, settings, files] of [
+                    [1, { method: "parfait" }, [first, last]],
+                    [2, { method: "parfait" }, [first, textured]],
+                    [3, { method: "parfait", slab_size: 2, slab_overlap: 1 },
+                        [first, await frame("middle.png", false), last]],
+                    [4, { method: "exposure_fusion" }, [first, textured]],
                 ]) {
-                    const files = [first];
-                    if (slabbed) files.push(await frame("middle.png", false));
-                    files.push(await frame("last.png", method === "depth_map"));
-                    const settings = slabbed ? { method, slab_size: 2, slab_overlap: 1 } : { method };
                     const result = wait("result", "stack-error");
                     worker.postMessage({ type: "stack", id, settings, files });
                     const computed = await result;
@@ -335,17 +336,15 @@ test("the packaged worker qualifies software WebGPU, reports provenance, and exp
     assert.deepEqual(samples[0].sample.position, [16, 8]);
     assert.deepEqual(samples[0].sample.transform, [[1, 0, 0], [0, 1, 0]]);
     assert.ok(Math.abs(samples[0].sample.weight - 0.5) < 0.00002);
-    assert.deepEqual(samples[1], {
-        bytes: 2048,
-        sample: { frame: 1, position: [32.5, 8], weight: null, transform: [[2, 0, 0.5], [0, 1, 0]] },
-    });
+    assert.equal(samples[1].bytes, 2048);
+    assert.equal(samples[1].sample.frame, 1);
+    assert.deepEqual(samples[1].sample.position, [32.5, 8]);
+    assert.deepEqual(samples[1].sample.transform, [[2, 0, 0.5], [0, 1, 0]]);
+    assert.ok(samples[1].sample.weight > 0.5);
     assert.equal(samples[2].bytes, 2048);
     assert.equal(samples[2].sample.frame, 1);
     assert.ok(Math.abs(samples[2].sample.weight - 0.5) < 0.00002);
-    assert.deepEqual(samples[3], {
-        bytes: 2048,
-        sample: { frame: 2, position: [32.5, 8], weight: null, transform: [[2, 0, 0.5], [0, 1, 0]] },
-    });
+    assert.deepEqual(samples[3], { bytes: 0, sample: null });
     const [photo, depth, wiggle, attribution] = artifacts.map(bytes => Buffer.from(bytes));
     const { width, height } = tiff16Contents(photo);
     const pngHeader = [137, 80, 78, 71, 13, 10, 26, 10];
@@ -1967,11 +1966,7 @@ test("the packaged worker preserves methods, checkpoints, crops, and precise cod
                 const files = await Promise.all(["focus-far.png", "focus-near.png"].map(png));
                 const baseline = await result(begin(files, "parfait"));
                 const raster = await exported(baseline.id);
-                const methods = [];
-                for (const method of ["laplacian", "hybrid", "weighted_average", "depth_map", "exposure_fusion"]) {
-                    const output = await result(begin(files, method, method === "hybrid" ? "translation" : "off"));
-                    methods.push(output.geometry.width > 0);
-                }
+                const exposure = await result(begin(files, "exposure_fusion", "translation"));
                 const diagnostics = [];
                 for (const mode of ["depth", "wiggle"]) {
                     const id = ++serial;
@@ -2007,7 +2002,7 @@ test("the packaged worker preserves methods, checkpoints, crops, and precise cod
                 const tiled = await result(begin([tiffA, tiffB], "parfait"));
                 const tiledRaster = await exported(tiled.id);
                 const developed = await result(begin([rawA, rawB], "parfait"));
-                return { raster, methods, diagnostics, live, tiledRaster, developed: developed.geometry,
+                return { raster, exposure: exposure.geometry, diagnostics, live, tiledRaster, developed: developed.geometry,
                     uncropped: uncropped.geometry, cropped: cropped.geometry };
             } finally {
                 worker.terminate();
@@ -2015,7 +2010,8 @@ test("the packaged worker preserves methods, checkpoints, crops, and precise cod
         })()
     `);
     const raster = tiff16Contents(Buffer.from(report.raster));
-    assert.deepEqual(report.methods, [true, true, true, true, true]);
+    assert.equal(report.exposure.width, raster.width);
+    assert.equal(report.exposure.height, raster.height);
     assert.ok(report.live);
     assert.ok(report.diagnostics[0][2] > 80, "near and far focus have distinct depth estimates");
     assert.deepEqual(report.diagnostics[1].slice(0, 2), [raster.width, raster.height]);
@@ -2105,14 +2101,17 @@ test("the Retouch worker paints, undoes, saves and reopens the same revision", {
                 };
                 const files = [await frame("near.png", "#000000"), await frame("far.png", "#ffffff")];
                 const bounds = { document: 7, result: 7, viewport: [32, 32] };
-                await request({ type: "stack", id: 7, settings: { method: "depth_map" }, files }, "result");
+                await request({ type: "stack", id: 7, settings: { method: "parfait" }, files }, "result");
                 const started = await request({ type: "retouch-start", ...bounds }, "retouch-state");
-                const frameIndex = started.bytes[0] === 0 ? 1 : 0;
                 const edit = (action, text, numbers = [16, 16, 1]) =>
                     ({ type: "retouch-input", ...bounds, input: { action, text, numbers } });
                 const draft = await request(edit("down", ""), "retouch-state");
                 if (draft.state.revision !== 0) throw new Error("A draft published a revision.");
                 const painted = await request(edit("up", ""), "retouch-state");
+                const frameIndex = files.findIndex(file => painted.state.donors.includes(file.name));
+                if (frameIndex < 0 || painted.state.donors.length !== 2) {
+                    throw new Error("The brush should admit one original from the Parfait stack.");
+                }
                 const undone = await request(edit("history", "undo"), "retouch-state");
                 const redone = await request(edit("history", "redo"), "retouch-state");
                 const deliver = (artifact, name, savePoint, id, target = bounds) =>
@@ -2146,6 +2145,14 @@ test("the Retouch worker paints, undoes, saves and reopens the same revision", {
                 const mask = await deliver({ kind: "selection-mask" }, "selection.png", selected.savePoint, 12);
                 const image = await deliver({ kind: "image", suffix: "tif", depth: "16", quality: 95 }, "retouched.tiff", file.savePoint, 13);
                 const layers = await deliver({ kind: "layered-tiff" }, "layers.tif", file.savePoint, 14);
+                const rebuild = { ...bounds, document: 10 };
+                await request({ type: "retouch-start", ...rebuild }, "retouch-state");
+                const rebuilt = await request({
+                    type: "retouch-restack", ...rebuild, frames: "", method: "", apply: true,
+                }, "retouch-state");
+                if (!(rebuilt.bytes[0] > 0 && rebuilt.bytes[0] < 255)) {
+                    throw new Error("The default rebuild did not blend both originals with Parfait.");
+                }
                 const same = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
                 return [painted.state.layers.length, same(started.bytes, undone.bytes),
                     same(painted.bytes, redone.bytes), same(painted.bytes, reopened.bytes), reopened.dirty,

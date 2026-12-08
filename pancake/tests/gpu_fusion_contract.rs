@@ -25,7 +25,7 @@ fn physical_gpu_fusion_and_resize() -> Result<(), String> {
             ));
         }
     };
-    cases::focus_contract(&device)?;
+    cases::sharpness_contract(&device)?;
     cases::parfait_contract(&device)?;
     cases::parfait_point_contract(&device)?;
     cases::parfait_transition_contract(&device)?;

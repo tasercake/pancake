@@ -8,10 +8,10 @@ use std::{borrow::Cow, ops::Range};
 use web_time::Instant;
 
 use crate::config::{AlignmentMode, JobSettings, Method};
-use crate::fusion::advanced::{
-    AdvancedAccumulator, AdvancedMethod, automatic_parameters, slab_ranges,
+use crate::fusion::exposure::ExposureAccumulator;
+use crate::fusion::{
+    FocusTracking, ParfaitAccumulator, automatic_parameters, sharpness_async, slab_ranges,
 };
-use crate::fusion::{FocusAccumulator, FocusMethod, FocusTracking, sharpness_async};
 use crate::image_io::{Original, RgbImage};
 use crate::registration::{Bounds, ResidentRgb, symmetric_crop};
 use crate::result_view::{DepthEstimator, DepthMap};
@@ -20,7 +20,7 @@ use crate::runtime::SelectedRuntime;
 use super::registration::{Alignment, SourceMap};
 use super::{Activity, JobControl, JobError, JobSnapshot, JobState, LivePreview, Stage};
 
-use inspection::{Inspection, Mode, SlabWeights};
+use inspection::{Inspection, SlabWeights};
 
 mod inspection;
 
@@ -114,7 +114,7 @@ struct Plan {
     slabs: Vec<Range<usize>>,
     /// Effective focus measurement window width.
     kernel_size: usize,
-    /// Effective pyramid depth for multiscale methods.
+    /// Effective pyramid depth for Exposure Fusion.
     pyramid_levels: usize,
     /// Effective registration proxy scale factor.
     scale_factor: u32,
@@ -124,10 +124,8 @@ struct Plan {
     registration_bytes: usize,
     /// Full logical budget after active accumulators have been released.
     working_bytes: usize,
-    /// Provenance is collected for a pass over the original frames.
-    inspect_source: bool,
-    /// Attribution between slab passes when the additional data fits.
-    slab_inspection: Option<Mode>,
+    /// Attribution collected while blending originals, within a slab or directly.
+    tracking: FocusTracking,
 }
 
 impl Plan {
@@ -181,32 +179,25 @@ impl Plan {
         } else {
             fusion_bytes
         };
-        let inspect_source = resources.inspect_source
-            && settings.method.supports_source_attribution()
-            && slabs.len() == 1;
-        let slab_inspection = if resources.inspect_source && slabs.len() > 1 {
-            let area = width
-                .checked_mul(height)
-                .ok_or("Source map area overflow.")?;
-            let method = match settings.method {
-                Method::DepthMap => Some(Mode::DepthMap),
-                Method::Parfait => Some(Mode::Parfait),
-                _ => None,
-            };
-            method.filter(|mode| {
+        let tracking =
+            if !resources.inspect_source || !settings.method.supports_source_attribution() {
+                FocusTracking::Off
+            } else if slabs.len() == 1 {
+                FocusTracking::Source
+            } else {
+                let area = width
+                    .checked_mul(height)
+                    .ok_or("Source map area overflow.")?;
                 if let Ok(window) = u16::try_from(kernel_size)
                     && let Some(reserved) =
-                        mode.reserve(area, window, fusion_bytes, slab_size, slab_overlap)
+                        Inspection::reserve(area, window, fusion_bytes, slab_size, slab_overlap)
                 {
                     accumulator_bytes = reserved;
-                    true
+                    FocusTracking::SlabSources
                 } else {
-                    false
+                    FocusTracking::Off
                 }
-            })
-        } else {
-            None
-        };
+            };
         Ok(Self {
             encoded_color: first.sample_encoding() != crate::image_io::SampleEncoding::Float,
             canvas,
@@ -217,8 +208,7 @@ impl Plan {
             accumulator_bytes,
             registration_bytes,
             working_bytes: bytes,
-            inspect_source,
-            slab_inspection,
+            tracking,
         })
     }
 }
@@ -226,10 +216,10 @@ impl Plan {
 /// A method-specific accumulation state using the same selected runtime.
 #[derive(Debug)]
 enum Accumulator {
-    /// Contextual or local focus weighting, or the strongest focus source.
-    Focus(Box<FocusAccumulator>),
-    /// Multiscale Laplacian, Hybrid, or four-frame exposure batches.
-    Advanced(Box<AdvancedAccumulator>),
+    /// Parfait focus fusion.
+    Parfait(Box<ParfaitAccumulator>),
+    /// Multiscale fusion in four-frame exposure batches.
+    Exposure(Box<ExposureAccumulator>),
 }
 
 impl Accumulator {
@@ -244,35 +234,24 @@ impl Accumulator {
         method: Method,
         tracking: FocusTracking,
     ) -> Result<Self, String> {
-        let constructor = |algorithm| {
-            AdvancedAccumulator::new(
+        match method {
+            Method::ExposureFusion => ExposureAccumulator::new(
                 device,
                 plan.canvas.width(),
                 plan.canvas.height(),
-                algorithm,
-                plan.kernel_size,
                 plan.pyramid_levels,
                 plan.accumulator_bytes,
             )
-            .map(|advanced| Self::Advanced(Box::new(advanced)))
-        };
-        let focus = match method {
-            Method::Laplacian => return constructor(AdvancedMethod::Laplacian),
-            Method::Hybrid => return constructor(AdvancedMethod::Hybrid),
-            Method::ExposureFusion => return constructor(AdvancedMethod::Exposure),
-            Method::Parfait => FocusMethod::Parfait,
-            Method::WeightedAverage => FocusMethod::WeightedAverage,
-            Method::DepthMap => FocusMethod::DepthMap,
-        };
-        FocusAccumulator::for_job(
-            device,
-            [plan.canvas.width(), plan.canvas.height()],
-            focus,
-            u32::try_from(plan.kernel_size).map_err(|error| error.to_string())?,
-            plan.accumulator_bytes,
-            tracking,
-        )
-        .map(|focus| Self::Focus(Box::new(focus)))
+            .map(|exposure| Self::Exposure(Box::new(exposure))),
+            Method::Parfait => ParfaitAccumulator::for_job(
+                device,
+                [plan.canvas.width(), plan.canvas.height()],
+                u32::try_from(plan.kernel_size).map_err(|error| error.to_string())?,
+                plan.accumulator_bytes,
+                tracking,
+            )
+            .map(|parfait| Self::Parfait(Box::new(parfait))),
+        }
     }
 
     /// Complete one real, synchronized device batch.
@@ -291,12 +270,12 @@ impl Accumulator {
         capture_weights: bool,
     ) -> Result<(), String> {
         match self {
-            Self::Focus(accumulator) => {
+            Self::Parfait(accumulator) => {
                 accumulator
                     .add_normalized_frame(Cow::Owned(samples), resident, capture_weights)
                     .await
             }
-            Self::Advanced(accumulator) => {
+            Self::Exposure(accumulator) => {
                 accumulator.add_normalized_frame(&samples, resident).await
             }
         }
@@ -306,10 +285,10 @@ impl Accumulator {
     ///
     /// # Errors
     /// Returns an unsupported fusion method.
-    fn focus(&self) -> Result<&FocusAccumulator, String> {
+    fn parfait(&self) -> Result<&ParfaitAccumulator, String> {
         match self {
-            Self::Focus(accumulator) => Ok(accumulator),
-            Self::Advanced(_) => Err("This stack cannot report focus weights.".to_owned()),
+            Self::Parfait(accumulator) => Ok(accumulator),
+            Self::Exposure(_) => Err("This stack cannot report focus weights.".to_owned()),
         }
     }
 
@@ -320,8 +299,8 @@ impl Accumulator {
     /// Returns numerical or device completion errors.
     async fn finish(self) -> Result<(Vec<f32>, Option<Vec<u32>>), String> {
         match self {
-            Self::Focus(accumulator) => (*accumulator).finish_async().await,
-            Self::Advanced(accumulator) => (*accumulator)
+            Self::Parfait(accumulator) => (*accumulator).finish_async().await,
+            Self::Exposure(accumulator) => (*accumulator)
                 .finish_async()
                 .await
                 .map(|samples| (samples, None)),
@@ -334,8 +313,8 @@ impl Accumulator {
     /// Returns a reconstruction or device readback failure.
     async fn preview(&self) -> Result<Option<crate::fusion::preview::PreviewRaster>, String> {
         match self {
-            Self::Focus(accumulator) => accumulator.preview().await.map(Some),
-            Self::Advanced(accumulator) => accumulator.preview().await,
+            Self::Parfait(accumulator) => accumulator.preview().await.map(Some),
+            Self::Exposure(accumulator) => accumulator.preview().await,
         }
     }
 }
@@ -381,17 +360,9 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
         let plan = self.plan;
         let control = self.control;
         let mut merge = (plan.slabs.len() > 1)
-            .then(|| SlabMerge::new(self.device, plan, method))
+            .then(|| SlabMerge::new(self.device, plan))
             .transpose()?;
         let mut single_slab_result = None;
-        let tracking = plan.slab_inspection.map_or(
-            if plan.inspect_source {
-                FocusTracking::Source
-            } else {
-                FocusTracking::Off
-            },
-            Mode::slab_tracking,
-        );
         let mut previous_end = 0;
         for (group, slab) in plan.slabs.iter().enumerate() {
             let slab_progress =
@@ -407,9 +378,9 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
                 .slabs
                 .get(group.saturating_add(1))
                 .map_or(slab.end, |next| next.start);
-            let mut weights = (plan.slab_inspection == Some(Mode::Parfait))
+            let mut weights = (plan.tracking == FocusTracking::SlabSources)
                 .then(|| SlabWeights::new(slab.start, previous_end, next_start));
-            let mut accumulator = Accumulator::new(self.device, plan, method, tracking)?;
+            let mut accumulator = Accumulator::new(self.device, plan, method, plan.tracking)?;
             self.blend(
                 slab.clone(),
                 slab_progress,
@@ -427,7 +398,7 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
                 .checkpoint_at_async(stage, Some(group_activity))
                 .await?;
             if let Some(merge) = &mut merge {
-                merge.add(slab.start, accumulator, weights, control).await?;
+                merge.add(accumulator, weights, control).await?;
                 updates
                     .capture(&merge.accumulator, plan.canvas, control.snapshot()?)
                     .await;
@@ -489,7 +460,7 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
             if let Some(weights) = &mut weights
                 && capture
             {
-                weights.record(index, accumulator.focus()?.frame_weights().await?);
+                weights.record(index, accumulator.parfait()?.frame_weights().await?);
             }
             if index == self.control.snapshot()?.completed {
                 self.control.complete_frame()?;
@@ -521,12 +492,12 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
     ) -> Result<(), JobError> {
         let image = match image {
             Original::Packed(frame) => {
-                if let Accumulator::Focus(focus) = &mut *accumulator
+                if let Accumulator::Parfait(parfait) = &mut *accumulator
                     && self.depth.is_none()
                     && self.alignment.record_identity(index, frame.size())?
                 {
                     self.control.checkpoint_async(Stage::Fuse).await?;
-                    return focus
+                    return parfait
                         .add_packed_rgb16(frame, capture_weights)
                         .await
                         .map_err(JobError::from);
@@ -585,38 +556,37 @@ struct SlabMerge {
     /// Normal RGB fusion of the completed slabs.
     accumulator: Accumulator,
     /// Attribution also carries the slab's original inputs through this pass.
-    inspection: Option<(Mode, Inspection)>,
+    inspection: Option<Inspection>,
 }
 
 impl SlabMerge {
-    /// Allocate the running inspection map and initialize the original fusion route.
+    /// Allocate the running inspection map and initialize the outer Parfait pass.
     ///
     /// # Errors
     /// Returns invalid geometry, a memory limit or a focus configuration error.
-    fn new(device: &cubecl::Device, plan: &Plan, method: Method) -> Result<Self, String> {
-        let inspection = plan
-            .slab_inspection
-            .map(|mode| {
-                let area = plan
-                    .canvas
-                    .width()
-                    .checked_mul(plan.canvas.height())
-                    .ok_or("Source map area overflow.")?;
-                Ok::<_, String>((mode, Inspection::new(area)?))
-            })
-            .transpose()?;
+    fn new(device: &cubecl::Device, plan: &Plan) -> Result<Self, String> {
+        let inspection = if plan.tracking == FocusTracking::SlabSources {
+            let area = plan
+                .canvas
+                .width()
+                .checked_mul(plan.canvas.height())
+                .ok_or("Source map area overflow.")?;
+            Some(Inspection::new(area)?)
+        } else {
+            None
+        };
         let tracking = if inspection.is_some() {
             FocusTracking::SlabMerge
         } else {
             FocusTracking::Off
         };
         Ok(Self {
-            accumulator: Accumulator::new(device, plan, method, tracking)?,
+            accumulator: Accumulator::new(device, plan, Method::Parfait, tracking)?,
             inspection,
         })
     }
 
-    /// Fuse a slab and use the real outer scores to update original-frame attribution.
+    /// Fuse a slab and use its outer blend weights to update original-frame attribution.
     ///
     /// # Errors
     /// Returns a cancellation, device fault or invalid source readback.
@@ -626,42 +596,30 @@ impl SlabMerge {
     )]
     async fn add(
         &mut self,
-        start: usize,
         slab: Accumulator,
         weights: Option<SlabWeights>,
         control: &JobControl,
     ) -> Result<(), JobError> {
-        let parfait = if let Some(weights) = weights {
-            let focus = slab.focus()?;
+        let evidence = if let Some(weights) = weights {
+            let parfait = slab.parfait()?;
             Some((
                 weights,
-                focus.slab_winners().await?,
-                focus.total_weights().await?,
+                parfait.slab_winners().await?,
+                parfait.total_weights().await?,
             ))
         } else {
             None
         };
-        let (rgb, sources) = slab.finish().await?;
+        let (rgb, _) = slab.finish().await?;
         control.checkpoint_async(Stage::Fuse).await?;
         self.accumulator
             .add_frame(rgb, None, self.inspection.is_some())
             .await?;
-        if let Some((mode, inspection)) = &mut self.inspection {
-            let outer = self.accumulator.focus()?.frame_weights().await?;
-            match mode {
-                Mode::DepthMap => {
-                    inspection.depth_slab(
-                        start,
-                        &sources.ok_or("Missing Depth map slab sources.")?,
-                        &outer,
-                    )?;
-                }
-                Mode::Parfait => {
-                    let (slab_weights, winners, totals) =
-                        parfait.ok_or("Missing Parfait slab sources.")?;
-                    inspection.parfait_slab(slab_weights, &winners, &totals, &outer)?;
-                }
-            }
+        if let Some(inspection) = &mut self.inspection {
+            let (slab_weights, winners, totals) =
+                evidence.ok_or("Missing Parfait slab sources.")?;
+            let outer = self.accumulator.parfait()?.frame_weights().await?;
+            inspection.add_slab(slab_weights, &winners, &totals, &outer)?;
         }
         Ok(())
     }
@@ -671,13 +629,9 @@ impl SlabMerge {
     /// # Errors
     /// Returns a device fault or invalid final attribution.
     async fn finish(self) -> Result<(Vec<f32>, Option<Vec<u32>>), String> {
-        let codes = if let Some((mode, inspection)) = self.inspection {
-            let totals = if mode == Mode::Parfait {
-                Some(self.accumulator.focus()?.total_weights().await?)
-            } else {
-                None
-            };
-            Some(inspection.finish(totals.as_deref())?)
+        let codes = if let Some(inspection) = self.inspection {
+            let totals = self.accumulator.parfait()?.total_weights().await?;
+            Some(inspection.finish(&totals)?)
         } else {
             None
         };
@@ -710,10 +664,7 @@ pub(super) async fn process(
         .preview_depth
         .then(|| DepthEstimator::new(plan.canvas, frames.count))
         .transpose()?;
-    let retain_input = matches!(
-        settings.method,
-        Method::Parfait | Method::Hybrid | Method::ExposureFusion | Method::WeightedAverage
-    ) && settings.slab_size == 0;
+    let retain_input = settings.slab_size == 0;
     let alignment = Alignment::new(
         device,
         settings,

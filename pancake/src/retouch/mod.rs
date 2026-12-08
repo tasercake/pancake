@@ -103,17 +103,6 @@ pub fn stack_brush_candidates(count: usize, original: Option<usize>) -> Vec<usiz
     frames
 }
 
-/// Pick a different focus fusion for a targeted rebuild, or retain exposure fusion.
-#[must_use]
-pub const fn rebuild_method(method: crate::config::Method) -> crate::config::Method {
-    use crate::config::Method;
-    match method {
-        Method::Parfait => Method::DepthMap,
-        Method::ExposureFusion => Method::ExposureFusion,
-        _ => Method::Parfait,
-    }
-}
-
 /// Obtain likely alternatives from the automatic result and the brush position.
 #[must_use]
 pub fn stack_brush_frames(

@@ -1,4 +1,4 @@
-//! Streaming weighted-average and sharpest-source focus fusion.
+//! Streaming Parfait focus fusion and output sharpness measurement.
 
 use std::{borrow::Cow, fmt};
 
@@ -9,9 +9,8 @@ use crate::registration::ResidentRgb;
 
 use super::FocusTracking;
 use super::buffers::{ImageShape, elementwise, empty, read_image, upload, upload_owned};
-use super::tensor::read_f32;
 
-use convolution::{aggregate, gaussian_coefficients, reflect};
+use convolution::{gaussian_coefficients, reflect};
 use inspection::Inspection;
 
 mod compact;
@@ -19,63 +18,14 @@ mod convolution;
 mod inspection;
 mod parfait;
 
-/// Focus algorithms with streaming, constant-frame-count memory requirements.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FocusMethod {
-    /// Compose whole RGB pixels using local and contextual focus evidence.
-    Parfait,
-    /// Weight samples by their locally aggregated Laplacian energy.
-    WeightedAverage,
-    /// Select the source with the largest local modified-Laplacian response.
-    DepthMap,
-}
-
-impl FocusMethod {
-    /// Check the existing fusion footprint plus the device and readback planes for tracking.
-    ///
-    /// # Errors
-    /// Returns an unaddressable layout or a working-data limit error.
-    pub(crate) fn check_budget(
-        self,
-        area: usize,
-        kernel_size: u16,
-        bytes: usize,
-        tracking: FocusTracking,
-    ) -> Result<(), String> {
-        let window = kernel_size | 1;
-        let (bytes_per_pixel, coefficients) = if self == Self::Parfait {
-            (
-                72_usize,
-                window.saturating_add(parfait::Context::width(window)),
-            )
-        } else {
-            (68_usize, window)
-        };
-        let overhead = usize::from(coefficients).saturating_mul(8);
-        let additional = match (tracking, self) {
-            (FocusTracking::Source | FocusTracking::SlabMerge, Self::DepthMap) => 8,
-            (FocusTracking::Source | FocusTracking::SlabMerge, Self::Parfait) => 12,
-            (FocusTracking::SlabSources, Self::Parfait) => 20,
-            _ => 0,
-        };
-        crate::validate_working_budget(
-            area,
-            bytes_per_pixel.saturating_add(additional),
-            bytes.saturating_sub(overhead),
-        )
-    }
-}
-
-/// GPU/CPU state for one focus stack. Scratch lives across frames; each
+/// GPU/CPU state for one Parfait stack. Scratch lives across frames; each
 /// submission completes before accepting a subsequent application operation.
 #[derive(Debug)]
-pub struct FocusAccumulator {
+pub struct ParfaitAccumulator {
     /// The runtime selected for this job.
     device: cubecl::Device,
     /// The pixel grid shared by inputs, maps and result.
     shape: ImageShape,
-    /// The accumulation rule.
-    method: FocusMethod,
     /// Aggregation size selected by the job (normalized to an odd width at use).
     kernel_size: u16,
     /// Device tensors exist only once the first valid frame has arrived.
@@ -120,15 +70,15 @@ struct FocusState {
     energy: TensorHandle,
     /// Current frame focus map.
     weights: TensorHandle,
-    /// Running total weight or largest score so far.
+    /// Running total weight.
     scores: TensorHandle,
-    /// Running weighted mean or the pixel values corresponding to best scores.
+    /// Running weighted mean of the RGB pixels.
     image: TensorHandle,
-    /// Local Gaussian coefficients; unused by box filtering.
+    /// Local Gaussian coefficients.
     coefficients: TensorHandle,
     /// Wider contextual evidence for Parfait.
-    context: Option<parfait::Context>,
-    /// Per-pixel source decisions when supported and within budget.
+    context: parfait::Context,
+    /// Per-pixel source decisions when requested and within budget.
     inspection: Option<Inspection>,
 }
 
@@ -142,14 +92,12 @@ impl fmt::Debug for FocusState {
     }
 }
 
-impl FocusAccumulator {
+impl ParfaitAccumulator {
     /// Validate a reference grid, the focus window, and a logical memory budget.
     ///
-    /// The worst-case focus working set is at most 68 image bytes per pixel
-    /// (caller frame, staging, RGB result, four single-channel arrays, and
-    /// retained frame), plus space for Gaussian coefficients. The Parfait budget
-    /// reserves a contextual plane and accounts for the wider stencil. Runtime
-    /// pools and compiler overhead are outside this logical budget.
+    /// The image working set reserves 72 bytes per pixel, including the
+    /// contextual evidence plane, plus space for both Gaussian stencils.
+    /// Runtime pools and compiler overhead are outside this logical budget.
     ///
     /// # Errors
     /// Returns an error for invalid dimensions, a kernel size outside 1–63 or
@@ -158,17 +106,39 @@ impl FocusAccumulator {
         device: &cubecl::Device,
         width: usize,
         height: usize,
-        method: FocusMethod,
         kernel_size: u32,
         max_working_bytes: usize,
     ) -> Result<Self, String> {
         Self::for_job(
             device,
             [width, height],
-            method,
             kernel_size,
             max_working_bytes,
             FocusTracking::Off,
+        )
+    }
+
+    /// Check the fusion footprint including the device and readback planes for attribution.
+    /// # Errors
+    /// Returns an unaddressable layout or a working-data limit error.
+    pub(crate) fn check_budget(
+        area: usize,
+        kernel_size: u16,
+        bytes: usize,
+        tracking: FocusTracking,
+    ) -> Result<(), String> {
+        let window = kernel_size | 1;
+        let coefficients = window.saturating_add(parfait::Context::width(window));
+        let overhead = usize::from(coefficients).saturating_mul(8);
+        let additional = match tracking {
+            FocusTracking::Off => 0,
+            FocusTracking::Source | FocusTracking::SlabMerge => 12,
+            FocusTracking::SlabSources => 20,
+        };
+        crate::validate_working_budget(
+            area,
+            72_usize.saturating_add(additional),
+            bytes.saturating_sub(overhead),
         )
     }
 
@@ -178,7 +148,6 @@ impl FocusAccumulator {
     pub(crate) fn for_job(
         device: &cubecl::Device,
         dimensions: [usize; 2],
-        method: FocusMethod,
         kernel_size: u32,
         max_working_bytes: usize,
         tracking: FocusTracking,
@@ -188,25 +157,21 @@ impl FocusAccumulator {
             return Err(format!("focus kernel size {kernel_size} is outside 1–63"));
         }
         let kernel_size = u16::try_from(kernel_size).map_err(|error| error.to_string())?;
-        method.check_budget(
+        Self::check_budget(
             shape.area,
             kernel_size,
             max_working_bytes,
             FocusTracking::Off,
         )?;
-        let tracking = if method == FocusMethod::WeightedAverage
-            || method
-                .check_budget(shape.area, kernel_size, max_working_bytes, tracking)
-                .is_err()
-        {
-            FocusTracking::Off
-        } else {
-            tracking
-        };
+        let tracking =
+            if Self::check_budget(shape.area, kernel_size, max_working_bytes, tracking).is_err() {
+                FocusTracking::Off
+            } else {
+                tracking
+            };
         Ok(Self {
             device: device.clone(),
             shape,
-            method,
             kernel_size,
             state: Ok(None),
             compact: None,
@@ -216,7 +181,7 @@ impl FocusAccumulator {
     }
 
     /// Incorporate a finite packed RGB frame. Identity inputs retain their
-    /// original f32 precision. A tie in depth maps keeps the earlier source.
+    /// original f32 precision.
     ///
     /// Submit from one worker on a qualified device. The return marks a real
     /// frame boundary at which no work from this method remains pending.
@@ -308,13 +273,7 @@ impl FocusAccumulator {
             }
         };
         let state = previous.get_or_insert_with(|| {
-            FocusState::new(
-                client,
-                self.shape,
-                self.kernel_size | 1,
-                self.method,
-                self.tracking,
-            )
+            FocusState::new(client, self.shape, self.kernel_size | 1, self.tracking)
         });
         let submission = Submission {
             first,
@@ -322,13 +281,7 @@ impl FocusAccumulator {
             capture_weights,
         };
         if let Err(error) = state
-            .process(
-                self.shape,
-                &frame,
-                self.method,
-                self.kernel_size,
-                submission,
-            )
+            .process(self.shape, &frame, self.kernel_size, submission)
             .await
         {
             self.state = Err(error.clone());
@@ -382,15 +335,12 @@ impl FocusAccumulator {
             .await
     }
 
-    /// Read the actual focus score or Parfait weight of the last submitted input.
+    /// Read the Parfait weight of the last submitted input.
     ///
     /// # Errors
     /// Returns missing state or an invalid device readback.
     pub(crate) async fn frame_weights(&self) -> Result<Vec<f32>, String> {
         let state = self.readback_state()?;
-        if self.method == FocusMethod::DepthMap {
-            return read_f32(&state.client, state.weights.clone(), self.shape.area).await;
-        }
         let inspection = state.inspection.as_ref().ok_or("Missing frame weights.")?;
         let plane = if self.tracking.tracks_sources() { 2 } else { 0 };
         let words = inspection
@@ -436,28 +386,13 @@ impl FocusAccumulator {
 
 impl FocusState {
     /// Allocate reusable input, accumulation and separable-filter buffers.
-    fn new(
-        client: Client,
-        shape: ImageShape,
-        window: u16,
-        method: FocusMethod,
-        tracking: FocusTracking,
-    ) -> Self {
+    fn new(client: Client, shape: ImageShape, window: u16, tracking: FocusTracking) -> Self {
         let coefficients = upload(&client, &gaussian_coefficients(window));
-        let context =
-            (method == FocusMethod::Parfait).then(|| parfait::Context::new(&client, window));
+        let context = parfait::Context::new(&client, window);
         let records_sources = tracking.tracks_sources();
-        let weighted = context.is_some();
-        let capture_weights = weighted && tracking.captures_weights();
-        let inspection = (records_sources || capture_weights).then(|| {
-            Inspection::new(
-                &client,
-                shape.area,
-                weighted,
-                records_sources,
-                capture_weights,
-            )
-        });
+        let capture_weights = tracking.captures_weights();
+        let inspection = (records_sources || capture_weights)
+            .then(|| Inspection::new(&client, shape.area, records_sources, capture_weights));
         Self {
             coefficients,
             context,
@@ -478,15 +413,11 @@ impl FocusState {
         &self,
         shape: ImageShape,
         frame: &TensorHandle,
-        method: FocusMethod,
         kernel_size: u16,
         submission: Submission,
     ) -> Result<(), String> {
-        if let Some(context) = &self.context {
-            context.submit(self, shape, frame, usize::from(kernel_size) / 2, submission);
-        } else {
-            self.submit_focus(shape, frame, method, kernel_size, submission);
-        }
+        self.context
+            .submit(self, shape, frame, usize::from(kernel_size) / 2, submission);
         let inspection = self
             .inspection
             .iter()
@@ -499,79 +430,6 @@ impl FocusState {
             )
             .await
             .map_err(|error| error.to_string())
-    }
-
-    /// Submit the established weighted-average or depth-map accumulation stages.
-    fn submit_focus(
-        &self,
-        shape: ImageShape,
-        frame: &TensorHandle,
-        method: FocusMethod,
-        kernel_size: u16,
-        submission: Submission,
-    ) {
-        let client = &self.client;
-        let depth = method == FocusMethod::DepthMap;
-        let window = usize::from(kernel_size | 1);
-        let (groups, dim) = elementwise(client, shape.area);
-        launch_energy(client, shape, frame, &self.luma, &self.energy, depth);
-        if depth {
-            let coarse = usize::from(kernel_size.saturating_mul(3).saturating_add(1) | 1);
-            self.filter(shape, 2, true, false);
-            self.filter(shape, window / 2, true, true);
-            self.filter(shape, coarse / 2, true, true);
-        } else {
-            self.filter(shape, window / 2, false, false);
-        }
-        combine::launch(
-            client,
-            groups,
-            dim,
-            frame.clone().into_arg(),
-            self.weights.clone().into_arg(),
-            self.scores.clone().into_arg(),
-            self.image.clone().into_arg(),
-            self.inspection
-                .as_ref()
-                .map(|inspect| inspect.records.clone().binding().into_buffer_arg())
-                .into(),
-            submission.source,
-            u32::from(depth),
-            u32::from(submission.first),
-        );
-    }
-
-    /// Filter one scale separably. Multiple depth scales add to the same map.
-    fn filter(&self, shape: ImageShape, radius: usize, box_filter: bool, accumulate: bool) {
-        let (groups, dim) = elementwise(&self.client, shape.area);
-        aggregate::launch(
-            &self.client,
-            groups.clone(),
-            dim,
-            self.energy.clone().into_arg(),
-            self.coefficients.clone().into_arg(),
-            self.luma.clone().into_arg(),
-            shape.width,
-            shape.height,
-            radius,
-            1,
-            u32::from(box_filter),
-            0,
-        );
-        aggregate::launch(
-            &self.client,
-            groups,
-            dim,
-            self.luma.clone().into_arg(),
-            self.coefficients.clone().into_arg(),
-            self.weights.clone().into_arg(),
-            shape.width,
-            shape.height,
-            radius,
-            0,
-            u32::from(box_filter),
-            u32::from(accumulate),
-        );
     }
 }
 
@@ -616,7 +474,7 @@ pub async fn sharpness_async(
     let input = upload(&client, samples);
     let luma = empty(&client, shape.area);
     let energy = empty(&client, shape.area);
-    launch_energy(&client, shape, &input, &luma, &energy, false);
+    launch_energy(&client, shape, &input, &luma, &energy);
     let rows = empty(&client, shape.height);
     let (groups, dim) = elementwise(&client, shape.height);
     sum_rows::launch(
@@ -655,7 +513,6 @@ fn launch_energy(
     input: &TensorHandle,
     luma: &TensorHandle,
     energy: &TensorHandle,
-    depth: bool,
 ) {
     let (groups, dim) = elementwise(client, shape.area);
     rgb_luma::launch(
@@ -673,7 +530,6 @@ fn launch_energy(
         energy.clone().into_arg(),
         shape.width,
         shape.height,
-        u32::from(depth),
     );
 }
 
@@ -702,15 +558,9 @@ fn rgb_luma(image: &Tensor<f32>, output: &mut Tensor<f32>) {
         image[index] * 0.299 + image[index + 1] * 0.587 + image[index + 2] * 0.114;
 }
 
-/// Compute weighted-average or modified-Laplacian focus energy.
+/// Compute the squared luminance Laplacian for output sharpness.
 #[cube(launch, expand_only)]
-fn focus_energy(
-    input: &Tensor<f32>,
-    output: &mut Tensor<f32>,
-    width: usize,
-    height: usize,
-    depth: u32,
-) {
+fn focus_energy(input: &Tensor<f32>, output: &mut Tensor<f32>, width: usize, height: usize) {
     if ABSOLUTE_POS >= output.len() {
         terminate!();
     }
@@ -721,60 +571,6 @@ fn focus_energy(
         + (input[y * width + reflect(x, 2, 1, width)] - center);
     let lap_y = (input[reflect(y, 0, 1, height) * width + x] - center)
         + (input[reflect(y, 2, 1, height) * width + x] - center);
-    output[ABSOLUTE_POS] = if depth != 0 {
-        lap_x.abs() + lap_y.abs()
-    } else {
-        let total = lap_x + lap_y;
-        total * total
-    };
-}
-
-/// Update RGB and scores in frame order. A zero total retains the first frame.
-#[cube(launch, expand_only)]
-fn combine(
-    frame: &Tensor<f32>,
-    weights: &Tensor<f32>,
-    scores: &mut Tensor<f32>,
-    image: &mut Tensor<f32>,
-    sources: ComptimeOption<Box<[u32]>>,
-    source_index: u32,
-    depth: u32,
-    first: u32,
-) {
-    // A single active-lane bound protects both the score and the RGB tuple.
-    if ABSOLUTE_POS >= weights.len() {
-        terminate!();
-    }
-    let sample = ABSOLUTE_POS * 3;
-    let weight = weights[ABSOLUTE_POS];
-    if first != 0 {
-        #[comptime]
-        if let ComptimeOption::Some(mut frames) = sources.clone() {
-            frames[ABSOLUTE_POS] = source_index;
-        }
-        scores[ABSOLUTE_POS] = weight;
-        image[sample] = frame[sample];
-        image[sample + 1] = frame[sample + 1];
-        image[sample + 2] = frame[sample + 2];
-    } else if depth != 0 {
-        if weight > scores[ABSOLUTE_POS] {
-            #[comptime]
-            if let ComptimeOption::Some(mut frames) = sources {
-                frames[ABSOLUTE_POS] = source_index;
-            }
-            scores[ABSOLUTE_POS] = weight;
-            image[sample] = frame[sample];
-            image[sample + 1] = frame[sample + 1];
-            image[sample + 2] = frame[sample + 2];
-        }
-    } else if weight > 0.0 {
-        let total = scores[ABSOLUTE_POS] + weight;
-        let fraction = weight / total;
-        scores[ABSOLUTE_POS] = total;
-        for channel in 0..3 {
-            let index = sample + channel;
-            let prior = image[index];
-            image[index] = prior + fraction * (frame[index] - prior);
-        }
-    }
+    let total = lap_x + lap_y;
+    output[ABSOLUTE_POS] = total * total;
 }

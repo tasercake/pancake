@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use pancake::config::{
     AlignmentMode, AlignmentReference, BitDepth, DevicePreference, JobConfig, JobSettings, Method,
 };
+use pancake::fusion::{automatic_parameters, slab_ranges};
 use pancake::image_io::{RgbImage, decode, export};
 use pancake::job::{Generation, JobControl, Options, StackResult, run, run_controlled};
 use pancake::registration::Affine;
@@ -28,14 +29,7 @@ fn every_method_preserves_a_textured_identity_stack() -> Result<(), String> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?;
     let reference = decode(sources.first().ok_or("missing first input")?)?;
-    for method in [
-        Method::Parfait,
-        Method::WeightedAverage,
-        Method::DepthMap,
-        Method::Laplacian,
-        Method::Hybrid,
-        Method::ExposureFusion,
-    ] {
+    for method in [Method::Parfait, Method::ExposureFusion] {
         let settings = JobSettings {
             method,
             auto: true,
@@ -79,6 +73,32 @@ fn every_method_preserves_a_textured_identity_stack() -> Result<(), String> {
     Ok(())
 }
 
+/// Slabs cover ordered inputs and retain overlap, including a short final slab.
+///
+/// # Errors
+/// Returns a slab or automatic-parameter validation error.
+#[test]
+fn slab_geometry_and_scale_aware_parameters() -> Result<(), String> {
+    if slab_ranges(9, 4, 1)? != [0..4, 3..7, 6..9] {
+        return Err("incorrect overlapping slabs".to_owned());
+    }
+    if slab_ranges(9, 0, 0)? != std::iter::once(0..9).collect::<Vec<_>>() {
+        return Err("disabled slabs changed frame order".to_owned());
+    }
+    if !matches!(slab_ranges(9, 4, 4), Err(error) if error.contains("overlap")) {
+        return Err("nonadvancing overlap was accepted".to_owned());
+    }
+    if !matches!(slab_ranges(1, 1, 0), Err(error) if error.contains("size")) {
+        return Err("invalid one-frame slab size was accepted".to_owned());
+    }
+    let small = automatic_parameters(33, 19, 9)?;
+    let large = automatic_parameters(6000, 4000, 50)?;
+    if small.kernel_size >= large.kernel_size || small.pyramid_levels >= large.pyramid_levels {
+        return Err("automatic tuning ignored stack dimensions".to_owned());
+    }
+    Ok(())
+}
+
 /// Run actual registration models on a shifted source series and crop the output.
 ///
 /// # Errors
@@ -98,7 +118,7 @@ fn registration_preserves_all_reference_conventions_and_crop() -> Result<(), Str
         (AlignmentMode::Breathing, AlignmentReference::Previous),
     ] {
         let settings = JobSettings {
-            method: Method::WeightedAverage,
+            method: Method::Parfait,
             alignment: mode,
             alignment_reference: reference,
             bit_depth: BitDepth::Sixteen,
@@ -225,7 +245,7 @@ fn mixed_inputs_use_the_first_frame_canvas() -> Result<(), String> {
             &paths,
             None,
             JobSettings {
-                method: Method::DepthMap,
+                method: Method::Parfait,
                 alignment,
                 device: DevicePreference::Cpu,
                 ..JobSettings::default()
@@ -333,7 +353,7 @@ fn shared_ticket_cannot_admit_a_second_stack() -> Result<(), String> {
     let original = directory.path().join("first-result.png");
     let contender = directory.path().join("second-result.png");
     let settings = JobSettings {
-        method: Method::WeightedAverage,
+        method: Method::Parfait,
         device: DevicePreference::Cpu,
         ..JobSettings::default()
     };
@@ -381,7 +401,7 @@ fn ticket_input_count_must_match_before_processing() -> Result<(), String> {
         &inputs,
         Some(output.clone()),
         JobSettings {
-            method: Method::WeightedAverage,
+            method: Method::Parfait,
             device: DevicePreference::Cpu,
             ..JobSettings::default()
         },
@@ -410,7 +430,7 @@ fn manual_and_automatic_crop_preserve_the_same_pixels() -> Result<(), String> {
     let shifted = textured(63, 49, 3)?;
     let inputs = create_sources(directory.path(), [&original, &shifted, &original])?;
     let settings = JobSettings {
-        method: Method::WeightedAverage,
+        method: Method::Parfait,
         alignment: AlignmentMode::Translation,
         device: DevicePreference::Cpu,
         max_precision: true,

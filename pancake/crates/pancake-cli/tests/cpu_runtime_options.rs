@@ -168,7 +168,7 @@ fn source_attribution_only_delivers_the_retained_records() -> Result<(), Box<dyn
 {
     let directory = tempfile::tempdir()?;
     write_sources(directory.path())?;
-    let outcome = headless_command(directory.path(), "depth_map")
+    let outcome = headless_command(directory.path(), "parfait")
         .args(["--cpu", "--source-attribution-output", "source.png"])
         .output()?;
     let diagnostics = String::from_utf8(outcome.stderr)?;
@@ -190,14 +190,14 @@ fn source_attribution_only_delivers_the_retained_records() -> Result<(), Box<dyn
         || !data.contains("pancake-source-attribution-v1")
         || !data.contains(r#""frames":["first.png","second.png"]"#)
         || [pixels.width(), pixels.height()] != [13, 11]
-        || pixels.samples().get(..3) != Some(&[0.0, 0.0, 1.0])
+        || pixels.samples().get(..3) != Some(&[0.0, 32_768.0 / 65_535.0, 1.0])
     {
         return Err("Expected exact RGB16 attribution codes and original names.".into());
     }
     Ok(())
 }
 
-/// Known unsupported methods reject attribution before any requested file is written.
+/// Exposure Fusion rejects attribution before any requested file is written.
 /// # Errors
 /// Returns a fixture, CLI, or protected destination error.
 #[test]
@@ -205,8 +205,9 @@ fn unsupported_source_attribution_fails_before_stacking() -> Result<(), Box<dyn 
 {
     let directory = tempfile::tempdir()?;
     write_sources(directory.path())?;
-    let outcome = cmd(directory.path())
+    let outcome = headless_command(directory.path(), "exposure_fusion")
         .args([
+            "--cpu",
             "--output",
             "photo.tif",
             "--source-attribution-output",
@@ -215,8 +216,7 @@ fn unsupported_source_attribution_fails_before_stacking() -> Result<(), Box<dyn 
         .output()?;
     let diagnostic = String::from_utf8(outcome.stderr)?;
     if outcome.status.code() != Some(2_i32)
-        || !diagnostic.contains("--method parfait")
-        || !diagnostic.contains("--method depth_map")
+        || !diagnostic.contains("Source attribution requires --method parfait.")
         || !outcome.stdout.is_empty()
         || directory.path().join("photo.tif").exists()
         || directory.path().join("source.png").exists()
@@ -330,7 +330,7 @@ fn jpeg_depth_warning_and_quality_describe_a_real_export() -> Result<(), String>
 
 /// Create one common headless command with isolated observer and runtime options.
 fn cmd(directory: &Path) -> Command {
-    let mut command = headless_command(directory, "weighted_average");
+    let mut command = headless_command(directory, "parfait");
     let _command = command.arg("--cpu");
     command
 }
@@ -411,7 +411,7 @@ fn missing_vulkan_device_falls_back_only_when_unforced() -> Result<(), String> {
     let cache = root.join("compute-cache");
     let disabled_driver = root.join("absent-icd.json");
     let base = || {
-        let mut command = headless_command(root, "weighted_average");
+        let mut command = headless_command(root, "parfait");
         let _command = command
             .env("VK_DRIVER_FILES", &disabled_driver)
             .env("VK_ICD_FILENAMES", &disabled_driver)

@@ -33,10 +33,7 @@ where
 #[test]
 fn configuration_names() -> Result<(), String> {
     names(&[
-        ("laplacian", Method::Laplacian),
-        ("hybrid", Method::Hybrid),
-        ("weighted_average", Method::WeightedAverage),
-        ("depth_map", Method::DepthMap),
+        ("parfait", Method::Parfait),
         ("exposure_fusion", Method::ExposureFusion),
     ])?;
     names(&[
@@ -66,8 +63,21 @@ fn configuration_names() -> Result<(), String> {
 #[test]
 fn parfait_is_the_default_focus_method() -> Result<(), String> {
     let parfait = Method::from_str("parfait")?;
-    if parfait != JobSettings::default().method || parfait == Method::Hybrid {
-        return Err("Parfait should be the default, with Hybrid available separately".into());
+    if parfait != JobSettings::default().method {
+        return Err("Parfait should be the default method".into());
+    }
+    Ok(())
+}
+
+/// Reject retired methods at the shared settings boundary.
+/// # Errors
+/// Returns a retired method that still reaches the engine.
+#[test]
+fn retired_fusion_methods_are_rejected() -> Result<(), String> {
+    for name in ["laplacian", "hybrid", "weighted_average", "depth_map"] {
+        if Method::from_str(name) != Err("expected parfait or exposure_fusion") {
+            return Err(format!("unexpected response for retired method {name}"));
+        }
     }
     Ok(())
 }

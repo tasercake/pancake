@@ -1,100 +1,11 @@
 //! Independent numerical expectations for portable focus fusion and resizing.
 
-use pancake::fusion::{FocusAccumulator, FocusMethod, resize, sharpness};
-
-/// Ensure distinct focus planes are both retained and ties follow input order.
-/// # Errors
-/// Returns launch, readback or numerical contract failures.
-pub fn focus_contract(device: &cubecl::Device) -> Result<(), String> {
-    let first = [0.0_f32, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
-    let second = [1.0_f32, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
-    let weighted = combine(device, FocusMethod::WeightedAverage, &first, &second)?;
-    if weighted != [0.5; 9] {
-        return Err(format!(
-            "equal Laplacian weight did not average sources: {weighted:?}"
-        ));
-    }
-    let depth = combine(device, FocusMethod::DepthMap, &first, &second)?;
-    if depth != first {
-        return Err(format!("depth ties did not keep first source: {depth:?}"));
-    }
-    let flat = [0.4_f32; 9];
-    for method in [FocusMethod::WeightedAverage, FocusMethod::DepthMap] {
-        let detailed = combine(device, method, &flat, &first)?;
-        if detailed != first {
-            return Err(format!(
-                "{method:?} discarded the focused source: {detailed:?}"
-            ));
-        }
-        let zero = combine(device, method, &flat, &[0.7; 9])?;
-        if zero != flat {
-            return Err(format!(
-                "{method:?} lost the first source in a flat region: {zero:?}"
-            ));
-        }
-        let gradient = [
-            0.10001, 0.23003, 0.37007, 0.20021, 0.34003, 0.51007, 0.70001, 0.80003, 0.87007,
-        ];
-        let identity = combine(device, method, &gradient, &gradient)?;
-        if identity != gradient {
-            return Err(format!(
-                "{method:?} changed the identical high-precision sources"
-            ));
-        }
-    }
-    complementary_planes(device)?;
-    sharpness_contract(device)
-}
-
-/// Check both focus regions of an independently constructed checker scene.
-/// # Errors
-/// Returns a runtime error or a boundary pixel that lost focus detail.
-fn complementary_planes(device: &cubecl::Device) -> Result<(), String> {
-    let scene = (0_usize..33)
-        .map(|column| {
-            let detail = if column % 2 == 0 { 0.25 } else { 0.75 };
-            [detail, detail, detail]
-        })
-        .collect::<Vec<_>>();
-    let left = scene
-        .iter()
-        .enumerate()
-        .flat_map(
-            |(column, pixel)| {
-                if column < 16 { *pixel } else { [0.5; 3] }
-            },
-        )
-        .collect::<Vec<_>>();
-    let right = scene
-        .iter()
-        .enumerate()
-        .flat_map(
-            |(column, pixel)| {
-                if column >= 16 { *pixel } else { [0.5; 3] }
-            },
-        )
-        .collect::<Vec<_>>();
-    for method in [FocusMethod::WeightedAverage, FocusMethod::DepthMap] {
-        let mut accumulator = FocusAccumulator::new(device, scene.len(), 1, method, 3, 4096)?;
-        accumulator.add_frame(&left)?;
-        accumulator.add_frame(&right)?;
-        let output = accumulator.finish()?;
-        let (pixels, _) = output.as_chunks::<3>();
-        for (column, (pixel, expected)) in pixels.iter().zip(&scene).enumerate() {
-            if column <= 7 || column >= 24 {
-                close(pixel, expected).map_err(|error| {
-                    format!("{method:?} focus at column {column}: {error}; {pixels:?}")
-                })?;
-            }
-        }
-    }
-    Ok(())
-}
+use pancake::fusion::{ParfaitAccumulator, resize, sharpness};
 
 /// Compare image sharpness to independent analytical squared Laplacian energy.
 /// # Errors
 /// Returns a runtime error or a result that differs from the analytic energy.
-fn sharpness_contract(device: &cubecl::Device) -> Result<(), String> {
+pub fn sharpness_contract(device: &cubecl::Device) -> Result<(), String> {
     let impulse = [0.0_f32, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
     let measured = sharpness(device, 3, 1, &impulse, 4096)?;
     close(&[measured], &[4.0])?;
@@ -140,21 +51,6 @@ pub fn resize_contract(device: &cubecl::Device) -> Result<(), String> {
     )
 }
 
-/// Verify exactly two inputs against the same supported runtime.
-/// # Errors
-/// Returns a shape, budget, launch, or readback error.
-fn combine(
-    device: &cubecl::Device,
-    method: FocusMethod,
-    first: &[f32],
-    second: &[f32],
-) -> Result<Vec<f32>, String> {
-    let mut accumulator = FocusAccumulator::new(device, 3, 1, method, 3, 4096)?;
-    accumulator.add_frame(first)?;
-    accumulator.add_frame(second)?;
-    accumulator.finish()
-}
-
 /// Compare element counts and samples with an absolute f32 rounding budget.
 /// # Errors
 /// Returns a detailed error for an incorrect shape or sample.
@@ -165,7 +61,7 @@ fn close(actual: &[f32], expected: &[f32]) -> Result<(), String> {
             .zip(expected)
             .any(|(a, b)| (*a - *b).abs() > 0.000_001)
     {
-        return Err(format!("resize expected {expected:?}, got {actual:?}"));
+        return Err(format!("expected {expected:?}, got {actual:?}"));
     }
     Ok(())
 }
@@ -174,14 +70,13 @@ fn close(actual: &[f32], expected: &[f32]) -> Result<(), String> {
 /// # Errors
 /// Returns runtime failures or numerical contradictions on the analytical inputs.
 pub fn parfait_contract(device: &cubecl::Device) -> Result<(), String> {
-    let method = FocusMethod::Parfait;
     if !matches!(
-        FocusAccumulator::new(device, 1, 1, method, 63, 1024),
+        ParfaitAccumulator::new(device, 1, 1, 63, 1024),
         Err(error) if error.contains("working-data budget")
     ) {
         return Err("Parfait accepted a budget that omits contextual scratch".into());
     }
-    let mut flat = FocusAccumulator::new(device, 1, 1, method, 63, 4096)?;
+    let mut flat = ParfaitAccumulator::new(device, 1, 1, 63, 4096)?;
     flat.add_frame(&[f32::MAX, -f32::MAX, 0.25])?;
     flat.add_frame(&[-f32::MAX, f32::MAX, 0.75])?;
     close(&flat.finish()?, &[0.0, 0.0, 0.5])?;
@@ -195,7 +90,7 @@ pub fn parfait_contract(device: &cubecl::Device) -> Result<(), String> {
             [0.2 + ramp; 3]
         })
         .collect::<Vec<_>>();
-    let mut edge = FocusAccumulator::new(device, 97, 1, method, 3, 65_536)?;
+    let mut edge = ParfaitAccumulator::new(device, 97, 1, 3, 65_536)?;
     edge.add_frame(&blurred)?;
     edge.add_frame(&sharp)?;
     let result = edge.finish()?;
@@ -210,7 +105,7 @@ pub fn parfait_contract(device: &cubecl::Device) -> Result<(), String> {
         return Err("Parfait broadened or duplicated an isolated focused edge".into());
     }
 
-    let complementary = FocusAccumulator::new(device, 65, 9, method, 3, 65_536)?;
+    let complementary = ParfaitAccumulator::new(device, 65, 9, 3, 65_536)?;
     supported_color_detail(complementary)?;
     weak_repeated_detail(device)
 }
@@ -218,7 +113,7 @@ pub fn parfait_contract(device: &cubecl::Device) -> Result<(), String> {
 /// Exercise isolated-noise rejection and equally bright red and green fine texture.
 /// # Errors
 /// Returns a shape, runtime, or focus selection failure.
-fn supported_color_detail(mut accumulator: FocusAccumulator) -> Result<(), String> {
+fn supported_color_detail(mut accumulator: ParfaitAccumulator) -> Result<(), String> {
     let red = [0.587_f32, 0.0, 0.08];
     let green = [0.0_f32, 0.299, 0.08];
     let blurred = [0.2935_f32, 0.1495, 0.08];
@@ -266,7 +161,7 @@ fn weak_repeated_detail(device: &cubecl::Device) -> Result<(), String> {
         }
     }
     let flat = vec![0.4_f32; sharp.len()];
-    let mut focus = FocusAccumulator::new(device, 129, 7, FocusMethod::Parfait, 3, 131_072)?;
+    let mut focus = ParfaitAccumulator::new(device, 129, 7, 3, 131_072)?;
     focus.add_frame(&flat)?;
     focus.add_frame(&sharp)?;
     let result = focus.finish()?;
@@ -294,14 +189,7 @@ pub fn parfait_point_contract(device: &cubecl::Device) -> Result<(), String> {
             (127, 1, 63, 0),
             (1, 127, 0, 1),
         ] {
-            let mut focus = FocusAccumulator::new(
-                device,
-                width,
-                height,
-                FocusMethod::Parfait,
-                window,
-                2_097_152,
-            )?;
+            let mut focus = ParfaitAccumulator::new(device, width, height, window, 2_097_152)?;
             let mut dark = Vec::new();
             let mut light = Vec::new();
             for y in 0..height {
@@ -344,7 +232,7 @@ pub fn parfait_transition_contract(device: &cubecl::Device) -> Result<(), String
             blurred.extend([ramp.mul_add(0.65, 0.15); 3]);
         }
     }
-    let mut focus = FocusAccumulator::new(device, 161, 7, FocusMethod::Parfait, 3, 131_072)?;
+    let mut focus = ParfaitAccumulator::new(device, 161, 7, 3, 131_072)?;
     focus.add_frame(&blurred)?;
     focus.add_frame(&sharp)?;
     let result = focus.finish()?;
