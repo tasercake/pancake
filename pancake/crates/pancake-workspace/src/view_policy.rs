@@ -2,9 +2,10 @@
 
 use std::error::Error;
 
+use slint::{ComponentHandle as _, LogicalPosition, platform::WindowEvent};
 use slint_interpreter::{ComponentInstance, Struct, Value};
 
-/// Install the pure functions used in declarative workspace bindings.
+/// Install the functions used in declarative workspace bindings.
 /// # Errors
 /// Reports a callback missing from the bundled view.
 pub(super) fn connect(window: &ComponentInstance) -> Result<(), Box<dyn Error>> {
@@ -13,6 +14,21 @@ pub(super) fn connect(window: &ComponentInstance) -> Result<(), Box<dyn Error>> 
     window.set_global_callback("WorkspacePolicy", "fit", fit)?;
     window.set_global_callback("WorkspacePolicy", "source-step", step)?;
     window.set_global_callback("WorkspacePolicy", "follow-start", follow)?;
+    let owner = window.as_weak();
+    window.set_callback("refresh-viewer-pointer", move |args| {
+        if let [x, y] = args
+            && let (Ok(x), Ok(y)) = (f32::try_from(x.clone()), f32::try_from(y.clone()))
+            && let Some(owner) = owner.upgrade()
+        {
+            // Slint reads the cursor binding when it hit-tests a pointer event.
+            let _refresh = owner
+                .window()
+                .dispatch_event_with_result(WindowEvent::PointerMoved {
+                    position: LogicalPosition::new(x, y),
+                });
+        }
+        Value::Void
+    })?;
     Ok(())
 }
 

@@ -782,9 +782,7 @@ impl Session {
     /// Returns a Slint binding or browser operation error.
     fn activate_source(&mut self, window: &ComponentInstance, args: &[Value]) -> UiResult {
         if self.retouch.active() {
-            return self
-                .retouch
-                .frame(window, &self.host, ordinal(args.first())?);
+            return Ok(());
         }
         let [index, Value::Bool(range), Value::Bool(toggle)] = args else {
             return Err("Invalid source activation.".into());

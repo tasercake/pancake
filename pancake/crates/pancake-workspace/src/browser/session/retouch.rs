@@ -50,8 +50,6 @@ pub(super) struct Retouch {
     active: Option<u32>,
     /// Standalone workfile available after leaving Retouch.
     standalone: bool,
-    /// Last original frame selected as a donor.
-    frame: usize,
     /// Unsaved document revisions reported by the worker.
     dirty: BTreeSet<u32>,
     /// Published immutable state of every editor still retained by the worker.
@@ -194,37 +192,12 @@ impl Retouch {
     ) -> UiResult {
         self.active = Some(result);
         self.standalone = false;
-        self.frame = 0;
         window.set_property("retouch-active", true.into())?;
         window.set_property("retouch-ready", false.into())?;
         window.set_property("inspecting-source", false.into())?;
         send(
             host,
             &json!({ "type": "retouch-start", "document": result, "result": result, "viewport": viewport(window)? }),
-        )
-    }
-
-    /// Request the same capture from the worker's retained input list.
-    ///
-    /// # Errors
-    /// Returns an unavailable edited stack or a dispatch error.
-    pub(super) fn frame(
-        &mut self,
-        window: &ComponentInstance,
-        host: &js_sys::Function,
-        frame: usize,
-    ) -> UiResult {
-        self.frame = frame;
-        window.set_property("retouch-busy", true.into())?;
-        text(
-            window,
-            "retouch-status",
-            &format!("Loading frame {}…", frame.saturating_add(1)),
-        )?;
-        self.command(
-            window,
-            host,
-            json!({ "type": "retouch-frame", "frame": frame }),
         )
     }
 
@@ -254,10 +227,6 @@ impl Retouch {
         let _result = fields.insert("result".into(), json!(document));
         let _viewport = fields.insert("viewport".into(), json!(viewport(window)?));
         let _detail = fields.insert("detail".into(), json!(view::detail(window)?));
-        let _compare = fields.insert(
-            "compare".into(),
-            json!(value::<bool>(window, "retouch-split")?),
-        );
         send(host, &command)
     }
 }
@@ -345,6 +314,7 @@ pub(super) fn receive(
     let Ok(reply) = serde_json::from_str::<Reply>(serialized) else {
         return Ok(false);
     };
+    let failure = matches!(&reply, Reply::Error { .. });
     match reply {
         Reply::State {
             document,
@@ -385,9 +355,10 @@ pub(super) fn receive(
                 }
                 let _prior_guard = session.retouch.unbacked.remove(&document);
             }
-            if opening && value::<bool>(window, "retouch-active")? {
+            if opening {
                 session.retouch.active = Some(document);
                 window.set_property("retouch-ready", false.into())?;
+                window.set_property("retouch-active", true.into())?;
             }
             if session.retouch.active == Some(document) {
                 window.set_property("retouch-busy", false.into())?;
@@ -414,10 +385,15 @@ pub(super) fn receive(
         }
         Reply::Error { document, message } | Reply::Status { document, message } => {
             if session.retouch.active == Some(document)
-                || (document == PROJECT && value::<bool>(window, "retouch-active")?)
+                || (document == PROJECT && value::<bool>(window, "retouch-busy")?)
             {
                 window.set_property("retouch-busy", false.into())?;
-                text(window, "retouch-status", &message)?;
+                let label = if failure && !value::<bool>(window, "retouch-active")? {
+                    "error-message"
+                } else {
+                    "retouch-status"
+                };
+                text(window, label, &message)?;
             }
         }
     }
@@ -467,56 +443,38 @@ pub(super) fn toggle(session: &mut Session, window: &ComponentInstance, _: &[Val
 /// Returns invalid tool or viewport state, or a dispatch error.
 pub(super) fn input(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
     let input = view::input(args)?;
-    let Some(document) = session.retouch.active else {
+    if session.retouch.active.is_none() {
         return Ok(());
-    };
+    }
     match input.action.as_str() {
-        "frame-step" => {
-            let requested = if input.numbers[0] < 0.0 {
-                session.retouch.frame.saturating_sub(1)
-            } else {
-                session.retouch.frame.saturating_add(1)
-            };
-            if session
-                .jobs
-                .inspection_source(document, requested)
-                .is_some()
-            {
-                session.retouch.frame(window, &session.host, requested)?;
-            }
-            Ok(())
-        }
         "cancel-restack" => {
             session
                 .retouch
                 .command(window, &session.host, json!({ "type": "retouch-cancel" }))
         }
-        "alternate" => {
-            let index = ordinal(Some(&Value::from(input.numbers[0])))?;
-            let id = session
-                .jobs
-                .retained_id_at(index)
-                .ok_or("Choose a retained result.")?;
+        "preview-background" => {
+            window.set_property("retouch-busy", true.into())?;
+            text(window, "retouch-status", "Preparing background preview…")?;
             session.retouch.command(
                 window,
                 &session.host,
-                json!({ "type": "retouch-alternate", "alternate": id }),
+                json!({ "type": "retouch-background" }),
             )
         }
         "restack" => {
             window.set_property("retouch-busy", true.into())?;
-            text(
-                window,
-                "retouch-status",
-                "Fusing selected registered frames…",
-            )?;
-            let index = ordinal(Some(&Value::from(input.numbers[0])))?;
-            let method = crate::contract::load()?
-                .methods
-                .get(index)
-                .ok_or("Invalid restack method.")?
-                .id
-                .clone();
+            text(window, "retouch-status", "Rebuilding the selected area…")?;
+            let method = if input.numbers[0] < 0.0 {
+                String::new()
+            } else {
+                let index = ordinal(Some(&Value::from(input.numbers[0])))?;
+                crate::contract::load()?
+                    .methods
+                    .get(index)
+                    .ok_or("Invalid repair method.")?
+                    .id
+                    .clone()
+            };
             session.retouch.command(window, &session.host, json!({
                 "type": "retouch-restack", "frames": input.text, "method": method, "apply": input.numbers[1] > 0.0
             }))
@@ -556,11 +514,11 @@ pub(super) fn file(session: &mut Session, window: &ComponentInstance, args: &[Va
                 &session.host,
                 &json!({
                     "type": kind, "operation": operation.as_str(), "document": PROJECT,
-                    "viewport": viewport(window)?, "compare": value::<bool>(window, "retouch-split")?
+                    "viewport": viewport(window)?
                 }),
             )
         }
-        "donor" | "import-mask" => session.retouch.command(
+        "import-mask" => session.retouch.command(
             window,
             &session.host,
             json!({ "type": "retouch-picker", "operation": operation.as_str() }),

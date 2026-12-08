@@ -1,6 +1,6 @@
 //! View bindings shared by the native and browser retouch workers.
 
-use pancake::retouch::Input;
+use pancake::retouch::{Brush, Input, Settings};
 use serde::Deserialize;
 use slint::{Image, ModelRc, SharedString, VecModel};
 use slint_interpreter::{ComponentInstance, Struct, Value};
@@ -10,12 +10,8 @@ use crate::presentation::{UiResult, names, text};
 /// Metadata published with a completed display and command availability.
 #[derive(Debug, Deserialize)]
 struct State {
-    /// Current source catalog labels.
-    donors: Vec<String>,
     /// Known descriptions of original captures after a project save or reopen.
     captures: Vec<String>,
-    /// Selected source ordinal.
-    donor: i32,
     /// Layer display names and visibility.
     layers: Vec<Layer>,
     /// Selected layer ordinal.
@@ -24,14 +20,36 @@ struct State {
     versions: std::collections::BTreeMap<String, i32>,
     /// Brush geometry for the viewer's on-canvas outline.
     brush: Brush,
-    /// Whether there is a prior edit state.
-    undo: bool,
-    /// Whether there is a state after the current one.
-    redo: bool,
+    /// Navigation available at the committed revision.
+    #[serde(flatten)]
+    history: History,
     /// Ready status, action outcome, or provenance.
     status: String,
-    /// Automatic result depth can be inspected and saved with the project.
-    automatic_depth: bool,
+    /// Toolbar tool and the selected effect for stack painting.
+    workspace_tool: String,
+    /// Which view of the edited image to display.
+    workspace_view: String,
+    /// Compositing mode of the brush.
+    mode: String,
+    /// Brush, tone and texture settings.
+    settings: Settings,
+    /// Down on the edited pane will choose a sample.
+    sampling: bool,
+    /// A region is available to rebuild.
+    selection: bool,
+    /// A smoothing preview awaits a decision.
+    background_preview: bool,
+    /// Opacity of the selected layer.
+    layer_opacity: u16,
+}
+
+/// History controls follow the current project revision.
+#[derive(Debug, Deserialize)]
+struct History {
+    /// Whether an earlier revision can be restored.
+    undo: bool,
+    /// Whether a later revision can be restored.
+    redo: bool,
 }
 
 /// Single selectable layer label.
@@ -43,11 +61,9 @@ struct Layer {
     visible: bool,
 }
 
-/// Brush footprint parameters consumed directly by Slint.
-#[derive(Debug, Deserialize)]
-struct Brush {
-    /// Diameter in full-resolution pixels.
-    diameter: f32,
+/// Present a 16-bit mask value as a slider percentage.
+fn percent(value: u16) -> f32 {
+    f32::from(value) / f32::from(u16::MAX) * 100.0
 }
 
 /// Decode the shared viewer callback without mixing native and web event policy.
@@ -77,14 +93,14 @@ pub fn state(window: &ComponentInstance, serialized: &str) -> UiResult {
     let state: State = serde_json::from_str(serialized)?;
     names(
         window,
-        "retouch-donors",
-        state.donors.into_iter().map(SharedString::from).collect(),
-    )?;
-    names(
-        window,
         "retouch-captures",
         state.captures.into_iter().map(SharedString::from).collect(),
     )?;
+    let layer_visible = state
+        .layer
+        .and_then(|layer| usize::try_from(layer).ok())
+        .and_then(|layer| state.layers.get(layer))
+        .is_some_and(|layer| layer.visible);
     let layers = state
         .layers
         .into_iter()
@@ -108,11 +124,46 @@ pub fn state(window: &ComponentInstance, serialized: &str) -> UiResult {
         ModelRc::new(VecModel::from(indices)).into(),
     )?;
     window.set_property("retouch-layer", state.layer.unwrap_or(-1_i32).into())?;
-    window.set_property("retouch-donor", state.donor.into())?;
-    window.set_property("retouch-undo", state.undo.into())?;
-    window.set_property("retouch-automatic-depth", state.automatic_depth.into())?;
-    window.set_property("retouch-redo", state.redo.into())?;
-    window.set_property("retouch-brush-size", state.brush.diameter.into())?;
+    window.set_property("retouch-layer-visible", layer_visible.into())?;
+    window.set_property("retouch-undo", state.history.undo.into())?;
+    window.set_property("retouch-redo", state.history.redo.into())?;
+    window.set_property("retouch-brush-size", f32::from(state.brush.diameter).into())?;
+    window.set_property(
+        "retouch-view-index",
+        match state.workspace_view.as_str() {
+            "changes" => 1_i32,
+            "solo" => 2_i32,
+            "mask" => 3_i32,
+            _ => 0_i32,
+        }
+        .into(),
+    )?;
+    window.set_property("retouch-sampling", state.sampling.into())?;
+    window.set_property("retouch-selection", state.selection.into())?;
+    window.set_property(
+        "retouch-background-preview",
+        state.background_preview.into(),
+    )?;
+    text(window, "retouch-tool", &state.workspace_tool)?;
+    text(window, "retouch-brush-mode", &state.mode)?;
+    let tone = state.settings.tone;
+    let settings = Struct::from_iter([
+        ("hardness".into(), percent(state.brush.hardness).into()),
+        ("opacity".into(), percent(state.brush.opacity).into()),
+        ("flow".into(), percent(state.brush.flow).into()),
+        ("spacing".into(), percent(state.brush.spacing).into()),
+        ("pressure".into(), state.brush.pressure_size.into()),
+        ("radius".into(), f32::from(state.settings.radius).into()),
+        ("exposure".into(), f32::from(tone.exposure).into()),
+        ("contrast".into(), f32::from(tone.contrast).into()),
+        ("highlights".into(), f32::from(tone.highlights).into()),
+        ("shadows".into(), f32::from(tone.shadows).into()),
+        ("warmth".into(), f32::from(tone.warmth).into()),
+        ("tint".into(), f32::from(tone.tint).into()),
+        ("saturation".into(), f32::from(tone.saturation).into()),
+        ("layer-opacity".into(), percent(state.layer_opacity).into()),
+    ]);
+    window.set_property("retouch-settings", settings.into())?;
     text(window, "retouch-status", state.status.as_str())
 }
 

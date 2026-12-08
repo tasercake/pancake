@@ -5,7 +5,6 @@ const maxRetainedBytes = 512 * 1024 * 1024;
 const maxSingleResultBytes = 768 * 1024 * 1024;
 const retained = new Map();
 const retainedFiles = new Map();
-const captureIds = new Map();
 const cancelledRestacks = new Set();
 const retouch = new Map();
 const projectNames = new Map();
@@ -126,14 +125,13 @@ self.addEventListener("message", ({ data }) => {
         case "retouch-start":
         case "retouch-input":
         case "retouch-samples":
-        case "retouch-frame":
         case "retouch-view":
         case "retouch-project":
         case "retouch-recover":
         case "retouch-export":
         case "retouch-saved":
         case "retouch-restack":
-        case "retouch-alternate":
+        case "retouch-background":
             retouchTail = retouchTail.then(() => edit(data)).catch(error => {
                 if (data.type === "retouch-export") {
                     postMessage({ type: "operation-error", id: data.id, message: diagnostic(error) });
@@ -154,7 +152,6 @@ self.addEventListener("message", ({ data }) => {
                 pendingCheckpoints.clear();
                 journals.clear();
                 retainedFiles.clear();
-                captureIds.clear();
                 cancelledRestacks.clear();
                 for (const image of retained.values()) image.free();
                 retained.clear();
@@ -250,7 +247,7 @@ async function control(action, request) {
     }
 }
 
-async function stack({ id, files, settings, sourceIds = [] }) {
+async function stack({ id, files, settings }) {
     const request = { id, task: null, cancelled: false, previewInFlight: false, latestPreview: null };
     active = request;
     try {
@@ -276,7 +273,6 @@ async function stack({ id, files, settings, sourceIds = [] }) {
             }, image.preview_raster(...viewport));
             retained.set(id, image);
             retainedFiles.set(id, files);
-            captureIds.set(id, sourceIds);
             retainedBytes += size;
         } catch (error) {
             image.free();
@@ -437,37 +433,39 @@ async function edit(command) {
     let image = true;
     switch (type) {
         case "retouch-input": {
-            if (command.input.action === "assist" && command.input.text === "pick") {
-                const [x, y] = command.input.numbers.map(Math.round);
-                const base = retained.get(result);
-                const sample = base && x >= 0 && y >= 0 ? JSON.parse(base.source_at(x, y)) : null;
-                const source = sample && retainedFiles.get(result)?.[sample.frame];
-                if (source) {
-                    const donor = await editor.select_frame(base, await engine, sample.frame, source, scratchBacking);
-                    editor.contribution(donor, sample.weight ?? undefined);
-                    break;
+            if (command.input.action === "down" && editor.uses_stack_brush()) {
+                const [x, y] = command.input.numbers;
+                const source = retained.get(result);
+                const files = retainedFiles.get(result);
+                const candidates = [];
+                if (source && files) {
+                    for (const frame of source.brush_frames(x, y, files.length)) {
+                        try {
+                            candidates.push(await editor.admit_frame(source, await engine, frame, files[frame], scratchBacking));
+                        } catch {
+                            // Another registered capture can still cover this point.
+                        }
+                    }
                 }
+                editor.prepare_brush(x, y, Uint32Array.from(candidates));
             }
             image = editor.input(JSON.stringify(command.input));
             if (!image && ["down", "move"].includes(command.input.action)) return;
             break;
         }
         case "retouch-samples":
-            for (const input of command.samples) editor.input(JSON.stringify(input));
-            break;
-        case "retouch-frame": {
-            const source = retainedFiles.get(result)?.[command.frame];
-            if (!source) throw new Error("Original capture is unavailable.");
-            await editor.select_frame(retained.get(result), await engine, command.frame, source, scratchBacking);
-            break;
-        }
-        case "retouch-alternate": {
-            const base = captureIds.get(result);
-            const donor = captureIds.get(command.alternate);
-            if (!base?.length || !donor || base.length !== donor.length || !base.every((id, index) => id === donor[index])) {
-                throw new Error("Choose a result with the same original captures and order.");
+            image = false;
+            for (const input of command.samples) {
+                image = editor.input(JSON.stringify(input)) || image;
             }
-            editor.alternate(retained.get(result), retained.get(command.alternate), base.length);
+            break;
+        case "retouch-background": {
+            const files = retainedFiles.get(result);
+            const source = retained.get(result);
+            const index = (files?.length ?? editor.capture_count()) - 1;
+            if (index < 0) throw new Error("Open a project with original frames to repair the background.");
+            if (files && source) await editor.admit_frame(source, await engine, index, files[index], scratchBacking);
+            editor.preview_background(index);
             break;
         }
         case "retouch-restack": {
@@ -478,7 +476,7 @@ async function edit(command) {
             if (inputs && source) {
                 for (const frame of frames) {
                     if (cancelledRestacks.has(document)) throw new Error("Restack cancelled.");
-                    await editor.select_frame(source, await engine, frame, inputs[frame], scratchBacking);
+                    await editor.admit_frame(source, await engine, frame, inputs[frame], scratchBacking);
                 }
             }
             await editor.restack(await engine, Uint32Array.from(frames), command.method, command.apply,
@@ -486,7 +484,6 @@ async function edit(command) {
             break;
         }
         case "retouch-project":
-            if (command.operation === "donor") await editor.import_donor(file, scratchBacking);
             if (command.operation === "import-mask") await editor.import_mask(file);
             if (command.operation === "relink") {
                 await editor.relink(await engine, command.frame, file, scratchBacking);
@@ -528,7 +525,7 @@ async function edit(command) {
     if (image) {
         const detail = Uint32Array.from(command.detail || []);
         sendRaster(event, editor.preview(...size, detail, false));
-        if (command.compare) {
+        if (event.opening || type === "retouch-start" || type === "retouch-view") {
             sendRaster({ type: "retouch-comparison", document, detailed: event.detailed },
                 editor.preview(...size, detail, true));
         }
@@ -552,10 +549,9 @@ function retouchState(editor, { type, document, operation, detail }) {
 }
 
 async function linkCaptures(editor, stack, files, portable) {
-    const donor = editor.selected_donor();
     const links = [];
     for (const [index, file] of files.entries()) {
-        if (portable) await editor.select_frame(stack, await engine, index, file, scratchBacking);
+        if (portable) await editor.admit_frame(stack, await engine, index, file, scratchBacking);
         let digest = editor.known_fingerprint(index);
         if (!digest.length) {
             try {
@@ -566,11 +562,12 @@ async function linkCaptures(editor, stack, files, portable) {
         }
         links.push([file.name, digest.length ? [...digest] : null]);
     }
-    if (portable) editor.choose_donor(donor);
     editor.catalog(stack, JSON.stringify(links));
 }
 
 function captureRange(text, count) {
+    if (!count) throw new Error("Relink the original frames to rebuild this area.");
+    if (text === "") return Array.from({ length: count }, (_, index) => index);
     const indices = new Set();
     for (const field of text.split(",")) {
         const range = /^(\d+)\s*(?:-\s*(\d+))?$/.exec(field.trim());

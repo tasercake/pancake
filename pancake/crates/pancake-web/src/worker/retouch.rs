@@ -7,20 +7,21 @@ use std::sync::Arc;
 
 use js_sys::{Function, Promise, Reflect, Uint8Array};
 
-use pancake::config::{AlignmentMode, BitDepth, JobSettings};
+use pancake::config::{AlignmentMode, BitDepth, JobSettings, Method};
 use pancake::image_io::{ExportFormat, MAX_ENCODED_BYTES, RgbImage, decode_bytes};
 use pancake::registration::Affine;
 use pancake::retouch::delivery::{self, Artifact};
 use pancake::retouch::{
     CaptureCatalog, DONOR_RESIDENT_LIMIT, Document, Editor, Encoding, Input, MAX_PROJECT_BYTES,
-    OriginalCapture, RasterBacking, Update, fingerprint, resize_original,
+    OriginalCapture, RasterBacking, Update, fingerprint, rebuild_method, resize_original,
+    stack_brush_frames,
 };
 use serde::Deserialize;
 use wasm_bindgen::{JsCast as _, prelude::*};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::File;
 
-use super::{BrowserImage, BrowserPreview, BrowserStacker, js_error, read_file};
+use super::{BrowserImage, BrowserPreview, BrowserStacker, js_error};
 
 /// Retouch data owned by the dedicated compute worker.
 #[wasm_bindgen]
@@ -89,6 +90,12 @@ impl ExportRequest {
 
 #[wasm_bindgen]
 impl BrowserImage {
+    /// Suggest likely alternative captures without reading their files.
+    #[must_use]
+    pub fn brush_frames(&self, x: f32, y: f32, count: usize) -> Vec<usize> {
+        stack_brush_frames(&self.result, [x, y], count)
+    }
+
     /// Enter Retouch over this immutable computed stack.
     ///
     /// # Errors
@@ -212,7 +219,7 @@ impl BrowserRetouch {
         Ok(self.editor.input(&input).map_err(js_error)? == Update::Image)
     }
 
-    /// Select an original using its exact stored registration and capture identity.
+    /// Load an original with its stored registration for editing.
     ///
     /// # Errors
     /// Returns invalid index, profile, file contents or size.
@@ -220,7 +227,7 @@ impl BrowserRetouch {
         clippy::future_not_send,
         reason = "The source file and editor belong to this worker"
     )]
-    pub async fn select_frame(
+    pub async fn admit_frame(
         &mut self,
         result: &BrowserImage,
         runtime: &BrowserStacker,
@@ -229,7 +236,6 @@ impl BrowserRetouch {
         storage: Option<Function>,
     ) -> Result<usize, JsValue> {
         if let Some(&id) = self.frames.get(&index) {
-            self.editor.choose(id).map_err(js_error)?;
             return Ok(id);
         }
         let map = result
@@ -288,22 +294,48 @@ impl BrowserRetouch {
             .map_or_else(Vec::new, |hash| hash.to_vec())
     }
 
-    /// Preserve the frame selection when admitting additional portable assets.
+    /// Check whether the next gesture needs an original from the retained stack.
     #[must_use]
     #[expect(
         clippy::missing_const_for_fn,
-        reason = "wasm-bindgen exports ordinary methods"
+        reason = "wasm-bindgen exposes ordinary methods"
     )]
-    pub fn selected_donor(&self) -> usize {
-        self.editor.selected_donor()
+    pub fn uses_stack_brush(&self) -> bool {
+        self.editor.uses_stack_brush()
     }
 
-    /// Restore the donor after adding files to the catalog.
+    /// Choose an automatic source for this stroke.
     ///
     /// # Errors
-    /// Returns an unknown donor.
-    pub fn choose_donor(&mut self, donor: usize) -> Result<(), JsValue> {
-        self.editor.choose(donor).map_err(js_error)
+    /// Returns missing or incompatible registration and pixel data.
+    pub fn prepare_brush(&mut self, x: f32, y: f32, sources: &[usize]) -> Result<(), JsValue> {
+        self.editor
+            .prepare_stack_brush(
+                [x, y],
+                sources,
+                self.settings.method == Method::ExposureFusion,
+            )
+            .map_err(js_error)
+    }
+
+    /// Preview a background repair from a registered original.
+    ///
+    /// # Errors
+    /// Returns an unavailable original or an unsuitable selection.
+    pub fn preview_background(&mut self, frame: usize) -> Result<(), JsValue> {
+        let source = self
+            .frames
+            .get(&frame)
+            .copied()
+            .or_else(|| {
+                self.editor
+                    .document()
+                    .capture_catalog()
+                    .and_then(|catalog| catalog.originals.get(frame))
+                    .and_then(|capture| capture.embedded)
+            })
+            .ok_or_else(|| js_error("Relink the last original frame to repair the background."))?;
+        self.editor.preview_background(source).map_err(js_error)
     }
 
     /// Record the encoded source fingerprints and exact reference-space transforms.
@@ -400,8 +432,8 @@ impl BrowserRetouch {
         let bytes =
             file_bytes(&file, usize::try_from(MAX_ENCODED_BYTES).map_err(js_error)?).await?;
         let capture = catalog.match_original(index, &bytes).map_err(js_error)?;
-        if let Some(donor) = capture.embedded {
-            return self.editor.choose(donor).map_err(js_error);
+        if capture.embedded.is_some() {
+            return Ok(());
         }
         let image = decode_bytes(&capture.name, bytes).map_err(js_error)?;
         let canvas = catalog.canvas_bounds().map_err(js_error)?;
@@ -429,72 +461,6 @@ impl BrowserRetouch {
             .ok_or_else(|| js_error("Choose a captured frame."))?
             .embedded = Some(donor);
         self.editor.set_capture_catalog(catalog).map_err(js_error)
-    }
-
-    /// Import a donor already on the selected retained crop grid.
-    ///
-    /// # Errors
-    /// Returns an incompatible image size, encoding, or file failure.
-    #[expect(
-        clippy::future_not_send,
-        reason = "The imported file and image are worker-owned"
-    )]
-    pub async fn import_donor(
-        &mut self,
-        file: File,
-        storage: Option<Function>,
-    ) -> Result<(), JsValue> {
-        let image = Arc::new(read_file(&file).await.map_err(js_error)?);
-        let crop = self.editor.document().crop();
-        let x = f32::from(u16::try_from(crop.x()).map_err(js_error)?);
-        let y = f32::from(u16::try_from(crop.y()).map_err(js_error)?);
-        let map = Affine::from_matrix([[1.0, 0.0, -x], [0.0, 1.0, -y]]).map_err(js_error)?;
-        let _id = self.admit(&file.name(), image, map, storage).await?;
-        Ok(())
-    }
-
-    /// Show an attribution supplied by the original stack's winner map.
-    ///
-    /// # Errors
-    /// Rejects missing donors.
-    pub fn contribution(&mut self, donor: usize, weight: Option<f32>) -> Result<(), JsValue> {
-        self.editor.contribution(donor, weight).map_err(js_error)
-    }
-
-    /// Attach a sibling result after the host checked the captured source identities.
-    ///
-    /// # Errors
-    /// Returns a canvas or registration mismatch, or a donor storage error.
-    pub fn alternate(
-        &mut self,
-        base: &BrowserImage,
-        other: &BrowserImage,
-        count: usize,
-    ) -> Result<(), JsValue> {
-        let base = &base.result;
-        let other = &other.result;
-        if base.canvas() != other.canvas()
-            || (0..count).any(|index| base.source_transform(index) != other.source_transform(index))
-        {
-            return Err(js_error(
-                "The alternate uses a different reference canvas or registration.",
-            ));
-        }
-        let crop = other.crop();
-        let x = f32::from(u16::try_from(crop.x()).map_err(js_error)?);
-        let y = f32::from(u16::try_from(crop.y()).map_err(js_error)?);
-        let map = Affine::from_matrix([[1.0, 0.0, -x], [0.0, 1.0, -y]]).map_err(js_error)?;
-        let name = format!("{:?} result", other.settings().method);
-        let encoding = if other.encoded_color() {
-            Encoding::Encoded
-        } else {
-            Encoding::Linear
-        };
-        let _id = self
-            .editor
-            .add_donor(&name, other.shared_image(), map, encoding)
-            .map_err(js_error)?;
-        Ok(())
     }
 
     /// Import a grayscale selection mask at its validated first-frame placement.
@@ -526,7 +492,11 @@ impl BrowserRetouch {
         apply: bool,
         cancel: Function,
     ) -> Result<(), JsValue> {
-        let method = method.parse().map_err(js_error)?;
+        let method = if method.is_empty() {
+            rebuild_method(self.settings.method)
+        } else {
+            method.parse().map_err(js_error)?
+        };
         let settings = JobSettings {
             method,
             ..self.settings
@@ -660,7 +630,7 @@ impl BrowserRetouch {
             }
         }
         self.editor
-            .add_donor(name, image, map, encoding)
+            .admit_source(name, image, map, encoding)
             .map_err(js_error)
     }
 

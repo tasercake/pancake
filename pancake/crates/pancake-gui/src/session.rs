@@ -918,7 +918,7 @@ fn request_thumbnail_band(session: &mut Session, args: &[Value]) -> UiResult {
 /// Returns invalid input, worker coordination, or view errors.
 fn select_source(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
     if session.retouch.is_active() {
-        return session.retouch.select_frame(window, ordinal(args.first())?);
+        return Ok(());
     }
     let [index, Value::Bool(shift), Value::Bool(toggle)] = args else {
         return Err("Invalid source activation.".into());

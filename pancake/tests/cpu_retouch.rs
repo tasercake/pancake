@@ -547,3 +547,106 @@ fn regional_fusion_respects_exclusions_and_cancellation() -> Result<(), String> 
     }
     Ok(())
 }
+
+/// Clone samples the edited image without an explicit source selection.
+///
+/// # Errors
+/// Returns invalid image data or a mismatch in the cloned sample.
+#[test]
+fn workspace_clone_samples_the_visible_edit() -> Result<(), String> {
+    use pancake::retouch::{Editor, Input, Mask, Settings, Tone};
+
+    let canvas = Bounds::new(0, 0, 8, 8)?;
+    let image = Arc::new(RgbImage::new(8, 8, vec![0.125; 192])?);
+    let mut document = Document::new(image, canvas)?;
+    document.apply(
+        "Brighten source",
+        0,
+        Mode::Tone,
+        Settings {
+            tone: Tone {
+                exposure: 100,
+                ..Tone::default()
+            },
+            ..Settings::default()
+        },
+        Mask::rectangle(canvas, Bounds::new(2, 2, 1, 1)?)?,
+    )?;
+    let mut editor = Editor::new(document);
+    let mut command = |action: &str, text: &str, numbers: [f32; 3]| {
+        editor.input(&Input {
+            action: action.into(),
+            text: text.into(),
+            numbers,
+        })
+    };
+    let _update = command("workspace-tool", "clone", [0.0; 3])?;
+    let _update = command("brush", "size", [1.0, 0.0, 0.0])?;
+    let _update = command("brush", "hardness", [100.0, 0.0, 0.0])?;
+    let _update = command("down", "", [1.0, 1.0, 1.0])?;
+    let _update = command("up", "", [1.0, 1.0, 1.0])?;
+    let _update = command("tool", "anchor", [0.0; 3])?;
+    let _update = command("down", "", [2.0, 2.0, 1.0])?;
+    let _update = command("up", "", [2.0, 2.0, 1.0])?;
+    let _update = command("down", "", [5.0, 5.0, 1.0])?;
+    let _update = command("up", "", [5.0, 5.0, 1.0])?;
+    let edited = editor.document().render()?;
+    if edited.samples().get(135..138) != Some(&[0.25; 3][..])
+        || editor.document().layers().len() != 2
+        || editor.document().donors().len() != 2
+    {
+        return Err(
+            "The clone should reuse the sampled revision and match the edited sample.".into(),
+        );
+    }
+    Ok(())
+}
+
+/// Smoothing stays outside saved history until the background preview is applied.
+///
+/// # Errors
+/// Returns invalid image data or a nontransactional background repair.
+#[test]
+fn background_preview_requires_confirmation() -> Result<(), String> {
+    use pancake::retouch::{Editor, Encoding, Input, Mask};
+
+    let bounds = Bounds::new(0, 0, 8, 8)?;
+    let original = Arc::new(RgbImage::new(8, 8, vec![0.25; 192])?);
+    let mut editor = Editor::new(Document::new(original, bounds)?);
+    let source = editor.admit_source(
+        "Original frame",
+        Arc::new(RgbImage::new(8, 8, vec![0.3; 192])?),
+        Affine::IDENTITY,
+        Encoding::Linear,
+    )?;
+    let mut mask = Vec::new();
+    Mask::rectangle(bounds, Bounds::new(2, 2, 4, 4)?)?.write_png(&mut mask)?;
+    editor.import_mask(&mask)?;
+    let before = editor.document().save_point();
+    let command = |text: &str| Input {
+        action: "background".into(),
+        text: text.into(),
+        numbers: [0.0; 3],
+    };
+
+    editor.preview_background(source)?;
+    if editor.document().save_point() != before {
+        return Err("Previewing should leave the saved revision intact.".into());
+    }
+    let _cancelled = editor.input(&command("cancel"))?;
+    if editor.document().save_point() != before {
+        return Err("Cancelling should leave the saved revision intact.".into());
+    }
+    editor.preview_background(source)?;
+    let _applied = editor.input(&command("apply"))?;
+    if editor
+        .document()
+        .layers()
+        .first()
+        .map(|layer| layer.name.as_str())
+        != Some("Smooth background")
+    {
+        return Err("Confirming should commit one editable background layer.".into());
+    }
+    Ok(())
+}

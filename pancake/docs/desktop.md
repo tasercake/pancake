@@ -99,30 +99,26 @@ default accent is white.
 
 ## Retouch a finished stack
 
-Select a stack result and click **Retouch**. Click a source thumbnail to bring that
-registered frame into the donor view. You can also choose another retained result
-made from the same registered captures, import an aligned donor, or generate a
-donor from a range such as `2-8,10`.
+Select a result and click **Retouch**. The edited image and the original stack
+open side by side at the same zoom. Hold Space and drag either image to pan.
+The **View** menu can show changes or isolate a layer or its mask.
 
-Choose **Pixels** to replace a region directly or **Detail** to transfer texture.
-**Seamless** matches the donor near the repair. For clone and heal, choose
-**Set clone anchor**, click the sample, and then paint the destination. Use
-**Restore** to bring back the original stack in a painted area. Each completed
-stroke can be undone. Open the layer list to revisit a repair's mask, settings,
-and opacity.
+The tool bar puts the brush, clone stamp, healing brush, eraser, restore, and
+selection tools above the image. Hover an icon to see its name. The tool bar
+shows the active tool's settings. The stack brush chooses an aligned original
+automatically. To clone or heal, click a clean
+sample on the edited image and then paint the repair. **Set sample point** lets
+you choose a different spot. Use **Restore original** to paint back part of the
+automatic stack. Completed repairs are separate, undoable layers.
 
-Hold Space to pan, S to peek at the donor, or B to peek at the original.
-Use the bracket keys to change brush size, F to pick a donor at the cursor, and
-Escape to cancel a stroke. Shift-drag also pans. The selection appears as an overlay after you draw it. Refine a selection before filling it,
-estimating a background repair, or restacking selected frames.
+Draw a rectangle or lasso around a problem area. **Rebuild area** recombines the
+original frames inside that selection. To smooth a background, select it, click
+**Preview smoother background**, and review the result before applying it.
 
-Use **Save project** to keep the editable workfile, or **Recover edits** to open
-the most recent local recovery checkpoint. Ordinary project saves embed the
-donors you have already loaded. A portable project embeds every original donor
-so you can keep working after moving the file. Saved projects record the bracket
-in capture order and verify relocated files by their content. Select a capture,
-choose **Relink original**, and select it at its new location if Pancake needs it
-for a portable save.
+Open or save a workfile from **Project** in the main sidebar below **Output**.
+**Recover edits** opens the latest local checkpoint. Use **More** to save a
+portable copy with all original frames or relink an original that moved.
+Pancake verifies a relocated file against its recorded content.
 
 The **Export** sheet names the current Retouch revision and offers the flattened
 photo, 16-bit layered TIFF, a patch and mask archive, or a selection or layer
@@ -132,8 +128,6 @@ manifest with first-frame placement. For a rendered handoff, composite the
 visible patches bottom to top where their masks are nonzero. The patch colors
 already account for mask coverage and opacity. Use **Save project** to preserve
 editable history after exporting any of these files.
-
-**Compare with original** opens synchronized panes at the same zoom and position.
 
 Retouch is available in the browser build with the same editing tools.
 

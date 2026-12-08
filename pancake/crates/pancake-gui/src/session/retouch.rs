@@ -7,19 +7,19 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use num_traits::ToPrimitive as _;
 use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
 
 use pancake::config::{AlignmentMode, DevicePreference, JobSettings, Method};
-use pancake::image_io::{MAX_ENCODED_BYTES, decode, decode_bytes};
+use pancake::image_io::{MAX_ENCODED_BYTES, decode_bytes};
 use pancake::job::StackResult;
 use pancake::preview::Raster;
 use pancake::registration::Affine;
 use pancake::retouch::delivery::{self as encoding, Artifact};
 use pancake::retouch::{
     CaptureCatalog, Document, Editor, Encoding, Input, OriginalCapture, Update, fingerprint,
-    fingerprint_file, resize_original_native,
+    fingerprint_file, rebuild_method, resize_original_native, stack_brush_candidates,
+    stack_brush_frames,
 };
 use pancake::runtime::select_runtime;
 use pancake_workspace::presentation::{UiResult, ordinal, text, value, viewport};
@@ -63,10 +63,8 @@ enum Work {
     Input(Input),
     /// Ordered coalesced pointer samples, rendered only once when caught up.
     Samples(Vec<Input>),
-    /// Use another completed result on compatible capture geometry.
-    Alternate(Arc<StackResult>),
-    /// Load a registered original or choose its already decoded entry.
-    Frame(usize),
+    /// Preview smoothing using the end of the focus sweep.
+    Background,
     /// Create a variant from selected captures.
     Restack {
         /// Sorted frame indices in the original stack.
@@ -104,8 +102,6 @@ pub(super) enum Operation {
     Open,
     /// Validate a relocated original at the selected capture ordinal.
     Relink(usize),
-    /// Read a donor already in the reference coordinate space.
-    Donor,
     /// Import 8- or 16-bit grayscale PNG coverage.
     MaskIn,
 }
@@ -119,8 +115,6 @@ struct Request {
     viewport: [u32; 2],
     /// Exact visible region at 1:1 or higher magnification.
     detail: Option<[usize; 4]>,
-    /// Request a second raster for the synchronized original.
-    compare: bool,
     /// Action to perform in order.
     work: Work,
 }
@@ -327,9 +321,12 @@ impl Project {
             (image, map)
         };
         let image = Arc::new(image);
-        let source =
-            self.editor
-                .add_donor(&name, Arc::clone(&image), map, Encoding::for_image(&image))?;
+        let source = self.editor.admit_source(
+            &name,
+            Arc::clone(&image),
+            map,
+            Encoding::for_image(&image),
+        )?;
         let _prior = self.linked.insert(index, source);
         let _old = self.fingerprints.insert(index, digest);
         Ok(source)
@@ -360,11 +357,9 @@ impl Project {
             return Ok(());
         };
         if portable {
-            let previous = self.editor.selected_donor();
             for index in 0..stack.sources().len() {
                 let _donor = self.frame(index)?;
             }
-            self.editor.choose(previous)?;
         }
         let canvas = stack.canvas();
         let previous = self.editor.document().capture_catalog();
@@ -420,9 +415,7 @@ impl Project {
             .ok_or("Save the project before relinking its originals.")?;
         let bytes = bounded_read(path, u64::from(MAX_ENCODED_BYTES))?;
         let capture = catalog.match_original(index, &bytes)?;
-        if let Some(id) = capture.embedded {
-            self.editor.choose(id)?;
-        } else {
+        if capture.embedded.is_none() {
             let image = decode_bytes(&capture.name, bytes)?;
             let canvas = catalog.canvas_bounds()?;
             let (image, transform) = if catalog.resize_unregistered
@@ -437,9 +430,9 @@ impl Project {
                 (image, Affine::from_matrix(capture.transform)?)
             };
             let encoding = Encoding::for_image(&image);
-            let id = self
-                .editor
-                .add_donor(&capture.name, Arc::new(image), transform, encoding)?;
+            let id =
+                self.editor
+                    .admit_source(&capture.name, Arc::new(image), transform, encoding)?;
             catalog
                 .originals
                 .get_mut(index)
@@ -459,19 +452,15 @@ impl Project {
     fn command(&mut self, work: Work) -> Result<bool, String> {
         match work {
             Work::Input(input) => self.edit(&input),
-            Work::Alternate(alternate) => {
-                self.alternate(&alternate)?;
-                Ok(true)
-            }
             Work::Samples(samples) => {
+                let mut render = false;
                 for input in samples {
-                    let _change = self.editor.input(&input)?;
+                    render |= self.editor.input(&input)? == Update::Image;
                 }
-                Ok(true)
+                Ok(render)
             }
-            Work::Frame(frame) => {
-                let id = self.frame(frame)?;
-                self.editor.choose(id)?;
+            Work::Background => {
+                self.preview_background()?;
                 Ok(true)
             }
             Work::File(kind, path) => self.file(kind, &path),
@@ -545,60 +534,63 @@ impl Project {
         }
     }
 
-    /// Prefer recorded stack attribution over estimates for a hovered patch.
+    /// Resolve capture pixels at the brush position before a stroke starts.
     ///
     /// # Errors
-    /// Returns an unreadable source or invalid editing command.
+    /// Returns unavailable registration, missing files, or rejected edit commands.
     fn edit(&mut self, input: &Input) -> Result<bool, String> {
-        if input.action == "capture" {
-            let index = input.numbers[0]
-                .to_usize()
-                .ok_or("Choose an original capture.")?;
-            let id = self.frame(index)?;
-            self.editor.choose(id)?;
-            return Ok(true);
-        }
-        if input.action == "assist" && input.text == "pick" {
+        if input.action == "down" && self.editor.uses_stack_brush() {
             let [x, y, _] = input.numbers;
-            if let (Some(x), Some(y)) = (x.round().to_usize(), y.round().to_usize())
-                && let Some(sample) = self.base.as_ref().and_then(|base| base.source_at([x, y]))
-            {
-                let donor = self.frame(sample.frame)?;
-                self.editor.contribution(donor, sample.weight)?;
-                return Ok(true);
-            }
+            self.prepare_brush([x, y])?;
         }
         Ok(self.editor.input(input)? == Update::Image)
     }
 
-    /// Reuse a sibling when every original and reference transform agrees.
+    /// Limit the first click to likely alternative frames and reuse decoded originals.
     ///
     /// # Errors
-    /// Rejects unknown canvas ancestry or donor storage errors.
-    fn alternate(&mut self, alternate: &StackResult) -> Result<(), String> {
-        let base = self
+    /// Returns invalid pixels or no original that can cover the brush point.
+    fn prepare_brush(&mut self, point: [f32; 2]) -> Result<(), String> {
+        let exposure = self
             .base
             .as_ref()
-            .ok_or("Import the alternate as an aligned image for this project.")?;
-        if base.canvas() != alternate.canvas()
-            || base.sources() != alternate.sources()
-            || (0..base.sources().len())
-                .any(|index| base.source_transform(index) != alternate.source_transform(index))
-        {
-            return Err("The selected result uses different alignment or captures. Import it as an aligned donor.".into());
-        }
-        let crop = alternate.crop();
-        let map = placed_map(crop)?;
-        let label = format!("{:?} result", alternate.settings().method);
-        let encoding = if alternate.encoded_color() {
-            Encoding::Encoded
-        } else {
-            Encoding::Linear
-        };
-        let _id = self
-            .editor
-            .add_donor(&label, alternate.shared_image(), map, encoding)?;
-        Ok(())
+            .is_some_and(|base| base.settings().method == Method::ExposureFusion);
+        let count = self.capture_count();
+        let candidates = self.base.as_ref().map_or_else(
+            || stack_brush_candidates(count, None),
+            |base| stack_brush_frames(base, point, count),
+        );
+        let sources: Vec<_> = candidates
+            .into_iter()
+            .filter_map(|index| self.frame(index).ok())
+            .collect();
+        self.editor.prepare_stack_brush(point, &sources, exposure)
+    }
+
+    /// Count the retained originals for either an open stack or a reopened project.
+    fn capture_count(&self) -> usize {
+        self.base.as_ref().map_or_else(
+            || {
+                self.editor
+                    .document()
+                    .capture_catalog()
+                    .map_or(0, |catalog| catalog.originals.len())
+            },
+            |base| base.sources().len(),
+        )
+    }
+
+    /// Use the far end of the focus sweep for the background preview.
+    ///
+    /// # Errors
+    /// Returns missing captures or an unrepairable background selection.
+    fn preview_background(&mut self) -> Result<(), String> {
+        let index = self
+            .capture_count()
+            .checked_sub(1)
+            .ok_or("Open a project with original frames to repair the background.")?;
+        let source = self.frame(index)?;
+        self.editor.preview_background(source)
     }
 
     /// Read or publish the selected document through the shared image and project encoders.
@@ -610,19 +602,6 @@ impl Project {
             Operation::Open => Err("Open the workfile as a separate project.".into()),
             Operation::Relink(index) => {
                 self.relink(index, path)?;
-                Ok(true)
-            }
-            Operation::Donor => {
-                let crop = self.editor.document().crop();
-                let image = Arc::new(decode(path)?);
-                let map = placed_map(crop)?;
-                let name = path
-                    .file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy();
-                let encoding = Encoding::for_image(&image);
-                let _id = self.editor.add_donor(&name, image, map, encoding)?;
-                self.protect_original(path);
                 Ok(true)
             }
             Operation::MaskIn => {
@@ -663,8 +642,6 @@ pub(super) struct Jobs {
     active: Option<usize>,
     /// Standalone workfile available after leaving Retouch.
     standalone: bool,
-    /// Original ordinal most recently selected as donor.
-    frame: usize,
     /// Active assisted operation cancellation, when applicable.
     stop: Option<Arc<AtomicBool>>,
     /// Opened documents whose latest work has not been saved.
@@ -708,7 +685,6 @@ impl Jobs {
             patches,
             active: None,
             standalone: false,
-            frame: 0,
             stop: None,
             dirty: BTreeSet::new(),
             has_mask: false,
@@ -778,7 +754,6 @@ impl Jobs {
             document: PROJECT,
             viewport: [1, 1],
             detail: None,
-            compare: false,
             work: Work::Clear,
         })?;
         Ok(())
@@ -796,26 +771,10 @@ impl Jobs {
     ) -> UiResult {
         self.active = Some(index);
         self.standalone = false;
-        self.frame = 0;
         window.set_property("retouch-active", true.into())?;
         window.set_property("retouch-ready", false.into())?;
         window.set_property("inspecting-source", false.into())?;
         self.request(window, Work::Start(stack))
-    }
-
-    /// Use the stack's published frame identifier.
-    ///
-    /// # Errors
-    /// Returns a window or worker communication error.
-    pub(super) fn select_frame(&mut self, window: &ComponentInstance, frame: usize) -> UiResult {
-        self.frame = frame;
-        window.set_property("retouch-busy", true.into())?;
-        text(
-            window,
-            "retouch-status",
-            &format!("Loading frame {}…", frame.saturating_add(1)),
-        )?;
-        self.request(window, Work::Frame(frame))
     }
 
     /// Request a display refresh only in response to changing viewport state.
@@ -858,7 +817,6 @@ impl Jobs {
             } else {
                 view::detail(window)?
             },
-            compare: value(window, "retouch-split")?,
             work: Work::File(operation, path.to_path_buf()),
         })?;
         Ok(())
@@ -879,7 +837,6 @@ impl Jobs {
             document,
             viewport: viewport(window)?,
             detail: view::detail(window)?,
-            compare: value(window, "retouch-split")?,
             work: Work::Deliver {
                 artifact,
                 revision,
@@ -963,7 +920,6 @@ impl Jobs {
             document,
             viewport: viewport(window)?,
             detail: view::detail(window)?,
-            compare: value(window, "retouch-split")?,
             work,
         })?;
         Ok(())
@@ -992,8 +948,7 @@ fn run(
                 let Ok(next) = input.try_recv() else { break };
                 let same_view = next.document == request.document
                     && next.viewport == request.viewport
-                    && next.detail == request.detail
-                    && next.compare == request.compare;
+                    && next.detail == request.detail;
                 match next.work {
                     Work::Input(point) if same_view && point.action == "move" => {
                         samples.push(point);
@@ -1033,6 +988,10 @@ fn apply(
     request: Request,
     directory: &Path,
 ) -> Result<Patch, String> {
+    let compare = matches!(
+        &request.work,
+        Work::Start(_) | Work::File(Operation::Open, _) | Work::Recover | Work::View
+    );
     let mut render = true;
     let mut recovery_error = None;
     let mut publication = None;
@@ -1092,25 +1051,9 @@ fn apply(
     let project = projects
         .get(&request.document)
         .ok_or("The editor is unavailable.")?;
-    let picture = if render {
-        let detail = request
-            .detail
-            .and_then(|[x, y, w, h]| pancake::registration::Bounds::new(x, y, w, h).ok());
-        let (bounds, raster) = project.editor.preview(request.viewport, detail)?;
-        let comparison = if request.compare {
-            Some(project.editor.original_preview(request.viewport, detail)?.1)
-        } else {
-            None
-        };
-        Some(Display {
-            raster,
-            comparison,
-            bounds: [bounds.x(), bounds.y(), bounds.width(), bounds.height()],
-            detail: detail.is_some(),
-        })
-    } else {
-        None
-    };
+    let picture = render
+        .then(|| render_display(&project.editor, request.viewport, request.detail, compare))
+        .transpose()?;
     let document = project.editor.document();
     let crop = document.crop();
     Ok(Patch {
@@ -1132,6 +1075,31 @@ fn apply(
                 project.editor.document().revision()
             )
         }),
+    })
+}
+
+/// Render both panes on the same sampling grid when the viewport changes.
+///
+/// # Errors
+/// Returns invalid preview geometry or a failed color conversion.
+fn render_display(
+    editor: &Editor,
+    viewport: [u32; 2],
+    detail: Option<[usize; 4]>,
+    compare: bool,
+) -> Result<Display, String> {
+    let detail =
+        detail.and_then(|[x, y, w, h]| pancake::registration::Bounds::new(x, y, w, h).ok());
+    let (bounds, raster) = editor.preview(viewport, detail)?;
+    let comparison = compare
+        .then(|| editor.original_preview(viewport, detail))
+        .transpose()?
+        .map(|(_, original)| original);
+    Ok(Display {
+        raster,
+        comparison,
+        bounds: [bounds.x(), bounds.y(), bounds.width(), bounds.height()],
+        detail: detail.is_some(),
     })
 }
 
@@ -1161,7 +1129,6 @@ pub(super) fn receive(session: &mut Session, window: &ComponentInstance, _: &[Va
         outcome,
     }) = session.retouch.patches.try_recv()
     {
-        let show_open = opening && value::<bool>(window, "retouch-active")?;
         match outcome {
             Ok(patch) => {
                 if opening {
@@ -1187,10 +1154,11 @@ pub(super) fn receive(session: &mut Session, window: &ComponentInstance, _: &[Va
                     session.retouch.standalone = true;
                     session.delivery.forget_editor(key);
                 }
-                if show_open {
+                if opening {
                     session.retouch.active = Some(key);
                     window.set_property("retouch-detail", slint::Image::default().into())?;
                     window.set_property("retouch-ready", false.into())?;
+                    window.set_property("retouch-active", true.into())?;
                 }
                 if session.retouch.active == Some(key) {
                     session.retouch.has_mask = patch.has_mask;
@@ -1217,9 +1185,13 @@ pub(super) fn receive(session: &mut Session, window: &ComponentInstance, _: &[Va
                     }
                 }
             }
-            Err(error) if show_open || session.retouch.active == Some(key) => {
+            Err(error) if opening || session.retouch.active == Some(key) => {
                 window.set_property("retouch-busy", false.into())?;
-                text(window, "retouch-status", &error)?;
+                if value::<bool>(window, "retouch-active")? {
+                    text(window, "retouch-status", &error)?;
+                } else {
+                    text(window, "error-message", &error)?;
+                }
             }
             Err(_) => {}
         }
@@ -1312,35 +1284,14 @@ pub(super) fn input(session: &mut Session, window: &ComponentInstance, args: &[V
         .active
         .and_then(|index| session.results.get(index));
     match input.action.as_str() {
-        "frame-step" => {
-            let total = current.map_or(0, |result| result.stack.sources().len());
-            if total > 0 {
-                let frame = if input.numbers[0] < 0.0 {
-                    session.retouch.frame.saturating_sub(1)
-                } else {
-                    session
-                        .retouch
-                        .frame
-                        .saturating_add(1)
-                        .min(total.saturating_sub(1))
-                };
-                session.retouch.select_frame(window, frame)?;
-            }
-            Ok(())
-        }
         "cancel-restack" => {
             session.retouch.cancel();
             text(window, "retouch-status", "Cancelling region fusion…")
         }
-        "alternate" => {
-            let index = ordinal(Some(&Value::from(input.numbers[0])))?;
-            let result = session
-                .results
-                .get(index)
-                .ok_or("Choose a retained result.")?;
-            session
-                .retouch
-                .request(window, Work::Alternate(Arc::clone(&result.stack)))
+        "preview-background" => {
+            window.set_property("retouch-busy", true.into())?;
+            text(window, "retouch-status", "Preparing background preview…")?;
+            session.retouch.request(window, Work::Background)
         }
         "restack" => {
             let total = if let Some(result) = current {
@@ -1351,16 +1302,16 @@ pub(super) fn input(session: &mut Session, window: &ComponentInstance, args: &[V
             let frames = parse_frames(&input.text, total)?;
             let mut settings =
                 current.map_or_else(JobSettings::default, |result| *result.stack.settings());
-            settings.method = method(input.numbers[0])?;
+            settings.method = if input.numbers[0] < 0.0 {
+                rebuild_method(settings.method)
+            } else {
+                method(input.numbers[0])?
+            };
             session.retouch.cancel();
             let stop = Arc::new(AtomicBool::new(false));
             session.retouch.stop = Some(Arc::clone(&stop));
             window.set_property("retouch-busy", true.into())?;
-            text(
-                window,
-                "retouch-status",
-                "Fusing selected registered frames…",
-            )?;
+            text(window, "retouch-status", "Rebuilding the selected area…")?;
             session.retouch.request(
                 window,
                 Work::Restack {
@@ -1394,7 +1345,6 @@ pub(super) fn file(session: &mut Session, window: &ComponentInstance, args: &[Va
             document: PROJECT,
             viewport: viewport(window)?,
             detail: None,
-            compare: value(window, "retouch-split")?,
             work: Work::Recover,
         })?;
         return Ok(());
@@ -1407,7 +1357,6 @@ pub(super) fn file(session: &mut Session, window: &ComponentInstance, args: &[Va
             let index = usize::try_from(value::<i32>(window, "retouch-capture")?)?;
             (Operation::Relink(index), Picker::Files)
         }
-        "donor" => (Operation::Donor, Picker::Files),
         "import-mask" => (Operation::MaskIn, Picker::Files),
         "export-mask" => return delivery::open_retouch(session, window, &[6_i32.into()]),
         "bundle" => return delivery::open_retouch(session, window, &[5_i32.into()]),
@@ -1422,16 +1371,6 @@ pub(super) fn file(session: &mut Session, window: &ComponentInstance, args: &[Va
             document: session.retouch.document(),
         },
     )
-}
-
-/// Align the donor's top-left pixel to the chosen canvas rectangle.
-///
-/// # Errors
-/// Returns a placement outside the reference coordinate range.
-fn placed_map(crop: pancake::registration::Bounds) -> Result<Affine, String> {
-    let x = f32::from(u16::try_from(crop.x()).map_err(|error| error.to_string())?);
-    let y = f32::from(u16::try_from(crop.y()).map_err(|error| error.to_string())?);
-    Affine::from_matrix([[1.0, 0.0, -x], [0.0, 1.0, -y]])
 }
 
 /// Read an external mask within its encoded size budget.
@@ -1457,6 +1396,12 @@ fn bounded_read(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
 /// # Errors
 /// Returns an invalid range or capture ordinal.
 fn parse_frames(query: &str, total: usize) -> Result<Vec<usize>, String> {
+    if total == 0 {
+        return Err("Relink the original frames to rebuild this area.".into());
+    }
+    if query.is_empty() {
+        return Ok((0..total).collect());
+    }
     let mut frames = BTreeSet::new();
     let number = |value: &str| {
         let value = value

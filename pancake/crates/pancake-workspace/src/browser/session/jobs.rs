@@ -569,11 +569,6 @@ impl Jobs {
             .map(|result| result.generation.id))
     }
 
-    /// Worker-owned identity of a retained result in the workspace list.
-    pub(super) fn retained_id_at(&self, index: usize) -> Option<u32> {
-        self.results.get(index).map(|result| result.generation.id)
-    }
-
     /// Get the active inspector's worker-owned result.
     /// # Errors
     /// Returns invalid mode or selected result bindings.

@@ -215,17 +215,20 @@ impl Editor {
             )
             .await?;
         let base = self.document.asset(0)?;
-        let name = format!("{:?} · {} frames", settings.method, donors.len());
-        let id = self.add_donor(&name, Arc::new(output.image), base.map, base.encoding)?;
+        let method_label = format!("{:?} · {} frames", settings.method, donors.len());
+        let name = if apply { "Rebuilt area" } else { &method_label };
+        let id = self.admit_source(name, Arc::new(output.image), base.map, base.encoding)?;
         if apply {
             self.document
-                .apply(&name, id, Mode::Pixels, Settings::default(), output.mask)?;
-            self.view = View::Result;
+                .apply(name, id, Mode::Pixels, Settings::default(), output.mask)?;
+            self.show_area_repair();
+        } else {
+            self.choose(id)?;
         }
         self.status = if output.unresolved == 0 {
-            name
+            name.to_owned()
         } else {
-            format!("{name} · {} pixels need a donor", output.unresolved)
+            format!("{name} · {} pixels need manual repair", output.unresolved)
         };
         Ok(id)
     }

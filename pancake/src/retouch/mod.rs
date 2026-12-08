@@ -81,6 +81,55 @@ pub fn resize_original_native(
     cubecl::future::block_on(resize_original(device, original, canvas, budget))
 }
 
+/// Bound the stack brush's search to likely alternatives near the recorded source.
+///
+/// Where attribution is unavailable, sample across the capture order to cover
+/// near, middle and far focus planes without decoding the entire bracket.
+#[must_use]
+pub fn stack_brush_candidates(count: usize, original: Option<usize>) -> Vec<usize> {
+    let mut frames = Vec::new();
+    if count == 0 {
+        return frames;
+    }
+    if let Some(frame) = original.filter(|&frame| frame < count && count > 1) {
+        for distance in 1..=2 {
+            frames.extend(frame.checked_sub(distance));
+            frames.extend(frame.checked_add(distance).filter(|&index| index < count));
+        }
+    } else {
+        frames.extend([0, count / 2, count.saturating_sub(1)]);
+        frames.dedup();
+    }
+    frames
+}
+
+/// Pick a different focus fusion for a targeted rebuild, or retain exposure fusion.
+#[must_use]
+pub const fn rebuild_method(method: crate::config::Method) -> crate::config::Method {
+    use crate::config::Method;
+    match method {
+        Method::Parfait => Method::DepthMap,
+        Method::ExposureFusion => Method::ExposureFusion,
+        _ => Method::Parfait,
+    }
+}
+
+/// Obtain likely alternatives from the automatic result and the brush position.
+#[must_use]
+pub fn stack_brush_frames(
+    stack: &crate::job::StackResult,
+    [x, y]: [f32; 2],
+    count: usize,
+) -> Vec<usize> {
+    let recorded = x
+        .round()
+        .to_usize()
+        .zip(y.round().to_usize())
+        .and_then(|point| stack.source_at(point.into()))
+        .map(|sample| sample.frame);
+    stack_brush_candidates(count, recorded)
+}
+
 /// Stable donor ordinal within a project. Zero is the immutable original stack.
 pub type Donor = usize;
 

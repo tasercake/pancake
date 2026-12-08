@@ -44,6 +44,8 @@ enum GestureTool {
     Lasso,
     /// Sample a clone or heal source point.
     Anchor,
+    /// Navigate without making an edit.
+    Pan,
 }
 
 /// Snapshotted information used until the current pointer gesture ends.
@@ -63,6 +65,15 @@ struct Gesture {
     layer: Option<usize>,
     /// Layer parameters at the start of the gesture.
     settings: Settings,
+}
+
+/// Suggested background repair held apart from the saved revision.
+#[derive(Debug)]
+struct BackgroundPreview {
+    /// Registered image used to match the background.
+    source: Donor,
+    /// Soft mask protecting the subject.
+    mask: Mask,
 }
 
 /// One editing workspace, with temporary tools held apart from the project revisions.
@@ -92,12 +103,16 @@ pub struct Editor {
     pub(super) selection: Option<Mask>,
     /// Whether the selection is currently displayed as a translucent overlay.
     selection_visible: bool,
+    /// Pending background repair awaiting confirmation.
+    background: Option<BackgroundPreview>,
     /// Mask copied from inside the current project.
     clipboard: Option<Arc<Mask>>,
     /// Last picked position used for diagnosis.
     position: [f32; 2],
     /// Anchor point to use on the next clone or heal stroke.
     anchor: Option<[f32; 2]>,
+    /// Immutable sample already captured from a committed revision.
+    clone_source: Option<(usize, Donor)>,
     /// Preview-only display gain in hundredths of an exposure stop.
     display_exposure: i16,
     /// Status displayed next to the tools.
@@ -128,14 +143,16 @@ impl Editor {
             before_peek: None,
             selection: None,
             selection_visible: false,
+            background: None,
             clipboard: None,
             position: [
                 real(crop.x().saturating_add(crop.width() / 2)).unwrap_or_default(),
                 real(crop.y().saturating_add(crop.height() / 2)).unwrap_or_default(),
             ],
             anchor: None,
+            clone_source: None,
             display_exposure: 0,
-            status: "Choose a frame or another result to begin.".into(),
+            status: "Paint on the edited image to repair it from the stack.".into(),
             exclusions: std::collections::BTreeMap::new(),
         }
     }
@@ -160,6 +177,77 @@ impl Editor {
         self.donor
     }
 
+    /// Whether the next gesture needs a registered original.
+    #[must_use]
+    pub const fn uses_stack_brush(&self) -> bool {
+        matches!(self.tool, GestureTool::Paint)
+            && !matches!(
+                self.mode,
+                Mode::Clone | Mode::Heal | Mode::Tone | Mode::Restore
+            )
+    }
+
+    /// Originals still available when editing a saved project offline.
+    fn embedded_captures(&self) -> impl Iterator<Item = Donor> + '_ {
+        self.document
+            .capture_catalog()
+            .into_iter()
+            .flat_map(|catalog| {
+                catalog
+                    .originals
+                    .iter()
+                    .filter_map(|capture| capture.embedded)
+            })
+    }
+
+    /// Pick a covering capture for one stroke without changing the comparison.
+    ///
+    /// # Errors
+    /// Returns unavailable source pixels or invalid registration data.
+    pub fn prepare_stack_brush(
+        &mut self,
+        point: [f32; 2],
+        sources: &[Donor],
+        exposure: bool,
+    ) -> Result<(), String> {
+        let offline = sources.is_empty().then(|| {
+            let available: Vec<_> = self.embedded_captures().collect();
+            super::stack_brush_candidates(available.len(), None)
+                .into_iter()
+                .filter_map(|index| available.get(index).copied())
+                .collect::<Vec<_>>()
+        });
+        let candidates =
+            self.document
+                .rank(point, offline.as_deref().unwrap_or(sources), exposure)?;
+        for candidate in candidates {
+            if self
+                .document
+                .donor_sample(candidate.donor, point)?
+                .is_some()
+            {
+                self.donor = candidate.donor;
+                return Ok(());
+            }
+        }
+        Err("No original covers this point. Try Clone or Heal to sample the edited image.".into())
+    }
+
+    /// Admit a registered raster without affecting the selected tool or preview.
+    ///
+    /// # Errors
+    /// Returns invalid image metadata or a storage limit.
+    pub fn admit_source(
+        &mut self,
+        name: &str,
+        image: Arc<crate::image_io::RgbImage>,
+        transform: crate::registration::Affine,
+        encoding: super::Encoding,
+    ) -> Result<Donor, String> {
+        self.document
+            .add_with_encoding(name, image, transform, encoding)
+    }
+
     /// Admit a new immutable registered source or imported image.
     ///
     /// # Errors
@@ -171,9 +259,7 @@ impl Editor {
         transform: crate::registration::Affine,
         encoding: super::Encoding,
     ) -> Result<Donor, String> {
-        let index = self
-            .document
-            .add_with_encoding(name, image, transform, encoding)?;
+        let index = self.admit_source(name, image, transform, encoding)?;
         self.choose(index)?;
         Ok(index)
     }
@@ -191,11 +277,8 @@ impl Editor {
         profile: Option<Vec<u8>>,
         backing: Box<dyn super::RasterBacking>,
     ) -> Result<Donor, String> {
-        let index = self
-            .document
-            .add_backed(name, map, encoding, size, profile, backing)?;
-        self.choose(index)?;
-        Ok(index)
+        self.document
+            .add_backed(name, map, encoding, size, profile, backing)
     }
 
     /// Select a donor and show its current registration in the preview.
@@ -232,6 +315,7 @@ impl Editor {
     /// # Errors
     /// Rejects a mask with invalid data, bounds, or placement.
     pub fn import_mask(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.background = None;
         self.selection = Some(Mask::read_png(bytes, self.document.crop())?);
         self.selection_visible = true;
         self.status = "Imported selection".into();
@@ -277,6 +361,14 @@ impl Editor {
         {
             let mut draft = self.document.draft();
             apply_brush(&mut draft, gesture)?;
+            return Ok((
+                bounds,
+                draft.display_raster(bounds, View::Result, viewport, gain)?,
+            ));
+        }
+        if let Some(background) = &self.background {
+            let mut draft = self.document.draft();
+            apply_background(&mut draft, background)?;
             return Ok((
                 bounds,
                 draft.display_raster(bounds, View::Result, viewport, gain)?,
@@ -337,7 +429,6 @@ impl Editor {
             .map(|(name, donor, coverage)| json!({ "layer": name, "donor": donor, "coverage": coverage }));
         json!({
             "donors": self.document.donors().collect::<Vec<_>>(),
-            "donor": self.donor,
             "captures": self.document.capture_catalog().map_or_else(Vec::new, |catalog|
                 catalog.originals.iter().enumerate().map(|(i, capture)|
                     format!("{} · {}", i.saturating_add(1), capture.name)).collect()),
@@ -350,7 +441,11 @@ impl Editor {
             "undo": self.document.can_undo(),
             "redo": self.document.can_redo(),
             "selection": self.selection.is_some(),
-            "automatic_depth": self.document.depth.is_some(),
+            "workspace_tool": self.workspace_tool(),
+            "workspace_view": self.workspace_view(),
+            "sampling": self.tool == GestureTool::Anchor,
+            "background_preview": self.background.is_some(),
+            "layer_opacity": self.current_layer().map_or(super::OPAQUE, |layer| layer.opacity),
             "brush": self.brush,
             "mode": self.mode,
             "settings": self.settings,
@@ -358,6 +453,144 @@ impl Editor {
             "evidence": evidence,
         })
         .to_string()
+    }
+
+    /// Keep labels on the actual active tool, including its sampling phase.
+    const fn workspace_tool(&self) -> &'static str {
+        match self.tool {
+            GestureTool::Erase => "erase",
+            GestureTool::Rectangle => "rectangle",
+            GestureTool::Lasso => "lasso",
+            GestureTool::Pan => "hand",
+            GestureTool::Paint | GestureTool::Anchor => match self.mode {
+                Mode::Clone => "clone",
+                Mode::Heal => "heal",
+                Mode::Tone => "tone",
+                Mode::Restore => "restore",
+                _ => "brush",
+            },
+        }
+    }
+
+    /// Describe the edited pane while leaving the original pane visible.
+    const fn workspace_view(&self) -> &'static str {
+        match self.view {
+            View::Difference(_) => "changes",
+            View::Mask(_) => "mask",
+            View::Solo(_) => "solo",
+            _ => "edited",
+        }
+    }
+
+    /// Preview smoothing using a capture chosen by the host.
+    ///
+    /// # Errors
+    /// Returns a missing selection, unsuitable background, or invalid source.
+    pub fn preview_background(&mut self, source: Donor) -> Result<(), String> {
+        let selection = self
+            .selection
+            .as_ref()
+            .ok_or("Select the background area first.")?;
+        let mask = self.document.background(source, selection)?;
+        if mask.occupied_bounds().is_none() {
+            return Err(
+                "No smooth background found. Try a selection around the background only.".into(),
+            );
+        }
+        self.background = Some(BackgroundPreview { source, mask });
+        self.view = View::Result;
+        self.status = "Previewing smoother background".into();
+        Ok(())
+    }
+
+    /// Display a committed area repair at the newly added layer.
+    pub(super) fn show_area_repair(&mut self) {
+        self.background = None;
+        self.selection_visible = false;
+        self.layer = self.document.layers().len().checked_sub(1);
+        self.view = View::Result;
+    }
+
+    /// Confirm or discard a temporary background preview.
+    ///
+    /// # Errors
+    /// Returns a missing preview or inability to store the confirmed repair.
+    fn background_action(&mut self, action: &str) -> Result<Update, String> {
+        match action {
+            "apply" => {
+                let preview = self
+                    .background
+                    .as_ref()
+                    .ok_or("Preview a background repair first.")?;
+                apply_background(&mut self.document, preview)?;
+                self.show_area_repair();
+                self.status = "Background repaired".into();
+            }
+            "cancel" => {
+                self.background = None;
+                self.status = "Background preview closed".into();
+            }
+            _ => return Err("Unknown background action.".into()),
+        }
+        Ok(Update::Image)
+    }
+
+    /// Set a complete tool rather than leaving obsolete options active.
+    ///
+    /// # Errors
+    /// Rejects an unknown workspace tool.
+    fn select_workspace_tool(&mut self, name: &str) -> Result<Update, String> {
+        let (tool, mode, status) = match name {
+            "hand" => (GestureTool::Pan, self.mode, "Drag either image to pan."),
+            "brush" => (
+                GestureTool::Paint,
+                Mode::Pixels,
+                "Paint an area to repair it from the stack.",
+            ),
+            "clone" => (
+                GestureTool::Anchor,
+                Mode::Clone,
+                "Click a clean sample on the edited image.",
+            ),
+            "heal" => (
+                GestureTool::Anchor,
+                Mode::Heal,
+                "Click a clean sample near the spot.",
+            ),
+            "erase" => (
+                GestureTool::Erase,
+                self.mode,
+                "Paint over the selected layer to erase its effect.",
+            ),
+            "restore" => (
+                GestureTool::Paint,
+                Mode::Restore,
+                "Paint to bring back the original stack.",
+            ),
+            "rectangle" => (
+                GestureTool::Rectangle,
+                self.mode,
+                "Drag a box around the area to repair.",
+            ),
+            "lasso" => (
+                GestureTool::Lasso,
+                self.mode,
+                "Draw around the area to repair.",
+            ),
+            "tone" => (
+                GestureTool::Paint,
+                Mode::Tone,
+                "Adjust the tone, then paint or apply it to an area.",
+            ),
+            _ => return Err("Unknown retouch tool.".into()),
+        };
+        self.gesture = None;
+        self.background = None;
+        self.view = View::Result;
+        self.tool = tool;
+        self.mode = mode;
+        self.status = status.into();
+        Ok(Update::Image)
     }
 
     /// Apply one UI interaction on the document's owner thread.
@@ -373,7 +606,13 @@ impl Editor {
             }
             "move" => {
                 self.draw([x, y], pressure)?;
-                Ok(Update::Image)
+                if self.gesture.as_ref().is_some_and(|gesture| {
+                    matches!(gesture.tool, GestureTool::Paint | GestureTool::Erase)
+                }) {
+                    Ok(Update::Image)
+                } else {
+                    Ok(Update::State)
+                }
             }
             "up" => {
                 self.finish([x, y], pressure)?;
@@ -381,8 +620,11 @@ impl Editor {
             }
             "cancel" => {
                 self.gesture = None;
+                self.background = None;
                 Ok(Update::Image)
             }
+            "workspace-tool" => self.select_workspace_tool(&input.text),
+            "background" => self.background_action(&input.text),
             "capture" => {
                 let index = ordinal(x)?;
                 let donor = self
@@ -416,14 +658,23 @@ impl Editor {
     /// # Errors
     /// Rejects invalid pointer coordinates, pressure, or clone offset.
     fn begin(&mut self, point: [f32; 2], pressure: f32) -> Result<(), String> {
+        self.background = None;
         self.position = point;
         if self.tool == GestureTool::Anchor {
+            self.donor = self.sample_edited_image()?;
             self.anchor = Some(point);
             self.tool = GestureTool::Paint;
-            self.status = "Clone anchor set. Paint where you want the sample.".into();
+            self.view = View::Result;
+            self.status = "Sample set. Paint the area to repair.".into();
+            return Ok(());
+        }
+        if self.tool == GestureTool::Pan {
             return Ok(());
         }
         let mut settings = self.settings;
+        if self.mode != Mode::Tone {
+            settings.tone = super::Tone::default();
+        }
         if matches!(self.mode, Mode::Clone | Mode::Heal)
             && let Some([x, y]) = self.anchor
         {
@@ -439,6 +690,25 @@ impl Editor {
             settings,
         });
         Ok(())
+    }
+
+    /// Reuse the visible composite when changing sample points in the same revision.
+    ///
+    /// # Errors
+    /// Returns a rendering or source storage error.
+    fn sample_edited_image(&mut self) -> Result<Donor, String> {
+        if !self.document.layers().iter().any(|layer| layer.visible) {
+            return Ok(0);
+        }
+        let revision = self.document.revision();
+        if let Some((sampled, source)) = self.clone_source
+            && sampled == revision
+        {
+            return Ok(source);
+        }
+        let source = self.document.freeze("Sample from edited image")?;
+        self.clone_source = Some((revision, source));
+        Ok(source)
     }
 
     /// Add ordered samples for the active pointer, bounded by the brush path contract.
@@ -495,7 +765,7 @@ impl Editor {
                 self.view = View::Result;
                 self.status = format!("{} applied", mode_name(gesture.mode));
             }
-            GestureTool::Anchor => {}
+            GestureTool::Anchor | GestureTool::Pan => {}
         }
         Ok(())
     }
@@ -610,6 +880,7 @@ impl Editor {
         self.view = match view {
             "edited" => View::Result,
             "before" => View::Original,
+            "changes" => View::Difference(0),
             "donor" => View::Donor(self.donor),
             "wipe" => {
                 let crop = self.document.crop();
@@ -665,6 +936,7 @@ impl Editor {
     /// Returns an unavailable editing command or failed history operation.
     fn edits(&mut self, input: &Input) -> Result<(), String> {
         self.view = View::Result;
+        self.background = None;
         let [value, argument, _] = input.numbers;
         match input.action.as_str() {
             "layer" => self.layer_action(&input.text, value, argument),
@@ -682,13 +954,7 @@ impl Editor {
         if action == "select" {
             let index = ordinal(value)?;
             self.layer = Some(index);
-            let layer = self.current_layer()?;
-            let settings = layer.settings;
-            let mode = layer.mode;
-            let donor = layer.donor;
-            self.settings = settings;
-            self.mode = mode;
-            self.donor = donor;
+            let _layer = self.current_layer()?;
             return Ok(());
         }
         let index = self.layer.ok_or("Choose a repair layer.")?;
@@ -910,6 +1176,20 @@ impl Editor {
             .and_then(|index| self.document.layers().get(index))
             .ok_or_else(|| "Choose a repair layer.".into())
     }
+}
+
+/// Apply the preview's exact pixels and mask to an editable layer.
+///
+/// # Errors
+/// Returns an invalid mask, source or history limit.
+fn apply_background(document: &mut Document, preview: &BackgroundPreview) -> Result<(), String> {
+    document.apply(
+        "Smooth background",
+        preview.source,
+        Mode::Seamless,
+        Settings::default(),
+        preview.mask.clone(),
+    )
 }
 
 /// Rasterize the same canonical stroke parameters for live preview and commit.
