@@ -8,7 +8,7 @@
 2. Click **Open files…** and select two or more frames, or choose **File → Open folder…** to load a folder of frames. Start with JPEGs or TIFFs of the same dimensions.
 3. In the **Stack** inspector, leave **Parfait** selected and click **Start stack**. The result appears in the viewer when processing finishes.
 4. Click **1:1** to check fine detail and **Fit** to see the whole image.
-5. Click **Export**. Choose **TIFF** and **16-bit** for a file you can edit further, or **JPEG** for a smaller file to share. Click **Continue…** and choose where to save it.
+5. Open **Export** for the finished result. Confirm its filename and destination and export a **16-bit TIFF** for editing. Choose **JPEG** for a smaller file to share.
 
 If you have no stack handy, save both sample frames ([near focus](../../assets/quickstart/focus-near.png) and [far focus](../../assets/quickstart/focus-far.png)) and open them together.
 
@@ -19,6 +19,31 @@ processed. **Preview through frame** tells you which frames the displayed image
 includes. Click **Hold preview** to freeze the image or click a thumbnail to pin
 that source. Use **Back to live** to catch up or open the finished result.
 **Pause** pauses processing at the next safe boundary.
+
+## Export results
+
+Select a named result under **Results** and open **Export**. The export sheet
+shows which result you are delivering and keeps it in view. Enter a filename,
+choose a destination, and review the format and effective precision. For a
+fused image, TIFF and PNG offer 8-bit and 16-bit output, JPEG offers adjustable
+quality at 8-bit, and OpenEXR writes 32-bit float. PNG, TIFF, and JPEG can embed
+an ICC profile when the sources share the same profile.
+
+A result with depth also offers **Depth map** and **Wiggle animation**. The depth
+file is a 16-bit grayscale PNG in the result's crop. White represents the first
+focus plane. A Wiggle animation is a looping PNG that uses the current
+magnitude, speed, and pivot. Wiggle exports support results up to about
+8.4 megapixels per frame. Use an image viewer with animated PNG support to play
+the export.
+
+At an existing filename, choose **Keep both** to save a numbered copy, or
+**Replace** to update the existing file. Successful exports show the written
+file on the result. Use the reveal action to open its location. If an export
+fails, adjust its choices and retry from the same sheet.
+
+Use **Export all** to work through your retained results. When starting over or
+closing with unexported results, **Export and continue** keeps the requested
+transition pending while you deliver the fused images.
 
 ## Inspect result depth and motion
 
@@ -33,7 +58,7 @@ focus.
 it loops. **Pivot depth** sets the depth the camera keeps centered. A pivot of
 0% looks at the first focus plane and 100% looks at the last. The motion
 preview estimates newly exposed background from visible parts of the photo.
-**Export** saves the fused photo.
+Use the export sheet to choose the fused image, depth map, or animation.
 
 For a selected **Parfait** or **Depth map** stack, click **Inspect source**
 in the toolbar. Hover over the stack on the left to see the original
@@ -87,7 +112,7 @@ Pancake starts with slabbing off.
 
 Pancake Stacker opens JPEG, PNG, TIFF, BMP, OpenEXR, NumPy arrays (`.npy`), and supported DNG and Canon CR3 raw files. If your camera files fail to open, export the frames from your raw editor as matching 16-bit TIFFs and use those.
 
-The app exports 8- or 16-bit TIFF and PNG, JPEG, and OpenEXR. TIFF export can retain an embedded ICC profile when the profile is identical across all frames.
+See [Export results](#export-results) for supported deliverables and precision.
 
 ## Lightroom Classic on macOS
 

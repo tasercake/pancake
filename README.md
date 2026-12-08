@@ -23,7 +23,7 @@ See [Pancake Stacker in the browser](pancake/docs/browser.md) for the WebGPU bui
 1. Pick two or more photos of the same subject, each focused on a different part. Start with JPEGs or TIFFs of the same dimensions.
 2. In Pancake Stacker, choose **Open files…** and select your photos. Use **Open folder…** if the folder contains just the frames you want to stack.
 3. Leave the stack method on **Parfait** and click **Start stack**.
-4. Use **1:1** to check the result. Click **Export**, choose **TIFF** and **16-bit**, then click **Continue…** and save the file.
+4. Use **1:1** to check the result. Open **Export**, review the proposed filename and destination, and export a **16-bit TIFF** for further editing.
 
 See the [desktop guide](pancake/docs/desktop.md) for capture tips, alignment settings, and supported formats.
 
