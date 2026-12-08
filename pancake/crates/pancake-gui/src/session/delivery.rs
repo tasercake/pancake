@@ -863,7 +863,6 @@ fn protected_sources(session: &Session) -> Vec<PathBuf> {
 }
 
 /// Native atomic write used by both the image and Retouch worker threads.
-#[derive(Debug)]
 pub(super) struct Publication {
     /// Destination validation and replacement policy fixed by the sheet.
     path: PathBuf,
@@ -883,6 +882,17 @@ pub(super) struct Publication {
     events: Arc<Mutex<Option<Update>>>,
     /// Only the dispatcher updates the actual native workspace.
     owner: Weak<ComponentInstance>,
+}
+
+impl std::fmt::Debug for Publication {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        output
+            .debug_struct("Publication")
+            .field("path", &self.path)
+            .field("output", &self.output)
+            .field("replace", &self.replace)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Publication {
