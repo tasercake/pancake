@@ -7,18 +7,23 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{ArgGroup, Parser};
 use pancake::config::{
     AlignmentMode, AlignmentReference, BitDepth, DevicePreference, JobConfig, JobSettings, Method,
 };
 use pancake::job::{Options, run};
+use pancake::result_export::Artifact;
+
+pub mod delivery;
+use delivery::DiagnosticOutput;
 
 /// Stack a series of photos or fuse an exposure bracket.
 #[derive(Debug, Parser)]
 #[command(
     version,
     name = "pancake-cli",
-    after_help = "To stack two images, run\n  pancake-cli --input near.tif far.tif --output stacked.tif\nFor saved stacks, see pancake-cli retouch --help."
+    after_help = "To stack two images, run\n  pancake-cli --input near.tif far.tif --output stacked.tif\nFor saved stacks, see pancake-cli retouch --help.",
+    group(ArgGroup::new("diagnostic_outputs").args(["depth_output", "wiggle_output"]).multiple(true))
 )]
 #[expect(
     clippy::struct_excessive_bools,
@@ -28,9 +33,47 @@ struct Arguments {
     /// Input files or quoted glob patterns. Repeat to add more inputs.
     #[arg(long, required = true, num_args = 1.., value_name = "PATH", help_heading = "Sources")]
     input: Vec<PathBuf>,
-    /// Export destination; the extension selects the image format.
+    /// Fused image destination. Its extension selects the format.
+    #[arg(
+        long,
+        required_unless_present = "diagnostic_outputs",
+        value_name = "PATH",
+        help_heading = "Output"
+    )]
+    output: Option<PathBuf>,
+    /// Save relative focus depth as a 16-bit grayscale PNG.
     #[arg(long, value_name = "PATH", help_heading = "Output")]
-    output: PathBuf,
+    depth_output: Option<PathBuf>,
+    /// Save a looping Wiggle animation as an animated PNG.
+    #[arg(long, value_name = "PATH", help_heading = "Output")]
+    wiggle_output: Option<PathBuf>,
+    /// Wiggle displacement as a percentage of the long edge (0 to 10, default 3).
+    #[arg(
+        long,
+        requires = "wiggle_output",
+        value_name = "PERCENT",
+        help_heading = "Output"
+    )]
+    wiggle_magnitude: Option<f32>,
+    /// Wiggle speed in turns per second (0.25 to 2, default 1).
+    #[arg(
+        long,
+        requires = "wiggle_output",
+        value_name = "TURNS_PER_SECOND",
+        help_heading = "Output"
+    )]
+    wiggle_speed: Option<f32>,
+    /// Wiggle pivot as a percentage of the focus depth range (0 to 100, default 50).
+    #[arg(
+        long,
+        requires = "wiggle_output",
+        value_name = "PERCENT",
+        help_heading = "Output"
+    )]
+    wiggle_pivot: Option<f32>,
+    /// Permit replacing existing diagnostic files.
+    #[arg(long, requires = "diagnostic_outputs", help_heading = "Output")]
+    replace_diagnostics: bool,
     /// Combine with parfait (default), laplacian, hybrid, `weighted_average`, `depth_map`, or `exposure_fusion`.
     #[arg(long, value_name = "METHOD", help_heading = "Stack")]
     method: Option<Method>,
@@ -90,13 +133,23 @@ struct Arguments {
     #[arg(long, help_heading = "Output")]
     auto_crop: bool,
     /// Lossy output quality, from 1 to 100.
-    #[arg(long, value_name = "PERCENT", help_heading = "Output")]
+    #[arg(
+        long,
+        requires = "output",
+        value_name = "PERCENT",
+        help_heading = "Output"
+    )]
     quality: Option<u8>,
     /// Emit a sharpness report for a completed result.
     #[arg(long, help_heading = "Output")]
     quality_report: bool,
     /// Export 8 or 16 bits per integer color channel where supported.
-    #[arg(long, value_name = "BITS", help_heading = "Output")]
+    #[arg(
+        long,
+        requires = "output",
+        value_name = "BITS",
+        help_heading = "Output"
+    )]
     bit_depth: Option<BitDepth>,
     /// Run all numerical work on the CPU.
     #[arg(long, conflicts_with_all = ["gpu", "device"], help_heading = "Compute")]
@@ -115,12 +168,21 @@ struct Arguments {
     rotation_scale: bool,
 }
 
+/// A single stack with zero or more validated diagnostic deliveries.
+#[derive(Debug)]
+struct Request {
+    /// Numerical job and its optional fused-image destination.
+    config: JobConfig,
+    /// Additional files derived from the retained numerical result.
+    diagnostics: Vec<DiagnosticOutput>,
+}
+
 impl Arguments {
-    /// Normalize command-line switches to the shared job settings.
+    /// Normalize command-line switches and resolve independent destinations.
     ///
     /// # Errors
-    /// Returns invalid settings or inaccessible input paths.
-    fn into_job(self) -> Result<JobConfig, String> {
+    /// Returns invalid settings or inaccessible input or output paths.
+    fn into_request(self) -> Result<Request, String> {
         let defaults = JobSettings::default();
         let alignment = self.alignment_mode.unwrap_or({
             if self.rotation_scale {
@@ -159,7 +221,26 @@ impl Arguments {
             device,
             gpu_id: self.gpu_id,
         };
-        JobConfig::new(&self.input, Some(self.output), settings)
+        let config = JobConfig::new(&self.input, self.output, settings)?;
+        let diagnostics = delivery::preflight(
+            &config,
+            [
+                (self.depth_output, Artifact::Depth),
+                (
+                    self.wiggle_output,
+                    Artifact::Wiggle {
+                        magnitude: self.wiggle_magnitude.unwrap_or(3.0) / 100.0,
+                        speed: self.wiggle_speed.unwrap_or(1.0),
+                        pivot: self.wiggle_pivot.unwrap_or(50.0) / 100.0,
+                    },
+                ),
+            ],
+            self.replace_diagnostics,
+        )?;
+        Ok(Request {
+            config,
+            diagnostics,
+        })
     }
 }
 
@@ -197,8 +278,8 @@ fn main() -> ExitCode {
             );
         }
     };
-    let job = match arguments.into_job() {
-        Ok(job) => job,
+    let request = match arguments.into_request() {
+        Ok(request) => request,
         Err(error) => {
             return report(
                 &mut io::stderr().lock(),
@@ -207,7 +288,7 @@ fn main() -> ExitCode {
             );
         }
     };
-    let outcome = execute(job, &mut io::stdout().lock(), &mut io::stderr().lock());
+    let outcome = execute(request, &mut io::stdout().lock(), &mut io::stderr().lock());
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => report(
@@ -224,11 +305,16 @@ fn main() -> ExitCode {
 ///
 /// Returns configuration, processing, export or status output errors.
 fn execute(
-    config: JobConfig,
+    request: Request,
     output: &mut impl Write,
     diagnostics: &mut impl Write,
 ) -> Result<(), String> {
-    let options = Options::from_env()?;
+    let Request {
+        config,
+        diagnostics: outputs,
+    } = request;
+    let mut options = Options::from_env()?;
+    options.preview_depth = !outputs.is_empty();
     let mut progress = Ok(());
     let result = run(config, &options, |snapshot| {
         if progress.is_ok() {
@@ -236,14 +322,28 @@ fn execute(
         }
     })
     .map_err(|error| error.to_string())?;
-    progress.map_err(|error| error.to_string())?;
-    if let Some(sharpness) = result.sharpness() {
-        writeln!(output, "sharpness {sharpness:.9}").map_err(|error| error.to_string())?;
+    let progress_and_quality = progress.and_then(|()| {
+        result.sharpness().map_or(Ok(()), |sharpness| {
+            writeln!(output, "sharpness {sharpness:.9}")
+        })
+    });
+    let mut diagnostic_writes = if progress_and_quality.is_ok() {
+        result
+            .warnings()
+            .iter()
+            .try_for_each(|message| writeln!(diagnostics, "warning: {message}"))
+    } else {
+        Ok(())
+    };
+    // Publish requested files even if a reporting pipe closed during the stack.
+    for delivery in outputs {
+        let path = delivery.publish(&result)?;
+        diagnostic_writes =
+            diagnostic_writes.and_then(|()| writeln!(diagnostics, "exported {}", path.display()));
     }
-    for message in result.warnings() {
-        writeln!(diagnostics, "warning: {message}").map_err(|error| error.to_string())?;
-    }
-    Ok(())
+    progress_and_quality
+        .and(diagnostic_writes)
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
