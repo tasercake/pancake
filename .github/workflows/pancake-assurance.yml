@@ -10,6 +10,7 @@ on:
         options:
           - release
           - platform
+          - exports
           - coverage
           - nightly
           - sanitizers
@@ -40,6 +41,27 @@ defaults:
     working-directory: pancake
 
 jobs:
+  native-export-safety:
+    if: inputs.gate == 'exports'
+    name: Native export safety (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify replacement, file identity and receipt tracking
+        run: cargo test --locked --package pancake-gui --all-features session::delivery::tests -- --test-threads=1
+      - name: Verify Retouch and retained-result continuation offscreen
+        run: cargo test --locked --package pancake-gui --all-features filmstrip_shows_native_previews_with_stackroom_hover_timing -- --test-threads=1
+
   platform:
     if: inputs.gate == 'platform' || inputs.gate == 'release' || inputs.gate == 'all'
     name: Platform (${{ matrix.os }})
