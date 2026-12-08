@@ -123,7 +123,10 @@ currently uses a written image and Lightroom Import.
 - Track successful fused image delivery independently from specialist receipts.
   Store receipts by result and artifact. A specialist export alone does not
   satisfy the leave guard. Record the browser download state separately and
-  allow an explicit acknowledgement when a leave action is pending.
+  allow an explicit acknowledgement when a leave action is pending. Invalidate
+  an older receipt if a confirmed write replaced its file. Use filesystem
+  identity on native and file-handle identity in the browser where available.
+  Recheck the leave queue after a replacement.
 - Route result loss, close during export, cancelled file pickers, stale replies,
   and failures through explicit state transitions. A leave action must either
   finish through its original continuation, remain available while advancing

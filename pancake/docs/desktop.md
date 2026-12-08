@@ -40,18 +40,19 @@ A result with retained source inspection also offers **Source attribution**.
 Its 16-bit RGB data PNG records the dominant frame for each output pixel,
 Parfait's contribution weights when available, and the registration back to
 the ordered originals. Read the raw samples and embedded PNG metadata to use
-the data in other tools. The [export plan](export-plan.md#source-attribution-file)
-describes the fields.
+the data in other tools. [Source attribution file format](export-plan.md#source-attribution-file).
 
 At an existing filename, choose **Keep both** to save a numbered copy, or
 **Replace** to update the existing file. Successful exports show the written
 file on the result. Use the reveal action to open its location. If an export
-fails, adjust its choices and retry from the same sheet.
+fails, adjust its choices and retry from the same sheet. If you replace the
+only recorded file for an earlier result, that result needs delivery again.
 
 Use **Export all…** to work through the fused images from your retained
 results. When starting over, closing, or replacing sources with unexported
 results, **Export and continue** keeps the requested transition pending while
-you deliver the remaining fused images.
+you deliver the remaining fused images. If a Retouch project has unsaved edits,
+**Save and continue** saves the editable work before exporting those images.
 
 ## Inspect result depth and motion
 
