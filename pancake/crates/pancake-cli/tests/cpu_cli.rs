@@ -105,6 +105,43 @@ fn help_is_headless() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Ordinary stack output requires explicit permission to replace an existing file.
+///
+/// # Errors
+/// Returns a file, process, or publication contract failure.
+#[test]
+fn fused_output_requires_explicit_replacement() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let output = directory.path().join("existing.tiff");
+    let sentinel = b"existing client delivery";
+    std::fs::write(&output, sentinel)?;
+    let near = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../assets/quickstart/focus-near.png"
+    );
+    let far = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../assets/quickstart/focus-far.png"
+    );
+    let filename = output.to_str().ok_or("invalid test path")?;
+    let args = ["--cpu", "--input", near, far, "--output", filename];
+    let rejected = run(&args)?;
+    require(
+        !rejected.status.success()
+            && rejected.stdout.is_empty()
+            && String::from_utf8(rejected.stderr)?.contains("--replace-output")
+            && std::fs::read(&output)? == sentinel,
+        "an existing delivery must be protected before frame processing",
+    )?;
+    let mut accepted_args = args.to_vec();
+    accepted_args.push("--replace-output");
+    let accepted = run(&accepted_args)?;
+    require(
+        accepted.status.success() && decode(&output)?.width() == 192,
+        format!("explicit replacement failed: {:?}", accepted.stderr),
+    )
+}
+
 /// Missing or unsupported options fail before any processing starts.
 ///
 /// # Errors
@@ -257,7 +294,7 @@ fn malformed_inputs_are_rejected_by_the_decoder() -> Result<(), Box<dyn Error>> 
             .arg(&second)
             .arg("--output")
             .arg(&output)
-            .arg("--cpu")
+            .args(["--cpu", "--replace-output"])
             .output()?;
         let stderr = String::from_utf8(result.stderr)?;
         require(!result.status.success(), "a real malformed input must fail")?;

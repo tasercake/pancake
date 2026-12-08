@@ -3,7 +3,11 @@
 #[cfg(not(target_family = "wasm"))]
 use std::path::Path;
 
+use moxcms::TransformF32Executor;
+
 use crate::image_io::RgbImage;
+use crate::job::AlignmentPreview;
+use crate::registration::{Affine, Bounds};
 
 mod resize;
 
@@ -50,7 +54,10 @@ impl Raster {
                 pixels.extend(source.iter().map(|&[r, g, b]| [r, g, b, 255]));
                 return Ok((Self { size, pixels }, native));
             }
-            return Ok((resize::sample(source, source_size, size, 1.0)?, native));
+            return Ok((
+                resize::sample(source, source_size, size, 1.0, None)?,
+                native,
+            ));
         }
         let image = crate::image_io::decode(path)?;
         let native = native_dimensions(&image)?;
@@ -65,26 +72,38 @@ impl Raster {
     /// # Errors
     /// Returns an inconsistent source shape or a failed display allocation.
     pub fn sample(image: &RgbImage, quality: Quality) -> Result<Self, String> {
+        let display = crate::color::display_transform(image.icc_profile())?;
+        let display = display.as_deref();
         let limit = match quality {
             Quality::Thumbnail => 160,
             Quality::Viewer => 2048,
-            Quality::Viewport(viewport) => return Self::for_viewport(image, viewport),
+            Quality::Viewport(viewport) => return Self::for_viewport(image, viewport, display),
         };
         let (width, height) = (image.width(), image.height());
         let step = width.max(height).div_ceil(limit).max(1);
-        Self::from_samples(width, height, image.samples(), step)
+        Self::from_samples(width, height, image.samples(), step, display)
     }
 
     /// Fit the display to the physical screen using a filtered raster.
     /// # Errors
     /// Returns invalid dimensions or an allocation error.
-    fn for_viewport(image: &RgbImage, viewport: [u32; 2]) -> Result<Self, String> {
+    fn for_viewport(
+        image: &RgbImage,
+        viewport: [u32; 2],
+        display: Option<&TransformF32Executor>,
+    ) -> Result<Self, String> {
         let source = [image.width(), image.height()];
         let size = dimensions(viewport_size(image, viewport)?)?;
         if size == source {
-            return Self::from_samples(image.width(), image.height(), image.samples(), 1);
+            return Self::from_samples(image.width(), image.height(), image.samples(), 1, display);
         }
-        resize::sample(image.samples().as_chunks::<3>().0, source, size, 255.0)
+        resize::sample(
+            image.samples().as_chunks::<3>().0,
+            source,
+            size,
+            255.0,
+            display,
+        )
     }
 
     /// Quantize complete RGB pixels to opaque display samples.
@@ -95,6 +114,7 @@ impl Raster {
         height: usize,
         samples: &[f32],
         step: usize,
+        display: Option<&TransformF32Executor>,
     ) -> Result<Self, String> {
         let size = [width.div_ceil(step), height.div_ceil(step)];
         let [columns, rows] = size;
@@ -108,7 +128,8 @@ impl Raster {
             return Err("Preview source has incomplete RGB pixels.".into());
         }
         for row in original.chunks_exact(width).step_by(step) {
-            for &[red, green, blue] in row.iter().step_by(step) {
+            for &sample in row.iter().step_by(step) {
+                let [red, green, blue] = crate::color::display_sample(display, sample)?;
                 pixels.push([channel(red)?, channel(green)?, channel(blue)?, 255]);
             }
         }
@@ -137,6 +158,58 @@ impl Raster {
         writer.finish().map_err(|error| error.to_string())?;
         Ok(bytes)
     }
+}
+
+/// Sample both alignment views on the same bounded first-frame grid.
+/// # Errors
+/// Returns invalid transforms, raster dimensions, or display profiles.
+pub(crate) fn alignment_pair(
+    index: usize,
+    image: &RgbImage,
+    canvas: Bounds,
+    transform: Affine,
+    profile: Option<&[u8]>,
+) -> Result<AlignmentPreview, String> {
+    use num_traits::ToPrimitive as _;
+    let full = [canvas.width(), canvas.height()];
+    let step = full.into_iter().max().unwrap_or(1).div_ceil(720).max(1);
+    let size = full.map(|axis| axis.div_ceil(step));
+    let identity = Affine::IDENTITY.rescale_source(full, [image.width(), image.height()])?;
+    let samples = image.samples().as_chunks::<3>().0;
+    let display = crate::color::display_transform(profile)?;
+    let sample = |map: Affine| -> Result<Raster, String> {
+        let mut pixels = Vec::new();
+        pixels
+            .try_reserve_exact(size[0].saturating_mul(size[1]))
+            .map_err(|e| e.to_string())?;
+        for y in (0..canvas.height()).step_by(step) {
+            for x in (0..canvas.width()).step_by(step) {
+                let [x, y] = [x, y].map(|axis| u16::try_from(axis).map_or_default(f32::from));
+                let [sx, sy] = map.point(x, y);
+                let pixel = sx
+                    .round()
+                    .to_usize()
+                    .zip(sy.round().to_usize())
+                    .filter(|&(x, y)| x < image.width() && y < image.height())
+                    .and_then(|(x, y)| {
+                        samples.get(y.saturating_mul(image.width()).saturating_add(x))
+                    });
+                pixels.push(if let Some(&sample) = pixel {
+                    let [red, green, blue] =
+                        crate::color::display_sample(display.as_deref(), sample)?;
+                    [channel(red)?, channel(green)?, channel(blue)?, 255]
+                } else {
+                    [0; 4]
+                });
+            }
+        }
+        Ok(Raster { size, pixels })
+    };
+    Ok(AlignmentPreview {
+        frame: index,
+        before: sample(identity)?,
+        aligned: sample(transform)?,
+    })
 }
 
 /// Preserve aspect ratio while covering both display axes without enlarging the source.
@@ -218,6 +291,37 @@ mod tests {
 
     use super::{Quality, Raster, RgbImage, viewport_size};
 
+    /// Tagged float previews retain distinct dark tones below one source byte.
+    /// # Errors
+    /// Returns an invalid color profile, raster, or display code.
+    #[test]
+    fn tagged_preview_converts_before_rounding() -> Result<(), String> {
+        let mut image = RgbImage::new(6, 2, [0.001, 0.002, 0.003].repeat(12))?;
+        let profile = crate::color::linear_srgb()
+            .encode()
+            .map_err(|error| error.to_string())?;
+        image.set_icc_profile(Some(profile));
+        for quality in [
+            Quality::Thumbnail,
+            Quality::Viewer,
+            Quality::Viewport([6, 2]),
+            Quality::Viewport([3, 1]),
+        ] {
+            let raster = Raster::sample(&image, quality)?;
+            if raster.pixels.iter().any(|pixel| {
+                pixel
+                    .iter()
+                    .zip([3_u8, 7, 10, 255])
+                    .any(|(&code, expected)| code.abs_diff(expected) > 1)
+            }) {
+                return Err(format!(
+                    "The dark tones were quantized before conversion at {quality:?}."
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Native filtering retains the reference triangle weights, including odd and narrow axes.
     /// # Errors
     /// Returns a fixture, sample shape, or display pixel mismatch.
@@ -246,6 +350,7 @@ mod tests {
                     usize::try_from(rows).map_err(|error| error.to_string())?,
                     reference.as_raw(),
                     1,
+                    None,
                 )?;
                 let actual = Raster::sample(&image, Quality::Viewport(extent))?;
                 if actual.size != reference.size

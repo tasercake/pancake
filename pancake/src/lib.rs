@@ -3,6 +3,17 @@
 use cubecl::prelude::*;
 use cubecl::std::tensor::TensorHandle;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "Job, preview and export share color internals without adding them to the public API"
+)]
+mod color;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "The reference metadata schema is used by codecs and workfiles, with no public mutation API"
+)]
+mod photo_metadata;
+
 // Select browser entropy for the pinned compute dependency graph.
 #[cfg(target_family = "wasm")]
 use {getrandom as _, uuid as _};

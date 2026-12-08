@@ -223,7 +223,7 @@ impl Editor {
                 .apply(name, id, Mode::Pixels, Settings::default(), output.mask)?;
             self.show_area_repair();
         } else {
-            self.choose(id)?;
+            self.pin(id)?;
         }
         self.status = if output.unresolved == 0 {
             name.to_owned()

@@ -42,6 +42,35 @@ pub(super) fn resolve(arguments: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     Ok(files)
 }
 
+/// Resolve literal paths without overriding the caller's capture order.
+/// # Errors
+/// Returns an inaccessible, repeated, or unsupported input path.
+pub(super) fn ordered(arguments: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    if !u32::try_from(arguments.len()).is_ok_and(|count| (2..=MAX_INPUT_COUNT).contains(&count)) {
+        return Err(format!(
+            "select between 2 and {MAX_INPUT_COUNT} input frames"
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    arguments
+        .iter()
+        .map(|argument| {
+            let file = argument
+                .canonicalize()
+                .map_err(|error| path_error(argument, &error))?;
+            let count = seen.len();
+            insert(&mut seen, file.clone())?;
+            if seen.len() == count {
+                return Err(format!(
+                    "input {} appears more than once",
+                    argument.display()
+                ));
+            }
+            Ok(file)
+        })
+        .collect()
+}
+
 /// Consume a unit of budget before doing any work on the entry.
 ///
 /// # Errors

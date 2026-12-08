@@ -12,6 +12,12 @@ use crate::presentation::{UiResult, names, text};
 struct State {
     /// Known descriptions of original captures after a project save or reopen.
     captures: Vec<String>,
+    /// Source shown beside the edit and reused by the brush.
+    #[serde(default)]
+    pinned_donor: Option<String>,
+    /// Available admitted sources, including regional variants.
+    #[serde(default)]
+    donors: Vec<String>,
     /// Layer display names and visibility.
     layers: Vec<Layer>,
     /// Selected layer ordinal.
@@ -91,6 +97,16 @@ pub fn input(args: &[Value]) -> UiResult<Input> {
 /// Returns malformed state or a missing Slint view binding.
 pub fn state(window: &ComponentInstance, serialized: &str) -> UiResult {
     let state: State = serde_json::from_str(serialized)?;
+    text(
+        window,
+        "retouch-pinned-donor",
+        state.pinned_donor.as_deref().unwrap_or(""),
+    )?;
+    names(
+        window,
+        "retouch-donors",
+        state.donors.into_iter().map(Into::into).collect(),
+    )?;
     names(
         window,
         "retouch-captures",

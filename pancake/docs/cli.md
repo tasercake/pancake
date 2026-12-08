@@ -15,6 +15,8 @@ pancake-cli --cpu --input "near.tif" "far.tif" --output "stacked.tif" --bit-dept
 ```
 
 For an entire series, you can pass a quoted glob such as `"frames/*.tif"`. The output extension selects the format.
+If the output already exists, use a new filename or pass `--replace-output`
+to replace it. The same flag applies to flattened images from `retouch render`.
 
 ## Export depth, Wiggle, and source attribution
 
@@ -37,6 +39,13 @@ The CLI writes each completed diagnostic path to standard error so progress outp
 - Use `--method exposure_fusion` for an exposure bracket shot at the same focus distance. Use `--pyramid-levels` to set the number of pyramid levels.
 - Add `--align --auto-crop` to align shifts between frames and crop to the usable area.
 - Add `--alignment-mode breathing` to account for changes in scale as focus moves.
+- Run `--check-frames` with the bracket to print alignment evidence and the
+  valid crop as JSON before stacking. This mode takes source files without
+  an output path. With alignment off, the check estimates translation.
+- Use `--keep-order` to keep the exact order of literal input paths.
+  Set `--alignment-ref 3` to choose the third included frame, or
+  `--alignment-region 20,20,80,80` to align using that part of the first-frame
+  canvas. The four numbers are left, top, right, and bottom percentages.
 - Run `pancake-cli --help` for the full list of methods, alignment modes, device choices, and output options.
 
 ## Render a retouch project

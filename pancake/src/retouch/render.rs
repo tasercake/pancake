@@ -2,20 +2,18 @@
 
 use std::sync::Arc;
 
-use moxcms::{ColorProfile, Layout, ToneReprCurve, TransformF32Executor, TransformOptions};
+use moxcms::TransformF32Executor;
 use num_traits::ToPrimitive as _;
 
 use super::{
     Asset, Document, Donor, Encoding, Layer, Mode, Settings, Tone, axes, intersection, mask, real,
 };
+use crate::color::{converter, linear_srgb, resolve};
 use crate::image_io::RgbImage;
 use crate::registration::Bounds;
 
 /// Color in either the asset encoding or the renderer's declared linear RGB.
 type Pixel = [f32; 3];
-
-/// Bound one profile before opening it with the ICC parser.
-const PROFILE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Requested display or diagnostic on the same canvas as the edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,32 +87,10 @@ impl Color {
                 Encoding::Encoded => Self::Srgb,
             });
         };
-        if embedded.len() > PROFILE_BYTES {
-            return Err("The embedded RGB profile exceeds the retouch profile limit.".into());
-        }
-        let profile = ColorProfile::new_from_slice(embedded).map_err(|error| error.to_string())?;
-        let mut linear = ColorProfile::new_srgb();
-        let identity = ToneReprCurve::Parametric(vec![1.0]);
-        linear.red_trc = Some(identity.clone());
-        linear.green_trc = Some(identity.clone());
-        linear.blue_trc = Some(identity);
-        linear.cicp = None;
-        let decode = profile
-            .create_transform_f32(
-                Layout::Rgb,
-                &linear,
-                Layout::Rgb,
-                TransformOptions::default(),
-            )
-            .map_err(|error| format!("Cannot interpret the retouch input profile: {error}"))?;
-        let encode = linear
-            .create_transform_f32(
-                Layout::Rgb,
-                &profile,
-                Layout::Rgb,
-                TransformOptions::default(),
-            )
-            .map_err(|error| format!("Cannot encode the retouch output profile: {error}"))?;
+        let profile = resolve(Some(embedded), false)?;
+        let linear = linear_srgb();
+        let decode = converter(&profile, &linear)?;
+        let encode = converter(&linear, &profile)?;
         Ok(Self::Icc { decode, encode })
     }
 
@@ -254,6 +230,7 @@ impl Document {
         }
         let mut image = RgbImage::new(bounds.width(), bounds.height(), samples)?;
         image.set_icc_profile(base.data.profile().map(<[u8]>::to_vec));
+        image.metadata = self.base()?.metadata.clone();
         Ok(Region { bounds, image })
     }
 
@@ -899,6 +876,23 @@ impl Document {
         let mut pixels = vec![[0; 4]; width.saturating_mul(height)];
         let prepared = Preparation::new(self, view)?;
         let base = self.asset(0)?;
+        let display = if matches!(
+            view,
+            View::Result
+                | View::Original
+                | View::Donor(_)
+                | View::Through(_)
+                | View::Solo(_)
+                | View::Wipe(_, _)
+                | View::Aligned {
+                    difference: false,
+                    ..
+                }
+        ) {
+            crate::color::display_transform(base.data.profile())?
+        } else {
+            None
+        };
         for y in (0..height).step_by(64) {
             for x in (0..width).step_by(64) {
                 let px = bounds.x().saturating_add(x.saturating_mul(step));
@@ -939,8 +933,12 @@ impl Document {
                             .saturating_mul(width)
                             .saturating_add(x.saturating_add(column));
                         let target = pixels.get_mut(index).ok_or("Invalid preview pixel.")?;
+                        let color = crate::color::display_sample(
+                            display.as_deref(),
+                            color.map(|value| value * gain),
+                        )?;
                         let [red, green, blue] = color.map(|value| {
-                            ((value * gain).clamp(0.0, 1.0) * 255.0)
+                            (value.clamp(0.0, 1.0) * 255.0)
                                 .round()
                                 .to_u8()
                                 .unwrap_or_default()

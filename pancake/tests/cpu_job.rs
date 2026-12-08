@@ -12,6 +12,68 @@ use pancake::job::{
 };
 use pancake::registration::Affine;
 
+/// The checked bracket distinguishes stationary and unrelated sources in explicit order.
+/// # Errors
+/// Returns a fixture, compute or frame-review contract failure.
+#[test]
+fn frame_review_distinguishes_stationary_and_uncertain() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let paths =
+        ["z-near.png", "a-stationary.png", "n-outlier.png"].map(|name| directory.path().join(name));
+    for (index, path) in paths.iter().enumerate() {
+        let samples = (0_u32..36_864)
+            .flat_map(|p| {
+                let code = if index == 2 {
+                    p.wrapping_mul(1_664_525).rotate_left(p % 23) & 255
+                } else {
+                    (p.wrapping_div(15) ^ p.wrapping_div(192 * 17)) & 1
+                };
+                let code = u8::try_from(code).unwrap_or_default();
+                [f32::from(code) / if index == 2 { 255.0 } else { 1.0 }; 3]
+            })
+            .collect();
+        let image = RgbImage::new(192, 192, samples)?;
+        export(path, &image, BitDepth::Eight, 95, &[])?;
+    }
+    let settings = JobSettings {
+        device: DevicePreference::Cpu,
+        alignment: AlignmentMode::Breathing,
+        alignment_reference: pancake::config::AlignmentReference::Frame(1),
+        alignment_region: Some([10, 10, 90, 90]),
+        check_frames: true,
+        review_frame: Some(1),
+        ..JobSettings::default()
+    };
+    let result = run(
+        JobConfig::ordered(&paths, None, settings)?,
+        &Options::default(),
+        |_| {},
+    )
+    .map_err(|error| error.to_string())?;
+    let report = result.frame_review();
+    require(
+        result.sources() == paths,
+        "explicit capture order was changed",
+    )?;
+    let previews = result
+        .alignment_preview()
+        .ok_or("missing alignment preview")?;
+    require(
+        previews.frame == 1
+            && previews.before.pixels == previews.aligned.pixels
+            && report.crop.is_some(),
+        "stationary review must keep its samples and provide a valid crop",
+    )?;
+    require(
+        report.frames.iter().map(|frame| frame.status).eq([
+            pancake::job::RegistrationStatus::Reference,
+            pancake::job::RegistrationStatus::Stationary,
+            pancake::job::RegistrationStatus::Uncertain,
+        ]),
+        &format!("unexpected review: {report:?}"),
+    )
+}
+
 /// A graphical subscriber receives a bounded partial image and the exact final result.
 ///
 /// # Errors
@@ -405,6 +467,15 @@ fn tiff_stack_retains_a_shared_profile() -> Result<(), String> {
             decode(&output)?.icc_profile() == Some(STACK_PROFILE),
             "exported TIFF dropped the common ICC profile",
         )?;
+        let mut tiff = tiff::decoder::Decoder::new(
+            std::fs::File::open(&output).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+        require(
+            tiff.get_tag_ascii_string(tiff::tags::Tag::Copyright)
+                .is_ok_and(|copyright| copyright == "Reference photographer"),
+            "the reference copyright was lost",
+        )?;
         if !auto_crop {
             let cropped = result.manually_cropped()?.ok_or("missing manual crop")?;
             let cropped_path = directory.path().join("manual-crop.tiff");
@@ -418,15 +489,14 @@ fn tiff_stack_retains_a_shared_profile() -> Result<(), String> {
     Ok(())
 }
 
-/// Stacks with missing or different profiles must not acquire a source profile.
+/// Each RGB input is interpreted in its own space before blending.
 /// # Errors
 /// Returns fixture, fusion or export errors, including a mislabeled result.
 #[test]
-fn tiff_stack_does_not_label_mixed_profiles() -> Result<(), String> {
-    let mut different = STACK_PROFILE.to_vec();
-    // Change the creation-month field. Both files retain valid RGB ICC data.
-    let month = different.get_mut(27).ok_or("missing ICC creation date")?;
-    *month = 1;
+fn tiff_stack_converts_mixed_profiles() -> Result<(), String> {
+    let different = moxcms::ColorProfile::new_display_p3()
+        .encode()
+        .map_err(|e| e.to_string())?;
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     for profiles in [
         [Some(STACK_PROFILE), Some(different.as_slice())],
@@ -437,10 +507,22 @@ fn tiff_stack_does_not_label_mixed_profiles() -> Result<(), String> {
         let output = directory.path().join("mixed.tiff");
         let result = run(request(&inputs, &output)?, &Options::default(), |_| {})
             .map_err(|error| error.to_string())?;
+        let tagged = decode(&output)?;
         require(
-            result.image().icc_profile().is_none() && decode(&output)?.icc_profile().is_none(),
-            "a mixed-profile stack was labeled with a source ICC profile",
+            tagged.icc_profile().is_some() && tagged.icc_profile() == result.image().icc_profile(),
+            "the mixed-profile stack lost its working ICC profile",
         )?;
+        if profiles[1] == Some(different.as_slice()) {
+            let first = decode(inputs.first().ok_or("missing reference TIFF")?)?;
+            require(
+                first
+                    .samples()
+                    .iter()
+                    .zip(result.image().samples())
+                    .any(|(a, b)| (a - b).abs() > 0.01),
+                "the two gamuts were fused without converting either set of RGB codes",
+            )?;
+        }
     }
     Ok(())
 }
@@ -459,8 +541,11 @@ fn write_profiled_pair(
     use tiff::tags::Tag;
 
     let inputs = [directory.join("frame-a.tif"), directory.join("frame-b.tif")];
-    let samples = (0_u16..216)
-        .map(|code| code.saturating_mul(299))
+    let samples = (0_u16..72)
+        .flat_map(|index| {
+            let red = 32_768_u16.saturating_add(index.saturating_mul(271));
+            [red, 18_000, 6144]
+        })
         .collect::<Vec<_>>();
     for (path, profile) in inputs.iter().zip(profiles) {
         let file = std::fs::File::create(path).map_err(|error| error.to_string())?;
@@ -474,6 +559,10 @@ fn write_profiled_pair(
                 .write_tag(Tag::IccProfile, profile)
                 .map_err(|error| error.to_string())?;
         }
+        frame
+            .encoder()
+            .write_tag(Tag::Copyright, "Reference photographer")
+            .map_err(|error| error.to_string())?;
         frame
             .write_data(&samples)
             .map_err(|error| error.to_string())?;

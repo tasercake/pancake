@@ -26,8 +26,17 @@ Select a named result under **Results** and open **Export**. The export sheet
 shows which result you are delivering and keeps it in view. Enter a filename,
 choose a destination, and review the format and effective precision. For a
 fused image, TIFF and PNG offer 8-bit and 16-bit output, JPEG offers adjustable
-quality at 8-bit, and OpenEXR writes 32-bit float. PNG, TIFF, and JPEG can embed
-an ICC profile when the sources share the same profile.
+quality at 8-bit, and OpenEXR writes 32-bit float linear sRGB. The first included
+frame determines the stack’s RGB space. Pancake converts frames with a different
+ICC profile before blending and embeds the resulting profile in RGB PNG, TIFF,
+and JPEG files. Untagged integer images are treated as sRGB, and untagged float
+images are treated as linear sRGB.
+
+Previews convert tagged images to sRGB for display. Rendered PNG, TIFF, and JPEG
+carry supported capture and attribution fields from the first included JPEG,
+PNG, or TIFF, including camera, date, artist, and copyright when present.
+Pancake omits GPS, raw-development instructions, and source XMP/IPTC packets from
+the new image. Retouch workfiles preserve these supported fields with the base.
 
 A result with depth also offers **Relative depth map** and **Wiggle animation**.
 The depth file is a 16-bit grayscale PNG in the result's crop. White represents
@@ -91,6 +100,22 @@ toward the anchor to shorten a range. To deselect a block, toggle off one end
 and Shift-click the other. Use **Files** to see the full list and remove the
 selected frames.
 
+In **Files**, clear a frame’s checkbox to exclude it from the next stack. Check
+it again to include it. Select a source to move it earlier or later, or use
+**Reverse** to flip the whole focus sweep. This changes the processing order.
+
+Choose a frame in the filmstrip and click **Check frames** to review the bracket
+before stacking. The source list marks uncertain matches, unreadable frames,
+and differences in dimensions. Switch between **Before** and **Aligned** at the
+same zoom and use **Valid crop** to see the shared usable area. With Alignment
+off, this check previews Translation without changing your stack settings.
+
+Under **Advanced settings**, enter a one-based reference frame number in the
+included processing order. You can also enter `first`, `middle`, or `previous`.
+To align on a textured part of the subject, enter the region as four percentages
+in left, top, right, bottom order, such as `20,20,80,80`. Leave either field
+blank to use the first frame or the whole image.
+
 Pancake Stacker starts in the graphite theme. In **Preferences**, you can choose the
 light theme or enter an accent as a six-digit color such as `#dabb91`. Pancake Stacker
 adjusts the displayed shade for contrast and saves your original choice. The
@@ -102,19 +127,25 @@ Select a result and click **Retouch**. The edited image and the original stack
 open side by side at the same zoom. Hold Space and drag either image to pan.
 The **View** menu can show changes or isolate a layer or its mask.
 
+Choose an aligned original or a compatible alternate result under **Repair
+source**. It stays beside the edit and supplies the Stack Brush until you
+choose another source. To build a foreground source, enter the original frame
+range under **Stack selected frames**, choose a method, and click **Build repair
+source**. The new source is ready to compare and paint. With a selection,
+**Rebuild selected area** applies the chosen frames and method directly as a
+layer. **Source options** lets you align a pinned source locally or exclude it
+inside a selected area for the next rebuild.
+
 The tool bar puts the brush, clone stamp, healing brush, eraser, restore, and
 selection tools above the image. Hover an icon to see its name. The tool bar
-shows the active tool's settings. The stack brush chooses an aligned original
-automatically. To clone or heal, click a clean
+shows the active tool's settings. Choose **Use automatic source** when you want
+the Stack Brush to suggest an original. To clone or heal, click a clean
 sample on the edited image and then paint the repair. **Set sample point** lets
 you choose a different spot. Use **Restore original** to paint back part of the
 automatic stack. Completed repairs are separate, undoable layers.
 
-Draw a rectangle or lasso around a problem area. **Rebuild area** recombines the
-original frames inside that selection. It uses the result's stacking method
-when editing a finished stack and defaults to Parfait for a standalone
-workfile. To smooth a background, select it, click **Preview smoother background**,
-and review the result before applying it.
+Draw a rectangle or lasso around a problem area. To smooth a background, select it, click
+**Preview smoother background**, and review the result before applying it.
 
 Use **File → Open project…** or **File → Save project…** to work with editable
 projects. **File → Recover edits** opens the latest local checkpoint. Choose

@@ -18,7 +18,9 @@ use crate::result_view::{DepthEstimator, DepthMap};
 use crate::runtime::SelectedRuntime;
 
 use super::registration::{Alignment, SourceMap};
-use super::{Activity, JobControl, JobError, JobSnapshot, JobState, LivePreview, Stage};
+use super::{
+    Activity, AlignmentPreview, JobControl, JobError, JobSnapshot, JobState, LivePreview, Stage,
+};
 
 use inspection::{Inspection, SlabWeights};
 
@@ -74,7 +76,13 @@ impl<'a, Progress: FnMut(JobSnapshot)> Updates<'a, Progress> {
         clippy::future_not_send,
         reason = "The preview subscriber and device are owned by this job"
     )]
-    async fn capture(&mut self, accumulator: &Accumulator, canvas: Bounds, snapshot: JobSnapshot) {
+    async fn capture(
+        &mut self,
+        accumulator: &Accumulator,
+        canvas: Bounds,
+        snapshot: JobSnapshot,
+        profile: Option<&[u8]>,
+    ) {
         let Some(publish) = &mut self.preview else {
             return;
         };
@@ -88,13 +96,32 @@ impl<'a, Progress: FnMut(JobSnapshot)> Updates<'a, Progress> {
             return;
         }
         match accumulator.preview().await {
-            Ok(Some(raster)) => {
+            Ok(Some(mut raster)) => {
+                let display = crate::color::display_transform(profile).and_then(|transform| {
+                    transform.map_or(Ok(()), |transform| {
+                        crate::color::transform_in_place(transform.as_ref(), &mut raster.samples)
+                    })
+                });
+                if display.is_err() {
+                    self.preview = None;
+                    return;
+                }
                 self.last_capture = Some(Instant::now());
+                let pixels = raster
+                    .samples
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|&[r, g, b]| {
+                        use crate::result_view::byte;
+                        [byte(r), byte(g), byte(b), 255]
+                    })
+                    .collect();
                 publish(LivePreview {
                     snapshot,
                     canvas,
                     size: raster.size,
-                    pixels: raster.pixels,
+                    pixels,
                 });
             }
             Ok(None) => {}
@@ -337,8 +364,8 @@ struct Originals<'a, Load> {
     depth: Option<DepthEstimator>,
     /// Whether registration can share the original upload with fusion.
     retain_input: bool,
-    /// A profile describes unconverted code values only if every source shares it.
-    common_profile: Option<Vec<u8>>,
+    /// Reference RGB interpretation shared by every frame fed to fusion.
+    color: crate::color::WorkingColor,
     /// Whether every original is a grayscale array.
     grayscale_array: bool,
 }
@@ -400,7 +427,12 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
             if let Some(merge) = &mut merge {
                 merge.add(accumulator, weights, control).await?;
                 updates
-                    .capture(&merge.accumulator, plan.canvas, control.snapshot()?)
+                    .capture(
+                        &merge.accumulator,
+                        plan.canvas,
+                        control.snapshot()?,
+                        self.color.display_profile(),
+                    )
                     .await;
             } else {
                 single_slab_result = Some(accumulator.finish().await?);
@@ -448,13 +480,14 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
             } else {
                 (self.frames.load)(index).await?
             };
-            if self.common_profile.as_deref() != image.icc_profile() {
-                self.common_profile = None;
-            }
             self.grayscale_array &= image.is_grayscale_array();
             let capture = weights
                 .as_ref()
                 .is_some_and(|weights| weights.is_shared(index));
+            let image = self
+                .color
+                .normalize(image)
+                .map_err(|error| format!("Frame {}: {error}", index.saturating_add(1)))?;
             self.blend_source(index, image, accumulator, capture)
                 .await?;
             if let Some(weights) = &mut weights
@@ -468,7 +501,12 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
                 (updates.progress)(snapshot);
                 if slab.is_none() {
                     updates
-                        .capture(accumulator, self.plan.canvas, snapshot)
+                        .capture(
+                            accumulator,
+                            self.plan.canvas,
+                            snapshot,
+                            self.color.display_profile(),
+                        )
                         .await;
                 }
             }
@@ -549,6 +587,8 @@ pub(super) struct Product {
     pub(super) transforms: Vec<SourceMap>,
     /// Real focus measurement computed on the completed output if requested.
     pub(super) sharpness: Option<f32>,
+    /// Before and after thumbnails from a review request.
+    pub(super) review_preview: Option<AlignmentPreview>,
 }
 
 /// The second fusion pass and optional attribution composed as each slab arrives.
@@ -658,8 +698,21 @@ pub(super) async fn process(
     control: &JobControl,
     mut updates: Updates<'_, impl FnMut(JobSnapshot)>,
 ) -> Result<Product, JobError> {
+    if settings.check_frames {
+        return preflight(
+            settings,
+            frames,
+            first,
+            runtime.device(),
+            resources.bytes,
+            control,
+            updates.progress,
+        )
+        .await;
+    }
     let device = runtime.device();
     let plan = Plan::new(settings, frames.count, &first, resources)?;
+    let metadata = first.metadata.clone();
     let depth = resources
         .preview_depth
         .then(|| DepthEstimator::new(plan.canvas, frames.count))
@@ -681,7 +734,7 @@ pub(super) async fn process(
         plan: &plan,
         control,
         device,
-        common_profile: first.icc_profile().map(<[u8]>::to_vec),
+        color: crate::color::WorkingColor::new(&first)?,
         first: Some(first),
         alignment,
         depth,
@@ -703,11 +756,107 @@ pub(super) async fn process(
         control,
     )
     .await?;
-    product.image.set_icc_profile(originals.common_profile);
     if originals.grayscale_array {
         product.image.mark_grayscale_array();
+    } else {
+        product.image.set_icc_profile(Some(originals.color.tag()?));
     }
+    product.image.metadata = metadata;
     Ok(product)
+}
+
+/// Review an ordered bracket before committing work to any fusion accumulator.
+/// # Errors
+/// Returns a failed reference decode, cancellation, or registration error.
+#[expect(
+    clippy::future_not_send,
+    reason = "The decoder and device stay on the owning worker"
+)]
+async fn preflight(
+    settings: &JobSettings,
+    frames: &mut Frames<impl AsyncFnMut(usize) -> Result<Original, String>>,
+    first: RgbImage,
+    device: &cubecl::Device,
+    budget: usize,
+    control: &JobControl,
+    mut progress: impl FnMut(JobSnapshot),
+) -> Result<Product, JobError> {
+    let canvas = Bounds::new(0, 0, first.width(), first.height())?;
+    // With alignment off, review estimates advisory translation without changing the stack setting.
+    let mut review_settings = *settings;
+    if review_settings.alignment == AlignmentMode::Off {
+        review_settings.alignment = AlignmentMode::Translation;
+    }
+    let color = crate::color::WorkingColor::new(&first)?;
+    let mut alignment = Alignment::new(
+        device,
+        &review_settings,
+        frames,
+        canvas,
+        settings.scale_factor,
+        budget,
+        control,
+    )
+    .await?;
+    let selected = settings
+        .review_frame
+        .and_then(|frame| usize::try_from(frame).ok());
+    let mut review_preview = None;
+    for index in 0..frames.count {
+        control
+            .checkpoint_at_async(
+                Stage::Decode,
+                Some(Activity {
+                    frame: Some(index),
+                    slab: None,
+                }),
+            )
+            .await?;
+        let decoded;
+        let image = if index == 0 {
+            Ok(&first)
+        } else {
+            decoded = (frames.load)(index)
+                .await
+                .and_then(|input| color.normalize(input)?.into_rgb());
+            decoded.as_ref().map_err(Clone::clone)
+        };
+        control.checkpoint_async(Stage::Register).await?;
+        alignment
+            .check(device, index, image.clone(), budget, control)
+            .await?;
+        if Some(index) == selected
+            && let Ok(image) = image
+            && let Some(map) = alignment.last_transform()
+        {
+            review_preview = Some(crate::preview::alignment_pair(
+                index,
+                image,
+                canvas,
+                map,
+                color.display_profile(),
+            )?);
+        }
+        control.complete_frame()?;
+        progress(control.snapshot()?);
+    }
+    let transforms = alignment.into_transforms();
+    let common = transforms
+        .iter()
+        .map(|frame| frame.common)
+        .collect::<Vec<_>>();
+    Ok(Product {
+        image: first,
+        encoded_color: false,
+        depth: None,
+        source_codes: None,
+        canvas,
+        crop: canvas,
+        safe_crop: symmetric_crop(canvas.width(), canvas.height(), &common).ok(),
+        transforms,
+        sharpness: None,
+        review_preview,
+    })
 }
 
 /// Retain geometry and crop the actual full-precision readback if requested.
@@ -773,6 +922,7 @@ async fn finish(
         safe_crop: valid,
         transforms,
         sharpness: quality,
+        review_preview: None,
     })
 }
 
@@ -816,6 +966,7 @@ pub(super) fn copy_crop(image: &RgbImage, old: Bounds, crop: Bounds) -> Result<R
     }
     let mut cropped = RgbImage::new(crop.width(), crop.height(), samples)?;
     cropped.set_icc_profile(image.icc_profile().map(<[u8]>::to_vec));
+    cropped.metadata = image.metadata.clone();
     if image.is_grayscale_array() {
         cropped.mark_grayscale_array();
     }

@@ -1586,7 +1586,7 @@ test("Retouch opens to a comparison and keeps its project commands in File", { t
             await until(() => control("retouch.save"));
             return [...workspace, !control("retouch.save").disabled, !control("retouch.portable").disabled];
         })()
-    `), [false, true, true, true, false, false, false, false, true, false, false, true, true]);
+    `), [false, true, true, true, false, false, false, false, true, true, false, true, true]);
     assert.deepEqual(failures, []);
 });
 
@@ -1649,7 +1649,7 @@ test("Retouch allows space-drag in either pane and shows actions for the chosen 
             await until(() => last("retouch-input")?.input?.action === "background");
             return [before, frames, method, apply, applyWhileComputing, last("retouch-input").input.text];
         })()
-    `), [true, "", "", true, false, "apply"]);
+    `), [true, "", "parfait", true, false, "apply"]);
     assert.deepEqual(failures, []);
 });
 
@@ -2250,4 +2250,49 @@ test("the Retouch worker paints, undoes, saves and reopens the same revision", {
     `);
     assert.deepEqual(result, [1, true, true, true, false, 16, 16, true, "ustar", 2, true, 3, 3, false, "repairs.pancake",
         [137, 80, 78, 71, 13, 10, 26, 10], [73, 73, 42, 0], [73, 73, 42, 0]]);
+});
+
+test("frame review and deliberate repair sources run in the shared browser worker", { timeout: 60_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, undefined, softwareWebGpu);
+    assert.deepEqual(await evaluate(`
+        (async () => {
+            const worker = new Worker("./worker.js", { type: "module" });
+            const wait = (expected) => new Promise((resolve, reject) => {
+                worker.onmessage = ({ data }) => {
+                    if (data.type === expected) resolve(data);
+                    else if (data.type.endsWith("-error") || data.type === "unavailable") reject(new Error(data.message));
+                };
+                worker.onerror = ({ message }) => reject(new Error(message));
+            });
+            const request = (message, expected) => {
+                const result = wait(expected);
+                worker.postMessage(message);
+                return result;
+            };
+            try {
+                await wait("ready");
+                const files = await Promise.all(["focus-near.png", "focus-far.png"].map(async name =>
+                    new File([await (await fetch("./examples/" + name)).blob()], name)));
+                const sourceIds = [100, 101];
+                const stack = { type: "stack", files, sourceIds };
+                const preflight = await request({
+                    ...stack, id: 20, settings: { check_frames: true, review_frame: 1, alignment: "translation", alignment_reference: "2" },
+                }, "frame-review");
+                await request({ ...stack, id: 21, settings: { method: "parfait" } }, "result");
+                await request({ ...stack, id: 22, settings: { method: "exposure_fusion" } }, "result");
+                const edit = { document: 21, result: 21, viewport: [192, 128] };
+                await request({ ...edit, type: "retouch-start" }, "retouch-state");
+                const chosen = await request({ ...edit, type: "retouch-input", input: {
+                    action: "capture", text: "", numbers: [1, 0, 0],
+                } }, "retouch-state");
+                const alternate = await request({ ...edit, type: "retouch-alternate", alternate: 22 }, "retouch-state");
+                const subset = await request({ ...edit, type: "retouch-restack", frames: "1", method: "parfait", apply: false }, "retouch-state");
+                return [preflight.review.frames[1].status, preflight.preview[0],
+                    preflight.bytes.length === 2 * 4 * preflight.preview[1] * preflight.preview[2],
+                    chosen.state.pinned_donor, alternate.state.pinned_donor, subset.state.pinned_donor, subset.state.revision];
+            } finally {
+                worker.terminate();
+            }
+        })()
+    `), ["reference", 1, true, "focus-far.png", "ExposureFusion result", "Parfait · 1 frames", 0]);
 });

@@ -69,7 +69,12 @@ pub fn preflight<Artifact: Copy>(
         validate_path(artifact, &path)?;
         let path = result_export::validate_destination(&path, sources)?;
         distinct(&path, &destinations)?;
-        let replace = replacement(&path, allow_replace)?;
+        let replace = replacement(
+            &path,
+            allow_replace,
+            "Diagnostic destination",
+            "--replace-diagnostics",
+        )?;
         destinations.push(path.clone());
         outputs.push(DiagnosticOutput {
             path,
@@ -78,6 +83,19 @@ pub fn preflight<Artifact: Copy>(
         });
     }
     Ok(outputs)
+}
+
+/// Check the ordinary image destination before decoding sources or a workfile.
+/// # Errors
+/// Returns a format, file identity, or collision error.
+pub fn fused_destination(
+    path: &Path,
+    sources: &[PathBuf],
+    allow_replace: bool,
+) -> Result<bool, String> {
+    let _format = ExportFormat::from_path(path)?;
+    let path = result_export::validate_destination(path, sources)?;
+    replacement(&path, allow_replace, "Output", "--replace-output")
 }
 
 /// Reject reuse of an earlier output slot even when the path does not exist.
@@ -101,17 +119,14 @@ fn distinct(path: &Path, destinations: &[PathBuf]) -> Result<(), String> {
 /// Treat an existing entry, including a dangling symlink, as a collision.
 /// # Errors
 /// Returns an existing destination without permission, or a metadata error.
-fn replacement(path: &Path, allow_replace: bool) -> Result<bool, String> {
+fn replacement(path: &Path, allow_replace: bool, label: &str, flag: &str) -> Result<bool, String> {
     match path.symlink_metadata() {
         Ok(_) if allow_replace => Ok(true),
         Ok(_) => Err(format!(
-            "Diagnostic destination {} already exists. Choose another name or pass --replace-diagnostics.",
+            "{label} {} already exists. Choose another name or pass {flag}.",
             path.display()
         )),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(format!(
-            "Could not inspect diagnostic destination {}: {error}",
-            path.display()
-        )),
+        Err(error) => Err(format!("Could not inspect {}: {error}", path.display())),
     }
 }

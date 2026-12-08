@@ -3,14 +3,16 @@
 use crate::config::{AlignmentMode, AlignmentReference, JobSettings};
 use crate::image_io::{Original, RgbImage};
 use crate::registration::{
-    Affine, Bounds, Frame, Model, ResidentRgb, Thumbnail, estimate_pair_async, frame_thumbnail,
-    warp_async,
+    Affine, Bounds, Frame, Model, ResidentRgb, Thumbnail, estimate_pair_async, estimate_region,
+    frame_thumbnail, warp_async,
 };
 
-use super::{Activity, JobControl, JobError, Stage, stream::Frames};
+use super::{
+    Activity, FrameReview, JobControl, JobError, RegistrationStatus, Stage, stream::Frames,
+};
 
 /// Expected geometry of one registered source.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct SourceMap {
     /// Common-canvas map used to calculate symmetric crop.
     pub(super) common: Affine,
@@ -19,6 +21,27 @@ pub(super) struct SourceMap {
     /// Local map before compounding previous-reference steps.
     #[cfg(not(target_family = "wasm"))]
     pub(super) sequential: Affine,
+    /// Oriented input dimensions.
+    size: [usize; 2],
+    /// Evidence behind the chosen transform.
+    status: RegistrationStatus,
+    /// Score of a measured non-identity registration.
+    confidence: f32,
+    /// A failed codec or RGB admission during preflight.
+    error: Option<String>,
+}
+
+impl SourceMap {
+    /// Transfer a compact record to the viewer or diagnostic report.
+    pub(super) fn report(&self) -> FrameReview {
+        FrameReview {
+            size: self.size,
+            status: self.status,
+            confidence: self.confidence,
+            transform: self.original.matrix(),
+            error: self.error.clone(),
+        }
+    }
 }
 
 /// Input-by-input alignment and compact reference image ownership.
@@ -40,6 +63,8 @@ pub(super) struct Alignment {
     max_precision: bool,
     /// Estimation scale selected manually or derived from image dimensions.
     scale_factor: u32,
+    /// Optional rectangle containing meaningful alignment features.
+    region: Option<[u8; 4]>,
     /// Latest accumulated common-canvas transform for sequential mode.
     accumulated: Affine,
     /// Previously estimated transforms, indexed by monotonic source order.
@@ -74,10 +99,17 @@ impl Alignment {
             AlignmentMode::Breathing => Some(Model::Breathing),
         };
         let reference = settings.alignment_reference;
-        let anchor = if reference == AlignmentReference::Middle && model.is_some() {
-            frames.count / 2
-        } else {
-            0
+        let anchor = match (model, reference) {
+            (Some(_), AlignmentReference::Middle) => frames.count / 2,
+            (Some(_), AlignmentReference::Frame(index)) if index > 0 => {
+                let index =
+                    usize::try_from(index.saturating_sub(1)).map_err(|error| error.to_string())?;
+                if index >= frames.count {
+                    return Err("The reference frame is outside the submitted bracket.".into());
+                }
+                index
+            }
+            _ => 0,
         };
         let proxy = if anchor == 0 {
             None
@@ -106,6 +138,7 @@ impl Alignment {
             max_scale_step: settings.max_scale_step,
             max_precision: settings.max_precision,
             scale_factor,
+            region: settings.alignment_region,
             accumulated: Affine::IDENTITY,
             transforms: Vec::with_capacity(frames.count),
         })
@@ -133,6 +166,10 @@ impl Alignment {
             original: Affine::IDENTITY,
             #[cfg(not(target_family = "wasm"))]
             sequential: Affine::IDENTITY,
+            size,
+            status: RegistrationStatus::Off,
+            confidence: 0.0,
+            error: None,
         });
         Ok(true)
     }
@@ -164,7 +201,7 @@ impl Alignment {
         let matching_canvas =
             image.width() == self.canvas.width() && image.height() == self.canvas.height();
         let (map, resident) = if let Some(previous) = self.transforms.get(index) {
-            (*previous, None)
+            (previous.clone(), None)
         } else {
             if index != self.transforms.len() {
                 return Err("registration inputs were not presented in order".into());
@@ -179,7 +216,7 @@ impl Alignment {
                     retain_input && matching_canvas,
                 )
                 .await?;
-            self.transforms.push(new);
+            self.transforms.push(new.clone());
             (new, resident)
         };
         if map.original == Affine::IDENTITY && matching_canvas {
@@ -200,6 +237,47 @@ impl Alignment {
             .await?
         };
         Ok((samples, None))
+    }
+
+    /// Record one preflight outcome without warping or fusing full-resolution pixels.
+    /// # Errors
+    /// Returns invalid geometry or a failed registration estimate.
+    #[expect(
+        clippy::future_not_send,
+        reason = "Preflight shares the stack owner's registration device"
+    )]
+    pub(super) async fn check(
+        &mut self,
+        device: &cubecl::Device,
+        index: usize,
+        image: Result<&RgbImage, String>,
+        budget: usize,
+        control: &JobControl,
+    ) -> Result<(), JobError> {
+        let map = match image {
+            Ok(image) => {
+                self.estimate(device, index, image, budget, control, false)
+                    .await?
+                    .0
+            }
+            Err(error) => SourceMap {
+                common: Affine::IDENTITY,
+                original: Affine::IDENTITY,
+                #[cfg(not(target_family = "wasm"))]
+                sequential: Affine::IDENTITY,
+                size: [0, 0],
+                status: RegistrationStatus::Unreadable,
+                confidence: 0.0,
+                error: Some(error),
+            },
+        };
+        self.transforms.push(map);
+        Ok(())
+    }
+
+    /// Fetch the most recent source map for the selected review preview.
+    pub(super) fn last_transform(&self) -> Option<Affine> {
+        self.transforms.last().map(|map| map.original)
     }
 
     /// Include no more than one prior reference image in the working set.
@@ -224,7 +302,10 @@ impl Alignment {
         let mut sequential = Affine::IDENTITY;
         let mut common = Affine::IDENTITY;
         let mut resident = None;
+        let mut status = RegistrationStatus::Off;
+        let mut confidence = 0.0;
         if let Some(model) = self.model {
+            status = RegistrationStatus::Reference;
             if index == self.anchor && self.proxy.is_none() {
                 let (proxy, input) = make_proxy(
                     device,
@@ -253,16 +334,16 @@ impl Alignment {
                     .as_ref()
                     .ok_or("registration reference missing")?;
                 control.checkpoint_async(Stage::Register).await?;
-                let relative = estimate_pair_async(
-                    device,
-                    reference,
-                    &source,
-                    model,
-                    self.max_scale_step,
-                    self.max_precision,
-                )
-                .await?
-                .transform;
+                let estimate = self.measure(device, reference, &source, model).await?;
+                confidence = estimate.confidence;
+                status = if estimate.stationary {
+                    RegistrationStatus::Stationary
+                } else if confidence > 0.0 {
+                    RegistrationStatus::Aligned
+                } else {
+                    RegistrationStatus::Uncertain
+                };
+                let relative = estimate.transform;
                 if self.reference == AlignmentReference::Previous {
                     #[cfg(not(target_family = "wasm"))]
                     {
@@ -290,9 +371,48 @@ impl Alignment {
                 original,
                 #[cfg(not(target_family = "wasm"))]
                 sequential,
+                size: [image.width(), image.height()],
+                status,
+                confidence,
+                error: None,
             },
             resident,
         ))
+    }
+
+    /// Run the same estimator on the chosen portion of the canvas.
+    ///
+    /// # Errors
+    /// Returns unsupported geometry or compute errors.
+    async fn measure(
+        &self,
+        device: &cubecl::Device,
+        reference: &Thumbnail,
+        source: &Thumbnail,
+        model: Model,
+    ) -> Result<crate::registration::Estimate, String> {
+        if let Some(region) = self.region {
+            estimate_region(
+                device,
+                reference,
+                source,
+                model,
+                self.max_scale_step,
+                self.max_precision,
+                region,
+            )
+            .await
+        } else {
+            estimate_pair_async(
+                device,
+                reference,
+                source,
+                model,
+                self.max_scale_step,
+                self.max_precision,
+            )
+            .await
+        }
     }
 
     /// Release compact reference data and take the geometry for result export.

@@ -479,6 +479,20 @@ pub(super) fn input(session: &mut Session, window: &ComponentInstance, args: &[V
                 "type": "retouch-restack", "frames": input.text, "method": method, "apply": input.numbers[1] > 0.0
             }))
         }
+        "alternate" => {
+            let index = ordinal(Some(&Value::from(input.numbers[0])))?;
+            let alternate = session
+                .jobs
+                .id_at(index)
+                .ok_or("Choose a retained result.")?;
+            session.retouch.command(
+                window,
+                &session.host,
+                json!({
+                    "type": "retouch-alternate", "alternate": alternate
+                }),
+            )
+        }
         _ => session.retouch.command(
             window,
             &session.host,

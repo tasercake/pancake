@@ -66,9 +66,10 @@ pub struct Thumbnail {
 pub struct Estimate {
     /// Reference-to-source map in coordinates of the common canvas.
     pub transform: Affine,
-    /// Product of achieved correlation and fractional error reduction; zero
-    /// confirms an ambiguous or featureless identity fallback.
+    /// Correlation times error reduction for a measured non-identity transform.
     pub confidence: f32,
+    /// The unshifted pair already has nearly identical measured structure.
+    pub stationary: bool,
 }
 
 impl Estimate {
@@ -76,6 +77,7 @@ impl Estimate {
     const UNCERTAIN: Self = Self {
         transform: Affine::IDENTITY,
         confidence: 0.0,
+        stationary: false,
     };
 }
 
@@ -239,7 +241,10 @@ pub async fn estimate_pair_async(
     let stride = if max_precision { 1 } else { 2 };
     let baseline = one(&pair.correlation(&[Affine::IDENTITY], stride).await?)?;
     if baseline >= 0.9998 {
-        return Ok(Estimate::UNCERTAIN);
+        return Ok(Estimate {
+            stationary: true,
+            ..Estimate::UNCERTAIN
+        });
     }
     let coordinates = Coordinates::new(extent);
     let (translation, ambiguous_peak) = seed(&pair, coordinates).await?;
@@ -291,7 +296,78 @@ pub async fn estimate_pair_async(
     Ok(Estimate {
         transform: up.compose(chosen)?.compose(down)?,
         confidence: score * removed,
+        stationary: false,
     })
+}
+
+/// Estimate on a photographer-selected rectangle, then lift it to the full canvas.
+/// # Errors
+/// Returns a region with inadequate sampling support or failed registration.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "The shared job uses regional alignment without exposing it as a public API"
+)]
+pub(crate) async fn estimate_region(
+    device: &cubecl::Device,
+    reference: &Thumbnail,
+    source: &Thumbnail,
+    model: Model,
+    max_scale_step: f32,
+    max_precision: bool,
+    region: [u8; 4],
+) -> Result<Estimate, String> {
+    let [left, top, right, bottom] = region;
+    let width = usize::from(reference.extent.width);
+    let height = usize::from(reference.extent.height);
+    let edge = |percent, axis: usize| axis.saturating_mul(usize::from(percent)) / 100;
+    let x = edge(left, width);
+    let y = edge(top, height);
+    let w = edge(right, width).saturating_sub(x);
+    let h = edge(bottom, height).saturating_sub(y);
+    if w < usize::from(MIN_SIDE) || h < usize::from(MIN_SIDE) {
+        return Err("The alignment region is too small on the registration preview.".into());
+    }
+    let extent = Extent::new(w, h)?;
+    let crop = |image: &Thumbnail| -> Result<Thumbnail, String> {
+        let mut pixels = Vec::new();
+        for row in image.pixels.chunks_exact(width).skip(y).take(h) {
+            pixels.extend_from_slice(
+                row.get(x..x.saturating_add(w))
+                    .ok_or("Invalid alignment region row.")?,
+            );
+        }
+        Ok(Thumbnail {
+            extent,
+            canvas: extent,
+            pixels,
+        })
+    };
+    let mut estimate = estimate_pair_async(
+        device,
+        &crop(reference)?,
+        &crop(source)?,
+        model,
+        max_scale_step,
+        max_precision,
+    )
+    .await?;
+    if estimate.transform != Affine::IDENTITY {
+        let x = f32::from(u16::try_from(x).map_err(|error| error.to_string())?);
+        let y = f32::from(u16::try_from(y).map_err(|error| error.to_string())?);
+        let to_proxy = Affine::IDENTITY.rescale_source(
+            [
+                usize::from(reference.canvas.width),
+                usize::from(reference.canvas.height),
+            ],
+            [width, height],
+        )?;
+        let origin = Affine::from_matrix([[1.0, 0.0, -x], [0.0, 1.0, -y]])?.compose(to_proxy)?;
+        estimate.transform = origin
+            .inverse()?
+            .compose(estimate.transform)?
+            .compose(origin)?;
+    }
+    Ok(estimate)
 }
 
 /// Parameters express center displacement and edge movement in pixels.

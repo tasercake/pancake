@@ -90,6 +90,8 @@ pub enum AlignmentReference {
     Middle,
     /// Register against the previous frame and compose the results.
     Previous,
+    /// Fixed one-based frame number in the submitted bracket.
+    Frame(u32),
 }
 
 impl FromStr for AlignmentReference {
@@ -100,7 +102,23 @@ impl FromStr for AlignmentReference {
             "first" => Ok(Self::First),
             "middle" => Ok(Self::Middle),
             "previous" => Ok(Self::Previous),
-            _ => Err("expected first, middle, or previous"),
+            _ => value
+                .parse::<u32>()
+                .ok()
+                .filter(|frame| *frame > 0)
+                .map(Self::Frame)
+                .ok_or("expected first, middle, previous, or a one-based frame number"),
+        }
+    }
+}
+
+impl std::fmt::Display for AlignmentReference {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::First => formatter.write_str("first"),
+            Self::Middle => formatter.write_str("middle"),
+            Self::Previous => formatter.write_str("previous"),
+            Self::Frame(index) => index.fmt(formatter),
         }
     }
 }
@@ -168,6 +186,12 @@ pub struct JobSettings {
     pub alignment: AlignmentMode,
     /// Reference frame selection.
     pub alignment_reference: AlignmentReference,
+    /// Left, top, right and bottom of the alignment region in percent of the canvas.
+    pub alignment_region: Option<[u8; 4]>,
+    /// Complete a bracket and alignment review without running fusion or publishing an image.
+    pub check_frames: bool,
+    /// Optional zero-based frame to show in the before and after review.
+    pub review_frame: Option<u32>,
     /// Focus measurement window diameter in pixels.
     pub kernel_size: u32,
     /// Number of pyramid levels requested for exposure fusion.
@@ -204,6 +228,9 @@ impl Default for JobSettings {
             method: Method::default(),
             alignment: AlignmentMode::default(),
             alignment_reference: AlignmentReference::default(),
+            alignment_region: None,
+            check_frames: false,
+            review_frame: None,
             kernel_size: 3,
             pyramid_levels: 4,
             scale_factor: 6,
@@ -229,6 +256,11 @@ impl JobSettings {
     ///
     /// Returns a diagnostic naming the invalid option and its current value.
     pub fn validate(&self) -> Result<(), String> {
+        if let Some([left, top, right, bottom]) = self.alignment_region
+            && (left >= right || top >= bottom || right > 100 || bottom > 100)
+        {
+            return Err("Alignment region must be left,top,right,bottom in 0–100 percent with positive area.".into());
+        }
         for (flag, value, max) in [
             ("--kernel-size", self.kernel_size, 63),
             ("--pyramid-levels", self.pyramid_levels, u32::BITS),
@@ -265,13 +297,35 @@ impl JobSettings {
     }
 }
 
+/// Read the selected portion of a bracket as four inclusive edge percentages.
+/// # Errors
+/// Returns a malformed or reversed area.
+pub fn parse_alignment_region(input: &str) -> Result<Option<[u8; 4]>, String> {
+    if input.trim().is_empty() {
+        return Ok(None);
+    }
+    let edges = input
+        .split(',')
+        .map(|edge| edge.trim().parse::<u8>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "Enter alignment bounds as left, top, right, bottom percentages.")?;
+    let [left, top, right, bottom] =
+        <[u8; 4]>::try_from(edges).map_err(|_| "Enter four alignment bounds.")?;
+    if left >= right || top >= bottom || right > 100 || bottom > 100 {
+        return Err("The alignment bounds must describe a nonempty area from 0 to 100.".into());
+    }
+    Ok(Some([left, top, right, bottom]))
+}
+
 /// Immutable request with validated settings and ordered unique input paths.
 #[derive(Debug)]
 pub struct JobConfig {
-    /// Canonical paths in inferred capture order.
+    /// Canonical paths in processing order.
     inputs: Vec<PathBuf>,
     /// Optional destination for an immediate export.
     output: Option<PathBuf>,
+    /// Whether atomic publication may replace an existing file.
+    replace_output: bool,
     /// Validated processing and export settings.
     settings: JobSettings,
 }
@@ -292,6 +346,33 @@ impl JobConfig {
     ) -> Result<Self, String> {
         settings.validate()?;
         let inputs = paths::resolve(input_patterns)?;
+        Self::from_inputs(inputs, output, settings)
+    }
+
+    /// Validate a user-ordered list of literal input paths.
+    ///
+    /// # Errors
+    /// Returns an invalid source, repeated path, or incompatible output or setting.
+    pub fn ordered(
+        paths: &[PathBuf],
+        output: Option<PathBuf>,
+        settings: JobSettings,
+    ) -> Result<Self, String> {
+        settings.validate()?;
+        Self::from_inputs(paths::ordered(paths)?, output, settings)
+    }
+
+    /// Apply the shared validation for an already resolved bracket.
+    /// # Errors
+    /// Returns an output alias or a request to deliver a frame review.
+    fn from_inputs(
+        inputs: Vec<PathBuf>,
+        output: Option<PathBuf>,
+        settings: JobSettings,
+    ) -> Result<Self, String> {
+        if settings.check_frames && output.is_some() {
+            return Err("Frame review cannot publish a fused image.".into());
+        }
         if let Some(destination) = &output
             && let Ok(destination) = destination.canonicalize()
             && inputs.contains(&destination)
@@ -301,11 +382,25 @@ impl JobConfig {
         Ok(Self {
             inputs,
             output,
+            replace_output: true,
             settings,
         })
     }
 
-    /// Sorted canonical paths of the unique input files.
+    /// Set the replacement policy for an immediate export.
+    #[must_use]
+    pub const fn with_output_replacement(mut self, replace_output: bool) -> Self {
+        self.replace_output = replace_output;
+        self
+    }
+
+    /// Whether publication may replace an existing output.
+    #[must_use]
+    pub const fn replaces_output(&self) -> bool {
+        self.replace_output
+    }
+
+    /// Canonical paths of the unique inputs in processing order.
     #[must_use]
     pub fn inputs(&self) -> &[PathBuf] {
         &self.inputs

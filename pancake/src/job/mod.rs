@@ -18,6 +18,7 @@ use std::fmt::{self, Display};
 use std::path::PathBuf;
 
 use crate::config::JobSettings;
+mod review;
 use crate::image_io::RgbImage;
 use crate::registration::{Affine, Bounds};
 use crate::runtime::Backend;
@@ -27,6 +28,7 @@ use crate::{
     image_io::{decode_original, prepare_export},
     runtime::{RuntimeOverride, SelectedRuntime, select_runtime},
 };
+pub use review::{AlignmentPreview, FrameReview, RegistrationStatus, StackReview};
 
 #[cfg(target_family = "wasm")]
 pub use browser::{run_browser, run_browser_live};
@@ -133,6 +135,8 @@ pub struct StackResult {
     sharpness: Option<f32>,
     /// Nonfatal format/observer diagnostics for the caller.
     warnings: Vec<String>,
+    /// The requested registered and unregistered review image.
+    review_preview: Option<AlignmentPreview>,
 }
 
 /// An original's contribution to one pixel in a completed focus stack.
@@ -223,6 +227,34 @@ impl StackResult {
     #[must_use]
     pub fn sources(&self) -> &[PathBuf] {
         self.config.inputs()
+    }
+
+    /// Number of original frames on the retained registration grid.
+    #[must_use]
+    pub const fn source_count(&self) -> usize {
+        self.transforms.len()
+    }
+
+    /// Present the exact registration evidence on the retained source order.
+    #[must_use]
+    pub fn frame_review(&self) -> StackReview {
+        StackReview {
+            canvas: [self.canvas.width(), self.canvas.height()],
+            crop: self
+                .safe_crop
+                .map(|crop| [crop.x(), crop.y(), crop.width(), crop.height()]),
+            frames: self
+                .transforms
+                .iter()
+                .map(registration::SourceMap::report)
+                .collect(),
+        }
+    }
+
+    /// Read synchronized alignment samples without copying their payloads.
+    #[must_use]
+    pub const fn alignment_preview(&self) -> Option<&AlignmentPreview> {
+        self.review_preview.as_ref()
     }
 
     /// Read the validated settings used by this job.
@@ -489,6 +521,37 @@ fn execute(
     })?;
     runtime.synchronize().map_err(|error| error.to_string())?;
 
+    let warnings = publish(&config, &product, &runtime, options, control)?;
+    let mut result = StackResult {
+        image: std::sync::Arc::new(product.image),
+        encoded_color: product.encoded_color,
+        depth: product.depth.map(std::sync::Arc::new),
+        source_codes: product.source_codes,
+        config,
+        canvas: product.canvas,
+        crop: product.crop,
+        safe_crop: product.safe_crop,
+        transforms: product.transforms,
+        backend: runtime.backend(),
+        sharpness: product.sharpness,
+        warnings,
+        review_preview: product.review_preview,
+    };
+    result.warnings.extend(result.frame_review().warnings());
+    Ok(result)
+}
+
+/// Commit the numerical job and atomically publish any requested image.
+/// # Errors
+/// Returns cancellation, encoding, or publication failures.
+#[cfg(not(target_family = "wasm"))]
+fn publish(
+    config: &JobConfig,
+    product: &stream::Product,
+    runtime: &SelectedRuntime,
+    options: &Options,
+    control: &JobControl,
+) -> Result<Vec<String>, JobError> {
     let settings = *config.settings();
     let staged = if let Some(path) = config.output() {
         control.checkpoint(Stage::Encode)?;
@@ -508,28 +571,20 @@ fn execute(
         if let Some(warning) = file.warning() {
             warnings.push(warning.to_owned());
         }
-        file.publish()?;
+        if config.replaces_output() {
+            file.publish()?;
+        } else {
+            let _written = file.publish_no_replace()?;
+        }
     }
-    if let Some(path) = &options.events_path
-        && let Err(error) = events::completion(path, &config, &runtime, &product.transforms)
+    if !settings.check_frames
+        && let Some(path) = &options.events_path
+        && let Err(error) = events::completion(path, config, runtime, &product.transforms)
     {
         warnings.push(error);
     }
 
-    Ok(StackResult {
-        image: std::sync::Arc::new(product.image),
-        encoded_color: product.encoded_color,
-        depth: product.depth.map(std::sync::Arc::new),
-        source_codes: product.source_codes,
-        config,
-        canvas: product.canvas,
-        crop: product.crop,
-        safe_crop: product.safe_crop,
-        transforms: product.transforms,
-        backend: runtime.backend(),
-        sharpness: product.sharpness,
-        warnings,
-    })
+    Ok(warnings)
 }
 
 /// Preserve explicit CPU selection and reuse a compatible renderer's runtime.

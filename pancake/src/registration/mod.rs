@@ -15,6 +15,7 @@ use estimate::THUMBNAIL_LIMIT;
 use geometry::Extent;
 
 pub use estimate::estimate_pair_async;
+pub(crate) use estimate::estimate_region;
 pub use estimate::{Estimate, Model, Thumbnail, estimate_pair, thumbnail, thumbnail_with_scale};
 pub use geometry::{Affine, Bounds, Frame, symmetric_crop};
 pub use kernels::warp;

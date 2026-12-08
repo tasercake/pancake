@@ -127,6 +127,7 @@ async fn execute(
             backend: runtime.backend(),
             sharpness: product.sharpness,
             warnings: Vec::new(),
+            review_preview: product.review_preview,
         })
     }.await;
     settle(control, outcome)

@@ -119,6 +119,38 @@ impl BrowserImage {
 
 #[wasm_bindgen]
 impl BrowserRetouch {
+    /// Label the originals in their retained order before decoding donors.
+    ///
+    /// # Errors
+    /// Returns malformed capture labels.
+    pub fn set_capture_labels(&mut self, labels: &str) -> Result<(), JsValue> {
+        self.editor
+            .set_capture_labels(serde_json::from_str(labels).map_err(js_error)?);
+        Ok(())
+    }
+
+    /// Pin an original already admitted by the browser's source loader.
+    ///
+    /// # Errors
+    /// Returns an unavailable donor.
+    pub fn pin(&mut self, donor: usize) -> Result<(), JsValue> {
+        self.editor.pin(donor).map_err(js_error)
+    }
+
+    /// Use a second result after the owner verifies the same file identities.
+    ///
+    /// # Errors
+    /// Returns incompatible alignment or unavailable donor storage.
+    pub fn pin_alternate(
+        &mut self,
+        base: &BrowserImage,
+        other: &BrowserImage,
+    ) -> Result<(), JsValue> {
+        self.editor
+            .pin_alternate(&base.result, &other.result)
+            .map_err(js_error)
+    }
+
     /// Load a durable Pancake project from a user-selected handle.
     ///
     /// # Errors
@@ -553,7 +585,7 @@ impl BrowserRetouch {
             None
         };
         let (bounds, raster) = if original {
-            self.editor.original_preview([width, height], bounds)
+            self.editor.comparison_preview([width, height], bounds)
         } else {
             self.editor.preview([width, height], bounds)
         }

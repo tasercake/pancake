@@ -85,6 +85,10 @@ pub struct Editor {
     gesture: Option<Gesture>,
     /// Current donor for a new layer.
     donor: Donor,
+    /// Explicit source for focus repairs and the synchronized comparison pane.
+    pinned: Option<Donor>,
+    /// Original capture names from a live bracket before any sources are embedded.
+    capture_labels: Vec<String>,
     /// Current layer for mask editing and reordering.
     layer: Option<usize>,
     /// Current brush and blend.
@@ -130,6 +134,8 @@ impl Editor {
             document,
             gesture: None,
             donor: 0,
+            pinned: None,
+            capture_labels: Vec::new(),
             layer: None,
             brush: Brush {
                 diameter: 36,
@@ -152,7 +158,7 @@ impl Editor {
             anchor: None,
             clone_source: None,
             display_exposure: 0,
-            status: "Paint on the edited image to repair it from the stack.".into(),
+            status: "Choose a source to repair the edited image.".into(),
             exclusions: std::collections::BTreeMap::new(),
         }
     }
@@ -180,11 +186,21 @@ impl Editor {
     /// Whether the next gesture needs a registered original.
     #[must_use]
     pub const fn uses_stack_brush(&self) -> bool {
+        self.pinned.is_none() && self.stack_paint()
+    }
+
+    /// Whether the active brush transfers pixels from an aligned capture.
+    const fn stack_paint(&self) -> bool {
         matches!(self.tool, GestureTool::Paint)
             && !matches!(
                 self.mode,
                 Mode::Clone | Mode::Heal | Mode::Tone | Mode::Restore
             )
+    }
+
+    /// Label the ordered captures without decoding the bracket again.
+    pub fn set_capture_labels(&mut self, labels: Vec<String>) {
+        self.capture_labels = labels;
     }
 
     /// Originals still available when editing a saved project offline.
@@ -297,6 +313,53 @@ impl Editor {
         Ok(())
     }
 
+    /// Select the source for successive strokes and show it in the comparison pane.
+    ///
+    /// # Errors
+    /// Returns an unavailable donor.
+    pub fn pin(&mut self, donor: Donor) -> Result<(), String> {
+        self.choose(donor)?;
+        self.pinned = Some(donor);
+        self.view = View::Result;
+        self.settings.set_offset([0.0, 0.0])?;
+        Ok(())
+    }
+
+    /// Admit a second render that uses the same registered capture geometry.
+    ///
+    /// # Errors
+    /// Returns incompatible registration or unavailable donor storage.
+    pub fn pin_alternate(
+        &mut self,
+        base: &crate::job::StackResult,
+        alternate: &crate::job::StackResult,
+    ) -> Result<(), String> {
+        #[cfg(not(target_family = "wasm"))]
+        if base.sources() != alternate.sources() {
+            return Err("Choose a render made from the same captures and order.".into());
+        }
+        if base.canvas() != alternate.canvas()
+            || base.source_count() != alternate.source_count()
+            || (0..base.source_count())
+                .any(|i| base.source_transform(i) != alternate.source_transform(i))
+        {
+            return Err("Choose a render made from the same captures and alignment.".into());
+        }
+        let crop = alternate.crop();
+        let map = crate::registration::Affine::from_matrix([
+            [1.0, 0.0, -real(crop.x())?],
+            [0.0, 1.0, -real(crop.y())?],
+        ])?;
+        let encoding = if alternate.encoded_color() {
+            super::Encoding::Encoded
+        } else {
+            super::Encoding::Linear
+        };
+        let name = format!("{:?} result", alternate.settings().method);
+        let donor = self.admit_source(&name, alternate.shared_image(), map, encoding)?;
+        self.pin(donor)
+    }
+
     /// Present an exact contribution from the stack's frozen source metadata.
     ///
     /// # Errors
@@ -385,19 +448,24 @@ impl Editor {
         Ok((bounds, picture))
     }
 
-    /// Render the automatic result at the exact scale of its comparison pane.
+    /// Render the chosen source at the exact scale of the edited pane.
     ///
     /// # Errors
     /// Returns invalid viewport geometry or a display conversion error.
-    pub fn original_preview(
+    pub fn comparison_preview(
         &self,
         viewport: [u32; 2],
         region: Option<Bounds>,
     ) -> Result<(Bounds, Raster), String> {
         let (bounds, viewport) = self.preview_dimensions(viewport, region)?;
         let gain = (f32::from(self.display_exposure) / 100.0).exp2();
+        let view = self.pinned.map_or(View::Original, |donor| View::Aligned {
+            donor,
+            settings: self.settings,
+            difference: false,
+        });
         self.document
-            .display_raster(bounds, View::Original, viewport, gain)
+            .display_raster(bounds, view, viewport, gain)
             .map(|raster| (bounds, raster))
     }
 
@@ -427,11 +495,21 @@ impl Editor {
             .map(|axis| axis.floor().to_usize().unwrap_or_default());
         let evidence = self.document.repair_at(repair[0], repair[1])
             .map(|(name, donor, coverage)| json!({ "layer": name, "donor": donor, "coverage": coverage }));
+        let originals = self.document.capture_catalog().map_or_else(
+            || self.capture_labels.iter().map(String::as_str).collect(),
+            |catalog| {
+                catalog
+                    .originals
+                    .iter()
+                    .map(|capture| capture.name.as_str())
+                    .collect::<Vec<_>>()
+            },
+        );
         json!({
             "donors": self.document.donors().collect::<Vec<_>>(),
-            "captures": self.document.capture_catalog().map_or_else(Vec::new, |catalog|
-                catalog.originals.iter().enumerate().map(|(i, capture)|
-                    format!("{} · {}", i.saturating_add(1), capture.name)).collect()),
+            "captures": originals.iter().enumerate()
+                .map(|(index, name)| format!("{} · {name}", index.saturating_add(1))).collect::<Vec<_>>(),
+            "pinned_donor": self.pinned.and_then(|id| self.document.donors().nth(id)),
             "layers": self.document.layers().iter().map(|layer| {
                 json!({ "name": layer.name, "visible": layer.visible, "opacity": layer.opacity })
             }).collect::<Vec<_>>(),
@@ -633,11 +711,22 @@ impl Editor {
                     .and_then(|catalog| catalog.originals.get(index))
                     .and_then(|capture| capture.embedded)
                     .ok_or("Relink this original before using it as a donor.")?;
-                self.choose(donor)?;
+                self.pin(donor)?;
                 Ok(Update::Image)
             }
             "donor" => {
                 self.choose(ordinal(x)?)?;
+                Ok(Update::Image)
+            }
+            "pin-donor" => {
+                self.pin(ordinal(x)?)?;
+                Ok(Update::Image)
+            }
+            "unpin-donor" => {
+                self.pinned = None;
+                self.view = View::Result;
+                self.settings.set_offset([0.0, 0.0])?;
+                self.status = "The Stack Brush will choose a source.".into();
                 Ok(Update::Image)
             }
             "brush" | "tone" | "view" | "tool" | "mode" => self.controls(input),
@@ -682,7 +771,11 @@ impl Editor {
         }
         self.gesture = Some(Gesture {
             points: vec![Dab::at(point[0], point[1], pressure)?],
-            donor: self.donor,
+            donor: if self.stack_paint() {
+                self.pinned.unwrap_or(self.donor)
+            } else {
+                self.donor
+            },
             mode: self.mode,
             tool: self.tool,
             brush: self.brush,
@@ -1112,9 +1205,23 @@ impl Editor {
                 );
             }
             "align" => {
-                if let Some(shift) = self.document.align_patch(self.donor, self.position)? {
+                let point =
+                    if let Some(area) = self.selection.as_ref().and_then(Mask::active_bounds) {
+                        [
+                            real(area.x().saturating_add(area.width() / 2))?,
+                            real(area.y().saturating_add(area.height() / 2))?,
+                        ]
+                    } else {
+                        self.position
+                    };
+                if let Some(shift) = self
+                    .document
+                    .align_patch(self.pinned.unwrap_or(self.donor), point)?
+                {
                     self.settings.set_offset(shift)?;
-                    self.compare("difference", 0.0)?;
+                    if self.pinned.is_none() {
+                        self.compare("difference", 0.0)?;
+                    }
                     self.status = format!("Estimated offset · {:.2}, {:.2} px", shift[0], shift[1]);
                 } else {
                     self.status =
@@ -1157,10 +1264,15 @@ impl Editor {
                     .selection
                     .as_ref()
                     .ok_or("Select a region to exclude.")?;
-                let _old = self
-                    .exclusions
-                    .insert(self.donor, Arc::new(selection.clone()));
+                let _old = self.exclusions.insert(
+                    self.pinned.unwrap_or(self.donor),
+                    Arc::new(selection.clone()),
+                );
                 self.status = "Donor excluded from the selected region in the next restack.".into();
+            }
+            "include" => {
+                let _previous = self.exclusions.remove(&self.pinned.unwrap_or(self.donor));
+                self.status = "Source is eligible in the next restack.".into();
             }
             _ => return Err("Unknown assisted repair.".into()),
         }

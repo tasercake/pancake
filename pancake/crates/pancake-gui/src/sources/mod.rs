@@ -14,6 +14,10 @@ mod tests;
 pub struct Sources {
     /// Replaced only after the new selection is validated.
     files: Vec<PathBuf>,
+    /// Original identities temporarily omitted from future stacks.
+    excluded: BTreeSet<PathBuf>,
+    /// Preserve the photographer's explicit order when adding more sources.
+    manual_order: bool,
 }
 
 impl Sources {
@@ -56,8 +60,15 @@ impl Sources {
                 ));
             }
         }
-        self.files = files.into_iter().collect();
-        order_source_paths(&mut self.files);
+        if self.manual_order {
+            files.retain(|path| !self.files.contains(path));
+            let mut incoming: Vec<_> = files.into_iter().collect();
+            order_source_paths(&mut incoming);
+            self.files.extend(incoming);
+        } else {
+            self.files = files.into_iter().collect();
+            order_source_paths(&mut self.files);
+        }
         Ok(())
     }
 
@@ -70,8 +81,11 @@ impl Sources {
         if index >= self.files.len() {
             return Err("The source selection changed.".into());
         }
-        let _removed = self.files.remove(index);
-        order_source_paths(&mut self.files);
+        let removed = self.files.remove(index);
+        let _excluded = self.excluded.remove(&removed);
+        if !self.manual_order {
+            order_source_paths(&mut self.files);
+        }
         Ok(())
     }
 
@@ -93,8 +107,40 @@ impl Sources {
             index = index.saturating_add(1);
             keep
         });
-        order_source_paths(&mut self.files);
+        self.excluded.retain(|path| self.files.contains(path));
+        if !self.manual_order {
+            order_source_paths(&mut self.files);
+        }
         Ok(())
+    }
+
+    /// Return which visible originals are admitted to the next job.
+    #[must_use]
+    pub fn membership(&self) -> Vec<bool> {
+        self.files
+            .iter()
+            .map(|path| !self.excluded.contains(path))
+            .collect()
+    }
+
+    /// Toggle a source or change its processing ordinal in place.
+    /// # Errors
+    /// Returns an invalid command or stale source.
+    pub fn edit(&mut self, action: &str, index: usize) -> Result<usize, String> {
+        if action == "toggle" {
+            let path = self
+                .files
+                .get(index)
+                .ok_or("The source selection changed.")?;
+            if !self.excluded.remove(path) {
+                let _new = self.excluded.insert(path.clone());
+            }
+            return Ok(index);
+        }
+        let adjusted =
+            pancake_workspace::presentation::move_source(&mut self.files, action, index)?;
+        self.manual_order = true;
+        Ok(adjusted)
     }
 }
 

@@ -5,6 +5,8 @@ use rayon::prelude::*;
 #[cfg(not(target_family = "wasm"))]
 use std::sync::LazyLock;
 
+use moxcms::TransformF32Executor;
+
 use super::Raster;
 
 /// Bound interactive filtering so it has CPU available to paint the result.
@@ -94,6 +96,7 @@ pub(super) fn sample<T: Copy + Into<f32> + Sync>(
     [width, height]: [usize; 2],
     size: [usize; 2],
     code_scale: f32,
+    display: Option<&TransformF32Executor>,
 ) -> Result<Raster, String> {
     let [columns, rows] = size;
     let horizontal = Kernel::axis(width, columns)?;
@@ -103,7 +106,14 @@ pub(super) fn sample<T: Copy + Into<f32> + Sync>(
     let render = |scratch: &mut [[f32; 3]], output: &mut [[u8; 4]], y: &Kernel| {
         filter_row(source, scratch, y)?;
         for (pixel, x) in output.iter_mut().zip(&horizontal) {
-            *pixel = sample_pixel(scratch, x, code_scale)?;
+            let sample = sample_pixel(scratch, x)?;
+            let [red, green, blue] = crate::color::display_sample(display, sample)?;
+            *pixel = [
+                display_byte(red, code_scale)?,
+                display_byte(green, code_scale)?,
+                display_byte(blue, code_scale)?,
+                255,
+            ];
         }
         Ok::<(), String>(())
     };
@@ -163,14 +173,14 @@ fn filter_row<T: Copy + Into<f32>>(
     Ok(())
 }
 
-/// Complete the horizontal pass and quantize directly to the display raster.
+/// Complete the horizontal pass in the source encoding.
 /// # Errors
 /// Returns invalid filter bounds or a nonfinite display sample.
 #[expect(
     clippy::suboptimal_flops,
     reason = "Preserve the reference triangle sums without scalar software FMA calls"
 )]
-fn sample_pixel(scratch: &[[f32; 3]], kernel: &Kernel, code_scale: f32) -> Result<[u8; 4], String> {
+fn sample_pixel(scratch: &[[f32; 3]], kernel: &Kernel) -> Result<[f32; 3], String> {
     let end = kernel.start.saturating_add(kernel.weights.len());
     let samples = scratch
         .get(kernel.start..end)
@@ -181,12 +191,7 @@ fn sample_pixel(scratch: &[[f32; 3]], kernel: &Kernel, code_scale: f32) -> Resul
         g += green * weight;
         b += blue * weight;
     }
-    Ok([
-        display_byte(r, code_scale)?,
-        display_byte(g, code_scale)?,
-        display_byte(b, code_scale)?,
-        255,
-    ])
+    Ok([r, g, b])
 }
 
 /// Convert filtered code values directly to bytes with one display rounding.

@@ -60,6 +60,8 @@ enum Work {
     Start(Arc<StackResult>),
     /// Edit, view, or navigate one committed document.
     Input(Input),
+    /// Use a compatible retained render as the active source.
+    Alternate(Arc<StackResult>),
     /// Ordered coalesced pointer samples, rendered only once when caught up.
     Samples(Vec<Input>),
     /// Preview smoothing using the end of the focus sweep.
@@ -230,7 +232,19 @@ impl Project {
         };
         let mut document = Document::with_encoding(base.shared_image(), base.crop(), encoding)?;
         document.set_automatic_depth(base.shared_depth())?;
-        Ok(Self::new(document, Some(base)))
+        let names = base
+            .sources()
+            .iter()
+            .map(|path| {
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        let mut project = Self::new(document, Some(base));
+        project.editor.set_capture_labels(names);
+        Ok(project)
     }
 
     /// Load and verify a standalone project without disturbing the current editor.
@@ -451,6 +465,14 @@ impl Project {
     fn command(&mut self, work: Work) -> Result<bool, String> {
         match work {
             Work::Input(input) => self.edit(&input),
+            Work::Alternate(other) => {
+                let base = self
+                    .base
+                    .as_ref()
+                    .ok_or("Choose an original or build a donor for this workfile.")?;
+                self.editor.pin_alternate(base, &other)?;
+                Ok(true)
+            }
             Work::Samples(samples) => {
                 let mut render = false;
                 for input in samples {
@@ -538,6 +560,13 @@ impl Project {
     /// # Errors
     /// Returns unavailable registration, missing files, or rejected edit commands.
     fn edit(&mut self, input: &Input) -> Result<bool, String> {
+        if input.action == "capture" {
+            let index =
+                ordinal(Some(&Value::from(input.numbers[0]))).map_err(|error| error.to_string())?;
+            let donor = self.frame(index)?;
+            self.editor.pin(donor)?;
+            return Ok(true);
+        }
         if input.action == "down" && self.editor.uses_stack_brush() {
             let [x, y, _] = input.numbers;
             self.prepare_brush([x, y])?;
@@ -1091,7 +1120,7 @@ fn render_display(
         detail.and_then(|[x, y, w, h]| pancake::registration::Bounds::new(x, y, w, h).ok());
     let (bounds, raster) = editor.preview(viewport, detail)?;
     let comparison = compare
-        .then(|| editor.original_preview(viewport, detail))
+        .then(|| editor.comparison_preview(viewport, detail))
         .transpose()?
         .map(|(_, original)| original);
     Ok(Display {
@@ -1320,6 +1349,20 @@ pub(super) fn input(session: &mut Session, window: &ComponentInstance, args: &[V
                     stop,
                 },
             )
+        }
+        "alternate" => {
+            let index = ordinal(Some(&Value::from(input.numbers[0])))?;
+            if session.retouch.active == Some(index) {
+                return Err("Choose a different retained result.".into());
+            }
+            let other = &session
+                .results
+                .get(index)
+                .ok_or("Choose a retained result.")?
+                .stack;
+            session
+                .retouch
+                .request(window, Work::Alternate(Arc::clone(other)))
         }
         _ => session.retouch.request(window, Work::Input(input)),
     }

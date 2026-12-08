@@ -52,6 +52,7 @@ pub(super) fn completion(
         "fallback_reason": runtime.fallback_reason(),
         "alignment_transforms": geometry,
         "sequential_transforms": sequential,
+        "registration": transforms.iter().map(SourceMap::report).collect::<Vec<_>>(),
     });
     let mut line = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
     line.push(b'\n');

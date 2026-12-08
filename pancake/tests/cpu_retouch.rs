@@ -6,6 +6,40 @@ use pancake::image_io::RgbImage;
 use pancake::registration::{Affine, Bounds};
 use pancake::retouch::{Brush, Dab, Document, Mode};
 
+/// A pinned donor stays beside the edited image and supplies the next stroke.
+/// # Errors
+/// Returns a failed editor command or a mismatched paint result.
+#[test]
+fn pinned_donor_supplies_the_stroke() -> Result<(), String> {
+    use pancake::retouch::{Editor, Input};
+    let bounds = Bounds::new(0, 0, 4, 4)?;
+    let base = Arc::new(RgbImage::new(4, 4, vec![0.0; 48])?);
+    let mut document = Document::new(base, bounds)?;
+    let donor = Arc::new(RgbImage::new(4, 4, vec![1.0; 48])?);
+    let _donor = document.add_donor("Foreground subset", donor, Affine::IDENTITY)?;
+    let mut editor = Editor::new(document);
+    let send = |editor: &mut Editor, action: &str, x, y, value| {
+        editor.input(&Input {
+            action: action.into(),
+            text: String::new(),
+            numbers: [x, y, value],
+        })
+    };
+    let _update = send(&mut editor, "pin-donor", 1.0, 0.0, 0.0)?;
+    if editor.uses_stack_brush()
+        || editor.preview([4, 4], None)?.1.pixels.first() != Some(&[0, 0, 0, 255])
+        || editor.comparison_preview([4, 4], None)?.1.pixels.first() != Some(&[255; 4])
+    {
+        return Err("The edit and its pinned donor must be visible simultaneously.".into());
+    }
+    let _update = send(&mut editor, "down", 2.0, 2.0, 1.0)?;
+    let _update = send(&mut editor, "up", 2.0, 2.0, 1.0)?;
+    if editor.document().layers().first().map(|layer| layer.donor) != Some(1) {
+        return Err("The explicit donor was replaced by automatic selection.".into());
+    }
+    Ok(())
+}
+
 /// A matching-sample donor paints only the covered area and survives exact replay.
 ///
 /// # Errors

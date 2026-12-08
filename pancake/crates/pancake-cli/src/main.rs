@@ -38,11 +38,20 @@ struct Arguments {
     /// Fused image destination. Its extension selects the format.
     #[arg(
         long,
-        required_unless_present = "diagnostic_outputs",
+        required_unless_present_any = ["diagnostic_outputs", "check_frames"],
         value_name = "PATH",
         help_heading = "Output"
     )]
     output: Option<PathBuf>,
+    /// Permit replacing an existing fused image.
+    #[arg(long, requires = "output", help_heading = "Output")]
+    replace_output: bool,
+    /// Check the bracket and print per-frame evidence as JSON without fusing.
+    #[arg(long, conflicts_with_all = ["output", "diagnostic_outputs"], help_heading = "Sources")]
+    check_frames: bool,
+    /// Preserve the listed order of literal input paths.
+    #[arg(long, help_heading = "Sources")]
+    keep_order: bool,
     /// Save relative focus depth as a 16-bit grayscale PNG.
     #[arg(long, value_name = "PATH", help_heading = "Output")]
     depth_output: Option<PathBuf>,
@@ -88,13 +97,16 @@ struct Arguments {
     /// Select off, translation, euclidean, similarity, affine, or breathing.
     #[arg(long, value_name = "MODE", help_heading = "Alignment")]
     alignment_mode: Option<AlignmentMode>,
-    /// Reference frame: first, middle, or previous.
+    /// Reference frame: first, middle, previous, or a one-based frame number.
     #[arg(
         long = "alignment-ref",
         value_name = "FRAME",
         help_heading = "Alignment"
     )]
     alignment_reference: Option<AlignmentReference>,
+    /// Restrict alignment to left,top,right,bottom percentages of the first frame.
+    #[arg(long, value_name = "PERCENTAGES", help_heading = "Alignment")]
+    alignment_region: Option<String>,
     /// Focus measurement window size.
     #[arg(long, value_name = "PIXELS", help_heading = "Stack")]
     kernel_size: Option<u32>,
@@ -211,6 +223,11 @@ impl Arguments {
             alignment_reference: self
                 .alignment_reference
                 .unwrap_or(defaults.alignment_reference),
+            alignment_region: pancake::config::parse_alignment_region(
+                self.alignment_region.as_deref().unwrap_or_default(),
+            )?,
+            check_frames: self.check_frames,
+            review_frame: None,
             kernel_size: self.kernel_size.unwrap_or(defaults.kernel_size),
             pyramid_levels: self.pyramid_levels.unwrap_or(defaults.pyramid_levels),
             scale_factor: self.scale_factor.unwrap_or(defaults.scale_factor),
@@ -226,7 +243,14 @@ impl Arguments {
             device,
             gpu_id: self.gpu_id,
         };
-        let config = JobConfig::new(&self.input, self.output, settings)?;
+        let config = if self.keep_order {
+            JobConfig::ordered(&self.input, self.output, settings)?
+        } else {
+            JobConfig::new(&self.input, self.output, settings)?
+        };
+        let replace_output = config.output().map_or(Ok(false), |path| {
+            delivery::fused_destination(path, config.inputs(), self.replace_output)
+        })?;
         if self.source_attribution_output.is_some()
             && !config.settings().method.supports_source_attribution()
         {
@@ -251,7 +275,7 @@ impl Arguments {
             Artifact::validate_path,
         )?;
         Ok(Request {
-            config,
+            config: config.with_output_replacement(replace_output),
             diagnostics,
         })
     }
@@ -337,12 +361,17 @@ fn execute(
         .iter()
         .any(|delivery| matches!(delivery.artifact(), Artifact::SourceAttribution));
     let mut progress = Ok(());
+    let check_frames = config.settings().check_frames;
     let result = run(config, &options, |snapshot| {
-        if progress.is_ok() {
+        if !check_frames && progress.is_ok() {
             progress = writeln!(output, "progress {}/{}", snapshot.completed, snapshot.total);
         }
     })
     .map_err(|error| error.to_string())?;
+    if check_frames {
+        return writeln!(output, "{}", result.frame_review().json()?)
+            .map_err(|error| error.to_string());
+    }
     let progress_and_quality = progress.and_then(|()| {
         result.sharpness().map_or(Ok(()), |sharpness| {
             writeln!(output, "sharpness {sharpness:.9}")

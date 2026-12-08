@@ -46,6 +46,8 @@ struct Session {
     worker: StackWorker,
     /// Active worker generation until acknowledged or consumed.
     generation: Option<Generation>,
+    /// Visible ordinals of this generation's included captures.
+    processing_indices: Vec<usize>,
     /// Settings for a recoverable accelerator startup failure.
     cpu_retry: Option<JobSettings>,
     /// Live presentation can remain pinned after the numerical job finishes.
@@ -194,6 +196,7 @@ impl Session {
             .update_sources(window, self.sources.paths())?
         {
             self.source_selection.reset(window, names.len())?;
+            view::source_membership(window, self.sources.membership())?;
             self.cpu_retry = None;
             window.set_property("retry-cpu-available", false.into())?;
         }
@@ -335,22 +338,57 @@ impl Session {
             return Ok(());
         }
         let elapsed = self.live.as_ref().map_or(Duration::ZERO, LiveView::elapsed);
+        let working = snapshot
+            .active_frame()
+            .and_then(|frame| self.processing_indices.get(frame).copied());
         render_status(window, snapshot, elapsed)?;
+        window.set_property(
+            "working-frame",
+            working
+                .and_then(|i| i32::try_from(i).ok())
+                .unwrap_or(-1_i32)
+                .into(),
+        )?;
         if snapshot.state == JobState::Idle {
             self.settle(window)?;
             self.restore_live_view(window)?;
         } else if let Some(outcome) = update.result {
             self.settle(window)?;
-            let index = match outcome
-                .map_err(Box::<dyn Error>::from)
-                .and_then(|result| self.retain(result))
-            {
+            let result = match outcome {
+                Ok(result) => result,
+                Err(error) => return self.stack_failed(window, Box::new(error)),
+            };
+            let review = result.frame_review();
+            if result.settings().check_frames {
+                self.restore_live_view(window)?;
+                view::frame_review(window, &review, &self.processing_indices)?;
+                window.set_property("sidebar-visible", true.into())?;
+                if let Some(pair) = result.alignment_preview() {
+                    let name = result
+                        .sources()
+                        .get(pair.frame)
+                        .ok_or("Missing reviewed source.")?;
+                    view::alignment_preview(
+                        window,
+                        &review,
+                        effect_image(pair.before.size, &pair.before.pixels)?,
+                        effect_image(pair.aligned.size, &pair.aligned.pixels)?,
+                        &name
+                            .file_name()
+                            .unwrap_or(name.as_os_str())
+                            .to_string_lossy(),
+                    )?;
+                }
+                return view::text(window, "stack-status", "Frame review complete");
+            }
+            let index = match self.retain(result) {
                 Ok(index) => index,
                 Err(error) => {
                     return self.stack_failed(window, error);
                 }
             };
             self.refresh_lists(window)?;
+            view::frame_review(window, &review, &self.processing_indices)?;
             if !self
                 .live
                 .as_mut()
@@ -643,6 +681,7 @@ pub fn configure(
         sources: Sources::default(),
         worker: stack_worker(window, options)?,
         generation: None,
+        processing_indices: Vec::new(),
         cpu_retry: None,
         live: None,
         results: Vec::new(),
@@ -688,6 +727,8 @@ pub fn configure(
         ("remove-selected-sources", remove_selected_sources),
         ("toggle-all-sources", toggle_all_sources),
         ("stack", start),
+        ("review-frames", review_frames),
+        ("edit-source-order", edit_source_order),
         ("retry-cpu", retry_cpu),
         ("live-view-action", live_view_action),
         ("desktop-action-ready", Session::receive_desktop_action),
@@ -1088,6 +1129,35 @@ fn start(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiRe
     launch(session, window, settings(window)?, false)
 }
 
+/// Check the current bracket and preview the selected frame before fusing.
+/// # Errors
+/// Returns an invalid order, view binding, or worker request.
+fn review_frames(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
+    let mut settings = settings(window)?;
+    settings.check_frames = true;
+    let chosen: i32 = value(window, "selected-source")?;
+    settings.review_frame = view::review_frame(&session.sources.membership(), chosen);
+    launch(session, window, settings, false)
+}
+
+/// Rebind order and inclusion together so the same path keeps its membership.
+/// # Errors
+/// Returns a stale frame or failed display binding.
+fn edit_source_order(
+    session: &mut Session,
+    window: &ComponentInstance,
+    args: &[Value],
+) -> UiResult {
+    let [action, index] = args else {
+        return Err("Invalid frame command.".into());
+    };
+    let action = SharedString::try_from(action.clone()).map_err(|_| "Invalid frame action.")?;
+    let index = session.sources.edit(&action, ordinal(Some(index))?)?;
+    session.refresh_lists(window)?;
+    view::source_membership(window, session.sources.membership())?;
+    session.show_source(window, index, false, false)
+}
+
 /// Retain the failed request's settings for one explicitly requested CPU stack.
 /// # Errors
 /// Returns an invalid source, unavailable retry, or worker startup error.
@@ -1112,7 +1182,18 @@ fn launch(
     settings: JobSettings,
     retry: bool,
 ) -> UiResult {
-    let config = JobConfig::new(session.sources.paths(), None, settings)?;
+    let included = session.sources.membership();
+    let (indices, paths): (Vec<_>, Vec<_>) = session
+        .sources
+        .paths()
+        .iter()
+        .zip(included)
+        .enumerate()
+        .filter(|(_, (_, keep))| *keep)
+        .map(|(index, (path, _))| (index, path.clone()))
+        .unzip();
+    let config = JobConfig::ordered(&paths, None, settings)?;
+    window.set_property("review-open", false.into())?;
     if let Some(finished) = session.live.as_ref().and_then(|live| live.finished) {
         session.clear_live_view(window)?;
         session.show_result(window, finished)?;
@@ -1124,6 +1205,7 @@ fn launch(
         session.worker.start(config)?
     };
     session.generation = Some(generation);
+    session.processing_indices = indices;
     session.cpu_retry = None;
     session.live = Some(LiveView::begin(window, previous, settings)?);
     session.filmstrip.hover(window, -1)?;

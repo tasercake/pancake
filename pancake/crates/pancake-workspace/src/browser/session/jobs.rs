@@ -34,6 +34,8 @@ struct Generation {
     label: SharedString,
     /// Immutable original metadata in processing order.
     originals: Vec<Source>,
+    /// Current catalog ordinals for the sources included in this request.
+    indices: Vec<usize>,
 }
 
 /// A stack whose linear pixels and source geometry remain in the worker.
@@ -109,6 +111,18 @@ enum Reply {
         /// Whether compatible fused-image encoders preserve an embedded profile.
         #[serde(default, rename = "embeddedProfile")]
         embedded_profile: bool,
+        /// Registration of the exact result, if reported by the worker.
+        #[serde(default)]
+        review: Option<pancake::job::StackReview>,
+    },
+    /// Preflight completed without retaining a fused image.
+    FrameReview {
+        /// Identity of the reviewing generation.
+        id: u32,
+        /// Registration findings in processing order.
+        review: pancake::job::StackReview,
+        /// Reviewed source ordinal and dimensions of each raster.
+        preview: Option<[u32; 3]>,
     },
     /// An updated display sample for an already retained stack.
     ResultPreview {
@@ -174,16 +188,28 @@ impl Jobs {
         window: &ComponentInstance,
         host: &Function,
         sources: &[Source],
+        check_frames: bool,
     ) -> UiResult {
         if self.active.is_some()
             || self.delivery.busy()
-            || sources.len() < 2
+            || sources
+                .iter()
+                .filter(|source| !source.excluded)
+                .take(2)
+                .count()
+                < 2
             || !value::<bool>(window, "compute-ready")?
             || value::<bool>(window, "host-busy")?
         {
             return Ok(());
         }
-        let settings = view::settings(window, DevicePreference::Gpu)?;
+        let mut settings = view::settings(window, DevicePreference::Gpu)?;
+        settings.check_frames = check_frames;
+        if check_frames {
+            let included: Vec<_> = sources.iter().map(|source| !source.excluded).collect();
+            settings.review_frame =
+                view::review_frame(&included, value(window, "selected-source")?);
+        }
         settings.validate()?;
         let contract = contract::load()?;
         let method = contract.method(settings.method)?;
@@ -196,7 +222,13 @@ impl Jobs {
             self.show_result(window, host, finished)?;
         }
         let id = self.request_id()?;
-        let files: Vec<_> = sources.iter().map(|source| source.id).collect();
+        let (indices, originals): (Vec<_>, Vec<_>) = sources
+            .iter()
+            .enumerate()
+            .filter(|(_, source)| !source.excluded)
+            .map(|(index, source)| (index, source.clone()))
+            .unzip();
+        let files: Vec<_> = originals.iter().map(|source| source.id).collect();
         let previous = if let Some(index) = Self::selection(window, "selected-result")? {
             PreviousView::Result(index)
         } else {
@@ -204,6 +236,7 @@ impl Jobs {
                 .map_or(PreviousView::Empty, PreviousView::Source)
         };
         self.clear_effect(host)?;
+        window.set_property("review-open", false.into())?;
         send(
             host,
             &json!({
@@ -212,6 +245,9 @@ impl Jobs {
                     "method": method.id, "alignment": alignment.id, "auto_crop": settings.auto_crop,
                     "kernel_size": settings.kernel_size, "pyramid_levels": settings.pyramid_levels,
                     "slab_size": settings.slab_size, "slab_overlap": settings.slab_overlap,
+                    "alignment_region": settings.alignment_region,
+                    "alignment_reference": settings.alignment_reference.to_string(),
+                    "check_frames": settings.check_frames, "review_frame": settings.review_frame,
                 },
             }),
         )?;
@@ -219,7 +255,8 @@ impl Jobs {
             id,
             method: method.id.clone(),
             label: method.label.as_str().into(),
-            originals: sources.to_vec(),
+            originals,
+            indices,
         });
         self.live = Some(LiveView::begin(window, previous, settings)?);
         view::job_status(
@@ -256,6 +293,14 @@ impl Jobs {
             Reply::JobState { id, snapshot } if self.is_active(id) => {
                 let elapsed = self.live.as_ref().map_or(Duration::ZERO, LiveView::elapsed);
                 view::job_status(window, &snapshot, elapsed)?;
+                let ordinal: i32 = value(window, "working-frame")?;
+                if let Some(index) = self
+                    .active
+                    .as_ref()
+                    .and_then(|job| job.indices.get(usize::try_from(ordinal).ok()?))
+                {
+                    window.set_property("working-frame", i32::try_from(*index)?.into())?;
+                }
             }
             Reply::LivePreview {
                 id,
@@ -280,7 +325,11 @@ impl Jobs {
                 id,
                 sample,
                 embedded_profile,
+                review,
             } if self.is_active(id) => {
+                if let Some((review, generation)) = review.as_ref().zip(self.active.as_ref()) {
+                    view::frame_review(window, review, &generation.indices)?;
+                }
                 let outcome = Picture::decode(bytes, sample);
                 match outcome {
                     Ok(picture) => {
@@ -288,6 +337,13 @@ impl Jobs {
                     }
                     Err(error) => return self.stack_failed(window, &error.to_string()),
                 }
+            }
+            Reply::FrameReview {
+                id,
+                review,
+                preview,
+            } if self.is_active(id) => {
+                return self.show_frame_review(window, &review, preview, bytes);
             }
             Reply::Cancelled { id } if self.is_active(id) => {
                 text(window, "stack-status", "Stack cancelled")?;
@@ -330,13 +386,44 @@ impl Jobs {
     }
 
     /// Match a reply against the active worker generation.
-    /// # Errors
-    /// Returns a Slint binding or browser operation error.
-    /// Match a reply against the active worker generation.
     fn is_active(&self, id: u32) -> bool {
         self.active
             .as_ref()
             .is_some_and(|generation| generation.id == id)
+    }
+
+    /// Present the reviewed bracket and its optional synchronized comparison.
+    /// # Errors
+    /// Returns a missing source, invalid raster, or Slint binding error.
+    fn show_frame_review(
+        &mut self,
+        window: &ComponentInstance,
+        review: &pancake::job::StackReview,
+        preview: Option<[u32; 3]>,
+        bytes: &[u8],
+    ) -> UiResult<Option<PreviousView>> {
+        if let Some(generation) = &self.active {
+            view::frame_review(window, review, &generation.indices)?;
+            window.set_property("sidebar-visible", true.into())?;
+            if let Some([frame, width, height]) = preview {
+                let source = generation
+                    .originals
+                    .get(usize::try_from(frame)?)
+                    .ok_or("Missing reviewed source.")?;
+                let (before, aligned) = bytes
+                    .split_at_checked(bytes.len() / 2)
+                    .ok_or("Missing alignment preview.")?;
+                view::alignment_preview(
+                    window,
+                    review,
+                    rgba(before, width, height)?,
+                    rgba(aligned, width, height)?,
+                    &source.name,
+                )?;
+            }
+        }
+        text(window, "stack-status", "Frame review complete")?;
+        self.abort(window)
     }
 
     /// Retain a completed result and update the shared viewer.
@@ -566,6 +653,11 @@ impl Jobs {
         Ok(Self::selection(window, "selected-result")?
             .and_then(|index| self.results.get(index))
             .map(|result| result.generation.id))
+    }
+
+    /// Resolve a result row to its stable worker identity.
+    pub(super) fn id_at(&self, index: usize) -> Option<u32> {
+        self.results.get(index).map(|result| result.generation.id)
     }
 
     /// Get the active inspector's worker-owned result.

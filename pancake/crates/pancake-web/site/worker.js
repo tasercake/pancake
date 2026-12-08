@@ -5,6 +5,7 @@ const maxRetainedBytes = 512 * 1024 * 1024;
 const maxSingleResultBytes = 768 * 1024 * 1024;
 const retained = new Map();
 const retainedFiles = new Map();
+const captureIds = new Map();
 const cancelledRestacks = new Set();
 const retouch = new Map();
 const projectNames = new Map();
@@ -131,6 +132,7 @@ self.addEventListener("message", ({ data }) => {
         case "retouch-export":
         case "retouch-saved":
         case "retouch-restack":
+        case "retouch-alternate":
         case "retouch-background":
             retouchTail = retouchTail.then(() => edit(data)).catch(error => {
                 if (data.type === "retouch-export") {
@@ -152,6 +154,7 @@ self.addEventListener("message", ({ data }) => {
                 pendingCheckpoints.clear();
                 journals.clear();
                 retainedFiles.clear();
+                captureIds.clear();
                 cancelledRestacks.clear();
                 for (const image of retained.values()) image.free();
                 retained.clear();
@@ -247,7 +250,7 @@ async function control(action, request) {
     }
 }
 
-async function stack({ id, files, settings }) {
+async function stack({ id, files, settings, sourceIds }) {
     const request = { id, task: null, cancelled: false, previewInFlight: false, latestPreview: null };
     active = request;
     try {
@@ -264,15 +267,24 @@ async function stack({ id, files, settings }) {
         const image = await request.task.done;
         // Commit ownership only after the stack fits and its preview is ready.
         try {
+            const review = JSON.parse(image.frame_review());
+            if (settings.check_frames) {
+                const preview = image.alignment_preview_size();
+                sendBytes({ type: "frame-review", id, review, preview: preview ? Array.from(preview) : null },
+                    image.alignment_preview_pixels());
+                image.free();
+                return;
+            }
             const geometry = JSON.parse(image.geometry());
             const size = geometry.width * geometry.height * 12 + geometry.depthBytes + geometry.inspectionBytes;
             checkRetention(size);
             sendRaster({
-                type: "result", id, geometry, viewport, total: files.length,
+                type: "result", id, geometry, viewport, total: files.length, review,
                 embeddedProfile: image.has_embedded_profile(),
             }, image.preview_raster(...viewport));
             retained.set(id, image);
             retainedFiles.set(id, files);
+            captureIds.set(id, sourceIds);
             retainedBytes += size;
         } catch (error) {
             image.free();
@@ -408,6 +420,7 @@ async function edit(command) {
         const stack = retained.get(result);
         if (!stack) throw new Error("Select a completed stack.");
         editor = stack.retouch();
+        editor.set_capture_labels(JSON.stringify(retainedFiles.get(result).map(file => file.name)));
         retouch.set(document, editor);
     }
     if (type === "retouch-project" && command.operation === "open") {
@@ -433,6 +446,15 @@ async function edit(command) {
     let image = true;
     switch (type) {
         case "retouch-input": {
+            if (command.input.action === "capture") {
+                const frame = command.input.numbers[0];
+                const source = retained.get(result);
+                const original = retainedFiles.get(result)?.[frame];
+                if (source && original) {
+                    editor.pin(await editor.admit_frame(source, await engine, frame, original, scratchBacking));
+                    break;
+                }
+            }
             if (command.input.action === "down" && editor.uses_stack_brush()) {
                 const [x, y] = command.input.numbers;
                 const source = retained.get(result);
@@ -451,6 +473,16 @@ async function edit(command) {
             }
             image = editor.input(JSON.stringify(command.input));
             if (!image && ["down", "move"].includes(command.input.action)) return;
+            break;
+        }
+        case "retouch-alternate": {
+            const base = captureIds.get(result);
+            const other = captureIds.get(command.alternate);
+            if (result === command.alternate || !base?.length || base.length !== other?.length ||
+                !base.every((id, index) => id === other[index])) {
+                throw new Error("Choose a different render made from the same captures and order.");
+            }
+            editor.pin_alternate(retained.get(result), retained.get(command.alternate));
             break;
         }
         case "retouch-samples":

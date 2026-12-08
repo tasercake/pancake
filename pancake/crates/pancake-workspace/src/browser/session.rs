@@ -36,6 +36,9 @@ struct Source {
     name: String,
     /// Relative path used by the shared capture-order algorithm.
     path: PathBuf,
+    /// Kept in the catalog but omitted from future stacks.
+    #[serde(default)]
+    excluded: bool,
 }
 
 /// Identity shared by a single worker lookup and its reply.
@@ -220,6 +223,8 @@ pub(super) struct Session {
     host: Function,
     /// Current originals in shared processing order.
     sources: Vec<Source>,
+    /// Keep the photographer's explicit order on subsequent imports.
+    manual_order: bool,
     /// Indexed thumbnail placeholders and decoded samples.
     thumbnails: Rc<VecModel<Value>>,
     /// Current viewport and the prewarmed band following the stack.
@@ -304,7 +309,13 @@ impl Session {
             s.remove(w, &s.selection.indices().clone())
         }),
         ("toggle-all-sources", |s, w, _| s.selection.toggle_all(w)),
-        ("stack", |s, w, _| s.jobs.start(w, &s.host, &s.sources)),
+        ("stack", |s, w, _| {
+            s.jobs.start(w, &s.host, &s.sources, false)
+        }),
+        ("review-frames", |s, w, _| {
+            s.jobs.start(w, &s.host, &s.sources, true)
+        }),
+        ("edit-source-order", Self::edit_source_order),
         ("pause", |s, _, _| s.jobs.control(&s.host, "pause")),
         ("resume", |s, _, _| s.jobs.control(&s.host, "resume")),
         ("cancel", |s, _, _| s.jobs.control(&s.host, "cancel")),
@@ -360,6 +371,7 @@ impl Session {
         let session = Rc::new(RefCell::new(Self {
             host,
             sources: Vec::new(),
+            manual_order: false,
             thumbnails,
             bands: [0..0, 0..0],
             selection: Selection::new(window)?,
@@ -668,7 +680,9 @@ impl Session {
         window: &ComponentInstance,
         mut sources: Vec<Source>,
     ) -> UiResult {
-        order_sources(&mut sources, |source| &source.path);
+        if !self.manual_order {
+            order_sources(&mut sources, |source| &source.path);
+        }
         let dropped: Vec<_> = view::thumbnail_rows(&self.bands)
             .filter_map(|row| self.sources.get(row).map(|file| file.id))
             .collect();
@@ -684,6 +698,10 @@ impl Session {
         self.thumbnails
             .set_vec(vec![empty_photo(); self.sources.len()]);
         self.selection.reset(window, self.sources.len())?;
+        view::source_membership(
+            window,
+            self.sources.iter().map(|file| !file.excluded).collect(),
+        )?;
         view::names(
             window,
             "frames",
@@ -700,6 +718,34 @@ impl Session {
             let _revealed = window.invoke("reveal-selected-source", &[])?;
         }
         self.thumbnails(window)
+    }
+
+    /// Keep the source handle attached to its order and exclusion state.
+    /// # Errors
+    /// Returns an invalid command, stale source, or workspace update error.
+    fn edit_source_order(&mut self, window: &ComponentInstance, args: &[Value]) -> UiResult {
+        let [action, index] = args else {
+            return Err("Invalid frame command.".into());
+        };
+        let action = SharedString::try_from(action.clone()).map_err(|_| "Invalid frame action.")?;
+        let index = ordinal(Some(index))?;
+        if action == "toggle" {
+            let file = self
+                .sources
+                .get_mut(index)
+                .ok_or("The source selection changed.")?;
+            file.excluded = !file.excluded;
+            view::source_membership(
+                window,
+                self.sources.iter().map(|file| !file.excluded).collect(),
+            )?;
+            return Ok(());
+        }
+        let mut sources = self.sources.clone();
+        let index = view::move_source(&mut sources, &action, index)?;
+        self.manual_order = true;
+        self.install_sources(window, sources)?;
+        self.select_source(window, index, false, false)
     }
 
     /// Keep file handles needed by the session's catalog or immutable retained results.
@@ -1139,6 +1185,7 @@ impl Session {
     /// # Errors
     /// Returns a Slint binding or browser operation error.
     fn clear(&mut self, window: &ComponentInstance) -> UiResult {
+        self.manual_order = false;
         self.retouch.clear(window)?;
         self.retouch.notify_unsaved(&self.host)?;
         self.jobs.reset(window, &self.host)?;

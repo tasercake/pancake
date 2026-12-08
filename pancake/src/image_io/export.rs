@@ -107,7 +107,7 @@ impl ExportFormat {
             },
             Self::Exr => OpenExrEncoder::new(file)
                 .write_image(
-                    bytemuck::cast_slice(frame.samples()),
+                    bytemuck::cast_slice(&crate::color::exr_samples(frame)?),
                     width,
                     height,
                     ExtendedColorType::Rgb32F,
@@ -365,6 +365,7 @@ fn write_png(
         BitDepth::Sixteen => png::BitDepth::Sixteen,
     };
     info.icc_profile = frame.icc_profile().map(Cow::Borrowed);
+    info.exif_metadata = frame.metadata.exif()?.map(Cow::Owned);
     let encoder = png::Encoder::with_info(file, info).map_err(encoding_error)?;
     let mut writer = encoder.write_header().map_err(encoding_error)?;
     let mut stream = writer.stream_writer().map_err(encoding_error)?;
@@ -422,6 +423,9 @@ fn write_jpeg(
         ExtendedColorType::Rgb8
     };
     let mut encoder = JpegEncoder::new_with_quality(file, quality);
+    if let Some(exif) = frame.metadata.exif()? {
+        encoder.set_exif_metadata(exif).map_err(encoding_error)?;
+    }
     if let Some(profile) = frame.icc_profile() {
         encoder
             .set_icc_profile(profile.to_vec())
@@ -447,6 +451,7 @@ where
     [C::Inner]: TiffValue,
 {
     let mut encoder = TiffEncoder::new(file).map_err(encoding_error)?;
+    let capture = frame.metadata.write_capture(&mut encoder)?;
     let mut image = encoder
         .new_image::<C>(width, height)
         .map_err(encoding_error)?;
@@ -456,6 +461,7 @@ where
             .write_tag(Tag::IccProfile, profile)
             .map_err(encoding_error)?;
     }
+    frame.metadata.write(image.encoder(), capture)?;
     let mut samples = frame
         .samples()
         .iter()

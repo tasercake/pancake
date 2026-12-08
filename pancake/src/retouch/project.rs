@@ -75,6 +75,12 @@ struct AssetRecord {
     encoding: Encoding,
     /// Bytes of embedded ICC data preceding the raster.
     profile_bytes: usize,
+    /// Safe photographic tags for the automatic base and resident donors.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::photo_metadata::PhotoMetadata::is_empty"
+    )]
+    metadata: crate::photo_metadata::PhotoMetadata,
 }
 
 /// A single undoable state in the saved history graph.
@@ -368,6 +374,12 @@ impl Document {
                     transform: asset.map.matrix(),
                     encoding: asset.encoding,
                     profile_bytes: asset.data.profile().map_or(0, <[u8]>::len),
+                    metadata: match &asset.data {
+                        super::storage::RasterData::Resident(image) => image.metadata.clone(),
+                        super::storage::RasterData::Paged(_) => {
+                            crate::photo_metadata::PhotoMetadata::default()
+                        }
+                    },
                 })
                 .collect(),
             masks,
@@ -528,6 +540,7 @@ fn read_asset(input: &mut impl Read, asset: &AssetRecord) -> Result<Arc<RgbImage
     let [width, height] = asset.size;
     let mut image = RgbImage::new(width, height, samples)?;
     image.set_icc_profile((!profile.is_empty()).then_some(profile));
+    image.metadata = asset.metadata.clone();
     Ok(Arc::new(image))
 }
 

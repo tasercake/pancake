@@ -42,6 +42,7 @@ impl Document {
         let data = layer_data(self)?;
         let image = self.render()?;
         let mut tiff = TiffEncoder::new(output).map_err(reason)?;
+        let capture = image.metadata.write_capture(&mut tiff)?;
         let mut writer = tiff
             .new_image::<RGB16>(
                 u32::try_from(image.width()).map_err(reason)?,
@@ -58,6 +59,7 @@ impl Document {
                 .write_tag(Tag::IccProfile, profile)
                 .map_err(reason)?;
         }
+        image.metadata.write(writer.encoder(), capture)?;
         let mut samples = image.samples().iter().copied();
         loop {
             let count = usize::try_from(writer.next_strip_sample_count()).map_err(reason)?;

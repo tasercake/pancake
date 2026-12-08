@@ -62,6 +62,7 @@ fn registration_recovers_subpixel_translation(device: &cubecl::Device) -> Result
     let Estimate {
         transform,
         confidence,
+        ..
     } = estimate_pair(device, &reference, &source, Model::Translation, 0.03, false)?;
     let [[xx, xy, tx], [yx, yy, ty]] = transform.matrix();
     if [(xx - 1.0).abs(), xy.abs(), yx.abs(), (yy - 1.0).abs()]

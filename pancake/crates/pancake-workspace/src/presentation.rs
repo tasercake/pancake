@@ -4,7 +4,7 @@ use std::error::Error;
 use std::ops::Range;
 use std::time::Duration;
 
-use pancake::config::{BitDepth, DevicePreference, JobSettings, Method};
+use pancake::config::{AlignmentReference, BitDepth, DevicePreference, JobSettings, Method};
 use pancake::job::SourcePixel;
 use pancake::registration::Affine;
 use pancake_ui::{Accent, LiveMode, follow_start, thumbnail_band};
@@ -61,6 +61,18 @@ pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResul
     let mut settings = JobSettings {
         method,
         alignment,
+        alignment_reference: {
+            let reference: SharedString = value(window, "alignment-reference")?;
+            if reference.trim().is_empty() {
+                AlignmentReference::First
+            } else {
+                reference.trim().parse()?
+            }
+        },
+        alignment_region: {
+            let input: SharedString = value(window, "alignment-region")?;
+            pancake::config::parse_alignment_region(&input)?
+        },
         kernel_size: contract.number(
             "kernel_size",
             &value::<SharedString>(window, "kernel-size")?,
@@ -87,6 +99,17 @@ pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResul
     Ok(settings)
 }
 
+/// Translate a visible original to the active processing order, with a non-anchor default.
+#[must_use]
+pub fn review_frame(included: &[bool], chosen: i32) -> Option<u32> {
+    let chosen = usize::try_from(chosen).ok();
+    let active = included.iter().enumerate().filter(|(_, keep)| **keep);
+    let ordinal = chosen
+        .and_then(|chosen| active.clone().position(|(index, _)| index == chosen))
+        .unwrap_or(1);
+    u32::try_from(ordinal).ok()
+}
+
 /// Read the shared format and precision controls.
 /// # Errors
 /// Returns an invalid format or bit-depth choice.
@@ -108,6 +131,127 @@ pub fn export_options(args: &[Value]) -> UiResult<(&'static Format, BitDepth)> {
 /// Returns an invalid model binding.
 pub fn names(window: &ComponentInstance, name: &str, rows: Vec<SharedString>) -> UiResult {
     window.set_property(name, ModelRc::new(VecModel::from(rows)).into())?;
+    Ok(())
+}
+
+/// Apply a reversible change to the explicit capture sequence.
+/// # Errors
+/// Returns an unknown action or stale source ordinal.
+pub fn move_source<T>(sources: &mut [T], action: &str, index: usize) -> Result<usize, String> {
+    let last = sources
+        .len()
+        .checked_sub(1)
+        .ok_or("There are no source frames.")?;
+    if index > last {
+        return Err("The source selection changed.".into());
+    }
+    match action {
+        "earlier" | "later" => {
+            let next = if action == "earlier" {
+                index.saturating_sub(1)
+            } else {
+                index.saturating_add(1).min(last)
+            };
+            sources.swap(index, next);
+            Ok(next)
+        }
+        "reverse" => {
+            sources.reverse();
+            Ok(last.saturating_sub(index))
+        }
+        _ => Err("Invalid source order command.".into()),
+    }
+}
+
+/// Publish membership and mark evidence for the changed bracket stale.
+/// # Errors
+/// Returns a Slint property binding failure.
+pub fn source_membership(window: &ComponentInstance, included: Vec<bool>) -> UiResult {
+    let count = included.iter().filter(|&&selected| selected).count();
+    window.set_property("included-count", i32::try_from(count)?.into())?;
+    window.set_property(
+        "included-sources",
+        ModelRc::new(VecModel::from(included)).into(),
+    )?;
+    window.set_property("review-open", false.into())?;
+    names(window, "review-labels", Vec::new())
+}
+
+/// Attach registration evidence to the actual visible originals.
+/// # Errors
+/// Returns an invalid Slint property binding.
+pub fn frame_review(
+    window: &ComponentInstance,
+    review: &pancake::job::StackReview,
+    indices: &[usize],
+) -> UiResult {
+    use pancake::job::RegistrationStatus;
+    let count = value::<i32>(window, "frame-count")?;
+    let mut rows = vec![SharedString::default(); usize::try_from(count)?];
+    for (&index, frame) in indices.iter().zip(&review.frames) {
+        let Some(label) = rows.get_mut(index) else {
+            continue;
+        };
+        if let Some(error) = &frame.error {
+            *label = format!("Unreadable · {error}").into();
+            continue;
+        }
+        *label = if frame.status == RegistrationStatus::Uncertain {
+            "Alignment uncertain".into()
+        } else if frame.size != review.canvas {
+            "Different dimensions".into()
+        } else {
+            match frame.status {
+                RegistrationStatus::Reference => "Reference",
+                RegistrationStatus::Stationary => "Stationary",
+                RegistrationStatus::Aligned => "Aligned",
+                _ => "",
+            }
+            .into()
+        };
+    }
+    let warnings = review.warnings().len();
+    if warnings > 0 {
+        window.set_property("sidebar-visible", true.into())?;
+    }
+    text(
+        window,
+        "review-status",
+        &match warnings {
+            0 => String::from("Frames reviewed"),
+            1 => String::from("1 frame needs review"),
+            _ => format!("{warnings} frames need review"),
+        },
+    )?;
+    names(window, "review-labels", rows)
+}
+
+/// Display a registered and unregistered raster in a single synchronized viewport.
+/// # Errors
+/// Returns invalid geometry or Slint property bindings.
+pub fn alignment_preview(
+    window: &ComponentInstance,
+    review: &pancake::job::StackReview,
+    before: Image,
+    aligned: Image,
+    caption: &str,
+) -> UiResult {
+    window.set_property("review-before", before.into())?;
+    window.set_property("review-aligned", aligned.into())?;
+    let [width, height] = review.canvas;
+    window.set_property("review-width", i32::try_from(width)?.into())?;
+    window.set_property("review-height", i32::try_from(height)?.into())?;
+    let [x, y, w, h] = review.crop.unwrap_or_default();
+    for (name, number) in [
+        ("review-crop-x", x),
+        ("review-crop-y", y),
+        ("review-crop-width", w),
+        ("review-crop-height", h),
+    ] {
+        window.set_property(name, i32::try_from(number)?.into())?;
+    }
+    text(window, "review-caption", caption)?;
+    window.set_property("review-open", true.into())?;
     Ok(())
 }
 

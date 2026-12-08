@@ -2,15 +2,13 @@
 
 use cubecl::{prelude::Client, std::tensor::TensorHandle};
 
-use crate::result_view::byte;
-
 use super::buffers::{ImageShape, read_image};
 use super::resize::axis_pass;
 
-/// Longest live edge, keeping one RGBA payload at most 6.25 MiB.
+/// Longest live edge, keeping one RGBA payload at most 6.25 MiB on the wire.
 const EDGE: usize = 1280;
 
-/// Packed display pixels with the same aspect as the registered canvas.
+/// Bounded float samples with the same aspect as the registered canvas.
 #[derive(Debug)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -19,8 +17,8 @@ const EDGE: usize = 1280;
 pub(crate) struct PreviewRaster {
     /// Dimensions before the viewer scales back to the registered canvas.
     pub(crate) size: [usize; 2],
-    /// Row-major RGBA pixels.
-    pub(crate) pixels: Vec<[u8; 4]>,
+    /// Row-major RGB in the stack's working encoding.
+    pub(crate) samples: Vec<f32>,
 }
 
 /// Resample the accumulated image on its compute stream before readback.
@@ -45,19 +43,11 @@ pub(super) async fn capture(
     let scale = f32::from(count);
     let rows = axis_pass(client, shape, horizontal, source.clone(), true);
     let reduced = axis_pass(client, horizontal, grid, rows, false);
-    let samples = read_image(client, reduced, grid.samples).await?;
-    let pixels = samples
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|&[red, green, blue]| {
-            [
-                byte(red / scale),
-                byte(green / scale),
-                byte(blue / scale),
-                u8::MAX,
-            ]
-        })
-        .collect();
-    Ok(PreviewRaster { size, pixels })
+    let mut samples = read_image(client, reduced, grid.samples).await?;
+    if count > 1 {
+        for sample in &mut samples {
+            *sample /= scale;
+        }
+    }
+    Ok(PreviewRaster { size, samples })
 }

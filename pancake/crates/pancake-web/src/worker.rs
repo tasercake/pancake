@@ -277,6 +277,39 @@ impl ExportRequest {
 
 #[wasm_bindgen]
 impl BrowserImage {
+    /// Describe the exact alignment applied to the submitted bracket.
+    ///
+    /// # Errors
+    /// Returns a serialization failure.
+    pub fn frame_review(&self) -> Result<String, JsValue> {
+        self.result.frame_review().json().map_err(js_error)
+    }
+
+    /// Packing metadata for the two before and after review rasters.
+    #[must_use]
+    pub fn alignment_preview_size(&self) -> Option<Vec<usize>> {
+        self.result.alignment_preview().map(|pair| {
+            let [width, height] = pair.before.size;
+            vec![pair.frame, width, height]
+        })
+    }
+
+    /// Consecutive RGBA rasters, both sampled on the same registration grid.
+    #[must_use]
+    pub fn alignment_preview_pixels(&self) -> Vec<u8> {
+        self.result
+            .alignment_preview()
+            .map_or_else(Vec::new, |pair| {
+                pair.before
+                    .pixels
+                    .iter()
+                    .chain(&pair.aligned.pixels)
+                    .flatten()
+                    .copied()
+                    .collect()
+            })
+    }
+
     /// Whether a compatible image encoder has a common profile to embed.
     #[must_use]
     pub fn has_embedded_profile(&self) -> bool {
@@ -602,6 +635,12 @@ struct WebSettings {
     alignment: Option<String>,
     /// Fixed or sequential registration reference.
     alignment_reference: Option<String>,
+    /// Optional percent bounds for the registration estimator.
+    alignment_region: Option<[u8; 4]>,
+    /// Run frame review without fusion.
+    check_frames: bool,
+    /// Source whose alignment should be displayed.
+    review_frame: Option<u32>,
     /// Select parameters by stack geometry.
     auto: Option<bool>,
     /// Crop to the overlapping area.
@@ -637,6 +676,9 @@ impl WebSettings {
                 options.alignment_reference,
                 defaults.alignment_reference,
             )?,
+            alignment_region: options.alignment_region,
+            check_frames: options.check_frames,
+            review_frame: options.review_frame,
             auto: options.auto.unwrap_or(defaults.auto),
             auto_crop: options.auto_crop.unwrap_or(defaults.auto_crop),
             kernel_size: options.kernel_size.unwrap_or(defaults.kernel_size),

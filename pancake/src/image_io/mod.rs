@@ -20,6 +20,8 @@ use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Lim
 use tiff::decoder::Decoder;
 use tiff::tags::{Tag, Type, ValueBuffer};
 
+use crate::photo_metadata as metadata;
+
 /// Per-axis limit applied to supported format headers before raster decode.
 const MAX_AXIS: u32 = 32_768;
 
@@ -59,6 +61,8 @@ pub struct RgbImage {
     sample_encoding: SampleEncoding,
     /// Embedded profile, retained as metadata without implicit color conversion.
     icc_profile: Option<Vec<u8>>,
+    /// Safe fields captured from the frame that establishes the document.
+    pub(crate) metadata: metadata::PhotoMetadata,
     /// Whether this raster preserves a truly two-dimensional numeric array.
     grayscale_array: bool,
 }
@@ -78,6 +82,14 @@ impl Original {
         match self {
             Self::Rgb(image) => image.icc_profile(),
             Self::Packed(image) => image.icc_profile(),
+        }
+    }
+
+    /// Interpret packed strips with the original encoded sixteen-bit transfer.
+    pub(crate) const fn sample_encoding(&self) -> SampleEncoding {
+        match self {
+            Self::Rgb(image) => image.sample_encoding(),
+            Self::Packed(_) => SampleEncoding::U16,
         }
     }
 
@@ -111,6 +123,7 @@ impl RgbImage {
             samples,
             sample_encoding: SampleEncoding::Float,
             icc_profile: None,
+            metadata: metadata::PhotoMetadata::default(),
             grayscale_array: false,
         })
     }
@@ -136,6 +149,7 @@ impl RgbImage {
             samples,
             sample_encoding: SampleEncoding::U16,
             icc_profile,
+            metadata: metadata::PhotoMetadata::default(),
             grayscale_array: false,
         })
     }
@@ -156,6 +170,11 @@ impl RgbImage {
     #[must_use]
     pub fn samples(&self) -> &[f32] {
         &self.samples
+    }
+
+    /// Convert the checked raster in place without changing its dimensions.
+    pub(crate) fn samples_mut(&mut self) -> &mut [f32] {
+        &mut self.samples
     }
 
     /// Replace the raster while retaining the original sample encoding and metadata.
@@ -310,8 +329,9 @@ fn decode_file(path: &Path, strip_buffer: &mut Vec<u16>) -> Result<Original, Str
             let mut stream = BufReader::new(input);
             let format = detect_raster(&mut stream)?;
             if format == Some(ImageFormat::Tiff) {
-                if let Some(frame) = tiled::decode(stream.get_ref())? {
+                if let Some(mut frame) = tiled::decode(stream.get_ref())? {
                     *strip_buffer = Vec::new();
+                    frame.metadata = read_tiff_metadata(&mut stream);
                     return Ok(Original::Rgb(frame));
                 }
                 stream.rewind().map_err(|error| error.to_string())?;
@@ -346,8 +366,8 @@ pub(crate) fn display_jpeg(path: &Path) -> Result<Option<image::RgbImage>, Strin
     if detect_raster(&mut stream)? != Some(ImageFormat::Jpeg) {
         return Ok(None);
     }
-    let (jpeg, _) = read_raster(&mut stream, Some(ImageFormat::Jpeg))?;
-    Ok(Some(jpeg.into_rgb8()))
+    let (jpeg, profile, _) = read_raster(&mut stream, Some(ImageFormat::Jpeg))?;
+    Ok(profile.is_none().then(|| jpeg.into_rgb8()))
 }
 
 /// Open an image only after rejecting special files.
@@ -385,14 +405,19 @@ fn decode_raster(
     strip_buffer: &mut Vec<u16>,
 ) -> Result<Original, String> {
     if format == Some(ImageFormat::Tiff) {
-        if let Some(frame) = strips::decode(stream, strip_buffer, None)? {
+        if let Some(mut frame) = strips::decode(stream, strip_buffer, None)? {
+            if let Original::Rgb(image) = &mut frame {
+                image.metadata = read_tiff_metadata(stream);
+            }
             return Ok(frame);
         }
         stream.rewind().map_err(|error| error.to_string())?;
     }
     *strip_buffer = Vec::new();
-    let (image, profile) = read_raster(stream, format)?;
-    raster_to_rgb(image, format, profile).map(Original::Rgb)
+    let (image, profile, metadata) = read_raster(stream, format)?;
+    let mut image = raster_to_rgb(image, format, profile)?;
+    image.metadata = metadata;
+    Ok(Original::Rgb(image))
 }
 
 /// Apply the same decoder limits and orientation to display and stack inputs.
@@ -401,7 +426,7 @@ fn decode_raster(
 fn read_raster(
     stream: &mut (impl BufRead + Seek),
     format: Option<ImageFormat>,
-) -> Result<(DynamicImage, Option<Vec<u8>>), String> {
+) -> Result<(DynamicImage, Option<Vec<u8>>, metadata::PhotoMetadata), String> {
     let mut reader = ImageReader::new(&mut *stream);
     if let Some(format) = format {
         reader.set_format(format);
@@ -430,6 +455,17 @@ fn read_raster(
     } else {
         decoder.icc_profile().map_err(|error| error.to_string())?
     };
+    let metadata = if is_tiff {
+        metadata::PhotoMetadata::default()
+    } else {
+        decoder
+            .exif_metadata()
+            .ok()
+            .flatten()
+            .map_or_else(metadata::PhotoMetadata::default, |bytes| {
+                metadata::PhotoMetadata::from_exif(&bytes)
+            })
+    };
     let mut image = DynamicImage::from_decoder(decoder).map_err(|error| error.to_string())?;
     image.apply_orientation(orientation);
     let profile = if is_tiff {
@@ -437,7 +473,24 @@ fn read_raster(
     } else {
         profile
     };
-    Ok((image, profile))
+    let metadata = if is_tiff {
+        read_tiff_metadata(stream)
+    } else {
+        metadata
+    };
+    Ok((image, profile, metadata))
+}
+
+/// Read the reference metadata without making optional tags a decode dependency.
+fn read_tiff_metadata(stream: &mut (impl Read + Seek)) -> metadata::PhotoMetadata {
+    stream
+        .rewind()
+        .ok()
+        .and_then(|()| Decoder::new(stream).ok())
+        .map_or_else(
+            metadata::PhotoMetadata::default,
+            metadata::PhotoMetadata::from_tiff,
+        )
 }
 
 /// Read optional TIFF ICC metadata using the native directory's bounded byte API.

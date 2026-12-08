@@ -245,7 +245,7 @@ fn invalid_or_conflicting_runtime_preserves_the_export() -> Result<(), String> {
     ] {
         let outcome = cmd(directory.path())
             .env("PANCAKE_RUNTIME", runtime)
-            .args(["--output", "previous.png"])
+            .args(["--output", "previous.png", "--replace-output"])
             .output()
             .map_err(|error| error.to_string())?;
         let message = String::from_utf8(outcome.stderr).map_err(|error| error.to_string())?;
@@ -451,6 +451,7 @@ fn missing_vulkan_device_falls_back_only_when_unforced() -> Result<(), String> {
         (&["--gpu", "--gpu-id", "0"][..], "GPU index 0 is absent"),
     ] {
         let strict = base()
+            .arg("--replace-output")
             .args(extra)
             .output()
             .map_err(|error| error.to_string())?;

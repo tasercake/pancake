@@ -45,6 +45,9 @@ struct Render {
         value_name = "PATH"
     )]
     output: Option<PathBuf>,
+    /// Permit replacing an existing flattened image.
+    #[arg(long, requires = "output")]
+    replace_output: bool,
     /// Revision number or name.
     #[arg(long)]
     revision: Option<String>,
@@ -141,6 +144,9 @@ impl Render {
     /// Returns an invalid project, recipe, destination, or publication error.
     fn deliver(self, status: &mut impl Write, diagnostics: &mut impl Write) -> Result<(), String> {
         let sources = std::slice::from_ref(&self.project);
+        let replace_output = self.output.as_deref().map_or(Ok(false), |path| {
+            delivery::fused_destination(path, sources, self.replace_output)
+        })?;
         let files = delivery::preflight(
             self.output.as_deref(),
             sources,
@@ -166,13 +172,18 @@ impl Render {
             document.select_revision(index)?;
         }
         if let Some(output) = &self.output {
-            pancake::image_io::export(
+            let file = pancake::image_io::prepare_export(
                 output,
                 &document.render()?,
                 self.bit_depth.unwrap_or(BitDepth::Sixteen),
                 95,
                 sources,
             )?;
+            if replace_output {
+                file.publish()?;
+            } else {
+                let _written = file.publish_no_replace()?;
+            }
         }
         let editor = Editor::new(document);
         let mut diagnostic_writes = Ok(());
