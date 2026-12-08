@@ -1,5 +1,7 @@
 //! Typed delivery of finished images and diagnostics using the same encoders on both hosts.
 
+mod source_attribution;
+
 use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::io::{self, Cursor, Seek, SeekFrom, Write};
@@ -43,6 +45,8 @@ pub enum Artifact {
     },
     /// A cropped grayscale 16-bit PNG of relative focus depth.
     Depth,
+    /// Per-pixel original frame attribution in a cropped, self-describing RGB16 PNG.
+    SourceAttribution,
     /// One continuous loop rendered from the same scene as the Wiggle viewer.
     Wiggle {
         /// Displacement across the depth range relative to the long edge.
@@ -59,7 +63,7 @@ impl Artifact {
     const fn file_type(self) -> (&'static str, &'static [&'static str], &'static str) {
         match self {
             Self::Image { format, .. } => format.file_type(),
-            Self::Depth => ("png", &["png"], "image/png"),
+            Self::Depth | Self::SourceAttribution => ("png", &["png"], "image/png"),
             Self::Wiggle { .. } => ("png", &["png", "apng"], "image/png"),
         }
     }
@@ -97,7 +101,7 @@ impl Artifact {
                 }
                 format.check_quality(quality)
             }
-            Self::Depth => Ok(()),
+            Self::Depth | Self::SourceAttribution => Ok(()),
             Self::Wiggle {
                 magnitude,
                 speed,
@@ -143,7 +147,11 @@ pub fn validate_destination(path: &Path, sources: &[PathBuf]) -> Result<PathBuf,
     PreparedExport::resolve_destination(path, sources)
 }
 
-/// Encode an artifact into a bounded byte buffer for browser delivery.
+/// Encode an artifact into a bounded byte buffer.
+///
+/// Native source attribution uses the result's original basenames. For an
+/// in-memory browser result, provide the captured names to
+/// [`encode_with_source_labels`].
 /// Progress reports completed work units, and returning false cancels encoding.
 /// # Errors
 /// Returns invalid settings, missing diagnostic data, an exceeded resource
@@ -153,9 +161,37 @@ pub fn encode(
     artifact: Artifact,
     progress: impl FnMut(u32, u32) -> bool,
 ) -> Result<Vec<u8>, String> {
+    encode_memory(result, artifact, None, progress)
+}
+
+/// Encode an artifact with the ordered original labels owned by the caller.
+///
+/// Source attribution copies only basenames to its metadata. Pass the labels
+/// captured with this result in the same order used to compute it.
+/// # Errors
+/// Returns an encoding error, cancellation, unavailable data, or missing or
+/// mismatched source labels for attribution.
+pub fn encode_with_source_labels(
+    result: &StackResult,
+    artifact: Artifact,
+    source_labels: &[String],
+    progress: impl FnMut(u32, u32) -> bool,
+) -> Result<Vec<u8>, String> {
+    encode_memory(result, artifact, Some(source_labels), progress)
+}
+
+/// Encode into the same bounded buffer regardless of label ownership.
+/// # Errors
+/// Returns validation, cancellation, allocation, or encoding errors.
+fn encode_memory(
+    result: &StackResult,
+    artifact: Artifact,
+    source_labels: Option<&[String]>,
+    progress: impl FnMut(u32, u32) -> bool,
+) -> Result<Vec<u8>, String> {
     artifact.validate()?;
     let mut output = EncodedBytes::default();
-    encode_into(&mut output, result, artifact, progress)?;
+    encode_into(&mut output, result, artifact, source_labels, progress)?;
     Ok(output.bytes.into_inner())
 }
 
@@ -173,7 +209,7 @@ pub fn prepare(
 ) -> Result<PreparedExport, String> {
     artifact.validate_path(path)?;
     PreparedExport::stage(path, result.sources(), None, |writer| {
-        encode_into(writer, result, artifact, progress)
+        encode_into(writer, result, artifact, None, progress)
     })
 }
 
@@ -184,9 +220,13 @@ fn encode_into(
     sink: &mut (impl Write + Seek),
     result: &StackResult,
     artifact: Artifact,
+    source_labels: Option<&[String]>,
     mut progress: impl FnMut(u32, u32) -> bool,
 ) -> Result<(), String> {
     match artifact {
+        Artifact::SourceAttribution => {
+            source_attribution::write(sink, result, source_labels, &mut progress)
+        }
         Artifact::Wiggle {
             magnitude,
             speed,

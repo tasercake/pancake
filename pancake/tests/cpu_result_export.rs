@@ -7,7 +7,7 @@ use std::path::Path;
 use pancake::config::{BitDepth, DevicePreference, JobConfig, JobSettings, Method};
 use pancake::image_io::{ExportFormat, RgbImage, export, prepare_export};
 use pancake::job::{Options, StackResult, run};
-use pancake::result_export::{Artifact, encode, prepare};
+use pancake::result_export::{Artifact, encode, encode_with_source_labels, prepare};
 use pancake::result_view::Wiggle;
 
 /// A typed recipe accepts only suffixes that identify its exact encoder.
@@ -64,7 +64,7 @@ fn artifact_names_agree_with_format_and_precision() -> Result<(), String> {
 #[test]
 fn result_artifacts_write_grayscale_depth_and_looping_motion() -> TestResult {
     let directory = tempfile::tempdir()?;
-    let result = stack(directory.path(), true)?;
+    let result = stack(directory.path(), true, Method::Parfait)?;
     let depth = encode(&result, Artifact::Depth, |_, _| true)?;
     let mut reader = png::Decoder::new(Cursor::new(depth)).read_info()?;
     let output_size = reader
@@ -144,7 +144,7 @@ fn result_artifacts_write_grayscale_depth_and_looping_motion() -> TestResult {
 #[test]
 fn cancelled_motion_and_unavailable_depth_never_publish() -> TestResult {
     let directory = tempfile::tempdir()?;
-    let result = stack(directory.path(), true)?;
+    let result = stack(directory.path(), true, Method::Parfait)?;
     let destination = directory.path().join("motion.png");
     fs::write(&destination, b"previous export")?;
     let motion = Artifact::Wiggle {
@@ -159,7 +159,7 @@ fn cancelled_motion_and_unavailable_depth_never_publish() -> TestResult {
             && fs::read_dir(directory.path())?.count() == 3,
         "Cancelling a motion render should leave the prior file and clean staging.",
     )?;
-    let result = stack(directory.path(), false)?;
+    let result = stack(directory.path(), false, Method::Parfait)?;
     let depth_path = directory.path().join("depth.png");
     require(
         prepare(&result, Artifact::Depth, &depth_path, |_, _| true).is_err()
@@ -167,6 +167,116 @@ fn cancelled_motion_and_unavailable_depth_never_publish() -> TestResult {
         "An image without depth should fail without writing a diagnostic file.",
     )?;
     Ok(())
+}
+
+/// Native publication and browser bytes describe the exact frozen result.
+/// # Errors
+/// Returns fixture, IO, format, or attribution metadata mismatches.
+#[test]
+fn source_attribution_binds_records_to_ordered_basename_labels() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let result = stack(directory.path(), true, Method::Parfait)?;
+    let crop = result.crop();
+    let artifact = Artifact::SourceAttribution;
+    let destination = directory.path().join("attribution.PNG");
+    let staged = prepare(&result, artifact, &destination, |_, _| true)?;
+    require(!destination.exists(), "Publication must wait for commit.")?;
+    let committed = staged.publish_no_replace()?;
+    let mut reader = png::Decoder::new(Cursor::new(fs::read(committed)?)).read_info()?;
+    let metadata = attribution_metadata(reader.info())?;
+    let output_size = reader
+        .output_buffer_size()
+        .ok_or("Attribution PNG is oversized.")?;
+    let mut samples = vec![0; output_size];
+    let raster = reader.next_frame(&mut samples)?;
+    let [width, height] = output_dimensions(&result)?;
+    let [r, g, b] = *samples
+        .as_chunks::<2>()
+        .0
+        .first_chunk::<3>()
+        .ok_or("Missing first attribution pixel.")?;
+    let sample = result
+        .source_at([crop.x(), crop.y()])
+        .ok_or("Missing retained source sample.")?;
+    let matrix = result
+        .source_transform(sample.frame)
+        .ok_or("Missing retained source transform.")?
+        .matrix();
+    require(
+        raster.width == width
+            && raster.height == height
+            && raster.color_type == png::ColorType::Rgb
+            && raster.bit_depth == png::BitDepth::Sixteen
+            && usize::from(u16::from_be_bytes(r)) == sample.frame
+            && u16::from_be_bytes(b) == u16::MAX
+            && sample.weight.map(f32::to_bits)
+                == Some((f32::from(u16::from_be_bytes(g)) / f32::from(u16::MAX)).to_bits())
+            && metadata
+                == serde_json::json!({
+                    "schema": "pancake-source-attribution-v1",
+                    "crop": [crop.x(), crop.y(), width, height],
+                    "frames": ["far.png", "near-森林.png"],
+                    "canvas_to_original": [matrix, matrix],
+                    "weight": "parfait-normalized-u16",
+                }),
+        "PNG channels and metadata must identify the exact result and source order.",
+    )?;
+    let labels = ["/private/α.png".to_owned(), r"C:\private\β.png".to_owned()];
+    let browser = encode_with_source_labels(&result, artifact, &labels, |_, _| true)?;
+    let browser_info = png::Decoder::new(Cursor::new(browser)).read_info()?;
+    let browser_metadata = attribution_metadata(browser_info.info())?;
+    require(
+        browser_metadata.get("frames") == Some(&serde_json::json!(["α.png", "β.png"]))
+            && encode_with_source_labels(&result, artifact, &[], |_, _| true).is_err(),
+        "Browser labels must match the result ordering and omit directory components.",
+    )
+    .map_err(Into::into)
+}
+
+/// Unsupported results and cancellation cannot publish attribution.
+/// # Errors
+/// Returns an attribution availability or publication mismatch.
+#[test]
+fn source_attribution_preserves_destinations_when_unavailable_or_cancelled() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let artifact = Artifact::SourceAttribution;
+    let destination = directory.path().join("attribution.png");
+    let unsupported = stack(directory.path(), true, Method::ExposureFusion)?;
+    require(
+        Method::Parfait.supports_source_attribution()
+            && Method::DepthMap.supports_source_attribution()
+            && !Method::ExposureFusion.supports_source_attribution()
+            && !Method::WeightedAverage.supports_source_attribution()
+            && prepare(&unsupported, artifact, &destination, |_, _| true).is_err()
+            && !destination.exists(),
+        "Unavailable attribution must fail without creating a file.",
+    )?;
+    let supported = stack(directory.path(), true, Method::DepthMap)?;
+    fs::write(&destination, b"previous export")?;
+    require(
+        prepare(&supported, artifact, &destination, |done, _| done == 0)
+            .err()
+            .as_deref()
+            == Some("Export cancelled.")
+            && fs::read(&destination)? == b"previous export"
+            && fs::read_dir(directory.path())?.count() == 3,
+        "Cancellation must preserve the previous file and remove staging.",
+    )
+    .map_err(Into::into)
+}
+
+/// Decode the international text manifest without modifying the PNG sample data.
+/// # Errors
+/// Returns absent metadata or invalid JSON.
+fn attribution_metadata(
+    info: &png::Info<'_>,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let chunk = info
+        .utf8_text
+        .iter()
+        .find(|entry| entry.keyword == "pancake-source-attribution")
+        .ok_or("Missing source attribution metadata.")?;
+    Ok(serde_json::from_str(&chunk.get_text()?)?)
 }
 
 /// An existing file created after staging cannot be silently replaced.
@@ -202,8 +312,8 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// Stack a bracket whose first and last planes sharpen different halves.
 /// # Errors
 /// Returns a fixture, IO, or stack execution error.
-fn stack(directory: &Path, preview_depth: bool) -> Result<StackResult, String> {
-    let inputs = [directory.join("near.png"), directory.join("far.png")];
+fn stack(directory: &Path, diagnostics: bool, method: Method) -> Result<StackResult, String> {
+    let inputs = [directory.join("near-森林.png"), directory.join("far.png")];
     let [width, height]: [usize; 2] = [32, 16];
     for (index, path) in inputs.iter().enumerate() {
         let samples = (0..height)
@@ -225,13 +335,14 @@ fn stack(directory: &Path, preview_depth: bool) -> Result<StackResult, String> {
     }
     let settings = JobSettings {
         device: DevicePreference::Cpu,
-        method: Method::Parfait,
+        method,
         ..JobSettings::default()
     };
     run(
         JobConfig::new(&inputs, None, settings)?,
         &Options {
-            preview_depth,
+            preview_depth: diagnostics,
+            inspect_source: diagnostics,
             ..Options::default()
         },
         |_| {},

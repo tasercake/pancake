@@ -32,6 +32,16 @@ pub enum Method {
     ExposureFusion,
 }
 
+impl Method {
+    /// Whether this algorithm can retain per-pixel original-frame attribution.
+    ///
+    /// Retention also depends on the job's inspection option and resource budget.
+    #[must_use]
+    pub const fn supports_source_attribution(self) -> bool {
+        matches!(self, Self::Parfait | Self::DepthMap)
+    }
+}
+
 impl FromStr for Method {
     type Err = &'static str;
 
