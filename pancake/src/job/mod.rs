@@ -125,7 +125,7 @@ pub struct StackResult {
     canvas: Bounds,
     /// Exact rectangle used for the returned image.
     crop: Bounds,
-    /// Maximum valid symmetric crop in the original canvas, when nonempty.
+    /// Maximum valid common crop in the original canvas, when nonempty.
     safe_crop: Option<Bounds>,
     /// Registration transforms keyed by the ordered sources.
     transforms: Vec<registration::SourceMap>,
@@ -248,6 +248,9 @@ impl StackResult {
                 .iter()
                 .map(registration::SourceMap::report)
                 .collect(),
+            crop_limited: self.settings().auto_crop
+                && self.safe_crop.is_none()
+                && !self.settings().check_frames,
         }
     }
 
@@ -285,7 +288,7 @@ impl StackResult {
         self.crop
     }
 
-    /// Symmetric valid crop for native manual crop controls.
+    /// Common valid crop for native manual crop controls.
     #[must_use]
     pub const fn safe_crop(&self) -> Option<Bounds> {
         self.safe_crop
@@ -537,7 +540,15 @@ fn execute(
         warnings,
         review_preview: product.review_preview,
     };
-    result.warnings.extend(result.frame_review().warnings());
+    let alignment_warnings = result.frame_review().named_warnings(|index| {
+        result.sources().get(index).map(|path| {
+            path.file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned()
+        })
+    });
+    result.warnings.extend(alignment_warnings);
     Ok(result)
 }
 

@@ -14,7 +14,28 @@ const WARP_TILE: usize = 262_144;
 /// Number of texture samples contributing to one correlation record.
 const SCORE_BLOCK: usize = 64;
 /// Number of sufficient statistics produced by each score block.
-const MOMENTS: usize = 5;
+const MOMENTS: usize = 6;
+/// Minimum fraction of the reference grid that a candidate must cover.
+const MIN_SCORE_COVERAGE: f64 = 0.6;
+
+/// Sampling area used during search and validation.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ScoreArea {
+    /// Keep the optimization grid away from uncertain image boundaries.
+    Interior,
+    /// Include detail near the image edges.
+    Whole,
+}
+
+impl ScoreArea {
+    /// Number of excluded pixels at each end of a reference axis.
+    pub(super) const fn margin(self, length: usize) -> usize {
+        match self {
+            Self::Interior => length / 8,
+            Self::Whole => 0,
+        }
+    }
+}
 
 /// Resample one RGB source into a reference-space rectangle.
 ///
@@ -155,20 +176,74 @@ pub(super) async fn make_luma(
     let cubes = cubecl::calculate_cube_count_elemwise(&client, count, dim);
     let scale_x = f32::from(frame.extent.width) / f32::from(dimensions.width);
     let scale_y = f32::from(frame.extent.height) / f32::from(dimensions.height);
-    smooth_luma::launch(
+    if scale_x >= 1.0_f32 && scale_y >= 1.0_f32 && frame.extent != dimensions {
+        let reduced = TensorHandle::empty(&client, [count], f32::cube_type());
+        area_luma::launch(
+            &client,
+            cubes.clone(),
+            dim,
+            input.into_arg(),
+            reduced.clone().into_arg(),
+            usize::from(frame.extent.width),
+            usize::from(frame.extent.height),
+            usize::from(dimensions.width),
+            scale_x,
+            scale_y,
+        );
+        smooth_plane::launch(
+            &client,
+            cubes,
+            dim,
+            reduced.into_arg(),
+            output.clone().into_arg(),
+            usize::from(dimensions.width),
+            usize::from(dimensions.height),
+        );
+    } else {
+        smooth_luma::launch(
+            &client,
+            cubes,
+            dim,
+            input.into_arg(),
+            output.clone().into_arg(),
+            usize::from(frame.extent.width),
+            usize::from(frame.extent.height),
+            usize::from(dimensions.width),
+            scale_x,
+            scale_y,
+        );
+    }
+    let pixels = read(&client, output, count).await?;
+    Ok((pixels, resident))
+}
+
+/// Build the next smaller low-pass registration plane on the same backend.
+/// # Errors
+/// Returns invalid dimensions or a device readback error.
+pub(super) async fn reduce_luma(
+    device: &cubecl::Device,
+    samples: &[f32],
+    from: Extent,
+    to: Extent,
+) -> Result<Vec<f32>, String> {
+    let client = device.client();
+    let count = to.area()?;
+    let result = TensorHandle::empty(&client, [count], f32::cube_type());
+    let dim = CubeDim::new(&client, count);
+    let cubes = cubecl::calculate_cube_count_elemwise(&client, count, dim);
+    low_pass_plane::launch(
         &client,
         cubes,
         dim,
-        input.into_arg(),
-        output.clone().into_arg(),
-        usize::from(frame.extent.width),
-        usize::from(frame.extent.height),
-        usize::from(dimensions.width),
-        scale_x,
-        scale_y,
+        upload(&client, samples).into_arg(),
+        result.clone().into_arg(),
+        usize::from(from.width),
+        usize::from(from.height),
+        usize::from(to.width),
+        f32::from(from.width) / f32::from(to.width),
+        f32::from(from.height) / f32::from(to.height),
     );
-    let pixels = read(&client, output, count).await?;
-    Ok((pixels, resident))
+    read(&client, result, count).await
 }
 
 /// Device-owned prepared pair reused across all search iterations.
@@ -218,8 +293,29 @@ impl Pair {
         &self,
         maps: &[Affine],
         stride: u16,
+        area: ScoreArea,
     ) -> Result<Vec<f32>, String> {
-        self.correlate(&self.source, maps, stride).await
+        self.correlate(&self.source, maps, stride, area, None).await
+    }
+
+    /// Score original placement and the fitted map on the same valid pixels.
+    /// # Errors
+    /// Returns a device readback or malformed result error.
+    pub(super) async fn compare_on_support(
+        &self,
+        fit: Affine,
+        stride: u16,
+    ) -> Result<[f32; 2], String> {
+        self.correlate(
+            &self.source,
+            &[Affine::IDENTITY, fit],
+            stride,
+            ScoreArea::Whole,
+            Some(fit),
+        )
+        .await?
+        .try_into()
+        .map_err(|_| "registration did not return two comparable scores".to_owned())
     }
 
     /// Evaluate how closely a displaced reference repeats its original texture.
@@ -232,7 +328,8 @@ impl Pair {
         maps: &[Affine],
         stride: u16,
     ) -> Result<Vec<f32>, String> {
-        self.correlate(&self.reference, maps, stride).await
+        self.correlate(&self.reference, maps, stride, ScoreArea::Whole, None)
+            .await
     }
 
     /// Use the same sample grid and moment reduction for both kinds of candidate.
@@ -242,21 +339,23 @@ impl Pair {
     /// Returns an error for oversized score buffers or failed device readback.
     #[expect(
         clippy::arithmetic_side_effects,
-        reason = "the fixed fractional border cannot consume an axis and stride is 1, 2, or 4"
+        reason = "the fractional margin cannot consume an axis and the stride is at least one"
     )]
     async fn correlate(
         &self,
         moving: &TensorHandle,
         maps: &[Affine],
         stride: u16,
+        area: ScoreArea,
+        support: Option<Affine>,
     ) -> Result<Vec<f32>, String> {
         let w = usize::from(self.extent.width);
         let h = usize::from(self.extent.height);
-        let border_x = w / 8;
-        let border_y = h / 8;
         let stride = usize::from(stride);
-        let columns = (w - border_x * 2).div_ceil(stride);
-        let rows = (h - border_y * 2).div_ceil(stride);
+        let margin_x = area.margin(w);
+        let margin_y = area.margin(h);
+        let columns = (w - margin_x * 2).div_ceil(stride);
+        let rows = (h - margin_y * 2).div_ceil(stride);
         let samples = columns
             .checked_mul(rows)
             .ok_or("registration correlation sample count exceeds address space")?;
@@ -268,13 +367,22 @@ impl Pair {
             .checked_mul(MOMENTS)
             .ok_or("registration correlation output exceeds address space")?;
         let layout = [
-            w, h, border_x, border_y, stride, columns, samples, blocks, records,
+            w,
+            h,
+            margin_x,
+            margin_y,
+            stride,
+            columns,
+            samples,
+            blocks,
+            records,
+            usize::from(support.is_some()),
         ]
         .map(|entry| u32::try_from(entry).map_err(|error| error.to_string()))
         .into_iter()
         .collect::<Result<Vec<u32>, _>>()?;
-        let parameters = maps
-            .iter()
+        let parameters = core::iter::once(support.unwrap_or(Affine::IDENTITY))
+            .chain(maps.iter().copied())
             .flat_map(|map| map.matrix().into_iter().flatten())
             .collect::<Vec<_>>();
         let maps_device = upload(&self.client, &parameters);
@@ -325,8 +433,10 @@ fn pearson(moments: &[f32], samples: u32) -> f32 {
             *total += f64::from(value);
         }
     }
-    let [sum_a, sum_b, square_a, square_b, product] = totals;
-    let count = f64::from(samples);
+    let [sum_a, sum_b, square_a, square_b, product, count] = totals;
+    if count < f64::from(samples) * MIN_SCORE_COVERAGE {
+        return 0.0;
+    }
     let var_a = (-sum_a / count).mul_add(sum_a, square_a);
     let var_b = (-sum_b / count).mul_add(sum_b, square_b);
     if var_a <= 1e-7_f64 * count || var_b <= 1e-7_f64 * count {
@@ -398,6 +508,67 @@ fn binomial(index: usize) -> f32 {
     }
 }
 
+/// Compute luminance without losing scene-linear highlights.
+#[cube(expand_only)]
+fn luminance(r: f32, g: f32, b: f32) -> f32 {
+    // Bound extreme finite input so the squared correlation moments stay finite.
+    0.299 * r.clamp(-1e12_f32, 1e12_f32)
+        + 0.587 * g.clamp(-1e12_f32, 1e12_f32)
+        + 0.114 * b.clamp(-1e12_f32, 1e12_f32)
+}
+
+/// Integrate every source pixel in each reduced pixel's continuous footprint.
+#[cube(launch, expand_only)]
+fn area_luma(
+    input: &Tensor<f32>,
+    output: &mut Tensor<f32>,
+    width: usize,
+    height: usize,
+    out_width: usize,
+    scale_x: f32,
+    scale_y: f32,
+) {
+    if ABSOLUTE_POS >= output.len() {
+        terminate!();
+    }
+    let x0 = f32::cast_from(ABSOLUTE_POS % out_width) * scale_x;
+    let y0 = f32::cast_from(ABSOLUTE_POS / out_width) * scale_y;
+    let x1 = (x0 + scale_x).min(f32::cast_from(width));
+    let y1 = (y0 + scale_y).min(f32::cast_from(height));
+    let mut total = 0.0_f32;
+    for row in usize::cast_from(y0)..usize::cast_from(y1.ceil()).min(height) {
+        let top = f32::cast_from(row);
+        let wy = (top + 1.0).min(y1) - top.max(y0);
+        for col in usize::cast_from(x0)..usize::cast_from(x1.ceil()).min(width) {
+            let left = f32::cast_from(col);
+            let wx = (left + 1.0).min(x1) - left.max(x0);
+            let idx = (row * width + col) * 3;
+            total += wx * wy * luminance(input[idx], input[idx + 1], input[idx + 2]);
+        }
+    }
+    output[ABSOLUTE_POS] = total / ((x1 - x0) * (y1 - y0));
+}
+
+/// Match the low-pass response on the already antialiased thumbnail.
+#[cube(launch, expand_only)]
+fn smooth_plane(input: &Tensor<f32>, output: &mut Tensor<f32>, width: usize, height: usize) {
+    if ABSOLUTE_POS >= output.len() {
+        terminate!();
+    }
+    let center_x = ABSOLUTE_POS % width;
+    let center_y = ABSOLUTE_POS / width;
+    let mut value = 0.0_f32;
+    for row in 0..5 {
+        let sy = (center_y + row).max(2) - 2;
+        for col in 0..5 {
+            let sx = (center_x + col).max(2) - 2;
+            let offset = sy.min(height - 1) * width + sx.min(width - 1);
+            value += binomial(col) * binomial(row) * input[offset];
+        }
+    }
+    output[ABSOLUTE_POS] = value / 256.0;
+}
+
 /// Generate a low-pass luminance thumbnail directly from packed source RGB.
 #[cube(launch, expand_only)]
 fn smooth_luma(
@@ -416,17 +587,52 @@ fn smooth_luma(
         let sy = (center_y + f32::cast_from(row) - 2.0) * scale_y - 0.5;
         for col in 0..5 {
             let sx = (center_x + f32::cast_from(col) - 2.0) * scale_x - 0.5;
-            let r = bilinear(input, sx, sy, width, height, 0, 3).clamp(0.0, 1.0);
-            let g = bilinear(input, sx, sy, width, height, 1, 3).clamp(0.0, 1.0);
-            let b = bilinear(input, sx, sy, width, height, 2, 3).clamp(0.0, 1.0);
-            let gray = 0.299 * r + 0.587 * g + 0.114 * b;
-            value += binomial(col) * binomial(row) * gray;
+            let r = bilinear(input, sx, sy, width, height, 0, 3);
+            let g = bilinear(input, sx, sy, width, height, 1, 3);
+            let b = bilinear(input, sx, sy, width, height, 2, 3);
+            value += binomial(col) * binomial(row) * luminance(r, g, b);
         }
     }
     output[ABSOLUTE_POS] = value / 256.0;
 }
 
-/// Output independent short reductions, one block per lane and candidate.
+/// Filter before reducing a luminance plane while preserving pixel centers.
+#[cube(launch, expand_only)]
+fn low_pass_plane(
+    input: &Tensor<f32>,
+    output: &mut Tensor<f32>,
+    width: usize,
+    height: usize,
+    out_width: usize,
+    scale_x: f32,
+    scale_y: f32,
+) {
+    if ABSOLUTE_POS >= output.len() {
+        terminate!();
+    }
+    let cx = (f32::cast_from(ABSOLUTE_POS % out_width) + 0.5) * scale_x - 0.5;
+    let cy = (f32::cast_from(ABSOLUTE_POS / out_width) + 0.5) * scale_y - 0.5;
+    let mut value = 0.0_f32;
+    for row in 0..5 {
+        let y = cy + f32::cast_from(row) - 2.0;
+        for col in 0..5 {
+            let x = cx + f32::cast_from(col) - 2.0;
+            value += binomial(col) * binomial(row) * bilinear(input, x, y, width, height, 0, 1);
+        }
+    }
+    output[ABSOLUTE_POS] = value / 256.0;
+}
+
+/// Evaluate an affine source position for a correlation sample.
+#[cube(expand_only)]
+fn mapped_position(maps: &Tensor<f32>, offset: usize, x: f32, y: f32) -> (f32, f32) {
+    (
+        maps[offset] * x + maps[offset + 1] * y + maps[offset + 2],
+        maps[offset + 3] * x + maps[offset + 4] * y + maps[offset + 5],
+    )
+}
+
+/// Output independent short reductions over valid pixels, one block per candidate.
 #[cube(launch, expand_only)]
 fn correlation_moments(
     reference: &Tensor<f32>,
@@ -440,35 +646,46 @@ fn correlation_moments(
     }
     let w = usize::cast_from(layout[0]);
     let h = usize::cast_from(layout[1]);
-    let border_x = usize::cast_from(layout[2]);
-    let border_y = usize::cast_from(layout[3]);
+    let margin_x = usize::cast_from(layout[2]);
+    let margin_y = usize::cast_from(layout[3]);
     let stride = usize::cast_from(layout[4]);
     let columns = usize::cast_from(layout[5]);
     let count = usize::cast_from(layout[6]);
     let blocks = usize::cast_from(layout[7]);
+    let shared_support = layout[9] != 0;
     let block = ABSOLUTE_POS % blocks;
-    let candidate = (ABSOLUTE_POS / blocks) * 6;
+    let candidate = (ABSOLUTE_POS / blocks + 1) * 6;
     let start = block * SCORE_BLOCK;
     let end = (start + SCORE_BLOCK).min(count);
+    let last_x = f32::cast_from(w - 1);
+    let last_y = f32::cast_from(h - 1);
     let mut sum_a = 0.0_f32;
     let mut sum_b = 0.0_f32;
     let mut sum_aa = 0.0_f32;
     let mut sum_bb = 0.0_f32;
     let mut sum_ab = 0.0_f32;
+    let mut supported_count = 0.0_f32;
     for pos in start..end {
-        let col = border_x + (pos % columns) * stride;
-        let row = border_y + (pos / columns) * stride;
+        let col = margin_x + (pos % columns) * stride;
+        let row = margin_y + (pos / columns) * stride;
         let x = f32::cast_from(col);
         let y = f32::cast_from(row);
-        let sx = maps[candidate] * x + maps[candidate + 1] * y + maps[candidate + 2];
-        let sy = maps[candidate + 3] * x + maps[candidate + 4] * y + maps[candidate + 5];
-        let a = reference[row * w + col];
-        let b = bilinear(source, sx, sy, w, h, 0, 1);
-        sum_a += a;
-        sum_b += b;
-        sum_aa += a * a;
-        sum_bb += b * b;
-        sum_ab += a * b;
+        let (sx, sy) = mapped_position(maps, candidate, x, y);
+        let mut supported = sx >= 0.0 && sx <= last_x && sy >= 0.0 && sy <= last_y;
+        if shared_support {
+            let (u, v) = mapped_position(maps, 0, x, y);
+            supported = supported && u >= 0.0 && u <= last_x && v >= 0.0 && v <= last_y;
+        }
+        if supported {
+            let a = reference[row * w + col];
+            let b = bilinear(source, sx, sy, w, h, 0, 1);
+            sum_a += a;
+            sum_b += b;
+            sum_aa += a * a;
+            sum_bb += b * b;
+            sum_ab += a * b;
+            supported_count += 1.0;
+        }
     }
     let record = ABSOLUTE_POS * MOMENTS;
     output[record] = sum_a;
@@ -476,4 +693,5 @@ fn correlation_moments(
     output[record + 2] = sum_aa;
     output[record + 3] = sum_bb;
     output[record + 4] = sum_ab;
+    output[record + 5] = supported_count;
 }

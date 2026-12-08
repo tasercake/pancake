@@ -46,7 +46,6 @@ impl Drop for ReleasePause<'_> {
 }
 
 /// Exact exported output and provenance from a completed job.
-#[derive(PartialEq, Eq)]
 struct Completed {
     /// Full-precision retained result sample bits.
     samples: Vec<u32>,
@@ -186,8 +185,25 @@ fn configured_slabs_do_not_hold_the_registration_rgb() -> Result<(), String> {
     }
     let whole = observe(root.path(), &inputs, 0)?;
     let configured = observe(root.path(), &inputs, 2)?;
-    if whole.completed != configured.completed {
-        return Err("resident handoff changed the output, registration or completion event".into());
+    if whole.completed.event != configured.completed.event {
+        return Err(format!(
+            "resident handoff changed completion evidence: unslabbed {}, configured {}",
+            whole.completed.event, configured.completed.event
+        ));
+    }
+    if whole.completed.samples != configured.completed.samples {
+        let first_difference = whole
+            .completed
+            .samples
+            .iter()
+            .zip(&configured.completed.samples)
+            .position(|(whole, configured)| whole != configured);
+        return Err(format!(
+            "resident handoff changed fused sample bits at {first_difference:?}"
+        ));
+    }
+    if whole.completed.file != configured.completed.file {
+        return Err("resident handoff changed the delivered TIFF".into());
     }
     if configured.allocations.checked_add(1) != Some(whole.allocations)
         || configured.bytes.checked_add(RGB_BYTES) != Some(whole.bytes)

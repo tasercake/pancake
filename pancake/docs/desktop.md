@@ -185,6 +185,12 @@ Pancake starts with slabbing off.
 | A small shift between frames | Set **Alignment** to **Translation** and stack again. |
 | The subject changes size slightly as you refocus | Try **Breathing** alignment. |
 | Uneven edges after alignment | Enable **Crop aligned margins** before stacking. |
+
+If a frame cannot be aligned, Pancake keeps it in the stack at its original
+position. Hover over the warning beside the result for a summary, or select it
+to see the affected frames, the references, and what to inspect next. Use
+**Advanced settings** to change the reference or request higher precision
+before stacking again.
 | Different brightness across a bracket with the same focus | Choose **Exposure fusion** to blend the bracket. |
 | A GPU processing error | Open **Preferences**, set **Processing device** to **CPU**, and try again. |
 

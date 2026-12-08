@@ -1,6 +1,7 @@
 //! Evidence that lets photographers verify registration before or after fusion.
 
 use crate::preview::Raster;
+use crate::registration::AlignmentIssue;
 use serde::{Deserialize, Serialize};
 
 /// Registered and unregistered display samples on the same canvas.
@@ -45,6 +46,12 @@ pub struct FrameReview {
     pub transform: [[f32; 3]; 2],
     /// Decoder or profile error, when the input could not be admitted.
     pub error: Option<String>,
+    /// Zero-based original used as the reference for this fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<usize>,
+    /// Observed reason why original placement was used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<AlignmentIssue>,
 }
 
 /// Evidence and geometry for a bracket's alignment review.
@@ -52,10 +59,13 @@ pub struct FrameReview {
 pub struct StackReview {
     /// First frame's width and height.
     pub canvas: [usize; 2],
-    /// Symmetric rectangle valid in all readable frames, in canvas coordinates.
+    /// Common rectangle valid in all readable frames, in canvas coordinates.
     pub crop: Option<[usize; 4]>,
     /// One entry per submitted capture.
     pub frames: Vec<FrameReview>,
+    /// Auto-crop retained the full frame because the sources lack common coverage.
+    #[serde(default)]
+    pub crop_limited: bool,
 }
 
 impl StackReview {
@@ -66,21 +76,59 @@ impl StackReview {
         serde_json::to_string(self).map_err(|error| error.to_string())
     }
 
-    /// Describe sources that should be checked before unattended delivery.
+    /// Describe sources that need attention before delivery.
     #[must_use]
     pub fn warnings(&self) -> Vec<String> {
-        self.frames.iter().enumerate().filter_map(|(index, frame)| {
-            let index = index.saturating_add(1);
+        self.named_warnings(|_| None)
+    }
+
+    /// Produce actionable fallbacks with the result's immutable source names.
+    pub(super) fn named_warnings(&self, name: impl Fn(usize) -> Option<String>) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for (index, frame) in self.frames.iter().enumerate() {
+            let ordinal = index.saturating_add(1);
+            let title = name(index).map_or_else(
+                || format!("Frame {ordinal}"),
+                |name| format!("Frame {ordinal} · {name}"),
+            );
             if let Some(error) = &frame.error {
-                return Some(format!("Frame {index}: {error}"));
-            }
-            if frame.status == RegistrationStatus::Uncertain {
-                Some(format!("Frame {index}: alignment could not be verified. Review or exclude this frame."))
+                warnings.push(format!("{title} could not be read. {error}"));
+            } else if let Some(issue) = frame.fallback_issue() {
+                let reference = frame.reference.map_or_else(String::new, |index| {
+                    format!(" Reference frame {}.", index.saturating_add(1))
+                });
+                warnings.push(format!(
+                    "{title}. {} Used at its original position.{reference} {}",
+                    issue.description(),
+                    issue.advice()
+                ));
             } else if frame.size != self.canvas {
-                Some(format!("Frame {index}: source dimensions differ from the first frame."))
-            } else {
-                None
+                warnings.push(format!(
+                    "{title} has different dimensions from the reference canvas."
+                ));
             }
-        }).collect()
+        }
+        if self.crop_limited {
+            warnings.push(
+                "A usable common crop could not be found. The stack kept its full canvas."
+                    .to_owned(),
+            );
+        }
+        warnings
+    }
+}
+
+impl FrameReview {
+    /// A rejected alignment, including evidence written before reason codes existed.
+    #[must_use]
+    pub const fn fallback_issue(&self) -> Option<AlignmentIssue> {
+        if matches!(self.status, RegistrationStatus::Uncertain) {
+            Some(match self.issue {
+                Some(issue) => issue,
+                None => AlignmentIssue::WeakMatch,
+            })
+        } else {
+            None
+        }
     }
 }

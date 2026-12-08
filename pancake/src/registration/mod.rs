@@ -3,6 +3,7 @@
 mod estimate;
 mod geometry;
 mod kernels;
+mod overlap;
 mod spectral;
 
 use std::marker::PhantomData;
@@ -15,11 +16,15 @@ use estimate::THUMBNAIL_LIMIT;
 use geometry::Extent;
 
 pub use estimate::estimate_pair_async;
-pub(crate) use estimate::estimate_region;
-pub use estimate::{Estimate, Model, Thumbnail, estimate_pair, thumbnail, thumbnail_with_scale};
+pub(crate) use estimate::fit_region;
+pub use estimate::{
+    AlignmentIssue, Estimate, Model, PairFit, Thumbnail, estimate_pair, fit_pair, thumbnail,
+    thumbnail_with_scale,
+};
 pub use geometry::{Affine, Bounds, Frame, symmetric_crop};
 pub use kernels::warp;
 pub use kernels::warp_async;
+pub use overlap::overlap_crop;
 
 /// Immutable packed RGB retained by the owner of the current registration frame.
 #[derive(Debug)]

@@ -48,6 +48,12 @@ The CLI writes each completed diagnostic path to standard error so progress outp
   canvas. The four numbers are left, top, right, and bottom percentages.
 - Run `pancake-cli --help` for the full list of methods, alignment modes, device choices, and output options.
 
+If a fit fails, stacking continues with the affected frame at its original
+position. The CLI prints the frame, attempted reference, reason, and a next
+step to standard error. With `--alignment-ref previous`, subsequent frames
+match the last verified reference. If `--auto-crop` finds no usable common
+area, the CLI warns and saves the full canvas.
+
 ## Render a retouch project
 
 Use the same renderer as the editor to check an editable project or export one

@@ -416,3 +416,39 @@ fn closed_console_pipe_fails_cleanly() -> Result<(), Box<dyn Error>> {
         "closed diagnostic stream must exit with a recoverable error",
     )
 }
+
+/// Export a stack with an unalignable frame and describe it on stderr.
+///
+/// # Errors
+/// Returns source creation, execution, export, or diagnostic errors.
+#[test]
+fn alignment_warning_names_the_frame_and_keeps_exporting() -> Result<(), Box<dyn Error>> {
+    use pancake::config::BitDepth;
+    use pancake::image_io::{RgbImage, export};
+
+    let directory = tempfile::tempdir()?;
+    let near = directory.path().join("00-near.png");
+    let far = directory.path().join("01-far.png");
+    let output = directory.path().join("stack.png");
+    let first = RgbImage::new(25, 25, [0.2; 3].repeat(625))?;
+    let second = RgbImage::new(25, 25, [0.4; 3].repeat(625))?;
+    export(&near, &first, BitDepth::Sixteen, 95, &[])?;
+    export(&far, &second, BitDepth::Sixteen, 95, &[])?;
+    let report = Command::new(env!("CARGO_BIN_EXE_pancake-cli"))
+        .args(["--cpu", "--align", "--output"])
+        .arg(&output)
+        .arg("--input")
+        .args([near, far])
+        .output()?;
+    let stderr = String::from_utf8(report.stderr)?;
+    require(report.status.success() && output.is_file(), &*stderr)?;
+    require(
+        stderr.contains("Frame 2 · 01-far.png")
+            && stderr.contains("Too little visible detail")
+            && stderr.contains("Used at its original position")
+            && String::from_utf8(report.stdout)?
+                .lines()
+                .all(|line| line.starts_with("progress ")),
+        stderr,
+    )
+}

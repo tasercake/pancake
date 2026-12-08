@@ -13,7 +13,7 @@ use crate::fusion::{
     FocusTracking, ParfaitAccumulator, automatic_parameters, sharpness_async, slab_ranges,
 };
 use crate::image_io::{Original, RgbImage};
-use crate::registration::{Bounds, ResidentRgb, symmetric_crop};
+use crate::registration::{Bounds, ResidentRgb, overlap_crop};
 use crate::result_view::{DepthEstimator, DepthMap};
 use crate::runtime::SelectedRuntime;
 
@@ -841,10 +841,13 @@ async fn preflight(
         progress(control.snapshot()?);
     }
     let transforms = alignment.into_transforms();
-    let common = transforms
-        .iter()
-        .map(|frame| frame.common)
-        .collect::<Vec<_>>();
+    let safe_crop = overlap_crop(
+        canvas,
+        transforms
+            .iter()
+            .filter(|frame| frame.size != [0, 0])
+            .map(|map| (map.original, map.size)),
+    )?;
     Ok(Product {
         image: first,
         encoded_color: false,
@@ -852,7 +855,7 @@ async fn preflight(
         source_codes: None,
         canvas,
         crop: canvas,
-        safe_crop: symmetric_crop(canvas.width(), canvas.height(), &common).ok(),
+        safe_crop,
         transforms,
         sharpness: None,
         review_preview,
@@ -884,8 +887,10 @@ async fn finish(
     let valid = if settings.alignment == AlignmentMode::Off {
         Some(canvas)
     } else {
-        let common = transforms.iter().map(|map| map.common).collect::<Vec<_>>();
-        symmetric_crop(canvas.width(), canvas.height(), &common).ok()
+        overlap_crop(
+            canvas,
+            transforms.iter().map(|map| (map.original, map.size)),
+        )?
     };
     let crop = if settings.auto_crop {
         let bounds = valid.unwrap_or(canvas);
