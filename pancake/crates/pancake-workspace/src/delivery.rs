@@ -111,12 +111,7 @@ fn build_draft(artifact: Artifact, stem: &str) -> UiResult<Draft> {
     let file_name = if explicit_suffix {
         stem.to_owned()
     } else {
-        let label = match artifact {
-            Artifact::Image { .. } => "",
-            Artifact::Depth => "-depth",
-            Artifact::Wiggle { .. } => "-wiggle",
-        };
-        format!("{stem}{label}.{}", artifact.suffix())
+        format!("{stem}.{}", artifact.suffix())
     };
     artifact.validate_path(Path::new(&file_name))?;
     Ok(Draft {
@@ -250,13 +245,28 @@ mod tests {
         for (artifact, name) in [
             (image, "genus.species.tif"),
             (jpeg, "genus.species.jpg"),
-            (Artifact::Depth, "genus.species-depth.png"),
+            (Artifact::Depth, "genus.species.png"),
         ] {
             let draft = build_draft(artifact, "genus.species")?;
             if draft.file_name != name {
                 return Err(format!("The artifact should use {name} as its filename.").into());
             }
             draft.artifact.validate_path(Path::new(name))?;
+        }
+        let depth = build_draft(Artifact::Depth, "smoke-depth")?;
+        if depth.file_name != "smoke-depth.png" {
+            return Err("The depth export changed the typed filename stem.".into());
+        }
+        let wiggle = build_draft(
+            Artifact::Wiggle {
+                magnitude: 0.04,
+                speed: 1.0,
+                pivot: 0.5,
+            },
+            "smoke-wiggle",
+        )?;
+        if wiggle.file_name != "smoke-wiggle.png" {
+            return Err("The Wiggle export changed the typed filename stem.".into());
         }
         Ok(())
     }
