@@ -140,8 +140,6 @@ enum FileRequest {
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
 enum MenuOutcome {
-    /// Task selected from the File menu.
-    File(Option<desktop_menu::FileAction>),
     /// Task selected for one real source row.
     Source(usize, Option<desktop_menu::SourceAction>),
     /// Native toolkit failed to create the requested popup.
@@ -504,7 +502,6 @@ impl Session {
         self.pointer.restore_focus(window);
         match outcome {
             MenuOutcome::Failed(error) => Err(error.into()),
-            MenuOutcome::File(action) => dispatch_file_menu(self, window, action),
             MenuOutcome::Source(index, action) => {
                 let arguments = [i32::try_from(index)?.into()];
                 match action {
@@ -706,7 +703,6 @@ pub fn configure(
         ("cancel-transition", cancel_transition),
         ("confirm-transition", confirm_transition),
         ("export-before-transition", export_before_transition),
-        ("file-menu", file_menu),
         ("open-recent", open_recent),
         ("clear-recent", clear_recent),
         ("source-menu", source_menu),
@@ -1503,16 +1499,20 @@ fn apply_transition(
 ///
 /// Returns a dynamic binding error.
 fn render_recent(window: &ComponentInstance, history: &RecentFolders) -> UiResult {
-    let names = history
-        .entries()
+    let entries = history.entries();
+    let names = entries
         .iter()
         .map(|path| {
-            SharedString::from(
-                path.file_name()
-                    .map_or_else(|| path.as_os_str(), |name| name)
-                    .to_string_lossy()
-                    .as_ref(),
-            )
+            let basename = path.file_name();
+            let ambiguous = entries
+                .iter()
+                .any(|other| other != path && other.file_name() == basename);
+            let label = if ambiguous {
+                path.as_os_str()
+            } else {
+                basename.unwrap_or(path.as_os_str())
+            };
+            SharedString::from(label.to_string_lossy().as_ref())
         })
         .collect::<Vec<_>>();
     view::names(window, "recent-folders", names)
@@ -1537,77 +1537,6 @@ fn remember_inputs(
         session.history.remember(&folder)?;
     }
     render_recent(window, &session.history)
-}
-
-/// Open the Linux native File menu with actual recent entries.
-///
-/// # Errors
-///
-/// Returns native menu, transition, or import errors.
-#[cfg(target_os = "linux")]
-fn file_menu(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
-    if session.menu.is_some() {
-        return Err("A native menu is already open.".into());
-    }
-    let selection = Arc::new(Mutex::new(None));
-    let ready = Arc::clone(&selection);
-    let owner = window.as_weak();
-    let recent = session.history.entries().to_vec();
-    let result_count = session.results.len();
-    Timer::single_shot(Duration::ZERO, move || {
-        let receiver = owner.clone();
-        let output = Arc::clone(&ready);
-        if let Err(error) = panel::dispatch(move || {
-            let completion = Arc::clone(&output);
-            let window = receiver.clone();
-            if let Err(error) = desktop_menu::open_file(&recent, result_count, move |action| {
-                publish_desktop_action(&window, &completion, MenuOutcome::File(action));
-            }) {
-                publish_desktop_action(&receiver, &output, MenuOutcome::Failed(error));
-            }
-        }) {
-            publish_desktop_action(&owner, &ready, MenuOutcome::Failed(error));
-        }
-    });
-    session.menu = Some(selection);
-    Ok(())
-}
-
-/// Execute the confirmed desktop File command.
-///
-/// # Errors
-///
-/// Returns transition or import preparation errors.
-#[cfg(target_os = "linux")]
-fn dispatch_file_menu(
-    session: &mut Session,
-    window: &ComponentInstance,
-    choice: Option<desktop_menu::FileAction>,
-) -> UiResult {
-    use desktop_menu::FileAction;
-    match choice {
-        Some(FileAction::OpenFiles) => import_files(session, window, &[]),
-        Some(FileAction::OpenFolder) => import_folder(session, window, &[]),
-        Some(FileAction::OpenRecent(path)) => {
-            transition(session, window, Transition::Replace(path))
-        }
-        Some(FileAction::ClearRecent) => clear_recent(session, window, &[]),
-        Some(FileAction::Export) => delivery::open(session, window, &[(-1_i32).into()]),
-        Some(FileAction::ExportAll) => delivery::open(session, window, &[(-2_i32).into()]),
-        Some(FileAction::Close) => close(session, window, &[]),
-        None => Ok(()),
-    }
-}
-
-/// Open the in-window menu when a native `MenuBar` is unavailable.
-///
-/// # Errors
-///
-/// Returns a dynamic view binding error.
-#[cfg(not(target_os = "linux"))]
-fn file_menu(_: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
-    window.set_property("file-open", true.into())?;
-    Ok(())
 }
 
 /// Read the selected real recent directory before requesting replacement.

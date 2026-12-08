@@ -32,6 +32,7 @@
     "file": "File",
     "new": "New",
     "open_files": "Open files…",
+    "open_folder": "Open folder…",
     "stack": "Stack",
     "inspect_source": "Inspect source",
     "export": "Export",

@@ -10,7 +10,7 @@ workspace controls, and screen readers can use their Chromium accessibility
 labels and actions. A complete draft appears as the stack builds. Drafts with
 fewer samples than the original are shown in Fit until the full result is ready.
 
-1. Click **Open files…**, choose **File → Open folder…**, or drop images or
+1. Click **Open files…** or **Open folder…**, or drop images or
    folders into the viewer. A folder drop imports supported images from its
    subfolders too. Choose **File → Open sample frames** to try the bundled pair.
 2. In the **Stack** inspector, leave **Parfait** selected for focus stacking or
@@ -40,8 +40,8 @@ Shift-click to select a range. Ctrl-click (Command-click on macOS) adds or
 removes one frame. To deselect a block, toggle off one end and Shift-click
 the other. Open **Source files** to remove the selected frames.
 
-Use **Settings** to change the theme or accent. **Recent folders** can reopen a
-folder when the browser supports persistent directory handles and grants access.
+Use **Settings** to change the theme or accent. **File → Recent folders** can
+reopen a folder when the browser supports persistent directory handles and grants access.
 
 The browser build opens JPEG, PNG, TIFF, BMP, OpenEXR, NumPy arrays, and
 supported DNG and Canon CR3 files. It uses the same [export formats and result

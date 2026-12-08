@@ -1,4 +1,4 @@
-//! Native source reveal and Linux file/context menus.
+//! Native source reveal and the Linux source context menu.
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -118,13 +118,12 @@ fn reveal_native(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::{FileAction, SourceAction, open_file, open_source};
+pub use linux::{SourceAction, open_source};
 
 /// Same-process GTK menu implementation for Linux.
 #[cfg(target_os = "linux")]
 mod linux {
     use std::cell::RefCell;
-    use std::path::PathBuf;
     use std::rc::Rc;
 
     use atk::prelude::AtkObjectExt as _;
@@ -134,26 +133,7 @@ mod linux {
     };
     use gtk::glib::idle_add_local_once;
     use gtk::prelude::{GtkMenuExt as _, GtkMenuItemExt as _, MenuShellExt as _, WidgetExt as _};
-    use gtk::{Menu, MenuItem, SeparatorMenuItem};
-
-    /// Commands the File menu can dispatch to the workspace.
-    #[derive(Clone, Debug)]
-    pub enum FileAction {
-        /// Choose one or more source images.
-        OpenFiles,
-        /// Choose a source directory.
-        OpenFolder,
-        /// Ask the workspace to open a recent source directory.
-        OpenRecent(PathBuf),
-        /// Clear the active profile's recent folders.
-        ClearRecent,
-        /// Open the shared export sheet for the preferred finished result.
-        Export,
-        /// Open a sequence for all finished result images.
-        ExportAll,
-        /// Request workspace close through its normal close workflow.
-        Close,
-    }
+    use gtk::{Menu, MenuItem};
 
     /// Commands for the source beneath the pointer.
     #[derive(Clone, Copy, Debug)]
@@ -162,133 +142,6 @@ mod linux {
         Remove,
         /// Reveal this source in the file manager.
         Reveal,
-    }
-
-    /// Actions within the native File menu, including its Recent section.
-    #[derive(Clone, Debug)]
-    enum FileChoice {
-        /// Expand the recent-folders section of the menu.
-        ShowRecent,
-        /// Dispatch an application action after the menu closes.
-        Dispatch(FileAction),
-    }
-
-    /// Open the file menu and dispatch one native action when it closes.
-    ///
-    /// # Errors
-    ///
-    /// Returns an unavailable GTK desktop or pointer.
-    pub fn open_file(
-        recent: &[PathBuf],
-        result_count: usize,
-        completion: impl FnOnce(Option<FileAction>) + 'static,
-    ) -> Result<(), String> {
-        let initial = build_file_popup(None, result_count)?;
-        let expanded = build_file_popup(Some(recent), result_count)?;
-        let anchor = Anchor::pointer()?;
-        initial.present(&anchor, {
-            let anchor = anchor.clone();
-            move |choice| match choice {
-                Some(FileChoice::ShowRecent) => {
-                    expanded.present(&anchor, move |expanded_choice| {
-                        completion(expanded_choice.and_then(workspace_action));
-                    });
-                }
-                other => completion(other.and_then(workspace_action)),
-            }
-        });
-        Ok(())
-    }
-
-    /// Convert a completed native menu action to a workspace operation.
-    fn workspace_action(choice: FileChoice) -> Option<FileAction> {
-        match choice {
-            FileChoice::Dispatch(action) => Some(action),
-            FileChoice::ShowRecent => None,
-        }
-    }
-
-    /// Build actual GTK items for the desired level of the File menu.
-    ///
-    /// # Errors
-    ///
-    /// Returns a GTK initialization error.
-    fn build_file_popup(
-        recent: Option<&[PathBuf]>,
-        result_count: usize,
-    ) -> Result<Popup<FileChoice>, String> {
-        let popup = Popup::new()?;
-        popup.action(
-            "Open Images…",
-            "import.files",
-            FileChoice::Dispatch(FileAction::OpenFiles),
-        );
-        popup.action(
-            "Open Folder…",
-            "import.folder",
-            FileChoice::Dispatch(FileAction::OpenFolder),
-        );
-        if let Some(entries) = recent {
-            popup.menu.append(&SeparatorMenuItem::new());
-            if entries.is_empty() {
-                let empty = item("No Recent Folders", "recent.empty");
-                empty.set_sensitive(false);
-                popup.menu.append(&empty);
-            } else {
-                for path in entries {
-                    let title = folder_label(entries, path);
-                    popup.action(
-                        &title,
-                        "",
-                        FileChoice::Dispatch(FileAction::OpenRecent(path.clone())),
-                    );
-                }
-                popup.action(
-                    "Clear Menu",
-                    "recent.clear",
-                    FileChoice::Dispatch(FileAction::ClearRecent),
-                );
-            }
-        } else {
-            popup.action("Open Recent", "recent.open", FileChoice::ShowRecent);
-        }
-        popup.menu.append(&SeparatorMenuItem::new());
-        if result_count > 0 {
-            popup.action(
-                "Export…",
-                "export.start",
-                FileChoice::Dispatch(FileAction::Export),
-            );
-        }
-        if result_count > 1 {
-            popup.action(
-                "Export all results…",
-                "export.all",
-                FileChoice::Dispatch(FileAction::ExportAll),
-            );
-        }
-        popup.action(
-            "Close Window",
-            "window.close",
-            FileChoice::Dispatch(FileAction::Close),
-        );
-        Ok(popup)
-    }
-
-    /// Use a full path when two recent folders share the same leaf name.
-    fn folder_label<'a>(
-        entries: &[PathBuf],
-        path: &'a std::path::Path,
-    ) -> std::borrow::Cow<'a, str> {
-        let name = path.file_name();
-        let duplicated = entries
-            .iter()
-            .any(|other| other != path && other.file_name() == name);
-        if duplicated {
-            path.to_string_lossy()
-        } else {
-            name.unwrap_or(path.as_os_str()).to_string_lossy()
-        }
     }
 
     /// Open the source context menu and deliver one selected action.
@@ -321,7 +174,6 @@ mod linux {
     }
 
     /// The native pointer location and GDK context used to place a menu.
-    #[derive(Clone)]
     struct Anchor {
         /// Root native window whose screen coordinates the rectangle uses.
         root: gdk::Window,
@@ -391,7 +243,7 @@ mod linux {
             })
         }
 
-        /// Add a real action item to this menu or one of its submenus.
+        /// Add an action to the native source menu.
         fn action(&self, label: &str, id: &str, action: Action) {
             let row = item(label, id);
             let result = Rc::clone(&self.action);

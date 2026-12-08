@@ -1,4 +1,4 @@
-import { Palette, ScrollView, Slider } from "std-widgets.slint";
+import { ListView, Palette, ScrollView, Slider } from "std-widgets.slint";
 
 component DeskText inherits Text {
     color: Desk.foreground;
@@ -173,6 +173,271 @@ component ViewCommand inherits Rectangle {
                 return accept;
             }
             return reject;
+        }
+    }
+}
+
+enum FileMenuSection { commands, recent, originals }
+
+struct FileMenuEntry {
+    label: string,
+    identifier: string,
+    enabled: bool,
+    hidden: bool,
+    divider: bool,
+    section: FileMenuSection,
+}
+
+component FileMenuRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> current;
+    in property <bool> selected;
+    in property <bool> nested;
+    callback activate();
+    callback hovered();
+
+    height: 28px;
+    border-radius: 3px;
+    border-width: root.current ? 1px : 0px;
+    border-color: Desk.accent;
+    background: root.selected || (root.enabled && pointer.has-hover) ? Desk.field : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-expandable: root.nested;
+    accessible-expanded: root.selected;
+    accessible-action-default => { if root.enabled { root.activate(); } }
+
+    DeskText {
+        x: 8px;
+        width: parent.width - (root.nested ? 32px : 16px);
+        text: root.label;
+        color: root.enabled ? Desk.foreground : Desk.secondary;
+        overflow: elide;
+        accessible-role: none;
+    }
+    if root.nested: IconLine {
+        x: parent.width - 23px;
+        y: (parent.height - self.height) / 2;
+        commands: "M10 6l6 6-6 6";
+        stroke: root.enabled ? Desk.icon : Desk.secondary;
+    }
+    pointer := TouchArea {
+        enabled: root.enabled;
+        changed has-hover => { if self.has-hover { root.hovered(); } }
+        clicked => { root.activate(); }
+    }
+}
+
+component FileMenuSurface inherits Rectangle {
+    background: Desk.pane;
+    border-color: Desk.boundary;
+    border-width: 1px;
+    border-radius: 4px;
+    accessible-role: groupbox;
+    // Keep inert space inside the menu from dismissing it.
+    TouchArea {}
+    @children
+}
+
+component FileMenuButton inherits ViewCommand {
+    in property <[FileMenuEntry]> entries;
+    in property <[string]> recent-folders;
+    in property <[string]> originals;
+    in property <length> room-width;
+    in property <length> room-height;
+    out property <bool> menu-open: popup.is-open;
+    callback command(string);
+    callback recent(int);
+    callback relink(int);
+    callback clear-recent();
+
+    private property <length> menu-width: 236px;
+    private property <length> submenu-width: 250px;
+    private property <bool> cascading: root.room-width >= root.menu-width + root.submenu-width;
+    private property <FileMenuSection> section: FileMenuSection.commands;
+    private property <bool> submenu-open: root.section != FileMenuSection.commands;
+    private property <int> current: 0;
+    private property <int> sub-current: 0;
+    private property <length> current-y;
+    private property <length> anchor-y;
+    private property <[string]> submenu-items: root.section == FileMenuSection.recent
+        ? root.recent-folders : root.originals;
+    private property <bool> recent-open: root.section == FileMenuSection.recent;
+    private property <bool> clearable: root.recent-open && root.submenu-items.length > 0;
+
+    flat: true;
+    checked: root.menu-open;
+    accessible-expandable: true;
+    accessible-expanded: root.menu-open;
+    clicked => {
+        if popup.is-open {
+            popup.close();
+        } else {
+            root.current = 0;
+            root.section = FileMenuSection.commands;
+            root.focus-command();
+            popup.show();
+        }
+    }
+    changed enabled => { if !root.enabled { popup.close(); } }
+
+    function select-command(index: int, y: length) {
+        let entry = root.entries[index];
+        if !entry.enabled || entry.hidden { return; }
+        if entry.section != FileMenuSection.commands {
+            root.open-submenu(index, y);
+        } else {
+            popup.close();
+            root.command(entry.identifier);
+        }
+    }
+
+    function open-submenu(index: int, y: length) {
+        let section = root.entries[index].section;
+        if section == root.section { return; }
+        root.current = index;
+        root.section = section;
+        root.anchor-y = y;
+        root.sub-current = 0;
+    }
+
+    function select-submenu(index: int) {
+        let recent = root.recent-open;
+        if index < root.submenu-items.length {
+            popup.close();
+            if recent { root.recent(index); }
+            else { root.relink(index); }
+        } else if root.clearable && index == root.submenu-items.length {
+            popup.close();
+            root.clear-recent();
+        }
+    }
+
+    function move-current(step: int) {
+        if root.submenu-open {
+            let count = max(1, root.submenu-items.length + (root.clearable ? 1 : 0));
+            root.sub-current = mod(root.sub-current + step + count, count);
+        } else {
+            let count = root.entries.length;
+            let next = mod(root.current + step + count, count);
+            // The browser-only and desktop-only entries are in separate groups.
+            root.current = root.entries[next].hidden ? mod(next + step + count, count) : next;
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 2px;
+        width: root.cascading && root.submenu-open ? submenu.x + submenu.width : root.menu-width;
+        height: root.submenu-open ? (root.cascading ? max(main.height, submenu.y + submenu.height) : submenu.height)
+            : main.height;
+        close-policy: close-on-click-outside;
+        forward-focus: keys;
+
+        keys := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Escape { popup.close(); return accept; }
+                if event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.Tab || event.text == Key.Backtab {
+                    root.move-current(event.text == Key.UpArrow || event.text == Key.Backtab ? -1 : 1);
+                    if root.submenu-open && root.sub-current < root.submenu-items.length {
+                        submenu-list.ensure-row-visible(root.sub-current, ScrollBehavior.instant);
+                    }
+                    return accept;
+                }
+                if event.text == Key.LeftArrow && root.submenu-open {
+                    root.section = FileMenuSection.commands;
+                    return accept;
+                }
+                if event.text == Key.RightArrow && !root.submenu-open
+                    && root.entries[root.current].section != FileMenuSection.commands {
+                    root.select-command(root.current, root.current-y);
+                    return accept;
+                }
+                if event.text == Key.Return || event.text == Key.Space {
+                    if root.submenu-open { root.select-submenu(root.sub-current); }
+                    else { root.select-command(root.current, root.current-y); }
+                    return accept;
+                }
+                return reject;
+            }
+
+            TouchArea { clicked => { popup.close(); } }
+            main := FileMenuSurface {
+                x: 0px;
+                y: 0px;
+                width: root.menu-width;
+                height: entries-layout.preferred-height;
+                visible: root.cascading || !root.submenu-open;
+                accessible-label: "File";
+                entries-layout := VerticalLayout {
+                    padding: 4px;
+                    for entry[index] in root.entries: VerticalLayout {
+                        spacing: 3px;
+                        if entry.divider && !entry.hidden: Rule {}
+                        row := FileMenuRow {
+                            height: entry.hidden ? 0px : 28px;
+                            visible: !entry.hidden;
+                            label: entry.label;
+                            enabled: entry.enabled && !entry.hidden;
+                            nested: entry.section != FileMenuSection.commands;
+                            selected: root.submenu-open && root.section == entry.section;
+                            current: root.current == index && !root.submenu-open;
+                            accessible-id: entry.identifier;
+                            changed current => {
+                                if self.current { root.current-y = self.absolute-position.y - main.absolute-position.y; }
+                            }
+                            hovered => {
+                                if root.cascading && entry.enabled && self.nested {
+                                    root.open-submenu(index, self.absolute-position.y - main.absolute-position.y);
+                                }
+                            }
+                            activate => { root.select-command(index, self.absolute-position.y - main.absolute-position.y); }
+                        }
+                    }
+                }
+            }
+            submenu := FileMenuSurface {
+                x: root.cascading ? root.menu-width - 1px : 0px;
+                y: root.cascading ? min(root.anchor-y, max(0px, root.room-height - self.height)) : 0px;
+                width: root.cascading ? root.submenu-width : root.menu-width;
+                height: submenu-layout.preferred-height;
+                visible: root.submenu-open;
+                accessible-label: root.recent-open ? "Recent folders" : "Relink original";
+                submenu-layout := VerticalLayout {
+                    padding: 4px;
+                    if !root.cascading: FileMenuRow {
+                        label: "‹  " + submenu.accessible-label;
+                        accessible-label: "Back to File menu";
+                        activate => { root.section = FileMenuSection.commands; }
+                    }
+                    if root.submenu-items.length == 0: FileMenuRow {
+                        label: "No recent folders";
+                        accessible-id: "recent.empty";
+                        enabled: false;
+                    }
+                    submenu-list := ListView {
+                        property <FileMenuSection> shown-section: root.section;
+                        changed shown-section => { self.content-y = 0px; }
+                        height: min(28px * root.submenu-items.length, root.room-height - 76px);
+                        horizontal-scrollbar-policy: always-off;
+                        for label[index] in root.submenu-items: FileMenuRow {
+                            label: label;
+                            current: root.sub-current == index;
+                            accessible-id: root.recent-open ? "recent.folder.\{index}" : "retouch.capture.\{index}";
+                            activate => { root.select-submenu(index); }
+                        }
+                    }
+                    if root.clearable: Rule {}
+                    if root.clearable: FileMenuRow {
+                        label: "Clear recent folders";
+                        current: root.sub-current == root.submenu-items.length;
+                        accessible-id: "recent.clear";
+                        activate => { root.select-submenu(root.submenu-items.length); }
+                    }
+                }
+            }
         }
     }
 }
@@ -1583,83 +1848,10 @@ component RetouchToolbar inherits Rectangle {
     }
 }
 
-component RetouchProjectControls inherits VerticalLayout {
-    in property <bool> ready;
-    in property <bool> enabled;
-    in property <[string]> captures;
-    in-out property <int> capture;
-    private property <bool> more;
-    callback file(string);
-
-    spacing: 6px;
-    SectionLabel { text: "Project"; }
-    HorizontalLayout {
-        spacing: 6px;
-        ViewCommand {
-            text: "Open project…";
-            accessible-id: "retouch.open";
-            enabled: root.enabled;
-            clicked => { root.file("open"); }
-        }
-        ViewCommand {
-            text: "Save project…";
-            accessible-id: "retouch.save";
-            enabled: root.ready && root.enabled;
-            clicked => { root.file("save"); }
-        }
-    }
-    HorizontalLayout {
-        spacing: 6px;
-        ViewCommand {
-            text: "Recover edits";
-            flat: true;
-            accessible-id: "retouch.recover";
-            enabled: root.enabled;
-            clicked => { root.file("recover"); }
-        }
-        if root.ready: ViewCommand {
-            text: "More";
-            flat: true;
-            checkable: true;
-            checked: root.more;
-            glyph: Glyph.chevron;
-            accessible-id: "retouch.project_options";
-            accessible-label: "More project options";
-            clicked => { root.more = !root.more; }
-        }
-    }
-    if root.more && root.ready: VerticalLayout {
-        spacing: 6px;
-        ViewCommand {
-            text: "Save portable project…";
-            accessible-id: "retouch.portable";
-            enabled: root.enabled;
-            clicked => { root.file("portable"); }
-        }
-        if root.captures.length > 0: VerticalLayout {
-            spacing: 6px;
-            DeskChoice {
-                model: root.captures;
-                current-index <=> root.capture;
-                accessible-id: "retouch.captures";
-                accessible-label: "Original file to relink";
-            }
-            ViewCommand {
-                text: "Relink original…";
-                accessible-id: "retouch.relink";
-                enabled: root.enabled && root.capture >= 0;
-                clicked => { root.file("relink"); }
-            }
-        }
-    }
-}
-
 component RetouchInspector inherits Rectangle {
     in property <bool> ready;
     in property <bool> busy;
     in property <bool> file-enabled;
-    in property <[string]> captures;
-    in-out property <int> capture;
     in property <[string]> layers;
     in property <int> layer;
     in property <bool> layer-visible;
@@ -1907,13 +2099,6 @@ component RetouchInspector inherits Rectangle {
                     }
                 }
             }
-            RetouchProjectControls {
-                ready: root.ready;
-                enabled: root.file-enabled;
-                captures: root.captures;
-                capture <=> root.capture;
-                file(operation) => { root.file(operation); }
-            }
         }
     }
 }
@@ -1977,7 +2162,7 @@ export component Workspace inherits Window {
     callback preview-sponsor();
     callback dismiss-sponsor();
     callback open-sponsor();
-    in-out property <bool> file-open: false;
+    private property <bool> file-open;
     in-out property <int> context-index: -1;
     in property <bool> running;
     in property <bool> can-pause;
@@ -2083,7 +2268,6 @@ export component Workspace inherits Window {
     callback render-wiggle();
     callback import-files();
     callback import-samples();
-    callback file-menu();
     callback open-recent(int);
     callback clear-recent();
     callback source-menu(int);
@@ -2211,6 +2395,27 @@ export component Workspace inherits Window {
     callback retouch-file(string);
     callback retouch-updated();
     private property <bool> legacy-export-available: root.actions.export || (root.retouch-active && root.retouch-ready);
+    private property <bool> project-file-enabled: root.actions.edit && !root.retouch-busy;
+    private property <bool> project-save-enabled: root.project-file-enabled && root.retouch-ready;
+    private property <bool> toolbar-export-available:
+        root.retouch-active && root.delivery-retouch-enabled ? root.retouch-delivery-available
+        : root.retouch-active || !root.delivery-enabled ? root.legacy-export-available : root.delivery-available;
+    private property <[FileMenuEntry]> file-entries: [
+        { label: SharedUi.text-new, identifier: "workspace.new", enabled: root.actions.edit },
+        { label: SharedUi.text-open-files, identifier: "file.import.files", enabled: root.actions.edit },
+        { label: SharedUi.text-open-folder, identifier: "import.folder", enabled: root.actions.edit },
+        { label: "Open sample frames", identifier: "import.samples", enabled: root.actions.edit, hidden: !root.browser-host },
+        { label: "Recent folders", identifier: "recent.open", enabled: root.actions.edit, section: FileMenuSection.recent },
+        { label: "Open project…", identifier: "retouch.open", enabled: root.project-file-enabled, divider: true },
+        { label: "Save project…", identifier: "retouch.save", enabled: root.project-save-enabled },
+        { label: "Save portable project…", identifier: "retouch.portable", enabled: root.project-save-enabled },
+        { label: "Recover edits", identifier: "retouch.recover", enabled: root.project-file-enabled },
+        { label: "Relink original", identifier: "retouch.relink", enabled: root.project-save-enabled && root.retouch-captures.length > 0,
+            section: FileMenuSection.originals },
+        { label: "Export…", identifier: "file.export", enabled: root.toolbar-export-available, divider: true },
+        { label: "Export all results…", identifier: "file.export_all", enabled: root.delivery-available && root.results.length > 1 },
+        { label: "Close window", identifier: "window.close", enabled: root.actions.edit, hidden: root.browser-host },
+    ];
 
     property <[string]> themes: ["Light", "Dark"];
     property <[string]> devices: root.browser-host ? ["WebGPU"] : ["Automatic", "CPU", "GPU"];
@@ -2318,6 +2523,20 @@ export component Workspace inherits Window {
         } else { root.retouch-file(operation); }
     }
 
+    function file-command(identifier: string) {
+        if identifier == "workspace.new" { root.new-request(); }
+        else if identifier == "file.import.files" { root.open-images(); }
+        else if identifier == "import.folder" { root.import-folder(); }
+        else if identifier == "import.samples" { root.import-samples(); }
+        else if identifier == "retouch.open" { root.open-retouch-file("open"); }
+        else if identifier == "retouch.save" { root.open-retouch-file("save"); }
+        else if identifier == "retouch.portable" { root.open-retouch-file("portable"); }
+        else if identifier == "retouch.recover" { root.open-retouch-file("recover"); }
+        else if identifier == "file.export" { root.open-export-options(); }
+        else if identifier == "file.export_all" { root.delivery-open(-2); }
+        else if identifier == "window.close" { root.close-request(); }
+    }
+
     function save-delivery() {
         if root.delivery-can-save {
             root.delivery-save(root.delivery-kind, root.delivery-format, root.delivery-depth,
@@ -2341,7 +2560,6 @@ export component Workspace inherits Window {
         if root.prompt != "" { root.cancel-transition(); return true; }
         if root.error-message != "" { root.error-message = ""; return true; }
         if root.context-index >= 0 { root.context-index = -1; return true; }
-        if root.file-open { root.file-open = false; return true; }
         if root.page != "workspace" { root.page = "workspace"; return true; }
         return false;
     }
@@ -2409,41 +2627,58 @@ export component Workspace inherits Window {
                 background: Desk.toolbar;
                 Rule { width: parent.width; y: parent.height - 1px; }
                 HorizontalLayout {
+                    x: 0px;
+                    y: 0px;
                     width: root.compact ? parent.width : parent.width - right-commands.width;
+                    min-width: 0px;
+                    preferred-width: 0px;
                     height: 46px;
                     alignment: start;
                     padding-left: root.compact ? 4px : 10px;
                     padding-right: root.compact ? 4px : 0px;
                     padding-top: 7px;
                     padding-bottom: 8px;
-                    spacing: 4px;
-                    ViewCommand {
+                    spacing: root.compact ? 2px : 4px;
+                    FileMenuButton {
                         text: SharedUi.text-file;
-                        flat: true;
                         accessible-id: "file.menu";
                         enabled: root.actions.edit;
-                        clicked => { root.file-menu(); }
-                    }
-                    ViewCommand {
-                        text: SharedUi.text-new;
-                        flat: true;
-                        accessible-id: "workspace.new";
-                        enabled: root.actions.edit;
-                        clicked => { root.new-request(); }
+                        room-width: root.width - (root.compact ? 8px : 20px);
+                        room-height: root.height - 46px;
+                        entries: root.file-entries;
+                        recent-folders: root.recent-folders;
+                        originals: root.retouch-captures;
+                        changed menu-open => { root.file-open = self.menu-open; }
+                        command(identifier) => { root.file-command(identifier); }
+                        recent(index) => { root.open-recent(index); }
+                        clear-recent => { root.clear-recent(); }
+                        relink(index) => {
+                            root.retouch-capture = index;
+                            root.open-retouch-file("relink");
+                        }
                     }
                     ViewCommand {
                         text: root.compact ? "Open" : SharedUi.text-open-files;
                         accessible-label: SharedUi.text-open-files;
                         accessible-description: ShortcutBindings.description("open-images");
-                        glyph: Glyph.folder;
+                        glyph: root.compact ? Glyph.none : Glyph.list;
                         flat: true;
                         accessible-id: "import.files";
                         enabled: root.actions.edit;
                         clicked => { root.open-images(); }
                     }
+                    ViewCommand {
+                        text: root.compact ? "Folder" : SharedUi.text-open-folder;
+                        accessible-label: SharedUi.text-open-folder;
+                        glyph: root.compact ? Glyph.none : Glyph.folder;
+                        flat: true;
+                        accessible-id: "toolbar.import.folder";
+                        enabled: root.actions.edit;
+                        clicked => { root.import-folder(); }
+                    }
                     Rectangle { width: 1px; background: Desk.divider; }
                     ViewCommand {
-                        text: root.compact ? "" : SharedUi.text-inspect-source;
+                        text: root.width < 970px ? "" : SharedUi.text-inspect-source;
                         accessible-label: SharedUi.text-inspect-source;
                         flat: true;
                         glyph: Glyph.inspect;
@@ -2465,12 +2700,10 @@ export component Workspace inherits Window {
                     ViewCommand {
                         text: SharedUi.text-export;
                         flat: true;
-                        glyph: Glyph.export;
+                        glyph: root.compact ? Glyph.none : Glyph.export;
                         accessible-id: "export.start";
                         accessible-description: ShortcutBindings.description("open-export-options");
-                        enabled: root.retouch-active && root.delivery-retouch-enabled ? root.retouch-delivery-available
-                            : root.retouch-active || !root.delivery-enabled
-                            ? root.legacy-export-available : root.delivery-available;
+                        enabled: root.toolbar-export-available;
                         clicked => { root.open-export-options(); }
                     }
                 }
@@ -2581,47 +2814,6 @@ export component Workspace inherits Window {
                                 : root.prompt == "close" ? "dialog.discard_close" : "dialog.discard";
                             clicked => { root.confirm-transition(); }
                         }
-                    }
-                }
-            }
-            if root.file-open: Rectangle {
-                background: Desk.pane;
-                VerticalLayout {
-                    alignment: start;
-                    padding: 8px;
-                    spacing: 4px;
-                    HorizontalLayout {
-                        alignment: start;
-                        spacing: 8px;
-                        ViewCommand { text: SharedUi.text-open-files; clicked => { root.file-open = false; root.import-files(); } }
-                        ViewCommand {
-                            text: "Open folder…";
-                            accessible-id: "import.folder";
-                            clicked => { root.file-open = false; root.import-folder(); }
-                        }
-                        ViewCommand { text: root.compact ? "Close" : "Close menu"; clicked => { root.file-open = false; } }
-                    }
-                    if root.browser-host: ViewCommand {
-                        text: "Open sample frames";
-                        accessible-id: "import.samples";
-                        clicked => { root.file-open = false; root.import-samples(); }
-                    }
-                    SectionLabel { text: "Recent folders"; accessible-id: "recent.open"; }
-                    if root.recent-folders.length == 0: ViewCommand {
-                        text: "No recent folders";
-                        accessible-id: "recent.empty";
-                        enabled: false;
-                    }
-                    for title[index] in root.recent-folders: ViewCommand {
-                        text: title;
-                        flat: true;
-                        accessible-id: "recent.folder.\{index}";
-                        clicked => { root.file-open = false; root.open-recent(index); }
-                    }
-                    if root.recent-folders.length > 0: ViewCommand {
-                        text: "Clear menu";
-                        accessible-id: "recent.clear";
-                        clicked => { root.file-open = false; root.clear-recent(); }
                     }
                 }
             }
@@ -2965,9 +3157,7 @@ export component Workspace inherits Window {
                     if root.retouch-active: RetouchInspector {
                         ready: root.retouch-ready;
                         busy: root.retouch-busy;
-                        file-enabled: !root.running && !root.host-busy && !root.retouch-busy;
-                        captures: root.retouch-captures;
-                        capture <=> root.retouch-capture;
+                        file-enabled: root.project-file-enabled;
                         layers: root.retouch-layers;
                         layer: root.retouch-layer;
                         layer-visible: root.retouch-layer-visible;
@@ -3094,10 +3284,6 @@ export component Workspace inherits Window {
                                         enabled: root.delivery-available;
                                         clicked => { root.open-export-options(); }
                                     }
-                                }
-                                RetouchProjectControls {
-                                    enabled: !root.running && !root.host-busy && !root.retouch-busy;
-                                    file(operation) => { root.open-retouch-file(operation); }
                                 }
                                 if root.result-cropped: DeskText {
                                     text: "Cropped";

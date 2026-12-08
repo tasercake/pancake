@@ -5,7 +5,7 @@
 ## Make a focus stack
 
 1. Shoot the same composition at several focus distances so every part you want sharp is in focus in at least one frame. For a first stack, use a stationary subject, consistent lighting and exposure, and a tripod if you have one.
-2. Click **Open files…** and select two or more frames, or choose **File → Open folder…** to load a folder of frames. Start with JPEGs or TIFFs of the same dimensions.
+2. Click **Open files…** and select two or more frames, or click **Open folder…** to load a folder of frames. Start with JPEGs or TIFFs of the same dimensions. Use **File → Recent folders** to reopen a folder.
 3. In the **Stack** inspector, leave **Parfait** selected and click **Start stack**. The result appears in the viewer when processing finishes.
 4. Click **1:1** to check fine detail and **Fit** to see the whole image.
 5. Open **Export** for the finished result. Confirm its filename and destination and export a **16-bit TIFF** for editing. Choose **JPEG** for a smaller file to share.
@@ -116,10 +116,11 @@ when editing a finished stack and defaults to Parfait for a standalone
 workfile. To smooth a background, select it, click **Preview smoother background**,
 and review the result before applying it.
 
-Open or save a workfile from **Project** in the main sidebar below **Output**.
-**Recover edits** opens the latest local checkpoint. Use **More** to save a
-portable copy with all original frames or relink an original that moved.
-Pancake verifies a relocated file against its recorded content.
+Use **File → Open project…** or **File → Save project…** to work with editable
+projects. **File → Recover edits** opens the latest local checkpoint. Choose
+**File → Save portable project…** to include all original frames. To reconnect
+a moved file, choose its name under **File → Relink original**. Pancake
+verifies the relocated file against its recorded content.
 
 The **Export** sheet names the current Retouch revision and offers the flattened
 photo, 16-bit layered TIFF, a patch and mask archive, or a selection or layer
