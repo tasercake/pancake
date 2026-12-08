@@ -12,7 +12,7 @@ use pancake::config::{
     AlignmentMode, AlignmentReference, BitDepth, DevicePreference, JobConfig, JobSettings, Method,
 };
 use pancake::job::{Options, run};
-use pancake::result_export::Artifact;
+use pancake::result_export::{self, Artifact};
 
 pub mod delivery;
 use delivery::DiagnosticOutput;
@@ -23,7 +23,9 @@ use delivery::DiagnosticOutput;
     version,
     name = "pancake-cli",
     after_help = "To stack two images, run\n  pancake-cli --input near.tif far.tif --output stacked.tif\nFor saved stacks, see pancake-cli retouch --help.",
-    group(ArgGroup::new("diagnostic_outputs").args(["depth_output", "wiggle_output"]).multiple(true))
+    group(ArgGroup::new("diagnostic_outputs")
+        .args(["depth_output", "wiggle_output", "source_attribution_output"])
+        .multiple(true))
 )]
 #[expect(
     clippy::struct_excessive_bools,
@@ -44,6 +46,9 @@ struct Arguments {
     /// Save relative focus depth as a 16-bit grayscale PNG.
     #[arg(long, value_name = "PATH", help_heading = "Output")]
     depth_output: Option<PathBuf>,
+    /// Save retained source frame indices, weights, and registration data as an RGB16 PNG.
+    #[arg(long, value_name = "PATH", help_heading = "Output")]
+    source_attribution_output: Option<PathBuf>,
     /// Save a looping Wiggle animation as an animated PNG.
     #[arg(long, value_name = "PATH", help_heading = "Output")]
     wiggle_output: Option<PathBuf>,
@@ -174,7 +179,7 @@ struct Request {
     /// Numerical job and its optional fused-image destination.
     config: JobConfig,
     /// Additional files derived from the retained numerical result.
-    diagnostics: Vec<DiagnosticOutput>,
+    diagnostics: Vec<DiagnosticOutput<Artifact>>,
 }
 
 impl Arguments {
@@ -222,8 +227,16 @@ impl Arguments {
             gpu_id: self.gpu_id,
         };
         let config = JobConfig::new(&self.input, self.output, settings)?;
+        if self.source_attribution_output.is_some()
+            && !config.settings().method.supports_source_attribution()
+        {
+            return Err(
+                "Source attribution requires --method parfait or --method depth_map.".into(),
+            );
+        }
         let diagnostics = delivery::preflight(
-            &config,
+            config.output(),
+            config.inputs(),
             [
                 (self.depth_output, Artifact::Depth),
                 (
@@ -234,8 +247,10 @@ impl Arguments {
                         pivot: self.wiggle_pivot.unwrap_or(50.0) / 100.0,
                     },
                 ),
+                (self.source_attribution_output, Artifact::SourceAttribution),
             ],
             self.replace_diagnostics,
+            Artifact::validate_path,
         )?;
         Ok(Request {
             config,
@@ -314,7 +329,15 @@ fn execute(
         diagnostics: outputs,
     } = request;
     let mut options = Options::from_env()?;
-    options.preview_depth = !outputs.is_empty();
+    options.preview_depth = outputs.iter().any(|delivery| {
+        matches!(
+            delivery.artifact(),
+            Artifact::Depth | Artifact::Wiggle { .. }
+        )
+    });
+    options.inspect_source = outputs
+        .iter()
+        .any(|delivery| matches!(delivery.artifact(), Artifact::SourceAttribution));
     let mut progress = Ok(());
     let result = run(config, &options, |snapshot| {
         if progress.is_ok() {
@@ -337,7 +360,9 @@ fn execute(
     };
     // Publish requested files even if a reporting pipe closed during the stack.
     for delivery in outputs {
-        let path = delivery.publish(&result)?;
+        let path = delivery.publish(|artifact, path| {
+            result_export::prepare(&result, artifact, path, |_, _| true)
+        })?;
         diagnostic_writes =
             diagnostic_writes.and_then(|()| writeln!(diagnostics, "exported {}", path.display()));
     }

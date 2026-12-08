@@ -8,7 +8,7 @@ use pancake::config::{BitDepth, DevicePreference};
 use pancake::image_io::{RgbImage, SampleEncoding, decode, export};
 use pancake::runtime::select_runtime;
 
-/// A single numerical stack can furnish the fused image and both diagnostic files.
+/// A single numerical stack can furnish the fused image and all diagnostic files.
 ///
 /// # Errors
 /// Returns fixture, process, raster, or animation inspection errors.
@@ -16,8 +16,9 @@ use pancake::runtime::select_runtime;
 fn diagnostic_exports_share_the_stack() -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     write_sources(directory.path())?;
-    let outcome = cmd(directory.path())
+    let outcome = headless_command(directory.path(), "parfait")
         .args([
+            "--cpu",
             "--output",
             "stack.tif",
             "--bit-depth",
@@ -32,6 +33,8 @@ fn diagnostic_exports_share_the_stack() -> Result<(), Box<dyn std::error::Error>
             "2",
             "--wiggle-pivot",
             "25",
+            "--source-attribution-output",
+            "sources.png",
         ])
         .output()?;
     let standard = String::from_utf8(outcome.stdout)?;
@@ -39,7 +42,10 @@ fn diagnostic_exports_share_the_stack() -> Result<(), Box<dyn std::error::Error>
     if !outcome.status.success() || standard.matches("progress 2/2").count() != 1 {
         return Err(format!("Expected one stack: {standard}\n{diagnostics}").into());
     }
-    if !diagnostics.contains("depth.PNG") || !diagnostics.contains("wiggle.apng") {
+    if !["depth.PNG", "wiggle.apng", "sources.png"]
+        .into_iter()
+        .all(|name| diagnostics.contains(name))
+    {
         return Err(format!("The delivered filenames were missing: {diagnostics}").into());
     }
     let stack = decode(&directory.path().join("stack.tif"))?;
@@ -154,6 +160,74 @@ fn diagnostic_only_export_can_replace_a_prior_delivery() -> Result<(), Box<dyn s
     Ok(())
 }
 
+/// A diagnostic-only stack delivers a data PNG with ordered original labels.
+/// # Errors
+/// Returns a fixture, CLI, or source attribution format error.
+#[test]
+fn source_attribution_only_delivers_the_retained_records() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = tempfile::tempdir()?;
+    write_sources(directory.path())?;
+    let outcome = headless_command(directory.path(), "depth_map")
+        .args(["--cpu", "--source-attribution-output", "source.png"])
+        .output()?;
+    let diagnostics = String::from_utf8(outcome.stderr)?;
+    if !outcome.status.success() || !diagnostics.contains("source.png") {
+        return Err(format!("Expected a source attribution delivery: {diagnostics}").into());
+    }
+    if String::from_utf8(outcome.stdout)?
+        .matches("progress 2/2")
+        .count()
+        != 1
+    {
+        return Err("Expected one completed stack for the attribution export.".into());
+    }
+    let path = directory.path().join("source.png");
+    let encoded = std::fs::read(&path)?;
+    let data = String::from_utf8_lossy(&encoded);
+    let pixels = decode(&path)?;
+    if encoded.get(24..26) != Some(&[16, 2])
+        || !data.contains("pancake-source-attribution-v1")
+        || !data.contains(r#""frames":["first.png","second.png"]"#)
+        || [pixels.width(), pixels.height()] != [13, 11]
+        || pixels.samples().get(..3) != Some(&[0.0, 0.0, 1.0])
+    {
+        return Err("Expected exact RGB16 attribution codes and original names.".into());
+    }
+    Ok(())
+}
+
+/// Known unsupported methods reject attribution before any requested file is written.
+/// # Errors
+/// Returns a fixture, CLI, or protected destination error.
+#[test]
+fn unsupported_source_attribution_fails_before_stacking() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = tempfile::tempdir()?;
+    write_sources(directory.path())?;
+    let outcome = cmd(directory.path())
+        .args([
+            "--output",
+            "photo.tif",
+            "--source-attribution-output",
+            "source.png",
+        ])
+        .output()?;
+    let diagnostic = String::from_utf8(outcome.stderr)?;
+    if outcome.status.code() != Some(2_i32)
+        || !diagnostic.contains("--method parfait")
+        || !diagnostic.contains("--method depth_map")
+        || !outcome.stdout.is_empty()
+        || directory.path().join("photo.tif").exists()
+        || directory.path().join("source.png").exists()
+    {
+        return Err(
+            format!("Expected an unsupported attribution method error: {diagnostic}").into(),
+        );
+    }
+    Ok(())
+}
+
 /// Environment mistakes fail before numerical processing and preserve exports.
 ///
 /// # Errors
@@ -256,13 +330,13 @@ fn jpeg_depth_warning_and_quality_describe_a_real_export() -> Result<(), String>
 
 /// Create one common headless command with isolated observer and runtime options.
 fn cmd(directory: &Path) -> Command {
-    let mut command = headless_command(directory);
+    let mut command = headless_command(directory, "weighted_average");
     let _command = command.arg("--cpu");
     command
 }
 
 /// Base command for independently selected devices and overrides.
-fn headless_command(directory: &Path) -> Command {
+fn headless_command(directory: &Path, method: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_pancake-cli"));
     let _command = command
         .current_dir(directory)
@@ -270,13 +344,7 @@ fn headless_command(directory: &Path) -> Command {
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("PANCAKE_RUNTIME")
         .env_remove("CONFORMANCE_EVENTS_PATH")
-        .args([
-            "--input",
-            "first.png",
-            "second.png",
-            "--method",
-            "weighted_average",
-        ]);
+        .args(["--input", "first.png", "second.png", "--method", method]);
     command
 }
 
@@ -343,7 +411,7 @@ fn missing_vulkan_device_falls_back_only_when_unforced() -> Result<(), String> {
     let cache = root.join("compute-cache");
     let disabled_driver = root.join("absent-icd.json");
     let base = || {
-        let mut command = headless_command(root);
+        let mut command = headless_command(root, "weighted_average");
         let _command = command
             .env("VK_DRIVER_FILES", &disabled_driver)
             .env("VK_ICD_FILENAMES", &disabled_driver)

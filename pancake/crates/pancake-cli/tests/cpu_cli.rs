@@ -43,6 +43,7 @@ fn help_is_headless() -> Result<(), Box<dyn Error>> {
         "--input",
         "--output",
         "--depth-output",
+        "--source-attribution-output",
         "--wiggle-output",
         "--wiggle-magnitude",
         "--wiggle-speed",

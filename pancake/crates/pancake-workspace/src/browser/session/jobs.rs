@@ -1,21 +1,27 @@
 //! Presentation and retention of worker-owned stacks.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use js_sys::Function;
-use pancake::config::{BitDepth, DevicePreference};
+use pancake::config::DevicePreference;
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use slint::{Image, SharedString};
-use slint_interpreter::{ComponentInstance, Value};
+use slint_interpreter::ComponentInstance;
 use web_time::Instant;
 
 use super::super::previews::{Picture, Sample, rgba};
 use super::super::send;
 use super::Source;
 use crate::contract;
+use crate::delivery::result_label;
 use crate::live::{Frame, LiveView, Navigation, PreviousView};
 use crate::presentation::{self as view, Geometry, UiResult, text, value, viewport};
+
+mod delivery;
+pub(super) use delivery::DeliveryOutcome;
+use delivery::{Delivery, Kind, Receipt};
 
 /// A generation admitted by the shared job engine.
 #[derive(Debug)]
@@ -37,8 +43,12 @@ struct Retained {
     generation: Generation,
     /// Crop and canvas coordinates.
     geometry: Geometry,
+    /// Whether the retained source color space has an embedded profile.
+    embedded_profile: bool,
     /// A file write completed successfully.
     saved: bool,
+    /// Most recent delivery receipt for each artifact.
+    receipts: BTreeMap<Kind, Receipt>,
 }
 
 /// Browser results and in-flight request identities.
@@ -60,8 +70,10 @@ pub(super) struct Jobs {
     effect: Option<(u32, usize, i32)>,
     /// Time and phase of the previous Wiggle frame.
     orbit: Option<(Instant, f32)>,
-    /// Pending export and its result index.
-    publication: Option<(u32, usize)>,
+    /// Most recent result viewed, even when a source is now selected.
+    preferred_result: Option<usize>,
+    /// Pending export requests and profile preferences.
+    delivery: Delivery,
 }
 
 /// Recognized worker replies. Browser capability events use a separate receiver.
@@ -96,6 +108,9 @@ enum Reply {
         /// Original and sampled dimensions for these display pixels.
         #[serde(flatten)]
         sample: Sample,
+        /// Whether compatible fused-image encoders preserve an embedded profile.
+        #[serde(default, rename = "embeddedProfile")]
+        embedded_profile: bool,
     },
     /// An updated display sample for an already retained stack.
     ResultPreview {
@@ -147,22 +162,6 @@ enum Reply {
         /// Operation status or diagnostic.
         message: String,
     },
-    /// The browser completed or cancelled publication.
-    Published {
-        /// Identity of the worker request or generation.
-        id: u32,
-        /// The destination confirmed a completed file write.
-        saved: bool,
-        /// Operation status or diagnostic.
-        message: String,
-    },
-    /// Encoding or writing a file failed.
-    OperationError {
-        /// Identity of the worker request or generation.
-        id: u32,
-        /// Operation status or diagnostic.
-        message: String,
-    },
     /// Capability or protocol event handled outside stack presentation.
     #[serde(other)]
     Ignore,
@@ -179,7 +178,7 @@ impl Jobs {
         sources: &[Source],
     ) -> UiResult {
         if self.active.is_some()
-            || self.publication.is_some()
+            || self.delivery.busy()
             || sources.len() < 2
             || !value::<bool>(window, "compute-ready")?
             || value::<bool>(window, "host-busy")?
@@ -280,10 +279,16 @@ impl Jobs {
                     )?;
                 }
             }
-            Reply::Result { id, sample } if self.is_active(id) => {
+            Reply::Result {
+                id,
+                sample,
+                embedded_profile,
+            } if self.is_active(id) => {
                 let outcome = Picture::decode(bytes, sample);
                 match outcome {
-                    Ok(picture) => self.complete(window, host, sample.geometry, picture)?,
+                    Ok(picture) => {
+                        self.complete(window, host, sample.geometry, embedded_profile, picture)?;
+                    }
                     Err(error) => return self.stack_failed(window, &error.to_string()),
                 }
             }
@@ -322,18 +327,6 @@ impl Jobs {
                 }
                 text(window, "error-message", &message)?;
             }
-            Reply::Published { id, saved, message }
-                if self.publication.is_some_and(|request| request.0 == id) =>
-            {
-                self.finish_export(window, host, saved)?;
-                text(window, "stack-status", &message)?;
-            }
-            Reply::OperationError { id, message }
-                if self.publication.is_some_and(|request| request.0 == id) =>
-            {
-                self.finish_export(window, host, false)?;
-                text(window, "error-message", &message)?;
-            }
             _ => {}
         }
         Ok(None)
@@ -357,6 +350,7 @@ impl Jobs {
         window: &ComponentInstance,
         host: &Function,
         geometry: Geometry,
+        embedded_profile: bool,
         picture: Picture,
     ) -> UiResult {
         let Some(generation) = self.active.take() else {
@@ -367,7 +361,9 @@ impl Jobs {
         self.results.push(Retained {
             generation,
             geometry,
+            embedded_profile,
             saved: false,
+            receipts: BTreeMap::new(),
         });
         self.display = Some((index, picture));
         view::names(
@@ -375,9 +371,13 @@ impl Jobs {
             "results",
             self.results
                 .iter()
-                .map(|entry| entry.generation.label.clone())
+                .enumerate()
+                .map(|(index, entry)| {
+                    SharedString::from(result_label(entry.generation.label.as_str(), index))
+                })
                 .collect(),
         )?;
+        self.refresh_delivery_receipts(window)?;
         if !self
             .live
             .as_mut()
@@ -409,9 +409,6 @@ impl Jobs {
     /// Returns a Slint binding or browser operation error.
     pub(super) fn abort(&mut self, window: &ComponentInstance) -> UiResult<Option<PreviousView>> {
         self.active = None;
-        if self.publication.take().is_some() {
-            window.set_property("host-busy", false.into())?;
-        }
         view::settle(window)?;
         self.leave_live(window)
     }
@@ -484,6 +481,7 @@ impl Jobs {
     ) -> UiResult {
         let result = self.results.get(index).ok_or("Result no longer exists.")?;
         view::result(window, index, &result.generation.method, result.geometry)?;
+        self.preferred_result = Some(index);
         self.clear_effect(host)?;
         if let Some((_, picture)) = self.display.as_ref().filter(|(shown, _)| *shown == index) {
             window.set_property("preview", picture.image.clone().into())?;
@@ -577,21 +575,6 @@ impl Jobs {
     /// Worker-owned identity of a retained result in the workspace list.
     pub(super) fn retained_id_at(&self, index: usize) -> Option<u32> {
         self.results.get(index).map(|result| result.generation.id)
-    }
-
-    /// File handles to protect when publishing a retouched result.
-    pub(super) fn original_ids(&self, id: u32) -> Vec<u32> {
-        self.results
-            .iter()
-            .find(|record| record.generation.id == id)
-            .map_or_else(Vec::new, |record| {
-                record
-                    .generation
-                    .originals
-                    .iter()
-                    .map(|source| source.id)
-                    .collect()
-            })
     }
 
     /// Get the active inspector's worker-owned result.
@@ -725,76 +708,13 @@ impl Jobs {
         Ok(())
     }
 
-    /// Start an export while the native control still grants a browser gesture.
-    /// # Errors
-    /// Returns an invalid export selection or inaccessible destination.
-    pub(super) fn export(
-        &mut self,
-        window: &ComponentInstance,
-        host: &Function,
-        args: &[Value],
-    ) -> UiResult {
-        if self.publication.is_some() || self.active.is_some() {
-            return Ok(());
-        }
-        let (format, depth) = view::export_options(args)?;
-        let index = Self::selection(window, "selected-result")?.ok_or("No result is selected.")?;
-        let id = self.request_id()?;
-        let entry = self.results.get(index).ok_or("Result no longer exists.")?;
-        let originals: Vec<_> = entry
-            .generation
-            .originals
-            .iter()
-            .map(|source| source.id)
-            .collect();
-        send(
-            host,
-            &json!({
-                "type": "export", "id": id, "result": entry.generation.id, "extension": format.id,
-                "depth": if depth == BitDepth::Sixteen { "16" } else { "8" },
-                "name": format!("pancake.{}", format.extension),
-                "originals": originals,
-            }),
-        )?;
-        self.publication = Some((id, index));
-        window.set_property("host-busy", true.into())?;
-        text(window, "stack-status", "Preparing export…")?;
-        text(window, "error-message", "")
-    }
-
-    /// Settle the browser file operation and protect other unsaved results.
-    /// # Errors
-    /// Returns a Slint binding or browser operation error.
-    fn finish_export(
-        &mut self,
-        window: &ComponentInstance,
-        host: &Function,
-        saved: bool,
-    ) -> UiResult {
-        if let Some((_, index)) = self.publication.take()
-            && let Some(result) = self.results.get_mut(index)
-            && saved
-        {
-            result.saved = true;
-        }
-        window.set_property("host-busy", false.into())?;
-        self.notify_unsaved(host)
-    }
-
-    /// The first stack still requiring confirmed export.
-    /// # Errors
-    /// Returns a Slint binding or browser operation error.
-    pub(super) fn first_unsaved(&self) -> Option<usize> {
-        self.results.iter().position(|entry| !entry.saved)
-    }
-
     /// Update the browser's unload guard after retained results change.
     /// # Errors
     /// Returns a browser notification error.
     fn notify_unsaved(&self, host: &Function) -> UiResult {
         send(
             host,
-            &json!({ "type": "unsaved", "value": self.first_unsaved().is_some() }),
+            &json!({ "type": "unsaved", "value": self.undelivered_count() > 0 }),
         )
     }
 
@@ -813,19 +733,23 @@ impl Jobs {
     pub(super) fn reset(&mut self, window: &ComponentInstance, host: &Function) -> UiResult {
         send(host, &json!({ "type": "clear" }))?;
         let next = self.next;
+        let mut delivery = std::mem::take(&mut self.delivery);
+        delivery.clear();
         *self = Self {
             next,
+            delivery,
             ..Self::default()
         };
         view::live_mode(window, None)?;
         view::names(window, "results", Vec::new())?;
+        self.refresh_delivery_receipts(window)?;
         self.notify_unsaved(host)
     }
 
     /// Allocate a token for the next worker request.
     /// # Errors
     /// Returns exhaustion of worker request identities.
-    fn request_id(&mut self) -> UiResult<u32> {
+    pub(super) fn request_id(&mut self) -> UiResult<u32> {
         self.next = self
             .next
             .checked_add(1)

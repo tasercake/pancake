@@ -25,7 +25,7 @@ use crate::selection::Selection;
 
 mod jobs;
 mod retouch;
-use jobs::Jobs;
+use jobs::{DeliveryOutcome, Jobs};
 
 /// One accepted file. The JS adapter alone owns the browser File and its permission.
 #[derive(Clone, Debug, Deserialize)]
@@ -147,9 +147,56 @@ enum Event {
         /// Diagnostic supplied by the adapter.
         message: String,
     },
-    /// The independently typed stack and export event stream.
+    /// File delivery or continuation reported by the browser adapter.
+    Delivery {
+        /// Typed export stage and its outcome.
+        reply: DeliveryEvent,
+    },
+    /// The independently typed stack event stream.
     #[serde(other)]
     Job,
+}
+
+/// Events owned by the browser delivery adapter and its pending continuation.
+#[derive(Deserialize)]
+#[serde(tag = "stage", rename_all = "kebab-case")]
+enum DeliveryEvent {
+    /// Export settings and permission affordances available on this browser.
+    Configured {
+        /// Persistent photo recipe, if the profile previously confirmed a write.
+        preference: String,
+        /// Interactive file delivery is available through the system picker.
+        #[serde(rename = "canPick")]
+        can_pick: bool,
+    },
+    /// Progress from a file chooser, worker, or pending writable stream.
+    Status {
+        /// Export request token allocated by the workspace.
+        id: u32,
+        /// Current stage visible beside this draft.
+        message: String,
+    },
+    /// The destination or worker settled one export request.
+    Finished {
+        /// Frozen export request identity.
+        id: u32,
+        /// The browser knows whether a write closed or was merely requested.
+        outcome: DeliveryOutcome,
+        /// Actual destination name or an actionable diagnostic.
+        detail: String,
+    },
+    /// The recent folder is authorized through the gesture that began delivery.
+    FolderReady {
+        /// Permission request identity.
+        id: u32,
+    },
+    /// The folder selection or permission prompt could not finish.
+    FolderError {
+        /// Permission request identity.
+        id: u32,
+        /// Browser picker or permission diagnostic.
+        message: String,
+    },
 }
 
 /// One callback bound to the unchanged Slint workspace controls.
@@ -181,6 +228,8 @@ pub(super) struct Session {
     retouch: retouch::Retouch,
     /// User confirmation before disposing of unsaved results.
     pending: Option<Transition>,
+    /// Recent folder permission request kept across a sequence of writes.
+    prepared_recent: Option<u32>,
     /// A browser picker is replacing the entire catalog when it succeeds.
     replacing: bool,
     /// Last committed theme and requested color.
@@ -212,6 +261,7 @@ impl Session {
         }),
         ("confirm-transition", |s, w, _| {
             if let Some(action) = s.pending.take() {
+                s.forget_prepared_folder(w)?;
                 text(w, "prompt", "")?;
                 s.transition(w, action)?;
             }
@@ -219,6 +269,7 @@ impl Session {
         }),
         ("cancel-transition", |s, w, _| {
             s.pending = None;
+            s.forget_prepared_folder(w)?;
             text(w, "prompt", "")
         }),
         ("export-before-transition", Self::export_before_transition),
@@ -260,11 +311,14 @@ impl Session {
         ("render-wiggle", |s, w, _| s.jobs.effect(w, &s.host)),
         ("export-save", |s, w, args| {
             if s.retouch.active() {
-                retouch::export(s, w, args)
-            } else {
-                s.jobs.export(w, &s.host, args)
+                retouch::export(s, w, args)?;
             }
+            Ok(())
         }),
+        ("delivery-open", Self::open_delivery),
+        ("delivery-save", Self::save_delivery),
+        ("delivery-dismiss", Self::dismiss_delivery),
+        ("delivery-acknowledge", Self::acknowledge_delivery),
         ("save-preferences", Self::save_preferences),
         ("save-accent", Self::save_accent),
         ("preview-sponsor", |_, w, _| {
@@ -288,6 +342,7 @@ impl Session {
         let appearance = (theme != "light", Accent::parse(accent).unwrap_or_default());
         view::appearance(window, appearance.0, appearance.1)?;
         window.set_property("browser-host", true.into())?;
+        window.set_property("delivery-enabled", true.into())?;
         window.set_property("device-index", 2_i32.into())?;
         window.set_property("compute-ready", false.into())?;
         text(
@@ -311,6 +366,7 @@ impl Session {
             jobs: Jobs::default(),
             retouch: retouch::Retouch::default(),
             pending: None,
+            prepared_recent: None,
             replacing: false,
             appearance,
         }));
@@ -358,7 +414,10 @@ impl Session {
             Event::Unavailable { message } => self.device_unavailable(window, &message)?,
             Event::FileCancelled => self.finish_picker(window)?,
             Event::FileOpening => {
-                if value::<bool>(window, "running")? || value::<bool>(window, "host-busy")? {
+                if value::<bool>(window, "running")?
+                    || value::<bool>(window, "host-busy")?
+                    || value::<bool>(window, "delivery-visible")?
+                {
                     return Ok(false);
                 }
                 window.set_property("host-busy", true.into())?;
@@ -415,6 +474,7 @@ impl Session {
                 window.set_property("sponsor-available", true.into())?;
             }
             Event::Error { message } => text(window, "error-message", &message)?,
+            Event::Delivery { reply } => self.receive_delivery(window, reply)?,
             Event::Job => {
                 if retouch::receive(self, window, serialized, pixels)? {
                     return Ok(true);
@@ -425,6 +485,47 @@ impl Session {
             }
         }
         Ok(true)
+    }
+
+    /// Apply a delivery update without changing the current result or stack status.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn receive_delivery(&mut self, window: &ComponentInstance, reply: DeliveryEvent) -> UiResult {
+        match reply {
+            DeliveryEvent::Configured {
+                preference,
+                can_pick,
+            } => {
+                self.jobs
+                    .configure_delivery(window, &preference, can_pick)?;
+            }
+            DeliveryEvent::Status { id, message } => {
+                self.jobs.delivery_status(window, id, &message)?;
+            }
+            DeliveryEvent::Finished {
+                id,
+                outcome,
+                detail,
+            } => {
+                if self
+                    .jobs
+                    .settle_delivery(window, &self.host, id, outcome, &detail)?
+                {
+                    self.resume_transition(window)?;
+                }
+            }
+            DeliveryEvent::FolderReady { id } if self.prepared_recent == Some(id) => {
+                window.set_property("host-busy", false.into())?;
+                self.start_delivery_before_transition(window)?;
+            }
+            DeliveryEvent::FolderError { id, message } if self.prepared_recent == Some(id) => {
+                self.prepared_recent = None;
+                window.set_property("host-busy", false.into())?;
+                text(window, "error-message", &message)?;
+            }
+            DeliveryEvent::FolderReady { .. } | DeliveryEvent::FolderError { .. } => {}
+        }
+        Ok(())
     }
 
     /// Restore the last selection and offer WebGPU device setup again.
@@ -968,15 +1069,39 @@ impl Session {
     /// # Errors
     /// Returns a Slint binding or browser operation error.
     fn request_transition(&mut self, window: &ComponentInstance, action: Transition) -> UiResult {
+        if value::<bool>(window, "delivery-visible")? || self.prepared_recent.is_some() {
+            return Ok(());
+        }
         let replacing = matches!(action, Transition::Recent(_));
-        let unsaved = self.retouch.dirty() || self.jobs.first_unsaved().is_some();
-        if confirmation(!self.sources.is_empty(), unsaved, replacing) {
+        let unsaved = self.jobs.undelivered_count();
+        if confirmation(
+            !self.sources.is_empty(),
+            self.retouch.dirty() || unsaved > 0,
+            replacing,
+        ) {
             self.pending = Some(action);
-            window.set_property("prompt-has-unsaved", unsaved.into())?;
-            text(window, "prompt", if replacing { "replace" } else { "new" })
+            self.show_transition_prompt(window, action)
         } else {
             self.transition(window, action)
         }
+    }
+
+    /// Display the affected fused images while keeping editable revisions guarded.
+    /// # Errors
+    /// Returns a missing Slint transition binding.
+    fn show_transition_prompt(&self, window: &ComponentInstance, action: Transition) -> UiResult {
+        let unsaved = self.jobs.undelivered_count();
+        window.set_property("prompt-has-unsaved", (unsaved > 0).into())?;
+        window.set_property("prompt-unsaved-count", i32::try_from(unsaved)?.into())?;
+        text(
+            window,
+            "prompt",
+            if matches!(action, Transition::Recent(_)) {
+                "replace"
+            } else {
+                "new"
+            },
+        )
     }
 
     /// Act on a resolved workspace transition.
@@ -997,6 +1122,7 @@ impl Session {
     /// Returns a Slint binding or browser operation error.
     fn clear(&mut self, window: &ComponentInstance) -> UiResult {
         self.retouch.clear(window)?;
+        self.retouch.notify_unsaved(&self.host)?;
         self.jobs.reset(window, &self.host)?;
         self.previews.clear();
         self.clear_hover(window)?;
@@ -1012,15 +1138,123 @@ impl Session {
         )
     }
 
-    /// Give the unsaved result the ordinary export workflow.
+    /// Keep the pending action until affected fused images are delivered or acknowledged.
     /// # Errors
     /// Returns a Slint binding or browser operation error.
     fn export_before_transition(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
-        if let Some(index) = self.jobs.first_unsaved() {
-            self.pending = None;
+        if let Some(Transition::Recent(recent)) = self.pending {
+            if self.prepared_recent.is_some() {
+                return Ok(());
+            }
+            let id = self.jobs.request_id()?;
+            self.prepared_recent = Some(id);
+            window.set_property("host-busy", true.into())?;
+            let preparation = send(
+                &self.host,
+                &json!({ "type": "prepare-recent-export", "id": id, "recent": recent }),
+            );
+            if preparation.is_err() {
+                self.forget_prepared_folder(window)?;
+            }
+            return preparation;
+        }
+        self.start_delivery_before_transition(window)
+    }
+
+    /// Start the leave sequence after any required directory permission.
+    /// # Errors
+    /// Returns a Slint binding or delivery error.
+    fn start_delivery_before_transition(&mut self, window: &ComponentInstance) -> UiResult {
+        if self.pending.is_some() {
+            self.jobs.open_delivery_before_leave(window)?;
             text(window, "prompt", "")?;
-            self.select_result(window, index)?;
-            text(window, "page", "export")?;
+            if self.jobs.undelivered_count() == 0 {
+                self.resume_transition(window)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Open the retained result requested by a toolbar or result-row action.
+    /// # Errors
+    /// Returns invalid action arguments or a Slint binding failure.
+    fn open_delivery(&mut self, window: &ComponentInstance, args: &[Value]) -> UiResult {
+        let selector = i32::try_from(
+            args.first()
+                .cloned()
+                .ok_or("No export target was supplied.")?,
+        )
+        .map_err(|_| "The export target must be an integer.")?;
+        self.jobs.open_delivery(window, selector)
+    }
+
+    /// Validate the sheet's draft without disturbing the stack's status or selection.
+    /// # Errors
+    /// Returns a Slint binding error when reporting a failure.
+    fn save_delivery(&mut self, window: &ComponentInstance, args: &[Value]) -> UiResult {
+        if let Err(error) = self.jobs.export_delivery(window, &self.host, args) {
+            text(window, "delivery-status", "Export failed.")?;
+            text(window, "delivery-error", &error.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Cancel an active export or return to the workspace.
+    /// # Errors
+    /// Returns a cancellation dispatch or Slint binding error.
+    fn dismiss_delivery(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
+        if self.jobs.dismiss_delivery(window, &self.host)? {
+            self.pending = None;
+            self.forget_prepared_folder(window)?;
+        }
+        Ok(())
+    }
+
+    /// Let the photographer intentionally advance after a download request.
+    /// # Errors
+    /// Returns a pending transition or Slint binding error.
+    fn acknowledge_delivery(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
+        if self.jobs.acknowledge_delivery(window)? {
+            self.resume_transition(window)?;
+        }
+        Ok(())
+    }
+
+    /// Resume the actual New or Replace action after finishing the selected sequence.
+    /// # Errors
+    /// Returns a workspace transition or Slint binding error.
+    fn resume_transition(&mut self, window: &ComponentInstance) -> UiResult {
+        if let Some(action) = self.pending.take() {
+            if self.retouch.dirty() {
+                self.pending = Some(action);
+                self.forget_prepared_folder(window)?;
+                self.show_transition_prompt(window, action)?;
+                return text(
+                    window,
+                    "error-message",
+                    "Save the Retouch project before continuing, or discard its edits.",
+                );
+            }
+            if matches!(action, Transition::Recent(_))
+                && let Some(id) = self.prepared_recent.take()
+            {
+                return self.open(window, "open-prepared-folder", Some(usize::try_from(id)?));
+            }
+            self.transition(window, action)?;
+        }
+        Ok(())
+    }
+
+    /// Release the directory handle owned by the cancelled transition.
+    /// # Errors
+    /// Returns a Slint binding or host dispatch error.
+    fn forget_prepared_folder(&mut self, window: &ComponentInstance) -> UiResult {
+        if let Some(id) = self.prepared_recent.take() {
+            window.set_property("host-busy", false.into())?;
+            send(
+                &self.host,
+                &json!({ "type": "forget-prepared-folder", "id": id }),
+            )?;
         }
         Ok(())
     }
