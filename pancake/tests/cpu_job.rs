@@ -93,12 +93,22 @@ fn graphical_worker_pushes_a_partial_composite_and_completion() -> Result<(), St
         let raster = RgbImage::new(1600, 8, vec![rgb; 12_800].into_flattened())?;
         export(path, &raster, BitDepth::Sixteen, 95, &[])?;
     }
+    for method in [Method::Parfait, Method::ExposureFusion] {
+        check_graphical_preview(&inputs, method)?;
+    }
+    Ok(())
+}
+
+/// Compare a previewed job with the same method run headless.
+/// # Errors
+/// Returns a missing update, failed stack or changed output pixels.
+fn check_graphical_preview(inputs: &[PathBuf], method: Method) -> Result<(), String> {
     let settings = JobSettings {
         device: DevicePreference::Cpu,
-        method: Method::Parfait,
+        method,
         ..JobSettings::default()
     };
-    let config = || JobConfig::new(&inputs, None, settings);
+    let config = || JobConfig::new(inputs, None, settings);
     let options = Options::default();
     let expected = run(config()?, &options, |_| {}).map_err(|error| error.to_string())?;
     let (notify, updates) = mpsc::channel();

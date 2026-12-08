@@ -481,8 +481,8 @@ test("the packaged worker qualifies software WebGPU, reports provenance, and exp
     assert.ok(Math.abs(samples[0].sample.weight - 0.5) < 0.00002);
     assert.equal(samples[1].bytes, 2048);
     assert.equal(samples[1].sample.frame, 1);
-    assert.deepEqual(samples[1].sample.position, [32.5, 8]);
-    assert.deepEqual(samples[1].sample.transform, [[2, 0, 0.5], [0, 1, 0]]);
+    assert.deepEqual(samples[1].sample.position, [32.5, 8.5]);
+    assert.deepEqual(samples[1].sample.transform, [[2, 0, 0.5], [0, 2, -7.5]]);
     assert.ok(samples[1].sample.weight > 0.5);
     assert.equal(samples[2].bytes, 2048);
     assert.equal(samples[2].sample.frame, 1);
@@ -1248,7 +1248,7 @@ test("Completed stacks keep actionable alignment warnings with the affected resu
                 review: { canvas: [192, 128], crop: [0, 0, 192, 128], frames: [
                     { size: [192, 128], status: "reference", confidence: 0, transform: [[1, 0, 0], [0, 1, 0]], error: null },
                     { size: [192, 128], status: "uncertain", confidence: 0, transform: [[1, 0, 0], [0, 1, 0]], error: null,
-                        reference: 0, issue: "low-detail" },
+                        reference: 0, issue: "low-detail", covered_pixels: 18432 },
                 ] } });
             await statusIs("Stack complete");
             await until(() => control("alignment.warning")?.getAttribute("aria-label")?.includes("1 frame unaligned"));
@@ -1267,6 +1267,7 @@ test("Completed stacks keep actionable alignment warnings with the affected resu
     `);
     assert.ok(expanded[0], JSON.stringify(expanded));
     assert.ok(expanded[1].some(name => name.includes("Used at its original position")), JSON.stringify(expanded));
+    assert.ok(expanded[1].some(name => name.includes("Covers 75.0% of the full canvas")), JSON.stringify(expanded));
     const expectedName = await evaluate('last("stack").files[1].name');
     await evaluate(`
         activate("alignment.source.1").then(() => until(() => !control("alignment.details")
@@ -1369,6 +1370,64 @@ test("the browser engine keeps a failed frame and aligns peripheral detail after
     assert.equal(outcomes[2].reference, 0);
     const [[, , x], [, , y]] = outcomes[2].transform;
     assert.ok(Math.abs(x - 7) <= 0.2 && Math.abs(y + 4) <= 0.2, JSON.stringify(outcomes[2]));
+});
+
+test("software WebGPU preserves sole coverage across focus slabs and exposure batches", { timeout: 50_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, undefined, softwareWebGpu);
+    const results = await evaluate(`
+        (async () => {
+            const worker = new Worker("./worker.js", { type: "module" });
+            const wait = (type) => new Promise((resolve, reject) => {
+                worker.onmessage = ({ data }) => {
+                    if (data.type === type) resolve(data);
+                    if (data.type.endsWith("-error") || data.type === "unavailable") reject(new Error(data.message));
+                };
+                worker.onerror = ({ message }) => reject(new Error(message));
+            });
+            const render = async (width, color) => {
+                const canvas = new OffscreenCanvas(width, 32);
+                const ctx = canvas.getContext("2d");
+                ctx.fillStyle = color;
+                ctx.fillRect(0, 0, width, 32);
+                return canvas.convertToBlob();
+            };
+            try {
+                await wait("ready");
+                worker.postMessage({ type: "preview-viewport", viewport: [64, 32] });
+                const [wide, portrait] = await Promise.all([render(64, "#184ab0"), render(16, "#d82a18")]);
+                const output = [];
+                for (const [id, method, slabSize] of [[1, "parfait", 2], [2, "exposure_fusion", 0]]) {
+                    const files = [wide, portrait, portrait, portrait, portrait].map((blob, index) =>
+                        new File([blob], "frame-" + index + ".png", { type: "image/png" }));
+                    const result = wait("result");
+                    worker.postMessage({ type: "stack", id, files, settings: {
+                        method, alignment: "translation", slab_size: slabSize,
+                        slab_overlap: slabSize ? 1 : 0, pyramid_levels: 3,
+                    } });
+                    const completed = await result;
+                    if (completed.previewWidth !== 64 || completed.previewHeight !== 32) {
+                        throw new Error("Expected a full-size preview for the coverage fixture.");
+                    }
+                    const pixel = (x, y) => {
+                        const offset = (y * completed.previewWidth + x) * 4;
+                        return Array.from(completed.bytes.slice(offset, offset + 3));
+                    };
+                    output.push({
+                        margin: pixel(2, 16), center: pixel(32, 16),
+                        reports: completed.review.frames.slice(1).map(frame => [frame.issue, frame.covered_pixels]),
+                    });
+                }
+                return output;
+            } finally {
+                worker.terminate();
+            }
+        })()
+    `);
+    for (const { margin, center, reports } of results) {
+        assert.deepEqual(margin, [24, 74, 176]);
+        assert.ok(center[0] > 80, JSON.stringify(center));
+        assert.deepEqual(reports, Array.from({ length: 4 }, () => ["different-framing", 512]));
+    }
 });
 
 test("Inspect source follows the latest hover and previews the original behind the retained result", { timeout: 40_000 }, async (t) => {

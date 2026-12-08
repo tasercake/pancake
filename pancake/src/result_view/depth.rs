@@ -1,7 +1,7 @@
 //! Stream focus peaks before any slabs collapse the original frame indices.
 
 use super::{DepthMap, offset, preview_size, sample_axis};
-use crate::registration::Bounds;
+use crate::registration::{Bounds, Coverage};
 
 /// Keep the focus measurement local enough to distinguish narrow foreground detail.
 const FOCUS_EDGE: usize = 512;
@@ -55,31 +55,54 @@ struct Peak {
     right: f32,
     /// Index of the winning original.
     index: u16,
+    /// Number of observations with valid contrast support.
+    observed: u16,
+    /// Capture ordinal of the latest supported observation.
+    last_seen: u16,
+    /// Whether the peak has a real sample on its left.
+    has_left: bool,
+    /// Whether the peak has a real sample on its right.
+    has_right: bool,
 }
 
 impl Peak {
     /// Keep the earlier frame on a tie and retain the neighbors of the winner.
     fn observe(&mut self, index: u16, previous: f32, score: f32) {
+        let adjacent = self.observed != 0 && index == self.last_seen.saturating_add(1);
         self.total += score;
         self.end = score;
-        if index == 0 {
+        if self.observed == 0 {
             self.first = score;
-        } else {
+        } else if adjacent {
             self.variation += (score - previous).abs();
         }
         if score > self.best {
             self.best = score;
-            self.left = previous;
+            self.left = if adjacent { previous } else { 0.0 };
             self.right = 0.0;
             self.index = index;
+            self.has_left = adjacent;
+            self.has_right = false;
         } else if index == self.index.saturating_add(1) {
             self.right = score;
+            self.has_right = adjacent;
         }
+        self.observed = self.observed.saturating_add(1);
+        self.last_seen = index;
     }
 
     /// Estimate fractional depth, peak confidence and local texture support.
     fn estimate(self, last: u16) -> Focus {
-        let baseline = (self.total - self.best) / f32::from(last);
+        if self.observed < 2 {
+            return Focus {
+                depth: 0.5,
+                confidence: 0.0,
+                texture: 0.0,
+                vote: 0.0,
+            };
+        }
+        let intervals = self.observed.saturating_sub(1);
+        let baseline = (self.total - self.best) / f32::from(intervals);
         let prominence = ((0.9 - baseline / self.best.max(0.0001)) / 0.45).clamp(0.0, 1.0);
         let persistence = self.left.max(self.right) / self.best.max(0.0001);
         let contrast = ((self.best - 0.075) / 0.31).clamp(0.0, 1.0);
@@ -90,15 +113,19 @@ impl Peak {
         let stable = ((coherence - 0.28) / 0.55).clamp(0.0, 1.0);
         // A dim repeated peak is evidence. An equally dim isolated flash or
         // coding fluctuation cannot anchor a new layer.
-        let unique = if last < 4 {
+        let unique = if intervals < 4 {
             strong
         } else {
             strong * persistence.mul_add(0.55, 0.45)
         };
-        let sustained = if last < 4 { unique } else { unique * coherence };
+        let sustained = if intervals < 4 {
+            unique
+        } else {
+            unique * coherence
+        };
         let confidence = prominence * (contrast * repeated * stable * stable).max(sustained);
         let curvature = (self.best - self.left) + (self.best - self.right);
-        let adjustment = if self.index > 0 && self.index < last && curvature > 0.0001 {
+        let adjustment = if self.has_left && self.has_right && curvature > 0.0001 {
             ((self.right - self.left) / (2.0 * curvature)).clamp(-0.5, 0.5)
         } else {
             0.0
@@ -187,7 +214,12 @@ impl DepthEstimator {
     /// # Errors
     ///
     /// Returns a frame ordering or geometry inconsistency.
-    pub(crate) fn add_frame(&mut self, index: usize, samples: &[f32]) -> Result<(), String> {
+    pub(crate) fn add_frame(
+        &mut self,
+        index: usize,
+        samples: &[f32],
+        coverage: &Coverage,
+    ) -> Result<(), String> {
         let index = u16::try_from(index).map_err(|error| error.to_string())?;
         if index < self.next {
             return Ok(());
@@ -215,6 +247,13 @@ impl DepthEstimator {
             for (&x, energy) in self.columns.iter().zip(grid_row) {
                 let x0 = x.saturating_sub(step);
                 let x1 = x.saturating_add(step).min(width.saturating_sub(1));
+                if ![[x, y], [x0, y], [x1, y], [x, y0], [x, y1]]
+                    .into_iter()
+                    .all(|[x, y]| coverage.contains(offset(width, x, y)))
+                {
+                    *energy = -1.0;
+                    continue;
+                }
                 let center = luma_at(pixels, width, x, y);
                 let horizontal = (luma_at(pixels, width, x0, y) - center)
                     + (luma_at(pixels, width, x1, y) - center);
@@ -227,6 +266,13 @@ impl DepthEstimator {
         let prior_rows = self.previous.chunks_exact_mut(self.size[0]);
         for (y, (peaks, prior)) in peak_rows.zip(prior_rows).enumerate() {
             for (x, (peak, previous)) in peaks.iter_mut().zip(prior).enumerate() {
+                if self
+                    .energy
+                    .get(offset(self.size[0], x, y))
+                    .is_some_and(|&energy| energy < 0.0)
+                {
+                    continue;
+                }
                 let score = neighborhood(&self.energy, self.size, x, y, stride);
                 peak.observe(index, *previous, score);
                 *previous = score;
@@ -466,7 +512,8 @@ fn neighborhood(
             sum += energy
                 .get(offset(width, column, row))
                 .copied()
-                .unwrap_or_default();
+                .unwrap_or_default()
+                .max(0.0);
         }
     }
     sum

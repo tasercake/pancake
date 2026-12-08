@@ -24,6 +24,7 @@ pub use estimate::{
 pub use geometry::{Affine, Bounds, Frame, symmetric_crop};
 pub use kernels::warp;
 pub use kernels::warp_async;
+pub(crate) use overlap::Coverage;
 pub use overlap::overlap_crop;
 
 /// Immutable packed RGB retained by the owner of the current registration frame.

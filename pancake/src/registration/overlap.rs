@@ -23,6 +23,191 @@ impl Footprint {
             last: [last_center(width)?, last_center(height)?],
         })
     }
+
+    /// Clip one output row to usable centers in the original raster.
+    fn row(&self, canvas: Bounds, row: u16) -> Range<usize> {
+        let mut span = Span {
+            low: 0.0,
+            high: f64::from(canvas.extent.width.saturating_sub(1)),
+        };
+        let x = f64::from(canvas.x);
+        let y = f64::from(canvas.y) + f64::from(row);
+        for ([a, b, translation], limit) in self.rows.into_iter().zip(self.last) {
+            span.clip(a, a.mul_add(x, b.mul_add(y, translation)), limit);
+        }
+        span.pixels()
+    }
+
+    /// An affine footprint covering all four corners covers the whole grid.
+    fn covers(&self, canvas: Bounds) -> bool {
+        let columns = 0..canvas.width();
+        self.row(canvas, 0) == columns
+            && self.row(canvas, canvas.extent.height.saturating_sub(1)) == columns
+    }
+}
+
+/// Supported output centers, packed into one bit per canvas pixel when needed.
+#[derive(Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "Job, fusion and depth share this mask without exposing it as a public image API"
+)]
+pub(crate) enum Coverage {
+    /// All output centers are usable without a mask or a device upload.
+    Full,
+    /// A partial or empty footprint in canvas order.
+    Partial {
+        /// Packed row-major support, with clear padding at the last word.
+        words: Vec<u32>,
+        /// Set bits in the grid.
+        count: usize,
+    },
+}
+
+impl Coverage {
+    /// Build the union of the applied source footprints in this output grid.
+    /// # Errors
+    /// Returns invalid source dimensions or unaddressable mask storage.
+    pub(crate) fn union(
+        canvas: Bounds,
+        sources: impl IntoIterator<Item = (Affine, [usize; 2])>,
+    ) -> Result<Self, String> {
+        let area = canvas.extent.area()?;
+        let width = canvas.width();
+        let height = canvas.extent.height;
+        let mut mask = None;
+        for (map, size) in sources {
+            let footprint = Footprint::new(map, size)?;
+            if footprint.covers(canvas) {
+                return Ok(Self::Full);
+            }
+            let words = match &mut mask {
+                Some(words) => words,
+                None => mask.insert(empty_mask(area)?),
+            };
+            for row in 0..height {
+                let span = footprint.row(canvas, row);
+                let start = usize::from(row).saturating_mul(width);
+                fill_span(
+                    words,
+                    start.saturating_add(span.start)..start.saturating_add(span.end),
+                );
+            }
+        }
+        let words = match mask {
+            Some(words) => words,
+            None => empty_mask(area)?,
+        };
+        let count = count_support(&words);
+        if area == count {
+            Ok(Self::Full)
+        } else {
+            Ok(Self::Partial { words, count })
+        }
+    }
+
+    /// Test full coverage without allocating a mask.
+    /// # Errors
+    /// Returns an invalid source extent.
+    pub(crate) fn fully_covers(
+        canvas: Bounds,
+        map: Affine,
+        size: [usize; 2],
+    ) -> Result<bool, String> {
+        Ok(Footprint::new(map, size)?.covers(canvas))
+    }
+
+    /// Measure the footprint during preflight without allocating a full-size mask.
+    /// # Errors
+    /// Returns an invalid source extent.
+    pub(crate) fn measure_partial(
+        canvas: Bounds,
+        map: Affine,
+        size: [usize; 2],
+    ) -> Result<Option<usize>, String> {
+        let footprint = Footprint::new(map, size)?;
+        if footprint.covers(canvas) {
+            return Ok(None);
+        }
+        Ok(Some(
+            (0..canvas.extent.height)
+                .map(|row| footprint.row(canvas, row).len())
+                .sum(),
+        ))
+    }
+
+    /// Number of covered pixels when the footprint omits part of the canvas.
+    pub(crate) const fn partial_count(&self) -> Option<usize> {
+        match self {
+            Self::Full => None,
+            Self::Partial { count, .. } => Some(*count),
+        }
+    }
+
+    /// Check one reference-space pixel before using recovered image evidence.
+    pub(crate) fn contains(&self, pixel: usize) -> bool {
+        match self {
+            Self::Full => true,
+            Self::Partial { words, .. } => words
+                .get(pixel / 32)
+                .is_some_and(|word| (word >> (pixel % 32)) & 1 != 0),
+        }
+    }
+
+    /// Maximum contiguous storage for a partial footprint on this canvas.
+    pub(crate) fn working_bytes(canvas: Bounds) -> usize {
+        canvas
+            .width()
+            .saturating_mul(canvas.height())
+            .div_ceil(32)
+            .saturating_mul(size_of::<u32>())
+    }
+}
+
+/// Reserve a bit per canvas pixel, leaving unused trailing bits clear.
+/// # Errors
+/// Returns a host allocation failure.
+fn empty_mask(area: usize) -> Result<Vec<u32>, String> {
+    let length = area.div_ceil(32);
+    let mut words = Vec::new();
+    words
+        .try_reserve_exact(length)
+        .map_err(|error| error.to_string())?;
+    words.resize(length, 0);
+    Ok(words)
+}
+
+/// Set the covered centers in one clipped output row without branching per pixel.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "the nonempty span bounds subtraction and each shift is less than 32"
+)]
+fn fill_span(words: &mut [u32], span: Range<usize>) {
+    if span.is_empty() {
+        return;
+    }
+    let last = span.end - 1;
+    let leading = u32::MAX << (span.start % 32);
+    let trailing = u32::MAX >> (31 - last % 32);
+    if let Some(words) = words.get_mut(span.start / 32..=last / 32) {
+        match words {
+            [word] => *word |= leading & trailing,
+            [first, middle @ .., last] => {
+                *first |= leading;
+                middle.fill(u32::MAX);
+                *last |= trailing;
+            }
+            [] => {}
+        }
+    }
+}
+
+/// Count set bits. Padding past the end of the canvas remains clear.
+fn count_support(words: &[u32]) -> usize {
+    words
+        .iter()
+        .map(|word| usize::try_from(word.count_ones()).unwrap_or_default())
+        .sum()
 }
 
 /// Closed interval of possible output coordinates.

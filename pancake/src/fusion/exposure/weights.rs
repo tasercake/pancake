@@ -3,9 +3,9 @@
 use cubecl::prelude::*;
 use cubecl::std::tensor::TensorHandle;
 
-use super::super::buffers::{ImageShape, empty};
+use super::super::buffers::{ImageShape, covered, empty};
 use super::elementwise;
-use super::pyramid::{clamp_after, clamp_before};
+use super::pyramid::{Supported, clamp_after, clamp_before};
 
 /// Produce Mertens-style weights for the Gaussian pyramid.
 pub(super) fn weights(client: &Client, rgb: &TensorHandle, grid: ImageShape) -> TensorHandle {
@@ -17,10 +17,35 @@ pub(super) fn weights(client: &Client, rgb: &TensorHandle, grid: ImageShape) -> 
         threads,
         rgb.clone().into_arg(),
         point.clone().into_arg(),
+        None.into(),
         grid.width,
         grid.height,
     );
     point
+}
+
+/// Prepare RGB, exposure weight and validity for a normalized pyramid.
+pub(super) fn supported(
+    client: &Client,
+    rgb: &TensorHandle,
+    mask: &TensorHandle,
+    grid: ImageShape,
+) -> Supported {
+    let color = empty(client, grid.samples);
+    let evidence = empty(client, grid.area.saturating_mul(2));
+    let (blocks, threads) = elementwise(client, grid.area);
+    pack_supported::launch(
+        client,
+        blocks,
+        threads,
+        rgb.clone().into_arg(),
+        color.clone().into_arg(),
+        evidence.clone().into_arg(),
+        Some(mask.clone().binding().into_buffer_arg()).into(),
+        grid.width,
+        grid.height,
+    );
+    Supported { color, evidence }
 }
 
 /// Read Rec. 601 luminance from the RGB source order.
@@ -32,18 +57,66 @@ fn luma(rgb: &Tensor<f32>, pixel: usize) -> f32 {
 
 /// Measure luminance contrast and color saturation.
 #[cube(launch, expand_only)]
-fn measure(rgb: &Tensor<f32>, result: &mut Tensor<f32>, width: usize, height: usize) {
+fn measure(
+    rgb: &Tensor<f32>,
+    result: &mut Tensor<f32>,
+    mask: ComptimeOption<Box<[u32]>>,
+    width: usize,
+    height: usize,
+) {
     let pixel = ABSOLUTE_POS;
     if pixel >= result.len() {
         terminate!();
     }
+    result[pixel] = exposure_weight(rgb, &mask, pixel, width, height);
+}
+
+/// Premultiply valid samples once. Uncovered centers cannot seed coarser levels.
+#[cube(launch, expand_only)]
+fn pack_supported(
+    rgb: &Tensor<f32>,
+    color: &mut Tensor<f32>,
+    evidence: &mut Tensor<f32>,
+    mask: ComptimeOption<Box<[u32]>>,
+    width: usize,
+    height: usize,
+) {
+    let pixel = ABSOLUTE_POS;
+    if pixel >= evidence.len() / 2 {
+        terminate!();
+    }
+    let base = pixel * 2;
+    if covered(&mask, pixel) {
+        for channel in 0..3 {
+            color[pixel * 3 + channel] = rgb[pixel * 3 + channel];
+        }
+        evidence[base] = exposure_weight(rgb, &mask, pixel, width, height);
+        evidence[base + 1] = 1.0;
+    } else {
+        for channel in 0..3 {
+            color[pixel * 3 + channel] = 0.0;
+        }
+        evidence[base] = 0.0;
+        evidence[base + 1] = 0.0;
+    }
+}
+
+/// Measure contrast using a neutral derivative wherever a neighbor has no support.
+#[cube(expand_only)]
+fn exposure_weight(
+    rgb: &Tensor<f32>,
+    mask: &ComptimeOption<Box<[u32]>>,
+    pixel: usize,
+    width: usize,
+    height: usize,
+) -> f32 {
     let x = pixel % width;
     let y = pixel / width;
     let center = luma(rgb, pixel);
-    let left = luma(rgb, y * width + clamp_before(x, 1));
-    let right = luma(rgb, y * width + clamp_after(x, 1, width - 1));
-    let above = luma(rgb, clamp_before(y, 1) * width + x);
-    let below = luma(rgb, clamp_after(y, 1, height - 1) * width + x);
+    let left = supported_luma(rgb, mask, y * width + clamp_before(x, 1), center);
+    let right = supported_luma(rgb, mask, y * width + clamp_after(x, 1, width - 1), center);
+    let above = supported_luma(rgb, mask, clamp_before(y, 1) * width + x, center);
+    let below = supported_luma(rgb, mask, clamp_after(y, 1, height - 1) * width + x, center);
     let dx = (center - left) + (center - right);
     let dy = (center - above) + (center - below);
     let red = rgb[pixel * 3];
@@ -59,5 +132,20 @@ fn measure(rgb: &Tensor<f32>, result: &mut Tensor<f32>, width: usize, height: us
     } else {
         0.0_f32
     };
-    result[pixel] = weight + 0.000_000_000_001;
+    weight + 0.000_000_000_001
+}
+
+/// Substitute the observed center only for an out-of-footprint contrast probe.
+#[cube(expand_only)]
+fn supported_luma(
+    rgb: &Tensor<f32>,
+    mask: &ComptimeOption<Box<[u32]>>,
+    pixel: usize,
+    center: f32,
+) -> f32 {
+    if covered(mask, pixel) {
+        luma(rgb, pixel)
+    } else {
+        center
+    }
 }

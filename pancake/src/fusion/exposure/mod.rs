@@ -5,8 +5,9 @@ use std::fmt;
 use cubecl::prelude::*;
 use cubecl::std::tensor::TensorHandle;
 
-use crate::registration::ResidentRgb;
+use crate::registration::{Coverage, ResidentRgb};
 
+mod coverage;
 mod levels;
 mod pyramid;
 mod weights;
@@ -14,9 +15,10 @@ mod weights;
 #[cfg(test)]
 mod tests;
 
-use super::buffers::{ImageShape, empty, read_image, upload};
+use super::buffers::{ImageShape, empty, read_image, upload, upload_coverage};
+use coverage::BatchSupport;
 use levels::Level;
-use pyramid::{grids, reconstruct, reduce};
+use pyramid::{grids, reconstruct, reduce, reduce_supported};
 
 /// Maximum frames retained by the exposure batch tree before reconstruction.
 const EXPOSURE_BATCH_SIZE: usize = 4;
@@ -37,6 +39,12 @@ pub struct ExposureAccumulator {
     frames: usize,
     /// Running sum of fully reconstructed exposure batches.
     batch_sum: Option<TensorHandle>,
+    /// Valid batches at each pixel once any batch has partial coverage.
+    batch_counts: Option<TensorHandle>,
+    /// Finest-grid support and sole contributors for the current batch.
+    support: BatchSupport,
+    /// Whether the working budget accommodates sparse-source staging.
+    coverage_available: bool,
     /// Number of exposure batches represented in the sum.
     batches: u32,
     /// A failed submission leaves the stream's retained output unusable.
@@ -77,6 +85,8 @@ impl ExposureAccumulator {
         }
         let grids = grids(grid, pyramid_levels)?;
         validate_budget(&grids, grid, max_working_bytes)?;
+        let coverage_available =
+            budget(&grids, grid)?.saturating_add(grid.area.saturating_mul(16)) <= max_working_bytes;
         let client = device.client();
         validate_buffer_limit(grid, client.properties().memory.max_page_size)?;
         let levels = grids
@@ -89,6 +99,9 @@ impl ExposureAccumulator {
             levels,
             frames: 0,
             batch_sum: None,
+            batch_counts: None,
+            support: BatchSupport::default(),
+            coverage_available,
             batches: 0,
             failure: None,
         })
@@ -99,7 +112,12 @@ impl ExposureAccumulator {
     /// # Errors
     /// Returns a shape, nonfinite-sample, arithmetic or runtime completion error.
     pub fn add_frame(&mut self, rgb: &[f32]) -> Result<(), String> {
-        cubecl::future::block_on(self.add_normalized_frame(rgb, None))
+        cubecl::future::block_on(self.add_normalized_frame(rgb, None, &Coverage::Full))
+    }
+
+    /// Whether a partly covered frame can enter this accumulator.
+    pub(crate) const fn accepts_partial_coverage(&self) -> bool {
+        self.coverage_available
     }
 
     /// Add host samples or reuse a resident frame from a validated source image.
@@ -113,9 +131,15 @@ impl ExposureAccumulator {
         &mut self,
         rgb: &[f32],
         resident: Option<ResidentRgb>,
+        coverage: &Coverage,
     ) -> Result<(), String> {
         if let Some(error) = &self.failure {
             return Err(error.clone());
+        }
+        if !matches!(coverage, Coverage::Full) && !self.coverage_available {
+            return Err(
+                "fusion working-data budget exceeded for partial exposure coverage".to_owned(),
+            );
         }
         let image = if let Some(input) = resident {
             input.into_tensor(&self.client, self.grid.width, self.grid.height)?
@@ -123,7 +147,7 @@ impl ExposureAccumulator {
             self.grid.validate(rgb)?;
             upload(&self.client, rgb)
         };
-        let result = self.submit_frame(image).await;
+        let result = self.submit_frame(image, coverage).await;
         if let Err(error) = &result {
             self.failure = Some(error.clone());
         }
@@ -134,7 +158,43 @@ impl ExposureAccumulator {
     ///
     /// # Errors
     /// Returns resource, submission or completed-kernel errors.
-    async fn submit_frame(&mut self, mut image: TensorHandle) -> Result<(), String> {
+    async fn submit_frame(
+        &mut self,
+        image: TensorHandle,
+        coverage: &Coverage,
+    ) -> Result<(), String> {
+        let mask = upload_coverage(&self.client, coverage);
+        self.support
+            .record(&self.client, self.grid, &image, mask.as_ref(), self.frames);
+        if let Some(mask) = mask {
+            self.submit_supported(image, &mask)?;
+        } else {
+            self.submit_full(image)?;
+        }
+        self.frames = self
+            .frames
+            .checked_add(1)
+            .ok_or("fusion frame count overflow")?;
+        if self.frames == EXPOSURE_BATCH_SIZE {
+            self.finish_batch()?;
+        }
+        let outputs = self
+            .levels
+            .iter()
+            .flat_map(Level::outputs)
+            .chain(self.batch_sum.iter().map(|sum| &sum.handle))
+            .chain(self.batch_counts.iter().map(|counts| &counts.handle))
+            .chain(self.support.outputs());
+        self.client
+            .sync_buffers(outputs)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Blend a fully covered source with the original arithmetic path.
+    /// # Errors
+    /// Returns unaddressable intermediate geometry.
+    fn submit_full(&self, mut image: TensorHandle) -> Result<(), String> {
         let first = self.frames == 0;
         let mut weights = weights::weights(&self.client, &image, self.grid);
         let mut levels = self.levels.iter().peekable();
@@ -156,22 +216,27 @@ impl ExposureAccumulator {
             image = coarse;
         }
 
-        self.frames = self
-            .frames
-            .checked_add(1)
-            .ok_or("fusion frame count overflow")?;
-        if self.frames == EXPOSURE_BATCH_SIZE {
-            self.finish_batch()?;
+        Ok(())
+    }
+
+    /// Keep validity, RGB and exposure weights on the same reduced grid.
+    /// # Errors
+    /// Returns unaddressable intermediate geometry.
+    fn submit_supported(&self, image: TensorHandle, coverage: &TensorHandle) -> Result<(), String> {
+        let mut fine = weights::supported(&self.client, &image, coverage, self.grid);
+        drop(image);
+        let first = self.frames == 0;
+        let mut levels = self.levels.iter().peekable();
+        while let Some(level) = levels.next() {
+            let Some(next) = levels.peek() else {
+                level.accumulate_supported(&self.client, &fine, None, first);
+                break;
+            };
+            let coarse = reduce_supported(&self.client, &fine, level.grid, next.grid)?;
+            level.accumulate_supported(&self.client, &fine, Some((&coarse, next.grid)), first);
+            fine = coarse;
         }
-        let outputs = self
-            .levels
-            .iter()
-            .flat_map(Level::outputs)
-            .chain(self.batch_sum.iter().map(|sum| &sum.handle));
-        self.client
-            .sync_buffers(outputs)
-            .await
-            .map_err(|error| error.to_string())
+        Ok(())
     }
 
     /// Reconstruct and read back an output on the original (possibly odd) grid.
@@ -196,6 +261,10 @@ impl ExposureAccumulator {
         let output = self
             .batch_sum
             .ok_or("cannot finish fusion without frames")?;
+        if let Some(counts) = self.batch_counts {
+            let output = coverage::average(&self.client, self.grid, &output, &counts);
+            return read_image(&self.client, output, self.grid.samples).await;
+        }
         let (blocks, threads) = elementwise(&self.client, self.grid.samples);
         levels::average_batches::launch(
             &self.client,
@@ -219,7 +288,10 @@ impl ExposureAccumulator {
             if self.frames != 0 {
                 return Ok(None);
             }
-            (sum.clone(), self.batches)
+            self.batch_counts.as_ref().map_or_else(
+                || (sum.clone(), self.batches),
+                |counts| (coverage::average(&self.client, self.grid, sum, counts), 1),
+            )
         } else {
             (self.reconstruct()?, 1)
         };
@@ -238,15 +310,28 @@ impl ExposureAccumulator {
         let sum = self
             .batch_sum
             .get_or_insert_with(|| empty(&self.client, self.grid.samples));
-        let (blocks, threads) = elementwise(&self.client, self.grid.samples);
-        levels::accumulate_batch::launch(
-            &self.client,
-            blocks,
-            threads,
-            output.into_arg(),
-            sum.clone().into_arg(),
-            u32::from(first),
-        );
+        if self.batch_counts.is_some() || self.support.counts().is_some() {
+            coverage::merge(
+                &self.client,
+                self.grid,
+                &output,
+                sum,
+                &mut self.batch_counts,
+                &self.support,
+                self.batches,
+            );
+        } else {
+            let (blocks, threads) = elementwise(&self.client, self.grid.samples);
+            levels::accumulate_batch::launch(
+                &self.client,
+                blocks,
+                threads,
+                output.into_arg(),
+                sum.clone().into_arg(),
+                u32::from(first),
+            );
+        }
+        self.support = BatchSupport::default();
         self.frames = 0;
         self.batches = self
             .batches
@@ -260,6 +345,11 @@ impl ExposureAccumulator {
     /// # Errors
     /// Returns an error if the pyramid has no input grid.
     fn reconstruct(&self) -> Result<TensorHandle, String> {
+        if self.batch_counts.is_some()
+            && let Some(first) = self.support.single_full()
+        {
+            return Ok(first);
+        }
         let mut levels = self.levels.iter().rev();
         let coarsest = levels.next().ok_or("missing source grid")?;
         let mut output = coarsest.finish(&self.client);
@@ -269,6 +359,7 @@ impl ExposureAccumulator {
             output = reconstruct(&self.client, &band, output, level.grid, coarse_grid);
             coarse_grid = level.grid;
         }
+        self.support.restore(&self.client, self.grid, &output);
         Ok(output)
     }
 }

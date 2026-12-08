@@ -277,19 +277,38 @@ pub fn alignment(
     let mut rows = Vec::<Value>::new();
     let mut hint = String::new();
     let crop_limited = review.is_some_and(|review| review.crop_limited);
-    for (index, frame) in review
-        .into_iter()
-        .flat_map(|review| review.frames.iter().enumerate())
-    {
-        let Some(issue) = frame.fallback_issue() else {
+    let failures = review.map_or(0, |review| {
+        review
+            .frames
+            .iter()
+            .filter(|frame| frame.fallback_issue().is_some())
+            .count()
+    });
+    for (index, frame, canvas) in review.into_iter().flat_map(|review| {
+        review
+            .frames
+            .iter()
+            .enumerate()
+            .map(move |(index, frame)| (index, frame, review.canvas))
+    }) {
+        let issue = frame.fallback_issue();
+        let coverage = frame.coverage_note(canvas);
+        if issue.is_none() && coverage.is_none() {
             continue;
-        };
+        }
         let title = frame_label(&name, index);
-        let message = format!(
-            "{} Used at its original position in the stack.",
-            issue.description()
-        );
-        if rows.is_empty() {
+        let message = match (issue, coverage) {
+            (Some(issue), Some(note)) => format!(
+                "{} Used at its original position in the stack. {note}",
+                issue.description()
+            ),
+            (Some(issue), None) => format!(
+                "{} Used at its original position in the stack.",
+                issue.description()
+            ),
+            (None, coverage) => coverage.unwrap_or_default(),
+        };
+        if hint.is_empty() && (failures == 0 || issue.is_some()) {
             hint = format!("{title}. {message}");
         }
         let reference_text = frame.reference.map_or_else(String::new, |index| {
@@ -304,17 +323,21 @@ pub fn alignment(
             ("title", SharedString::from(title).into()),
             ("message", SharedString::from(message).into()),
             ("reference-text", SharedString::from(reference_text).into()),
-            ("advice", SharedString::from(issue.advice()).into()),
+            (
+                "advice",
+                SharedString::from(issue.map_or("", pancake::registration::AlignmentIssue::advice))
+                    .into(),
+            ),
         ];
         rows.push(Struct::from_iter(fields.map(|(key, value)| (key.to_owned(), value))).into());
     }
-    let label = match rows.len() {
+    let label = match failures {
         0 if crop_limited => {
-            hint.push_str(
-                "Pancake kept the full frame because a usable common crop could not be found.",
-            );
+            "Pancake kept the full frame because a usable common crop could not be found."
+                .clone_into(&mut hint);
             "Crop limited".to_owned()
         }
+        0 if !rows.is_empty() => "Partial coverage".to_owned(),
         0 => String::new(),
         1 => "1 frame unaligned".to_owned(),
         count => format!("{count} frames unaligned"),

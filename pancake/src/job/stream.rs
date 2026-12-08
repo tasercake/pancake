@@ -13,11 +13,11 @@ use crate::fusion::{
     FocusTracking, ParfaitAccumulator, automatic_parameters, sharpness_async, slab_ranges,
 };
 use crate::image_io::{Original, RgbImage};
-use crate::registration::{Bounds, ResidentRgb, overlap_crop};
+use crate::registration::{Bounds, Coverage, ResidentRgb, overlap_crop};
 use crate::result_view::{DepthEstimator, DepthMap};
 use crate::runtime::SelectedRuntime;
 
-use super::registration::{Alignment, SourceMap};
+use super::registration::{Alignment, FrameAdmission, SourceMap};
 use super::{
     Activity, AlignmentPreview, JobControl, JobError, JobSnapshot, JobState, LivePreview, Stage,
 };
@@ -199,8 +199,12 @@ impl Plan {
             .bytes
             .checked_sub(preview_bytes)
             .ok_or("depth preview working-data budget exceeded")?;
-        let registration_bytes = bytes.div_ceil(4);
-        let fusion_bytes = bytes.saturating_sub(registration_bytes);
+        let registration_share = bytes.div_ceil(4);
+        // A partial frame can have one host mask, an owned upload and one
+        // device mask alive while its pixels move into the accumulator.
+        let registration_bytes =
+            registration_share.saturating_sub(Coverage::working_bytes(canvas).saturating_mul(3));
+        let fusion_bytes = bytes.saturating_sub(registration_share);
         let mut accumulator_bytes = if slabs.len() > 1 {
             fusion_bytes.checked_div(2).ok_or("invalid slab budget")?
         } else {
@@ -281,6 +285,14 @@ impl Accumulator {
         }
     }
 
+    /// Whether a fitted frame with uncovered pixels can enter this accumulator.
+    const fn accepts_partial_coverage(&self) -> bool {
+        match self {
+            Self::Parfait(_) => true,
+            Self::Exposure(accumulator) => accumulator.accepts_partial_coverage(),
+        }
+    }
+
     /// Complete one real, synchronized device batch.
     ///
     /// # Errors
@@ -294,16 +306,19 @@ impl Accumulator {
         &mut self,
         samples: Vec<f32>,
         resident: Option<ResidentRgb>,
+        coverage: &Coverage,
         capture_weights: bool,
     ) -> Result<(), String> {
         match self {
             Self::Parfait(accumulator) => {
                 accumulator
-                    .add_normalized_frame(Cow::Owned(samples), resident, capture_weights)
+                    .add_normalized_frame(Cow::Owned(samples), resident, coverage, capture_weights)
                     .await
             }
             Self::Exposure(accumulator) => {
-                accumulator.add_normalized_frame(&samples, resident).await
+                accumulator
+                    .add_normalized_frame(&samples, resident, coverage)
+                    .await
             }
         }
     }
@@ -425,7 +440,8 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
                 .checkpoint_at_async(stage, Some(group_activity))
                 .await?;
             if let Some(merge) = &mut merge {
-                merge.add(accumulator, weights, control).await?;
+                let coverage = self.alignment.coverage(slab.clone())?;
+                merge.add(accumulator, weights, &coverage, control).await?;
                 updates
                     .capture(
                         &merge.accumulator,
@@ -550,17 +566,21 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
                 self.device,
                 index,
                 image,
-                self.plan.registration_bytes,
                 self.control,
-                self.retain_input,
+                FrameAdmission {
+                    budget: self.plan.registration_bytes,
+                    retain_input: self.retain_input,
+                    allow_partial: accumulator.accepts_partial_coverage(),
+                },
             )
             .await?;
+        let coverage = self.alignment.coverage_for_frame(index)?;
         self.control.checkpoint_async(Stage::Fuse).await?;
         if let Some(estimate) = &mut self.depth {
-            estimate.add_frame(index, &pixels)?;
+            estimate.add_frame(index, &pixels, &coverage)?;
         }
         accumulator
-            .add_frame(pixels, resident, capture_weights)
+            .add_frame(pixels, resident, &coverage, capture_weights)
             .await?;
         Ok(())
     }
@@ -638,6 +658,7 @@ impl SlabMerge {
         &mut self,
         slab: Accumulator,
         weights: Option<SlabWeights>,
+        coverage: &Coverage,
         control: &JobControl,
     ) -> Result<(), JobError> {
         let evidence = if let Some(weights) = weights {
@@ -653,7 +674,7 @@ impl SlabMerge {
         let (rgb, _) = slab.finish().await?;
         control.checkpoint_async(Stage::Fuse).await?;
         self.accumulator
-            .add_frame(rgb, None, self.inspection.is_some())
+            .add_frame(rgb, None, coverage, self.inspection.is_some())
             .await?;
         if let Some(inspection) = &mut self.inspection {
             let (slab_weights, winners, totals) =
@@ -884,14 +905,10 @@ async fn finish(
     control: &JobControl,
 ) -> Result<Product, JobError> {
     let canvas = plan.canvas;
-    let valid = if settings.alignment == AlignmentMode::Off {
-        Some(canvas)
-    } else {
-        overlap_crop(
-            canvas,
-            transforms.iter().map(|map| (map.original, map.size)),
-        )?
-    };
+    let valid = overlap_crop(
+        canvas,
+        transforms.iter().map(|map| (map.original, map.size)),
+    )?;
     let crop = if settings.auto_crop {
         let bounds = valid.unwrap_or(canvas);
         if bounds != canvas {
@@ -1040,7 +1057,7 @@ fn to_usize(value: u32) -> Result<usize, String> {
     usize::try_from(value).map_err(|error| error.to_string())
 }
 
-/// Fuse already registered donor pixels through the ordinary accumulation path.
+/// Fuse already registered donor pixels and their measured coverage.
 ///
 /// # Errors
 /// Returns invalid frame, fusion, budget, or cancellation errors.
@@ -1055,8 +1072,8 @@ fn to_usize(value: u32) -> Result<usize, String> {
 pub(crate) async fn fuse_registered(
     device: &cubecl::Device,
     settings: &JobSettings,
-    first: &RgbImage,
-    mut images: impl Iterator<Item = Result<RgbImage, String>>,
+    (first, coverage): (&RgbImage, &Coverage),
+    mut images: impl Iterator<Item = Result<(RgbImage, Coverage), String>>,
     frames: usize,
     budget: usize,
 ) -> Result<Vec<f32>, String> {
@@ -1077,15 +1094,15 @@ pub(crate) async fn fuse_registered(
     )?;
     let mut accumulator = Accumulator::new(device, &plan, settings.method, FocusTracking::Off)?;
     accumulator
-        .add_frame(first.samples().to_vec(), None, false)
+        .add_frame(first.samples().to_vec(), None, coverage, false)
         .await?;
     for image in &mut images {
-        let image = image?;
+        let (image, coverage) = image?;
         if [image.width(), image.height()] != [first.width(), first.height()] {
             return Err("Registered restack frames have different dimensions.".into());
         }
         accumulator
-            .add_frame(image.into_samples(), None, false)
+            .add_frame(image.into_samples(), None, &coverage, false)
             .await?;
     }
     accumulator.finish().await.map(|result| result.0)
