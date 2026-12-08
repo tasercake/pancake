@@ -303,5 +303,6 @@ pub mod image_io;
 pub mod job;
 pub mod preview;
 pub mod registration;
+pub mod result_export;
 pub mod result_view;
 pub mod runtime;
