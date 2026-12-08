@@ -57,7 +57,7 @@ pub(super) enum Kind {
     Depth,
     /// Looping Wiggle animation.
     Wiggle,
-    /// Original frame identity for each attributable pixel.
+    /// Original frame identity and registration for each attributable pixel.
     SourceAttribution,
     /// Flattened photo of the edited revision.
     EditedImage,
@@ -525,9 +525,14 @@ impl Jobs {
         };
         text(window, "delivery-queue-label", &queue)?;
         // A queue keeps one fused image recipe for every remaining result.
+        let specialists = sequence.scope == Scope::Selected;
         window.set_property(
             "delivery-has-depth",
-            (sequence.scope == Scope::Selected && geometry.depth_bytes != 0).into(),
+            (specialists && geometry.depth_bytes != 0).into(),
+        )?;
+        window.set_property(
+            "delivery-has-attribution",
+            (specialists && geometry.inspection_bytes != 0).into(),
         )?;
         Ok(())
     }
@@ -594,9 +599,17 @@ impl Jobs {
                     .front()
                     .ok_or("Select a retained result first.")?;
                 let result = self.results.get(index).ok_or("Result no longer exists.")?;
-                if Kind::of(artifact) != Kind::Image
-                    && (sequence.scope != Scope::Selected || result.geometry.depth_bytes == 0)
-                {
+                let specialists = sequence.scope == Scope::Selected;
+                let available = match artifact {
+                    Artifact::Image { .. } => true,
+                    Artifact::Depth | Artifact::Wiggle { .. } => {
+                        specialists && result.geometry.depth_bytes != 0
+                    }
+                    Artifact::SourceAttribution => {
+                        specialists && result.geometry.inspection_bytes != 0
+                    }
+                };
+                if !available {
                     return Err("This result does not have the selected artifact.".into());
                 }
                 sequence.awaiting_download = false;

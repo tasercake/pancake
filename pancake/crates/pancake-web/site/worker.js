@@ -384,7 +384,13 @@ function deliver({ type, id, result, artifact, name, viewport: size = viewport }
         if (type === "result-preview") {
             sendRaster({ type, id, result, viewport: size, geometry: JSON.parse(image.geometry()) }, image.preview_raster(...size));
         } else {
+            let lastPercent = -1;
             const progress = (completed, total) => {
+                if (artifact.kind === "source-attribution") {
+                    const percent = Math.floor(100 * completed / total);
+                    if (percent === lastPercent) return;
+                    lastPercent = percent;
+                }
                 postMessage({ type: "export-progress", id, completed, total });
             };
             sendBytes({ type: "export", id }, image.export(JSON.stringify(artifact), name, progress));

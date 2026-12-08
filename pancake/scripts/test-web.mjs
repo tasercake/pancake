@@ -311,13 +311,14 @@ test("the packaged worker qualifies software WebGPU, reports provenance, and exp
                     samples.push({ bytes: computed.geometry.inspectionBytes, sample: (await inspected).sample });
                 }
                 const artifacts = [];
-                for (const [name, artifact] of [
+                for (const [name, artifact, result = 2] of [
                     ["photo.tif", { kind: "image", suffix: "tif", depth: "16", quality: 95 }],
                     ["depth.png", { kind: "depth" }],
                     ["loop.png", { kind: "wiggle", magnitude: 0.05, speed: 1, pivot: 0.5 }],
+                    ["sources.png", { kind: "source-attribution" }, 3],
                 ]) {
                     const delivery = wait("export", "operation-error");
-                    worker.postMessage({ type: "export", id: artifacts.length + 5, result: 2, name, artifact });
+                    worker.postMessage({ type: "export", id: artifacts.length + 5, result, name, artifact });
                     const exported = await delivery;
                     if (exported.type !== "export") throw new Error(exported.message);
                     artifacts.push(Array.from(exported.bytes));
@@ -345,25 +346,39 @@ test("the packaged worker qualifies software WebGPU, reports provenance, and exp
         bytes: 2048,
         sample: { frame: 2, position: [32.5, 8], weight: null, transform: [[2, 0, 0.5], [0, 1, 0]] },
     });
-    const [photo, depth, wiggle] = artifacts.map(bytes => Buffer.from(bytes));
+    const [photo, depth, wiggle, attribution] = artifacts.map(bytes => Buffer.from(bytes));
     const { width, height } = tiff16Contents(photo);
     const pngHeader = [137, 80, 78, 71, 13, 10, 26, 10];
-    for (const file of [depth, wiggle]) {
+    for (const file of [depth, wiggle, attribution]) {
         assert.deepEqual(Array.from(file.subarray(0, 8)), pngHeader);
         assert.equal(file.readUInt32BE(16), width);
         assert.equal(file.readUInt32BE(20), height);
     }
     assert.deepEqual(Array.from(depth.subarray(24, 26)), [16, 0]); // Gray samples.
     assert.deepEqual(Array.from(wiggle.subarray(24, 26)), [8, 6]); // RGBA frames.
-    const animation = new Map();
-    for (let offset = 8; offset + 12 <= wiggle.length;) {
-        const length = wiggle.readUInt32BE(offset);
-        const type = wiggle.toString("ascii", offset + 4, offset + 8);
-        animation.set(type, wiggle.subarray(offset + 8, offset + 8 + length));
-        offset += 12 + length;
-    }
-    assert.equal(animation.get("acTL").readUInt32BE(0), 24);
-    assert.equal(animation.get("acTL").readUInt32BE(4), 0);
+    assert.deepEqual(Array.from(attribution.subarray(24, 26)), [16, 2]); // RGB source data.
+    const pngChunks = file => {
+        const chunks = new Map();
+        for (let offset = 8; offset + 12 <= file.length;) {
+            const length = file.readUInt32BE(offset);
+            const type = file.toString("ascii", offset + 4, offset + 8);
+            chunks.set(type, file.subarray(offset + 8, offset + 8 + length));
+            offset += 12 + length;
+        }
+        return chunks;
+    };
+    const animation = pngChunks(wiggle).get("acTL");
+    assert.equal(animation.readUInt32BE(0), 24);
+    assert.equal(animation.readUInt32BE(4), 0);
+    const metadata = pngChunks(attribution).get("iTXt").toString("utf8");
+    const [keyword,,,,, json] = metadata.split("\0");
+    assert.equal(keyword, "pancake-source-attribution");
+    const sources = JSON.parse(json);
+    assert.equal(sources.schema, "pancake-source-attribution-v1");
+    assert.deepEqual(sources.frames, ["first.png", "middle.png", "last.png"]);
+    assert.deepEqual(sources.crop, [0, 0, width, height]);
+    assert.equal(sources.canvas_to_original.length, sources.frames.length);
+    assert.equal(sources.weight, "parfait-normalized-u16");
 });
 
 test("the Slint workspace imports, stacks, and exports on a hardware WebGPU adapter", { timeout: 120_000 }, async (t) => {
@@ -519,8 +534,8 @@ const fixtures = `
         await activate("stack.start");
         return last("stack").id;
     };
-    window.complete = async id => {
-        reply({ type: "result", id, ...await samplePixels(), geometry: { ...geometry, depthBytes: 96 } });
+    window.complete = async (id, extraGeometry = {}) => {
+        reply({ type: "result", id, ...await samplePixels(), geometry: { ...geometry, depthBytes: 96, ...extraGeometry } });
         await statusIs("Stack complete");
     };
     window.renderOriginal = async request => {
@@ -1197,6 +1212,39 @@ test("a row exports its own specialist artifact and Export all keeps the retaine
     `);
     assert.match(labels[0], /Fused image.*Depth map/u);
     assert.match(labels[1], /^Fused image · Saved /u);
+    assert.deepEqual(failures, []);
+});
+
+test("Source attribution appears only for the retained result that has it", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t, `
+        window.showSaveFilePicker = async ({ suggestedName }) => ({
+            name: suggestedName,
+            createWritable: async () => ({ write: async () => {}, close: async () => {} }),
+        });
+    `);
+    const [correctResult, name, secondHasAttribution] = await evaluate(`
+        (async () => {
+            await loadSamples();
+            const first = await stack();
+            await complete(first, { inspectionBytes: 96, depthBytes: 0 });
+            await complete(await stack());
+            await activate("result.0.export");
+            await activate("export.artifact");
+            await activate("export.artifact.attribution");
+            await activate("export.confirm");
+            await until(() => last("export")?.artifact.kind === "source-attribution");
+            const request = last("export");
+            reply({ type: "export", id: request.id, bytes: new Uint8Array([1]) });
+            await until(() => control("export.status")?.textContent.startsWith("Saved "));
+            await activate("export.cancel");
+            await activate("result.1.export");
+            await activate("export.artifact");
+            return [request.result === first, request.name, Boolean(control("export.artifact.attribution"))];
+        })()
+    `);
+    assert.equal(correctResult, true);
+    assert.match(name, /-sources\.png$/u);
+    assert.equal(secondHasAttribution, false);
     assert.deepEqual(failures, []);
 });
 

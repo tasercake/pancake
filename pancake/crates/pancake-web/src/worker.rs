@@ -147,7 +147,16 @@ impl BrowserStacker {
                 .await
             }
             .map_err(js_error)?;
-            Ok(BrowserImage { result }.into())
+            let source_labels = if result.source_inspection_bytes() == 0 {
+                Vec::new()
+            } else {
+                files.iter().map(File::name).collect()
+            };
+            Ok(BrowserImage {
+                result,
+                source_labels,
+            }
+            .into())
         });
         Ok(StackTask { control, done })
     }
@@ -204,6 +213,8 @@ impl StackTask {
 pub struct BrowserImage {
     /// Geometry and numerical data from the shared stack engine.
     result: StackResult,
+    /// Browser-provided basenames in the order used by retained attribution.
+    source_labels: Vec<String>,
 }
 
 /// The selected artifact settings transferred from the workspace to its worker.
@@ -221,6 +232,8 @@ enum ExportRequest {
     },
     /// Encode the retained relative depth in result crop coordinates.
     Depth,
+    /// Encode the retained source attribution and original-name metadata.
+    SourceAttribution,
     /// Encode one complete orbit of the retained scene.
     Wiggle {
         /// Parallax range as a fraction of the image's long edge.
@@ -248,6 +261,7 @@ impl ExportRequest {
                 quality,
             }),
             Self::Depth => Ok(Artifact::Depth),
+            Self::SourceAttribution => Ok(Artifact::SourceAttribution),
             Self::Wiggle {
                 magnitude,
                 speed,
@@ -386,11 +400,16 @@ impl BrowserImage {
         artifact
             .validate_path(Path::new(destination))
             .map_err(js_error)?;
-        result_export::encode(&self.result, artifact, |completed, total| {
-            progress
-                .call2(&JsValue::UNDEFINED, &completed.into(), &total.into())
-                .is_ok()
-        })
+        result_export::encode_with_source_labels(
+            &self.result,
+            artifact,
+            &self.source_labels,
+            |completed, total| {
+                progress
+                    .call2(&JsValue::UNDEFINED, &completed.into(), &total.into())
+                    .is_ok()
+            },
+        )
         .map_err(js_error)
     }
 }

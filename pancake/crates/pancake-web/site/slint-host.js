@@ -258,7 +258,10 @@ async function open() {
                 if (publication?.id === event.id) void publishFile(publication, bytes);
             } else if (event.type === "export-progress") {
                 if (publication?.id === event.id && event.total > 1) {
-                    deliveryStatus(publication, `Encoding frame ${event.completed} of ${event.total}…`);
+                    const status = publication.artifact.kind === "wiggle"
+                        ? `Encoding frame ${event.completed} of ${event.total}…`
+                        : `Encoding ${Math.floor(100 * event.completed / event.total)}%…`;
+                    deliveryStatus(publication, status);
                 }
             } else if (event.type === "operation-error") {
                 if (publication?.id === event.id) finish(publication, "failed", event.message);
