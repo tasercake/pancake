@@ -12,6 +12,7 @@ use crate::registration::{Affine, Bounds};
 
 mod assist;
 mod captures;
+pub mod delivery;
 mod editor;
 mod layered;
 mod mask;
