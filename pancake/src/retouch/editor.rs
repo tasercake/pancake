@@ -126,6 +126,13 @@ pub struct Editor {
 }
 
 impl Editor {
+    /// Keep the original render recipe with the current workfile.
+    /// # Errors
+    /// Returns invalid ordered bracket metadata.
+    pub fn set_stack_project(&mut self, project: crate::project::Project) -> Result<(), String> {
+        self.document.set_stack_project(project)
+    }
+
     /// Open a document without rendering or copying its full-resolution base.
     #[must_use]
     pub fn new(document: Document) -> Self {

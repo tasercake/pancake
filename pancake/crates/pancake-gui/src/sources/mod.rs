@@ -21,6 +21,25 @@ pub struct Sources {
 }
 
 impl Sources {
+    /// Restore the exact catalog even when a linked file has moved or is offline.
+    #[must_use]
+    pub fn from_recipe(recipe: &pancake::project::Recipe) -> Self {
+        Self {
+            files: recipe
+                .frames
+                .iter()
+                .map(|frame| frame.path.clone())
+                .collect(),
+            excluded: recipe
+                .frames
+                .iter()
+                .filter(|frame| !frame.included)
+                .map(|frame| frame.path.clone())
+                .collect(),
+            manual_order: !recipe.frames.is_empty(),
+        }
+    }
+
     /// Source order visible in the sidebar and chosen for a stack.
     #[must_use]
     pub fn paths(&self) -> &[PathBuf] {

@@ -2,6 +2,7 @@
 
 #[cfg(target_family = "wasm")]
 mod browser;
+mod cache;
 #[cfg(not(target_family = "wasm"))]
 mod events;
 #[cfg(not(target_family = "wasm"))]
@@ -28,7 +29,7 @@ use crate::{
     image_io::{decode_original, prepare_export},
     runtime::{RuntimeOverride, SelectedRuntime, select_runtime},
 };
-pub use review::{AlignmentPreview, FrameReview, RegistrationStatus, StackReview};
+pub use review::{AlignmentPreview, FrameReview, MemoryEstimate, RegistrationStatus, StackReview};
 
 #[cfg(target_family = "wasm")]
 pub use browser::{run_browser, run_browser_live};
@@ -240,6 +241,12 @@ impl StackResult {
     pub fn frame_review(&self) -> StackReview {
         StackReview {
             canvas: [self.canvas.width(), self.canvas.height()],
+            resources: MemoryEstimate::for_stack(
+                [self.canvas.width(), self.canvas.height()],
+                self.source_count(),
+                *self.settings(),
+            )
+            .ok(),
             crop: self
                 .safe_crop
                 .map(|crop| [crop.x(), crop.y(), crop.width(), crop.height()]),

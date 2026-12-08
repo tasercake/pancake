@@ -34,7 +34,7 @@ pub enum RegistrationStatus {
 }
 
 /// Registration and source health information in processing order.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct FrameReview {
     /// Readable input dimensions in oriented pixels.
     pub size: [usize; 2],
@@ -55,7 +55,7 @@ pub struct FrameReview {
 }
 
 /// Evidence and geometry for a bracket's alignment review.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct StackReview {
     /// First frame's width and height.
     pub canvas: [usize; 2],
@@ -66,6 +66,58 @@ pub struct StackReview {
     /// Auto-crop retained the full frame because the sources lack common coverage.
     #[serde(default)]
     pub crop_limited: bool,
+    /// Size estimates based on the decoded capture geometry and requested method.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<MemoryEstimate>,
+}
+
+/// Core memory estimates available before the stack is blended.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct MemoryEstimate {
+    /// Bytes of one full-resolution RGB float frame or uncropped render.
+    pub full_resolution_bytes: usize,
+    /// Minimum working bytes for one fusion accumulator without diagnostics.
+    pub fusion_bytes: usize,
+}
+
+impl MemoryEstimate {
+    /// Estimate from the same dimensions and method parameters used by the accumulator.
+    /// # Errors
+    /// Returns an unsupported image or invalid parameter.
+    pub fn for_stack(
+        dimensions: [usize; 2],
+        count: usize,
+        settings: crate::config::JobSettings,
+    ) -> Result<Self, String> {
+        use crate::config::Method;
+        use crate::fusion::{ParfaitAccumulator, automatic_parameters, exposure};
+        let [width, height] = dimensions;
+        let area = crate::image_io::checked_pixel_count(width, height)?;
+        let (window, levels) = if settings.auto {
+            let automatic = automatic_parameters(width, height, count)?;
+            (
+                u16::try_from(automatic.kernel_size),
+                Ok(automatic.pyramid_levels),
+            )
+        } else {
+            (
+                u16::try_from(settings.kernel_size),
+                usize::try_from(settings.pyramid_levels),
+            )
+        };
+        let fusion_bytes = match settings.method {
+            Method::Parfait => {
+                ParfaitAccumulator::minimum_bytes(area, window.map_err(|error| error.to_string())?)
+            }
+            Method::ExposureFusion => {
+                exposure::minimum_bytes(dimensions, levels.map_err(|error| error.to_string())?)?
+            }
+        };
+        Ok(Self {
+            full_resolution_bytes: area.saturating_mul(size_of::<[f32; 3]>()),
+            fusion_bytes,
+        })
+    }
 }
 
 impl StackReview {

@@ -142,6 +142,14 @@ impl ParfaitAccumulator {
         )
     }
 
+    /// Minimum fusion bytes for the standard focus accumulator before diagnostics.
+    pub(crate) fn minimum_bytes(area: usize, kernel: u16) -> usize {
+        let window = kernel | 1;
+        let coefficients = window.saturating_add(parfait::Context::width(window));
+        area.saturating_mul(72)
+            .saturating_add(usize::from(coefficients).saturating_mul(8))
+    }
+
     /// Validate the normal stack first, keeping source inspection within its working budget.
     /// # Errors
     /// Returns an invalid shape, focus window, or insufficient fusion budget.

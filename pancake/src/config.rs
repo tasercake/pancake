@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use serde::{Deserialize, Serialize};
+
 mod order;
 mod paths;
 
@@ -15,7 +17,8 @@ pub(crate) const MAX_INPUT_COUNT: u32 = 4096;
 mod tests;
 
 /// The algorithm that combines an ordered series of input frames.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Method {
     /// Coherent focus evidence with whole-pixel RGB composition.
     #[default]
@@ -47,7 +50,8 @@ impl FromStr for Method {
 }
 
 /// Registration model selected by the user.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AlignmentMode {
     /// Leave frames unregistered.
     #[default]
@@ -81,7 +85,8 @@ impl FromStr for AlignmentMode {
 }
 
 /// Frame used when estimating registration transforms.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AlignmentReference {
     /// Register each frame to the first source.
     #[default]
@@ -124,7 +129,8 @@ impl std::fmt::Display for AlignmentReference {
 }
 
 /// Requested backend class, before runtime discovery.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DevicePreference {
     /// Choose a qualified device within the resource budget.
     #[default]
@@ -149,7 +155,8 @@ impl FromStr for DevicePreference {
 }
 
 /// Requested integer export precision for formats that support it.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BitDepth {
     /// Eight bits per channel.
     #[default]
@@ -174,7 +181,8 @@ impl FromStr for BitDepth {
 ///
 /// Image and working-memory limits are applied separately when dimensions and
 /// backend resources become known.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "Each boolean is an independent option shared by the two frontends"
@@ -331,6 +339,20 @@ pub struct JobConfig {
 }
 
 impl JobConfig {
+    /// Reopen completed-result metadata even when the originals are offline.
+    ///
+    /// Only the cache reader uses this to restore an immutable result. Requests
+    /// submitted to the engine still resolve and validate their input paths.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) const fn restored(inputs: Vec<PathBuf>, settings: JobSettings) -> Self {
+        Self {
+            inputs,
+            output: None,
+            replace_output: false,
+            settings,
+        }
+    }
+
     /// Validate options and resolve literal paths and glob inputs.
     ///
     /// A missing output destination requests an in-memory result.

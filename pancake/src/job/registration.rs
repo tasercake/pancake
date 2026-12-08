@@ -29,7 +29,7 @@ struct Evidence {
 pub(super) struct SourceMap {
     /// Common-canvas map retained for adjacent-step diagnostics.
     #[cfg(not(target_family = "wasm"))]
-    common: Affine,
+    pub(super) common: Affine,
     /// Reference-to-source map in the original raster's pixel coordinates.
     pub(super) original: Affine,
     /// Size of the original actually sampled by the warp.
@@ -44,6 +44,33 @@ pub(super) struct SourceMap {
 }
 
 impl SourceMap {
+    /// Restore a stored result's exact source map.
+    /// # Errors
+    /// Returns a nonfinite or invalid cached transform.
+    pub(super) fn from_cache(
+        frame: FrameReview,
+        #[cfg(not(target_family = "wasm"))] common: [[f32; 3]; 2],
+        #[cfg(not(target_family = "wasm"))] sequential: Option<[[f32; 3]; 2]>,
+    ) -> Result<Self, String> {
+        let original = Affine::from_matrix(frame.transform)?;
+        let _inverse = original.inverse()?;
+        Ok(Self {
+            #[cfg(not(target_family = "wasm"))]
+            common: Affine::from_matrix(common)?,
+            original,
+            #[cfg(not(target_family = "wasm"))]
+            sequential: sequential.map(Affine::from_matrix).transpose()?,
+            size: frame.size,
+            evidence: Evidence {
+                status: frame.status,
+                confidence: frame.confidence,
+                reference: frame.reference,
+                issue: frame.issue,
+            },
+            error: frame.error,
+        })
+    }
+
     /// Transfer the evidence for the map that was actually used.
     pub(super) fn report(&self) -> FrameReview {
         FrameReview {

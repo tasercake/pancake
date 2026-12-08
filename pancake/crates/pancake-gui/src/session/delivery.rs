@@ -466,16 +466,13 @@ fn present(session: &Session, window: &ComponentInstance) -> UiResult {
     }
     window.set_property(
         "delivery-has-depth",
-        (entry.stack.depth().is_some() && !queue.requires_image()).into(),
+        (entry.stack.has_depth() && !queue.requires_image()).into(),
     )?;
     window.set_property(
         "delivery-has-attribution",
         (entry.stack.source_inspection_bytes() > 0 && !queue.requires_image()).into(),
     )?;
-    window.set_property(
-        "delivery-has-profile",
-        entry.stack.image().icc_profile().is_some().into(),
-    )?;
+    window.set_property("delivery-has-profile", entry.stack.has_profile().into())?;
     window.set_property("delivery-revealable", false.into())?;
     Ok(())
 }
@@ -820,13 +817,12 @@ fn start(
     session.clear_effect();
     match plan.output {
         Output::Stack(index, artifact) => {
-            let stack = Arc::clone(
-                &session
-                    .results
-                    .get(index)
-                    .ok_or("Result is no longer available.")?
-                    .stack,
-            );
+            let stack = session
+                .results
+                .get(index)
+                .ok_or("Result is no longer available.")?
+                .stack
+                .load()?;
             let _worker = std::thread::Builder::new()
                 .name("pancake-export".into())
                 .spawn(move || {

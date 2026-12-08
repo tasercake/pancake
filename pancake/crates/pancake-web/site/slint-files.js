@@ -16,6 +16,9 @@ export function mountFiles(root, receive) {
     let nextId = 0;
     let recent = [];
     let preparedRecent;
+    let folderMode = "files";
+    let stackDatabase;
+    let stackWrites = Promise.resolve();
     const history = typeof window.showDirectoryPicker === "function"
         ? openFolderHistory().then(async (database) => {
             recent = await loadFolders(database);
@@ -63,7 +66,7 @@ export function mountFiles(root, receive) {
             : { type: "file-error", message: diagnostic(error) });
     }
 
-    async function importFiles(picked) {
+    async function importFiles(picked, type = "files") {
         if (picked.length > contract.import_limit) throw new Error("The selection has too many files.");
         const candidates = new Map();
         const known = [...records.values()];
@@ -96,7 +99,7 @@ export function mountFiles(root, receive) {
                 }
                 sources.push({ id: matched.id, name: file.name, path });
             }
-            accepted = receive({ type: "files", sources });
+            accepted = receive({ type, sources });
             return accepted;
         } finally {
             if (!accepted) for (const id of created) records.delete(id);
@@ -117,8 +120,9 @@ export function mountFiles(root, receive) {
         }
     }
 
-    async function openFolder(index) {
+    async function openFolder(index, mode = "files") {
         if (!window.showDirectoryPicker && index === null) {
+            folderMode = mode;
             document.getElementById("folder").click();
             return;
         }
@@ -130,16 +134,16 @@ export function mountFiles(root, receive) {
             if (index !== null && await handle.requestPermission({ mode: "read" }) !== "granted") {
                 throw new Error("Permission to read this folder was declined.");
             }
-            await acceptFolder(handle);
+            await acceptFolder(handle, mode);
         } catch (error) {
             fileError(error);
         }
     }
 
-    async function acceptFolder(handle) {
+    async function acceptFolder(handle, mode = "files") {
         const picked = await filesInFolders([handle], supported);
         if (!picked.length) throw new Error("The selected folder has no supported images.");
-        if (await importFiles(picked)) await rememberFolder(handle);
+        if (await importFiles(picked, mode) && mode === "files") await rememberFolder(handle);
     }
 
     // Permission needs the Export and continue gesture, before asynchronous delivery.
@@ -192,8 +196,13 @@ export function mountFiles(root, receive) {
 
     for (const id of ["files", "folder"]) {
         const input = document.getElementById(id);
-        input.addEventListener("cancel", () => receive({ type: "file-cancelled" }));
+        input.addEventListener("cancel", () => {
+            folderMode = "files";
+            receive({ type: "file-cancelled" });
+        });
         input.addEventListener("change", () => {
+            const mode = id === "folder" ? folderMode : "files";
+            folderMode = "files";
             let picked = plainFiles(input.files);
             input.value = "";
             if (!picked.length) {
@@ -213,7 +222,7 @@ export function mountFiles(root, receive) {
                     return;
                 }
             }
-            void importFiles(picked).catch(fileError);
+            void importFiles(picked, mode).catch(fileError);
         });
     }
 
@@ -288,9 +297,56 @@ export function mountFiles(root, receive) {
         }
     }
 
+    function stackStore() {
+        stackDatabase ??= new Promise((resolve, reject) => {
+            const request = indexedDB.open("pancake-stack-session", 1);
+            request.onupgradeneeded = () => request.result.createObjectStore("session");
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => resolve(request.result);
+        });
+        return stackDatabase;
+    }
+
+    async function restoreStackSession() {
+        try {
+            const database = await stackStore();
+            const saved = await new Promise((resolve, reject) => {
+                const request = database.transaction("session").objectStore("session").get("window");
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () => reject(request.error);
+            });
+            if (!saved) return;
+            for (const record of saved.files) {
+                records.set(record.id, record);
+                nextId = Math.max(nextId, record.id);
+            }
+            receive({ type: "stack-session", state: saved.state });
+        } catch (error) {
+            receive({ type: "error", message: "Could not restore the stack queue. " + diagnostic(error) });
+        }
+    }
+
+    function storeStackSession(state, ids, write) {
+        const files = ids.map(id => records.get(id)).filter(Boolean)
+            .map(({ id, file, sample }) => ({ id, file, sample }));
+        stackWrites = stackWrites.then(async () => {
+            const database = await stackStore();
+            await new Promise((resolve, reject) => {
+                const transaction = database.transaction("session", "readwrite");
+                transaction.oncomplete = resolve;
+                transaction.onabort = () => reject(transaction.error);
+                transaction.objectStore("session").put({ state, files }, "window");
+            });
+            receive({ type: "stack-session-saved", write });
+        }).catch(error => {
+            receive({ type: "error", message: "Could not save the stack queue. " + diagnostic(error) });
+        });
+    }
+
     return {
         openFiles, openFolder, prepareRecent, forgetPrepared, openPreparedFolder,
         samples, clearHistory, file, chooseDestination, protectSources, retain,
         protectRetouchSource, clearRetouchSources: () => retouchSources.clear(),
+        restoreStackSession, storeStackSession, optionalFile: id => records.get(id)?.file ?? null,
     };
 }

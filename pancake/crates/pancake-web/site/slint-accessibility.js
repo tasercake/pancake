@@ -26,6 +26,19 @@ export function mountAccessibility(root, perform, key) {
                 }
             });
         }
+        if (node.role === "tab") {
+            element.addEventListener("keydown", event => {
+                const tabs = [...(element.closest('[role="tablist"]')?.querySelectorAll('[role="tab"]:enabled') ?? [])];
+                const index = tabs.indexOf(element);
+                if (index < 0 || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                const next = event.key === "Home" ? tabs[0] : event.key === "End" ? tabs.at(-1)
+                    : tabs[(index + tabs.length + (event.key === "ArrowRight" ? 1 : -1)) % tabs.length];
+                event.preventDefault();
+                event.stopPropagation();
+                next?.focus({ preventScroll: true });
+                next?.click();
+            });
+        }
         if (tag === "input" && element.type === "text") {
             element.addEventListener("keydown", (event) => {
                 if (event.key !== "Enter") return;
@@ -77,6 +90,7 @@ export function mountAccessibility(root, perform, key) {
         }
         if (node.role === "button") attribute(element, "aria-pressed", node.checked);
         if (node.role === "radio") attribute(element, "aria-checked", node.checked);
+        if (node.role === "tab") attribute(element, "aria-selected", node.selected);
         if (node.role === "combobox") attribute(element, "aria-valuetext", node.value);
         if (element.matches("button, input")) {
             element.disabled = !node.enabled;

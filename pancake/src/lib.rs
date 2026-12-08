@@ -313,6 +313,7 @@ pub mod fusion;
 pub mod image_io;
 pub mod job;
 pub mod preview;
+pub mod project;
 pub mod registration;
 pub mod result_export;
 pub mod result_view;

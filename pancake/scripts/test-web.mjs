@@ -17,6 +17,80 @@ const contentTypes = {
     ".wasm": "application/wasm", ".png": "image/png", ".ttf": "font/ttf", ".json": "application/json",
 };
 
+test("project queue restores two bracket tabs and their full-resolution renders", { timeout: 60_000 }, async (t) => {
+    const picker = `
+        window.showDirectoryPicker = async () => {
+            const folder = (name, children) => ({ name, kind: "directory", async *values() { yield* children; } });
+            const bracket = name => folder(name, ["focus-near.png", "focus-far.png"].map(filename => ({
+                name: filename, kind: "file",
+                getFile: async () => new File([await (await fetch("/examples/" + filename)).blob()], filename),
+            })));
+            return folder("Specimens", [bracket("Fern"), bracket("Moss")]);
+        };
+    `;
+    const { evaluate, page, tools } = await openBrowser(t, picker, softwareWebGpu);
+    const controls = `
+        window.projectControl = name => document.querySelector('[data-slint-id="' + name + '"]');
+        window.pressProject = async name => {
+            await until(() => projectControl(name) && !projectControl(name).disabled);
+            projectControl(name).click();
+        };
+        window.queueStatuses = () => [...document.querySelectorAll('[data-slint-id^="queue.status."]')]
+            .map(node => node.textContent.trim());
+        window.savedQueue = () => projectControl("queue.save_status")?.textContent.includes("Saved on this device");
+    `;
+    await page("Page.addScriptToEvaluateOnNewDocument", { source: controls });
+    await evaluate(controls);
+    await evaluate(`
+        (async () => {
+            await pressProject("project.import_brackets");
+            await until(() => document.querySelectorAll('[data-slint-id^="project.tab."]').length === 2);
+            await pressProject("queue.open");
+            await pressProject("queue.add_all");
+            await until(() => queueStatuses().length === 2 && savedQueue());
+            await pressProject("project.close");
+            await until(() => projectControl("queue.close_warning"));
+            await pressProject("dialog.cancel");
+            await until(() => queueStatuses().length === 2);
+        })()
+    `);
+    const reload = async () => {
+        const loaded = tools.event("Page.loadEventFired");
+        const acceptReload = message => {
+            if (message?.method === "Page.javascriptDialogOpening" && message.params.type === "beforeunload") {
+                void page("Page.handleJavaScriptDialog", { accept: true });
+            }
+        };
+        tools.listeners.add(acceptReload);
+        try {
+            await page("Page.reload");
+            await loaded;
+        } finally {
+            tools.listeners.delete(acceptReload);
+        }
+        await evaluate('until(() => !id("workspace").inert)');
+    };
+    await reload();
+    assert.deepEqual(await evaluate(`
+        (async () => {
+            await pressProject("queue.open");
+            await until(() => queueStatuses().length === 2);
+            const before = queueStatuses();
+            await pressProject("queue.run");
+            await until(() => queueStatuses().every(status => status === "Ready to review") && savedQueue());
+            return [before, queueStatuses()];
+        })()
+    `), [["Waiting", "Waiting"], ["Ready to review", "Ready to review"]]);
+    await reload();
+    assert.equal(await evaluate(`
+        (async () => {
+            await pressProject("project.tab.1");
+            await until(() => Boolean(projectControl("viewer.fit") && !projectControl("viewer.fit").disabled));
+            return document.querySelectorAll('[data-slint-id^="project.tab."]').length;
+        })()
+    `), 2);
+});
+
 class DevTools {
     constructor(browser) {
         this.browser = browser;
@@ -837,7 +911,7 @@ test("File opens an anchored menu that closes with File, an outside click, or Es
     assert.deepEqual(await bounds("viewer"), viewer);
 
     await open();
-    for (let i = 0; i < 4; i++) await pressKey(page, "ArrowDown", "ArrowDown", 40);
+    for (let i = 0; i < 5; i++) await pressKey(page, "ArrowDown", "ArrowDown", 40);
     await pressKey(page, "ArrowRight", "ArrowRight", 39);
     await evaluate('until(() => control("recent.empty")?.disabled)');
     await pressKey(page, "Escape", "Escape", 27);

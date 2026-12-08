@@ -310,6 +310,8 @@ pub struct Document {
     depth: Option<Arc<crate::result_view::DepthMap>>,
     /// Optional linked originals and existing project assets.
     captures: Option<Arc<CaptureCatalog>>,
+    /// Ordered stack recipe and named original render variants.
+    stack_project: Option<Arc<crate::project::Project>>,
     /// Identifies catalog changes independently of the paint history.
     capture_version: usize,
     /// Immutable assets, with the original stack at zero.
@@ -354,6 +356,7 @@ impl Document {
             crop,
             depth: None,
             captures: None,
+            stack_project: None,
             capture_version: 0,
             asset_bytes: size_of_val(image.samples()),
             assets: vec![Asset {
@@ -376,6 +379,21 @@ impl Document {
     #[must_use]
     pub const fn crop(&self) -> Bounds {
         self.crop
+    }
+
+    /// Re-runnable bracket recorded by the workspace that created the editor.
+    #[must_use]
+    pub fn stack_project(&self) -> Option<&crate::project::Project> {
+        self.stack_project.as_deref()
+    }
+
+    /// Attach the stack recipe before saving or editing a retained result.
+    /// # Errors
+    /// Returns an invalid or oversized recipe document.
+    pub fn set_stack_project(&mut self, project: crate::project::Project) -> Result<(), String> {
+        let _checked = project.encode()?;
+        self.stack_project = Some(Arc::new(project));
+        Ok(())
     }
 
     /// Attach the original result's recorded depth, which never changes with edits.
@@ -704,6 +722,7 @@ impl Document {
             crop: self.crop,
             depth: self.depth.clone(),
             captures: self.captures.clone(),
+            stack_project: self.stack_project.clone(),
             capture_version: self.capture_version,
             assets: self.assets.clone(),
             asset_bytes: self.asset_bytes,

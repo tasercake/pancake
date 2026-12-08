@@ -49,7 +49,9 @@ pub(super) struct Retouch {
     /// Selected worker document key.
     active: Option<u32>,
     /// Standalone workfile available after leaving Retouch.
-    standalone: bool,
+    standalone: Option<u32>,
+    /// Standalone workfile being decoded for this tab.
+    opening: Option<u32>,
     /// Unsaved document revisions reported by the worker.
     dirty: BTreeSet<u32>,
     /// Published immutable state of every editor still retained by the worker.
@@ -69,6 +71,16 @@ impl Retouch {
     /// Include edits in the browser's explicit discard confirmation.
     pub(super) fn dirty(&self) -> bool {
         !(self.dirty.is_empty() && self.unbacked.is_empty())
+    }
+
+    /// Route completion and errors to the tab that owns the file dialog.
+    pub(super) const fn expect_open(&mut self, document: u32) {
+        self.opening = Some(document);
+    }
+
+    /// Worker editor handles that belong to this tab.
+    pub(super) fn document_ids(&self) -> Vec<u32> {
+        self.snapshots.keys().copied().collect()
     }
 
     /// Whether this editor lost its last recorded workfile to replacement.
@@ -174,7 +186,8 @@ impl Retouch {
         self.snapshots.clear();
         self.workfiles.clear();
         self.unbacked.clear();
-        self.standalone = false;
+        self.standalone = None;
+        self.opening = None;
         window.set_property("retouch-active", false.into())?;
         window.set_property("retouch-ready", false.into())?;
         Ok(())
@@ -189,15 +202,16 @@ impl Retouch {
         window: &ComponentInstance,
         host: &js_sys::Function,
         result: u32,
+        project: Option<&pancake::project::Project>,
     ) -> UiResult {
         self.active = Some(result);
-        self.standalone = false;
+        self.standalone = None;
         window.set_property("retouch-active", true.into())?;
         window.set_property("retouch-ready", false.into())?;
         window.set_property("inspecting-source", false.into())?;
         send(
             host,
-            &json!({ "type": "retouch-start", "document": result, "result": result, "viewport": viewport(window)? }),
+            &json!({ "type": "retouch-start", "document": result, "result": result, "viewport": viewport(window)?, "project": project }),
         )
     }
 
@@ -249,6 +263,9 @@ enum Reply {
         /// Original filename of a standalone workfile.
         #[serde(default, rename = "projectName")]
         project_name: Option<String>,
+        /// Saved bracket when opening a workfile created from an ordinary stack.
+        #[serde(default, rename = "stackProject")]
+        stack_project: Option<String>,
         /// Full save point echoed by successful project exports.
         #[serde(rename = "savePoint")]
         save_point: Vec<u32>,
@@ -322,6 +339,7 @@ pub(super) fn receive(
             dirty,
             revision,
             project_name,
+            stack_project,
             save_point,
             has_selection,
             output_bounds,
@@ -349,7 +367,8 @@ pub(super) fn receive(
                 let _before = session.retouch.dirty.remove(&document);
             }
             if opening {
-                session.retouch.standalone = true;
+                session.retouch.standalone = Some(document);
+                session.retouch.opening = None;
                 if session.retouch.workfiles.remove(&document).is_some() {
                     session.retain_delivery_receipts()?;
                 }
@@ -359,6 +378,9 @@ pub(super) fn receive(
                 session.retouch.active = Some(document);
                 window.set_property("retouch-ready", false.into())?;
                 window.set_property("retouch-active", true.into())?;
+                if let Some(recipe) = stack_project {
+                    super::projects::adopt_edit_recipe(session, window, &recipe)?;
+                }
             }
             if session.retouch.active == Some(document) {
                 window.set_property("retouch-busy", false.into())?;
@@ -385,7 +407,8 @@ pub(super) fn receive(
         }
         Reply::Error { document, message } | Reply::Status { document, message } => {
             if session.retouch.active == Some(document)
-                || (document == PROJECT && value::<bool>(window, "retouch-busy")?)
+                || ((document == PROJECT || session.retouch.opening == Some(document))
+                    && value::<bool>(window, "retouch-busy")?)
             {
                 window.set_property("retouch-busy", false.into())?;
                 let label = if failure && !value::<bool>(window, "retouch-active")? {
@@ -419,12 +442,15 @@ pub(super) fn toggle(session: &mut Session, window: &ComponentInstance, _: &[Val
         session.retouch.active = None;
         window.set_property("retouch-active", false.into())?;
         window.set_property("retouch-busy", false.into())?;
-    } else if session.retouch.standalone {
-        session.retouch.active = Some(PROJECT);
+    } else if let Some(document) = session.retouch.standalone {
+        session.retouch.active = Some(document);
         window.set_property("retouch-active", true.into())?;
         session.retouch.resize(window, &session.host)?;
     } else if let Some(result) = session.jobs.retained_id(window)? {
-        session.retouch.start(window, &session.host, result)?;
+        let recipe = super::projects::edit_recipe(session, result);
+        session
+            .retouch
+            .start(window, &session.host, result, recipe.as_ref())?;
     } else {
         window.set_property("retouch-active", true.into())?;
         window.set_property("retouch-ready", false.into())?;
@@ -512,8 +538,9 @@ pub(super) fn file(session: &mut Session, window: &ComponentInstance, args: &[Va
         .ok_or("Invalid file action.")?;
     match operation.as_str() {
         "recover" | "open" => {
-            if session.retouch.dirty.contains(&PROJECT)
-                || session.retouch.unbacked.contains(&PROJECT)
+            if operation == "recover"
+                && (session.retouch.dirty.contains(&PROJECT)
+                    || session.retouch.unbacked.contains(&PROJECT))
             {
                 return Err("Save the open Retouch project before replacing it.".into());
             }

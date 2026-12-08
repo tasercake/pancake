@@ -31,7 +31,8 @@ pub use portable::prepare_wgpu_runtime;
 const PROBE_BUDGET_BYTES: usize = 44;
 
 /// Numerical execution class recorded after a successful job.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Backend {
     /// Native CPU runtime.
     Cpu,

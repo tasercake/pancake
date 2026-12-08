@@ -1,5 +1,6 @@
 //! Headless Pancake argument parsing and job execution.
 
+mod projects;
 mod retouch;
 
 use std::fmt;
@@ -22,7 +23,7 @@ use delivery::DiagnosticOutput;
 #[command(
     version,
     name = "pancake-cli",
-    after_help = "To stack two images, run\n  pancake-cli --input near.tif far.tif --output stacked.tif\nFor saved stacks, see pancake-cli retouch --help.",
+    after_help = "To stack two images, run\n  pancake-cli --input near.tif far.tif --output stacked.tif\nFor stack recipes and batch jobs, see pancake-cli project --help.\nFor saved edits, see pancake-cli retouch --help.",
     group(ArgGroup::new("diagnostic_outputs")
         .args(["depth_output", "wiggle_output", "source_attribution_output"])
         .multiple(true))
@@ -291,6 +292,12 @@ fn report(stream: &mut impl Write, args: fmt::Arguments<'_>, status: ExitCode) -
 
 /// Parse public arguments and execute the shared complete stack.
 fn main() -> ExitCode {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == "project")
+    {
+        return projects::main();
+    }
     let mut argv = std::env::args_os();
     if let Some(program) = argv.next()
         && argv.next().is_some_and(|argument| argument == "retouch")
