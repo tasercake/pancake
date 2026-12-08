@@ -84,6 +84,12 @@ jobs:
           sha: ${{ inputs.candidate_sha }}
       - name: Build and link every target without running Windows tests
         run: cargo test --locked --workspace --all-targets --all-features --target x86_64-pc-windows-msvc --no-run
+      - name: Verify Windows export encoders and publication
+        run: cargo test --locked --all-features --test cpu_result_export --test cpu_retouch_delivery --target x86_64-pc-windows-msvc -- --test-threads=1
+      - name: Verify Windows delivery decisions
+        run: cargo test --locked --package pancake-gui --all-features --target x86_64-pc-windows-msvc session::delivery::tests -- --test-threads=1
+      - name: Verify Windows workspace export and Retouch continuation
+        run: cargo test --locked --package pancake-gui --all-features --target x86_64-pc-windows-msvc filmstrip_shows_native_previews_with_stackroom_hover_timing -- --test-threads=1
 
   macos-native-build:
     if: inputs.gate == 'platform' || inputs.gate == 'release' || inputs.gate == 'all'
