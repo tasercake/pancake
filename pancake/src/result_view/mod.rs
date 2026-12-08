@@ -119,33 +119,47 @@ impl DepthMap {
     /// # Errors
     /// Returns a crop outside the canvas, an invalid raster size or an allocation error.
     pub fn preview_at(&self, crop: Bounds, size: [usize; 2]) -> Result<Vec<[u8; 4]>, String> {
-        self.check_crop(crop)?;
-        if size.contains(&0) || size[0] > crop.width() || size[1] > crop.height() {
-            return Err("Depth preview resolution exceeds the result crop or is empty.".into());
-        }
+        let samples = self.samples_at(crop, size)?;
         let mut pixels = Vec::new();
         pixels
             .try_reserve_exact(size[0].saturating_mul(size[1]))
             .map_err(|error| error.to_string())?;
-        for y in 0..size[1] {
+        for sample in samples {
+            let gray = byte(1.0 - sample?);
+            pixels.push([gray, gray, gray, 255]);
+        }
+        Ok(pixels)
+    }
+
+    /// Sample the retained depth over the crop without display quantization.
+    /// # Errors
+    /// Returns invalid geometry or a missing coordinate when sampled.
+    pub(crate) fn samples_at(
+        &self,
+        crop: Bounds,
+        size: [usize; 2],
+    ) -> Result<impl Iterator<Item = Result<f32, String>> + '_, String> {
+        self.check_crop(crop)?;
+        if size.contains(&0) || size[0] > crop.width() || size[1] > crop.height() {
+            return Err("Depth preview resolution exceeds the result crop or is empty.".into());
+        }
+        Ok((0..size[1]).flat_map(move |y| {
             let sy = sample_axis(y, size[1], crop.height());
             let dy = scale_axis(
                 crop.y().saturating_add(sy),
                 self.canvas.height(),
                 self.size[1],
             );
-            for x in 0..size[0] {
+            (0..size[0]).map(move |x| {
                 let sx = sample_axis(x, size[0], crop.width());
                 let dx = scale_axis(
                     crop.x().saturating_add(sx),
                     self.canvas.width(),
                     self.size[0],
                 );
-                let gray = byte(1.0 - self.sample(dx, dy)?);
-                pixels.push([gray, gray, gray, 255]);
-            }
-        }
-        Ok(pixels)
+                self.sample(dx, dy)
+            })
+        }))
     }
 
     /// Reject a crop outside the original registered canvas.
