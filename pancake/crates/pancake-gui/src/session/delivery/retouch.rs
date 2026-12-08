@@ -14,6 +14,8 @@ use super::{Output, Session, close_sheet, contract, refresh_receipts, show_recip
 pub(super) struct Draft {
     /// Document fixed at the start of the sheet.
     pub(super) document: usize,
+    /// Exact committed revision frozen by the sheet.
+    revision: usize,
     /// Continue an original leave request after the project actually saves.
     pub(super) continue_transition: bool,
 }
@@ -40,15 +42,7 @@ pub(in crate::session) fn open(
     if !value::<bool>(window, "retouch-ready")? {
         return Err("Wait for the Retouch document to finish opening.".into());
     }
-    present(
-        session,
-        window,
-        Draft {
-            document,
-            continue_transition: false,
-        },
-        kind,
-    )
+    begin(session, window, document, kind, false)
 }
 
 /// Keep the leave request while opening an editable project destination.
@@ -60,23 +54,30 @@ pub(in crate::session) fn before_leave(
 ) -> UiResult {
     let document = super::super::retouch::focus_unsaved(session, window)?;
     super::set_prompt(window, "")?;
-    present(
-        session,
-        window,
-        Draft {
-            document,
-            continue_transition: true,
-        },
-        7_i32,
-    )
+    begin(session, window, document, 7_i32, true)
 }
 
 /// Populate the same delivery sheet from a frozen editor identity.
 /// # Errors
 /// Returns an unavailable result label or a workspace binding error.
-fn present(session: &mut Session, window: &ComponentInstance, draft: Draft, kind: i32) -> UiResult {
-    let result = session.results.get(draft.document);
-    let (title, stem, summary, source_folder) = if let Some(result) = result {
+fn begin(
+    session: &mut Session,
+    window: &ComponentInstance,
+    document: usize,
+    kind: i32,
+    continue_transition: bool,
+) -> UiResult {
+    let revision = session
+        .retouch
+        .revision(document)
+        .ok_or("Wait for the edited revision to finish loading.")?;
+    let draft = Draft {
+        document,
+        revision: revision.index,
+        continue_transition,
+    };
+    let result = session.results.get(document);
+    let (label, stem, source_folder) = if let Some(result) = result {
         let method = &contract::load()?
             .method(result.stack.settings().method)?
             .label;
@@ -85,36 +86,30 @@ fn present(session: &mut Session, window: &ComponentInstance, draft: Draft, kind
             .sources()
             .first()
             .ok_or("The result has no original sources.")?;
-        let crop = result.stack.crop();
         (
-            format!(
-                "{} · Retouch",
-                delivery::result_label(method, draft.document)
-            ),
+            delivery::result_label(method, document),
             format!(
                 "{}-retouched",
-                delivery::suggest_stem(source, method, draft.document)
+                delivery::suggest_stem(source, method, document)
             ),
-            format!("{} × {} · Edited revision", crop.width(), crop.height()),
             source.parent(),
         )
-    } else {
-        let [width, height] = [
-            value::<i32>(window, "retouch-width")?,
-            value::<i32>(window, "retouch-height")?,
-        ];
-        let detail = if width > 0_i32 && height > 0_i32 {
-            format!("{width} × {height} · Edited revision")
-        } else {
-            "Edited revision".into()
-        };
+    } else if let Some((workfile, name)) = revision
+        .workfile
+        .as_deref()
+        .and_then(|path| path.file_stem().map(|name| (path, name)))
+    {
         (
-            "Retouch project".into(),
-            "pancake-retouched".into(),
-            detail,
-            None,
+            name.to_string_lossy().into_owned(),
+            delivery::suggest_stem(workfile, "retouched", draft.revision),
+            workfile.parent(),
         )
+    } else {
+        ("Retouch project".into(), "pancake-retouched".into(), None)
     };
+    let [width, height] = revision.size;
+    let title = format!("{label} · Revision {}", draft.revision);
+    let summary = format!("{width} × {height} · Edited revision");
     session.delivery.folder = session
         .delivery
         .defaults
@@ -146,7 +141,7 @@ fn present(session: &mut Session, window: &ComponentInstance, draft: Draft, kind
             .is_some_and(|result| result.stack.image().icc_profile().is_some())
             .into(),
     )?;
-    window.set_property("delivery-revealable", latest(session).is_some().into())?;
+    window.set_property("delivery-revealable", false.into())?;
     show_sheet(session, window)
 }
 
@@ -165,7 +160,10 @@ pub(super) fn resolve(
     if draft.continue_transition && !matches!(artifact, Artifact::Project { .. }) {
         return Err("Save the editable Retouch project before continuing.".into());
     }
-    Ok((Output::Retouch(draft.document, artifact), file_name))
+    Ok((
+        Output::Retouch(draft.document, draft.revision, artifact),
+        file_name,
+    ))
 }
 
 /// Commit the receipt and only advance a leave request after an editable project saves.

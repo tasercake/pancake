@@ -81,7 +81,14 @@ enum Work {
     /// Import or publish an explicitly chosen file.
     File(Operation, PathBuf),
     /// Encode and publish a document through the native delivery sheet.
-    Deliver(Artifact, Publication),
+    Deliver {
+        /// Typed file selected in the current sheet.
+        artifact: Artifact,
+        /// Committed image revision captured by the export draft.
+        revision: usize,
+        /// Progress and atomic publication owned by the desktop delivery flow.
+        publication: Publication,
+    },
     /// Restore the last published workspace checkpoint.
     Recover,
     /// Rerender for the current viewport.
@@ -148,6 +155,19 @@ struct Patch {
     has_mask: bool,
     /// Paths held by this edited document.
     original_paths: Arc<[PathBuf]>,
+    /// Committed revision displayed alongside its project identity.
+    revision: Revision,
+}
+
+/// Worker-owned identity of the editable revision shown in the workspace.
+#[derive(Debug)]
+pub(super) struct Revision {
+    /// Chosen project path, if the document came from a named workfile.
+    pub(super) workfile: Option<Arc<Path>>,
+    /// Committed head shown in the Retouch editor.
+    pub(super) index: usize,
+    /// Pixel dimensions of the revision's output crop.
+    pub(super) size: [usize; 2],
 }
 
 /// Association between a worker result and the opening gesture that requested it.
@@ -174,6 +194,8 @@ struct Project {
     fingerprints: BTreeMap<usize, [u8; 32]>,
     /// Project directory for locating siblings safely by basename.
     folder: Option<PathBuf>,
+    /// Source workfile or most recent editable project save.
+    workfile: Option<Arc<Path>>,
     /// Paths protected against aliasing by an export destination.
     original_paths: Arc<[PathBuf]>,
     /// Latest logical crash checkpoint.
@@ -196,6 +218,7 @@ impl Project {
             linked: BTreeMap::new(),
             fingerprints: BTreeMap::new(),
             folder: None,
+            workfile: None,
             journal: None,
         }
     }
@@ -223,6 +246,7 @@ impl Project {
         let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
         let document = Document::read_project(file)?;
         let mut project = Self::new(document, None);
+        project.workfile = Some(path.into());
         if let Some(folder) = path.parent() {
             project.folder = Some(folder.to_path_buf());
             project.original_paths = project
@@ -476,7 +500,7 @@ impl Project {
                 Ok(true)
             }
             Work::View => Ok(true),
-            Work::Start(_) | Work::Clear | Work::Recover | Work::Deliver(..) => {
+            Work::Start(_) | Work::Clear | Work::Recover | Work::Deliver { .. } => {
                 Err("Invalid editor command order.".into())
             }
         }
@@ -601,6 +625,8 @@ pub(super) struct Jobs {
     has_mask: bool,
     /// Originals protected while any document that refers to them is retained.
     original_paths: BTreeMap<usize, Arc<[PathBuf]>>,
+    /// Committed identities retained even after a document leaves the viewport.
+    revisions: BTreeMap<usize, Revision>,
 }
 
 impl Jobs {
@@ -635,6 +661,7 @@ impl Jobs {
             dirty: BTreeSet::new(),
             has_mask: false,
             original_paths: BTreeMap::new(),
+            revisions: BTreeMap::new(),
         })
     }
 
@@ -684,6 +711,7 @@ impl Jobs {
         self.dirty.clear();
         self.has_mask = false;
         self.original_paths.clear();
+        self.revisions.clear();
         self.standalone = false;
         self.send.send(Request {
             document: PROJECT,
@@ -782,6 +810,7 @@ impl Jobs {
         &self,
         window: &ComponentInstance,
         document: usize,
+        revision: usize,
         artifact: Artifact,
         publication: Publication,
     ) -> UiResult {
@@ -790,9 +819,18 @@ impl Jobs {
             viewport: viewport(window)?,
             detail: view::detail(window)?,
             compare: value(window, "retouch-split")?,
-            work: Work::Deliver(artifact, publication),
+            work: Work::Deliver {
+                artifact,
+                revision,
+                publication,
+            },
         })?;
         Ok(())
+    }
+
+    /// Read the identity tied to a worker-confirmed committed revision.
+    pub(super) fn revision(&self, document: usize) -> Option<&Revision> {
+        self.revisions.get(&document)
     }
 
     /// Latest availability reported by the editor that owns the mask.
@@ -917,12 +955,19 @@ fn apply(
             project.saved = [usize::MAX; 4];
             let _prior = projects.insert(request.document, project);
         }
-        Work::Deliver(artifact, delivery) => {
+        Work::Deliver {
+            artifact,
+            revision,
+            publication: delivery,
+        } => {
             let outcome = projects
                 .get_mut(&request.document)
                 .ok_or_else(|| "Open a Retouch document first.".to_owned())
                 .and_then(|project| {
                     delivery.check_cancelled()?;
+                    if project.editor.document().revision() != revision {
+                        return Err("The Retouch revision changed. Reopen the export sheet.".into());
+                    }
                     if let Artifact::Project { portable } = artifact {
                         project.save_captures(portable)?;
                     }
@@ -935,8 +980,11 @@ fn apply(
                             progress,
                         )
                     })?;
-                    if matches!(artifact, Artifact::Project { .. }) {
+                    if let Artifact::Project { portable } = artifact {
                         project.saved = project.editor.document().save_point();
+                        if !portable {
+                            project.workfile = Some(path.as_path().into());
+                        }
                     }
                     Ok(path)
                 });
@@ -982,10 +1030,17 @@ fn apply(
     } else {
         None
     };
+    let document = project.editor.document();
+    let crop = document.crop();
     Ok(Patch {
         state: project.editor.state(),
         picture,
-        dirty: project.editor.document().save_point() != project.saved,
+        dirty: document.save_point() != project.saved,
+        revision: Revision {
+            workfile: project.workfile.clone(),
+            index: document.revision(),
+            size: [crop.width(), crop.height()],
+        },
         has_mask: project.editor.has_export_mask(),
         original_paths: Arc::clone(&project.original_paths),
         recovery_error,
@@ -1027,6 +1082,7 @@ pub(super) fn receive(session: &mut Session, window: &ComponentInstance, _: &[Va
         let show_open = opening && value::<bool>(window, "retouch-active")?;
         match outcome {
             Ok(patch) => {
+                let _previous_revision = session.retouch.revisions.insert(key, patch.revision);
                 let _previous_paths = session
                     .retouch
                     .original_paths

@@ -768,7 +768,10 @@ fn exercise_delivery(
     let Value::Model(results) = workspace.get_property("results")? else {
         return Err("Missing result collection.".into());
     };
-    if results.row_count() != 0 || !profile.path().join("second.tif").is_file() {
+    if results.row_count() != 0
+        || !profile.path().join("second.tif").is_file()
+        || workspace.get_property("stack-status")? != Value::String("".into())
+    {
         return Err("New must complete only after the last confirmed export.".into());
     }
     workspace.hide()?;
@@ -811,6 +814,13 @@ fn exercise_retouch_export_routes(
     if workspace.get_property("delivery-scope")? != Value::String("retouch".into()) {
         return Err("Current export should address the active edited revision.".into());
     }
+    if workspace.get_property("delivery-title")?
+        != Value::String("Parfait · 02 · Revision 1".into())
+    {
+        return Err(
+            "The edited export needs its original stack identity and exact revision.".into(),
+        );
+    }
     write_photo(workspace, "retouched")?;
     until(receive, || {
         Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
@@ -822,6 +832,7 @@ fn exercise_retouch_export_routes(
         .saturating_add(64_usize);
     if photo.sample_encoding() != pancake::image_io::SampleEncoding::U16
         || pixels.get(edited) == pixels.first()
+        || workspace.get_property("delivery-revealable")? != Value::Bool(true)
     {
         return Err(
             "The Retouch TIFF should contain the edited pixels at the selected precision.".into(),
@@ -834,6 +845,9 @@ fn exercise_retouch_export_routes(
         (6_i32, "selection", "selection.png"),
     ] {
         drop(workspace.invoke("delivery-open-retouch", &[kind.into()])?);
+        if workspace.get_property("delivery-revealable")? != Value::Bool(false) {
+            return Err("A fresh sheet should not offer to reveal a hidden receipt.".into());
+        }
         write_retouch_output(workspace, kind, stem)?;
         until(receive, || {
             Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))

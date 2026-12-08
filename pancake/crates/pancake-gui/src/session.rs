@@ -1486,6 +1486,7 @@ fn apply_transition(
     session.delivery.clear_documents();
     session.retouch.clear(window)?;
     session.clear_live_view(window)?;
+    view::text(window, "stack-status", "")?;
     session.previews.clear();
     session.retained_bytes = 0;
     session.clear_effect();

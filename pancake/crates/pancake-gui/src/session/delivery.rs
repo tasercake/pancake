@@ -222,7 +222,7 @@ enum Output {
     /// Immutable result pixels or diagnostics.
     Stack(usize, Artifact),
     /// Retouch document owned by its editing worker.
-    Retouch(usize, RetouchArtifact),
+    Retouch(usize, usize, RetouchArtifact),
 }
 
 impl Output {
@@ -231,6 +231,7 @@ impl Output {
         match self {
             Self::Stack(_, artifact) => PhotoRecipe::from_artifact(artifact),
             Self::Retouch(
+                _,
                 _,
                 RetouchArtifact::Image {
                     format,
@@ -470,10 +471,7 @@ fn present(session: &Session, window: &ComponentInstance) -> UiResult {
         "delivery-has-profile",
         entry.stack.image().icc_profile().is_some().into(),
     )?;
-    window.set_property(
-        "delivery-revealable",
-        entry.receipts.latest().is_some().into(),
-    )?;
+    window.set_property("delivery-revealable", false.into())?;
     Ok(())
 }
 
@@ -692,6 +690,7 @@ pub(super) fn save(session: &mut Session, window: &ComponentInstance, args: &[Va
     if session.delivery.writing() || session.file_panel.is_some() {
         return Ok(());
     }
+    window.set_property("delivery-revealable", false.into())?;
     match save_impl(session, window, args) {
         Ok(()) => Ok(()),
         Err(error) => fail(window, &error.to_string()),
@@ -827,10 +826,10 @@ fn start(
                     publication.finish(outcome);
                 })?;
         }
-        Output::Retouch(document, artifact) => {
+        Output::Retouch(document, revision, artifact) => {
             session
                 .retouch
-                .deliver(window, document, artifact, publication)?;
+                .deliver(window, document, revision, artifact, publication)?;
         }
     }
     session.delivery.work = Some(Work {
@@ -1031,7 +1030,7 @@ fn complete(
         Output::Stack(index, artifact) => {
             complete_stack(session, window, index, artifact, written.path)
         }
-        Output::Retouch(document, artifact) => {
+        Output::Retouch(document, _, artifact) => {
             retouch::complete(session, window, document, artifact, written.path)
         }
     }
@@ -1153,6 +1152,9 @@ pub(super) fn close_sheet(session: &mut Session, window: &ComponentInstance) -> 
 /// # Errors
 /// Returns a dynamic binding error.
 pub(super) fn reveal(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
+    if !view::value::<bool>(window, "delivery-revealable")? {
+        return Ok(());
+    }
     let output = session
         .delivery
         .queue
