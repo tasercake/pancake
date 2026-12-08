@@ -41,6 +41,58 @@ fn crop_and_warp_preserve_rgb_coordinates(device: &cubecl::Device) -> Result<(),
     if symmetric_crop(25, 23, &[horizontal])? != Bounds::new(3, 1, 19, 21)? {
         return Err("a stationary axis lost its interpolation margin".to_owned());
     }
+    cubic_respects_original_support(device)?;
+    reduction_rejects_above_nyquist_texture(device)?;
+    Ok(())
+}
+
+/// Curvature is reconstructed while unsupported centers and HDR edges stay safe.
+/// # Errors
+/// Returns a warp error or a violation of the support and ringing contracts.
+fn cubic_respects_original_support(device: &cubecl::Device) -> Result<(), String> {
+    let pixels = (0_u8..3)
+        .flat_map(|_| {
+            (0_u8..7).map(|x| {
+                let x = f32::from(x);
+                [x * x, if x < 3.0 { -2.0 } else { 8.0 }, 4.5]
+            })
+        })
+        .flatten()
+        .collect::<Vec<_>>();
+    let frame = Frame::new(7, 3, &pixels)?;
+    let shift = Affine::from_matrix([[1.0, 0.0, -0.5], [0.0, 1.0, 0.0]])?;
+    let result = warp(device, frame, shift, Bounds::new(0, 1, 8, 1)?, 1_048_576)?;
+    let (rgb, _) = result.as_chunks::<3>();
+    let exact = rgb.first() == Some(&[0.0; 3])
+        && rgb.last() == Some(&[0.0; 3])
+        && rgb.get(3).is_some_and(|pixel| (pixel[0] - 6.25).abs() < 0.0001);
+    if !exact
+        || !rgb.iter().skip(1).take(6).all(|pixel| {
+            (-2.0..=8.0).contains(&pixel[1]) && (pixel[2] - 4.5).abs() < 0.0001
+        })
+    {
+        return Err(format!("Cubic interpolation lost support, curvature, or HDR range: {rgb:?}"));
+    }
+    Ok(())
+}
+
+/// A 3:1 warp removes alternating source stripes while preserving their mean.
+/// # Errors
+/// Returns a warp error or visible aliases in the independently generated stripes.
+fn reduction_rejects_above_nyquist_texture(device: &cubecl::Device) -> Result<(), String> {
+    let pixels = [0_u8, 1].into_iter().cycle().take(90 * 12).flat_map(|code| {
+        let gray = f32::from(code);
+        [gray, 4.0_f32.mul_add(gray, 2.0), -3.0]
+    }).collect::<Vec<_>>();
+    let map = Affine::from_matrix([[3.0, 0.0, 1.0], [0.0, 1.0, 0.0]])?;
+    let frame = Frame::new(90, 12, &pixels)?;
+    let output = warp(device, frame, map, Bounds::new(4, 0, 20, 12)?, 1_048_576)?;
+    if !output.as_chunks::<3>().0.iter().all(|pixel| {
+        (pixel[0] - 0.5).abs() < 0.015 && (pixel[1] - 4.0).abs() < 0.06
+            && (pixel[2] + 3.0).abs() < 0.0001
+    }) {
+        return Err("Aligned reduction aliases alternating stripes or alters their DC component.".into());
+    }
     Ok(())
 }
 

@@ -3,8 +3,38 @@
 use std::sync::Arc;
 
 use pancake::image_io::RgbImage;
-use pancake::registration::{Affine, Bounds};
-use pancake::retouch::{Brush, Dab, Document, Mode};
+use pancake::registration::{Affine, Bounds, Resampling, Transform};
+use pancake::retouch::{Brush, Dab, Document, Encoding, Mode};
+
+/// Retains the exact donor projection and interpolation recipe across reopening.
+/// # Errors
+/// Returns a geometry, storage or reconstruction error.
+#[test]
+fn saved_perspective_donor_uses_its_recorded_sampler() -> Result<(), String> {
+    let crop = Bounds::new(0, 0, 7, 5)?;
+    let base = Arc::new(RgbImage::new(7, 5, vec![0.0; 105])?);
+    let mut project = Document::with_encoding(base, crop, Encoding::Linear)?;
+    let donor = (0_u8..5)
+        .flat_map(|_| (0_u8..7).flat_map(|x| [f32::from(x).powi(2); 3]))
+        .collect();
+    let original = Arc::new(RgbImage::new(7, 5, donor)?);
+    let map = Transform::projective([[1.0, 0.0, 0.5], [0.0, 1.0, 0.0], [0.004, 0.0, 1.0]])?;
+    let id = project.add_donor("Perspective", original, (map, Resampling::Cubic))?;
+    let old = project
+        .donor_sample(id, [2.0, 2.0])?
+        .ok_or("The projected pixel has no support.")?;
+    let expected = (2.5_f32 / 1.008_f32).powi(2);
+    if (old[0] - expected).abs() > 0.000_05 {
+        return Err(format!(
+            "Stored perspective donor lost the cubic reconstruction: {old:?}."
+        ));
+    }
+    let decoded = Document::read_project(std::io::Cursor::new(project.save()?))?;
+    if decoded.donor_sample(id, [2.0, 2.0])? != Some(old) {
+        return Err("Reopening changed the donor's applied map or sampler.".into());
+    }
+    Ok(())
+}
 
 /// A pinned donor stays beside the edited image and supplies the next stroke.
 /// # Errors
@@ -495,6 +525,8 @@ fn original_links_require_exact_file_fingerprints() -> Result<(), String> {
         name: "frame-0001.tif".into(),
         fingerprint: Some(fingerprint(bytes)),
         transform: Affine::IDENTITY.matrix(),
+        projective_transform: None,
+        sampling: Resampling::Bilinear,
         embedded: None,
     };
     document.set_capture_catalog(CaptureCatalog {

@@ -297,7 +297,7 @@ impl Editor {
         &mut self,
         name: &str,
         image: Arc<crate::image_io::RgbImage>,
-        transform: crate::registration::Affine,
+        transform: impl Into<crate::registration::Sampling>,
         encoding: super::Encoding,
     ) -> Result<Donor, String> {
         self.document
@@ -312,7 +312,7 @@ impl Editor {
         &mut self,
         name: &str,
         image: Arc<crate::image_io::RgbImage>,
-        transform: crate::registration::Affine,
+        transform: impl Into<crate::registration::Sampling>,
         encoding: super::Encoding,
     ) -> Result<Donor, String> {
         let index = self.admit_source(name, image, transform, encoding)?;
@@ -327,7 +327,7 @@ impl Editor {
     pub fn add_backed(
         &mut self,
         name: &str,
-        map: crate::registration::Affine,
+        map: impl Into<crate::registration::Sampling>,
         encoding: super::Encoding,
         size: [usize; 2],
         profile: Option<Vec<u8>>,
@@ -381,7 +381,7 @@ impl Editor {
         if base.canvas() != alternate.canvas()
             || base.source_count() != alternate.source_count()
             || (0..base.source_count())
-                .any(|i| base.source_transform(i) != alternate.source_transform(i))
+                .any(|i| base.source_mapping(i) != alternate.source_mapping(i))
         {
             return Err("Choose a render made from the same captures and alignment.".into());
         }

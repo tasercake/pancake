@@ -899,6 +899,7 @@ fn register_workspace_actions(
         ("preview-alignment", preview_alignment),
         ("select-review-frame", select_review_frame),
         ("compare-result-alignment", compare_result_alignment),
+        ("retry-result-alignment", retry_result_alignment),
         ("edit-source-order", edit_source_order),
         ("retry-cpu", retry_cpu),
         ("live-view-action", live_view_action),
@@ -1430,6 +1431,35 @@ fn retry_cpu(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> 
     launch(session, window, settings, true)
 }
 
+/// Start a new render of the selected result's frozen inputs and settings.
+/// # Errors
+/// Returns a missing result, invalid original, or worker startup error.
+fn retry_result_alignment(
+    session: &mut Session,
+    window: &ComponentInstance,
+    _: &[Value],
+) -> UiResult {
+    let index = session.selected.ok_or("Choose the result to retry.")?;
+    let result = session
+        .results
+        .get(index)
+        .ok_or("The selected result is unavailable.")?;
+    let paths = result.stack.sources();
+    let config = JobConfig::ordered(paths, None, *result.stack.settings())?;
+    let indices = paths
+        .iter()
+        .map(|path| {
+            session
+                .sources
+                .paths()
+                .iter()
+                .position(|source| source == path)
+        })
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default();
+    launch_config(session, window, config, indices, false)
+}
+
 /// Launch a validated job and bind its initial progress state.
 /// # Errors
 /// Returns configuration, worker or workspace binding errors.
@@ -1581,7 +1611,7 @@ fn inspect_pixel(session: &mut Session, window: &ComponentInstance, args: &[Valu
     let transform = result
         .stack
         .load()?
-        .source_transform(sample.frame)
+        .source_mapping(sample.frame)
         .ok_or("The source transform is unavailable.")?;
     if view::inspect_sample(window, &name, sample, transform)? {
         session.filmstrip.inspect(

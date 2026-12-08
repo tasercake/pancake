@@ -7,7 +7,7 @@ use moxcms::TransformF32Executor;
 
 use crate::image_io::RgbImage;
 use crate::job::AlignmentPreview;
-use crate::registration::{Affine, Bounds};
+use crate::registration::{Affine, Bounds, Transform};
 
 mod resize;
 
@@ -200,7 +200,7 @@ pub(crate) fn alignment_pair(
     index: usize,
     image: &RgbImage,
     canvas: Bounds,
-    transform: Affine,
+    transform: impl Into<Transform>,
     profile: Option<&[u8]>,
 ) -> Result<AlignmentPreview, String> {
     use num_traits::ToPrimitive as _;
@@ -216,7 +216,7 @@ pub(crate) fn alignment_pair(
     );
     let samples = image.samples().as_chunks::<3>().0;
     let display = crate::color::display_transform(profile)?;
-    let sample = |map: Affine| -> Result<Raster, String> {
+    let sample = |map: Transform| -> Result<Raster, String> {
         let mut pixels = Vec::new();
         pixels
             .try_reserve_exact(size[0].saturating_mul(size[1]))
@@ -224,15 +224,15 @@ pub(crate) fn alignment_pair(
         for y in (0..canvas.height()).step_by(step) {
             for x in (0..canvas.width()).step_by(step) {
                 let [x, y] = [x, y].map(|axis| u16::try_from(axis).map_or_default(f32::from));
-                let [sx, sy] = map.point(x, y);
-                let pixel = sx
-                    .round()
-                    .to_usize()
-                    .zip(sy.round().to_usize())
-                    .filter(|_| (0.0..=last_x).contains(&sx) && (0.0..=last_y).contains(&sy))
-                    .and_then(|(x, y)| {
-                        samples.get(y.saturating_mul(image.width()).saturating_add(x))
-                    });
+                let pixel = map.point(x, y).and_then(|[sx, sy]| {
+                    sx.round()
+                        .to_usize()
+                        .zip(sy.round().to_usize())
+                        .filter(|_| (0.0..=last_x).contains(&sx) && (0.0..=last_y).contains(&sy))
+                        .and_then(|(x, y)| {
+                            samples.get(y.saturating_mul(image.width()).saturating_add(x))
+                        })
+                });
                 pixels.push(if let Some(&sample) = pixel {
                     let [red, green, blue] =
                         crate::color::display_sample(display.as_deref(), sample)?;
@@ -246,8 +246,8 @@ pub(crate) fn alignment_pair(
     };
     Ok(AlignmentPreview {
         frame: index,
-        before: sample(identity)?,
-        aligned: sample(transform)?,
+        before: sample(identity.into())?,
+        aligned: sample(transform.into())?,
     })
 }
 

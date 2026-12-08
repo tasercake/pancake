@@ -1,13 +1,13 @@
 //! Shared project-tab, queue, and stack recipe presentation.
 
-use pancake::config::{AlignmentReference, JobSettings};
+use pancake::config::{AlignmentMode, AlignmentReference, JobSettings};
 use pancake::project::Batch;
 use slint::{ModelRc, SharedString, VecModel};
 use slint_interpreter::{ComponentInstance, Struct, Value};
 
 use crate::{
     contract,
-    presentation::{UiResult, settings, text, value},
+    presentation::{UiResult, settings_with_base, text, value},
 };
 
 mod batch;
@@ -65,22 +65,7 @@ pub fn show(window: &ComponentInstance, batch: &Batch, inspector: &BatchView) ->
 /// # Errors
 /// Returns an invalid inspector field.
 pub fn capture(window: &ComponentInstance, previous: JobSettings) -> UiResult<JobSettings> {
-    let editable = settings(window, previous.device)?;
-    let settings = JobSettings {
-        method: editable.method,
-        alignment: editable.alignment,
-        alignment_reference: editable.alignment_reference,
-        alignment_region: editable.alignment_region,
-        max_precision: editable.max_precision,
-        kernel_size: editable.kernel_size,
-        pyramid_levels: editable.pyramid_levels,
-        slab_size: editable.slab_size,
-        slab_overlap: editable.slab_overlap,
-        auto_crop: editable.auto_crop,
-        ..previous
-    };
-    settings.validate()?;
-    Ok(settings)
+    settings_with_base(window, previous)
 }
 
 /// Restore visible numerical controls from the exact recipe.
@@ -111,7 +96,9 @@ pub fn restore(window: &ComponentInstance, recipe: JobSettings) -> UiResult {
     ] {
         text(window, property, &number.to_string())?;
     }
-    let reference = if recipe.alignment_reference == AlignmentReference::First {
+    let reference = if recipe.alignment_reference == AlignmentReference::First
+        && recipe.alignment != AlignmentMode::Auto
+    {
         String::new()
     } else {
         recipe.alignment_reference.to_string()

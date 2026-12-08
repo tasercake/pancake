@@ -206,8 +206,10 @@ component AlignmentWarning inherits ViewCommand {
     in property <bool> crop-limited;
     in property <int> result-index;
     in property <length> available-width;
+    in property <bool> retry-available;
     callback show-source(int);
     callback compare-source(int);
+    callback retry();
 
     accessible-id: "alignment.warning";
     accessible-name: "Stack complete. \{root.text}. Show alignment details.";
@@ -218,7 +220,8 @@ component AlignmentWarning inherits ViewCommand {
 
     details := PopupWindow {
         width: min(440px, max(180px, root.available-width - 24px));
-        height: min(360px, 62px + root.rows.length * 184px + (root.crop-limited ? 64px : 0px));
+        height: min(360px, 62px + root.rows.length * 184px + (root.crop-limited ? 64px : 0px)
+            + (root.retry-available ? 34px : 0px));
         x: root.width - self.width;
         y: - self.height - 4px;
         close-policy: close-on-click-outside;
@@ -301,6 +304,12 @@ component AlignmentWarning inherits ViewCommand {
                                 }
                             }
                         }
+                    }
+                    if root.retry-available: ViewCommand {
+                        text: "Retry this bracket";
+                        accessible-id: "alignment.retry";
+                        accessible-description: "Runs the same originals and settings and keeps this result.";
+                        clicked => { root.retry(); details.close(); }
                     }
                 }
             }
@@ -1285,7 +1294,7 @@ struct CanvasPixel {
     y: int,
 }
 
-// The affine map from stack pixel centers to original pixel centers.
+// The homogeneous map from stack pixel centers to original pixel centers.
 struct SourceTransform {
     a: float,
     b: float,
@@ -1293,6 +1302,8 @@ struct SourceTransform {
     c: float,
     d: float,
     ty: float,
+    p: float,
+    q: float,
 }
 
 struct WorkspaceActions {
@@ -1685,10 +1696,12 @@ component InspectedSource inherits Rectangle {
     // The viewer center is measured from the raster edges. Registration uses pixel centers.
     private property <float> stack-column: root.stack-center-x - 0.5;
     private property <float> stack-row: root.stack-center-y - 0.5;
-    private property <float> center-x: root.preview-transform.a * root.stack-column
-        + root.preview-transform.b * root.stack-row + root.preview-transform.tx + 0.5;
-    private property <float> center-y: root.preview-transform.c * root.stack-column
-        + root.preview-transform.d * root.stack-row + root.preview-transform.ty + 0.5;
+    private property <float> denominator: max(0.000001, 1 + root.preview-transform.p * root.stack-column
+        + root.preview-transform.q * root.stack-row);
+    private property <float> center-x: (root.preview-transform.a * root.stack-column
+        + root.preview-transform.b * root.stack-row + root.preview-transform.tx) / root.denominator + 0.5;
+    private property <float> center-y: (root.preview-transform.c * root.stack-column
+        + root.preview-transform.d * root.stack-row + root.preview-transform.ty) / root.denominator + 0.5;
     private property <bool> has-photo: root.photo.width > 0;
     private property <bool> matching: root.frame >= 0 && root.photo.index == root.frame;
     private property <string> heading: root.has-photo && !root.matching ? "Previous · \{root.preview-label}"
@@ -2825,6 +2838,7 @@ export component Workspace inherits Window {
     callback retry-cpu();
     in property <int> frames-blended;
     in property <int> frame-warnings;
+    in property <string> frame-finding;
     private property <string> working-frame-label: root.working-frame >= 0 && root.working-frame < root.frames.length
         ? (root.stack-operation == "" ? "" : "\{root.stack-operation} · ")
             + "Frame \{root.working-frame + 1} · \{root.frames[root.working-frame]}" : "";
@@ -2856,6 +2870,7 @@ export component Workspace inherits Window {
     in property <string> alignment-warning-label;
     in property <string> alignment-warning-hint;
     in property <[AlignmentWarningRow]> alignment-warning-rows;
+    in property <bool> alignment-retry-available;
     in property <bool> alignment-crop-limited;
     private property <bool> alignment-hint-active: false;
     private property <bool> show-alignment-warning: root.selected-result >= 0
@@ -2973,6 +2988,7 @@ export component Workspace inherits Window {
     callback preview-alignment();
     callback select-review-frame(int);
     callback compare-result-alignment(int);
+    callback retry-result-alignment();
     callback edit-source-order(string, int);
     callback export-save(int, int);
 
@@ -4095,6 +4111,8 @@ export component Workspace inherits Window {
                                 hint: root.alignment-warning-hint;
                                 crop-limited: root.alignment-crop-limited;
                                 compare-source(index) => { root.compare-result-alignment(index); }
+                                retry-available: root.alignment-retry-available && !root.running && !root.batch-busy;
+                                retry => { root.retry-result-alignment(); }
                                 result-index: root.selected-result;
                                 available-width: parent.width;
                                 changed hint-active => { root.alignment-hint-active = self.hint-active; }
@@ -4305,7 +4323,7 @@ export component Workspace inherits Window {
                                             text <=> root.alignment-reference;
                                             enabled: root.actions.edit;
                                             accessible-id: "alignment.reference";
-                                            accessible-label: "Reference frame number, first, middle, or previous";
+                                            accessible-label: "Reference frame number, auto, first, middle, or previous";
                                         }
                                     }
                                     HorizontalLayout {
@@ -4526,8 +4544,15 @@ export component Workspace inherits Window {
                             if root.running && !root.review-running && root.frame-warnings > 0: DeskText {
                                 text: root.frame-warnings == 1 ? "1 frame needs review" : "\{root.frame-warnings} frames need review";
                                 accessible-id: "stack.frame_warnings";
+                                accessible-description: root.frame-finding;
                                 accessible-live-region: polite;
                                 color: Desk.secondary;
+                            }
+                            if root.running && !root.review-running && root.frame-finding != "": DeskText {
+                                text: root.frame-finding;
+                                wrap: word-wrap;
+                                color: Desk.secondary;
+                                accessible-id: "stack.frame_finding";
                             }
                             if root.running: HorizontalLayout {
                                 height: 30px;

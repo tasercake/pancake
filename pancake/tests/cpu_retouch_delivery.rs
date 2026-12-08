@@ -267,6 +267,8 @@ fn captures(embedded: Option<usize>) -> CaptureCatalog {
             name: "capture.png".into(),
             fingerprint: Some([42; 32]),
             transform: [[1.0, 0.0, -7.0], [0.0, 1.0, -4.0]],
+            projective_transform: None,
+            sampling: pancake::registration::Resampling::Bilinear,
             embedded,
         }],
     }
