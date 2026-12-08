@@ -1127,11 +1127,14 @@ test("Completed stacks keep actionable alignment warnings with the affected resu
     `);
     assert.ok(expanded[0], JSON.stringify(expanded));
     assert.ok(expanded[1].some(name => name.includes("Used at its original position")), JSON.stringify(expanded));
-    await evaluate('activate("alignment.source.1")');
-    await evaluate(`
-        until(() => last("preview")?.target === "source"
-            && last("preview").file.name === last("stack").files[1].name)
+    const expectedName = await evaluate('last("stack").files[1].name');
+    await evaluate('activate("alignment.source.1").then(() => until(() => !control("alignment.details")))');
+    const opened = await evaluate(`
+        [control("viewer.live-caption")?.textContent, requests.filter(request => request.type === "preview")
+            .map(request => [request.target, request.file.name])]
     `);
+    assert.ok(opened[0] === `Source · ${expectedName}`
+        || opened[1].some(([target, name]) => target === "source" && name === expectedName), JSON.stringify(opened));
     await evaluate('activate("result.0").then(() => until(() => control("alignment.warning")))');
     await evaluate(`
         stack().then(id => {

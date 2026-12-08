@@ -274,12 +274,12 @@ component AlignmentWarning inherits ViewCommand {
                                     ViewCommand {
                                         text: "Show source";
                                         accessible-id: "alignment.source.\{row.frame}";
-                                        clicked => { details.close(); root.show-source(row.frame); }
+                                        clicked => { root.show-source(row.frame); details.close(); }
                                     }
                                     if row.reference >= 0: ViewCommand {
                                         text: "Show reference";
                                         accessible-id: "alignment.reference.\{row.frame}";
-                                        clicked => { details.close(); root.show-source(row.reference); }
+                                        clicked => { root.show-source(row.reference); details.close(); }
                                     }
                                 }
                             }
