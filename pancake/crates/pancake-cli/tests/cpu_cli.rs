@@ -42,6 +42,13 @@ fn help_is_headless() -> Result<(), Box<dyn Error>> {
     for option in [
         "--input",
         "--output",
+        "--depth-output",
+        "--source-attribution-output",
+        "--wiggle-output",
+        "--wiggle-magnitude",
+        "--wiggle-speed",
+        "--wiggle-pivot",
+        "--replace-diagnostics",
         "--method",
         "--align",
         "--alignment-mode",
@@ -128,6 +135,28 @@ fn parser_diagnostics_identify_the_invalid_request() -> Result<(), Box<dyn Error
         (
             &["--input", "a.png", "--output", "out.png", "--cpu", "--gpu"],
             "--gpu",
+        ),
+        (
+            &[
+                "--input",
+                "a.png",
+                "--output",
+                "out.png",
+                "--wiggle-speed",
+                "1",
+            ],
+            "--wiggle-output",
+        ),
+        (
+            &[
+                "--input",
+                "a.png",
+                "--depth-output",
+                "depth.png",
+                "--bit-depth",
+                "8",
+            ],
+            "--output",
         ),
     ];
     for (args, expected) in arguments {

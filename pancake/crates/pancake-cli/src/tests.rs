@@ -49,7 +49,7 @@ fn argument_device_mapping() -> Result<(), Box<dyn std::error::Error>> {
         let arguments = fixture
             .into_iter()
             .chain(flags.iter().map(std::ffi::OsStr::new));
-        let job = Arguments::try_parse_from(arguments)?.into_job()?;
+        let job = Arguments::try_parse_from(arguments)?.into_request()?.config;
         if job.settings().device != expected {
             return Err(format!("device mapping failed for {flags:?}").into());
         }
@@ -66,7 +66,7 @@ fn argument_device_mapping() -> Result<(), Box<dyn std::error::Error>> {
         let arguments = fixture
             .into_iter()
             .chain(flags.iter().map(std::ffi::OsStr::new));
-        let job = Arguments::try_parse_from(arguments)?.into_job()?;
+        let job = Arguments::try_parse_from(arguments)?.into_request()?.config;
         if job.settings().alignment != expected {
             return Err(format!("alignment mapping failed for {flags:?}").into());
         }

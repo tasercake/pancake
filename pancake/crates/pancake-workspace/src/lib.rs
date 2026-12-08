@@ -7,6 +7,7 @@ use slint_interpreter::{Compiler, ComponentDefinition, ComponentInstance};
 
 pub mod branding;
 pub mod contract;
+pub mod delivery;
 pub mod live;
 pub mod presentation;
 pub mod retouch;
@@ -59,6 +60,7 @@ pub async fn compile() -> Result<ComponentDefinition, String> {
 pub async fn create() -> Result<ComponentInstance, Box<dyn Error>> {
     let view = compile().await?.create()?;
     view_policy::connect(&view)?;
+    delivery::connect(&view)?;
     shortcuts::connect(&view)?;
     Ok(view)
 }

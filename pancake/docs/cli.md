@@ -16,6 +16,21 @@ pancake-cli --cpu --input "near.tif" "far.tif" --output "stacked.tif" --bit-dept
 
 For an entire series, you can pass a quoted glob such as `"frames/*.tif"`. The output extension selects the format.
 
+## Export depth, Wiggle, and source attribution
+
+Give each artifact a destination to save several files from one stack.
+
+```sh
+pancake-cli --input near.tif far.tif --output stacked.tif --bit-depth 16 --depth-output depth.png --wiggle-output wiggle.apng --source-attribution-output sources.png
+```
+
+- `--depth-output` writes a 16-bit grayscale PNG at the cropped result size. White represents the first focus plane and black represents the last. The values describe relative focus depth.
+- `--wiggle-output` writes a looping 8-bit animated PNG at the result size, up to 8,388,608 pixels per frame. Use either `.apng` or `.png` for its filename. Set `--wiggle-magnitude` as a percentage of the long edge, `--wiggle-speed` in turns per second, and `--wiggle-pivot` as a percentage of the depth range. Their defaults are 3, 1, and 50.
+- `--source-attribution-output` writes an RGB16 data PNG. Red is the zero-based frame index. Divide green by 65,535 for the Parfait contribution weight. Blue is 65,535 for a valid record and zero if unavailable. The embedded manifest gives the ordered original filenames, crop, and registration transforms. This output requires Parfait or Depth map and enough memory to retain the records.
+- Omit `--output` to save only the requested diagnostic files. Use distinct paths in existing folders. Existing diagnostic files are protected by default. Pass `--replace-diagnostics` to opt in to replacement. Each file commits independently, so earlier files remain available if a later write fails.
+
+The CLI writes each completed diagnostic path to standard error so progress output on standard output stays machine-readable.
+
 ## Choose settings
 
 - Parfait is the default for focus stacks. Use `--method hybrid` to select the previous default.
@@ -25,7 +40,6 @@ For an entire series, you can pass a quoted glob such as `"frames/*.tif"`. The o
 - Add `--alignment-mode breathing` to account for changes in scale as focus moves.
 - Use `--method exposure_fusion` for one exposure bracket shot at the same focus distance.
 - Run `pancake-cli --help` for the full list of methods, alignment modes, device choices, and output options.
-
 
 ## Render a retouch project
 
@@ -39,3 +53,15 @@ pancake-cli retouch render portrait.pancake --revision "Finished" --output portr
 
 Leave out `--revision` to export the project's current edit. TIFF and PNG
 default to 16-bit channel precision for retouch exports.
+
+To deliver separate editing files from the same revision, choose any of these destinations.
+
+```sh
+pancake-cli retouch render portrait.pancake --revision "Finished" --layered-tiff-output portrait-layers.tiff --patch-bundle-output portrait-patches.tar --project-output portrait-copy.pancake
+```
+
+- `--layered-tiff-output` writes a 16-bit TIFF with the merged image and layer masks for compatible editors.
+- `--patch-bundle-output` writes a TAR archive with floating-point TIFF repair patches, grayscale PNG masks, and a placement manifest.
+- `--project-output` writes an editable project copy, including the selected revision, history, named versions, and assets already stored in the workfile.
+
+These options can accompany `--output` or be used on their own. Use distinct destinations. Existing layered TIFFs, patch bundles, and project copies require `--replace-diagnostics` to replace them. The input workfile is protected even with that option.

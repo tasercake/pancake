@@ -56,7 +56,7 @@ pub struct Options {
     pub prepared_wgpu: Option<SelectedRuntime>,
     /// Estimate relative depth for graphical result inspection.
     pub preview_depth: bool,
-    /// Retain frame attribution for supported single-pass focus stacks within the budget.
+    /// Retain frame attribution for supported focus stacks within the budget.
     pub inspect_source: bool,
     /// Optional case-owned JSON Lines diagnostics destination.
     pub events_path: Option<PathBuf>,
@@ -146,6 +146,15 @@ pub struct SourcePixel {
     pub weight: Option<f32>,
 }
 
+/// Split an engine record into the original frame and its retained weight code.
+pub(crate) const fn unpack_source_record(record: u32) -> [u16; 2] {
+    let [frame_lo, frame_hi, weight_lo, weight_hi] = record.to_le_bytes();
+    [
+        u16::from_le_bytes([frame_lo, frame_hi]),
+        u16::from_le_bytes([weight_lo, weight_hi]),
+    ]
+}
+
 impl StackResult {
     /// Read the immutable full-precision result.
     #[must_use]
@@ -180,9 +189,12 @@ impl StackResult {
     /// Retained storage for source inspection, or zero when it is unavailable.
     #[must_use]
     pub fn source_inspection_bytes(&self) -> usize {
-        self.source_codes
-            .as_ref()
-            .map_or(0, |codes| size_of_val(codes.as_slice()))
+        self.source_records().map_or(0, size_of_val)
+    }
+
+    /// Borrow packed attribution in row-major order on the full first-frame canvas.
+    pub(crate) fn source_records(&self) -> Option<&[u32]> {
+        self.source_codes.as_deref()
     }
 
     /// Inspect the winner at a pixel on the untrimmed first-frame canvas.
@@ -192,17 +204,17 @@ impl StackResult {
     /// breaks ties by its input order.
     #[must_use]
     pub fn source_at(&self, [x, y]: [usize; 2]) -> Option<SourcePixel> {
-        let codes = self.source_codes.as_ref()?;
+        let codes = self.source_records()?;
         if x >= self.canvas.width() || y >= self.canvas.height() {
             return None;
         }
         let address = y.checked_mul(self.canvas.width())?.checked_add(x)?;
-        let [frame_lo, frame_hi, weight_lo, weight_hi] = codes.get(address)?.to_le_bytes();
-        let frame = usize::from(u16::from_le_bytes([frame_lo, frame_hi]));
+        let [frame, code] = unpack_source_record(*codes.get(address)?);
+        let frame = usize::from(frame);
         let transform = self.source_transform(frame)?;
         let [column, row] = [x, y].map(|axis| u16::try_from(axis).map(f32::from).ok());
         let weight = (self.settings().method == crate::config::Method::Parfait)
-            .then(|| f32::from(u16::from_le_bytes([weight_lo, weight_hi])) / f32::from(u16::MAX));
+            .then(|| f32::from(code) / f32::from(u16::MAX));
         Some(SourcePixel {
             frame,
             position: transform.point(column?, row?),
@@ -269,6 +281,11 @@ impl StackResult {
     #[must_use]
     pub fn source_transform(&self, index: usize) -> Option<Affine> {
         self.transforms.get(index).map(|map| map.original)
+    }
+
+    /// Walk the original-source transforms in the same order as attribution indices.
+    pub(crate) fn source_transforms(&self) -> impl ExactSizeIterator<Item = Affine> {
+        self.transforms.iter().map(|map| map.original)
     }
 
     /// Actual completed execution class.
