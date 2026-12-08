@@ -73,6 +73,10 @@ Point `--asset-cache` at the same directory across data roots and worktrees to s
 
 Photographed HDRIs provide visible surroundings and ambient light. The nature scenes draw from pinned meadow, woodland, and studio probes. The capture separately meters the visible background and the illumination so a small sun or lamp can retain its highlight without overwhelming the subject exposure. Macro views soften the distant photograph to avoid visible panorama pixels. Geometry such as foliage, a specimen support, or a room wall can occupy the view in front of the HDRI.
 
+The mounted arthropod pack uses original textured DISC3D meshes and atlases where the publisher provides them. Some original scans are several hundred megabytes. Calibrated mounts can carry anatomical aim points, foot contacts, and material regions for transmitting wings or reconstructed surface hairs. The camera fits the projected silhouette at macro scale. [DISC3D data portal](https://data.disc3d.org/)
+
+The [Synth portfolio comparison](../../research/experiments/synth-portfolio/README.md) measures the appearance of a fixed panel of rendered scenes against macro photographs during development.
+
 ### Capture and reference
 
 The default resolution is **3840 × 2160**. Use `--width` and `--height` to change it. `--samples` controls the Cycles focal-frame sample ceiling. The default Cycles device selects an available GPU or falls back to CPU. `--device cpu` uses CPU and `--device gpu` requires a Cycles GPU.

@@ -42,18 +42,33 @@ def _fruit_body(scene, name, profile, center, material, rng, *, xscale=1, yscale
     return obj
 
 
-def _deposits(scene, cap, radius, color, rng, count, gauge):
+def _deposits(scene, cap, radius, color, rng, count, gauge, *, torn=False):
     collider = BVHTree.FromPolygons([v.co for v in cap.data.vertices], [p.vertices for p in cap.data.polygons])
     tissue = _surface("Veil remnants and weathered flecks", color, radius*.26)
-    fleck = ellipsoid("Uneven cap scales", tissue, rings=6, sides=8)
+    if torn:
+        def flake(s, t):
+            taper = max(.006, sin(pi*s)**.53)
+            return (.80*t*taper, 2*s-1, .29*s*s + .12*(1-t*t)*taper)
+
+        fleck = shell(grid('Lifted remnant of dry partial veil', flake, 9, 7, tissue), .054)
+    else:
+        fleck = ellipsoid("Uneven cap scales", tissue, rings=6, sides=8)
     result = []
-    z = max(v.co.z for v in cap.data.vertices) + radius
+    top = max(v.co.z for v in cap.data.vertices)
+    bottom = min(v.co.z for v in cap.data.vertices)
+    z = top + radius
     for _ in range(count):
         r, a = radius*.92*sqrt(rng.random()), rng.random()*tau
-        point, n, _, _ = collider.ray_cast((r*cos(a), r*sin(a), z), (0,0,-1), 2*radius)
+        if torn:
+            ray = Vector((cos(a), sin(a), 0))
+            origin = ray*2*radius + Vector((0,0,rng.uniform(bottom + .002, top)))
+            point, n, _, _ = collider.ray_cast(origin, -ray, 2*radius)
+        else:
+            point, n, _, _ = collider.ray_cast((r*cos(a), r*sin(a), z), (0,0,-1), 2*radius)
         if point is not None:
             size = gauge*rng.uniform(.35, 1.4)
-            obj = instance(scene, fleck, point, (size, size*rng.uniform(.51,.90), .38*size))
+            ratio = rng.uniform(.51,.90)
+            obj = instance(scene, fleck, point, (size, size*ratio, .38*size))
             obj.rotation_euler = n.to_track_quat("Z", "Y").to_euler()
             result.append(obj)
     return result
@@ -71,16 +86,20 @@ def _gilled(scene, shape, rng):
         # The same profile change applies to cap and gill attachment surfaces.
         dome = {"bonnet": .67, "umbrella": -.15, "oval": 1.2}[profile]
         narrow = .77 if profile == "oval" else 1
+        cap_ring = np.array([vertex.co[:2] for vertex in objects[0].data.vertices[:100]])
+        center = (cap_ring.max(axis=0) + cap_ring.min(axis=0)) / 2
         for obj in (objects[0], objects[2]):
             verts = obj.data.vertices
             previous = np.empty(len(verts)*3, dtype=np.float32)
             verts.foreach_get("co", previous)
             points = previous.reshape(-1,3)
-            center = (points[:100,:2].max(axis=0) + points[:100,:2].min(axis=0)) / 2
             rays = points[:,:2] - center
             fraction = np.minimum(1, np.linalg.norm(rays,axis=1)/radius)
             points[:,2] += radius*dome*(1-fraction**1.24)*np.clip((points[:,2]-height+radius*.31)/(radius*.30),0,1)
             points[:,:2] = center + rays*narrow
+            if obj == objects[2] and profile == "oval":
+                points[:,:2] = center + (points[:,:2]-center)*.96
+                points[:,2] -= .00019
             verts.foreach_set("co", previous)
             obj.data.update()
         # The added top dome leaves the central attachment and stem touching.
@@ -98,7 +117,8 @@ def _gilled(scene, shape, rng):
         objects.append(_fruit_body(scene, "Hanging remnant of partial veil", ring, center,
                                    _surface("Dry partial veil", veil, radius), rng, ripple=.11))
     if patch := shape.get("patches"):
-        objects.extend(_deposits(scene, objects[0], radius, patch, rng, 104, radius*.048))
+        objects.extend(_deposits(scene, objects[0], radius, patch, rng, 104, radius*.048,
+                                 torn=shape.get('torn_veil', False)))
     return objects
 
 
@@ -192,11 +212,10 @@ def _oyster(scene, shape, rng):
 def _morel(scene, shape, rng):
     height, radius = shape["height_m"], shape["spread_m"]/2
     skin = _surface("Pale scarred morel ridge", shape["color"], radius)
-    pit = _surface("Shaded textured pit walls", (.28,.15,.062), radius)
     stem = _surface("Hollow chalky stipe", (.69,.59,.42), radius)
     sites = np.asarray([((i+.47+rng.uniform(-.23,.23))/9, (j+.51+rng.uniform(-.33,.33))/8)
                         for i in range(9) for j in range(8)], dtype=np.float32)
-    steps, sectors = 67, 118
+    steps, sectors = 109, 169
     s, t = np.meshgrid(np.linspace(.015,.985,steps), np.arange(sectors)/sectors,indexing="ij")
     d = t[...,None] - sites[:,1]
     d -= np.round(d)
@@ -212,9 +231,27 @@ def _morel(scene, shape, rng):
              for i in range(steps-1) for j in range(sectors)]
     faces.extend((tuple(range(sectors-1, -1, -1)), tuple(range((steps-1)*sectors,steps*sectors))))
     cap = link(scene, mesh("Cellular cap with recessed pits", vertices.reshape(-1,3).tolist(), faces, skin, smooth=True))
-    cap.data.materials.append(pit)
-    mask = (trough[:-1,:] + trough[1:,:] + np.roll(trough[:-1,:],-1,axis=1) + np.roll(trough[1:,:],-1,axis=1)) / 4
-    cap.data.polygons.foreach_set("material_index", [*np.ravel(mask > .46).astype(int),0,0])
+    cells = cap.data.attributes.new('morel_cell_depth', 'FLOAT', 'POINT')
+    cells.data.foreach_set('value', trough.ravel().astype(np.float32))
+    graph = skin.node_tree
+    shader = graph.nodes.get('Principled BSDF')
+    pigment = shader.inputs['Base Color']
+    color = pigment.links[0].from_socket
+    depth = graph.nodes.new('ShaderNodeAttribute')
+    depth.attribute_name = cells.name
+    weight = graph.nodes.new('ShaderNodeMapRange')
+    weight.interpolation_type = 'SMOOTHSTEP'
+    weight.inputs['From Min'].default_value = .22
+    weight.inputs['From Max'].default_value = .77
+    weight.inputs['To Min'].default_value = .07
+    weight.inputs['To Max'].default_value = .82
+    graph.links.new(depth.outputs['Fac'], weight.inputs['Value'])
+    mix = graph.nodes.new('ShaderNodeMixRGB')
+    mix.blend_type = 'MULTIPLY'
+    mix.inputs[2].default_value = (.29,.18,.11,1)
+    graph.links.new(color, mix.inputs[1])
+    graph.links.new(weight.outputs['Result'], mix.inputs[0])
+    graph.links.new(mix.outputs[0], pigment)
     base = _fruit_body(scene, "Short hollow stipe", [(radius*.27,0),(.32*radius,.14*height),(.36*radius,.34*height),
                         (.17*radius,.34*height),(.16*radius,.026*height)], Vector((0,0,0)), stem, rng, ripple=.11)
     return [base, cap]
@@ -367,15 +404,22 @@ def _lichen(scene, shape, rng):
 
 def _clubs(scene, shape, rng):
     radius, height = shape["spread_m"]/2, shape["height_m"]
-    skin = _surface("Weathered stromata", shape["color"], radius)
+    skin = _surface("Weathered stromata", shape["color"], radius, roughness=.61)
+    if shape.get('wrinkled'):
+        base = shape['color']
+        skin = organic('Mottled finely pitted stromatal cortex', (tuple(.19*c for c in base), base),
+                       .61, .0013, relief_m=.000041, scattering_m=.00013, ior=1.42)
     objects = []
     for i in range(shape["clubs"]):
         theta, distance = i*2.399963, radius*sqrt(i/shape["clubs"])*.75
         center = Vector((distance*cos(theta),distance*sin(theta),0))
         h, r = height*rng.uniform(.53,1.07), radius*rng.uniform(.16,.26)
         profile = [(r*f,h*z) for f,z in ((.38,0),(.42,.09),(.61,.25),(.93,.49),(1.06,.69),(1,.79),(.75,.92),(.18,1))]
+        if shape.get('wrinkled'):
+            profile = [(r*f,h*z) for f,z in ((.43,0),(.55,.12),(.73,.23),(.85,.34),(.88,.47),(.97,.60),
+                        (1.05,.70),(.99,.78),(.90,.86),(.79,.92),(.59,.97),(.19,1))]
         club = _fruit_body(scene, "Ribbed club stroma", profile, center, skin, rng,
-                           xscale=1.0, yscale=.69, ripple=.17, sectors=31)
+                           xscale=1.0, yscale=.69, ripple=.08 if shape.get('wrinkled') else .17, sectors=53)
         lean = radius*.51*rng.uniform(.29,1.0)
         for vertex in club.data.vertices:
             z = vertex.co.z/h

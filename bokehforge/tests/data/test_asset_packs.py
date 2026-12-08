@@ -9,6 +9,17 @@ from bokehforge.data import _asset_packs, _asset_refinement, _photo_assets, down
 from bokehforge.data._synth_models import seed_type
 
 
+def test_shipped_disc3d_uses_pinned_original_scan_bundles():
+    archive = _asset_packs.load_packs()
+    scans = [asset for asset in archive.records.values() if asset['id'].startswith('disc3d-')]
+    assert scans
+    for asset in scans:
+        assert asset['format'] == 'obj'
+        assert set(asset['files']) == {'asset', 'material', 'color'}
+        assert all('sha256' in entry for entry in asset['files'].values())
+        assert Path(asset['files']['asset']['path']).stem == Path(asset['files']['material']['path']).stem
+
+
 CONTENT = b"locked texture or geometry"
 CHECKSUM = sha256(CONTENT).hexdigest()
 

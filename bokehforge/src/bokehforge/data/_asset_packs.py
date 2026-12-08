@@ -18,6 +18,7 @@ from .download import acquire, save_json
 
 DIRECTORY = Path(__file__).with_name("asset_packs")
 VERSION = 1
+NATURE_CAPTURE_REVISION = 1
 SCENE_ROLES = {
     "field-macro": (("field-plant",), ("meadow-ground",)),
     "fungi": (("woodland-ground",), ("fungus-hero", "fungus-form")),
@@ -84,6 +85,7 @@ class AssetPacks:
         records = {name: _variant(self.records[name], width, role)
                    for role, name in sorted(ingredients.items(), key=lambda item: (item[0] in NEAR_SURFACES, item[0]))}
         selection = {"version": VERSION, "ingredients": ingredients, "assets": records}
+        selection["capture_revision"] = NATURE_CAPTURE_REVISION
         if any(record.get("preparation") for record in records.values()):
             from ._asset_refinement import REFINEMENT_REVISION
 

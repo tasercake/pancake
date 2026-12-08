@@ -58,34 +58,30 @@
       ]
     },
     {
-      "aim_fraction": 0.88,
-      "credit": "PlantGen contributors",
-      "crop_fraction": 0.5,
-      "extent_m": 0.18,
-      "files": {
-        "asset": {
-          "path": "camassia-quamash.glb",
-          "sha256": "000ab10a57ca28e8741c8033fd69b9b52e348be873a2688949ed63ae956095e8",
-          "size": 225828,
-          "url": "https://plantgen.io/assets/models/camassia-quamash.glb"
-        }
-      },
-      "format": "glb",
+      "aim_fraction": 0.58,
+      "credit": "BokehForge authored geometry, common camas morphology from USDA NRCS",
+      "crop_fraction": 0.84,
       "id": "camassia-quamash",
-      "kind": "mesh",
-      "license": "MIT",
-      "lineage": "plantgen:camassia-quamash",
+      "kind": "recipe",
+      "license": "GPL-3.0-or-later",
+      "lineage": "bokehforge:camas-raceme:camassia-quamash",
       "portrait": true,
       "roles": [
         "field-plant"
       ],
-      "source": "https://plantgen.io/",
+      "source": "https://www.nrcs.usda.gov/plantmaterials/orpmcpg13212.pdf",
       "title": "Common camas with stamen and raceme geometry",
       "view": [
-        -0.31,
-        -0.81,
-        0.68
-      ]
+        -0.41,
+        -0.91,
+        0.69
+      ],
+      "recipe": {
+        "form": "camas-raceme",
+        "height_m": 0.065
+      },
+      "context_view": true,
+      "key_gain": 0.65
     },
     {
       "aim_fraction": 0.72,
@@ -185,7 +181,9 @@
         -0.37,
         -0.69,
         1.14
-      ]
+      ],
+      "smooth_petals": true,
+      "key_gain": 0.59
     },
     {
       "aim_fraction": 0.78,
@@ -3035,8 +3033,9 @@
       "lineage": "bokehforge:skeleton-leaf:skeletonized-leaf",
       "recipe": {
         "form": "skeleton-leaf",
-        "height_m": 0.069,
-        "spread_m": 0.039
+        "height_m": 0.0294,
+        "spread_m": 0.0188,
+        "retained_blade": true
       },
       "roles": [
         "field-plant"
@@ -3044,10 +3043,12 @@
       "source": "https://algorithmicbotany.org/papers/venation.sig2005.html",
       "title": "Weathered leaf retaining a branching vein network",
       "view": [
-        -0.37,
-        -0.69,
-        1.14
-      ]
+        -0.23,
+        -0.57,
+        1.4
+      ],
+      "context_view": true,
+      "key_gain": 0.64
     },
     {
       "aim_fraction": 0.72,
