@@ -2192,11 +2192,11 @@ export component Workspace inherits Window {
                         }
                         if (root.prompt-has-unsaved || root.prompt-dirty-retouch)
                             && (!root.running || root.delivery-enabled || root.prompt-dirty-retouch): ViewCommand {
-                            text: root.prompt-dirty-retouch ? (root.width >= 490px ? "Save Retouch project…" : "Save project…")
+                            text: root.prompt-dirty-retouch ? (root.width >= 490px ? "Save and continue" : "Save project…")
                                 : root.delivery-enabled && root.width >= 490px ? "Export and continue" : SharedUi.text-export-before;
                             primary: true;
                             accessible-id: "export.before-transition";
-                            accessible-label: root.prompt-dirty-retouch ? "Save Retouch project"
+                            accessible-label: root.prompt-dirty-retouch ? "Save Retouch project and continue"
                                 : root.delivery-enabled ? "Export and continue" : self.text;
                             clicked => { root.export-before-transition(); }
                         }

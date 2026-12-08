@@ -220,7 +220,10 @@ fn string(text: impl Into<SharedString>) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{Availability, OUTPUTS};
+    use slint::Model;
+    use slint_interpreter::Value;
+
+    use super::{Availability, OUTPUTS, UiResult, outputs, string};
 
     /// Attribution can exist independently of depth, and workfiles stay in their own scope.
     #[test]
@@ -244,5 +247,32 @@ mod tests {
                 .collect();
             assert_eq!(kinds, expected, "Wrong output choices for {scope}");
         }
+    }
+
+    /// A menu without depth exposes attribution as its second row while committing kind 3.
+    /// # Errors
+    /// Reports a mismatch between menu selection, encoder kind, and filename suggestion.
+    #[test]
+    fn attribution_choice_keeps_its_kind_when_depth_is_unavailable() -> UiResult {
+        let Value::Struct(catalog) = outputs(&[
+            string("result"),
+            false.into(),
+            true.into(),
+            false.into(),
+            3_i32.into(),
+        ]) else {
+            return Err("Missing available artifact catalog.".into());
+        };
+        let Some(Value::Model(kinds)) = catalog.get_field("kinds") else {
+            return Err("Missing artifact kind choices.".into());
+        };
+        if catalog.get_field("selected") != Some(&1_i32.into())
+            || kinds.row_data(1) != Some(3_i32.into())
+            || catalog.get_field("stem-affix") != Some(&string("-sources"))
+            || catalog.get_field("precision") != Some(&string("16-bit RGB data"))
+        {
+            return Err("Attribution lost its kind or encoder readout in the smaller menu.".into());
+        }
+        Ok(())
     }
 }
