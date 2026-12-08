@@ -48,6 +48,22 @@ pub fn text(window: &ComponentInstance, name: &str, message: &str) -> UiResult {
 /// # Errors
 /// Returns an invalid choice or stack field.
 pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResult<JobSettings> {
+    settings_with_base(
+        window,
+        JobSettings {
+            device,
+            ..JobSettings::default()
+        },
+    )
+}
+
+/// Apply the shared controls over the current project's or imported recipe's settings.
+/// # Errors
+/// Returns an invalid choice or stack field.
+pub(super) fn settings_with_base(
+    window: &ComponentInstance,
+    base: JobSettings,
+) -> UiResult<JobSettings> {
     let contract = contract::load()?;
     let method = contract
         .methods
@@ -63,7 +79,7 @@ pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResul
         .parse()?;
     let recipe = value::<SharedString>(window, "stack-recipe")?;
     let defaults = if recipe.is_empty() {
-        JobSettings::default()
+        base
     } else {
         StackRecipe::read(recipe.as_bytes())?.settings
     };
@@ -98,7 +114,8 @@ pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResul
         auto_crop: value(window, "crop-enabled")?,
         slab_size: 0,
         slab_overlap: 0,
-        device,
+        device: base.device,
+        gpu_id: base.gpu_id,
         ..defaults
     };
     if method == Method::Parfait && value::<bool>(window, "slab-enabled")? {
@@ -157,6 +174,7 @@ pub fn apply_stack_recipe(window: &ComponentInstance, recipe: &StackRecipe) -> U
             format!("{left},{top},{right},{bottom}")
         });
     text(window, "alignment-region", &region)?;
+    window.set_property("alignment-precision", settings.max_precision.into())?;
     window.set_property("crop-enabled", settings.auto_crop.into())?;
     window.set_property("slab-enabled", (settings.slab_size > 0).into())?;
     let slab = if settings.slab_size == 0 {

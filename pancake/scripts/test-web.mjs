@@ -1661,6 +1661,7 @@ test("Advanced alignment controls reach the shared stack request", { timeout: 40
     `);
     assert.equal(settings.alignment, "translation");
     assert.equal(settings.alignment_reference, "previous");
+    assert.equal(settings.alignment_resampling, "cubic");
     assert.equal(settings.max_precision, true);
     assert.equal(settings.auto_crop, true);
     assert.deepEqual(failures, []);
@@ -1942,9 +1943,10 @@ test("a stack recipe restores processing order and keeps frame identities", { ti
     await writeFile(recipe, JSON.stringify({
         version: 1,
         inputs: ["focus-near.png", "focus-far.png"],
-        settings: { alignment: "translation", alignment_reference: "2", kernel_size: 5 },
+        settings: { alignment: "translation", alignment_reference: "2", kernel_size: 5, max_precision: true },
     }));
     await evaluate('loadSamples()');
+    await evaluate('until(() => frameNamed("focus-near.png"))');
     const near = await evaluate('frameNamed("focus-near.png").dataset.slintId');
     await page("Page.setInterceptFileChooserDialog", { enabled: true });
     await evaluate('activateFile("recipe.open")');
@@ -1956,6 +1958,8 @@ test("a stack recipe restores processing order and keeps frame identities", { ti
     await evaluate("stack()");
     assert.deepEqual(await evaluate('last("stack").files.map(file => file.name)'), ["focus-near.png", "focus-far.png"]);
     assert.equal(await evaluate('last("stack").settings.alignment_reference'), "2");
+    assert.equal(await evaluate('last("stack").settings.alignment_resampling'), "bilinear");
+    assert.equal(await evaluate('last("stack").settings.max_precision'), true);
     assert.equal(await evaluate('last("stack").settings.kernel_size'), 5);
     assert.deepEqual(failures, []);
 });
