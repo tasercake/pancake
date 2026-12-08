@@ -147,7 +147,7 @@ struct Patch {
     /// A selection or valid layer mask is available for export.
     has_mask: bool,
     /// Paths held by this edited document.
-    original_paths: Arc<Vec<PathBuf>>,
+    original_paths: Arc<[PathBuf]>,
 }
 
 /// Association between a worker result and the opening gesture that requested it.
@@ -175,7 +175,7 @@ struct Project {
     /// Project directory for locating siblings safely by basename.
     folder: Option<PathBuf>,
     /// Paths protected against aliasing by an export destination.
-    original_paths: Arc<Vec<PathBuf>>,
+    original_paths: Arc<[PathBuf]>,
     /// Latest logical crash checkpoint.
     journal: Option<recovery::Journal>,
     /// Last saved revision, when there is one.
@@ -189,7 +189,7 @@ impl Project {
             .as_ref()
             .map_or_else(Vec::new, |base| base.sources().to_vec());
         Self {
-            original_paths: Arc::new(original_paths),
+            original_paths: original_paths.into(),
             base,
             saved: document.save_point(),
             editor: Editor::new(document),
@@ -225,16 +225,14 @@ impl Project {
         let mut project = Self::new(document, None);
         if let Some(folder) = path.parent() {
             project.folder = Some(folder.to_path_buf());
-            project.original_paths = Arc::new(
-                project
-                    .editor
-                    .document()
-                    .capture_catalog()
-                    .into_iter()
-                    .flat_map(|catalog| catalog.originals.iter())
-                    .map(|capture| folder.join(&capture.name))
-                    .collect(),
-            );
+            project.original_paths = project
+                .editor
+                .document()
+                .capture_catalog()
+                .into_iter()
+                .flat_map(|catalog| catalog.originals.iter())
+                .map(|capture| folder.join(&capture.name))
+                .collect();
         }
         Ok(project)
     }
@@ -424,7 +422,7 @@ impl Project {
             let _prior = self.linked.insert(index, id);
             self.editor.set_capture_catalog(catalog)?;
         }
-        Arc::make_mut(&mut self.original_paths).push(path.to_path_buf());
+        self.protect_original(path);
         Ok(())
     }
 
@@ -481,6 +479,15 @@ impl Project {
             Work::Start(_) | Work::Clear | Work::Recover | Work::Deliver(..) => {
                 Err("Invalid editor command order.".into())
             }
+        }
+    }
+
+    /// Protect a newly linked original or imported donor from publication.
+    fn protect_original(&mut self, path: &Path) {
+        if self.original_paths.iter().all(|original| original != path) {
+            let mut paths = self.original_paths.to_vec();
+            paths.push(path.to_path_buf());
+            self.original_paths = paths.into();
         }
     }
 
@@ -561,7 +568,7 @@ impl Project {
                     .to_string_lossy();
                 let encoding = Encoding::for_image(&image);
                 let _id = self.editor.add_donor(&name, image, map, encoding)?;
-                Arc::make_mut(&mut self.original_paths).push(path.to_path_buf());
+                self.protect_original(path);
                 Ok(true)
             }
             Operation::MaskIn => {
@@ -593,7 +600,7 @@ pub(super) struct Jobs {
     /// Mask availability of the current editor.
     has_mask: bool,
     /// Originals protected while any document that refers to them is retained.
-    original_paths: BTreeMap<usize, Arc<Vec<PathBuf>>>,
+    original_paths: BTreeMap<usize, Arc<[PathBuf]>>,
 }
 
 impl Jobs {

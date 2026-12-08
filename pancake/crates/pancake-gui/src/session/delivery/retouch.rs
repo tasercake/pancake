@@ -103,7 +103,7 @@ fn present(session: &mut Session, window: &ComponentInstance, draft: Draft, kind
             value::<i32>(window, "retouch-width")?,
             value::<i32>(window, "retouch-height")?,
         ];
-        let detail = if width > 0 && height > 0 {
+        let detail = if width > 0_i32 && height > 0_i32 {
             format!("{width} × {height} · Edited revision")
         } else {
             "Edited revision".into()
