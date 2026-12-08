@@ -138,7 +138,7 @@ fn input_limits_bound_explicit_and_unique_paths() -> Result<(), Box<dyn Error>> 
     let directory = tempfile::tempdir()?;
     let first = directory.path().join("0.png");
     fs::write(&first, b"input")?;
-    rejection(&vec![first.clone(); 16_385], "too many input path entries")?;
+    rejection(&vec![first; 16_385], "too many input path entries")?;
     for index in 1..4096_u16 {
         fs::write(directory.path().join(format!("{index}.png")), b"input")?;
     }

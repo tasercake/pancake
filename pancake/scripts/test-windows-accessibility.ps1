@@ -18,7 +18,7 @@ function Assert-Control($Window, $Id, $Type, $Label) {
     $control
 }
 
-$fixture = Join-Path $PSScriptRoot '../../assets/quickstart'
+$fixture = (Resolve-Path (Join-Path $PSScriptRoot '../../assets/quickstart')).Path
 $profile = Join-Path ([System.IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString())
 $env:PANCAKE_STATE_DIR = $profile
 $env:SLINT_BACKEND = 'winit-software'
@@ -33,12 +33,15 @@ try {
     $window = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
     $button = [System.Windows.Automation.ControlType]::Button
     $combo = [System.Windows.Automation.ControlType]::ComboBox
-    $open = Assert-Control $window 'import.files' $button "Open files$([char]0x2026)"
+    $null = Assert-Control $window 'import.files' $button "Open files$([char]0x2026)"
     $null = Assert-Control $window 'stack.start' $button 'Start stack'
     $null = Assert-Control $window 'stack.method' $combo 'Stack method'
 
+    $shell = New-Object -ComObject WScript.Shell
+    if (!$shell.AppActivate($app.Id)) { throw 'Pancake could not receive keyboard input.' }
     $settings = Assert-Control $window 'settings.open' $button 'Preferences'
     $settings.SetFocus()
+    $null = $app.WaitForInputIdle(10000)
     [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
     $null = $app.WaitForInputIdle(10000)
     $null = Assert-Control $window 'settings.theme' $combo 'Theme'
