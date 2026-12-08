@@ -82,11 +82,18 @@ The CLI writes each completed diagnostic path to standard error so progress outp
   canvas. The four numbers are left, top, right, and bottom percentages.
 - Run `pancake-cli --help` for the full list of methods, alignment modes, device choices, and output options.
 
+Both fusion methods blend only valid source pixels. Inputs with different
+aspect ratios are centered and scaled uniformly inside the first-frame
+canvas. A pixel with one contributor uses that frame's color. Areas with no
+coverage appear black. Frame-review JSON includes `covered_pixels` for a
+source with partial coverage on the full canvas.
+
 If a fit fails, stacking continues with the affected frame at its original
 position. The CLI prints the frame, attempted reference, reason, and a next
 step to standard error. With `--alignment-ref previous`, subsequent frames
-match the last verified reference. If `--auto-crop` finds no usable common
-area, the CLI warns and saves the full canvas.
+match the last verified reference. Use `--auto-crop` to retain the largest
+rectangle shared by the frames. If there is no usable common area, the CLI
+warns and saves the full canvas.
 
 ## Work with stack projects and queues
 

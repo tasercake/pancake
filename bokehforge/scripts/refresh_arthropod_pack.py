@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check or refresh the catalog's exact size and ETag pins with HTTP HEAD.
+"""Refresh the Bokehforge Synth arthropod catalog's size and ETag pins with HTTP HEAD.
 
 Pass asset IDs to inspect a subset. Supply --output to write a candidate pack
 for review. A changed revision, URL, or license requires a fresh intake check.
@@ -20,7 +20,7 @@ from urllib.request import Request, urlopen
 PACK = Path(__file__).resolve().parents[1] / "src/bokehforge/data/asset_packs/arthropods.json"
 HEADERS = {
     "Accept-Encoding": "identity",
-    "User-Agent": "BokehForge arthropod pack catalog check (https://github.com/tasercake/pancake)",
+    "User-Agent": "Bokehforge Synth arthropod pack catalog check (https://github.com/tasercake/pancake)",
 }
 
 

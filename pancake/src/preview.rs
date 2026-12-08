@@ -174,7 +174,13 @@ pub(crate) fn alignment_pair(
     let full = [canvas.width(), canvas.height()];
     let step = full.into_iter().max().unwrap_or(1).div_ceil(720).max(1);
     let size = full.map(|axis| axis.div_ceil(step));
-    let identity = Affine::IDENTITY.rescale_source(full, [image.width(), image.height()])?;
+    let identity = Affine::IDENTITY.placed_source(full, [image.width(), image.height()])?;
+    let last_x = f32::from(
+        u16::try_from(image.width().saturating_sub(1)).map_err(|error| error.to_string())?,
+    );
+    let last_y = f32::from(
+        u16::try_from(image.height().saturating_sub(1)).map_err(|error| error.to_string())?,
+    );
     let samples = image.samples().as_chunks::<3>().0;
     let display = crate::color::display_transform(profile)?;
     let sample = |map: Affine| -> Result<Raster, String> {
@@ -190,7 +196,7 @@ pub(crate) fn alignment_pair(
                     .round()
                     .to_usize()
                     .zip(sy.round().to_usize())
-                    .filter(|&(x, y)| x < image.width() && y < image.height())
+                    .filter(|_| (0.0..=last_x).contains(&sx) && (0.0..=last_y).contains(&sy))
                     .and_then(|(x, y)| {
                         samples.get(y.saturating_mul(image.width()).saturating_add(x))
                     });

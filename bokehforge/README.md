@@ -1,6 +1,6 @@
 # BokehForge
 
-BokehForge downloads verified focus-stacking datasets and benchmarks delivered stacks against all-in-focus references. The Rust engine handles alignment, damage measurement, scoring, and Inspection inference. The Python package provides the CLI, NumPy API, dataset loaders, and stacker plug-in interface.
+BokehForge downloads verified focus-stacking datasets, generates seeded stacks with Bokehforge Synth, and benchmarks delivered stacks against all-in-focus references. The Rust engine handles alignment, damage measurement, scoring, and Inspection inference. The Python package provides the CLI, NumPy API, dataset loaders, and stacker plug-in interface.
 
 ## Install from source
 
@@ -35,9 +35,18 @@ Download InfinigenDefocus (D29) by default. Select MicroSplat or BokehMe BLB wit
 uv run --frozen bokehforge data download
 ```
 
-With Blender installed, use `uv run --frozen bokehforge data generate --seed 42 --count 10` to render ten procedural focus stacks at 4K. Each seed selects its scene type and ingredients from pinned asset packs. The generator downloads and prepares the selected assets on first use. Add `--width 480 --max-frames 5` for a smaller, sparse development capture. [Procedural capture settings](docs/data.md#generate-procedural-stacks)
-
 The downloader, Python library, benchmark, and Stackroom share one per-user dataset directory across installations and Git worktrees. Set `BOKEHFORGE_DATA_ROOT` to reuse an existing directory. See the [data guide](docs/data.md) for platform defaults and custom sources.
+
+## Generate with Bokehforge Synth
+
+Bokehforge Synth uses Blender and Cycles to render one scene per seed. Each stack includes an all-in-focus reference, a depth map, and a generation receipt. With Blender installed, try a small sweep and open the result in Stackroom.
+
+```sh
+uv run --frozen bokehforge synth generate --seed 42 --width 480 --max-frames 5
+uv run --frozen bokehforge review --dataset synth
+```
+
+The first run downloads and prepares the selected assets. Full sweeps default to 4K. [Capture settings and migration for existing stacks](docs/data.md#generate-with-bokehforge-synth)
 
 ## Benchmark stacks
 
@@ -69,7 +78,7 @@ Open the image-interest viewer to compare all-in-focus reference photos and thei
 uv run --frozen bokehforge heatmaps
 ```
 
-Open the printed URL, normally `http://127.0.0.1:8765/`. Select the datasets you want to browse and click **Generate heatmaps** if any are missing. The app downloads verified originals as needed and shows progress while it prepares the datasets and generates the maps. Completed galleries are cached under `<data-root>/.bokehforge/heatmaps/` in the [shared BokehForge data directory](docs/data.md). They open automatically on later launches from any worktree.
+Open the printed URL, normally `http://127.0.0.1:8765/`. Select the datasets you want to browse and click **Generate heatmaps** if any are missing. The app downloads verified originals as needed and shows progress while it prepares the datasets and generates the maps. To browse Bokehforge Synth references, render stacks first and select **Bokehforge Synth**. Completed galleries are cached under `<data-root>/.bokehforge/heatmaps/` in the [shared BokehForge data directory](docs/data.md). They open automatically on later launches from any worktree.
 
 The viewer generates **Texture & light** maps and a center-only comparison. On a CUDA machine, the **Inspection models** group generates the blend and its component maps. Use `--port` to choose a different port and Ctrl+C to stop the server. [Inspection setup](docs/benchmark.md#install-the-inspection-models)
 

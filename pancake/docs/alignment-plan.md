@@ -15,6 +15,8 @@ revisions. [Workspace design](../../DESIGN.md)
 | Uncertain and failed fits | The job records disabled alignment, reference frames, verified identity, aligned frames, and original-placement fallbacks. It retains the applied source map and emits ordered outcomes in completion observations. Recoverable fit and warp failures use original placement when fusion can consume it. | [Job registration](../src/job/registration.rs) · [Completion observations](../src/job/events.rs) |
 | Sequential references | In **Previous** mode, only a successfully applied fit advances the reference. A flat frame stays in fusion while the next frame can match the last trusted source. Desktop and browser expose reference choice and higher precision under **Advanced settings**. | [Reference tracking](../src/job/registration.rs) · [Shared settings](../crates/pancake-workspace/src/presentation.rs) · [Stack regressions](../tests/cpu_stack_plan.rs) |
 | Common crop | The crop is based on the actual source footprints. Identity retains the canvas and one-sided shifts keep the shared area. A missing common crop keeps the full result and shows **Crop limited**. | [Overlap geometry](../src/registration/overlap.rs) · [Crop integration](../src/job/stream.rs) |
+| Coverage-aware fusion | The applied source map determines valid pixels, including original placement after a failed fit. Parfait excludes unsupported focus estimates and blend weights through slab merging, depth estimation, and source attribution. Exposure Fusion carries valid support through its pyramids and batch merges. A sole contributor supplies its original registered pixel. | [Coverage geometry](../src/registration/overlap.rs) · [Parfait](../src/fusion/focus/parfait.rs) · [Exposure Fusion](../src/fusion/exposure/coverage.rs) · [Stack regressions](../tests/cpu_stack_plan.rs) |
+| Mixed aspect ratios | Sources are centered and scaled uniformly on the first-frame canvas. A fit that would compare stretched proxies uses original placement with an explanation. Result details and JSON reviews report partial coverage on the full canvas. | [Source placement](../src/job/registration.rs) · [Review metadata](../src/job/review.rs) |
 | Pair estimation | The estimator can accept small measurable gains, evaluates breathing candidates within their scale limit, and preserves useful HDR texture. Reduced thumbnails integrate the source footprint before smoothing. | [Estimator](../src/registration/estimate.rs) · [Proxy kernels](../src/registration/kernels.rs) · [CPU registration tests](../tests/cpu_registration_contract.rs) |
 | Fit validation | Candidate and original placement are compared on identical valid pixels. Search includes the outer bands when the interior lacks detail or fails to verify a fit. A weak fine-proxy match can recover at one of four reduced levels if both fitted directions agree across the frame. Motion limits use the reference center. | [Estimator](../src/registration/estimate.rs) · [Browser worker checks](../scripts/test-web.mjs) |
 
@@ -26,21 +28,12 @@ follows the job's existing error contract.
 
 ## Remaining implementation
 
-### 1. Carry valid source coverage through fusion
+### 1. Qualify resampling
 
-- Share one pixel-center convention from the reference grid through source
-  inspection and export. Give mixed framing an explicit aspect-preserving
-  placement and record its footprint. Use each source's applied map and
-  resampler support, including original placement after an alignment failure.
-- Carry validity through Parfait evidence, Exposure Fusion pyramids, slab
-  merges, depth, and source attribution. Normalized blend weights should
-  include only supported contributors. Where only the reference covers a
-  pixel, use its contribution. Make absent or partial coverage visible in
-  the result's alignment details.
 - Evaluate a support-aware cubic resampler for fractional motion and
-  band-limited sampling for reduction. Resample each original once, reuse its
-  upload, and bound device and host working buffers. Test highlights, edge
-  overshoot, fine detail, memory-limited fallback, and 45–61 MP inputs.
+  band-limited sampling for aligned reduction. Evaluate reuse of warped
+  originals across slab overlaps within the working budget. Test highlights,
+  edge overshoot, fine detail, and 45–61 MP inputs.
   [Warp and limits](../src/registration/kernels.rs) · [Fusion pipeline](../src/job/stream.rs)
 
 ### 2. Refine and validate fits across resolutions
@@ -57,8 +50,9 @@ follows the job's existing error contract.
   Score after any model downgrade and keep the simplest fit that passes.
 - Apply the breathing bound per capture step and compose the limits when
   using a farther reference. Preserve the intended geometry of rigid and
-  similarity models across rounded or nonuniform proxy
-  grids. [Direct and feature-based alignment](https://www.microsoft.com/en-us/research/publication/image-alignment-and-stitching-a-tutorial/)
+  similarity models across rounded or nonuniform proxy grids. Use partial
+  proxy support to estimate mixed-framing fits without stretching.
+  [Direct and feature-based alignment](https://www.microsoft.com/en-us/research/publication/image-alignment-and-stitching-a-tutorial/)
   · [ECC reference](https://pubmed.ncbi.nlm.nih.gov/18703836/)
 
 ### 3. Recover through alternate references and perspective change

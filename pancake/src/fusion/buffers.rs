@@ -1,6 +1,38 @@
 //! Checked RGB geometry and shared tensor buffer helpers.
 
+use cubecl::bytes::Bytes;
+use cubecl::prelude::*;
+use cubecl::std::tensor::TensorHandle;
+
+use crate::registration::Coverage;
+
 pub(super) use super::tensor::{elementwise, empty, read_image, upload, upload_owned};
+
+/// Upload packed coverage only for a partial footprint.
+pub(super) fn upload_coverage(client: &Client, coverage: &Coverage) -> Option<TensorHandle> {
+    let Coverage::Partial { words, .. } = coverage else {
+        return None;
+    };
+    let mut bytes = Bytes::from_bytes_vec(Vec::new());
+    bytes.extend_from_byte_slice(u32::as_bytes(words));
+    Some(TensorHandle::new_contiguous(
+        [words.len()],
+        client.create(bytes),
+        u32::cube_type(),
+    ))
+}
+
+/// Test a canvas pixel against an optional one-bit-per-pixel mask.
+#[cube(expand_only)]
+pub(super) fn covered(mask: &ComptimeOption<Box<[u32]>>, pixel: usize) -> bool {
+    #[comptime]
+    match mask {
+        ComptimeOption::Some(words) => {
+            (words[pixel / 32] & (1_u32 << u32::cast_from(pixel % 32))) != 0
+        }
+        ComptimeOption::None => true,
+    }
+}
 
 /// Validated packed RGB dimensions, storing pre-checked element counts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

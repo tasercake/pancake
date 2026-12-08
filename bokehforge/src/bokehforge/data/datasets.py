@@ -10,13 +10,13 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ._config import DEFAULT_CONFIG, data_root, read_config
+from ._synth import DATASET_SYNTH as DATASET_SYNTH, SYNTH_GENERATE_COMMAND
 from .layout import METADATA, local_source
 from .lazy import SceneCatalog
 
 DATASET_INFINIGEN_DEFOCUS: Final = "D29"
 DATASET_MICROSPLAT: Final = "D30"
 DATASET_BLB: Final = "D31"
-DATASET_PROCEDURAL: Final = "procedural"
 DATASET_ALL: Final = "all"
 
 
@@ -94,9 +94,9 @@ def load_dataset(datasets: str | Iterable[str], *, download: bool = True) -> Dat
         selected.update(key for key in generated if local_source(root, key, pins=policies[key]) is not None)
     missing = sorted(key for key in selected if local_source(root, key, pins=policies[key]) is None)
     if missing_generated := generated.intersection(missing):
-        names = ", ".join(sorted(missing_generated))
+        names = ", ".join(policies[key].get("name", key) for key in sorted(missing_generated))
         raise FileNotFoundError(f"Generated datasets {names} are missing or incomplete in {root}. "
-                                "Run 'bokehforge data generate' first.")
+                                f"Run '{SYNTH_GENERATE_COMMAND}' first.")
     if missing:
         names = ", ".join(missing)
         if not download:

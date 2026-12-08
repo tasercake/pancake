@@ -335,4 +335,4 @@ def build(name, rng, material=None, tile=None):
         return haberdashery(name, rng)
     if name in {"screw", "wire"}:
         return electronics(name, rng)
-    raise ValueError(f"Unknown procedural specimen {name}")
+    raise ValueError(f"Unknown authored specimen {name}")

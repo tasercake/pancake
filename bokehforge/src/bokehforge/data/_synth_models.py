@@ -5,6 +5,7 @@ from random import Random
 
 REVISION = 3
 PHOTO_CAPTURE_REVISION = 2
+AUTHORED_MODEL_PREFIX = "synth:"
 SCENE_TYPES = (
     "detail-macro", "electronics", "extreme-macro", "feathers", "field-macro", "fungi",
     "insects", "interior", "jewelry", "landscape", "studio-product", "tabletop", "textiles", "workshop",

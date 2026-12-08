@@ -1,4 +1,4 @@
-"""Metric geometry and materials for procedural nature scenes in Blender."""
+"""Metric geometry and materials for Bokehforge Synth's nature scenes in Blender."""
 
 from math import cos, pi, sin, sqrt, tau
 from pathlib import Path

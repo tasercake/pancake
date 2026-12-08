@@ -108,6 +108,31 @@ impl Affine {
         .compose(self)
     }
 
+    /// Lift a canvas map through a centered, aspect-preserving source placement.
+    /// # Errors
+    /// Returns invalid dimensions or nonfinite coefficients.
+    pub(crate) fn placed_source(
+        self,
+        [width, height]: [usize; 2],
+        [source_width, source_height]: [usize; 2],
+    ) -> Result<Self, String> {
+        let canvas = Extent::new(width, height)?;
+        let source = Extent::new(source_width, source_height)?;
+        let scale = (f32::from(source.width) / f32::from(canvas.width))
+            .max(f32::from(source.height) / f32::from(canvas.height));
+        let offset = |from: u16, to: u16| {
+            (-scale).mul_add(
+                f32::from(from.saturating_sub(1)) * 0.5,
+                f32::from(to.saturating_sub(1)) * 0.5,
+            )
+        };
+        Self::from_matrix([
+            [scale, 0.0, offset(canvas.width, source.width)],
+            [0.0, scale, offset(canvas.height, source.height)],
+        ])?
+        .compose(self)
+    }
+
     /// Apply the map to one x/y point.
     pub(crate) const fn point(self, column: f32, row: f32) -> [f32; 2] {
         let [[a, b, horizontal_offset], [c, d, vertical_offset]] = self.rows;

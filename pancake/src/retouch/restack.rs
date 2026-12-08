@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::config::JobSettings;
 use crate::image_io::RgbImage;
 use crate::job::stream::fuse_registered;
+use crate::registration::Coverage;
 use crate::runtime::SelectedRuntime;
 
 use super::{Document, Donor, Editor, Mask, Mode, Settings, View, axes, real};
@@ -114,10 +115,12 @@ impl Document {
             let sequence = group.len();
             let mut images = group.into_iter().map(|id| {
                 checkpoint(index, total)?;
-                self.render_region(self.crop, View::Donor(id))
-                    .map(|frame| frame.image)
+                let frame = self.render_region(self.crop, View::Donor(id))?;
+                let source = self.asset(id)?;
+                let coverage = Coverage::union(self.crop, [(source.map, source.data.size())])?;
+                Ok((frame.image, coverage))
             });
-            let first = images
+            let (first, coverage) = images
                 .next()
                 .ok_or("The selected area has no visible donors.")??;
             let pixels = if sequence == 1 {
@@ -126,7 +129,7 @@ impl Document {
                 fuse_registered(
                     runtime.device(),
                     settings,
-                    &first,
+                    (&first, &coverage),
                     images,
                     sequence,
                     2 * 1024 * 1024 * 1024,

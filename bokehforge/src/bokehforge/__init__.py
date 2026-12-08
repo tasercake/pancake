@@ -7,7 +7,7 @@ _exports = {
     "DATASET_BLB": ".data.datasets",
     "DATASET_INFINIGEN_DEFOCUS": ".data.datasets",
     "DATASET_MICROSPLAT": ".data.datasets",
-    "DATASET_PROCEDURAL": ".data.datasets",
+    "DATASET_SYNTH": ".data._synth",
     "Batch": ".data.datasets",
     "Dataset": ".data.datasets",
     "DecodedFrame": ".data.lazy",

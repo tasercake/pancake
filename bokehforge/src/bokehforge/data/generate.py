@@ -1,4 +1,4 @@
-"""Render procedural focus sweeps and publish them to the local data store."""
+"""Render seeded focus sweeps and publish them to the local data store."""
 
 import argparse
 import json
@@ -12,9 +12,10 @@ from ._asset_packs import SCENE_ROLES, load_packs
 from ._config import DEFAULT_CONFIG, data_root, read_config
 from ._files import digest, safe_path
 from ._focus_sweep import MIN_SWEEP_FRAMES
+from ._migrate_synth import legacy_synth_path
 from ._photo_assets import prepare_assets, restore_pack_assets
-from ._procedural_models import PHOTO_CAPTURE_REVISION, REVISION, seed_type
-from .datasets import DATASET_PROCEDURAL
+from ._synth import DATASET_SYNTH, SYNTH_GENERATE_COMMAND, SYNTH_MIGRATE_COMMAND, SYNTH_NAME
+from ._synth_models import PHOTO_CAPTURE_REVISION, REVISION, seed_type
 from .download import save_json
 from .layout import METADATA, data_run, exclusive
 
@@ -91,12 +92,14 @@ def _reserve_seeds(root, count):
 
 
 def generate_dataset(root, *, seed, count, width, height, samples, max_frames, blender, threads, device, asset_cache):
-    source = next(item for item in read_config(DEFAULT_CONFIG)["datasets"] if item["id"] == DATASET_PROCEDURAL)
-    raw = safe_path(root / "raw", DATASET_PROCEDURAL)
+    source = next(item for item in read_config(DEFAULT_CONFIG)["datasets"] if item["id"] == DATASET_SYNTH)
+    raw = safe_path(root / "raw", DATASET_SYNTH)
     asset_cache = asset_cache.resolve()
-    with data_run(root, "generate") as (out, _):
+    with data_run(root, "generate", command=SYNTH_GENERATE_COMMAND) as (out, _):
+        if legacy_synth_path(root).exists():
+            raise ValueError(f"Earlier stacks exist in {root}. Run '{SYNTH_MIGRATE_COMMAND}' for this data root first.")
         first = _reserve_seeds(root, count) if seed is None else seed
-        print(f"Generating {count} seed(s) starting at {first}", file=out, flush=True)
+        print(f"{SYNTH_NAME} is generating {count} seed(s) starting at {first}", file=out, flush=True)
         raw.mkdir(parents=True, exist_ok=True)
         manifest = raw / "download-manifest.json"
         previous = json.loads(manifest.read_text()) if manifest.is_file() else {}
@@ -150,7 +153,7 @@ def generate_dataset(root, *, seed, count, width, height, samples, max_frames, b
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="bokehforge data generate", description=__doc__)
+    parser = argparse.ArgumentParser(prog=SYNTH_GENERATE_COMMAND, description=f"{SYNTH_NAME}. {__doc__}")
     parser.add_argument("--root", type=Path, help="Dataset directory (default: the shared BokehForge data location)")
     parser.add_argument("--seed", type=int, help="First scene seed (default: allocate fresh seeds)")
     parser.add_argument("--count", type=int, default=1, help="Render this many consecutive seeds (default: %(default)s)")

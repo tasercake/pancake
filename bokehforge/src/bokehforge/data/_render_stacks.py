@@ -1,4 +1,4 @@
-"""Headless Blender/Cycles entry point for asset-based focus sweeps."""
+"""Headless Blender/Cycles entry point for Bokehforge Synth."""
 
 import json
 from pathlib import Path
@@ -16,7 +16,7 @@ from mathutils import Vector
 from _focus_sweep import focus_sweep
 from _nature_scene import compose_nature
 from _photo_scene import Assets, compose
-from _procedural_models import NATURE_TYPES
+from _synth_models import NATURE_TYPES
 
 
 def configure_device(scene, choice):

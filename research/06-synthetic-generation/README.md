@@ -1,5 +1,7 @@
 # Synthetic focus-stack datasets: research and proposed pipeline
 
+See [Bokehforge Synth](../../bokehforge/docs/data.md#generate-with-bokehforge-synth) for the shipped Blender/Cycles workflow and its capture model. The optical and sensor experiments described here are research proposals.
+
 Research cutoff: **2026-11-17**. Four parallel specialist reviews plus an integrated design. This package addresses generation of `N` focused observations and a precisely defined all-in-focus reference, with procedural scene content, optical/sensor modeling and optional capture imperfections. It adds to the earlier benchmark research without replacing its history or acquisition decisions.
 
 **Recommendation:** build a scene-first procedural 3D generator with replaceable camera and sensor modules. Use full-3D finite-aperture rendering for the main evaluation track, a fast layered/PSF approximation for training, and a small compound-lens/wave-optics validation track. The target should have a specified view, time, optical appearance, pixel filter and numerical error budget. Known geometry does not by itself make rendered RGB exact or every target detail recoverable.

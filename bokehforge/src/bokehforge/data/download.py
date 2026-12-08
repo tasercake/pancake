@@ -20,6 +20,7 @@ import requests
 from ._canonical import RETIRED_LAYOUTS
 from ._config import DEFAULT_CONFIG, data_root, read_config
 from ._files import digest, natural_key, safe_path
+from ._synth import SYNTH_GENERATE_COMMAND
 from .layout import METADATA, data_run, local_source, matches_pins
 
 MUTEX = threading.Lock()
@@ -272,8 +273,9 @@ def download_datasets(*, datasets=None, config=DEFAULT_CONFIG, root=None, lock=N
     if unknown := selected - sources.keys():
         raise ValueError(f"Unknown dataset IDs: {sorted(unknown)}")
     if generated := selected - downloadable:
-        raise ValueError(f"Generate {', '.join(sorted(generated))} with 'bokehforge data generate'.")
-    with data_run(root, "download") as (out, err):
+        names = ", ".join(sources[key].get("name", key) for key in sorted(generated))
+        raise ValueError(f"Generate {names} with '{SYNTH_GENERATE_COMMAND}'.")
+    with data_run(root, "download", command="bokehforge data download") as (out, err):
         if probe_url:
             with session() as client, client.get(probe_url, stream=True, timeout=(20, 90)) as response:
                 content_type = response.headers.get("Content-Type", "")

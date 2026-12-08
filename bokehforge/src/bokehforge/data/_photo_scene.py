@@ -15,8 +15,8 @@ import numpy as np
 
 from _macro_camera import configure_camera, feature_target, framed_depths
 from _macro_models import build, finish
-from _procedural_models import PHOTO_MACRO_TYPES
 from _scan_detail import DETAILS, add_scan_relief
+from _synth_models import AUTHORED_MODEL_PREFIX, PHOTO_MACRO_TYPES
 
 
 @dataclass(frozen=True)
@@ -198,10 +198,10 @@ class Assets:
         self.relief_maps = {}
 
     def model(self, name, rng, fabric=None):
-        if name.startswith("procedural:"):
+        if name.startswith(AUTHORED_MODEL_PREFIX):
             material = self.material(fabric) if fabric else None
             tile = self.tile(fabric) if fabric else None
-            return self._model(name, build(name.split(":", 1)[1], rng, material, tile), 0)
+            return self._model(name, build(name.removeprefix(AUTHORED_MODEL_PREFIX), rng, material, tile), 0)
         if name in self.models:
             return rng.choice(self.models[name])
         path = Path(self.paths[name]["asset"])
@@ -362,7 +362,7 @@ class Assets:
                 center[axis] += (.12 if end == 0 else -.12) * length
                 extent = max(extent, .20 * length)
             feature = Vector(center) - collection.instance_offset, extent
-        elif name == "procedural:cloth":
+        elif name == f"{AUTHORED_MODEL_PREFIX}cloth":
             for obj, transform in transforms:
                 anchor = obj.get("seam_anchor_m")
                 if anchor is not None:

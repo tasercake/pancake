@@ -40,19 +40,33 @@ The [bundled source policy](../src/bokehforge/data/sources.json) specifies which
 
 The downloader reports transfer progress and checksum verification in the terminal and saves a local log. It resumes partial HTTP transfers, verifies checksums before reusing files, and publishes verified downloads atomically. Reports distinguish completed, disabled, unavailable, and incomplete sources. A disabled source is an intentional skip. An unavailable or incomplete selected source causes exit code 2. Completed datasets are usable from their download manifests.
 
-## Generate procedural stacks
+## Generate with Bokehforge Synth
 
-Install Blender 4.5 or later with Cycles and run `data generate` from the BokehForge project. Pass `--blender /path/to/blender` if the executable is outside your path.
+Install Blender 4.5 or later with Cycles and run these commands from the BokehForge project directory. Pass `--blender /path/to/blender` if the executable is outside your path.
 
 ```sh
-uv run --frozen bokehforge data generate
-uv run --frozen bokehforge data generate --seed 42 --count 10 --width 480 --max-frames 5
-uv run --frozen bokehforge review --dataset procedural
+uv run --frozen bokehforge synth generate
+uv run --frozen bokehforge synth generate --seed 42 --count 10 --width 480 --max-frames 5
+uv run --frozen bokehforge review --dataset synth
 ```
 
 The generator revision and seed determine the scene type. Separate seed-derived draws vary anatomy, placement, materials, lighting, and capture settings. Omit `--seed` to allocate fresh seeds in the data root. `--count` uses consecutive seeds. The command prints its starting seed so you can resume an interrupted run explicitly. Use the same revision, asset cache, render settings, and renderer build for faithful replay.
 
 Each seed builds one scene and renders its planned exposures and independent reference. Cycles retains scene data across the sweep. The command publishes each finished stack separately, and a replay of the same request reuses completed stacks and finished exposures. Each published stack includes its resolved `generation-request.json`.
+
+### Migrate existing stacks
+
+If you rendered stacks before the Synth rename, close any review or heatmap sessions using that data directory and run this once before generating more stacks.
+
+```sh
+uv run --frozen bokehforge synth migrate
+```
+
+Pass `--root` for a different data directory. Migration moves the dataset to `<data-root>/raw/synth/` and updates its manifest, receipts, and any pending render requests. It reuses the existing image files and seed history. If both dataset folders exist, move the new `raw/synth/` folder aside before migrating.
+
+Stackroom and the heatmap viewer rebuild their indexes for the new dataset ID. Catalog scene IDs and benchmark candidate paths now start with `synth/`. Use the new IDs for shared views, start a new evaluation for migrated scenes, and move benchmark candidate TIFFs under the `synth/` prefix to replay them.
+
+### Scene types
 
 | Subject | Geometry and capture |
 | --- | --- |
@@ -65,7 +79,7 @@ The other scene types cover outdoor scenes, interiors, tabletop, studio products
 
 ### Asset packs and the cache
 
-The macro scene types use the [procedural asset manifests](../src/bokehforge/data/asset_packs/). These record each source and license, its scene roles, and its file pins or authored geometry parameters. A generation request installs only its selected source files and runs the declared preparation when needed. The published request records the selected pack identity, source hashes, and cache-relative paths for its packed assets.
+The macro scene types use the [Bokehforge Synth asset manifests](../src/bokehforge/data/asset_packs/). These record each source and license, its scene roles, and its file pins or authored geometry parameters. A generation request installs only its selected source files and runs the declared preparation when needed. The published request records the selected pack identity, source hashes, and cache-relative paths for its packed assets.
 
 Point `--asset-cache` at the same directory across data roots and worktrees to share originals and prepared results. Near supports use native 4K material sets and their pinned 8K albedo variants when available for captures at least 1920 pixels wide. Distant ground can use 2K sets in smaller renders. Metric fine relief adds authored surface detail below the scan's sample spacing. Imported specimen atlases retain their native resolution and lineage.
 
@@ -81,9 +95,9 @@ The sweep spans the subject geometry inside the camera framing, with a margin fo
 
 Each focal frame is a half-float linear RGB EXR. The full-float Cycles reference is a direct central-view render with depth of field disabled. The declared subject determines the sweep coverage, while the reference also includes the surrounding scene at that view.
 
-The float32 `depth.npy` sidecar records first-hit camera-axis depth in metres and uses infinity where rays miss. It aligns with the reference. The camera and focus metadata are in the procedural manifest and Stackroom catalog. Cycles uses geometric optics with approximate tissue and thin-film materials.
+The float32 `depth.npy` sidecar records first-hit camera-axis depth in metres and uses infinity where rays miss. It aligns with the reference. The camera and focus metadata are in the Synth dataset manifest and Stackroom catalog. Cycles uses geometric optics with approximate tissue and thin-film materials.
 
-### Procedural asset credits
+### Bokehforge Synth asset credits
 
 - The expanded arthropod pool uses DiNArDa and DISC3D scans, selected CC0 and CC BY specimens, and scans from Taylor and Reader's NERC EIDC collection. Contains data supplied by UK Centre for Ecology & Hydrology. The packed records carry the individual source and credits. [DISC3D](https://data.disc3d.org/), [Taylor and Reader's insect photogrammetry](https://catalogue.ceh.ac.uk/documents/05169766-7355-4c3c-8ade-091db0583f9d)
 - The macro habitat pool includes Poly Haven color, normal, roughness, and relief maps and HDRIs under CC0. [Poly Haven license](https://polyhaven.com/license)
@@ -94,7 +108,13 @@ The float32 `depth.npy` sidecar records first-hit camera-axis depth in metres an
 
 ## Read data from Python
 
-Add BokehForge to your Python 3.12 environment as a local project or wheel dependency. `load_dataset` accepts a dataset ID, a list of IDs, or `DATASET_ALL` for all downloadable datasets and any generated data present locally. It uses the shared data directory and downloads missing public data on the first call. Use `download=False` to require local data. For `load_dataset("procedural")`, run `data generate` first. Catalog verification and indexing happen when the function opens the data. Pixel decoding happens when you iterate.
+Add BokehForge to your Python 3.12 environment as a local project or wheel dependency. `load_dataset` accepts a dataset ID, a list of IDs, or `DATASET_ALL` for all downloadable datasets and any generated data present locally. It uses the shared data directory and downloads missing public data on the first call. Use `download=False` to require local data. Use `load_dataset(DATASET_SYNTH)` to open local Bokehforge Synth stacks after running `bokehforge synth generate`. Catalog verification and indexing happen when the function opens the data. Pixel decoding happens when you iterate.
+
+```python
+from bokehforge import DATASET_SYNTH, load_dataset
+
+stacks = load_dataset(DATASET_SYNTH)
+```
 
 A sample contains one full ordered focus stack in `sample.frames`, its scene ID in `sample.scene_id`, and its all-in-focus image in `sample.reference` when exactly one reference is available. Use `dataset.batches(batch_size)` for iterable, indexable batches. The last batch may be shorter. The arrays contain native-resolution float32 linear-sRGB pixels.
 
@@ -149,7 +169,7 @@ Leakage groups join exact source and reference byte overlaps and known specimen 
 | D29 | [InfinigenDefocus](https://huggingface.co/datasets/venkatsubra/InfinigenDefocus) | 200 views at f/1.4 and f/4, with nine frames per aperture | 9.09 GB |
 | D30 | [MicroSplat](https://huggingface.co/datasets/splatmicro/microsplat/tree/main/synthetic_scans) | One 30-frame rail sweep each for almond, pinecone, and rock | ~180 MB |
 | D31 | [BokehMe BLB](https://juewenpeng.github.io/BokehMe/) | Three Blender scenes with ten focus positions at the third blur setting | ~185 MB |
-| procedural | `bokehforge data generate` | Seeded photographic scenes and focal sweeps rendered locally | Varies |
+| synth | Bokehforge Synth | Seeded photographic scenes and focal sweeps rendered locally with `bokehforge synth generate` | Varies |
 
 D29 exposes 400 stacks from the native archive. Each stack runs from 0.8 m to 8.0 m and has an all-in-focus RGB reference. Frame metadata records the f-number and focus distance, and views from the same scene seed share a leakage group.
 

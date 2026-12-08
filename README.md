@@ -43,7 +43,7 @@ See the [desktop guide](pancake/docs/desktop.md) for capture tips, alignment set
 
 See the [developer guide](pancake/DEVELOPING.md#build-from-source) for build prerequisites, test commands, and the Rust workspace.
 
-The repository also houses [BokehForge](bokehforge/), a companion toolkit for datasets and benchmarking, [Stackroom](bokehforge/docs/review.md) for reviewing and rating focus stacks, and [focus-stacking research](research/).
+The repository also houses [BokehForge](bokehforge/), a toolkit for datasets and benchmarking. Use [Bokehforge Synth](bokehforge/docs/data.md#generate-with-bokehforge-synth) to render seeded focus sweeps and [Stackroom](bokehforge/docs/review.md) to review and rate focus stacks. The [research notes](research/) cover focus-stacking methods and evaluation.
 
 ## License
 

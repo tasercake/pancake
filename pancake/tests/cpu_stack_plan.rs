@@ -376,11 +376,181 @@ fn mixed_inputs_use_the_first_frame_canvas() -> Result<(), String> {
             .ok_or("missing resampled source transform")?
             .matrix();
         require(
-            (0.93..0.95).contains(&scale_x) && (0.83..0.85).contains(&scale_y),
-            "reported geometry failed to describe scaled original coordinates",
+            (0.93..0.95).contains(&scale_x) && (scale_x - scale_y).abs() < f32::EPSILON,
+            "mixed frames must keep their original aspect ratio",
         )?;
     }
     Ok(())
+}
+
+/// A registered frame cannot vote with its clamped margin in either blend.
+/// # Errors
+/// Returns source, registration, or unsupported-margin failures.
+#[test]
+fn registered_margins_preserve_the_only_covering_source() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let reference = textured(63, 49, 0)?;
+    let source = textured(63, 49, 3)?;
+    let paths = create_sources(directory.path(), [&reference, &source])?;
+    let expected = rgb_at(&decode(paths.first().ok_or("missing reference")?)?, 62, 24)?;
+    for method in [Method::Parfait, Method::ExposureFusion] {
+        let settings = JobSettings {
+            method,
+            alignment: AlignmentMode::Translation,
+            device: DevicePreference::Cpu,
+            max_precision: true,
+            ..JobSettings::default()
+        };
+        let options = Options {
+            inspect_source: true,
+            preview_depth: true,
+            ..Options::default()
+        };
+        let result = run(JobConfig::new(&paths, None, settings)?, &options, |_| {})
+            .map_err(|error| error.to_string())?;
+        let [[_, _, dx], _] = result
+            .source_transform(1)
+            .ok_or("missing source geometry")?
+            .matrix();
+        require(
+            dx > 2.0,
+            "the translated source must expose the reference margin",
+        )?;
+        require(
+            close_samples(&rgb_at(result.image(), 62, 24)?, &expected, 0.000_016),
+            "a clamped source margin changed the single-covered pixel",
+        )?;
+        if method == Method::Parfait {
+            let donor = result
+                .source_at([62, 24])
+                .ok_or("missing margin attribution")?;
+            require(
+                donor.frame == 0 && (donor.weight - 1.0).abs() < f32::EPSILON,
+                "unsupported margin claimed some of the Parfait contribution",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Keep original placements when exposure memory permits full but not partial coverage.
+/// # Errors
+/// Returns source, budget or fusion contract errors.
+#[test]
+fn exposure_coverage_budget_preserves_nonblocking_alignment() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let reference = textured(448, 352, 0)?;
+    let source = textured(448, 352, 7)?;
+    let paths = create_sources(directory.path(), [&reference, &source])?;
+    let options = Options {
+        // The reduced proxy fits its share. The exposure accumulator fits
+        // with full coverage, but its extra per-pixel staging would not.
+        working_bytes: 24_000_000,
+        ..Options::default()
+    };
+    let base = JobSettings {
+        method: Method::ExposureFusion,
+        device: DevicePreference::Cpu,
+        pyramid_levels: 3,
+        max_precision: true,
+        ..JobSettings::default()
+    };
+    let compute = |alignment| {
+        let settings = JobSettings { alignment, ..base };
+        run(JobConfig::new(&paths, None, settings)?, &options, |_| {})
+            .map_err(|error| error.to_string())
+    };
+    let expected = compute(AlignmentMode::Off)?;
+    let result = compute(AlignmentMode::Translation)?;
+    let issue = result
+        .frame_review()
+        .frames
+        .get(1)
+        .and_then(pancake::job::FrameReview::fallback_issue);
+    require(
+        issue == Some(pancake::registration::AlignmentIssue::CoverageUnavailable)
+            && result.source_transform(1) == Some(Affine::IDENTITY)
+            && close_samples(
+                result.image().samples(),
+                expected.image().samples(),
+                f32::EPSILON,
+            ),
+        &format!("expected original placement after the coverage budget fallback, got {issue:?}"),
+    )
+}
+
+/// A partial frame cannot stretch or fill the uncovered area of a slab or batch.
+/// # Errors
+/// Returns a source, fusion, fit fallback, or attribution failure.
+#[test]
+fn partial_sources_do_not_dilute_a_covered_margin_across_groups() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let wide = RgbImage::new(64, 32, [0.05, 0.25, 0.7].repeat(2_048))?;
+    let tall = RgbImage::new(16, 32, [0.7, 0.15, 0.05].repeat(512))?;
+    let paths = create_sources(directory.path(), [&wide, &tall, &tall, &tall, &tall])?;
+    let expected = rgb_at(&decode(paths.first().ok_or("missing reference")?)?, 2, 16)?;
+    for (method, slab_size) in [
+        (Method::Parfait, 0),
+        (Method::Parfait, 2),
+        (Method::ExposureFusion, 0),
+    ] {
+        let settings = JobSettings {
+            method,
+            slab_size,
+            slab_overlap: u32::from(slab_size > 0),
+            pyramid_levels: 3,
+            alignment: AlignmentMode::Translation,
+            device: DevicePreference::Cpu,
+            ..JobSettings::default()
+        };
+        let options = Options {
+            inspect_source: true,
+            ..Options::default()
+        };
+        let result = run(JobConfig::new(&paths, None, settings)?, &options, |_| {})
+            .map_err(|error| error.to_string())?;
+        require(
+            close_samples(&rgb_at(result.image(), 2, 16)?, &expected, 0.000_016),
+            "an uncovered slab or exposure batch changed the wide frame's margin",
+        )?;
+        let center = rgb_at(result.image(), 32, 16)?;
+        require(
+            center[0] > 0.3,
+            "the partially covered originals were discarded",
+        )?;
+        require(
+            result
+                .frame_review()
+                .frames
+                .iter()
+                .skip(1)
+                .all(|frame| frame.fallback_issue().is_some()),
+            "unreliable mixed-framing fits lost their diagnostics",
+        )?;
+        if method == Method::Parfait {
+            let donor = result
+                .source_at([2, 16])
+                .ok_or("missing margin attribution")?;
+            require(
+                donor.frame == 0 && (donor.weight - 1.0).abs() < f32::EPSILON,
+                "source attribution crossed an unsupported slab margin",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Fetch a checked RGB pixel from a test result.
+/// # Errors
+/// Returns an out-of-bounds sample error.
+fn rgb_at(image: &RgbImage, x: usize, y: usize) -> Result<[f32; 3], String> {
+    image
+        .samples()
+        .as_chunks::<3>()
+        .0
+        .get(y.saturating_mul(image.width()).saturating_add(x))
+        .copied()
+        .ok_or_else(|| "missing RGB sample".to_owned())
 }
 
 /// Construct deterministic nonrepeating luminance with a horizontal shift.

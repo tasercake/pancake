@@ -1,4 +1,6 @@
-# Proposed procedural focus-stack generator
+# Research proposal for Bokehforge Synth
+
+The [Bokehforge Synth data guide](../../bokehforge/docs/data.md#generate-with-bokehforge-synth) describes the current Blender/Cycles implementation and how to run it.
 
 **Synthesis and engineering proposal, 2026-11-17.** No generator has been implemented or benchmarked in this review. The architecture below is the recommended next experiment, based on the four topical reviews, not a claim that one software stack has already won a comparison.
 

@@ -1,4 +1,4 @@
-"""Versioned, seed-selected ingredients for the procedural nature generator."""
+"""Versioned, seed-selected ingredients for Bokehforge Synth's nature scenes."""
 
 from contextlib import ExitStack
 from dataclasses import dataclass

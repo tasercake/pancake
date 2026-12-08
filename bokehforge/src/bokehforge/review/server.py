@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from ..bench import has_benchmark_reference
 from ..data._config import DEFAULT_CONFIG, data_root
+from ..data._synth import DATASET_SYNTH, SYNTH_NAME
 from .catalog import CachedIndex, local_sources, SceneIndex
 from .downloads import Downloads
 from .events import Events
@@ -352,7 +353,11 @@ class Review:
                 raise ValueError("Select indexed datasets")
             scene_ids = [scene_id for scene_id in catalog.scene_ids
                          if datasets[scene_id] in selected]
-            label = next(iter(selected)) if len(selected) == 1 else f"{len(selected)} selected datasets"
+            if len(selected) == 1:
+                dataset_id, = selected
+                label = self.catalog_status.get("datasets", {}).get(dataset_id, dataset_id)
+            else:
+                label = f"{len(selected)} selected datasets"
         elif kind == "all":
             label = "All datasets"
             scene_ids = catalog.scene_ids
@@ -650,7 +655,8 @@ def main(argv=None, *, reload_worker=None):
                            help="Dataset directory (default: the shared BokehForge data location)")
     workspace.add_argument("--store", type=Path, default=REPO / "artifacts/bokehforge-review",
                            help="Local evaluations and ratings directory")
-    workspace.add_argument("--dataset", action="append", help="Limit to a dataset ID, repeatable")
+    workspace.add_argument("--dataset", action="append",
+                           help=f"Limit to a dataset ID, repeatable. Use '{DATASET_SYNTH}' for {SYNTH_NAME}")
     workspace.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Dataset source configuration")
     workspace.add_argument("--lock", type=Path, help="Optional source snapshot")
     workspace.add_argument("--no-attention", action="store_true", help="Disable inspection heatmaps and damage weighting")

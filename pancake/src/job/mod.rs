@@ -160,6 +160,9 @@ pub(crate) const fn unpack_source_record(record: u32) -> [u16; 2] {
     ]
 }
 
+/// An uncovered pixel has no original index in the packed source plane.
+pub(crate) const NO_SOURCE_RECORD: u32 = 65_535;
+
 impl StackResult {
     /// Read the immutable full-precision result.
     #[must_use]

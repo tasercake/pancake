@@ -6,7 +6,7 @@ import pytest
 from requests import Response
 
 from bokehforge.data import _asset_packs, _asset_refinement, _photo_assets, download, generate
-from bokehforge.data._procedural_models import seed_type
+from bokehforge.data._synth_models import seed_type
 
 
 CONTENT = b"locked texture or geometry"
@@ -243,7 +243,7 @@ def test_generation_stages_selected_assets_and_publishes_portable_history(tmp_pa
     subject_paths[0].write_bytes(b"x" * len(CONTENT))
     assert generate.main(args) == 0
     assert renders[0] == renders[1] and len(client.requests) == 3
-    raw = tmp_path / "dataset" / "raw" / "procedural"
+    raw = tmp_path / "dataset" / "raw" / "synth"
     before, = raw.glob("scene-*/generation-request.json")
     original = before.read_bytes()
     receipt = json.loads(original)
@@ -262,7 +262,7 @@ def test_generation_stages_selected_assets_and_publishes_portable_history(tmp_pa
 
     other_root = tmp_path / "other-dataset"
     assert generate.main(["--root", str(other_root), *args[2:], "--asset-cache", str(tmp_path / "other-cache")]) == 0
-    other, = (other_root / "raw" / "procedural").glob("scene-*/generation-request.json")
+    other, = (other_root / "raw" / "synth").glob("scene-*/generation-request.json")
     assert renders[-1] == renders[-2] and other.read_bytes() == current.read_bytes()
 
 

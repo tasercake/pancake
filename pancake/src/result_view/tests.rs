@@ -1,6 +1,9 @@
 //! Known focus ordering, crop coordinates and circular reprojection.
 
-use crate::{image_io::RgbImage, registration::Bounds};
+use crate::{
+    image_io::RgbImage,
+    registration::{Bounds, Coverage},
+};
 
 use super::{DepthEstimator, DepthMap, Scene, Wiggle};
 
@@ -60,7 +63,7 @@ fn ordered_focus_evidence_survives_the_result_crop() -> Result<(), String> {
                 pixels.extend([value; 3]);
             }
         }
-        estimate.add_frame(index, &pixels)?;
+        estimate.add_frame(index, &pixels, &Coverage::Full)?;
     }
     let depth = estimate.finish(&vec![0.5; 24 * 16 * 3])?;
     let crop = Bounds::new(12, 0, 10, 12)?;
@@ -114,8 +117,8 @@ fn circular_reprojection_preserves_the_selected_depth_at_both_axes() -> Result<(
 fn uniform_bracket_stays_on_the_middle_plane() -> Result<(), String> {
     let canvas = Bounds::new(0, 0, 8, 6)?;
     let mut estimate = DepthEstimator::new(canvas, 2)?;
-    estimate.add_frame(0, &[0.2; 8 * 6 * 3])?;
-    estimate.add_frame(1, &[0.7; 8 * 6 * 3])?;
+    estimate.add_frame(0, &[0.2; 8 * 6 * 3], &Coverage::Full)?;
+    estimate.add_frame(1, &[0.7; 8 * 6 * 3], &Coverage::Full)?;
     let image = RgbImage::new(8, 6, vec![0.2; 8 * 6 * 3])?;
     let (_, pixels) = estimate.finish(image.samples())?.preview(canvas)?;
     if pixels.iter().any(|&p| p != [128, 128, 128, 255]) {
@@ -224,8 +227,8 @@ fn weak_focus_evidence_does_not_move_an_untextured_surface() -> Result<(), Strin
         })
         .collect::<Vec<_>>();
     let plain = vec![0.4; noise.len()];
-    estimate.add_frame(0, &noise)?;
-    estimate.add_frame(1, &plain)?;
+    estimate.add_frame(0, &noise, &Coverage::Full)?;
+    estimate.add_frame(1, &plain, &Coverage::Full)?;
     let (_, preview) = estimate.finish(&plain)?.preview(canvas)?;
     if !preview.iter().all(|&color| color == [128, 128, 128, 255]) {
         return Err("faint noise alone predicted confident focus depth".into());
@@ -333,7 +336,7 @@ fn weak_pigment_detail_inherits_the_surrounding_plane() -> Result<(), String> {
                 [sign.mul_add(contrast, albedo); 3]
             })
             .collect::<Vec<_>>();
-        estimate.add_frame(index, &pixels)?;
+        estimate.add_frame(index, &pixels, &Coverage::Full)?;
         if index == 1 {
             fused = pixels;
         }
@@ -373,8 +376,8 @@ fn a_thin_subject_does_not_set_depth_for_the_flat_backdrop() -> Result<(), Strin
         })
         .collect::<Vec<_>>();
     let mut estimate = DepthEstimator::new(canvas, 2)?;
-    estimate.add_frame(0, &foreground)?;
-    estimate.add_frame(1, &vec![0.32; foreground.len()])?;
+    estimate.add_frame(0, &foreground, &Coverage::Full)?;
+    estimate.add_frame(1, &vec![0.32; foreground.len()], &Coverage::Full)?;
     let (_, gray) = estimate.finish(&foreground)?.preview(canvas)?;
     let &[subject, _, _, _] = gray.get(32 * 128 + 64).ok_or("Missing subject depth.")?;
     let &[backdrop, _, _, _] = gray.get(32 * 128 + 94).ok_or("Missing backdrop depth.")?;
@@ -442,7 +445,7 @@ fn dim_repeatable_focus_stays_off_the_neutral_plane() -> Result<(), String> {
                 [f32::mul_add(sign, contrast, 0.07); 3]
             })
             .collect();
-        estimator.add_frame(index, &pixels)?;
+        estimator.add_frame(index, &pixels, &Coverage::Full)?;
         if index == 2 {
             fused = pixels;
         }
@@ -483,7 +486,7 @@ fn weak_focus_ramping_up_to_the_endpoint_stays_far() -> Result<(), String> {
                 [f32::mul_add(sign, contrast, 0.37); 3]
             })
             .collect();
-        estimator.add_frame(index, &pixels)?;
+        estimator.add_frame(index, &pixels, &Coverage::Full)?;
         fused = pixels;
     }
     let (_, preview) = estimator.finish(&fused)?.preview(canvas)?;
@@ -616,7 +619,7 @@ fn weak_patch_keeps_the_surrounding_noncentral_depth() -> Result<(), String> {
                 [value; 3]
             })
             .collect::<Vec<_>>();
-        estimator.add_frame(index, &pixels)?;
+        estimator.add_frame(index, &pixels, &Coverage::Full)?;
         if index == 2 {
             fused = pixels;
         }
@@ -664,7 +667,7 @@ fn unstable_weak_curves_do_not_dimple_a_supported_surface() -> Result<(), String
                 [sign.mul_add(strength, 0.23); 3]
             })
             .collect::<Vec<_>>();
-        estimate.add_frame(frame, &pixels)?;
+        estimate.add_frame(frame, &pixels, &Coverage::Full)?;
         if frame == 10 {
             fused = pixels;
         }
@@ -736,7 +739,7 @@ fn spatial_agreement_recovers_a_noisy_late_surface() -> Result<(), String> {
                 [sign.mul_add(contrast, 0.32); 3]
             })
             .collect::<Vec<_>>();
-        estimate.add_frame(frame, &pixels)?;
+        estimate.add_frame(frame, &pixels, &Coverage::Full)?;
         if frame == 32 {
             fused = pixels;
         }
