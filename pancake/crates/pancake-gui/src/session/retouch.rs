@@ -506,6 +506,34 @@ impl Project {
         }
     }
 
+    /// Verify the chosen revision, stage its exact artifact, and remember a durable project save.
+    /// # Errors
+    /// Returns cancellation, revision, capture, encoding, or publication errors.
+    fn deliver(
+        &mut self,
+        artifact: Artifact,
+        revision: usize,
+        delivery: &Publication,
+    ) -> Result<PathBuf, String> {
+        delivery.check_cancelled()?;
+        if self.editor.document().revision() != revision {
+            return Err("The Retouch revision changed. Reopen the export sheet.".into());
+        }
+        if let Artifact::Project { portable } = artifact {
+            self.save_captures(portable)?;
+        }
+        let path = delivery.stage(|path, progress| {
+            encoding::prepare(&self.editor, artifact, path, &self.original_paths, progress)
+        })?;
+        if let Artifact::Project { portable } = artifact {
+            self.saved = self.editor.document().save_point();
+            if !portable {
+                self.workfile = Some(path.as_path().into());
+            }
+        }
+        Ok(path)
+    }
+
     /// Protect a newly linked original or imported donor from publication.
     fn protect_original(&mut self, path: &Path) {
         if self.original_paths.iter().all(|original| original != path) {
@@ -963,31 +991,7 @@ fn apply(
             let outcome = projects
                 .get_mut(&request.document)
                 .ok_or_else(|| "Open a Retouch document first.".to_owned())
-                .and_then(|project| {
-                    delivery.check_cancelled()?;
-                    if project.editor.document().revision() != revision {
-                        return Err("The Retouch revision changed. Reopen the export sheet.".into());
-                    }
-                    if let Artifact::Project { portable } = artifact {
-                        project.save_captures(portable)?;
-                    }
-                    let path = delivery.stage(|path, progress| {
-                        encoding::prepare(
-                            &project.editor,
-                            artifact,
-                            path,
-                            &project.original_paths,
-                            progress,
-                        )
-                    })?;
-                    if let Artifact::Project { portable } = artifact {
-                        project.saved = project.editor.document().save_point();
-                        if !portable {
-                            project.workfile = Some(path.as_path().into());
-                        }
-                    }
-                    Ok(path)
-                });
+                .and_then(|project| project.deliver(artifact, revision, &delivery));
             publication = outcome
                 .as_ref()
                 .ok()
