@@ -1,21 +1,26 @@
 //! Headless validation and rendering of the shared Pancake workfile.
 
-use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Subcommand};
 use pancake::config::BitDepth;
+use pancake::image_io::ExportFormat;
 use pancake::retouch::delivery::{self as retouch_delivery, Artifact};
 use pancake::retouch::{Document, Editor};
+use serde_json::{Value, json};
 
-use crate::delivery;
+use crate::{delivery, reporting};
+
+mod edit;
 
 /// Inspect or render a saved editable Pancake project.
-#[derive(Debug, Parser)]
-#[command(name = "pancake-cli retouch")]
-struct RetouchArgs {
+#[derive(Debug, Args)]
+pub struct RetouchArgs {
+    /// Write the result and committed artifact list as JSON.
+    #[arg(long, global = true)]
+    json: bool,
     /// Select project validation or publication.
     #[command(subcommand)]
     command: Command,
@@ -24,6 +29,12 @@ struct RetouchArgs {
 /// Workfile operations sharing the GUI's renderer.
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Make a new editable project from a base and aligned donors.
+    New(edit::New),
+    /// Inspect project history, layers and a bounded region.
+    Inspect(edit::Inspect),
+    /// Save an undoable edit to a new project file.
+    Edit(edit::Edit),
     /// Validate project geometry, history, and asset checksums.
     Validate {
         /// Pancake retouch project.
@@ -78,40 +89,44 @@ struct DiagnosticPaths {
 }
 
 /// Parse and execute headless Retouch using the usual output streams.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "Only the binary entry point dispatches this internal mode"
-)]
-pub(super) fn run(program: OsString, arguments: impl Iterator<Item = OsString>) -> ExitCode {
-    let arguments = match RetouchArgs::try_parse_from(std::iter::once(program).chain(arguments)) {
-        Ok(arguments) => arguments,
-        Err(help) if !help.use_stderr() => {
-            return super::report(
-                &mut io::stdout().lock(),
-                format_args!("{help}"),
+pub fn run(arguments: RetouchArgs) -> ExitCode {
+    let mut receipts = Vec::new();
+    let outcome = execute(arguments.command, &mut io::stderr().lock(), &mut receipts);
+    let mut output = io::stdout().lock();
+    match outcome {
+        Ok(summary) if arguments.json => {
+            let outcome = json!({ "version": 1, "event": "finished", "status": "completed",
+                "project": summary, "artifacts": receipts, });
+            reporting::line(&mut output, &outcome).map_or(ExitCode::FAILURE, |()| ExitCode::SUCCESS)
+        }
+        Ok(summary) => {
+            let revision = summary
+                .get("revision")
+                .and_then(Value::as_u64)
+                .unwrap_or_default();
+            let layers = summary
+                .get("layers")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            super::report(
+                &mut output,
+                format_args!("revision {revision} · {layers} layers\n"),
                 ExitCode::SUCCESS,
-            );
+            )
         }
         Err(error) => {
-            return super::report(
+            if arguments.json {
+                let _written = reporting::line(
+                    &mut output,
+                    &reporting::failure("operation_failed", &error, &receipts),
+                );
+            }
+            super::report(
                 &mut io::stderr().lock(),
-                format_args!("{error}"),
-                ExitCode::from(2),
-            );
+                format_args!("error: {error}\n"),
+                ExitCode::FAILURE,
+            )
         }
-    };
-    let outcome = execute(
-        arguments.command,
-        &mut io::stdout().lock(),
-        &mut io::stderr().lock(),
-    );
-    match outcome {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => super::report(
-            &mut io::stderr().lock(),
-            format_args!("error: {error}\n"),
-            ExitCode::FAILURE,
-        ),
     }
 }
 
@@ -121,12 +136,15 @@ pub(super) fn run(program: OsString, arguments: impl Iterator<Item = OsString>) 
 /// Returns malformed project, revision, encoding, or output errors.
 fn execute(
     command: Command,
-    status: &mut impl Write,
     diagnostics: &mut impl Write,
-) -> Result<(), String> {
+    receipts: &mut Vec<Value>,
+) -> Result<Value, String> {
     match command {
-        Command::Validate { project } => report_revision(&open_project(&project)?, status),
-        Command::Render(request) => request.deliver(status, diagnostics),
+        Command::New(request) => request.run(receipts),
+        Command::Inspect(request) => request.run(receipts),
+        Command::Edit(request) => request.run(receipts),
+        Command::Validate { project } => Ok(edit::summary(&open_project(&project)?)),
+        Command::Render(request) => request.deliver(diagnostics, receipts),
     }
 }
 
@@ -138,11 +156,66 @@ fn open_project(project: &Path) -> Result<Document, String> {
     Document::read_project(input)
 }
 
+/// Keep the same immutable stack and registered capture catalog as the editor.
+///
+/// # Errors
+/// Returns an invalid result or capture registration.
+pub fn stack_project(stack: &pancake::job::StackResult) -> Result<Editor, String> {
+    let mut document = Document::from_stack(stack)?;
+    let canvas = stack.canvas();
+    let originals = stack
+        .sources()
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            let name = path
+                .file_name()
+                .ok_or("Original capture has no filename.")?;
+            let transform = stack
+                .source_transform(index)
+                .ok_or("Original registration is unavailable.")?;
+            Ok::<_, String>(pancake::retouch::OriginalCapture {
+                name: name.to_string_lossy().into_owned(),
+                transform: transform.matrix(),
+                fingerprint: pancake::retouch::fingerprint_file(path).ok(),
+                embedded: None,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    document.set_capture_catalog(pancake::retouch::CaptureCatalog {
+        canvas: [canvas.x(), canvas.y(), canvas.width(), canvas.height()],
+        originals,
+        resize_unregistered: stack.settings().alignment == pancake::config::AlignmentMode::Off,
+    })?;
+    Ok(Editor::new(document))
+}
+
+/// Resolve a saved revision name or its numerical ordinal.
+///
+/// # Errors
+/// Returns an unknown or invalid revision.
+fn revision(mut document: Document, revision: Option<&str>) -> Result<Document, String> {
+    if let Some(revision) = revision {
+        let index = document
+            .versions()
+            .get(revision)
+            .copied()
+            .or_else(|| revision.parse().ok())
+            .ok_or("Unknown retouch revision.")?;
+        document.select_revision(index)?;
+    }
+    Ok(document)
+}
+
 impl Render {
     /// Publish the requested artifacts from one stored revision.
     /// # Errors
     /// Returns an invalid project, recipe, destination, or publication error.
-    fn deliver(self, status: &mut impl Write, diagnostics: &mut impl Write) -> Result<(), String> {
+    fn deliver(
+        self,
+        diagnostics: &mut impl Write,
+        receipts: &mut Vec<Value>,
+    ) -> Result<Value, String> {
         let sources = std::slice::from_ref(&self.project);
         let replace_output = self.output.as_deref().map_or(Ok(false), |path| {
             delivery::fused_destination(path, sources, self.replace_output)
@@ -161,53 +234,60 @@ impl Render {
             self.replace_diagnostics,
             Artifact::validate_path,
         )?;
-        let mut document = open_project(&self.project)?;
-        if let Some(revision) = &self.revision {
-            let index = document
-                .versions()
-                .get(revision)
-                .copied()
-                .or_else(|| revision.parse().ok())
-                .ok_or("Unknown retouch revision.")?;
-            document.select_revision(index)?;
-        }
+        let editor = Editor::new(revision(
+            open_project(&self.project)?,
+            self.revision.as_deref(),
+        )?);
         if let Some(output) = &self.output {
-            let file = pancake::image_io::prepare_export(
-                output,
-                &document.render()?,
-                self.bit_depth.unwrap_or(BitDepth::Sixteen),
-                95,
-                sources,
-            )?;
-            if replace_output {
-                file.publish()?;
+            let format = ExportFormat::from_path(output)?;
+            let depth = if format == ExportFormat::Jpeg {
+                BitDepth::Eight
             } else {
-                let _written = file.publish_no_replace()?;
-            }
+                self.bit_depth.unwrap_or(BitDepth::Sixteen)
+            };
+            let artifact = Artifact::Image {
+                format,
+                depth,
+                quality: 95,
+            };
+            let prepared =
+                retouch_delivery::prepare(&editor, artifact, output, sources, |_, _| true)?;
+            let path = if replace_output {
+                prepared.publish()?;
+                output.canonicalize().unwrap_or_else(|_| output.clone())
+            } else {
+                prepared.publish_no_replace()?
+            };
+            receipts.push(reporting::receipt(
+                "image",
+                &path,
+                format.suffix(),
+                reporting::precision(format, depth),
+            ));
         }
-        let editor = Editor::new(document);
         let mut diagnostic_writes = Ok(());
         for file in files {
+            let artifact = file.artifact();
             let path = file.publish(|artifact, path| {
                 retouch_delivery::prepare(&editor, artifact, path, sources, |_, _| true)
             })?;
+            let (name, depth) = match artifact {
+                Artifact::LayeredTiff => ("layered_tiff", Some(16_u8)),
+                Artifact::PatchBundle => ("patch_bundle", None),
+                Artifact::Project { .. } => ("project", None),
+                Artifact::SelectionMask => ("selection_mask", Some(16)),
+                Artifact::Image { format, depth, .. } => {
+                    ("image", Some(reporting::precision(format, depth)))
+                }
+            };
+            receipts.push(
+                json!({ "status": "saved", "artifact": name, "path": path.display().to_string(),
+                "format": artifact.suffix(), "bit_depth": depth }),
+            );
             diagnostic_writes = diagnostic_writes
                 .and_then(|()| writeln!(diagnostics, "exported {}", path.display()));
         }
-        report_revision(editor.document(), status)
-            .and_then(|()| diagnostic_writes.map_err(|error| error.to_string()))
+        diagnostic_writes.map_err(|error| error.to_string())?;
+        Ok(edit::summary(editor.document()))
     }
-}
-
-/// Preserve the revision summary written by Retouch validation and rendering.
-/// # Errors
-/// Returns a failure to write to the status stream.
-fn report_revision(document: &Document, status: &mut impl Write) -> Result<(), String> {
-    writeln!(
-        status,
-        "revision {} · {} layers",
-        document.revision(),
-        document.layers().len()
-    )
-    .map_err(|error| error.to_string())
 }

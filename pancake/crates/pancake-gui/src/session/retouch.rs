@@ -225,13 +225,7 @@ impl Project {
     /// # Errors
     /// Returns incompatible result placement or dimensions.
     fn from_stack(base: Arc<StackResult>) -> Result<Self, String> {
-        let encoding = if base.encoded_color() {
-            Encoding::Encoded
-        } else {
-            Encoding::Linear
-        };
-        let mut document = Document::with_encoding(base.shared_image(), base.crop(), encoding)?;
-        document.set_automatic_depth(base.shared_depth())?;
+        let document = Document::from_stack(&base)?;
         let names = base
             .sources()
             .iter()

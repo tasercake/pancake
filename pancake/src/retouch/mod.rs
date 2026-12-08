@@ -273,6 +273,8 @@ struct Asset {
 /// A repair layer with an editable mask and source settings.
 #[derive(Clone, Debug)]
 pub struct Layer {
+    /// Durable, project-scoped control identity.
+    id: u32,
     /// Human-readable layer name.
     pub name: String,
     /// Persisted source used by the operation.
@@ -287,6 +289,14 @@ pub struct Layer {
     pub visible: bool,
     /// Sparse coverage shared between history entries.
     pub mask: Arc<Mask>,
+}
+
+impl Layer {
+    /// Identify the same repair after a reorder, rename, or history change.
+    #[must_use]
+    pub const fn id(&self) -> u32 {
+        self.id
+    }
 }
 
 /// Snapshot of one committed revision.
@@ -324,9 +334,26 @@ pub struct Document {
     redo: Vec<usize>,
     /// Explicitly kept revisions.
     names: BTreeMap<String, usize>,
+    /// Next unique layer identity, including layers in older revisions.
+    next_layer: u32,
 }
 
 impl Document {
+    /// Open the immutable result and its optional depth as an editable document.
+    ///
+    /// # Errors
+    /// Returns an invalid retained result or depth geometry.
+    pub fn from_stack(stack: &crate::job::StackResult) -> Result<Self, String> {
+        let encoding = if stack.encoded_color() {
+            Encoding::Encoded
+        } else {
+            Encoding::Linear
+        };
+        let mut document = Self::with_encoding(stack.shared_image(), stack.crop(), encoding)?;
+        document.set_automatic_depth(stack.shared_depth())?;
+        Ok(document)
+    }
+
     /// Create a document over the original pixels without copying its raster.
     ///
     /// # Errors
@@ -369,6 +396,7 @@ impl Document {
             current: 0,
             redo: Vec::new(),
             names: BTreeMap::new(),
+            next_layer: 1,
         })
     }
 
@@ -553,6 +581,7 @@ impl Document {
         mask: Mask,
     ) -> Result<(), String> {
         let layer = Layer {
+            id: self.next_layer,
             name: label(name)?,
             donor,
             mode,
@@ -566,16 +595,18 @@ impl Document {
         }
         let mut layers = self.layers().to_vec();
         layers.push(layer);
-        self.commit(layers)
+        self.commit_new_layer(layers)
     }
 
     /// Replace a layer descriptor in one undoable action.
     ///
     /// # Errors
     /// Rejects a missing index, invalid layer, or history limit.
-    pub fn update_layer(&mut self, index: usize, layer: Layer) -> Result<(), String> {
+    pub fn update_layer(&mut self, index: usize, mut layer: Layer) -> Result<(), String> {
         let mut layers = self.layers().to_vec();
-        *layers.get_mut(index).ok_or("Choose a repair layer.")? = layer;
+        let previous = layers.get_mut(index).ok_or("Choose a repair layer.")?;
+        layer.id = previous.id;
+        *previous = layer;
         self.commit(layers)
     }
 
@@ -617,8 +648,9 @@ impl Document {
         let mut layers = self.layers().to_vec();
         let mut layer = layers.get(index).ok_or("Choose a repair layer.")?.clone();
         layer.name = label(&format!("{} copy", layer.name))?;
+        layer.id = self.next_layer;
         layers.insert(index.saturating_add(1), layer);
-        self.commit(layers)
+        self.commit_new_layer(layers)
     }
 
     /// Apply coverage to the selected layer, or erase that coverage.
@@ -714,7 +746,22 @@ impl Document {
             current: 0,
             redo: Vec::new(),
             names: BTreeMap::new(),
+            next_layer: self.next_layer,
         }
+    }
+
+    /// Allocate a new identity only after a validated layer is committed.
+    ///
+    /// # Errors
+    /// Returns exhausted identities or invalid project history.
+    fn commit_new_layer(&mut self, layers: Vec<Layer>) -> Result<(), String> {
+        let next = self
+            .next_layer
+            .checked_add(1)
+            .ok_or("The project reached its layer identity limit.")?;
+        self.commit(layers)?;
+        self.next_layer = next;
+        Ok(())
     }
 
     /// Validate and publish all layer descriptors at once.

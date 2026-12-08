@@ -482,7 +482,14 @@ test("the Wiggle worker renders the native-sized crop independently of WebGPU", 
 
 // Drive the same accessible actions exposed by the shared Slint tree.
 const controls = `
-    window.control = name => document.querySelector('[data-slint-id="' + name + '"]');
+    window.control = name => {
+        const dynamic = /^(frame|source-list|result)\.(\d+)(\..+)?$/.exec(name);
+        if (!dynamic) return document.querySelector('[data-slint-id="' + name + '"]');
+        const [, group, position, suffix] = dynamic;
+        const row = [...document.querySelectorAll('[data-slint-id^="' + group + '."]')]
+            .filter(item => item.dataset.slintId.split(".").length === 2)[Number(position)];
+        return suffix && row ? document.querySelector('[data-slint-id="' + row.dataset.slintId + suffix + '"]') : row;
+    };
     window.activate = async name => {
         try {
             await until(() => control(name)?.matches(":enabled"));
@@ -785,7 +792,7 @@ for (const [platform, primary] of [["Linux x86_64", 2], ["MacIntel", 4]]) {
 
 async function pressKey(page, key, code, windowsVirtualKeyCode, modifiers = 0) {
     const event = { key, code, windowsVirtualKeyCode, modifiers };
-    await page("Input.dispatchKeyEvent", { type: "keyDown", ...event });
+    await page("Input.dispatchKeyEvent", { type: "keyDown", text: key === "Enter" ? "\r" : "", ...event });
     await page("Input.dispatchKeyEvent", { type: "keyUp", ...event });
 }
 
@@ -1166,6 +1173,38 @@ test("Inspect source follows the latest hover and previews the original behind t
     await evaluate(`activate("mode.inspect-source")`);
     await evaluate(`until(() => !control("viewer.inspected-source"))`);
     assert.equal(await evaluate('details("viewer").result_method'), "parfait");
+    assert.deepEqual(failures, []);
+});
+
+test("source inspection coordinates can be entered and invoked from the keyboard", { timeout: 40_000 }, async (t) => {
+    const { page, evaluate, failures } = await openFixture(t);
+    await evaluate(`
+        (async () => {
+            await loadSamples();
+            const id = await stack();
+            reply({ type: "result", id, ...await samplePixels(), geometry: { ...geometry, inspectionBytes: 98304 } });
+            await statusIs("Stack complete");
+            await activate("mode.inspect-source");
+            await until(() => control("inspect.column"));
+            control("inspect.column").focus();
+            control("inspect.column").select();
+        })()
+    `);
+    await page("Input.insertText", { text: "12" });
+    assert.equal(await evaluate('control("inspect.column").value'), "12");
+    await pressKey(page, "Tab", "Tab", 9);
+    assert.equal(await evaluate('document.activeElement.dataset.slintId'), "inspect.row");
+    await evaluate('control("inspect.row").select()');
+    await page("Input.insertText", { text: "16" });
+    assert.equal(await evaluate('control("inspect.row").value'), "16");
+    await pressKey(page, "Tab", "Tab", 9);
+    assert.equal(await evaluate('document.activeElement.dataset.slintId'), "inspect.commit");
+    await pressKey(page, "Enter", "Enter", 13);
+    await evaluate('until(() => last("inspect-pixel"))');
+    assert.deepEqual(await evaluate('last("inspect-pixel").point'), [12, 16]);
+    const tree = await page("Accessibility.getFullAXTree");
+    assert.ok(tree.nodes.some(node => node.role?.value === "textbox" && node.name?.value === "Pixel column"));
+    assert.ok(tree.nodes.some(node => node.role?.value === "button" && node.name?.value === "Inspect pixel"));
     assert.deepEqual(failures, []);
 });
 

@@ -213,10 +213,6 @@ impl Jobs {
         settings.validate()?;
         let contract = contract::load()?;
         let method = contract.method(settings.method)?;
-        let alignment = contract
-            .alignments
-            .get(usize::try_from(value::<i32>(window, "alignment-index")?)?)
-            .ok_or("Invalid alignment mode.")?;
         if let Some(finished) = self.live.as_ref().and_then(|live| live.finished) {
             let _previous = self.leave_live(window)?;
             self.show_result(window, host, finished)?;
@@ -241,14 +237,7 @@ impl Jobs {
             host,
             &json!({
                 "type": "stack", "id": id, "files": files,
-                "settings": {
-                    "method": method.id, "alignment": alignment.id, "auto_crop": settings.auto_crop,
-                    "kernel_size": settings.kernel_size, "pyramid_levels": settings.pyramid_levels,
-                    "slab_size": settings.slab_size, "slab_overlap": settings.slab_overlap,
-                    "alignment_region": settings.alignment_region,
-                    "alignment_reference": settings.alignment_reference.to_string(),
-                    "check_frames": settings.check_frames, "review_frame": settings.review_frame,
-                },
+                "settings": settings,
             }),
         )?;
         self.active = Some(Generation {
@@ -458,6 +447,14 @@ impl Jobs {
                 .map(|(index, entry)| {
                     SharedString::from(result_label(entry.generation.label.as_str(), index))
                 })
+                .collect(),
+        )?;
+        view::names(
+            window,
+            "result-identities",
+            self.results
+                .iter()
+                .map(|entry| entry.generation.id.to_string().into())
                 .collect(),
         )?;
         self.refresh_delivery_receipts(window)?;
@@ -825,6 +822,7 @@ impl Jobs {
         };
         view::live_mode(window, None)?;
         view::names(window, "results", Vec::new())?;
+        view::names(window, "result-identities", Vec::new())?;
         self.refresh_delivery_receipts(window)?;
         self.notify_unsaved(host)
     }

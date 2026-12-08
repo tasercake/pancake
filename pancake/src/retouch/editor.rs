@@ -126,6 +126,17 @@ pub struct Editor {
 }
 
 impl Editor {
+    /// Select a precise rectangular region in reference-canvas coordinates.
+    ///
+    /// # Errors
+    /// Rejects a rectangle that has no intersection with the editable image.
+    pub fn select_rectangle(&mut self, rectangle: Bounds) -> Result<(), String> {
+        self.selection = Some(Mask::rectangle(self.document.crop(), rectangle)?);
+        self.selection_visible = true;
+        self.status = "Selected rectangle".into();
+        Ok(())
+    }
+
     /// Open a document without rendering or copying its full-resolution base.
     #[must_use]
     pub fn new(document: Document) -> Self {
@@ -511,7 +522,7 @@ impl Editor {
                 .map(|(index, name)| format!("{} · {name}", index.saturating_add(1))).collect::<Vec<_>>(),
             "pinned_donor": self.pinned.and_then(|id| self.document.donors().nth(id)),
             "layers": self.document.layers().iter().map(|layer| {
-                json!({ "name": layer.name, "visible": layer.visible, "opacity": layer.opacity })
+                json!({ "id": layer.id(), "name": layer.name, "visible": layer.visible, "opacity": layer.opacity })
             }).collect::<Vec<_>>(),
             "layer": self.layer,
             "versions": self.document.versions(),
@@ -702,6 +713,19 @@ impl Editor {
                 Ok(Update::Image)
             }
             "workspace-tool" => self.select_workspace_tool(&input.text),
+            "select-rectangle" => {
+                let coordinates = input
+                    .text
+                    .split_ascii_whitespace()
+                    .map(str::parse::<usize>)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| "Enter whole-number region coordinates.")?;
+                let &[x, y, width, height] = coordinates.as_slice() else {
+                    return Err("Enter a column, row, width, and height.".into());
+                };
+                self.select_rectangle(Bounds::new(x, y, width, height)?)?;
+                Ok(Update::Image)
+            }
             "background" => self.background_action(&input.text),
             "capture" => {
                 let index = ordinal(x)?;

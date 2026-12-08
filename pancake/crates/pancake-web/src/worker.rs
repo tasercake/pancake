@@ -3,7 +3,6 @@
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::str::FromStr;
 
 use js_sys::{Array, Function, Promise, Uint8Array};
 use pancake::config::{BitDepth, DevicePreference, JobSettings, order_sources};
@@ -94,7 +93,10 @@ impl BrowserStacker {
                     .map_err(|_| js_error("expected a local file"))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let settings = WebSettings::parse(settings_json).map_err(js_error)?;
+        let mut settings: JobSettings = serde_json::from_str(settings_json).map_err(js_error)?;
+        settings.device = DevicePreference::Gpu;
+        settings.gpu_id = None;
+        settings.validate().map_err(js_error)?;
         let generation = Generation::from_counter(1);
         let control = if on_preview.is_some() {
             let notify = on_progress.clone();
@@ -623,88 +625,6 @@ fn browser_preview(
         height: frame.height(),
         sample_size,
     })
-}
-
-/// Build worker settings from optional overrides of the native defaults.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct WebSettings {
-    /// Stacking method from the shared settings vocabulary.
-    method: Option<String>,
-    /// Registration model.
-    alignment: Option<String>,
-    /// Fixed or sequential registration reference.
-    alignment_reference: Option<String>,
-    /// Optional percent bounds for the registration estimator.
-    alignment_region: Option<[u8; 4]>,
-    /// Run frame review without fusion.
-    check_frames: bool,
-    /// Source whose alignment should be displayed.
-    review_frame: Option<u32>,
-    /// Select parameters by stack geometry.
-    auto: Option<bool>,
-    /// Crop to the overlapping area.
-    auto_crop: Option<bool>,
-    /// Focus window in pixels.
-    kernel_size: Option<u32>,
-    /// Pyramid depth.
-    pyramid_levels: Option<u32>,
-    /// Proxy reduction for registration.
-    scale_factor: Option<u32>,
-    /// Maximum accepted fractional breathing adjustment.
-    max_scale_step: Option<f32>,
-    /// Use additional registration samples.
-    max_precision: Option<bool>,
-    /// Frames in each slab or zero for an unsplit stack.
-    slab_size: Option<u32>,
-    /// Shared frames in adjacent slabs.
-    slab_overlap: Option<u32>,
-}
-
-impl WebSettings {
-    /// Convert a browser request into the same validated settings used natively.
-    ///
-    /// # Errors
-    /// Rejects unknown, malformed, or out-of-range options.
-    fn parse(json: &str) -> Result<JobSettings, String> {
-        let options: Self = serde_json::from_str(json).map_err(|error| error.to_string())?;
-        let defaults = JobSettings::default();
-        let settings = JobSettings {
-            method: parse_option(options.method, defaults.method)?,
-            alignment: parse_option(options.alignment, defaults.alignment)?,
-            alignment_reference: parse_option(
-                options.alignment_reference,
-                defaults.alignment_reference,
-            )?,
-            alignment_region: options.alignment_region,
-            check_frames: options.check_frames,
-            review_frame: options.review_frame,
-            auto: options.auto.unwrap_or(defaults.auto),
-            auto_crop: options.auto_crop.unwrap_or(defaults.auto_crop),
-            kernel_size: options.kernel_size.unwrap_or(defaults.kernel_size),
-            pyramid_levels: options.pyramid_levels.unwrap_or(defaults.pyramid_levels),
-            scale_factor: options.scale_factor.unwrap_or(defaults.scale_factor),
-            max_scale_step: options.max_scale_step.unwrap_or(defaults.max_scale_step),
-            max_precision: options.max_precision.unwrap_or(defaults.max_precision),
-            slab_size: options.slab_size.unwrap_or(defaults.slab_size),
-            slab_overlap: options.slab_overlap.unwrap_or(defaults.slab_overlap),
-            device: DevicePreference::Gpu,
-            ..defaults
-        };
-        settings.validate()?;
-        Ok(settings)
-    }
-}
-
-/// Parse a supplied named setting or use the shared default.
-///
-/// # Errors
-/// Returns the settings module's validation message.
-fn parse_option<T: FromStr<Err = &'static str>>(
-    value: Option<String>,
-    default: T,
-) -> Result<T, String> {
-    value.map_or(Ok(default), |value| value.parse().map_err(str::to_owned))
 }
 
 /// Read one bounded browser File and transfer its ownership into the decoder.

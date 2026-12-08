@@ -3,8 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use serde::{Deserialize, Serialize};
+
+pub mod options;
 mod order;
 mod paths;
+pub mod recipe;
 
 pub use order::{order_source_paths, order_sources};
 
@@ -15,7 +19,8 @@ pub(crate) const MAX_INPUT_COUNT: u32 = 4096;
 mod tests;
 
 /// The algorithm that combines an ordered series of input frames.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Method {
     /// Coherent focus evidence with whole-pixel RGB composition.
     #[default]
@@ -38,16 +43,13 @@ impl FromStr for Method {
     type Err = &'static str;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "parfait" => Ok(Self::Parfait),
-            "exposure_fusion" => Ok(Self::ExposureFusion),
-            _ => Err("expected parfait or exposure_fusion"),
-        }
+        options::parse(&Self::CHOICES, value).ok_or("expected parfait or exposure_fusion")
     }
 }
 
 /// Registration model selected by the user.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AlignmentMode {
     /// Leave frames unregistered.
     #[default]
@@ -68,20 +70,14 @@ impl FromStr for AlignmentMode {
     type Err = &'static str;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "off" => Ok(Self::Off),
-            "translation" => Ok(Self::Translation),
-            "euclidean" => Ok(Self::Euclidean),
-            "similarity" => Ok(Self::Similarity),
-            "affine" => Ok(Self::Affine),
-            "breathing" => Ok(Self::Breathing),
-            _ => Err("expected off, translation, euclidean, similarity, affine, or breathing"),
-        }
+        options::parse(&Self::CHOICES, value)
+            .ok_or("expected off, translation, euclidean, similarity, affine, or breathing")
     }
 }
 
 /// Frame used when estimating registration transforms.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "String", into = "String")]
 pub enum AlignmentReference {
     /// Register each frame to the first source.
     #[default]
@@ -94,37 +90,53 @@ pub enum AlignmentReference {
     Frame(u32),
 }
 
+impl TryFrom<String> for AlignmentReference {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+
+impl From<AlignmentReference> for String {
+    fn from(value: AlignmentReference) -> Self {
+        value.to_string()
+    }
+}
+
 impl FromStr for AlignmentReference {
     type Err = &'static str;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "first" => Ok(Self::First),
-            "middle" => Ok(Self::Middle),
-            "previous" => Ok(Self::Previous),
-            _ => value
-                .parse::<u32>()
-                .ok()
-                .filter(|frame| *frame > 0)
-                .map(Self::Frame)
-                .ok_or("expected first, middle, previous, or a one-based frame number"),
-        }
+        options::parse(&Self::CHOICES, value)
+            .or_else(|| {
+                value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|frame| *frame > 0)
+                    .map(Self::Frame)
+            })
+            .ok_or("expected first, middle, previous, or a one-based frame number")
     }
 }
 
 impl std::fmt::Display for AlignmentReference {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::First => formatter.write_str("first"),
-            Self::Middle => formatter.write_str("middle"),
-            Self::Previous => formatter.write_str("previous"),
-            Self::Frame(index) => index.fmt(formatter),
+        if let Self::Frame(index) = self {
+            return index.fmt(formatter);
         }
+        Self::CHOICES
+            .iter()
+            .find(|choice| choice.value == *self)
+            .map_or(Err(std::fmt::Error), |choice| {
+                formatter.write_str(choice.id)
+            })
     }
 }
 
 /// Requested backend class, before runtime discovery.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DevicePreference {
     /// Choose a qualified device within the resource budget.
     #[default]
@@ -139,22 +151,19 @@ impl FromStr for DevicePreference {
     type Err = &'static str;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "auto" => Ok(Self::Auto),
-            "cpu" => Ok(Self::Cpu),
-            "gpu" => Ok(Self::Gpu),
-            _ => Err("expected auto, cpu, or gpu"),
-        }
+        options::parse(&Self::CHOICES, value).ok_or("expected auto, cpu, or gpu")
     }
 }
 
 /// Requested integer export precision for formats that support it.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub enum BitDepth {
     /// Eight bits per channel.
     #[default]
+    #[serde(rename = "8")]
     Eight,
     /// Sixteen bits per channel.
+    #[serde(rename = "16")]
     Sixteen,
 }
 
@@ -162,11 +171,7 @@ impl FromStr for BitDepth {
     type Err = &'static str;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "8" => Ok(Self::Eight),
-            "16" => Ok(Self::Sixteen),
-            _ => Err("expected 8 or 16"),
-        }
+        options::parse(&Self::CHOICES, value).ok_or("expected 8 or 16")
     }
 }
 
@@ -174,7 +179,8 @@ impl FromStr for BitDepth {
 ///
 /// Image and working-memory limits are applied separately when dimensions and
 /// backend resources become known.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "Each boolean is an independent option shared by the two frontends"
@@ -231,16 +237,16 @@ impl Default for JobSettings {
             alignment_region: None,
             check_frames: false,
             review_frame: None,
-            kernel_size: 3,
-            pyramid_levels: 4,
-            scale_factor: 6,
+            kernel_size: options::KERNEL_SIZE.default,
+            pyramid_levels: options::PYRAMID_LEVELS.default,
+            scale_factor: options::SCALE_FACTOR.default,
             max_scale_step: 0.05,
             max_precision: false,
-            slab_size: 0,
-            slab_overlap: 0,
+            slab_size: options::SLAB_SIZE.default,
+            slab_overlap: options::SLAB_OVERLAP.default,
             auto: false,
             auto_crop: false,
-            quality: 95,
+            quality: options::DEFAULT_QUALITY,
             quality_report: false,
             bit_depth: BitDepth::default(),
             device: DevicePreference::default(),
@@ -261,14 +267,20 @@ impl JobSettings {
         {
             return Err("Alignment region must be left,top,right,bottom in 0–100 percent with positive area.".into());
         }
-        for (flag, value, max) in [
-            ("--kernel-size", self.kernel_size, 63),
-            ("--pyramid-levels", self.pyramid_levels, u32::BITS),
-            ("--scale-factor", self.scale_factor, 128),
-            ("--quality", u32::from(self.quality), 100),
+        for (option, value) in [
+            (options::KERNEL_SIZE, self.kernel_size),
+            (options::PYRAMID_LEVELS, self.pyramid_levels),
+            (options::SCALE_FACTOR, self.scale_factor),
+            (options::SLAB_SIZE, self.slab_size),
+            (options::SLAB_OVERLAP, self.slab_overlap),
+            (options::QUALITY, u32::from(self.quality)),
         ] {
-            if !(1..=max).contains(&value) {
-                return Err(format!("{flag} must be between 1 and {max}; got {value}"));
+            if !option.accepts(value) {
+                return Err(format!(
+                    "--{}: {} Got {value}.",
+                    option.id.replace('_', "-"),
+                    option.description()
+                ));
             }
         }
         // Both comparisons reject NaN as well as signed and unsigned infinities.
@@ -276,12 +288,6 @@ impl JobSettings {
             return Err(format!(
                 "--max-scale-step must be greater than 0 and less than 1; got {}",
                 self.max_scale_step
-            ));
-        }
-        if self.slab_size == 1 || self.slab_size > MAX_INPUT_COUNT {
-            return Err(format!(
-                "--slab-size must be 0 or between 2 and {}; got {}",
-                MAX_INPUT_COUNT, self.slab_size
             ));
         }
         if self.slab_overlap > 0 && self.slab_overlap >= self.slab_size {

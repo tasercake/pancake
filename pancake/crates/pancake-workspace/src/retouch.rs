@@ -61,6 +61,9 @@ struct History {
 /// Single selectable layer label.
 #[derive(Debug, Deserialize)]
 struct Layer {
+    /// Stable identity from the project history.
+    #[serde(default)]
+    id: Option<u32>,
     /// User-editable title.
     name: String,
     /// Whether the layer is visible.
@@ -117,6 +120,24 @@ pub fn state(window: &ComponentInstance, serialized: &str) -> UiResult {
         .and_then(|layer| usize::try_from(layer).ok())
         .and_then(|layer| state.layers.get(layer))
         .is_some_and(|layer| layer.visible);
+    names(
+        window,
+        "retouch-layer-identities",
+        state
+            .layers
+            .iter()
+            .enumerate()
+            .map(|(index, layer)| {
+                layer
+                    .id
+                    .map_or_else(
+                        || format!("retouch.layer.legacy-{index}"),
+                        |id| format!("retouch.layer.{id}"),
+                    )
+                    .into()
+            })
+            .collect(),
+    )?;
     let layers = state
         .layers
         .into_iter()

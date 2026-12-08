@@ -34,6 +34,14 @@ Pancake Stacker and Stackroom.
 
 - Use the same code for UI and functionality across native and browser wherever possible. Aim for identical appearance and behavior, with native as the reference.
 - Confine unavoidable platform-specific code to the smallest possible adapters and verify changes in both builds.
+- Reflect every new or changed Pancake feature in `pancake-cli` and its
+  documentation in the same change. Share feature definitions and validation
+  across the workspace and CLI, and generate CLI help and reference documentation
+  from those definitions.
+- Make Pancake workflows operable by keyboard and expose meaningful names,
+  roles, values, states, and actions through standard accessibility APIs.
+  Define control semantics in shared Slint and verify keyboard operation and
+  the platform accessibility tree in native and browser builds.
 
 ## Pancake exports
 

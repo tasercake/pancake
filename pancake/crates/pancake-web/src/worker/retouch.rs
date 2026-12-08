@@ -100,17 +100,7 @@ impl BrowserImage {
     /// # Errors
     /// Returns invalid result bounds or image geometry.
     pub fn retouch(&self) -> Result<BrowserRetouch, JsValue> {
-        let encoding = if self.result.encoded_color() {
-            Encoding::Encoded
-        } else {
-            Encoding::Linear
-        };
-        let mut document =
-            Document::with_encoding(self.result.shared_image(), self.result.crop(), encoding)
-                .map_err(js_error)?;
-        document
-            .set_automatic_depth(self.result.shared_depth())
-            .map_err(js_error)?;
+        let document = Document::from_stack(&self.result).map_err(js_error)?;
         let mut editor = BrowserRetouch::new(document);
         editor.settings = *self.result.settings();
         Ok(editor)

@@ -25,7 +25,7 @@ use slint_interpreter::ComponentInstance;
 use wasm_bindgen::JsValue;
 
 /// Identity of a live item inside its owning Slint component.
-type ItemKey = (NonNull<u8>, u32);
+type ItemKey = (NonNull<u8>, u32, Option<String>);
 
 /// Stable accessibility IDs and weak actions for the current visible tree.
 #[derive(Default)]
@@ -177,9 +177,12 @@ impl Bridge {
             .items
             .borrow()
             .current
-            .values()
-            .find(|(id, _)| *id == key)
-            .and_then(|(_, item)| item.upgrade());
+            .iter()
+            .find(|(_, (id, _))| *id == key)
+            .and_then(|((_, _, identity), (_, item))| {
+                let item = item.upgrade()?;
+                (property(&item, Property::Id) == *identity).then_some(item)
+            });
         let Some(item) = item else {
             return false;
         };
@@ -217,7 +220,12 @@ impl Items {
             return None;
         }
         let tree = item.item_tree();
-        let identity = (ItemTreeRef::as_ptr(ItemTreeRc::borrow(tree)), item.index());
+        let id = property(item, Property::Id);
+        let identity = (
+            ItemTreeRef::as_ptr(ItemTreeRc::borrow(tree)),
+            item.index(),
+            id.clone(),
+        );
         let key = if let Some((key, known)) = self.current.get(&identity)
             && known.upgrade().is_some()
         {
@@ -233,7 +241,7 @@ impl Items {
         let supported = item.supported_accessibility_actions();
         Some(Node {
             key,
-            id: property(item, Property::Id),
+            id,
             role: role(item.accessible_role()),
             label: property(item, Property::Label),
             description: property(item, Property::Description),

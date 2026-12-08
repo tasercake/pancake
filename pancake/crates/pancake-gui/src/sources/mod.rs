@@ -1,8 +1,9 @@
 //! Deterministic imported source collection.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use pancake::config::order_source_paths;
 
@@ -18,6 +19,8 @@ pub struct Sources {
     excluded: BTreeSet<PathBuf>,
     /// Preserve the photographer's explicit order when adding more sources.
     manual_order: bool,
+    /// Stable row identities, keyed by the canonical path while a source is present.
+    identities: BTreeMap<PathBuf, u64>,
 }
 
 impl Sources {
@@ -25,6 +28,13 @@ impl Sources {
     #[must_use]
     pub fn paths(&self) -> &[PathBuf] {
         &self.files
+    }
+
+    /// Return the source identity in the current processing order.
+    pub fn identities(&self) -> impl Iterator<Item = u64> + '_ {
+        self.files
+            .iter()
+            .filter_map(|path| self.identities.get(path).copied())
     }
 
     /// Add a user selection transactionally and collapse filesystem aliases.
@@ -60,6 +70,19 @@ impl Sources {
                 ));
             }
         }
+        /// Native row identities never get reused in another workspace window.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let added = files
+            .iter()
+            .filter(|path| !self.identities.contains_key(*path))
+            .map(|path| {
+                let id = NEXT
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+                    .map_err(|_| "Source identity capacity is exhausted.")?;
+                Ok((path.clone(), id))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        self.identities.extend(added);
         if self.manual_order {
             files.retain(|path| !self.files.contains(path));
             let mut incoming: Vec<_> = files.into_iter().collect();
@@ -82,6 +105,7 @@ impl Sources {
             return Err("The source selection changed.".into());
         }
         let removed = self.files.remove(index);
+        let _id = self.identities.remove(&removed);
         let _excluded = self.excluded.remove(&removed);
         if !self.manual_order {
             order_source_paths(&mut self.files);
@@ -107,6 +131,8 @@ impl Sources {
             index = index.saturating_add(1);
             keep
         });
+        let kept: BTreeSet<_> = self.files.iter().collect();
+        self.identities.retain(|path, _| kept.contains(path));
         self.excluded.retain(|path| self.files.contains(path));
         if !self.manual_order {
             order_source_paths(&mut self.files);

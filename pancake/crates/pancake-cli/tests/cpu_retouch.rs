@@ -45,6 +45,45 @@ fn validate_and_export_named_retouch_revision() -> Result<(), Box<dyn std::error
     Ok(())
 }
 
+/// A headless edit preserves history and can be inspected with an exact crop.
+///
+/// # Errors
+/// Returns a failed edit, read, or crop contract.
+#[test]
+fn edit_and_inspect_workfile() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("retouch.pancake");
+    let copy = root.path().join("previous.pancake");
+    write_project(&project)?;
+    let original = std::fs::read(&project)?;
+    let command = || Command::new(env!("CARGO_BIN_EXE_pancake-cli"));
+    let undo = command()
+        .args(["retouch", "edit"])
+        .arg(&project)
+        .arg("--output")
+        .arg(&copy)
+        .args(["--json", "--revision", "first repair", "undo"])
+        .output()?;
+    if !undo.status.success() || std::fs::read(&project)? != original {
+        return Err(format!("Retouch edit failed: {:?}", undo.stderr).into());
+    }
+    let preview = root.path().join("region.png");
+    let inspected = command()
+        .args(["retouch", "inspect"])
+        .arg(&copy)
+        .args(["--json", "--region", "0", "0", "1", "1", "--output"])
+        .arg(&preview)
+        .output()?;
+    if !inspected.status.success() {
+        return Err(format!("Retouch inspection failed: {:?}", inspected.stderr).into());
+    }
+    let image = pancake::image_io::decode(&preview)?;
+    if [image.width(), image.height()] != [1, 1] {
+        return Err("The crop used incorrect coordinates.".into());
+    }
+    Ok(())
+}
+
 /// Export layered delivery files and a copy of the named editable revision together.
 /// # Errors
 /// Returns a fixture, codec, or preserved history error.

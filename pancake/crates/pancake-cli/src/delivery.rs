@@ -18,6 +18,11 @@ pub struct DiagnosticOutput<Artifact> {
 }
 
 impl<Artifact: Copy> DiagnosticOutput<Artifact> {
+    /// Return the resolved destination without opening or writing it.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Return the validated encoding recipe for this destination.
     #[must_use]
     pub const fn artifact(&self) -> Artifact {
@@ -101,7 +106,7 @@ pub fn fused_destination(
 /// Reject reuse of an earlier output slot even when the path does not exist.
 /// # Errors
 /// Returns an overlapping destination or file identity inspection error.
-fn distinct(path: &Path, destinations: &[PathBuf]) -> Result<(), String> {
+pub(super) fn distinct(path: &Path, destinations: &[PathBuf]) -> Result<(), String> {
     if destinations
         .iter()
         .any(|candidate| candidate.as_path() == path)

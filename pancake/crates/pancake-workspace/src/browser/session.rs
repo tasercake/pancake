@@ -102,6 +102,16 @@ enum Event {
         /// File metadata from the browser picker or drop.
         sources: Vec<Source>,
     },
+    /// Recipe read from the user-selected file.
+    StackRecipeRead {
+        /// Bounded UTF-8 recipe.
+        recipe: String,
+    },
+    /// A recipe operation reached a user-visible disposition.
+    StackRecipeStatus {
+        /// Confirmed write or download request.
+        message: String,
+    },
     /// Profile-scoped folder history.
     Recent {
         /// Display titles for the accessible recent handles.
@@ -261,6 +271,10 @@ impl Session {
         ("import-files", |s, w, _| s.open(w, "open-files", None)),
         ("import-folder", |s, w, _| s.open(w, "open-folder", None)),
         ("import-samples", |s, w, _| s.open(w, "open-samples", None)),
+        ("open-stack-recipe", |session, window, _| {
+            session.open(window, "open-stack-recipe", None)
+        }),
+        ("save-stack-recipe", Self::save_stack_recipe),
         ("new-request", |s, w, _| {
             s.request_transition(w, Transition::New)
         }),
@@ -324,6 +338,9 @@ impl Session {
             s.select_result(w, ordinal(args.first())?)
         }),
         ("inspect-pixel", Self::inspect_pixel),
+        ("inspect-coordinates", |session, window, args| {
+            session.inspect_pixel(window, &view::typed_inspection_point(args)?)
+        }),
         ("select-result-view", |s, w, args| {
             s.jobs.select_effect(w, &s.host, ordinal(args.first())?)
         }),
@@ -451,6 +468,19 @@ impl Session {
                     return Ok(false);
                 }
                 self.import(window, sources, replacing)?;
+            }
+            Event::StackRecipeRead { recipe } => {
+                self.finish_picker(window)?;
+                let recipe = pancake::config::recipe::StackRecipe::read(recipe.as_bytes())?;
+                view::apply_stack_recipe(
+                    window,
+                    &recipe,
+                    self.sources.iter().map(|file| file.path.as_path()),
+                )?;
+            }
+            Event::StackRecipeStatus { message } => {
+                self.finish_picker(window)?;
+                text(window, "stack-recipe-status", &message)?;
             }
             Event::Recent { folders } => view::names(
                 window,
@@ -607,7 +637,13 @@ impl Session {
             return Ok(());
         }
         text(window, "error-message", "")?;
-        send(&self.host, &json!({ "type": kind, "recent": recent }))?;
+        send(
+            &self.host,
+            &json!({
+                "type": kind, "recent": recent,
+                "recipeLimit": pancake::config::recipe::MAX_BYTES,
+            }),
+        )?;
         window.set_property("host-busy", true.into())?;
         self.replacing = recent.is_some();
         Ok(())
@@ -619,6 +655,27 @@ impl Session {
     fn finish_picker(&mut self, window: &ComponentInstance) -> UiResult {
         self.replacing = false;
         window.set_property("host-busy", false.into())?;
+        Ok(())
+    }
+
+    /// Capture the browser's current originals and submit a normal file save.
+    ///
+    /// # Errors
+    /// Returns incompatible paths, invalid settings, or a host dispatch error.
+    fn save_stack_recipe(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
+        let inputs = self
+            .sources
+            .iter()
+            .map(|file| pancake::config::recipe::portable_name(&file.path))
+            .collect::<Result<Vec<_>, _>>()?;
+        let recipe =
+            view::capture_stack_recipe(window, inputs, pancake::config::DevicePreference::Auto)?;
+        let recipe = String::from_utf8(recipe.bytes()?)?;
+        send(
+            &self.host,
+            &json!({ "type": "save-stack-recipe", "recipe": recipe }),
+        )?;
+        window.set_property("host-busy", true.into())?;
         Ok(())
     }
 
@@ -691,6 +748,7 @@ impl Session {
             &json!({ "type": "drop-thumbnails", "ids": dropped }),
         )?;
         self.previews.clear();
+        view::clear_stack_recipe(window)?;
         self.sources = sources;
         self.bands = [0..0, 0..0];
         window.set_property("selected-source", (-1_i32).into())?;
@@ -708,6 +766,14 @@ impl Session {
             self.sources
                 .iter()
                 .map(|source| SharedString::from(source.name.as_str()))
+                .collect(),
+        )?;
+        view::names(
+            window,
+            "frame-identities",
+            self.sources
+                .iter()
+                .map(|source| source.id.to_string().into())
                 .collect(),
         )?;
         self.release_files()?;
