@@ -385,7 +385,8 @@ fn exercise_previews() -> Result<(), Box<dyn Error>> {
     workspace.hide()?;
     drop(workspace);
     exercise_stable_filmstrip_target(&adapter, &receive)?;
-    exercise_cpu_retry(&adapter, &receive)
+    exercise_cpu_retry(&adapter, &receive)?;
+    exercise_delivery(&adapter, &receive)
 }
 
 /// Step twice while the decoder's event deliveries are held.
@@ -676,5 +677,160 @@ fn check_view(
 ) -> Result<(), Box<dyn Error>> {
     workspace.window().request_redraw();
     check_pixel(&render(adapter)?, 400, 300, expected, "Filmstrip viewer")?;
+    Ok(())
+}
+
+/// Exercise collision, format validation, frozen identity, and leave continuation.
+/// # Errors
+/// Returns a callback, write, or observable export contract error.
+fn exercise_delivery(
+    adapter: &MinimalSoftwareWindow,
+    receive: &Receiver<Event>,
+) -> Result<(), Box<dyn Error>> {
+    let profile = tempfile::tempdir()?;
+    let workspace = open(adapter, profile.path())?;
+    workspace.set_property("device-index", 1_i32.into())?;
+    for _iteration in 0_u8..2_u8 {
+        drop(workspace.invoke("stack", &[])?);
+        until(receive, || {
+            Ok(workspace.get_property("stack-status")? == Value::String("Stack complete".into()))
+        })?;
+    }
+    click(&workspace, 1, &[])?;
+    exercise_specialist_delivery(&workspace, receive, profile.path())?;
+    drop(workspace.invoke("new-request", &[])?);
+    if workspace.get_property("prompt-unsaved-count")? != 2_i32.into() {
+        return Err("Two unexported results must be reflected in the leave prompt.".into());
+    }
+    drop(workspace.invoke("export-before-transition", &[])?);
+    if workspace.get_property("delivery-queue-label")? != Value::String("Result 1 of 2".into()) {
+        return Err("The leave action did not preserve its sequence.".into());
+    }
+    let blocked = profile.path().join("blocked.tif");
+    std::fs::create_dir(&blocked)?;
+    write_photo(&workspace, "blocked")?;
+    drop(workspace.invoke("delivery-collision", &[true.into()])?);
+    until(receive, || {
+        Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
+    })?;
+    if !blocked.is_dir()
+        || workspace.get_property("delivery-error")? == Value::String("".into())
+        || workspace.get_property("delivery-queue-label")? != Value::String("Result 1 of 2".into())
+    {
+        return Err(
+            "A failed write must preserve the destination and leave the queue open.".into(),
+        );
+    }
+    let wrong = profile.path().join("wrong.jpg");
+    write_photo(&workspace, "wrong.jpg")?;
+    if wrong.exists() || workspace.get_property("delivery-error")? == Value::String("".into()) {
+        return Err("A TIFF request may not accept a JPEG filename.".into());
+    }
+    let existing = profile.path().join("result.tif");
+    std::fs::write(&existing, b"prior result")?;
+    write_photo(&workspace, "result")?;
+    if workspace.get_property("delivery-conflict")? != Value::Bool(true) {
+        return Err("An occupied name was not presented as a collision.".into());
+    }
+    drop(workspace.invoke("delivery-collision", &[false.into()])?);
+    until(receive, || {
+        Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
+    })?;
+    let sibling = profile.path().join("result (2).tif");
+    let first = pancake::image_io::decode(&sibling)?;
+    if std::fs::read(existing)? != b"prior result"
+        || first.sample_encoding() != pancake::image_io::SampleEncoding::U16
+        || workspace.get_property("delivery-queue-label")? != Value::String("Result 2 of 2".into())
+    {
+        return Err(
+            "Keep both must write a 16-bit TIFF and advance without replacing the first file."
+                .into(),
+        );
+    }
+    write_photo(&workspace, "second")?;
+    until(receive, || {
+        Ok(workspace.get_property("delivery-visible")? == Value::Bool(false))
+    })?;
+    let Value::Model(results) = workspace.get_property("results")? else {
+        return Err("Missing result collection.".into());
+    };
+    if results.row_count() != 0 || !profile.path().join("second.tif").is_file() {
+        return Err("New must complete only after the last confirmed export.".into());
+    }
+    workspace.hide()?;
+    Ok(())
+}
+
+/// Deliver two specialist files from a named result while the viewer shows a source.
+/// # Errors
+/// Returns a shifted result, incorrect diagnostic encoding, or an overwritten draft.
+fn exercise_specialist_delivery(
+    workspace: &ComponentInstance,
+    receive: &Receiver<Event>,
+    folder: &Path,
+) -> Result<(), Box<dyn Error>> {
+    drop(workspace.invoke("delivery-open", &[0_i32.into()])?);
+    if workspace.get_property("delivery-title")? != Value::String("Parfait · 01".into()) {
+        return Err(
+            "The export sheet must target the first row while viewing another source.".into(),
+        );
+    }
+    let previous = folder.join("detail-depth.png");
+    std::fs::write(&previous, b"prior depth")?;
+    let draft = Value::String("detail".into());
+    workspace.set_property("delivery-name", draft.clone())?;
+    for kind in [1_i32, 2_i32] {
+        workspace.set_property("delivery-kind", kind.into())?;
+        drop(workspace.invoke(
+            "delivery-save",
+            &[
+                kind.into(),
+                0_i32.into(),
+                0_i32.into(),
+                95_i32.into(),
+                draft.clone(),
+            ],
+        )?);
+        if kind == 1_i32 {
+            drop(workspace.invoke("delivery-collision", &[false.into()])?);
+        }
+        until(receive, || {
+            Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
+        })?;
+        if workspace.get_property("delivery-name")? != draft {
+            return Err("A delivery receipt must preserve the editable filename stem.".into());
+        }
+    }
+    let depth = pancake::image_io::decode(&folder.join("detail-depth (2).png"))?;
+    let wiggle = std::fs::read(folder.join("detail-wiggle.png"))?;
+    if std::fs::read(previous)? != b"prior depth"
+        || depth.sample_encoding() != pancake::image_io::SampleEncoding::U16
+        || !wiggle.windows(b"acTL".len()).any(|chunk| chunk == b"acTL")
+    {
+        return Err("The specialist files should contain 16-bit depth and PNG animation.".into());
+    }
+    drop(workspace.invoke("delivery-dismiss", &[])?);
+    Ok(())
+}
+
+/// Confirm one TIFF through the same callback as the shared Slint sheet.
+/// # Errors
+/// Returns an invalid workspace callback binding.
+fn write_photo(workspace: &ComponentInstance, stem: &str) -> Result<(), Box<dyn Error>> {
+    let tiff = crate::contract::load()?
+        .formats
+        .iter()
+        .position(|format| format.id == "tiff")
+        .ok_or("No TIFF format.")?;
+    drop(workspace.invoke(
+        "delivery-save",
+        &[
+            0_i32.into(),
+            i32::try_from(tiff)?.into(),
+            1_i32.into(),
+            95_i32.into(),
+            Value::String(stem.into()),
+        ],
+    )?);
     Ok(())
 }

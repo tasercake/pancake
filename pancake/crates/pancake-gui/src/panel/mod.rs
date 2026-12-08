@@ -18,8 +18,8 @@ pub enum Picker {
     Files,
     /// A source or destination directory.
     Folder,
-    /// An output path in a chosen directory.
-    Save(String),
+    /// Destination folder, initially focused on the current export location.
+    ExportFolder(Option<PathBuf>),
 }
 
 /// Present the native Linux file panel on the GTK event thread.
@@ -81,12 +81,15 @@ pub fn open(
             .pick_folder()
             .into_iter()
             .collect(),
-        Picker::Save(name) => panel
-            .set_title("Save image")
-            .set_file_name(name)
-            .save_file()
-            .into_iter()
-            .collect(),
+        Picker::ExportFolder(initial) => {
+            let panel = panel.set_title("Choose export folder");
+            let panel = if let Some(path) = initial {
+                panel.set_directory(crate::desktop_menu::shell_path(&path).as_ref())
+            } else {
+                panel
+            };
+            panel.pick_folder().into_iter().collect()
+        }
     };
     completion(Ok(selected));
     Ok(())
