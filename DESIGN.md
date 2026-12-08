@@ -15,11 +15,12 @@ identity.
   divider. Keep frequent commands near the view they affect. Use short labels
   for unfamiliar symbols and expose names and shortcuts to assistive
   technology.
-- In Pancake Stacker, place the inspector beside the preview with enough
-  width for stack method, alignment, and output controls. Put the stack
-  action at the bottom of the inspector. Keep retained results and the
-  complete source list accessible. Open Preferences, About, and export
-  options using the same surfaces and control styles.
+- In Pancake Stacker, place the stack inspector beside the preview and put
+  the stack action at its bottom. Keep retained results and the source list
+  accessible. Open export options close to the named result, with the
+  preview still visible. Show the artifact, resolved filename, destination,
+  and effective precision before the export confirmation. Use the same
+  control styles for Preferences, About, and export options.
 - In Stackroom, align the selected source image and stacker output on the
   same matte. Put the reference first in the filmstrip and let reviewers hold
   the period key to show it in the output pane. Put scene details and
