@@ -238,16 +238,27 @@ impl Editor {
         Ok(())
     }
 
+    /// Whether a selection or current repair mask is available to export.
+    #[must_use]
+    pub fn has_export_mask(&self) -> bool {
+        self.active_mask().is_some()
+    }
+
     /// Write the selection or current layer's mask.
     ///
     /// # Errors
     /// Returns an unavailable selection or an encoding error.
     pub fn export_mask(&self, writer: impl std::io::Write) -> Result<(), String> {
-        self.selection
-            .as_ref()
-            .or_else(|| self.current_layer().ok().map(|l| l.mask.as_ref()))
+        self.active_mask()
             .ok_or("Select a region or a repair mask first.")?
             .write_png(writer)
+    }
+
+    /// Resolve the same mask for availability and actual export.
+    fn active_mask(&self) -> Option<&Mask> {
+        self.selection
+            .as_ref()
+            .or_else(|| self.current_layer().ok().map(|layer| layer.mask.as_ref()))
     }
 
     /// Render a registered viewport or the retained crop for display only.
