@@ -48,7 +48,9 @@ supported DNG and Canon CR3 files. It uses the same [export formats and result
 options](desktop.md#export-results) as the desktop workspace. A file written
 through a save picker gets a confirmed receipt after the write completes. When
 Pancake requests a download, your browser manages the location and the final
-filename. Check the browser's downloads to verify it completed.
+filename. Check the browser's downloads to verify it completed. If you're
+exporting before leaving the workspace, confirm the download in Pancake after
+you have checked it.
 
 A working WebGPU adapter is required. A stack's supported resolution depends
 on the adapter's buffer limits, the chosen method, and working memory. The workspace

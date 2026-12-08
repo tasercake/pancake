@@ -29,21 +29,29 @@ fused image, TIFF and PNG offer 8-bit and 16-bit output, JPEG offers adjustable
 quality at 8-bit, and OpenEXR writes 32-bit float. PNG, TIFF, and JPEG can embed
 an ICC profile when the sources share the same profile.
 
-A result with depth also offers **Depth map** and **Wiggle animation**. The depth
-file is a 16-bit grayscale PNG in the result's crop. White represents the first
-focus plane. A Wiggle animation is a looping PNG that uses the current
+A result with depth also offers **Relative depth map** and **Wiggle animation**.
+The depth file is a 16-bit grayscale PNG in the result's crop. White represents
+the first focus plane. A Wiggle animation is a looping PNG that uses the current
 magnitude, speed, and pivot. Wiggle exports support results up to about
 8.4 megapixels per frame. Use an image viewer with animated PNG support to play
 the export.
+
+A result with retained source inspection also offers **Source attribution**.
+Its 16-bit RGB data PNG records the dominant frame for each output pixel,
+Parfait's contribution weights when available, and the registration back to
+the ordered originals. Read the raw samples and embedded PNG metadata to use
+the data in other tools. The [export plan](export-plan.md#source-attribution-file)
+describes the fields.
 
 At an existing filename, choose **Keep both** to save a numbered copy, or
 **Replace** to update the existing file. Successful exports show the written
 file on the result. Use the reveal action to open its location. If an export
 fails, adjust its choices and retry from the same sheet.
 
-Use **Export all** to work through your retained results. When starting over or
-closing with unexported results, **Export and continue** keeps the requested
-transition pending while you deliver the fused images.
+Use **Export all…** to work through the fused images from your retained
+results. When starting over, closing, or replacing sources with unexported
+results, **Export and continue** keeps the requested transition pending while
+you deliver the remaining fused images.
 
 ## Inspect result depth and motion
 
@@ -58,7 +66,8 @@ focus.
 it loops. **Pivot depth** sets the depth the camera keeps centered. A pivot of
 0% looks at the first focus plane and 100% looks at the last. The motion
 preview estimates newly exposed background from visible parts of the photo.
-Use the export sheet to choose the fused image, depth map, or animation.
+Use the export sheet to choose the fused image or one of its available
+diagnostics.
 
 For a selected **Parfait** or **Depth map** stack, click **Inspect source**
 in the toolbar. Hover over the stack on the left to see the original

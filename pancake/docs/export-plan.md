@@ -48,15 +48,15 @@ parts that require a file manager, a system picker, or browser file permissions.
 | Fused image | Every finished focus stack or exposure fusion | TIFF or PNG at 8 or 16 bits, JPEG at 8 bits with quality, and OpenEXR at 32-bit float. Encode the retained pixels at the actual result dimensions and preserve supported color metadata. |
 | Relative depth map | A finished result with a depth grid | Grayscale 16-bit PNG in result crop coordinates. White represents the first focus plane. The sheet describes the data as relative focus depth. |
 | Wiggle animation | A finished result with a depth grid | A looping APNG using the shared Wiggle scene renderer and the chosen magnitude, speed, and pivot. Show the emitted dimensions and reject work beyond the safe encoding budget. |
-| Multiple retained results | Two or more eligible results, or a leave-workspace continuation | Repeat delivery for a named sequence of results with the chosen recipe. Keep the queue and previous successful receipts visible. A grouped folder or archive can reuse this sequence where the host can commit it safely. |
+| Source attribution | A finished result with retained per-pixel attribution | A 16-bit RGB data PNG in result crop coordinates, with exact dominant frame indices, Parfait weights when present, and embedded metadata for original-frame registration. |
+| Multiple retained results | Two or more retained results, or a leave-workspace continuation | Deliver the fused images in a named sequence. Carry the photo recipe forward and show receipts as files are written. A grouped folder or archive can reuse this sequence where the host can commit it safely. |
 
-Source and alignment previews remain available in the viewer. A source
-inspection overlay describes attribution of the fused pixel. Its future
-machine-readable export should define units, crop origin, frame indexing, and
-source binding as its own artifact. Extend the same catalog for future retouch
-revisions, layers, project files, aligned intermediates, and editor handoffs.
-A resumable project and a flattened image have distinct user actions. The
-Lightroom Classic handoff currently uses a written image and Lightroom Import.
+Source inspection and alignment previews remain available in the viewer.
+Source attribution delivers the exact retained data behind source inspection.
+Extend the same catalog for future retouch revisions, layers, project files,
+rendered alignment intermediates, and editor handoffs. Give a resumable project
+its own action and explain what it can reopen. The Lightroom Classic handoff
+currently uses a written image and Lightroom Import.
 
 ## Implementation
 
@@ -64,9 +64,10 @@ Lightroom Classic handoff currently uses a written image and Lightroom Import.
 
 - Add `pancake::result_export` as the entry point for a typed `Artifact`, with
   `Image { format, depth, quality }`, `Depth`, and `Wiggle { magnitude, speed,
-  pivot }`. Resolve a canonical suffix and accepted aliases per artifact. Use
-  the typed artifact for both name validation and encoding. Retain the existing
-  CLI `--output` suffix contract for callers that supply an image destination.
+  pivot }`, and `SourceAttribution`. Resolve a canonical suffix, accepted
+  aliases, and media type per artifact. Use the typed artifact for both name
+  validation and encoding. Retain the existing CLI `--output` suffix contract
+  for callers that supply an image destination.
 - Extend the existing same-directory staging writer. Distinguish atomic
   publication that refuses an existing entry from explicit replacement.
   Existing entries, including dangling symlinks, count as collisions. Check
@@ -79,6 +80,13 @@ Lightroom Classic handoff currently uses a written image and Lightroom Import.
   bounded scratch storage. Check cancellation between animation frames and
   before publication. Progress advances on useful work and never implies a
   completed write.
+- Stream source attribution from the retained integer samples. Store the
+  zero-based winning frame in red, the normalized 16-bit Parfait weight in
+  green, and a validity marker in blue. Add versioned PNG text metadata with
+  the crop origin and dimensions, ordered original basenames, per-frame
+  transforms, and weight interpretation. A CLI request enables source
+  inspection for the run and reports when its method or resource budget cannot
+  provide the data.
 - CLI diagnostic switches reuse the same artifact functions and stage writes
   independently. Existing fused-image command output and exit behavior remain
   compatible. The diagnostic path validates its destination before rendering.
@@ -94,6 +102,9 @@ Lightroom Classic handoff currently uses a written image and Lightroom Import.
   recipe validation, and delivery state helpers in `pancake-workspace`. Freeze
   native `Arc<StackResult>` or browser generation identity when the sheet or job
   captures a result. Selection changes cannot redirect an in-flight export.
+  Give each artifact a recognizable suggested stem and preserve explicit edits.
+  Keep artifact availability independent of the current viewer mode. The
+  leave guard requires a fused image.
 - Track successful fused image delivery independently from specialist receipts.
   Store receipts by result and artifact. A specialist export alone does not
   satisfy the leave guard. Record the browser download state separately and
@@ -122,13 +133,40 @@ Lightroom Classic handoff currently uses a written image and Lightroom Import.
   Update a remembered recipe only on an accepted delivery action. Show an
   explicit failure state beside the retry action.
 
+## Source attribution file
+
+Read the 16-bit RGB samples as unsigned integers. Blue is 65,535 for a valid
+sample and zero for a missing sample. Red indexes the zero-based `frames` array
+of original basenames. Green divided by 65,535 gives the retained normalized
+Parfait weight when `weight` is `parfait-normalized-u16`. With `unweighted`, the
+selected frame supplied the sample and green is zero.
+
+Read the JSON in the PNG international text entry `pancake-source-attribution`.
+The `schema` field is `pancake-source-attribution-v1`. Add the first two values
+of `crop` (`[x, y, width, height]`) to the exported pixel coordinates to recover
+the first-frame canvas coordinate. Apply the corresponding `canvas_to_original`
+matrix in pixel-center coordinates. The two rows are `[a, b, tx]` and
+`[c, d, ty]`, giving `(a*x + b*y + tx, c*x + d*y + ty)` in the original raster.
+Use frame indices to distinguish originals with the same basename.
+
+## Audit findings and acceptance criteria
+
+| Priority | Audit finding | Acceptance criteria |
+| --- | --- | --- |
+| Critical | The filename could claim a different format from the file bytes. | Desktop and browser validate typed filenames, including the name the browser picker returns, against the chosen encoder. Compatible aliases are accepted. The CLI preserves format-by-suffix for photos and validates diagnostic destinations. |
+| Critical | The Linux save path could silently replace a file. | Native publication on Linux, macOS, and Windows refuses an occupied target unless the photographer explicitly chooses **Replace**. **Keep both** preserves the existing file. A browser with a save picker uses the system's replacement confirmation. Download naming and conflicts are managed by the browser. |
+| High | Export lost result identity and did not offer its diagnostic views as artifacts. | Each entry point binds to a named run and offers its eligible data. The current preview mode never substitutes a screenshot for a retained artifact. |
+| High | Format and precision appeared in several places and did not represent effective encoding. | One sheet shows the filename extension, actual precision, applicable JPEG quality, result size, and profile behavior. Stack controls continue to own crop geometry. |
+| High | Completion and errors were difficult to distinguish or recover from. | Keep the frozen result and editable draft through cancellation or failure. Confirm a native write only after commit, or a browser write after the handle closes. Label a requested download separately and show the actual name or path on a receipt. |
+| High | Saving during New, Close, or source replacement dropped the original action. | Queue the unsaved fused results with the pending action. Continue after all required deliveries. A browser that cannot observe a download can accept an explicit user confirmation. Cancellation and failure keep the workspace available. |
+
 ## Verification and integration
 
 | Scenario | Required evidence |
 | --- | --- |
 | TIFF selected with a JPEG name, including aliases and mixed case | Reject mismatch on each platform. Decode a matching TIFF and JPEG to verify bytes and precision. |
 | Existing file, concurrent appearance, source alias, and cancelled write | Existing content survives until replacement is authorized. A confirmed no-clobber path cannot replace a newly created file. Browser tests distinguish native picker confirmation and download requests. |
-| Same-method results and source, Depth map, and Wiggle views | Sheet and receipt identify the frozen result and requested artifact. Photo, grayscale depth, and APNG frame count, dimensions, and loop are verified from written bytes. |
+| Same-method results and source, Depth map, and Wiggle views | Sheet and receipt identify the frozen result and requested artifact. Verify photo precision, grayscale depth, APNG frame count and loop, and source attribution data and geometry from the written bytes. |
 | Options, failure, and recovery | JPEG and OpenEXR show effective precision. Cancelling options preserves the previous recipe. Denied writes settle to failure and preserve the chosen input. |
 | One and several unsaved results | New, Close, and replacement retain the original continuation. Completion advances through the named sequence. Failed and cancelled operations preserve results. A specialist receipt does not clear an unsaved fused image. |
 | Native and browser | Focused Rust tests, native GUI software-renderer tests, Chromium worker and accessibility tests, and native system-picker checks on Linux, macOS, and Windows. Use pinned workspace checks before merge. |
