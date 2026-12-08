@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 use pancake::image_io::decode;
-use pancake_ui::{follow_start, thumbnail_band as view_band};
+use pancake_workspace::presentation::{thumbnail_bands, thumbnail_rows};
 use slint::{ComponentHandle as _, Model as _, ModelRc, VecModel, Weak};
 use slint_interpreter::{ComponentInstance, Value};
 
@@ -27,12 +27,8 @@ pub struct Filmstrip {
     model: Rc<VecModel<Value>>,
     /// Exact sources behind the current model's ordinals.
     paths: Vec<PathBuf>,
-    /// Decoding is limited to this nearby viewport band.
-    visible: Range<usize>,
-    /// Prewarmed filmstrip band following the stack, even during inspection.
-    working: Range<usize>,
-    /// Unpadded count from the current strip viewport.
-    visible_count: usize,
+    /// Current viewport and the prewarmed band following the stack.
+    bands: [Range<usize>; 2],
     /// Generation invalidation and single in-flight pending selection.
     mailbox: Arc<Mailbox>,
     /// Priority decoder for clicks and hover previews.
@@ -58,9 +54,7 @@ impl Filmstrip {
         Ok(Self {
             model,
             paths: Vec::new(),
-            visible: 0..0,
-            working: 0..0,
-            visible_count: 0,
+            bands: [0..0, 0..0],
             mailbox,
             viewer,
             viewport: viewport(window)?,
@@ -82,7 +76,6 @@ impl Filmstrip {
         self.paths = paths.to_vec();
         self.model
             .set_vec(vec![Preview::default().into_source(); paths.len()]);
-        self.request(0, self.visible_count)?;
         Ok(true)
     }
 
@@ -93,13 +86,12 @@ impl Filmstrip {
         self.viewer.reset(window)?;
         self.mailbox.reset()?;
         self.paths.clear();
-        self.visible = 0..0;
-        self.working = 0..0;
+        self.bands = [0..0, 0..0];
         self.model.set_vec(Vec::new());
         Ok(())
     }
 
-    /// Commit an active frame and keep its filmstrip region ready.
+    /// Commit an active frame and warm its neighboring full previews.
     /// # Errors
     /// Returns a worker coordination error.
     pub fn focus(
@@ -111,21 +103,7 @@ impl Filmstrip {
         self.viewer
             .select(window, i32::try_from(index)?, path, self.viewport)?;
         self.viewer.warm(&self.paths, index, self.viewport, false)?;
-        if !self.visible.contains(&index) {
-            self.request(index, self.visible_count)?;
-        }
         Ok(())
-    }
-
-    /// Stage the next follow position while keeping the current inspection band.
-    /// # Errors
-    /// Returns a worker coordination error.
-    pub(super) fn track(&mut self, index: Option<usize>) -> Result<(), &'static str> {
-        let working = index.map_or(0..0, |frame| {
-            let first = follow_start(frame, self.visible_count);
-            view_band(first, self.paths.len(), self.visible_count)
-        });
-        self.schedule(self.visible.clone(), working)
     }
 
     /// Show or restore a temporary image without changing source membership.
@@ -175,37 +153,21 @@ impl Filmstrip {
         self.viewer.clear(window)
     }
 
-    /// Request the current viewport band, retaining its already decoded images.
+    /// Request the current viewport and working bands, retaining their decoded images.
     /// # Errors
-    /// Returns a worker coordination error.
-    pub fn request(&mut self, first: usize, count: usize) -> Result<(), &'static str> {
-        self.visible_count = count;
-        self.schedule(
-            view_band(first, self.paths.len(), count),
-            self.working.clone(),
-        )
-    }
-
-    /// Keep both bands available while coalescing changes to their decode order.
-    /// # Errors
-    /// Returns a worker coordination error.
-    fn schedule(
-        &mut self,
-        visible: Range<usize>,
-        working: Range<usize>,
-    ) -> Result<(), &'static str> {
-        if visible == self.visible && working == self.working {
+    /// Returns a viewport binding or worker coordination error.
+    pub fn request(&mut self, window: &ComponentInstance) -> Result<(), Box<dyn Error>> {
+        let bands = thumbnail_bands(window, self.paths.len())?;
+        if bands == self.bands {
             return Ok(());
         }
         let empty = Preview::default().into_source();
-        for ordinal in self.visible.clone().chain(self.working.clone()) {
-            if !visible.contains(&ordinal) && !working.contains(&ordinal) {
+        for ordinal in thumbnail_rows(&self.bands) {
+            if !bands.iter().any(|band| band.contains(&ordinal)) {
                 self.model.set_row_data(ordinal, empty.clone());
             }
         }
-        let missing = visible
-            .clone()
-            .chain(working.clone().filter(|ordinal| !visible.contains(ordinal)))
+        let missing = thumbnail_rows(&bands)
             .filter(|&ordinal| {
                 self.model
                     .row_data(ordinal)
@@ -213,10 +175,8 @@ impl Filmstrip {
             })
             .filter_map(|ordinal| self.paths.get(ordinal).map(|path| (ordinal, path.clone())))
             .collect();
-        self.mailbox
-            .submit([visible.clone(), working.clone()], missing)?;
-        self.visible = visible;
-        self.working = working;
+        self.mailbox.submit(bands.clone(), missing)?;
+        self.bands = bands;
         Ok(())
     }
 }
@@ -226,7 +186,7 @@ impl fmt::Debug for Filmstrip {
         formatter
             .debug_struct("Filmstrip")
             .field("paths", &self.paths)
-            .field("visible", &self.visible)
+            .field("bands", &self.bands)
             .finish_non_exhaustive()
     }
 }

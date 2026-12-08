@@ -578,6 +578,79 @@ async function openFixture(t, setup = "") {
     return browser;
 }
 
+// Long enough to move past the first thumbnail decode band at the test window size.
+const longFilmstrip = `
+    window.loadLongFilmstrip = async () => {
+        const source = await pixels();
+        dropFiles(Array.from({ length: 40 }, (_, i) => new File([source], "frame-" + i + ".png")));
+        await until(() => control("frames.count")?.textContent === "40 frames");
+    };
+    window.tileLeft = index => control("frame." + index)?.getBoundingClientRect().left;
+`;
+
+test("a scrolled source rail keeps its position through Retouch and About", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, failures } = await openFixture(t);
+    await evaluate(longFilmstrip);
+    const [left, x, y] = await evaluate(`
+        (async () => {
+            await loadLongFilmstrip();
+            const { left, top } = control("frame.0").getBoundingClientRect();
+            return [tileLeft(10), left + 40, top + 30];
+        })()
+    `);
+    await page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await page("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 1090, deltaY: 0 });
+    const scrolled = await evaluate(`until(() => Math.abs(tileLeft(10) - (${left} - 1090)) < 1).then(() => tileLeft(10))`);
+    for (const [open, close, otherView] of [
+        ["mode.retouch", "mode.retouch", "retouch.toolbar"], ["about.open", "dialog.close", "about.window"],
+    ]) {
+        await evaluate(`
+            (async () => {
+                await activate(${JSON.stringify(open)});
+                await until(() => control(${JSON.stringify(otherView)}) && !control("frames"));
+                await activate(${JSON.stringify(close)});
+                await until(() => control("frames"));
+            })()
+        `);
+        assert.ok(Math.abs(await evaluate("tileLeft(10)") - scrolled) < 1,
+            `returning from ${otherView} keeps the scrolled tiles in place`);
+    }
+    assert.deepEqual(failures, []);
+});
+
+test("live follow requests thumbnails beyond the visible browser rail", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t);
+    await evaluate(longFilmstrip);
+    assert.ok(await evaluate(`
+        (async () => {
+            await loadLongFilmstrip();
+            const deliver = ({ id }) => {
+                reply({ type: "thumbnail", id, geometry: { width: 1, height: 1, baseWidth: 1, baseHeight: 1, x: 0, y: 0 },
+                    previewWidth: 1, previewHeight: 1, bytes: new Uint8Array([64, 220, 90, 255]) });
+            };
+            requests.filter(request => request.type === "thumbnail").forEach(deliver);
+            const originalLeft = tileLeft(0);
+            const visibleRight = control("frames").getBoundingClientRect().right;
+            const generation = await stack();
+            const before = requests.length;
+            reply({ type: "job-state", id: generation, snapshot: {
+                status: "Blending frame 33 of 40", completed: 32, total: 40, frame: 32, can_cancel: true,
+            } });
+            await statusIs("Blending frame 33 of 40");
+            const needed = requests.slice(before).filter(request => request.type === "thumbnail");
+            if (!needed.some(({ file }) => file.name === "frame-32.png")) return false;
+            needed.forEach(deliver);
+            await until(() => tileLeft(32) + 80 < visibleRight);
+            await activate("stack.stop");
+            reply({ type: "cancelled", id: generation });
+            await statusIs("Stack cancelled");
+            if (tileLeft(0) !== originalLeft) throw new Error("Stop must reveal the restored source.");
+            return true;
+        })()
+    `), "the working frame loads and scrolls into view without user input");
+    assert.deepEqual(failures, []);
+});
+
 test("browser files follow native capture order and retain different files with the same name", { timeout: 40_000 }, async (t) => {
     const { evaluate, failures } = await openFixture(t);
     await evaluate(`

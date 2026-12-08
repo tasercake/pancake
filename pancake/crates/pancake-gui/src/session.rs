@@ -223,6 +223,15 @@ impl Session {
         Ok(())
     }
 
+    /// Reveal the first capture when a source catalog is installed.
+    /// # Errors
+    /// Returns a preview request or dynamic binding error.
+    fn show_first_source(&mut self, window: &ComponentInstance) -> UiResult {
+        self.show_source(window, 0, false, false)?;
+        let _revealed = window.invoke("reveal-selected-source", &[])?;
+        self.filmstrip.request(window)
+    }
+
     /// Present an immutable computed result at its true first-frame position.
     ///
     /// # Errors
@@ -326,7 +335,6 @@ impl Session {
             return Ok(());
         }
         let elapsed = self.live.as_ref().map_or(Duration::ZERO, LiveView::elapsed);
-        self.filmstrip.track(snapshot.active_frame())?;
         render_status(window, snapshot, elapsed)?;
         if snapshot.state == JobState::Idle {
             self.settle(window)?;
@@ -662,7 +670,7 @@ pub fn configure(
     }
     session.refresh_lists(window)?;
     if !session.sources.paths().is_empty() {
-        if let Err(error) = session.show_source(window, 0, false, false) {
+        if let Err(error) = session.show_first_source(window) {
             show_error(window, &error.to_string());
         } else if remember_startup {
             remember_inputs(&mut session, window, paths)?;
@@ -818,11 +826,11 @@ fn register_filmstrip_events(
     })?;
     let weak = window.as_weak();
     let scroll_session = Rc::clone(session);
-    window.set_callback("thumbnail-range", move |args| {
+    window.set_callback("thumbnail-range", move |_| {
         if let Some(window) = weak.upgrade()
             // Updating the source model can also change the viewport synchronously.
             && let Ok(mut active) = scroll_session.try_borrow_mut()
-            && let Err(error) = request_thumbnail_band(&mut active, args)
+            && let Err(error) = active.filmstrip.request(&window)
         {
             show_error(&window, &error.to_string());
         }
@@ -895,16 +903,6 @@ fn result_preview_covers(window: &ComponentInstance, viewport: [u32; 2]) -> UiRe
         ],
         viewport,
     ))
-}
-
-/// Resolve viewport coordinates supplied by the filmstrip component.
-/// # Errors
-/// Returns an invalid coordinate or worker synchronization error.
-fn request_thumbnail_band(session: &mut Session, args: &[Value]) -> UiResult {
-    let start = ordinal(args.first())?;
-    let count = ordinal(args.get(1))?;
-    session.filmstrip.request(start, count)?;
-    Ok(())
 }
 
 /// Only an actual current source ordinal can change the view.
@@ -1012,7 +1010,7 @@ fn add_sources(session: &mut Session, window: &ComponentInstance, files: &[PathB
     }
     session.sources.add(files)?;
     session.refresh_lists(window)?;
-    session.show_source(window, 0, false, false)?;
+    session.show_first_source(window)?;
     show_error(window, "");
     Ok(())
 }
@@ -1059,7 +1057,7 @@ fn after_source_removal(session: &mut Session, window: &ComponentInstance) -> Ui
         session.selected = None;
         clear_image(window)?;
     } else {
-        session.show_source(window, 0, false, false)?;
+        session.show_first_source(window)?;
     }
     Ok(())
 }
@@ -1490,7 +1488,7 @@ fn apply_transition(
     session.refresh_lists(window)?;
     render_recent(window, &session.history)?;
     if !session.sources.paths().is_empty() {
-        session.show_source(window, 0, false, false)?;
+        session.show_first_source(window)?;
     }
     Ok(())
 }

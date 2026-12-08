@@ -59,6 +59,171 @@ fn filmstrip_modifier_clicks_select_and_deselect_ranges() -> Result<(), Box<dyn 
     run_offscreen_test(exercise_modifier_clicks)
 }
 
+/// Temporarily hide a scrolled strip, then rebind it to the source catalog after a removal.
+/// # Errors
+/// Returns fixture, rendering, input, or thumbnail delivery failures.
+fn exercise_scrolled_strip(
+    adapter: &MinimalSoftwareWindow,
+    receive: &Receiver<Event>,
+) -> Result<(), Box<dyn Error>> {
+    let profile = tempfile::tempdir()?;
+    let mut paths = Vec::new();
+    for index in 0_u8..36 {
+        let path = profile.path().join(format!("frame-{index:02}.png"));
+        let Rgb8Pixel { r, g, b } = strip_color(index);
+        let pixel = [r, g, b].map(|value| f32::from(value) / 255.0);
+        let image = RgbImage::new(32, 24, vec![pixel; 32 * 24].into_flattened())?;
+        export(&path, &image, BitDepth::Eight, 95, &[])?;
+        paths.push(path);
+    }
+    adapter.set_size(PhysicalSize::new(
+        u32::try_from(WIDTH)?,
+        u32::try_from(HEIGHT)?,
+    ));
+    crate::branding::register_fonts()?;
+    let workspace = create_workspace()?;
+    session::configure(
+        &workspace,
+        &paths,
+        profile.path(),
+        Options::default(),
+        false,
+    )?;
+    workspace.show()?;
+    let _painted = paint_strip(&workspace, adapter)?;
+    wait_for_thumbnails(&workspace, receive, 0..9)?;
+    let _scroll = workspace
+        .window()
+        .dispatch_event_with_result(WindowEvent::PointerScrolled {
+            position: TILES[0_usize],
+            delta_x: -1090.0,
+            delta_y: 0.0,
+        })?;
+    let _painted = paint_strip(&workspace, adapter)?;
+    wait_for_thumbnails(&workspace, receive, 10..19)?;
+    if picture_width(&thumbnail(&workspace, 0)?)? != 0 {
+        return Err("Scrolling did not evict the first thumbnail.".into());
+    }
+    check_strip_tiles(&workspace, adapter, 10)?;
+
+    drop(workspace.invoke("retouch-toggle", &[])?);
+    check_hidden_strip(&workspace, adapter)?;
+    drop(workspace.invoke("retouch-toggle", &[])?);
+    check_strip_tiles(&workspace, adapter, 10)?;
+    for page in ["about", "export"] {
+        workspace.set_property("page", Value::String(page.into()))?;
+        check_hidden_strip(&workspace, adapter)?;
+        if workspace.invoke("dismiss-active", &[])? != Value::Bool(true) {
+            return Err(format!("The {page} page did not close.").into());
+        }
+        check_strip_tiles(&workspace, adapter, 10)?;
+    }
+
+    drop(workspace.invoke("remove-sources", &[10_i32.into()])?);
+    let _painted = paint_strip(&workspace, adapter)?;
+    wait_for_thumbnails(&workspace, receive, 0..9)?;
+    check_strip_tiles(&workspace, adapter, 0)?;
+    check_selection(&workspace, &[0])?;
+    workspace.hide()?;
+    Ok(())
+}
+
+/// The long strip gives every ordinal a distinct raster so scroll resets are visible.
+const fn strip_color(index: u8) -> Rgb8Pixel {
+    Rgb8Pixel {
+        r: 40_u8.saturating_add(index.saturating_mul(5)),
+        g: 220,
+        b: 70,
+    }
+}
+
+/// Read the controller's real thumbnail row for the source ordinal.
+/// # Errors
+/// Returns a missing thumbnail model or row.
+fn thumbnail(workspace: &ComponentInstance, index: usize) -> Result<Value, Box<dyn Error>> {
+    let Value::Model(photos) = workspace.get_property("thumbnails")? else {
+        return Err("No thumbnails were published.".into());
+    };
+    photos
+        .row_data(index)
+        .ok_or_else(|| "Missing thumbnail.".into())
+}
+
+/// Wait for image publications without sending further input to the workspace.
+/// # Errors
+/// Returns a failed decode, binding, or worker timeout.
+fn wait_for_thumbnails(
+    workspace: &ComponentInstance,
+    events: &Receiver<Event>,
+    indices: std::ops::Range<usize>,
+) -> Result<(), Box<dyn Error>> {
+    until(events, || {
+        for index in indices.clone() {
+            if picture_width(&thumbnail(workspace, index)?)? == 0 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    })
+}
+
+/// Each photographed tile must contain its own pixels across the full visible rail.
+/// # Errors
+/// Returns a missing or incorrect rendered thumbnail.
+fn check_strip_tiles(
+    workspace: &ComponentInstance,
+    adapter: &MinimalSoftwareWindow,
+    first: u8,
+) -> Result<(), Box<dyn Error>> {
+    let pixels = paint_strip(workspace, adapter)?;
+    for column in 0_u8..9 {
+        check_pixel(
+            &pixels,
+            180_usize.saturating_add(usize::from(column).saturating_mul(109)),
+            650,
+            strip_color(first.saturating_add(column)),
+            "Source thumbnail",
+        )?;
+    }
+    Ok(())
+}
+
+/// Allow Slint to publish viewport changes around the next real paint.
+/// # Errors
+/// Returns an unavailable render surface.
+fn paint_strip(
+    workspace: &ComponentInstance,
+    adapter: &MinimalSoftwareWindow,
+) -> Result<Vec<Rgb8Pixel>, Box<dyn Error>> {
+    slint::platform::update_timers_and_animations();
+    workspace.window().request_redraw();
+    let pixels = render(adapter)?;
+    slint::platform::update_timers_and_animations();
+    Ok(pixels)
+}
+
+/// The source rail must vanish on other pages.
+/// # Errors
+/// Returns a rendering failure or a source tile still visible on a hidden rail.
+fn check_hidden_strip(
+    workspace: &ComponentInstance,
+    adapter: &MinimalSoftwareWindow,
+) -> Result<(), Box<dyn Error>> {
+    let pixels = paint_strip(workspace, adapter)?;
+    if check_pixel(
+        &pixels,
+        180,
+        650,
+        strip_color(10),
+        "Hidden source thumbnail",
+    )
+    .is_ok()
+    {
+        return Err("The source rail stayed visible in another view.".into());
+    }
+    Ok(())
+}
+
 /// Exercise a stable range anchor, toggle off a range, and remove the remaining group.
 /// # Errors
 /// Returns a filesystem, workspace, or input dispatch error.
@@ -384,6 +549,7 @@ fn exercise_previews() -> Result<(), Box<dyn Error>> {
         .dispatch_event_with_result(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 })?;
     workspace.hide()?;
     drop(workspace);
+    exercise_scrolled_strip(&adapter, &receive)?;
     exercise_stable_filmstrip_target(&adapter, &receive)?;
     exercise_cpu_retry(&adapter, &receive)?;
     exercise_delivery(&adapter, &receive)

@@ -1,12 +1,13 @@
 //! Shared Slint bindings for settings, worker status, and viewer state.
 
 use std::error::Error;
+use std::ops::Range;
 use std::time::Duration;
 
 use pancake::config::{BitDepth, DevicePreference, JobSettings, Method};
 use pancake::job::SourcePixel;
 use pancake::registration::Affine;
-use pancake_ui::{Accent, LiveMode};
+use pancake_ui::{Accent, LiveMode, follow_start, thumbnail_band};
 use serde::Deserialize;
 use slint::{Color, Image, ModelRc, SharedString, VecModel};
 use slint_interpreter::{ComponentInstance, Struct, Value};
@@ -127,6 +128,33 @@ pub fn viewport(window: &ComponentInstance) -> Result<[u32; 2], String> {
             .ok_or_else(|| format!("The preview viewport {name} is unavailable."))
     };
     Ok([axis("width")?, axis("height")?])
+}
+
+/// Read the rail's current viewport and prefetch the band the live stack will reveal.
+/// # Errors
+/// Returns an invalid Slint viewport binding.
+pub fn thumbnail_bands(window: &ComponentInstance, sources: usize) -> UiResult<[Range<usize>; 2]> {
+    let viewport: Struct = value(window, "thumbnail-viewport")?;
+    let first = ordinal(viewport.get_field("first"))?;
+    let count = ordinal(viewport.get_field("count"))?;
+    let working = i32::try_from(
+        viewport
+            .get_field("working")
+            .cloned()
+            .ok_or("Missing working frame.")?,
+    )
+    .map_err(|_| "Invalid working frame.")?;
+    let working = usize::try_from(working).map_or(0..0, |frame| {
+        thumbnail_band(follow_start(frame, count), sources, count)
+    });
+    Ok([thumbnail_band(first, sources, count), working])
+}
+
+/// Visit visible thumbnails first, then look ahead without requesting a source twice.
+pub fn thumbnail_rows([visible, working]: &[Range<usize>; 2]) -> impl Iterator<Item = usize> + '_ {
+    visible
+        .clone()
+        .chain(working.clone().filter(|row| !visible.contains(row)))
 }
 
 /// Photo samples and original geometry for thumbnails and source previews.
