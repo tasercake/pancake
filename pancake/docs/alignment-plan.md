@@ -16,6 +16,7 @@ revisions. [Workspace design](../../DESIGN.md)
 | Sequential references | In **Previous** mode, only a successfully applied fit advances the reference. A flat frame stays in fusion while the next frame can match the last trusted source. Desktop and browser expose reference choice and higher precision under **Advanced settings**. | [Reference tracking](../src/job/registration.rs) · [Shared settings](../crates/pancake-workspace/src/presentation.rs) · [Stack regressions](../tests/cpu_stack_plan.rs) |
 | Common crop | The crop is based on the actual source footprints. Identity retains the canvas and one-sided shifts keep the shared area. A missing common crop keeps the full result and shows **Crop limited**. | [Overlap geometry](../src/registration/overlap.rs) · [Crop integration](../src/job/stream.rs) |
 | Pair estimation | The estimator can accept small measurable gains, evaluates breathing candidates within their scale limit, and preserves useful HDR texture. Reduced thumbnails integrate the source footprint before smoothing. | [Estimator](../src/registration/estimate.rs) · [Proxy kernels](../src/registration/kernels.rs) · [CPU registration tests](../tests/cpu_registration_contract.rs) |
+| Fit validation | Candidate and original placement are compared on identical valid pixels. Search includes the outer bands when the interior lacks detail or fails to verify a fit. A weak fine-proxy match can recover at one of four reduced levels if both fitted directions agree across the frame. Motion limits use the reference center. | [Estimator](../src/registration/estimate.rs) · [Browser worker checks](../scripts/test-web.mjs) |
 
 The warning belongs to the retained stack that produced it. The CLI prints
 per-frame fallbacks to stderr and keeps its progress output separate. An
@@ -44,19 +45,19 @@ follows the job's existing error contract.
 
 ### 2. Refine and validate fits across resolutions
 
-- Extend the antialiased thumbnail into a true pyramid with bounded
-  full-resolution refinement. Keep several coarse phase-correlation peaks
-  and seed rotation and scale when useful. Jointly refine model parameters
-  with robust weights and locally normalized intensity or gradient evidence.
+- Use the fallback pyramid to seed refinement back through finer levels.
+  Refine on bounded full-resolution tiles. Keep several coarse
+  phase-correlation peaks and seed rotation and scale when useful. Jointly
+  refine model parameters with robust weights and locally normalized
+  intensity or gradient evidence.
   Check moving-scene and exposure-bracket cases for clipping and occlusion.
-- Compare candidate and identity on the same valid support. Require
-  distributed evidence from independently sampled cells, reject poorly
-  constrained axes, and use a held-out residual and forward–reverse checks
-  to distinguish small motion from repeated texture. Score after any model
-  downgrade and keep the simplest fit that passes.
-- Measure motion at the reference center. Apply the breathing bound per
-  capture step and compose the limits when using a farther reference. Keep
-  rigid and similarity models rigid across rounded or nonuniform proxy
+- Require distributed evidence from independently sampled cells and reject
+  poorly constrained axes. Apply held-out residual and forward–reverse checks
+  to distinguish small motion from repeated texture across all fit paths.
+  Score after any model downgrade and keep the simplest fit that passes.
+- Apply the breathing bound per capture step and compose the limits when
+  using a farther reference. Preserve the intended geometry of rigid and
+  similarity models across rounded or nonuniform proxy
   grids. [Direct and feature-based alignment](https://www.microsoft.com/en-us/research/publication/image-alignment-and-stitching-a-tutorial/)
   · [ECC reference](https://pubmed.ncbi.nlm.nih.gov/18703836/)
 

@@ -1171,6 +1171,61 @@ test("Advanced alignment controls reach the shared stack request", { timeout: 40
     assert.deepEqual(failures, []);
 });
 
+test("the browser engine keeps a failed frame and aligns peripheral detail after it", { timeout: 45_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, undefined, softwareWebGpu);
+    const outcomes = await evaluate(`
+        (async () => {
+            const worker = new Worker("./worker.js", { type: "module" });
+            const wait = (type) => new Promise((resolve, reject) => {
+                worker.onmessage = ({ data }) => {
+                    if (data.type === type) resolve(data);
+                    if (data.type.endsWith("-error") || data.type === "unavailable") reject(new Error(data.message));
+                };
+                worker.onerror = ({ message }) => reject(new Error(message));
+            });
+            const frame = async (name, dx, dy, textured) => {
+                const canvas = new OffscreenCanvas(384, 288);
+                const context = canvas.getContext("2d");
+                context.fillStyle = "#666";
+                context.fillRect(0, 0, canvas.width, canvas.height);
+                if (textured) for (const [x, y, diameter, color] of [
+                    [20, 49, 9, "#fff"], [18, 191, 14, "#1d1d1d"],
+                    [213, 20, 11, "#bbb"], [356, 216, 8, "#e8e8e8"],
+                    [105, 262, 12, "#000"],
+                ]) {
+                    context.fillStyle = color;
+                    context.beginPath();
+                    context.arc(x + dx, y + dy, diameter / 2, 0, Math.PI * 2);
+                    context.fill();
+                }
+                return new File([await canvas.convertToBlob()], name, { type: "image/png" });
+            };
+            try {
+                await wait("ready");
+                const files = await Promise.all([
+                    frame("reference.png", 0, 0, true),
+                    frame("flat.png", 0, 0, false),
+                    frame("shifted.png", 7, -4, true),
+                ]);
+                const result = wait("result");
+                worker.postMessage({ type: "stack", id: 1, files, settings: {
+                    method: "parfait", alignment: "translation", alignment_reference: "previous",
+                } });
+                const completed = await result;
+                return completed.review.frames;
+            } finally {
+                worker.terminate();
+            }
+        })()
+    `);
+    assert.deepEqual(outcomes.map(frame => frame.status), ["reference", "uncertain", "aligned"]);
+    assert.equal(outcomes[1].issue, "low-detail");
+    assert.equal(outcomes[1].reference, 0);
+    assert.equal(outcomes[2].reference, 0);
+    const [[, , x], [, , y]] = outcomes[2].transform;
+    assert.ok(Math.abs(x - 7) <= 0.2 && Math.abs(y + 4) <= 0.2, JSON.stringify(outcomes[2]));
+});
+
 test("Inspect source follows the latest hover and previews the original behind the retained result", { timeout: 40_000 }, async (t) => {
     const { page, evaluate, failures } = await openFixture(t);
     const [x, y, modes] = await evaluate(`
