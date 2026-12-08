@@ -145,9 +145,9 @@ def test_evaluation_retains_per_stacker_failures_and_canonical_outputs(tmp_path,
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text("fixture stacker output")
         if tool.id == "lapstack":
-            assert tool.options == {"device": "cpu", "align": True, "crop": True}
+            assert tool.options == {"device": "auto", "align": True, "crop": True}
             assert tool.command(frames, "lapstack.tif") == [
-                sys.executable, "--output", "lapstack.tif", "--no-metadata", "frames",
+                sys.executable, "--output", "lapstack.tif", "--no-metadata", "--gpu", "--gpu-align", "frames",
             ]
             raise RuntimeError("example exit")
         assert tool.options == {"device": "cpu", "method": "exposure_fusion", "alignment": "off", "crop": False}
@@ -175,7 +175,7 @@ def test_evaluation_retains_per_stacker_failures_and_canonical_outputs(tmp_path,
                         if packet[0] == "runs")
     assert (summary["status"], summary["ready"], summary["failed"]) == ("completed_with_errors", 1, 1)
     assert summary["options"]["pancake"]["device"] == "cpu"
-    assert summary["options"]["lapstack"]["device"] == "cpu"
+    assert summary["options"]["lapstack"]["device"] == "auto"
     assert summary["methods"]["pancake"] == "Exposure Fusion"
     batch = app.runs.directory(job) / "batches" / summary["batch_id"]
     timing = json.loads((batch / "progress.json").read_text())["timings"]
@@ -1084,9 +1084,8 @@ def test_linux_lists_stackers_and_rejects_invalid_settings(tmp_path, monkeypatch
     tools = {tool["id"]: tool for tool in app.catalog_data()["stackers"]}
     assert set(tools) == {"pancake", "lapstack", "openfocus", "zerene"}
     assert not tools["zerene"]["available"]
-    for stacker in ("pancake", "openfocus"):
+    for stacker in ("pancake", "lapstack", "openfocus"):
         assert tools[stacker]["options"]["device"]["default"] == "auto"
-    assert tools["lapstack"]["options"]["device"]["default"] == "cpu"
 
     form = {"scope": "scene", "scene": app.scenes[0]["id"], "stackers": ["lapstack"]}
     for retired in ("focus-stack", "shinestacker"):

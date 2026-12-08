@@ -67,7 +67,7 @@ Use **New evaluation** to start a separate evaluation. To add outputs to the sel
 | Stacker | Quick-run settings | Options |
 | --- | --- | --- |
 | Pancake Stacker | Parfait fusion, alignment off, automatic device | Fusion method, alignment, cropping, CPU or GPU selection |
-| Lapstack | Laplacian pyramid fusion with alignment and cropping on CPU | Alignment, cropping, CPU or automatic GPU with CPU fallback |
+| Lapstack | Laplacian pyramid fusion with alignment, cropping, and automatic device selection | Alignment, cropping, CPU or automatic GPU with CPU fallback |
 | OpenFocus | StackMFF V3 with soft blending and exposure matching, alignment off, automatic device | Fusion method, alignment, exposure matching, V3 blend mode, CPU or automatic acceleration for supported methods |
 | Zerene Stacker | Aligned PMax fusion | PMax or DMap, alignment, DMap contrast percentile and filtering radii |
 

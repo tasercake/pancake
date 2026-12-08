@@ -48,7 +48,7 @@ SETTINGS = {
         "crop": Setting("Crop to registered area", False),
     },
     "lapstack": {
-        "device": Setting("Processing device", "cpu", AUTO_CPU),
+        "device": Setting("Processing device", "auto", AUTO_CPU),
         "align": Setting("Align frames", True),
         "crop": Setting("Crop to registered area", True),
     },
