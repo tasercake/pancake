@@ -4,7 +4,7 @@ from math import cos, pi, sin, sqrt, tau
 from pathlib import Path
 
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Vector
 import numpy as np
 
 from _macro_models import finish, mesh, strands
@@ -46,13 +46,16 @@ def organic(name, colors, roughness, texture_m, *, relief_m=0, scattering_m=0, t
     return material
 
 
-def bark_material(record, wetness):
-    material = finish("Weathered bark with scanned surface relief", (.11,.067,.034), .62)
+def scanned_surface(record, wetness=0):
+    """Relight a metric PBR tile using its UV chart and authored surface wetness."""
+    material = finish(record.get("id", "Scanned substrate"), (.11, .067, .034), .62)
     graph = material.node_tree
     shader = graph.nodes.get("Principled BSDF")
     uv = graph.nodes.new("ShaderNodeTexCoord").outputs["UV"]
     textures = {}
-    for role in ("color", "roughness", "height"):
+    for role in ("color", "roughness", "normal", "height"):
+        if role not in record:
+            continue
         texture = graph.nodes.new("ShaderNodeTexImage")
         texture.image = bpy.data.images.load(record[role], check_existing=True)
         if role != "color":
@@ -61,18 +64,31 @@ def bark_material(record, wetness):
         textures[role] = texture.outputs["Color"]
     gain = graph.nodes.new("ShaderNodeVectorMath")
     gain.operation = "SCALE"
-    gain.inputs["Scale"].default_value = 1 - .43*wetness
+    gain.inputs["Scale"].default_value = 1 - .36 * wetness
     graph.links.new(textures["color"], gain.inputs[0])
     graph.links.new(gain.outputs["Vector"], shader.inputs["Base Color"])
-    gloss = graph.nodes.new("ShaderNodeMath")
-    gloss.operation = "MULTIPLY"
-    gloss.inputs[1].default_value = 1 - .39*wetness
-    graph.links.new(textures["roughness"], gloss.inputs[0])
-    graph.links.new(gloss.outputs[0], shader.inputs["Roughness"])
-    bump = graph.nodes.new("ShaderNodeBump")
-    bump.inputs["Distance"].default_value = .0011
-    graph.links.new(textures["height"], bump.inputs["Height"])
-    graph.links.new(bump.outputs["Normal"], shader.inputs["Normal"])
+    if "roughness" in textures:
+        gloss = graph.nodes.new("ShaderNodeMath")
+        gloss.operation = "MULTIPLY"
+        gloss.inputs[1].default_value = 1 - .36 * wetness
+        graph.links.new(textures["roughness"], gloss.inputs[0])
+        graph.links.new(gloss.outputs[0], shader.inputs["Roughness"])
+    else:
+        shader.inputs["Roughness"].default_value = record.get("roughness_value", .78) * (1 - .36 * wetness)
+    shader.inputs["Coat Weight"].default_value = .28 * wetness
+    shader.inputs["Coat Roughness"].default_value = .24
+    shader.inputs["Coat IOR"].default_value = 1.333
+    # A provider's normal and height frequently encode the same relief.
+    if "normal" in textures:
+        normal = graph.nodes.new("ShaderNodeNormalMap")
+        normal.inputs["Strength"].default_value = .83
+        graph.links.new(textures["normal"], normal.inputs["Color"])
+        graph.links.new(normal.outputs["Normal"], shader.inputs["Normal"])
+    elif "height" in textures:
+        bump = graph.nodes.new("ShaderNodeBump")
+        bump.inputs["Distance"].default_value = record.get("relief_m", .0011)
+        graph.links.new(textures["height"], bump.inputs["Height"])
+        graph.links.new(bump.outputs["Normal"], shader.inputs["Normal"])
     return material
 
 
@@ -404,22 +420,37 @@ def wing_scales(scene, width, length, rng):
         return Vector((x, y, point(x, y)))
 
     objects = [link(scene, shell(grid("Curved wing membrane", wing, 97, 21, membrane), .0000034))]
-    templates = []
-    lamina_nm = rng.uniform(147, 205)
-    for i in range(7):
-        reach = rng.uniform(83, 121) * 1e-6
-        span = rng.uniform(41, 62) * 1e-6
-        arch = rng.uniform(2.3, 5.8) * 1e-6
-        film = finish("Air / chitin film / air", (1,1,1), .13, transmission=1, ior=1)
-        shader = film.node_tree.nodes.get("Principled BSDF")
-        shader.inputs["Thin Film Thickness"].default_value = lamina_nm + rng.uniform(-7, 7)
-        shader.inputs["Thin Film IOR"].default_value = 1.546
+    palettes = (
+        ((.27, .128, .049), (.32, .16, .053), .45),
+        ((.055, .017, .007), (.066, .022, .009), .51),
+        ((.57, .40, .20), (.46, .294, .128), .43),
+    )
+    templates = {kind: [] for kind in range(4)}
+    lamina_nm = rng.uniform(148, 181)
+    for i in range(12):
+        kind = i % 4
+        elongated = i >= 4
+        reach = rng.uniform(104, 143) * 1e-6 if elongated else rng.uniform(79, 112) * 1e-6
+        span = rng.uniform(33, 48) * 1e-6 if elongated else rng.uniform(44, 61) * 1e-6
+        arch = rng.uniform(4.0, 7.4) * 1e-6
+        notch = rng.uniform(1.0, 4.4) * 1e-6 if elongated else .6e-6
+        if kind == 3:
+            lamina = finish("Air / chitin film / air", (1, 1, 1), .16, transmission=1, ior=1)
+            shader = lamina.node_tree.nodes.get("Principled BSDF")
+            shader.inputs["Thin Film Thickness"].default_value = lamina_nm + rng.uniform(-7, 7)
+            shader.inputs["Thin Film IOR"].default_value = 1.546
+            rib_material = ridges
+        else:
+            lamina_color, rib_color, roughness = palettes[kind]
+            lamina = finish("Pigmented wing lamina", lamina_color, roughness, ior=1.546)
+            rib_material = finish("Pigmented ridge cuticle", rib_color, roughness, ior=1.546)
 
         def scale(s, t):
-            envelope = .14 + .86 * max(.001, sin(pi * (s * .96 + .036)))**.37
-            return Vector((span * .5 * t * envelope, reach * s, arch * (s*s + .26 * t*t)))
+            envelope = .16 + .84 * max(.001, sin(pi * (s * .94 + .038)))**(.27 if elongated else .51)
+            dentation = notch * s**7 * (.5 + .5*cos((3 + i % 2)*pi*t))
+            return Vector((span * .5 * t * envelope, reach*s - dentation, arch*(s*s + .26*t*t)))
 
-        lower = grid("Lower scale lamina", lambda s, t: scale(s, -t), 9, 9, film)
+        lower = grid("Lower scale lamina", lambda s, t: scale(s, -t), 9, 9, lamina)
         ribs = []
         for k in range(13):
             t = 2 * (k / 12) - 1
@@ -433,21 +464,40 @@ def wing_scales(scene, width, length, rng):
             for j in range(7):
                 base = scale(.13 + k*.132, (j - 3) / 3)
                 ribs.append(([base, base + Vector((0,0,.79e-6))], [.19e-6, .16e-6]))
-        upper = strands("Ridges, crossribs, and supporting trabeculae", ribs, ridges, sides=5)
-        templates.append((lower, upper))
+        upper = strands("Ridges, crossribs, and supporting trabeculae", ribs, rib_material, sides=5)
+        templates[kind].append((lower, upper))
     dx, dy = 44e-6, 77e-6
     columns, rows = int(width / dx) - 1, int(length / dy) - 1
     stalks = []
+    bands = rng.uniform(.25, .41), rng.uniform(.65, .77)
+    spots = [(rng.uniform(-.32, .32), rng.uniform(.20, .80), rng.uniform(.045, .1)) for _ in range(4)]
+    phase = rng.uniform(0, tau)
     for j in range(rows):
         for i in range(columns):
             y = (j - (rows - 1) / 2 + rng.uniform(-.23,.23)) * dy
             x = (i - (columns - 1) / 2 + (j % 2) * .26 + rng.uniform(-.20, .20)) * dx * span_at(y)
-            origin = (x, y, point(x,y) + rng.uniform(4.0e-6, 6.3e-6))
-            angle = rng.uniform(-.19, .19) + .21 * x / width
+            local_height = (4.95 + .38*sin(13*y/length + phase) + rng.uniform(-.24, .24))*1e-6
+            origin = (x, y, point(x,y) + local_height)
+            angle = rng.uniform(-.12, .12) + .39 * x / width
+            dx_z = .055 * pi * sin(2*pi*x/width)
+            dy_z = .112 * pi * cos(pi*y/length)
+            tangent = Vector((-sin(angle), cos(angle), -dx_z*sin(angle) + dy_z*cos(angle))).normalized()
+            normal = Vector((-dx_z, -dy_z, 1)).normalized()
+            rotation = Matrix((tangent.cross(normal), tangent, normal)).transposed().to_euler()
             stalks.append(([(x,y,point(x,y)-.4e-6),
                             (x,y-1.9e-6,point(x,y)+2e-6), origin], [1.35e-6,1.05e-6,.9e-6]))
-            for proto in rng.choice(templates):
-                objects.append(instance(scene, proto, origin, (1, 1, 1), (0, 0, angle)))
+            u, v = x / width, .5 + y / length
+            wave = v + .11*u + .082 * cos(8*u + phase) + .014 * sin(39*v)
+            # Broad pigment marks cross scale boundaries. Only scattered
+            # scales at the boundaries have exposed interference laminae.
+            dark = min(abs(wave - band) for band in bands)
+            spot = any((u - cx)**2 + .6*(v - cy)**2 < radius**2 for cx, cy, radius in spots)
+            kind = 1 if dark < .046 or spot else 2 if dark < .105 else 0
+            if .037 < dark < .074 and rng.random() < .16:
+                kind = 3
+            size = rng.uniform(.91, 1.10)
+            for proto in rng.choice(templates[kind]):
+                objects.append(instance(scene, proto, origin, (size, size, 1), rotation))
     objects.append(link(scene, strands("Scale pedicels into the wing membrane", stalks, ridges,
                                        sides=7, capped=True)))
     return objects
