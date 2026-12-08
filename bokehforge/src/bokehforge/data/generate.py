@@ -19,13 +19,6 @@ from .layout import METADATA, data_run, exclusive
 
 
 def _render(blender, threads, request, blender_log, out):
-    settings = json.loads(request.read_text())
-    (scene_id, spec), = settings["scenes"].items()
-    if spec["scenario"] == "microscopy-transmitted":
-        from ._wave_capture import render_wave
-
-        render_wave(settings, scene_id, spec, request.parent, out)
-        return
     executable = shutil.which(blender)
     if executable is None:
         raise FileNotFoundError(f"Blender executable '{blender}' was not found. Install Blender or pass --blender.")

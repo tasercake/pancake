@@ -42,7 +42,7 @@ The downloader reports transfer progress and checksum verification in the termin
 
 ## Generate procedural stacks
 
-Install Blender 4.5 or later with Cycles and run `data generate` from the BokehForge project. Pass `--blender /path/to/blender` if the executable is outside your path. Transmitted brightfield runs in the BokehForge Python environment.
+Install Blender 4.5 or later with Cycles and run `data generate` from the BokehForge project. Pass `--blender /path/to/blender` if the executable is outside your path.
 
 ```sh
 uv run --frozen bokehforge data generate
@@ -60,28 +60,25 @@ Each seed builds one scene and renders its planned exposures and independent ref
 | Fungi | Wood-dwelling gilled clusters or bracket fungi with blind pore tubes, a grooved host log, measured bark material, and seeded wetness |
 | Mounted insects | Metric *Musca domestica* and *Chorthippus biguttulus* specimens with pin mounts |
 | Extreme macro | Micro-CT fruit-fly head with separate corneal lenslets, pigment and setae, or butterfly wing with attached laminae, ridges, crossribs and trabeculae |
-| Reflected microscopy | 10× wing-scale or 20× dry pollen mounts rendered with a finite-pupil telecentric approximation |
-| Transmitted microscopy | 10× scalar brightfield propagation through authored thin centric or pennate diatom valves and pollen exine sections |
 
 The other scene types cover outdoor scenes, interiors, tabletop, studio products, workshops, textiles, electronics, jewelry, feathers, and still-life macro. A shared `--asset-cache` retains pinned ingredients and the Poly Haven catalog snapshots used by those types. The pinned inputs supply geometry and material maps for the renderer. [Poly Haven technical standards](https://docs.polyhaven.com/technical-standards/textures)
 
 ### Capture and reference
 
-The default resolution is **3840 × 2160**. Use `--width` and `--height` to change it. `--samples` controls the Cycles focal-frame sample ceiling. The default Cycles device selects an available GPU or falls back to CPU. `--device cpu` uses CPU and `--device gpu` requires a Cycles GPU. The scalar wave model uses CPU.
+The default resolution is **3840 × 2160**. Use `--width` and `--height` to change it. `--samples` controls the Cycles focal-frame sample ceiling. The default Cycles device selects an available GPU or falls back to CPU. `--device cpu` uses CPU and `--device gpu` requires a Cycles GPU.
 
-The sweep spans the declared subject depths at fixed aperture. Fixed-camera profiles sample in diopters. Macro rails and reflected objective stages sample in axial distance with the lens held fixed. The rail can introduce a small seeded cross-axis displacement, recorded in the capture metadata. The sampling tolerance uses detector pitch and an aperture-dependent optical resolution scale. Dense subjects may require dozens of exposures or more. `--max-frames` explicitly sparsifies the same bracket and records both the planned and rendered counts. [Cycles camera implementation](https://github.com/blender/blender/blob/main/intern/cycles/kernel/camera/camera.h)
+The sweep spans the declared subject depths at fixed aperture. Fixed-camera profiles sample in diopters. Macro rails sample in axial distance with the lens held fixed. The rail can introduce a small seeded cross-axis displacement, recorded in the capture metadata. The sampling tolerance uses detector pitch and an aperture-dependent optical resolution scale. Dense subjects may require dozens of exposures or more. `--max-frames` explicitly sparsifies the same bracket and records both the planned and rendered counts. [Cycles camera implementation](https://github.com/blender/blender/blob/main/intern/cycles/kernel/camera/camera.h)
 
-Each focal frame is a half-float linear RGB EXR. The full-float Cycles reference is a direct central-view render with depth of field disabled. The declared subject determines the sweep coverage, while the reference also includes the surrounding scene at that view. Thin brightfield uses an independently evaluated nominal-focus reference through the same specimen and objective. Its forward solver integrates intensity over a finite pupil, three wavelength bands, and 37 partially coherent illumination directions.
+Each focal frame is a half-float linear RGB EXR. The full-float Cycles reference is a direct central-view render with depth of field disabled. The declared subject determines the sweep coverage, while the reference also includes the surrounding scene at that view.
 
-The float32 `depth.npy` sidecar records first-hit camera-axis depth in metres and uses infinity where rays miss. It aligns with the reference. The camera and focus metadata are in the procedural manifest and Stackroom catalog. Cycles uses geometric optics with approximate tissue and thin-film materials. The transmitted model assumes a thin mount and a uniform surrounding medium.
+The float32 `depth.npy` sidecar records first-hit camera-axis depth in metres and uses infinity where rays miss. It aligns with the reference. The camera and focus metadata are in the procedural manifest and Stackroom catalog. Cycles uses geometric optics with approximate tissue and thin-film materials.
 
 ### Procedural asset credits
 
-- Pollen geometry uses confocal surface meshes from Wilson, O. (2026), *Microscopy-derived images and three-dimensional surface scans of spores and pollen grains from 23 plant taxa*, NERC EDS Environmental Information Data Centre. Contains data supplied by UK Centre for Ecology & Hydrology. BokehForge restores metric scale and supplies dry-mount pose and materials. [Dataset and citation](https://doi.org/10.5285/da7799f6-9aaf-4eb7-900b-a6aa7e16a597), [Open Government Licence v3](https://eidc.ac.uk/licences/ogl/plain)
 - The two mounted insect scans are from DiNArDa and DISC3D under CC0. BokehForge restores metric scale and removes a detached scan fragment from the housefly. [Housefly](https://sketchfab.com/models/157900941156422fbd9dcdfc38a3be19), [Grasshopper](https://sketchfab.com/models/c6477f41cdea42e89acd2b9352562c42)
 - The fruit-fly geometry is from the NeuroMechFly project under Apache-2.0. The generator applies the upstream body-part transforms and adds optical surfaces. [NeuroMechFly meshes and license](https://github.com/NeLy-EPFL/NeuroMechFly/tree/6fdc6212bcf5b71fcd47bca119876c92092c2cd6)
 - The host log uses ambientCG Bark 015 under CC0. [Measured bark material](https://ambientcg.com/a/Bark015), [ambientCG license](https://docs.ambientcg.com/license/)
-- The authored wing and diatom detail draws on microscopy and optical measurements. [Wing-scale structure and spectra](https://doi.org/10.5061/dryad.bnzs7h4js), [Diatom valve morphology](https://www.nature.com/articles/s41598-017-08960-5), [Fly facet optics](https://doi.org/10.1007/s00359-003-0390-6)
+- The authored wing scales and fly facets draw on measured geometry and optics. [Wing-scale structure and spectra](https://doi.org/10.5061/dryad.bnzs7h4js), [Fly facet optics](https://doi.org/10.1007/s00359-003-0390-6)
 
 ## Read data from Python
 

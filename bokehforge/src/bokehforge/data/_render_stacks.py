@@ -144,8 +144,7 @@ def render(scene, scene_id, spec, style, assets, request, device, output):
     sweep = focus_sweep(*capture["target_depth_m"], width=width, lens_mm=camera_data.lens,
                         sensor_mm=camera_data.sensor_width, aperture=aperture,
                         aperture_ratio=camera_data.dof.aperture_ratio, travel_at_m=travel_at,
-                        cone_tangent=capture.get("cone_tangent"), field_m=capture.get("object_field_width_m"),
-                        blur_m=capture.get("blur_m"), max_frames=request["max_frames"])
+                        max_frames=request["max_frames"])
     directory = output / scene_id
     directory.mkdir(parents=True, exist_ok=True)
     # Track the engine used for completed partial frames so resuming an

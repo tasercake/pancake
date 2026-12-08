@@ -34,13 +34,11 @@ def test_fixed_lens_rail_moves_the_camera_by_the_declared_offsets():
     assert len(sweep.planes_m) < 100
 
 
-def test_objective_overlap_uses_the_object_space_cone_and_preserves_sparse_endpoints():
-    near, far, working_distance = .01993, .02003, .02
-    options = dict(width=3840, lens_mm=50, sensor_mm=4.8, aperture=57,
-                   cone_tangent=.436, field_m=.00024, blur_m=.35e-6, travel_at_m=working_distance)
+def test_sparse_rail_sweep_preserves_endpoints():
+    near, far = .0791, .0809
+    options = dict(width=3840, lens_mm=416, sensor_mm=6.4, aperture=32, travel_at_m=.08)
     complete = focus_sweep(near, far, **options)
     sparse = focus_sweep(near, far, max_frames=3, **options)
-    assert np.diff(complete.planes_m).max() * .436 < .35e-6
     assert sparse.planes_m == pytest.approx((near, (near+far)/2, far))
     assert sparse.required_frames == len(complete.planes_m)
     assert len(sparse.planes_m) < sparse.required_frames

@@ -3,18 +3,13 @@
 from pathlib import Path
 from random import Random
 
-REVISION = 2
+REVISION = 3
 SCENE_TYPES = (
     "detail-macro", "electronics", "extreme-macro", "feathers", "field-macro", "fungi",
-    "insects", "interior", "jewelry", "landscape", "microscopy-reflected",
-    "microscopy-transmitted", "studio-product", "tabletop", "textiles", "workshop",
+    "insects", "interior", "jewelry", "landscape", "studio-product", "tabletop", "textiles", "workshop",
 )
-NATURE_TYPES = frozenset({
-    "extreme-macro", "field-macro", "fungi", "insects", "microscopy-reflected", "microscopy-transmitted",
-})
+NATURE_TYPES = frozenset({"extreme-macro", "field-macro", "fungi", "insects"})
 
-POLLEN = "https://catalogue.ceh.ac.uk/datastore/eidchub/da7799f6-9aaf-4eb7-900b-a6aa7e16a597/"
-POLLEN_SOURCE = "https://catalogue.ceh.ac.uk/documents/da7799f6-9aaf-4eb7-900b-a6aa7e16a597"
 NEUROMECHFLY = (
     "https://raw.githubusercontent.com/NeLy-EPFL/NeuroMechFly/"
     "6fdc6212bcf5b71fcd47bca119876c92092c2cd6/data/design/meshes/stl/"
@@ -29,10 +24,6 @@ def seed_type(seed):
     return Random(f"BokehForge scene type {REVISION} {seed}").choice(SCENE_TYPES)
 
 
-def pollen_specimen(seed):
-    return Random(f"BokehForge pollen geometry {seed}").choice(("pollen-guava", "pollen-fig", "pollen-piptadenia"))
-
-
 def source(url, size, sha256, page, license_name, credit, units_m=None):
     record = {"url": url, "path": Path(url).name, "size": size, "sha256": sha256,
               "source": page, "license": license_name, "credit": credit}
@@ -41,21 +32,7 @@ def source(url, size, sha256, page, license_name, credit, units_m=None):
     return record
 
 
-def pollen(filename, size, sha256):
-    return source(POLLEN + filename, size, sha256, POLLEN_SOURCE, "OGL-UK-3.0",
-                  "Contains data supplied by UK Centre for Ecology & Hydrology. "
-                  "Wilson, O. (2026), Microscopy-derived images and three-dimensional surface scans of spores "
-                  "and pollen grains from 23 plant taxa, NERC EDS Environmental Information Data Centre. "
-                  "https://doi.org/10.5285/da7799f6-9aaf-4eb7-900b-a6aa7e16a597", 4e-7)
-
-
 SPECIMENS = {
-    "pollen-guava": pollen("campomanesia_guaviroba_1.stl", 4017184,
-                          "530ea90e08c1edf1ba0789d92005a5132ae17e980f0d62d65182e401be40cec7"),
-    "pollen-fig": pollen("cf_ficus_indet.stl", 5544584,
-                        "e83240e5a4e8dca505c73bd68de5f720fea930fd1caf77381a7aac04f5de65dc"),
-    "pollen-piptadenia": pollen("piptadenia_adiantoides.stl", 3464584,
-                               "0c172435d888c5050569fc7f3cac5f40bdbba0c097e8f4979a5cae1da3a641b0"),
     "housefly": source(OBJAVERSE + "000-058/157900941156422fbd9dcdfc38a3be19.glb",
                        4497752, "285900b41ce8b4eabb474cc049e7a3871932262e7f61c47f509911ba351ff6b9",
                        "https://sketchfab.com/models/157900941156422fbd9dcdfc38a3be19",
@@ -89,15 +66,9 @@ def extreme_subject(seed):
     return Random(f"BokehForge extreme macro subject {seed}").choice(("fly-head", "wing-scales"))
 
 
-def reflected_subject(seed):
-    return Random(f"BokehForge reflected subject {seed}").choice(("pollen", "wing-scales"))
-
-
 def specimen_names(scenario, seed):
     if scenario == "fungi":
         return ("bark",)
-    if scenario == "microscopy-reflected" and reflected_subject(seed) == "pollen":
-        return (pollen_specimen(seed),)
     if scenario == "insects":
         return (Random(f"BokehForge mounted specimen {seed}").choice(("housefly", "grasshopper")),)
     if scenario == "extreme-macro" and extreme_subject(seed) == "fly-head":

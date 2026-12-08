@@ -1,13 +1,13 @@
 """Construct one nature scene and physical capture from a seed."""
 
 from dataclasses import dataclass
-from math import asin, atan2, cos, pi, sin, sqrt, tan, tau
+from math import atan2, cos, sin, sqrt, tau
 from random import Random
 
 import bmesh
 import bpy
 import numpy as np
-from mathutils import Euler, Matrix, Vector
+from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
 from _macro_models import finish, mesh, strands
@@ -16,7 +16,7 @@ from _nature_geometry import (
     organic, stl_mesh, wing_scales,
 )
 from _photo_scene import area
-from _procedural_models import extreme_subject, reflected_subject
+from _procedural_models import extreme_subject
 
 
 @dataclass(frozen=True)
@@ -267,54 +267,12 @@ def fly_head(scene, assets, rng):
                    (.68,-1,.20), rng.uniform(4.15,4.95), 6.4, "studio")
 
 
-def measured_pollen(scene, assets, name, rng):
-    material = organic("Pollen exine", ((.21,.10,.024),(.67,.40,.13)), .43, 3.8e-6,
-                       scattering_m=2.2e-6, transmission=.10, relief_m=.12e-6)
-    grain = stl_mesh(scene, name, assets.paths[name], material)
-    points = [vertex.co.copy() for vertex in grain.data.vertices]
-    center = Vector([(min(p[i] for p in points) + max(p[i] for p in points)) / 2 for i in range(3)])
-    for vertex in grain.data.vertices:
-        vertex.co -= center
-    grain.data.update()
-    vertices = np.array([p - center for p in points], dtype=np.float32)
-
-    def seat(x, y, scale, angles):
-        rotation = Euler(angles)
-        up = np.asarray(rotation.to_matrix()[2])
-        z = -scale*float(np.min(vertices @ up))
-        return instance(scene, grain, (x,y,z), (scale,)*3, angles)
-
-    # The golden-angle layout with up to 23 points has unit minimum spacing.
-    # Bound jitter against a sphere enclosing the largest rotated specimen.
-    spacing = 2.45 * 1.14 * float(np.linalg.norm(vertices, axis=1).max())
-    phase = rng.uniform(0, tau)
-    objects = [seat(0,0,1,(.12,-.14,0))]
-    support = organic("Matte reflected-light mount", ((.033,.034,.029),(.078,.071,.057)), .79, 24e-6, relief_m=.21e-6)
-    plane(scene, "Dry microscope stage", 0, .003, support)
-    for i in range(1, rng.randrange(14, 24)):
-        r = spacing * sqrt(i)
-        a = 2.399963229728653 * i + phase
-        jitter = rng.uniform(0, .08 * spacing)
-        angle = rng.uniform(0, tau)
-        x, y = r*cos(a) + jitter*cos(angle), r*sin(a) + jitter*sin(angle)
-        scale = rng.uniform(.82,1.14)
-        objects.append(seat(x,y,scale,(rng.uniform(-.64,.64),rng.uniform(-.64,.64),rng.uniform(0,tau))))
-    bpy.data.objects.remove(grain)
-    return Subject(name + " grains on a dry reflected-light mount", objects, (0,0,11e-6), (.033,-.046,1),
-                   20, 4.8, "objective")
-
-
-def scale_subject(scene, rng, objective):
-    if objective:
-        width, length = .00072, .00058
-        magnification, sensor = 10, 8.8
-    else:
-        width, length = .0031, .0023
-        magnification, sensor = rng.uniform(3.8,4.8), 13.2
-    objects = wing_scales(scene, width, length, rng)
+def wing_subject(scene, rng):
+    magnification = rng.uniform(3.8, 4.8)
+    objects = wing_scales(scene, .0031, .0023, rng)
     plane(scene, "Dark card beneath the mounted wing", -.00018, .04, finish("Matte card", (.032,.029,.023), .80))
     return Subject("layered butterfly wing scales on membrane", objects, (0,0,.000013),
-                   (.14,-.16,1), magnification, sensor, "objective" if objective else "studio")
+                   (.14,-.16,1), magnification, 13.2, "studio")
 
 
 def backdrop(scene, kind, rng):
@@ -374,12 +332,8 @@ def compose_nature(scene, assets, style, spec):
     elif scenario == "insects":
         name, = style["specimens"]
         subject = mounted_insect(scene, assets.paths[name], name, rng)
-    elif scenario == "extreme-macro":
-        subject = fly_head(scene, assets, rng) if extreme_subject(seed) == "fly-head" else scale_subject(scene, rng, False)
-    elif reflected_subject(seed) == "pollen":
-        subject = measured_pollen(scene, assets, style["specimens"][0], rng)
     else:
-        subject = scale_subject(scene, rng, True)
+        subject = fly_head(scene, assets, rng) if extreme_subject(seed) == "fly-head" else wing_subject(scene, rng)
     if subject.habitat in {"meadow", "woodland"}:
         backdrop(scene, subject.habitat, Random(f"BokehForge background {seed}"))
 
@@ -393,35 +347,22 @@ def compose_nature(scene, assets, style, spec):
     camera.rotation_quaternion = (-direction).to_track_quat("-Z", "Y")
     m, sensor = subject.magnification, subject.sensor_mm
     field = sensor / (1000*m)
-    projection = {}
-    if subject.habitat == "objective":
-        distance = .020 if m == 20 else .034
-        na = .40 if m == 20 else .28
-        tangent = tan(asin(na))
-        camera_data.type = "ORTHO"
-        camera_data.ortho_scale = field
-        # Cycles uses r = 1 / (2 * fstop) for an orthographic camera.
-        camera_data.dof.aperture_fstop = 1 / (2 * distance * tangent)
-        projection = {"cone_tangent": tangent, "objective_na": na, "working_distance_m": distance,
-                      "travel_at_m": distance, "capture_mode": "objective stage",
-                      "blur_m": .305 * 460e-9 / na}
+    focal = 65 if m >= 2 else 90
+    if m >= 3:
+        nominal = capture_rng.choice((3.5,4.0,5.6))
     else:
-        focal = 65 if m >= 2 else 90
-        if m >= 3:
-            nominal = capture_rng.choice((3.5,4.0,5.6))
-        else:
-            nominal = capture_rng.choice((5.6,7.1,8.0))
-        distance = focal * (1 + 1 / m) / 1000
-        camera_data.lens = focal * (1+m)
-        camera_data.dof.aperture_fstop = nominal * (1+m)
-        camera_data.dof.aperture_blades = capture_rng.choice((0, 7, 9))
-        projection = {"physical_focal_length_mm": focal, "nominal_f_number": nominal,
-                      "capture_mode": "axial rail" if m >= 2 else "fixed camera"}
-        if m >= 2:
-            projection["travel_at_m"] = distance
-            projection["rail_runout_slope"] = [capture_rng.uniform(-.0016, .0016) for _ in range(2)]
+        nominal = capture_rng.choice((5.6,7.1,8.0))
+    distance = focal * (1 + 1 / m) / 1000
+    camera_data.lens = focal * (1+m)
+    camera_data.dof.aperture_fstop = nominal * (1+m)
+    camera_data.dof.aperture_blades = capture_rng.choice((0, 7, 9))
+    projection = {"physical_focal_length_mm": focal, "nominal_f_number": nominal,
+                  "capture_mode": "axial rail" if m >= 2 else "fixed camera"}
+    if m >= 2:
+        projection["travel_at_m"] = distance
+        projection["rail_runout_slope"] = [capture_rng.uniform(-.0016, .0016) for _ in range(2)]
     camera_data.sensor_fit, camera_data.sensor_width = "HORIZONTAL", sensor
-    camera_data.clip_start = .00008 if subject.habitat == "objective" else .002
+    camera_data.clip_start = .002
     camera_data.clip_end = 12
     camera.location = target + direction * distance
     scene.camera = camera

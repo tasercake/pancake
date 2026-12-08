@@ -181,7 +181,7 @@ def test_versioned_sweep_keeps_previously_published_stacks(tmp_path, monkeypatch
     args = ["--root", str(tmp_path), "--width", "96", "--seed", "6", "--max-frames", "2"]
     assert generate.main(args) == 0
     assert generate.main(args) == 0
-    assert rendered == ["detail-macro"]
+    assert rendered == [seed_type(6)]
     result = json.loads(manifest.read_text())
     assert result["scenes"][legacy] == {"capture_mode": old_mode, "frame_count": 509}
     assert len(result["scenes"]) == 2
