@@ -75,11 +75,10 @@ pub fn preflight(
 /// # Errors
 /// Returns an overlapping destination or file identity inspection error.
 fn distinct(path: &Path, destinations: &[PathBuf]) -> Result<(), String> {
-    if destinations.iter().any(|candidate| {
-        candidate == path
-            || (cfg!(any(windows, target_os = "macos"))
-                && candidate.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
-    }) {
+    if destinations
+        .iter()
+        .any(|candidate| candidate.as_path() == path)
+    {
         return Err(format!(
             "More than one export uses the same destination {}",
             path.display()
