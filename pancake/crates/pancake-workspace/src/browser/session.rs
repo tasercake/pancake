@@ -193,6 +193,9 @@ enum DeliveryEvent {
         outcome: DeliveryOutcome,
         /// Actual destination name or an actionable diagnostic.
         detail: String,
+        /// Earlier file handles confirmed to be the same entry.
+        #[serde(default)]
+        replaced: Vec<u32>,
     },
     /// The recent folder is authorized through the gesture that began delivery.
     FolderReady {
@@ -521,11 +524,14 @@ impl Session {
                 id,
                 outcome,
                 detail,
+                replaced,
             } => {
+                self.retouch.replace_project_files(&self.host, &replaced)?;
                 let next = self
                     .jobs
-                    .settle_delivery(window, &self.host, id, outcome, &detail)?;
+                    .settle_delivery(window, &self.host, id, outcome, &detail, &replaced)?;
                 self.continue_delivery(window, next)?;
+                self.retain_delivery_receipts()?;
             }
             DeliveryEvent::FolderReady { id } if self.prepared_recent == Some(id) => {
                 window.set_property("host-busy", false.into())?;
@@ -1186,8 +1192,16 @@ impl Session {
                     .retouch
                     .delivery_snapshot(true)
                     .ok_or("Wait for the Retouch revision before saving the project.")?;
+                let workfile_replaced = self.retouch.workfile_replaced(project.document);
                 self.jobs
                     .open_retouch_delivery(window, project, 7_i32, true)?;
+                if workfile_replaced {
+                    text(
+                        window,
+                        "delivery-status",
+                        "A previous Retouch workfile was replaced. Choose another destination.",
+                    )?;
+                }
             } else if !self.leave_photos_complete && self.jobs.undelivered_count() != 0 {
                 self.jobs.open_delivery_before_leave(window)?;
             } else {
@@ -1251,7 +1265,23 @@ impl Session {
     /// Returns a pending transition or Slint binding error.
     fn acknowledge_delivery(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
         let next = self.jobs.acknowledge_delivery(window)?;
-        self.continue_delivery(window, next)
+        self.continue_delivery(window, next)?;
+        self.retain_delivery_receipts()
+    }
+
+    /// Release browser handles without a retained result or editable-project receipt.
+    /// # Errors
+    /// Returns a browser host dispatch error.
+    fn retain_delivery_receipts(&self) -> UiResult {
+        let ids: Vec<_> = self
+            .jobs
+            .delivery_receipt_ids()
+            .chain(self.retouch.delivery_receipt_ids())
+            .collect();
+        send(
+            &self.host,
+            &json!({ "type": "retain-delivery-receipts", "ids": ids }),
+        )
     }
 
     /// Apply the next step after the common receipt is recorded.
@@ -1266,9 +1296,11 @@ impl Session {
             }
             Next::Project {
                 snapshot,
+                receipt,
                 continuing,
             } => {
-                self.retouch.acknowledge_project(&self.host, &snapshot)?;
+                self.retouch
+                    .acknowledge_project(&self.host, &snapshot, receipt)?;
                 if continuing {
                     self.start_delivery_before_transition(window)?;
                 }

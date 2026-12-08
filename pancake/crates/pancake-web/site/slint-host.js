@@ -42,6 +42,7 @@ async function open() {
             retouchSamples = null;
         }
         let downloadUrl;
+        const confirmedDestinations = new Map();
         const pending = [];
         const receive = (event, bytes = emptyBytes) => {
             if (view) return view.receive(JSON.stringify(event), bytes);
@@ -52,10 +53,10 @@ async function open() {
         const files = mountFiles(workspace, receive);
         const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
 
-        function finish(current, outcome, detail = "") {
+        function finish(current, outcome, detail = "", replaced = []) {
             if (publication !== current) return;
             publication = null;
-            delivery({ stage: "finished", id: current.id, outcome, detail });
+            delivery({ stage: "finished", id: current.id, outcome, detail, replaced });
         }
 
         function failExport(current, error) {
@@ -113,6 +114,12 @@ async function open() {
                 }
                 if (current.destination) {
                     await files.protectSources(current.destination);
+                    const replaced = [];
+                    for (const [id, handle] of confirmedDestinations) {
+                        if (handle === current.destination || await handle.isSameEntry?.(current.destination)) {
+                            replaced.push(id);
+                        }
+                    }
                     if (publication !== current) return;
                     current.phase = "writing";
                     deliveryStatus(current, "Writing file…");
@@ -131,7 +138,9 @@ async function open() {
                         await writer.abort().catch(() => {});
                         throw error;
                     }
-                    finish(current, "saved", current.destination.name);
+                    for (const id of replaced) confirmedDestinations.delete(id);
+                    confirmedDestinations.set(current.id, current.destination);
+                    finish(current, "saved", current.destination.name, replaced);
                 } else {
                     const blob = new Blob([bytes], { type: current.mime });
                     if (downloadUrl) URL.revokeObjectURL(downloadUrl);
@@ -202,8 +211,16 @@ async function open() {
                 case "open-prepared-folder": void files.openPreparedFolder(command.recent); break;
                 case "open-samples": void files.samples(); break;
                 case "retain-files": files.retain(command.ids); break;
+                case "retain-delivery-receipts": {
+                    const retained = new Set(command.ids);
+                    for (const id of confirmedDestinations.keys()) {
+                        if (!retained.has(id)) confirmedDestinations.delete(id);
+                    }
+                    break;
+                }
                 case "clear":
                     files.clearRetouchSources();
+                    confirmedDestinations.clear();
                     worker.postMessage(command);
                     break;
                 case "clear-recent": void files.clearHistory(); break;

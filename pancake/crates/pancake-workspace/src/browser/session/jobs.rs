@@ -45,10 +45,8 @@ struct Retained {
     geometry: Geometry,
     /// Whether the retained source color space has an embedded profile.
     embedded_profile: bool,
-    /// A file write completed successfully.
-    saved: bool,
-    /// Most recent delivery receipt for each artifact.
-    receipts: BTreeMap<Kind, Receipt>,
+    /// Confirmed destinations and the latest unconfirmed request for each artifact.
+    receipts: BTreeMap<Kind, Vec<Receipt>>,
 }
 
 /// Browser results and in-flight request identities.
@@ -362,7 +360,6 @@ impl Jobs {
             generation,
             geometry,
             embedded_profile,
-            saved: false,
             receipts: BTreeMap::new(),
         });
         self.display = Some((index, picture));

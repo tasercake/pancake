@@ -32,6 +32,17 @@ pub(super) struct Snapshot {
     pub(super) has_selection: bool,
 }
 
+/// Workfile copies known to represent the editor's acknowledged save point.
+#[derive(Debug, Default)]
+struct WorkfileCopies {
+    /// Exact state carried by the confirmed or acknowledged backups.
+    save_point: Vec<u32>,
+    /// Browser-confirmed copies still associated with particular writable handles.
+    confirmed: Vec<u32>,
+    /// A user acknowledged downloading the same exact project.
+    downloaded: bool,
+}
+
 /// State between the Slint surface and the editor's compute worker.
 #[derive(Debug, Default)]
 pub(super) struct Retouch {
@@ -45,6 +56,10 @@ pub(super) struct Retouch {
     dirty: BTreeSet<u32>,
     /// Published immutable state of every editor still retained by the worker.
     snapshots: BTreeMap<u32, Snapshot>,
+    /// Known workfiles written from each retained editor.
+    workfiles: BTreeMap<u32, WorkfileCopies>,
+    /// Editors whose only known workfile was replaced.
+    unbacked: BTreeSet<u32>,
 }
 
 impl Retouch {
@@ -55,13 +70,18 @@ impl Retouch {
 
     /// Include edits in the browser's explicit discard confirmation.
     pub(super) fn dirty(&self) -> bool {
-        !self.dirty.is_empty()
+        !(self.dirty.is_empty() && self.unbacked.is_empty())
+    }
+
+    /// Whether this editor lost its last recorded workfile to replacement.
+    pub(super) fn workfile_replaced(&self, document: u32) -> bool {
+        self.unbacked.contains(&document)
     }
 
     /// Freeze the active revision, or the first unsaved project in result order.
     pub(super) fn delivery_snapshot(&self, leaving: bool) -> Option<Snapshot> {
         let document = if leaving {
-            self.dirty.first().copied()
+            self.dirty.union(&self.unbacked).next().copied()
         } else {
             self.active
         }?;
@@ -75,6 +95,7 @@ impl Retouch {
         &mut self,
         host: &js_sys::Function,
         snapshot: &Snapshot,
+        receipt: Option<u32>,
     ) -> UiResult {
         send(
             host,
@@ -88,9 +109,51 @@ impl Retouch {
             .is_some_and(|latest| latest.save_point == snapshot.save_point)
         {
             let _before = self.dirty.remove(&snapshot.document);
-            self.notify_unsaved(host)?;
+        } else {
+            let _newer_edits = self.dirty.insert(snapshot.document);
         }
-        Ok(())
+        let _old_backup = self.unbacked.remove(&snapshot.document);
+        let copies = self.workfiles.entry(snapshot.document).or_default();
+        if copies.save_point != snapshot.save_point {
+            *copies = WorkfileCopies {
+                save_point: snapshot.save_point.clone(),
+                ..WorkfileCopies::default()
+            };
+        }
+        if let Some(id) = receipt {
+            copies.confirmed.push(id);
+        } else {
+            copies.downloaded = true;
+        }
+        self.notify_unsaved(host)
+    }
+
+    /// Keep edits guarded when a later confirmed replacement removes their only known workfile.
+    /// # Errors
+    /// Returns a browser host dispatch error.
+    pub(super) fn replace_project_files(
+        &mut self,
+        host: &js_sys::Function,
+        replaced: &[u32],
+    ) -> UiResult {
+        if replaced.is_empty() {
+            return Ok(());
+        }
+        for (document, copies) in &mut self.workfiles {
+            let had_confirmed = !copies.confirmed.is_empty();
+            copies.confirmed.retain(|id| !replaced.contains(id));
+            if had_confirmed && copies.confirmed.is_empty() && !copies.downloaded {
+                let _new = self.unbacked.insert(*document);
+            }
+        }
+        self.notify_unsaved(host)
+    }
+
+    /// Browser handles still associated with a confirmed editable workfile.
+    pub(super) fn delivery_receipt_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.workfiles
+            .values()
+            .flat_map(|copies| copies.confirmed.iter().copied())
     }
 
     /// Communicate editable-project status independently of fused deliveries.
@@ -111,6 +174,8 @@ impl Retouch {
         self.active = None;
         self.dirty.clear();
         self.snapshots.clear();
+        self.workfiles.clear();
+        self.unbacked.clear();
         self.standalone = false;
         window.set_property("retouch-active", false.into())?;
         window.set_property("retouch-ready", false.into())?;
@@ -315,6 +380,10 @@ pub(super) fn receive(
             }
             if opening {
                 session.retouch.standalone = true;
+                if session.retouch.workfiles.remove(&document).is_some() {
+                    session.retain_delivery_receipts()?;
+                }
+                let _prior_guard = session.retouch.unbacked.remove(&document);
             }
             if opening && value::<bool>(window, "retouch-active")? {
                 session.retouch.active = Some(document);
@@ -471,7 +540,9 @@ pub(super) fn file(session: &mut Session, window: &ComponentInstance, args: &[Va
         .ok_or("Invalid file action.")?;
     match operation.as_str() {
         "recover" | "open" => {
-            if session.retouch.dirty.contains(&PROJECT) {
+            if session.retouch.dirty.contains(&PROJECT)
+                || session.retouch.unbacked.contains(&PROJECT)
+            {
                 return Err("Save the open Retouch project before replacing it.".into());
             }
             let (kind, status) = if operation == "open" {

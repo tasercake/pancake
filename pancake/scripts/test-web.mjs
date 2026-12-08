@@ -1286,6 +1286,44 @@ test("export and continue resumes the original New action after every retained r
     assert.deepEqual(failures, []);
 });
 
+test("replacing an earlier file removes its receipt and keeps New waiting for that result", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t, `
+        const handle = () => ({
+            name: "stack.tif",
+            isSameEntry(other) { return other === this; },
+            createWritable: async () => ({ write: async () => {}, close: async () => {} }),
+        });
+        const firstFolder = handle();
+        const secondFolder = handle();
+        let picks = 0;
+        window.showSaveFilePicker = async () => ++picks <= 2 ? firstFolder : secondFolder;
+    `);
+    assert.equal(await evaluate(`
+        (async () => {
+            await loadSamples();
+            const first = await stack();
+            await complete(first);
+            const second = await stack();
+            await complete(second);
+            await activate("workspace.new");
+            await activate("export.before-transition");
+            const write = async result => {
+                await activate("export.confirm");
+                await until(() => last("export")?.result === result);
+                reply({ type: "export", id: last("export").id, bytes: new Uint8Array([1]) });
+            };
+            await write(first);
+            await write(second);
+            await until(() => last("clear") || control("export.status")?.textContent.includes("previous export"));
+            if (last("clear") || !unsaved()) throw new Error("Replacing the only receipt cannot permit leaving.");
+            await write(first);
+            await until(() => last("clear"));
+            return !unsaved();
+        })()
+    `), true);
+    assert.deepEqual(failures, []);
+});
+
 test("export before replacement obtains the exact recent folder before the asynchronous save", { timeout: 40_000 }, async (t) => {
     const { evaluate, failures } = await openFixture(t, `
         window.directoryPermissions = [];
@@ -1377,6 +1415,50 @@ test("leaving a workspace saves the exact Retouch project revision before its fu
             return [project.savePoint, last("retouch-saved").savePoint, protectedEdit, unsaved()];
         })()
     `), [[4, 1], [4, 1], true, false]);
+    assert.deepEqual(failures, []);
+});
+
+test("replacing a confirmed workfile keeps the other Retouch project in the leave sequence", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t, `
+        const handle = () => ({
+            name: "repair.pancake",
+            isSameEntry(other) { return other === this; },
+            createWritable: async () => ({ write: async () => {}, close: async () => {} }),
+        });
+        const firstFolder = handle();
+        const secondFolder = handle();
+        let picks = 0;
+        window.showSaveFilePicker = async () => ++picks <= 2 ? firstFolder : secondFolder;
+    `);
+    assert.equal(await evaluate(`
+        (async () => {
+            await loadSamples();
+            const first = await stack();
+            await complete(first);
+            const second = await stack();
+            await complete(second);
+            await activate("mode.retouch");
+            reply(await retouchState(first, 4, [4, 1], true));
+            reply(await retouchState(second, 5, [5, 1], true));
+            await activate("workspace.new");
+            await activate("export.before-transition");
+            const write = async (generation, revision) => {
+                await activate("export.confirm");
+                await until(() => last("retouch-export")?.document === generation);
+                reply({ type: "retouch-file", id: last("retouch-export").id, document: generation, revision,
+                    savePoint: [revision, 1], bytes: new Uint8Array([1]) });
+            };
+            await write(first, 4);
+            await write(second, 5);
+            await until(() => control("export.result")?.textContent.includes("Retouch revision 4"));
+            if (!control("export.status")?.textContent.includes("workfile was replaced")) {
+                throw new Error("The retry must explain which saved workfile was replaced.");
+            }
+            await write(first, 4);
+            await until(() => control("export.queue")?.textContent === "Result 1 of 2");
+            return !last("clear") && unsaved();
+        })()
+    `), true);
     assert.deepEqual(failures, []);
 });
 

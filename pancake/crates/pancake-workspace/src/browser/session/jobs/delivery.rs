@@ -1,6 +1,6 @@
 //! Frozen result selection and confirmed browser delivery state.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
 
 use js_sys::Function;
@@ -43,6 +43,8 @@ pub(in crate::browser::session) enum Next {
     Project {
         /// Editor state acknowledged by the file publication.
         snapshot: Snapshot,
+        /// Physical receipt identity, available only after a confirmed file close.
+        receipt: Option<u32>,
         /// A workspace transition is waiting for the project.
         continuing: bool,
     },
@@ -117,7 +119,12 @@ impl Kind {
 #[derive(Debug)]
 pub(super) enum Receipt {
     /// A file with this name was confirmed by the writable stream.
-    Saved(String),
+    Saved {
+        /// Browser-owned identity of the destination request.
+        id: u32,
+        /// Actual name returned from the browser picker.
+        name: String,
+    },
     /// The browser received a download request with this name.
     Requested(String),
 }
@@ -126,7 +133,7 @@ impl Receipt {
     /// Present a written destination or an explicitly unconfirmed request.
     pub(super) fn label(&self) -> String {
         match self {
-            Self::Saved(name) => format!("Saved {name}"),
+            Self::Saved { name, .. } => format!("Saved {name}"),
             Self::Requested(name) => format!("Download requested for {name}"),
         }
     }
@@ -221,6 +228,8 @@ struct Sequence {
     scope: Scope,
     /// Pending explicit consent to advance after an unconfirmed download.
     awaiting_download: bool,
+    /// Downloads the user has acknowledged during this leave or all sequence.
+    acknowledged: BTreeSet<usize>,
 }
 
 /// Open draft rooted in either an immutable result or a frozen editor revision.
@@ -352,7 +361,7 @@ impl Jobs {
             .results
             .iter()
             .enumerate()
-            .filter_map(|(index, retained)| (!retained.saved).then_some(index))
+            .filter_map(|(index, retained)| (!retained.has_fused_copy()).then_some(index))
             .collect();
         self.open_sequence(window, unsaved, Scope::Leave)
     }
@@ -467,6 +476,7 @@ impl Jobs {
             results,
             scope,
             awaiting_download: false,
+            acknowledged: BTreeSet::new(),
         }));
         self.show_delivery_result(window)?;
         window.set_property("delivery-visible", true.into())?;
@@ -574,6 +584,7 @@ impl Jobs {
                 id,
                 DeliveryOutcome::Failed,
                 &error.to_string(),
+                &[],
             )?;
         }
         Ok(())
@@ -694,6 +705,7 @@ impl Jobs {
         id: u32,
         outcome: DeliveryOutcome,
         detail: &str,
+        replaced: &[u32],
     ) -> UiResult<Next> {
         if self
             .delivery
@@ -717,7 +729,10 @@ impl Jobs {
             DeliveryOutcome::Saved | DeliveryOutcome::Download => {
                 let confirmed = matches!(outcome, DeliveryOutcome::Saved);
                 let receipt = if confirmed {
-                    Receipt::Saved(detail.to_owned())
+                    Receipt::Saved {
+                        id,
+                        name: detail.to_owned(),
+                    }
                 } else {
                     Receipt::Requested(detail.to_owned())
                 };
@@ -731,7 +746,12 @@ impl Jobs {
                         self.delivery.destination()
                     },
                 )?;
-                return self.record_delivery(window, host, request.output, receipt, confirmed);
+                if !replaced.is_empty() {
+                    for result in &mut self.results {
+                        result.remove_replaced(replaced);
+                    }
+                }
+                return self.record_delivery(window, host, request.output, receipt);
             }
         }
         Ok(Next::Stay)
@@ -746,20 +766,20 @@ impl Jobs {
         host: &Function,
         output: Output,
         receipt: Receipt,
-        confirmed: bool,
     ) -> UiResult<Next> {
+        let confirmed = match receipt {
+            Receipt::Saved { id, .. } => Some(id),
+            Receipt::Requested(_) => None,
+        };
         match output {
             Output::Stack { index, artifact } => {
                 let kind = Kind::of(artifact);
                 if let Some(result) = self.results.get_mut(index) {
-                    if confirmed && kind == Kind::Image {
-                        result.saved = true;
-                    }
-                    let _previous = result.receipts.insert(kind, receipt);
+                    result.record(kind, receipt);
                 }
                 self.refresh_delivery_receipts(window)?;
                 self.notify_unsaved(host)?;
-                if confirmed {
+                if confirmed.is_some() {
                     self.remember_recipe(host, artifact)?;
                     return self.advance_delivery(window);
                 }
@@ -782,17 +802,20 @@ impl Jobs {
                         .iter_mut()
                         .find(|result| result.generation.id == snapshot.document)
                     {
-                        let _previous = result.receipts.insert(Kind::edited(artifact), receipt);
+                        result.record(Kind::edited(artifact), receipt);
                     }
-                    if !confirmed && matches!(artifact, EditorArtifact::Project { .. }) {
+                    if confirmed.is_none() && matches!(artifact, EditorArtifact::Project { .. }) {
                         *awaiting_download = true;
                         window.set_property("delivery-can-acknowledge", true.into())?;
                     }
                 }
                 self.refresh_delivery_receipts(window)?;
-                if confirmed {
+                self.notify_unsaved(host)?;
+                if confirmed.is_some() {
                     match artifact {
-                        EditorArtifact::Project { .. } => return self.accept_project(window),
+                        EditorArtifact::Project { .. } => {
+                            return self.accept_project(window, confirmed);
+                        }
                         EditorArtifact::Image {
                             format,
                             depth,
@@ -841,6 +864,9 @@ impl Jobs {
         match self.delivery.target.as_mut() {
             Some(Target::Stack(sequence)) if sequence.awaiting_download => {
                 sequence.awaiting_download = false;
+                if let Some(index) = sequence.results.front() {
+                    let _new = sequence.acknowledged.insert(*index);
+                }
                 window.set_property("delivery-can-acknowledge", false.into())?;
                 self.advance_delivery(window)
             }
@@ -849,7 +875,7 @@ impl Jobs {
             }) if *awaiting_download => {
                 *awaiting_download = false;
                 window.set_property("delivery-can-acknowledge", false.into())?;
-                self.accept_project(window)
+                self.accept_project(window, None)
             }
             _ => Ok(Next::Stay),
         }
@@ -858,7 +884,11 @@ impl Jobs {
     /// Acknowledge the written or explicitly confirmed download of the frozen save point.
     /// # Errors
     /// Returns an invalid Slint binding.
-    fn accept_project(&mut self, window: &ComponentInstance) -> UiResult<Next> {
+    fn accept_project(
+        &mut self,
+        window: &ComponentInstance,
+        receipt: Option<u32>,
+    ) -> UiResult<Next> {
         let Some(Target::Edit {
             snapshot,
             continuing,
@@ -869,6 +899,7 @@ impl Jobs {
         };
         let next = Next::Project {
             snapshot: snapshot.clone(),
+            receipt,
             continuing: *continuing,
         };
         if *continuing {
@@ -917,6 +948,25 @@ impl Jobs {
             return Ok(Next::Stay);
         }
         let _completed = sequence.results.pop_front();
+        if sequence.results.is_empty() && sequence.scope == Scope::Leave {
+            sequence.results = self
+                .results
+                .iter()
+                .enumerate()
+                .filter_map(|(index, result)| {
+                    (!result.has_fused_copy() && !sequence.acknowledged.contains(&index))
+                        .then_some(index)
+                })
+                .collect();
+            if !sequence.results.is_empty() {
+                sequence.total = sequence.results.len();
+                text(
+                    window,
+                    "delivery-status",
+                    "A previous export needs its own file. Choose another destination.",
+                )?;
+            }
+        }
         if sequence.results.is_empty() {
             let leaving = sequence.scope == Scope::Leave;
             self.delivery.target = None;
@@ -943,17 +993,60 @@ impl Jobs {
     pub(in crate::browser::session) fn undelivered_count(&self) -> usize {
         self.results
             .iter()
-            .filter(|retained| !retained.saved)
+            .filter(|retained| !retained.has_fused_copy())
             .count()
+    }
+
+    /// Browser handles still associated with a confirmed result artifact.
+    pub(in crate::browser::session) fn delivery_receipt_ids(
+        &self,
+    ) -> impl Iterator<Item = u32> + '_ {
+        self.results
+            .iter()
+            .flat_map(|result| result.receipts.values().flatten())
+            .filter_map(|receipt| match receipt {
+                Receipt::Saved { id, .. } => Some(*id),
+                Receipt::Requested(_) => None,
+            })
     }
 }
 
 impl Retained {
+    /// Keep known good copies even when another file is requested or replaced.
+    fn has_fused_copy(&self) -> bool {
+        self.receipts.get(&Kind::Image).is_some_and(|receipts| {
+            receipts
+                .iter()
+                .any(|receipt| matches!(receipt, Receipt::Saved { .. }))
+        })
+    }
+
+    /// Retain actual copies and one pending download receipt per artifact.
+    fn record(&mut self, artifact: Kind, receipt: Receipt) {
+        let receipts = self.receipts.entry(artifact).or_default();
+        receipts.retain(|prior| matches!(prior, Receipt::Saved { .. }));
+        receipts.push(receipt);
+    }
+
+    /// A confirmed replacement retires only matching physical-file receipts.
+    fn remove_replaced(&mut self, replaced: &[u32]) {
+        self.receipts.retain(|_, receipts| {
+            receipts.retain(
+                |receipt| !matches!(receipt, Receipt::Saved { id, .. } if replaced.contains(id)),
+            );
+            !receipts.is_empty()
+        });
+    }
+
     /// Each description conveys the actual known outcome of its artifact.
     fn receipt_label(&self) -> SharedString {
         self.receipts
             .iter()
-            .map(|(artifact, receipt)| format!("{} · {}", artifact.label(), receipt.label()))
+            .filter_map(|(artifact, receipts)| {
+                receipts
+                    .last()
+                    .map(|receipt| format!("{} · {}", artifact.label(), receipt.label()))
+            })
             .collect::<Vec<_>>()
             .join("  |  ")
             .into()
