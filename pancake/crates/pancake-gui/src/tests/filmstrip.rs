@@ -696,7 +696,7 @@ fn exercise_delivery(
             Ok(workspace.get_property("stack-status")? == Value::String("Stack complete".into()))
         })?;
     }
-    exercise_retouch_export_routes(&workspace, receive)?;
+    exercise_retouch_export_routes(&workspace, receive, profile.path())?;
     click(&workspace, 1, &[])?;
     exercise_specialist_delivery(&workspace, receive, profile.path())?;
     drop(workspace.invoke("new-request", &[])?);
@@ -704,6 +704,19 @@ fn exercise_delivery(
         return Err("Two unexported results must be reflected in the leave prompt.".into());
     }
     drop(workspace.invoke("export-before-transition", &[])?);
+    if workspace.get_property("delivery-scope")? != Value::String("project".into()) {
+        return Err("A dirty Retouch project must be saved before the image sequence.".into());
+    }
+    write_retouch_output(&workspace, 7_i32, "edited")?;
+    until(receive, || {
+        Ok(
+            workspace.get_property("delivery-queue-label")?
+                == Value::String("Result 1 of 2".into()),
+        )
+    })?;
+    if !profile.path().join("edited.pancake").is_file() {
+        return Err("The image sequence opened before the edited project was written.".into());
+    }
     if workspace.get_property("delivery-queue-label")? != Value::String("Result 1 of 2".into()) {
         return Err("The leave action did not preserve its sequence.".into());
     }
@@ -768,22 +781,82 @@ fn exercise_delivery(
 fn exercise_retouch_export_routes(
     workspace: &ComponentInstance,
     receive: &Receiver<Event>,
+    folder: &Path,
 ) -> Result<(), Box<dyn Error>> {
     drop(workspace.invoke("retouch-toggle", &[])?);
     until(receive, || {
         Ok(workspace.get_property("retouch-ready")? == Value::Bool(true))
     })?;
-    drop(workspace.invoke("delivery-open", &[(-1_i32).into()])?);
-    if workspace.get_property("page")? != Value::String("export".into()) {
-        return Err("Current export should preserve the active Retouch workflow.".into());
+    for action in ["down", "up"] {
+        drop(workspace.invoke(
+            "retouch-input",
+            &[
+                Value::String(action.into()),
+                Value::String("".into()),
+                64.0_f32.into(),
+                64.0_f32.into(),
+                1.0_f32.into(),
+            ],
+        )?);
     }
-    workspace.set_property("page", Value::String("workspace".into()))?;
+    until(receive, || {
+        Ok(workspace.get_property("retouch-undo")? == Value::Bool(true))
+    })?;
+    drop(workspace.invoke("delivery-open", &[(-1_i32).into()])?);
+    if workspace.get_property("delivery-scope")? != Value::String("retouch".into()) {
+        return Err("Current export should address the active edited revision.".into());
+    }
+    write_photo(workspace, "retouched")?;
+    until(receive, || {
+        Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
+    })?;
+    let photo = pancake::image_io::decode(&folder.join("retouched.tif"))?;
+    if photo.sample_encoding() != pancake::image_io::SampleEncoding::U16 {
+        return Err("The Retouch photo should use the selected TIFF precision.".into());
+    }
+    drop(workspace.invoke("delivery-dismiss", &[])?);
+    for (kind, stem, name) in [
+        (4_i32, "layers", "layers.tif"),
+        (5_i32, "patches", "patches.tar"),
+        (6_i32, "selection", "selection.png"),
+    ] {
+        drop(workspace.invoke("delivery-open-retouch", &[kind.into()])?);
+        write_retouch_output(workspace, kind, stem)?;
+        until(receive, || {
+            Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
+        })?;
+        if !folder.join(name).is_file() {
+            return Err(format!("The Retouch artifact {name} did not publish.").into());
+        }
+        drop(workspace.invoke("delivery-dismiss", &[])?);
+    }
     drop(workspace.invoke("delivery-open", &[0_i32.into()])?);
     if workspace.get_property("delivery-title")? != Value::String("Parfait · 01".into()) {
         return Err("An explicit result export should address its original stack.".into());
     }
     drop(workspace.invoke("delivery-dismiss", &[])?);
     drop(workspace.invoke("retouch-toggle", &[])?);
+    Ok(())
+}
+
+/// Save a Retouch artifact whose encoder has no photo format options.
+/// # Errors
+/// Returns an invalid workspace callback binding.
+fn write_retouch_output(
+    workspace: &ComponentInstance,
+    kind: i32,
+    stem: &str,
+) -> Result<(), Box<dyn Error>> {
+    drop(workspace.invoke(
+        "delivery-save",
+        &[
+            kind.into(),
+            0_i32.into(),
+            0_i32.into(),
+            95_i32.into(),
+            Value::String(stem.into()),
+        ],
+    )?);
     Ok(())
 }
 

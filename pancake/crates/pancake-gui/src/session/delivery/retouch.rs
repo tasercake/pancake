@@ -1,0 +1,218 @@
+//! Delivery of rendered edits, specialist files, and editable projects.
+
+use std::path::{Path, PathBuf};
+
+use pancake::retouch::delivery::Artifact;
+use pancake_workspace::delivery::{self, RetouchDraft};
+use pancake_workspace::presentation::{UiResult, ordinal, text, value};
+use slint_interpreter::{ComponentInstance, Value};
+
+use super::{Output, Session, close_sheet, contract, refresh_receipts, show_recipe, show_sheet};
+
+/// The prospective output of one document owned by the Retouch actor.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Draft {
+    /// Document fixed at the start of the sheet.
+    pub(super) document: usize,
+    /// Continue an original leave request after the project actually saves.
+    pub(super) continue_transition: bool,
+}
+
+/// Open one of the explicit Retouch export or project save entry points.
+/// # Errors
+/// Returns a missing edited revision, invalid artifact, or workspace binding error.
+pub(in crate::session) fn open(
+    session: &mut Session,
+    window: &ComponentInstance,
+    args: &[Value],
+) -> UiResult {
+    if session.delivery.writing() || session.file_panel.is_some() {
+        return Ok(());
+    }
+    let kind = i32::try_from(ordinal(args.first())?)?;
+    if !matches!(kind, 0_i32 | 4_i32..=8_i32) {
+        return Err("Choose an available Retouch output.".into());
+    }
+    let document = session
+        .retouch
+        .document()
+        .ok_or("Open a Retouch document first.")?;
+    if !value::<bool>(window, "retouch-ready")? {
+        return Err("Wait for the Retouch document to finish opening.".into());
+    }
+    present(
+        session,
+        window,
+        Draft {
+            document,
+            continue_transition: false,
+        },
+        kind,
+    )
+}
+
+/// Keep the leave request while opening an editable project destination.
+/// # Errors
+/// Returns an unavailable document or a workspace binding error.
+pub(in crate::session) fn before_leave(
+    session: &mut Session,
+    window: &ComponentInstance,
+) -> UiResult {
+    let document = super::super::retouch::focus_unsaved(session, window)?;
+    super::set_prompt(window, "")?;
+    present(
+        session,
+        window,
+        Draft {
+            document,
+            continue_transition: true,
+        },
+        7_i32,
+    )
+}
+
+/// Populate the same delivery sheet from a frozen editor identity.
+/// # Errors
+/// Returns an unavailable result label or a workspace binding error.
+fn present(session: &mut Session, window: &ComponentInstance, draft: Draft, kind: i32) -> UiResult {
+    let result = session.results.get(draft.document);
+    let (title, stem, summary, source_folder) = if let Some(result) = result {
+        let method = &contract::load()?
+            .method(result.stack.settings().method)?
+            .label;
+        let source = result
+            .stack
+            .sources()
+            .first()
+            .ok_or("The result has no original sources.")?;
+        let crop = result.stack.crop();
+        (
+            format!(
+                "{} · Retouch",
+                delivery::result_label(method, draft.document)
+            ),
+            format!(
+                "{}-retouched",
+                delivery::suggest_stem(source, method, draft.document)
+            ),
+            format!("{} × {} · Edited revision", crop.width(), crop.height()),
+            source.parent(),
+        )
+    } else {
+        let [width, height] = [
+            value::<i32>(window, "retouch-width")?,
+            value::<i32>(window, "retouch-height")?,
+        ];
+        let detail = if width > 0 && height > 0 {
+            format!("{width} × {height} · Edited revision")
+        } else {
+            "Edited revision".into()
+        };
+        (
+            "Retouch project".into(),
+            "pancake-retouched".into(),
+            detail,
+            None,
+        )
+    };
+    session.delivery.folder = session
+        .delivery
+        .defaults
+        .folder
+        .clone()
+        .filter(|path| path.is_dir())
+        .or_else(|| source_folder.map(Path::to_path_buf));
+    session.delivery.queue = None;
+    session.delivery.editor = Some(draft);
+    session.delivery.conflict = None;
+    show_recipe(session, window)?;
+    text(
+        window,
+        "delivery-scope",
+        if kind >= 7_i32 { "project" } else { "retouch" },
+    )?;
+    text(window, "delivery-title", &title)?;
+    text(window, "delivery-summary", &summary)?;
+    text(window, "delivery-name", &stem)?;
+    text(window, "delivery-queue-label", "")?;
+    window.set_property("delivery-kind", kind.into())?;
+    window.set_property("delivery-conflict", false.into())?;
+    window.set_property("delivery-has-depth", false.into())?;
+    window.set_property("delivery-has-attribution", false.into())?;
+    window.set_property("delivery-has-selection", session.retouch.has_mask().into())?;
+    window.set_property(
+        "delivery-has-profile",
+        result
+            .is_some_and(|result| result.stack.image().icc_profile().is_some())
+            .into(),
+    )?;
+    window.set_property("delivery-revealable", latest(session).is_some().into())?;
+    show_sheet(session, window)
+}
+
+/// Validate and bind the chosen artifact to its original editor document.
+/// # Errors
+/// Returns an invalid recipe or an unsupported guarded delivery action.
+pub(super) fn resolve(
+    window: &ComponentInstance,
+    args: &[Value],
+    draft: Draft,
+) -> UiResult<(Output, String)> {
+    let RetouchDraft {
+        artifact,
+        file_name,
+    } = delivery::request_retouch(window, args)?;
+    if draft.continue_transition && !matches!(artifact, Artifact::Project { .. }) {
+        return Err("Save the editable Retouch project before continuing.".into());
+    }
+    Ok((Output::Retouch(draft.document, artifact), file_name))
+}
+
+/// Commit the receipt and only advance a leave request after an editable project saves.
+/// # Errors
+/// Returns a missing draft, unavailable continuation, or a workspace binding error.
+pub(super) fn complete(
+    session: &mut Session,
+    window: &ComponentInstance,
+    document: usize,
+    artifact: Artifact,
+    path: PathBuf,
+) -> UiResult {
+    let draft = session
+        .delivery
+        .editor
+        .ok_or("The Retouch delivery is unavailable.")?;
+    if draft.document != document {
+        return Err("A delivery completed for a different Retouch document.".into());
+    }
+    let receipts = session
+        .delivery
+        .editor_receipts
+        .entry(document)
+        .or_default();
+    receipts.retain(|(previous, _)| {
+        std::mem::discriminant(previous) != std::mem::discriminant(&artifact)
+    });
+    receipts.insert(0, (artifact, path));
+    if matches!(artifact, Artifact::Project { .. }) {
+        session.retouch.confirm_saved(document);
+    }
+    refresh_receipts(session, window)?;
+    window.set_property("delivery-revealable", true.into())?;
+    if draft.continue_transition {
+        close_sheet(session, window)?;
+        super::super::export_before_transition(session, window, &[])?;
+    }
+    Ok(())
+}
+
+/// Actual latest path for the selected editor's reveal action.
+pub(super) fn latest(session: &Session) -> Option<&Path> {
+    let document = session.delivery.editor?.document;
+    session
+        .delivery
+        .editor_receipts
+        .get(&document)?
+        .first()
+        .map(|(_, path)| path.as_path())
+}

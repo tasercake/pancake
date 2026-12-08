@@ -11,11 +11,12 @@ use num_traits::ToPrimitive as _;
 use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
 
-use pancake::config::{AlignmentMode, BitDepth, DevicePreference, JobSettings, Method};
-use pancake::image_io::{MAX_ENCODED_BYTES, PreparedExport, decode, decode_bytes, export};
+use pancake::config::{AlignmentMode, DevicePreference, JobSettings, Method};
+use pancake::image_io::{MAX_ENCODED_BYTES, decode, decode_bytes};
 use pancake::job::StackResult;
 use pancake::preview::Raster;
 use pancake::registration::Affine;
+use pancake::retouch::delivery::{self as encoding, Artifact};
 use pancake::retouch::{
     CaptureCatalog, Document, Editor, Encoding, Input, OriginalCapture, Update, fingerprint,
     fingerprint_file, resize_original_native,
@@ -26,7 +27,8 @@ use pancake_workspace::retouch as view;
 use slint::ComponentHandle as _;
 use slint_interpreter::{ComponentInstance, Value};
 
-use super::{Action, FileRequest, Picker, Session};
+use super::{Action, FileRequest, Picker, Session, delivery};
+use delivery::Publication;
 
 mod recovery;
 
@@ -78,8 +80,8 @@ enum Work {
     },
     /// Import or publish an explicitly chosen file.
     File(Operation, PathBuf),
-    /// Export the selected revision with the ordinary encoder.
-    Export(PathBuf, BitDepth),
+    /// Encode and publish a document through the native delivery sheet.
+    Deliver(Artifact, Publication),
     /// Restore the last published workspace checkpoint.
     Recover,
     /// Rerender for the current viewport.
@@ -93,22 +95,12 @@ enum Work {
 pub(super) enum Operation {
     /// Read a Pancake project.
     Open,
-    /// Save a durable Pancake project.
-    Save,
-    /// Include all original donors in the durable project.
-    Portable,
     /// Validate a relocated original at the selected capture ordinal.
     Relink(usize),
     /// Read a donor already in the reference coordinate space.
     Donor,
     /// Import 8- or 16-bit grayscale PNG coverage.
     MaskIn,
-    /// Export the selected mask in native coordinates.
-    MaskOut,
-    /// Export the visible revision as a layered 16-bit TIFF.
-    Layered,
-    /// Export float raster patches and 16-bit selections with placement.
-    Bundle,
 }
 
 /// A tagged command sent to the thread that owns all full-resolution data.
@@ -152,6 +144,10 @@ struct Patch {
     publication: Option<String>,
     /// Last edit is durable or equal to the original.
     dirty: bool,
+    /// A selection or valid layer mask is available for export.
+    has_mask: bool,
+    /// Paths held by this edited document.
+    original_paths: Arc<Vec<PathBuf>>,
 }
 
 /// Association between a worker result and the opening gesture that requested it.
@@ -179,7 +175,7 @@ struct Project {
     /// Project directory for locating siblings safely by basename.
     folder: Option<PathBuf>,
     /// Paths protected against aliasing by an export destination.
-    original_paths: Vec<PathBuf>,
+    original_paths: Arc<Vec<PathBuf>>,
     /// Latest logical crash checkpoint.
     journal: Option<recovery::Journal>,
     /// Last saved revision, when there is one.
@@ -193,7 +189,7 @@ impl Project {
             .as_ref()
             .map_or_else(Vec::new, |base| base.sources().to_vec());
         Self {
-            original_paths,
+            original_paths: Arc::new(original_paths),
             base,
             saved: document.save_point(),
             editor: Editor::new(document),
@@ -229,14 +225,16 @@ impl Project {
         let mut project = Self::new(document, None);
         if let Some(folder) = path.parent() {
             project.folder = Some(folder.to_path_buf());
-            project.original_paths = project
-                .editor
-                .document()
-                .capture_catalog()
-                .into_iter()
-                .flat_map(|catalog| catalog.originals.iter())
-                .map(|capture| folder.join(&capture.name))
-                .collect();
+            project.original_paths = Arc::new(
+                project
+                    .editor
+                    .document()
+                    .capture_catalog()
+                    .into_iter()
+                    .flat_map(|catalog| catalog.originals.iter())
+                    .map(|capture| folder.join(&capture.name))
+                    .collect(),
+            );
         }
         Ok(project)
     }
@@ -426,7 +424,7 @@ impl Project {
             let _prior = self.linked.insert(index, id);
             self.editor.set_capture_catalog(catalog)?;
         }
-        self.original_paths.push(path.to_path_buf());
+        Arc::make_mut(&mut self.original_paths).push(path.to_path_buf());
         Ok(())
     }
 
@@ -453,11 +451,6 @@ impl Project {
                 Ok(true)
             }
             Work::File(kind, path) => self.file(kind, &path),
-            Work::Export(path, bit_depth) => {
-                let image = self.editor.document().render()?;
-                export(&path, &image, bit_depth, 95, &self.original_paths)?;
-                Ok(false)
-            }
             Work::Restack {
                 frames,
                 settings,
@@ -485,7 +478,7 @@ impl Project {
                 Ok(true)
             }
             Work::View => Ok(true),
-            Work::Start(_) | Work::Clear | Work::Recover => {
+            Work::Start(_) | Work::Clear | Work::Recover | Work::Deliver(..) => {
                 Err("Invalid editor command order.".into())
             }
         }
@@ -554,15 +547,6 @@ impl Project {
     fn file(&mut self, operation: Operation, path: &Path) -> Result<bool, String> {
         match operation {
             Operation::Open => Err("Open the workfile as a separate project.".into()),
-            Operation::Save | Operation::Portable => {
-                self.save_captures(matches!(operation, Operation::Portable))?;
-                PreparedExport::stage(path, &self.original_paths, None, |output| {
-                    self.editor.document().write_project(output)
-                })?
-                .publish()?;
-                self.saved = self.editor.document().save_point();
-                Ok(false)
-            }
             Operation::Relink(index) => {
                 self.relink(index, path)?;
                 Ok(true)
@@ -577,33 +561,13 @@ impl Project {
                     .to_string_lossy();
                 let encoding = Encoding::for_image(&image);
                 let _id = self.editor.add_donor(&name, image, map, encoding)?;
+                Arc::make_mut(&mut self.original_paths).push(path.to_path_buf());
                 Ok(true)
             }
             Operation::MaskIn => {
                 let bytes = bounded_read(path, 128 * 1024 * 1024)?;
                 self.editor.import_mask(&bytes)?;
                 Ok(true)
-            }
-            Operation::MaskOut => {
-                PreparedExport::stage(path, &self.original_paths, None, |output| {
-                    self.editor.export_mask(output)
-                })?
-                .publish()?;
-                Ok(false)
-            }
-            Operation::Layered => {
-                PreparedExport::stage(path, &self.original_paths, None, |output| {
-                    self.editor.document().write_layered_tiff(output)
-                })?
-                .publish()?;
-                Ok(false)
-            }
-            Operation::Bundle => {
-                PreparedExport::stage(path, &self.original_paths, None, |output| {
-                    self.editor.document().write_patch_bundle(output)
-                })?
-                .publish()?;
-                Ok(false)
             }
         }
     }
@@ -626,6 +590,10 @@ pub(super) struct Jobs {
     stop: Option<Arc<AtomicBool>>,
     /// Opened documents whose latest work has not been saved.
     dirty: BTreeSet<usize>,
+    /// Mask availability of the current editor.
+    has_mask: bool,
+    /// Originals protected while any document that refers to them is retained.
+    original_paths: BTreeMap<usize, Arc<Vec<PathBuf>>>,
 }
 
 impl Jobs {
@@ -658,6 +626,8 @@ impl Jobs {
             frame: 0,
             stop: None,
             dirty: BTreeSet::new(),
+            has_mask: false,
+            original_paths: BTreeMap::new(),
         })
     }
 
@@ -705,6 +675,8 @@ impl Jobs {
     pub(super) fn clear(&mut self, window: &ComponentInstance) -> UiResult {
         self.close(window)?;
         self.dirty.clear();
+        self.has_mask = false;
+        self.original_paths.clear();
         self.standalone = false;
         self.send.send(Request {
             document: PROJECT,
@@ -796,25 +768,39 @@ impl Jobs {
         Ok(())
     }
 
-    /// Publish the edited revision at the selected format and precision.
-    ///
+    /// Send a fixed document's delivery request to its editor worker.
     /// # Errors
-    /// Returns invalid viewport state or worker communication errors.
-    pub(super) fn export(
+    /// Returns invalid viewport state or a closed worker channel.
+    pub(super) fn deliver(
         &self,
         window: &ComponentInstance,
         document: usize,
-        depth: BitDepth,
-        path: &Path,
+        artifact: Artifact,
+        publication: Publication,
     ) -> UiResult {
         self.send.send(Request {
             document,
             viewport: viewport(window)?,
             detail: view::detail(window)?,
             compare: value(window, "retouch-split")?,
-            work: Work::Export(path.to_path_buf(), depth),
+            work: Work::Deliver(artifact, publication),
         })?;
         Ok(())
+    }
+
+    /// Latest availability reported by the editor that owns the mask.
+    pub(super) const fn has_mask(&self) -> bool {
+        self.has_mask
+    }
+
+    /// Sources belonging to all currently retained Retouch documents.
+    pub(super) fn original_paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.original_paths.values().flat_map(|paths| paths.iter())
+    }
+
+    /// An editable project save was durably recorded by the owning worker.
+    pub(super) fn confirm_saved(&mut self, document: usize) {
+        let _stored = self.dirty.remove(&document);
     }
 
     /// Stop a region fusion at its next validated work boundary.
@@ -906,20 +892,7 @@ fn apply(
 ) -> Result<Patch, String> {
     let mut render = true;
     let mut recovery_error = None;
-    let publication = match &request.work {
-        Work::File(
-            Operation::Save
-            | Operation::Portable
-            | Operation::MaskOut
-            | Operation::Layered
-            | Operation::Bundle,
-            path,
-        )
-        | Work::Export(path, _) => path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned()),
-        _ => None,
-    };
+    let mut publication = None;
     match request.work {
         Work::Start(base) => {
             if let std::collections::btree_map::Entry::Vacant(slot) =
@@ -936,6 +909,37 @@ fn apply(
             let mut project = Project::new(document, None);
             project.saved = [usize::MAX; 4];
             let _prior = projects.insert(request.document, project);
+        }
+        Work::Deliver(artifact, delivery) => {
+            let outcome = projects
+                .get_mut(&request.document)
+                .ok_or_else(|| "Open a Retouch document first.".to_owned())
+                .and_then(|project| {
+                    delivery.check_cancelled()?;
+                    if let Artifact::Project { portable } = artifact {
+                        project.save_captures(portable)?;
+                    }
+                    let path = delivery.stage(|path, progress| {
+                        encoding::prepare(
+                            &project.editor,
+                            artifact,
+                            path,
+                            &project.original_paths,
+                            progress,
+                        )
+                    })?;
+                    if matches!(artifact, Artifact::Project { .. }) {
+                        project.saved = project.editor.document().save_point();
+                    }
+                    Ok(path)
+                });
+            publication = outcome
+                .as_ref()
+                .ok()
+                .and_then(|path| path.file_name())
+                .map(|name| format!("Saved {}", name.to_string_lossy()));
+            delivery.finish(outcome);
+            render = false;
         }
         command => {
             let project = projects
@@ -975,6 +979,8 @@ fn apply(
         state: project.editor.state(),
         picture,
         dirty: project.editor.document().save_point() != project.saved,
+        has_mask: project.editor.has_export_mask(),
+        original_paths: Arc::clone(&project.original_paths),
         recovery_error,
         publication: publication.map(|name| {
             format!(
@@ -1014,6 +1020,10 @@ pub(super) fn receive(session: &mut Session, window: &ComponentInstance, _: &[Va
         let show_open = opening && value::<bool>(window, "retouch-active")?;
         match outcome {
             Ok(patch) => {
+                let _previous_paths = session
+                    .retouch
+                    .original_paths
+                    .insert(key, patch.original_paths);
                 if patch.dirty {
                     let _new = session.retouch.dirty.insert(key);
                 } else {
@@ -1021,6 +1031,7 @@ pub(super) fn receive(session: &mut Session, window: &ComponentInstance, _: &[Va
                 }
                 if opening {
                     session.retouch.standalone = true;
+                    session.delivery.forget_editor(key);
                 }
                 if show_open {
                     session.retouch.active = Some(key);
@@ -1028,6 +1039,7 @@ pub(super) fn receive(session: &mut Session, window: &ComponentInstance, _: &[Va
                     window.set_property("retouch-ready", false.into())?;
                 }
                 if session.retouch.active == Some(key) {
+                    session.retouch.has_mask = patch.has_mask;
                     window.set_property("retouch-busy", false.into())?;
                     view::state(window, &patch.state)?;
                     if let Some(publication) = patch.publication {
@@ -1092,11 +1104,47 @@ pub(super) fn toggle(session: &mut Session, window: &ComponentInstance, _: &[Val
     }
 }
 
+/// Make the actual dirty project available for the original leave request.
+/// # Errors
+/// Returns an unavailable edited project or a worker dispatch error.
+pub(super) fn focus_unsaved(session: &mut Session, window: &ComponentInstance) -> UiResult<usize> {
+    let document = session
+        .retouch
+        .active
+        .filter(|index| session.retouch.dirty.contains(index))
+        .or_else(|| session.retouch.dirty.first().copied())
+        .ok_or("There is no dirty Retouch document.")?;
+    if session.retouch.active == Some(document) {
+        return Ok(document);
+    }
+    if document == PROJECT {
+        session.retouch.active = Some(document);
+        session.retouch.standalone = true;
+        window.set_property("retouch-active", true.into())?;
+        window.set_property("retouch-ready", false.into())?;
+        session.retouch.request(window, Work::View)?;
+    } else {
+        let stack = Arc::clone(
+            &session
+                .results
+                .get(document)
+                .ok_or("Edited result is unavailable.")?
+                .stack,
+        );
+        session.show_result(window, document)?;
+        session.retouch.start(window, document, stack)?;
+    }
+    Ok(document)
+}
+
 /// Translate workspace gestures and frame navigation into document commands.
 ///
 /// # Errors
 /// Returns an invalid command, unavailable stack or worker error.
 pub(super) fn input(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
+    if session.delivery.editing_locked() {
+        return Ok(());
+    }
     let input = view::input(args)?;
     let current = session
         .retouch
@@ -1192,26 +1240,17 @@ pub(super) fn file(session: &mut Session, window: &ComponentInstance, args: &[Va
     }
     let (op, picker) = match name.as_str() {
         "open" => (Operation::Open, Picker::Files),
-        "save" => (Operation::Save, Picker::Save("retouch.pancake".into())),
-        "portable" => (
-            Operation::Portable,
-            Picker::Save("retouch-portable.pancake".into()),
-        ),
+        "save" => return delivery::open_retouch(session, window, &[7_i32.into()]),
+        "portable" => return delivery::open_retouch(session, window, &[8_i32.into()]),
         "relink" => {
             let index = usize::try_from(value::<i32>(window, "retouch-capture")?)?;
             (Operation::Relink(index), Picker::Files)
         }
         "donor" => (Operation::Donor, Picker::Files),
         "import-mask" => (Operation::MaskIn, Picker::Files),
-        "export-mask" => (Operation::MaskOut, Picker::Save("selection.png".into())),
-        "bundle" => (
-            Operation::Bundle,
-            Picker::Save("retouched-patches.tar".into()),
-        ),
-        "layered" => (
-            Operation::Layered,
-            Picker::Save("retouched-layers.tif".into()),
-        ),
+        "export-mask" => return delivery::open_retouch(session, window, &[6_i32.into()]),
+        "bundle" => return delivery::open_retouch(session, window, &[5_i32.into()]),
+        "layered" => return delivery::open_retouch(session, window, &[4_i32.into()]),
         _ => return Err("Unsupported retouch file action.".into()),
     };
     session.open_file_panel(

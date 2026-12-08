@@ -18,8 +18,6 @@ pub enum Picker {
     Files,
     /// A source or destination directory.
     Folder,
-    /// A Retouch file with its editable output name.
-    Save(String),
     /// Destination folder, initially focused on the current export location.
     ExportFolder(Option<PathBuf>),
 }
@@ -81,12 +79,6 @@ pub fn open(
         Picker::Folder => panel
             .set_title("Choose folder")
             .pick_folder()
-            .into_iter()
-            .collect(),
-        Picker::Save(name) => panel
-            .set_title("Save image")
-            .set_file_name(name)
-            .save_file()
             .into_iter()
             .collect(),
         Picker::ExportFolder(initial) => {
