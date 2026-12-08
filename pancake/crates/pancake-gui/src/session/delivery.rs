@@ -420,11 +420,18 @@ fn present(session: &Session, window: &ComponentInstance) -> UiResult {
 /// # Errors
 /// Returns a dynamic binding error.
 fn present_folder(session: &Session, window: &ComponentInstance) -> UiResult {
-    let destination = session.delivery.folder.as_ref().map_or_else(
-        || std::borrow::Cow::Borrowed("Choose a destination folder"),
-        |folder| folder.to_string_lossy(),
-    );
-    text(window, "delivery-destination", &destination)
+    let Some(folder) = &session.delivery.folder else {
+        return text(
+            window,
+            "delivery-destination",
+            "Choose a destination folder",
+        );
+    };
+    text(
+        window,
+        "delivery-destination",
+        &desktop_menu::shell_path(folder).to_string_lossy(),
+    )
 }
 
 /// Publish actual paths on every result row after a write or result admission.
@@ -644,7 +651,10 @@ fn save_impl(session: &mut Session, window: &ComponentInstance, args: &[Value]) 
         text(
             window,
             "delivery-status",
-            &format!("{} already exists.", plan.path.display()),
+            &format!(
+                "{} already exists.",
+                desktop_menu::shell_path(&plan.path).display()
+            ),
         )?;
         window.set_property("delivery-conflict", true.into())?;
         session.delivery.conflict = Some(plan);
@@ -866,7 +876,10 @@ fn complete(
     text(
         window,
         "delivery-status",
-        &format!("Saved {}", written.path.display()),
+        &format!(
+            "Saved {}",
+            desktop_menu::shell_path(&written.path).display()
+        ),
     )?;
     if let Some(error) = written.profile_error {
         text(
@@ -881,9 +894,6 @@ fn complete(
         .as_mut()
         .ok_or("The export sequence is unavailable.")?;
     if queue.total == 1 && !queue.continues_transition() {
-        if let Some(name) = written.path.file_name() {
-            text(window, "delivery-name", &name.to_string_lossy())?;
-        }
         window.set_property("delivery-revealable", true.into())?;
         return Ok(());
     }

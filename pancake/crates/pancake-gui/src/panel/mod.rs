@@ -84,7 +84,7 @@ pub fn open(
         Picker::ExportFolder(initial) => {
             let panel = panel.set_title("Choose export folder");
             let panel = if let Some(path) = initial {
-                panel.set_directory(path)
+                panel.set_directory(crate::desktop_menu::shell_path(&path).as_ref())
             } else {
                 panel
             };

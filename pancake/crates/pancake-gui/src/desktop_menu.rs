@@ -1,5 +1,39 @@
 //! Native source reveal and Linux file/context menus.
 
+use std::borrow::Cow;
+use std::path::Path;
+
+/// Convert an internal canonical path to the spelling the shell expects.
+#[cfg(target_os = "windows")]
+pub(crate) fn shell_path(path: &Path) -> Cow<'_, Path> {
+    use std::ffi::OsString;
+    use std::path::{Component, PathBuf, Prefix};
+
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return Cow::Borrowed(path);
+    };
+    let mut ordinary = match prefix.kind() {
+        Prefix::VerbatimDisk(letter) => PathBuf::from(format!("{}:\\", char::from(letter))),
+        Prefix::VerbatimUNC(server, share) => {
+            let mut network = OsString::from(r"\\");
+            network.push(server);
+            network.push(r"\");
+            network.push(share);
+            PathBuf::from(network)
+        }
+        _ => return Cow::Borrowed(path),
+    };
+    ordinary.extend(components.filter(|part| !matches!(part, Component::RootDir)));
+    Cow::Owned(ordinary)
+}
+
+/// Preserve canonical spelling on hosts without a separate verbatim prefix.
+#[cfg(not(target_os = "windows"))]
+pub(crate) const fn shell_path(path: &Path) -> Cow<'_, Path> {
+    Cow::Borrowed(path)
+}
+
 /// Reveal the actual source in the platform's file manager.
 ///
 /// # Errors
@@ -9,7 +43,7 @@ pub fn reveal(path: &std::path::Path) -> Result<(), String> {
     let full = path
         .canonicalize()
         .map_err(|error| format!("Could not locate {}: {error}", path.display()))?;
-    reveal_native(&full)
+    reveal_native(shell_path(&full).as_ref())
 }
 
 /// Use the Linux file-manager service and fall back to the directory handler.
@@ -411,6 +445,29 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::reveal;
+
+    /// Windows shell surfaces receive normal drive and network path spellings.
+    /// # Errors
+    /// Returns a path with a retained verbatim prefix or missing path component.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn shell_path_preserves_drive_and_network_components() -> Result<(), &'static str> {
+        use super::{Path, shell_path};
+
+        let examples = [
+            (r"\\?\D:\Stacks\stack.tif", r"D:\Stacks\stack.tif"),
+            (
+                r"\\?\UNC\Studio\Photos\Stacks\stack.tif",
+                r"\\Studio\Photos\Stacks\stack.tif",
+            ),
+        ];
+        for (canonical, expected) in examples {
+            if shell_path(Path::new(canonical)).as_ref() != Path::new(expected) {
+                return Err("The Windows shell expects an ordinary drive or UNC path.");
+            }
+        }
+        Ok(())
+    }
 
     /// Reject a missing source before dispatching to a desktop service.
     /// # Errors

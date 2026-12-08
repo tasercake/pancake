@@ -696,6 +696,8 @@ fn exercise_delivery(
             Ok(workspace.get_property("stack-status")? == Value::String("Stack complete".into()))
         })?;
     }
+    click(&workspace, 1, &[])?;
+    exercise_specialist_delivery(&workspace, receive, profile.path())?;
     drop(workspace.invoke("new-request", &[])?);
     if workspace.get_property("prompt-unsaved-count")? != 2_i32.into() {
         return Err("Two unexported results must be reflected in the leave prompt.".into());
@@ -703,6 +705,21 @@ fn exercise_delivery(
     drop(workspace.invoke("export-before-transition", &[])?);
     if workspace.get_property("delivery-queue-label")? != Value::String("Result 1 of 2".into()) {
         return Err("The leave action did not preserve its sequence.".into());
+    }
+    let blocked = profile.path().join("blocked.tif");
+    std::fs::create_dir(&blocked)?;
+    write_photo(&workspace, "blocked")?;
+    drop(workspace.invoke("delivery-collision", &[true.into()])?);
+    until(receive, || {
+        Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
+    })?;
+    if !blocked.is_dir()
+        || workspace.get_property("delivery-error")? == Value::String("".into())
+        || workspace.get_property("delivery-queue-label")? != Value::String("Result 1 of 2".into())
+    {
+        return Err(
+            "A failed write must preserve the destination and leave the queue open.".into(),
+        );
     }
     let wrong = profile.path().join("wrong.jpg");
     write_photo(&workspace, "wrong.jpg")?;
@@ -741,6 +758,58 @@ fn exercise_delivery(
         return Err("New must complete only after the last confirmed export.".into());
     }
     workspace.hide()?;
+    Ok(())
+}
+
+/// Deliver two specialist files from a named result while the viewer shows a source.
+/// # Errors
+/// Returns a shifted result, incorrect diagnostic encoding, or an overwritten draft.
+fn exercise_specialist_delivery(
+    workspace: &ComponentInstance,
+    receive: &Receiver<Event>,
+    folder: &Path,
+) -> Result<(), Box<dyn Error>> {
+    drop(workspace.invoke("delivery-open", &[0_i32.into()])?);
+    if workspace.get_property("delivery-title")? != Value::String("Parfait · 01".into()) {
+        return Err(
+            "The export sheet must target the first row while viewing another source.".into(),
+        );
+    }
+    let previous = folder.join("detail-depth.png");
+    std::fs::write(&previous, b"prior depth")?;
+    let draft = Value::String("detail".into());
+    workspace.set_property("delivery-name", draft.clone())?;
+    for kind in [1_i32, 2_i32] {
+        workspace.set_property("delivery-kind", kind.into())?;
+        drop(workspace.invoke(
+            "delivery-save",
+            &[
+                kind.into(),
+                0_i32.into(),
+                0_i32.into(),
+                95_i32.into(),
+                draft.clone(),
+            ],
+        )?);
+        if kind == 1_i32 {
+            drop(workspace.invoke("delivery-collision", &[false.into()])?);
+        }
+        until(receive, || {
+            Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
+        })?;
+        if workspace.get_property("delivery-name")? != draft {
+            return Err("A delivery receipt must preserve the editable filename stem.".into());
+        }
+    }
+    let depth = pancake::image_io::decode(&folder.join("detail-depth (2).png"))?;
+    let wiggle = std::fs::read(folder.join("detail-wiggle.png"))?;
+    if std::fs::read(previous)? != b"prior depth"
+        || depth.sample_encoding() != pancake::image_io::SampleEncoding::U16
+        || !wiggle.windows(b"acTL".len()).any(|chunk| chunk == b"acTL")
+    {
+        return Err("The specialist files should contain 16-bit depth and PNG animation.".into());
+    }
+    drop(workspace.invoke("delivery-dismiss", &[])?);
     Ok(())
 }
 
