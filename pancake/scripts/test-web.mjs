@@ -1170,6 +1170,43 @@ test("the export picker also protects a matching original brought in without a h
     assert.deepEqual(failures, []);
 });
 
+test("single-result export defaults to its active viewer tab", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t);
+    const [photo, depth, wiggle, currentRow, otherRow, stacked] = await evaluate(`
+        (async () => {
+            await loadSamples();
+            await complete(await stack());
+            await complete(await stack());
+            const draft = async (entry) => {
+                await activate(entry);
+                await until(() => control("export.name")?.value && control("export.artifact"));
+                const opened = [control("export.artifact").getAttribute("aria-valuetext"), control("export.name").value];
+                await activate("export.cancel");
+                await until(() => !control("export.sheet"));
+                return opened;
+            };
+            const photo = await draft("export.start");
+            await activate("result-view.depth");
+            const depth = await draft("export.start");
+            await activate("result-view.wiggle");
+            const wiggle = await draft("export.start");
+            await activate("result-view.depth");
+            const currentRow = await draft("result.1.export");
+            const otherRow = await draft("result.0.export");
+            await activate("result-view.stack");
+            return [photo, depth, wiggle, currentRow, otherRow, await draft("export.start")];
+        })()
+    `);
+    assert.equal(photo[0], "Fused image");
+    assert.deepEqual(depth, ["Relative depth map", `${photo[1]}-depth`]);
+    assert.deepEqual(wiggle, ["Wiggle animation", `${photo[1]}-wiggle`]);
+    assert.deepEqual(currentRow, depth);
+    assert.equal(otherRow[0], "Fused image");
+    assert.notEqual(otherRow[1], photo[1]);
+    assert.deepEqual(stacked, photo);
+    assert.deepEqual(failures, []);
+});
+
 test("a row exports its own specialist artifact and Export all keeps the retained order", { timeout: 40_000 }, async (t) => {
     const { evaluate, failures } = await openFixture(t, `
         window.showSaveFilePicker = async ({ suggestedName }) => ({
