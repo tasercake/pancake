@@ -8,7 +8,7 @@ use num_traits::ToPrimitive as _;
 use serde::{Deserialize, Serialize};
 
 use crate::image_io::{RgbImage, SampleEncoding};
-use crate::registration::{Affine, Bounds};
+use crate::registration::{Affine, Bounds, Resampling, Sampling, Transform};
 
 mod assist;
 mod captures;
@@ -269,7 +269,9 @@ struct Asset {
     /// Immutable full-resolution samples.
     data: RasterData,
     /// Sampling from document coordinates.
-    map: Affine,
+    map: Transform,
+    /// Reconstruction rule stored with the automatic alignment.
+    sampling: Resampling,
     /// Encoding used when compositing and exporting.
     encoding: Encoding,
 }
@@ -397,7 +399,8 @@ impl Document {
             assets: vec![Asset {
                 name: "Original stack".into(),
                 data: RasterData::Resident(image),
-                map,
+                map: map.into(),
+                sampling: Resampling::Bilinear,
                 encoding,
             }],
             revisions: vec![Revision {
@@ -522,7 +525,7 @@ impl Document {
         &mut self,
         name: &str,
         image: Arc<RgbImage>,
-        map: Affine,
+        map: impl Into<Sampling>,
     ) -> Result<Donor, String> {
         let encoding = Encoding::for_image(&image);
         self.add_with_encoding(name, image, map, encoding)
@@ -536,13 +539,15 @@ impl Document {
         &mut self,
         name: &str,
         image: Arc<RgbImage>,
-        map: Affine,
+        map: impl Into<Sampling>,
         encoding: Encoding,
     ) -> Result<Donor, String> {
+        let Sampling { transform, filter } = map.into();
         self.add_asset(Asset {
             name: label(name)?,
             data: storage::store(image)?,
-            map,
+            map: transform,
+            sampling: filter,
             encoding,
         })
     }
@@ -554,15 +559,17 @@ impl Document {
     pub fn add_backed(
         &mut self,
         name: &str,
-        map: Affine,
+        map: impl Into<Sampling>,
         encoding: Encoding,
         size: [usize; 2],
         profile: Option<Vec<u8>>,
         backing: Box<dyn RasterBacking>,
     ) -> Result<Donor, String> {
+        let Sampling { transform, filter } = map.into();
         self.add_asset(Asset {
             name: label(name)?,
-            map,
+            map: transform,
+            sampling: filter,
             encoding,
             data: RasterData::paged(size, profile, backing)?,
         })
@@ -840,7 +847,7 @@ impl Document {
     /// # Errors
     /// Rejects singular geometry or an exceeded donor memory limit.
     fn add_asset(&mut self, asset: Asset) -> Result<Donor, String> {
-        let _inverse = asset.map.inverse()?;
+        let _inverse = asset.map.validate_canvas(self.crop)?.inverse()?;
         let bytes = self
             .asset_bytes
             .checked_add(asset.data.resident_bytes())

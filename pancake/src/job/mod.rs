@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use crate::config::JobSettings;
 mod review;
 use crate::image_io::RgbImage;
-use crate::registration::{Affine, Bounds};
+use crate::registration::{Affine, Bounds, Transform};
 use crate::runtime::Backend;
 #[cfg(not(target_family = "wasm"))]
 use crate::{
@@ -42,7 +42,8 @@ pub use browser::{run_browser, run_browser_live, run_browser_replay};
 #[cfg(target_family = "wasm")]
 pub use capacity::browser_capacity;
 pub use lifecycle::{
-    Activity, Generation, JobControl, JobSnapshot, JobState, SnapshotObserver, Stage, Stop,
+    Activity, FrameFinding, Generation, JobControl, JobSnapshot, JobState, SnapshotObserver, Stage,
+    Stop,
 };
 pub use live::LivePreview;
 #[cfg(not(target_family = "wasm"))]
@@ -253,11 +254,11 @@ impl StackResult {
         let address = y.checked_mul(self.canvas.width())?.checked_add(x)?;
         let [frame, code] = unpack_source_record(*codes.get(address)?);
         let frame = usize::from(frame);
-        let transform = self.source_transform(frame)?;
+        let transform = self.source_mapping(frame)?;
         let [column, row] = [x, y].map(|axis| u16::try_from(axis).map(f32::from).ok());
         Some(SourcePixel {
             frame,
-            position: transform.point(column?, row?),
+            position: transform.point(column?, row?)?,
             weight: f32::from(code) / f32::from(u16::MAX),
         })
     }
@@ -358,6 +359,9 @@ impl StackResult {
     pub fn resizes_source(&self, source: &RgbImage) -> bool {
         self.settings().alignment == crate::config::AlignmentMode::Off
             && [source.width(), source.height()] != [self.canvas.width(), self.canvas.height()]
+            && self
+                .canvas
+                .matches_aspect([source.width(), source.height()])
     }
 
     /// Access the uncropped first-frame coordinate system.
@@ -392,14 +396,32 @@ impl StackResult {
             .transpose()
     }
 
-    /// Map a result-canvas pixel to the indexed original source.
+    /// Read an exact affine map, when the original used affine geometry.
     #[must_use]
     pub fn source_transform(&self, index: usize) -> Option<Affine> {
+        self.source_mapping(index)?.as_affine()
+    }
+
+    /// Read the exact affine or perspective map for an indexed original.
+    #[must_use]
+    pub fn source_mapping(&self, index: usize) -> Option<Transform> {
         self.transforms.get(index).map(|map| map.original)
     }
 
+    /// Recover the map and interpolation rule for a donor or a linked preview.
+    #[must_use]
+    pub fn source_sampling(&self, index: usize) -> Option<crate::registration::Sampling> {
+        Some(
+            (
+                self.source_mapping(index)?,
+                self.settings().alignment_resampling,
+            )
+                .into(),
+        )
+    }
+
     /// Walk the original-source transforms in the same order as attribution indices.
-    pub(crate) fn source_transforms(&self) -> impl ExactSizeIterator<Item = Affine> {
+    pub(crate) fn source_transforms(&self) -> impl ExactSizeIterator<Item = Transform> {
         self.transforms.iter().map(|map| map.original)
     }
 

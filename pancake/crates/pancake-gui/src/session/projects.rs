@@ -11,7 +11,7 @@ use pancake::{
     config::{DevicePreference, JobConfig, JobSettings},
     job::{Generation, JobState, StackResult, StackReview, StackUpdate},
     project::{
-        Batch, Capture, Geometry, Phase, Project, Recipe, discover_bracket_report,
+        Batch, Capture, Geometry, Phase, Project, Recipe, Variant, discover_bracket_report,
         missing_replacements, read_document, write_document,
     },
 };
@@ -445,6 +445,9 @@ fn activate(
     session.selected = None;
     session.results = next.results;
     session.resident_result = None;
+    session.cpu_retry = None;
+    clear_work(session);
+    window.set_property("retry-cpu-available", false.into())?;
     session.sources = Sources::from_recipe(&tab.document.recipe);
     session.clear_live_view(window)?;
     session.clear_effect();
@@ -569,6 +572,29 @@ fn launch_recipe(session: &mut Session, window: &ComponentInstance, recipe: Reci
     launch_recipe_config(session, window, recipe, config)
 }
 
+/// Keep the selected result associated with the recipe it was rendered from.
+/// # Errors
+/// Returns a missing result or saved recipe.
+fn selected_variant(session: &Session) -> UiResult<&Variant> {
+    let result = session
+        .selected
+        .and_then(|index| session.results.get(index))
+        .ok_or("Choose a retained result.")?;
+    let tab = session.projects.batch.tab(session.projects.active()?)?;
+    tab.document
+        .variants
+        .get(result.variant)
+        .ok_or_else(|| "The selected result has no saved recipe.".into())
+}
+
+/// Re-estimate alignment as a new render of the selected result's recipe.
+/// # Errors
+/// Returns an unavailable original, saved recipe, or worker.
+pub(super) fn retry_result(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    let recipe = selected_variant(session)?.recipe.clone();
+    launch_recipe(session, window, recipe)
+}
+
 /// Retain a corrected result as a new variant without estimating its source geometry again.
 /// # Errors
 /// Returns a missing saved recipe, source, or worker error.
@@ -577,16 +603,7 @@ pub(super) fn retry_alignment(
     window: &ComponentInstance,
     report: StackReview,
 ) -> UiResult {
-    let result = session
-        .selected
-        .and_then(|index| session.results.get(index))
-        .ok_or("Choose a retained result.")?;
-    let tab = session.projects.batch.tab(session.projects.active()?)?;
-    let variant = tab
-        .document
-        .variants
-        .get(result.variant)
-        .ok_or("The compared result has no saved recipe.")?;
+    let variant = selected_variant(session)?;
     let mut recipe = variant.recipe.clone();
     recipe.settings.alignment_correction = None;
     let known_sources = variant
@@ -1009,10 +1026,18 @@ pub(super) fn publish(session: &Session, window: &ComponentInstance) -> UiResult
     session.projects.persist(window)
 }
 
-/// Release the recipe of a failed ordinary render.
+/// Release the recipe and variant identity of a finished or replaced request.
 pub(super) fn clear_work(session: &mut Session) {
     session.projects.work = None;
     session.projects.rerun = None;
+}
+
+/// Record the device used for a new CPU render without editing the active bracket.
+pub(super) const fn record_cpu_retry(session: &mut Session) {
+    if let Some(recipe) = &mut session.projects.work {
+        recipe.settings.device = DevicePreference::Cpu;
+        recipe.settings.gpu_id = None;
+    }
 }
 
 /// Copy the edited result's exact recipe and related render variants into the editor.

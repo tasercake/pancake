@@ -64,6 +64,10 @@ pub enum AlignmentMode {
     Affine,
     /// Register focus breathing between adjacent frames.
     Breathing,
+    /// Register a plane with perspective change when enough features agree.
+    Perspective,
+    /// Select a supported geometric model from independent evidence.
+    Auto,
 }
 
 impl FromStr for AlignmentMode {
@@ -71,7 +75,7 @@ impl FromStr for AlignmentMode {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         options::parse(&Self::CHOICES, value)
-            .ok_or("expected off, translation, euclidean, similarity, affine, or breathing")
+            .ok_or("expected off, translation, euclidean, similarity, affine, breathing, perspective, or auto")
     }
 }
 
@@ -194,13 +198,12 @@ impl AlignmentCorrection {
     /// Returns a nonfinite coordinate transform.
     pub fn apply(
         self,
-        transform: crate::registration::Affine,
-    ) -> Result<crate::registration::Affine, String> {
+        transform: crate::registration::Transform,
+    ) -> Result<crate::registration::Transform, String> {
         let [dx, dy] = Self::new(self.frame, self.shift)?.shift;
-        transform.compose(crate::registration::Affine::from_matrix([
-            [1.0, 0.0, -dx],
-            [0.0, 1.0, -dy],
-        ])?)
+        transform.compose(
+            crate::registration::Affine::from_matrix([[1.0, 0.0, -dx], [0.0, 1.0, -dy]])?.into(),
+        )
     }
 }
 
@@ -293,6 +296,9 @@ pub struct JobSettings {
     /// Manual transform adjustment for one included source.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alignment_correction: Option<AlignmentCorrection>,
+    /// Source reconstruction rule saved with the recipe.
+    #[serde(default)]
+    pub alignment_resampling: crate::registration::Resampling,
     /// Complete a bracket and alignment review without running fusion or publishing an image.
     pub check_frames: bool,
     /// Optional zero-based frame to show in the before and after review.
@@ -337,6 +343,7 @@ impl Default for JobSettings {
             alignment_reference: AlignmentReference::default(),
             alignment_region: None,
             alignment_correction: None,
+            alignment_resampling: crate::registration::Resampling::Cubic,
             check_frames: false,
             review_frame: None,
             kernel_size: options::KERNEL_SIZE.default,
@@ -449,7 +456,7 @@ impl FromStr for ReviewPolicy {
 }
 
 /// Immutable request with validated settings and ordered unique input paths.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct JobConfig {
     /// Canonical paths in processing order.
     inputs: Vec<PathBuf>,
@@ -466,6 +473,14 @@ pub struct JobConfig {
 }
 
 impl JobConfig {
+    /// Retry the same request using the CPU, preserving source and result identities.
+    #[must_use]
+    pub const fn on_cpu(mut self) -> Self {
+        self.settings.device = DevicePreference::Cpu;
+        self.settings.gpu_id = None;
+        self
+    }
+
     /// Reopen completed-result metadata even when the originals are offline.
     ///
     /// Only the cache reader uses this to restore an immutable result. Requests

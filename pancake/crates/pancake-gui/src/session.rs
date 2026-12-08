@@ -53,8 +53,8 @@ struct Session {
     processing_indices: Vec<usize>,
     /// Exact report behind the optional alignment comparison.
     review: Option<Review<PathBuf>>,
-    /// Settings for a recoverable accelerator startup failure.
-    cpu_retry: Option<JobSettings>,
+    /// Exact request retained for a recoverable accelerator startup failure.
+    cpu_retry: Option<JobConfig>,
     /// Live presentation can remain pinned after the numerical job finishes.
     live: Option<LiveView>,
     /// Full-precision result ownership independent of any rendered preview.
@@ -223,7 +223,9 @@ impl Session {
             view::clear_stack_recipe(window)?;
             self.source_selection.reset(window, names.len())?;
             view::source_membership(window, self.sources.membership())?;
-            self.cpu_retry = None;
+            if self.generation.is_none() && self.cpu_retry.take().is_some() {
+                projects::clear_work(self);
+            }
             window.set_property("retry-cpu-available", false.into())?;
         }
         view::names(window, "frames", names)?;
@@ -390,6 +392,7 @@ impl Session {
         if snapshot.state == JobState::Idle {
             self.settle(window)?;
             self.restore_live_view(window)?;
+            self.cpu_retry = None;
             projects::clear_work(self);
             if reviewing {
                 view::text(window, "stack-status", "Alignment preview cancelled")?;
@@ -404,6 +407,7 @@ impl Session {
                 }
                 Err(error) => return self.stack_failed(window, Box::new(error)),
             };
+            self.cpu_retry = None;
             if result.settings().check_frames {
                 return self.show_bracket_review(window, &result);
             }
@@ -498,18 +502,13 @@ impl Session {
     /// # Errors
     /// Returns the job failure if no CPU recovery applies, or a workspace binding error.
     fn stack_failed(&mut self, window: &ComponentInstance, error: Box<dyn Error>) -> UiResult {
-        projects::clear_work(self);
-        self.cpu_retry = self
-            .live
-            .as_ref()
-            .map(|live| live.settings)
-            .filter(|settings| {
-                settings.device != DevicePreference::Cpu
-                    && matches!(error.downcast_ref::<JobError>(), Some(JobError::Runtime(_)))
-            });
+        if !matches!(error.downcast_ref::<JobError>(), Some(JobError::Runtime(_))) {
+            self.cpu_retry = None;
+        }
         self.restore_live_view(window)?;
         window.set_property("stack-status", SharedString::from("Stack failed").into())?;
         if self.cpu_retry.is_none() {
+            projects::clear_work(self);
             return Err(error);
         }
         show_error(
@@ -906,6 +905,7 @@ fn register_workspace_actions(
         ("compare-result-alignment", compare_result_alignment),
         ("preview-alignment-correction", preview_alignment_correction),
         ("apply-alignment-correction", apply_alignment_correction),
+        ("retry-result-alignment", retry_result_alignment),
         ("edit-source-order", edit_source_order),
         ("retry-cpu", retry_cpu),
         ("live-view-action", live_view_action),
@@ -1339,7 +1339,7 @@ fn preview_alignment(session: &mut Session, window: &ComponentInstance, _: &[Val
     let mut settings = settings(window)?;
     settings.alignment_correction = None;
     settings.check_frames = true;
-    launch(session, window, settings, false)
+    launch(session, window, settings)
 }
 
 /// Change the source without altering normal source selection or processing order.
@@ -1488,30 +1488,37 @@ fn edit_source_order(
     projects::sync(session, window)
 }
 
-/// Retain the failed request's settings for one explicitly requested CPU stack.
+/// Retry the failed request with its exact originals and any recorded geometry.
 /// # Errors
 /// Returns an invalid source, unavailable retry, or worker startup error.
 fn retry_cpu(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
-    let Some(mut settings) = session
-        .cpu_retry
-        .filter(|_| value::<bool>(window, "retry-cpu-available").is_ok_and(|available| available))
-    else {
+    if !value::<bool>(window, "retry-cpu-available")? {
+        return Ok(());
+    }
+    let Some(config) = session.cpu_retry.clone() else {
         return Ok(());
     };
-    settings.device = DevicePreference::Cpu;
-    settings.gpu_id = None;
-    launch(session, window, settings, true)
+    let indices = session.processing_indices.clone();
+    launch_config(session, window, config.on_cpu(), indices, true)?;
+    projects::record_cpu_retry(session);
+    Ok(())
+}
+
+/// Start a new render of the selected result's frozen inputs and settings.
+/// # Errors
+/// Returns a missing result, invalid original, or worker startup error.
+fn retry_result_alignment(
+    session: &mut Session,
+    window: &ComponentInstance,
+    _: &[Value],
+) -> UiResult {
+    projects::retry_result(session, window)
 }
 
 /// Launch a validated job and bind its initial progress state.
 /// # Errors
 /// Returns configuration, worker or workspace binding errors.
-fn launch(
-    session: &mut Session,
-    window: &ComponentInstance,
-    settings: JobSettings,
-    retry: bool,
-) -> UiResult {
+fn launch(session: &mut Session, window: &ComponentInstance, settings: JobSettings) -> UiResult {
     let included = session.sources.membership();
     let (indices, paths): (Vec<_>, Vec<_>) = session
         .sources
@@ -1523,7 +1530,7 @@ fn launch(
         .map(|(index, (path, _))| (index, path.clone()))
         .unzip();
     let config = JobConfig::ordered(&paths, None, settings)?;
-    launch_config(session, window, config, indices, retry)
+    launch_config(session, window, config, indices, false)
 }
 
 /// Bind an already frozen recipe to the worker and its live preview.
@@ -1548,14 +1555,19 @@ fn launch_config(
     }
     let previous = session.previous_view(window)?;
     let config = config.with_recorded_provenance();
+    let cpu_retry = (!settings.check_frames && settings.device != DevicePreference::Cpu)
+        .then(|| config.clone());
     let generation = if retry {
         session.worker.retry_on_cpu(config)?
     } else {
-        session.worker.start(config)?
+        let generation = session.worker.start(config)?;
+        projects::clear_work(session);
+        generation
     };
     session.generation = Some(generation);
     session.processing_indices = indices;
-    session.cpu_retry = None;
+    session.cpu_retry = cpu_retry;
+    window.set_property("retry-cpu-available", false.into())?;
     window.set_property("review-running", settings.check_frames.into())?;
     if !settings.check_frames {
         session.live = Some(LiveView::begin(window, previous, settings)?);
@@ -1655,7 +1667,7 @@ fn inspect_pixel(session: &mut Session, window: &ComponentInstance, args: &[Valu
     let transform = result
         .stack
         .load()?
-        .source_transform(sample.frame)
+        .source_mapping(sample.frame)
         .ok_or("The source transform is unavailable.")?;
     if view::inspect_sample(window, &name, sample, transform)? {
         session.filmstrip.inspect(

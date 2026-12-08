@@ -5,8 +5,9 @@ use cubecl::prelude::*;
 use cubecl::std::tensor::TensorHandle;
 
 use super::{
-    ResidentRgb,
+    ResidentRgb, Transform,
     geometry::{Affine, Bounds, Extent, Frame},
+    resample::{self, Resampling},
 };
 
 /// Limit one warp output allocation to one MiB of f32 samples.
@@ -39,8 +40,8 @@ impl ScoreArea {
 
 /// Resample one RGB source into a reference-space rectangle.
 ///
-/// The source upload remains resident across output tiles. The same bilinear
-/// pixel-center sampler runs on CPU and GPU; borders extend the nearest sample.
+/// The source upload remains resident across output tiles. The same bounded
+/// cubic and low-pass filters run on CPU and GPU. Uncovered centers are zero.
 ///
 /// # Errors
 ///
@@ -67,39 +68,146 @@ pub async fn warp_async(
     output: Bounds,
     working_budget: usize,
 ) -> Result<Vec<f32>, String> {
+    warp_with_sampling(
+        device,
+        frame,
+        transform.into(),
+        output,
+        working_budget,
+        Resampling::Cubic,
+    )
+    .await
+}
+
+/// Render an applied map using the sampler stored with its recipe.
+/// # Errors
+/// Returns invalid geometry, an allocation limit, or a device readback failure.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "the registration job shares this item without exposing it as a public API"
+)]
+pub(crate) async fn warp_with_sampling(
+    device: &cubecl::Device,
+    frame: Frame<'_>,
+    transform: Transform,
+    output: Bounds,
+    working_budget: usize,
+    sampling: Resampling,
+) -> Result<Vec<f32>, String> {
     let expected = output.extent.samples()?;
     let tile = expected.min(WARP_TILE);
-    check_budget(frame.samples.len(), expected, tile, working_budget)?;
     let client = device.client();
+    let transform = transform.validate_canvas(output)?;
+    // Full uploads remain useful for small images, including the legacy rule.
+    let upload_limit = usize::try_from(client.properties().memory.max_page_size)
+        .unwrap_or(usize::MAX)
+        .checked_div(size_of::<f32>())
+        .ok_or("Invalid device page size.")?;
+    if sampling == Resampling::Cubic
+        && (frame.samples.len() > upload_limit || frame.samples.len() > 16 * WARP_TILE)
+    {
+        return super::tiles::warp(
+            &client,
+            frame,
+            transform,
+            output,
+            working_budget,
+            upload_limit,
+        )
+        .await;
+    }
+    check_budget(frame.samples.len(), expected, tile, working_budget)?;
     let input = upload(&client, frame.samples);
-    let [[a, b, tx], [c, d, ty]] = transform.matrix();
+    let region = Bounds::new(
+        0,
+        0,
+        usize::from(frame.extent.width),
+        usize::from(frame.extent.height),
+    )?;
+    render_piece(&client, input, region, transform, output, sampling).await
+}
+
+/// Sample one source subrectangle, using absolute destination pixel centers.
+/// # Errors
+/// Returns invalid geometry or a device readback failure.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the equations use conventional homogeneous matrix and coordinate notation"
+)]
+pub(super) async fn render_piece(
+    client: &Client,
+    input: TensorHandle,
+    source: Bounds,
+    transform: Transform,
+    output: Bounds,
+    sampling: Resampling,
+) -> Result<Vec<f32>, String> {
+    let expected = output.extent.samples()?;
+    let tile = expected.min(WARP_TILE);
+    let [[a, b, tx], [c, d, ty], [p, q, w]] = transform.rows();
+    let scales = filter_scales([[a, b], [c, d]]);
     let mapping = upload(
-        &client,
-        &[a, b, tx, c, d, ty, f32::from(output.x), f32::from(output.y)],
+        client,
+        &[
+            a,
+            b,
+            tx,
+            c,
+            d,
+            ty,
+            p,
+            q,
+            w,
+            f32::from(output.x),
+            f32::from(output.y),
+            scales[0],
+            scales[1],
+            f32::from(source.x),
+            f32::from(source.y),
+            f32::from(u8::from(sampling == Resampling::Bilinear)),
+            f32::from(u8::from(transform.perspective_rows().is_some())),
+        ],
     );
     let mut output_samples = Vec::with_capacity(expected);
     // A checked nonempty extent guarantees a positive tile size.
     for start in (0..expected).step_by(tile) {
         let count = expected.saturating_sub(start).min(tile);
-        let result = TensorHandle::empty(&client, [count], f32::cube_type());
-        let dimension = CubeDim::new(&client, count);
-        let cubes = cubecl::calculate_cube_count_elemwise(&client, count, dimension);
+        let result = TensorHandle::empty(client, [count], f32::cube_type());
+        let dimension = CubeDim::new(client, count);
+        let cubes = cubecl::calculate_cube_count_elemwise(client, count, dimension);
         warp_rgb::launch(
-            &client,
+            client,
             cubes,
             dimension,
             input.clone().into_arg(),
             mapping.clone().into_arg(),
             result.clone().into_arg(),
-            usize::from(frame.extent.width),
-            usize::from(frame.extent.height),
+            source.width(),
+            source.height(),
             output.width(),
             start,
         );
-        output_samples.extend(read(&client, result, count).await?);
+        output_samples.extend(read(client, result, count).await?);
     }
     let _frame = Frame::new(output.width(), output.height(), &output_samples)?;
     Ok(output_samples)
+}
+
+/// Bound the source-space cutoff, including slanted direction changes.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the four scalars are entries of the sampling Jacobian"
+)]
+fn filter_scales([[a, b], [c, d]]: [[f32; 2]; 2]) -> [f32; 2] {
+    let x = a.hypot(b);
+    let y = c.hypot(d);
+    let cross = a.mul_add(c, b * d).abs();
+    // For orthogonal rows the footprint is separable. A shear enlarges both
+    // cutoffs so its most compressed direction cannot leak an alias.
+    [
+        x.mul_add(x, cross).sqrt().max(1.0),
+        y.mul_add(y, cross).sqrt().max(1.0),
+    ]
 }
 
 /// Check explicit caller, device, staging and returned-buffer sizes before use.
@@ -280,8 +388,8 @@ impl Pair {
     /// # Errors
     ///
     /// Returns an error for failed FFT readback or a malformed correlation surface.
-    pub(super) async fn spectral_seed(&self) -> Result<Option<[f32; 2]>, String> {
-        super::spectral::phase_peak(&self.client, &self.reference, &self.source, self.extent).await
+    pub(super) async fn spectral_seeds(&self) -> Result<Vec<[f32; 2]>, String> {
+        super::spectral::phase_peaks(&self.client, &self.reference, &self.source, self.extent).await
     }
 
     /// Evaluate correlation for a small batch of candidate maps.
@@ -487,13 +595,46 @@ fn warp_rgb(
     destination_width: usize,
     start: usize,
 ) {
+    if ABSOLUTE_POS >= output.len() {
+        terminate!();
+    }
     let channel_index = ABSOLUTE_POS + start;
     let pixel = channel_index / 3;
-    let x = f32::cast_from(pixel % destination_width) + map[6];
-    let y = f32::cast_from(pixel / destination_width) + map[7];
-    let sx = map[0] * x + map[1] * y + map[2];
-    let sy = map[3] * x + map[4] * y + map[5];
-    output[ABSOLUTE_POS] = bilinear(input, sx, sy, width, height, channel_index % 3, 3);
+    let x = f32::cast_from(pixel % destination_width) + map[9];
+    let y = f32::cast_from(pixel / destination_width) + map[10];
+    let mut sx = map[0] * x + map[1] * y + map[2];
+    let mut sy = map[3] * x + map[4] * y + map[5];
+    let mut scale_x = map[11];
+    let mut scale_y = map[12];
+    if map[16] != 0.0_f32 {
+        let w = map[6] * x + map[7] * y + map[8];
+        sx /= w;
+        sy /= w;
+        let a = (map[0] - sx * map[6]) / w;
+        let b = (map[1] - sx * map[7]) / w;
+        let c = (map[3] - sy * map[6]) / w;
+        let d = (map[4] - sy * map[7]) / w;
+        let cross = (a * c + b * d).abs();
+        scale_x = (a * a + b * b + cross).sqrt().max(1.0_f32);
+        scale_y = (c * c + d * d + cross).sqrt().max(1.0_f32);
+    }
+    sx -= map[13];
+    sy -= map[14];
+    let channel = channel_index % 3;
+    if map[15] != 0.0_f32 {
+        output[ABSOLUTE_POS] = bilinear(input, sx, sy, width, height, channel, 3);
+    } else if sx < 0.0_f32
+        || sy < 0.0_f32
+        || sx > f32::cast_from(width - 1)
+        || sy > f32::cast_from(height - 1)
+    {
+        output[ABSOLUTE_POS] = 0.0_f32;
+    } else if scale_x > 1.001_f32 || scale_y > 1.001_f32 {
+        output[ABSOLUTE_POS] =
+            resample::low_pass(input, sx, sy, width, height, channel, scale_x, scale_y);
+    } else {
+        output[ABSOLUTE_POS] = resample::interpolate(input, sx, sy, width, height, channel);
+    }
 }
 
 /// Binomial five-tap low-pass coefficients.

@@ -244,6 +244,7 @@ impl<T> Review<T> {
                 canvas: report.canvas,
                 source: frame.size,
                 transform: frame.transform,
+                projective_transform: frame.projective_transform,
             },
         }))
     }

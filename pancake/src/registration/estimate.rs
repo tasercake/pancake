@@ -1,10 +1,19 @@
 //! Bounded subpixel registration with a conservative confidence decision.
 
 use super::{
-    ResidentRgb, frame_thumbnail,
+    Bounds, ResidentRgb, frame_thumbnail,
     geometry::{Affine, Extent, Frame},
     kernels::{Pair, ScoreArea, make_luma, reduce_luma},
+    warp_async,
 };
+
+mod perspective;
+
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "the registration job shares this item without exposing it as a public API"
+)]
+pub(crate) use perspective::{FineDetail, fit as fit_perspective, fit_supported};
 
 /// Longest side of an estimation thumbnail, independent of camera resolution.
 pub(super) const THUMBNAIL_LIMIT: u16 = 384;
@@ -65,6 +74,8 @@ pub struct Thumbnail {
     canvas: Extent,
     /// Row-major luma samples produced by the shared device kernel.
     pixels: Vec<f32>,
+    /// Partial source footprint before the pair is estimated.
+    support: Option<[f32; 4]>,
 }
 
 /// Why the job used original placement for a source.
@@ -77,8 +88,6 @@ pub enum AlignmentIssue {
     Ambiguous,
     /// The proposed map did not explain enough of the image difference.
     WeakMatch,
-    /// Independent alignment paths disagree on the same source location.
-    Inconsistent,
     /// The proposed transform exceeds the supported motion bounds.
     MotionLimit,
     /// The chosen crop contains too few proxy pixels.
@@ -93,6 +102,9 @@ pub enum AlignmentIssue {
     DifferentFraming,
     /// The available fusion budget could not represent the fitted footprint.
     CoverageUnavailable,
+    /// Independently verified references disagree about this frame's position.
+    #[serde(alias = "inconsistent")]
+    ReferenceConflict,
 }
 
 impl AlignmentIssue {
@@ -103,7 +115,6 @@ impl AlignmentIssue {
             Self::LowDetail => "Too little visible detail to establish a match.",
             Self::Ambiguous => "More than one position fits the visible detail.",
             Self::WeakMatch => "The proposed motion did not match enough of the reference.",
-            Self::Inconsistent => "Verified alignment paths disagree about this frame.",
             Self::MotionLimit => "The proposed motion exceeded the alignment limits.",
             Self::RegionTooSmall => "The alignment region was too small to match.",
             Self::ReferenceUnavailable => "Pancake could not prepare the alignment reference.",
@@ -112,6 +123,9 @@ impl AlignmentIssue {
             Self::DifferentFraming => "The frame and matching grid use different aspect ratios.",
             Self::CoverageUnavailable => {
                 "The fitted frame needs more working memory to blend its partial coverage."
+            }
+            Self::ReferenceConflict => {
+                "The nearby frame and fixed reference gave different positions."
             }
         }
     }
@@ -123,9 +137,6 @@ impl AlignmentIssue {
             Self::LowDetail => "Check both frames for a region that is sharp in common.",
             Self::Ambiguous => "Check for a distinct landmark shared with a nearby frame.",
             Self::WeakMatch => "Compare framing and focus with the reference before retrying.",
-            Self::Inconsistent => {
-                "Compare the fitted frame with a nearby reference or set a manual shift."
-            }
             Self::MotionLimit => "Check the shift, rotation, or size change against the reference.",
             Self::RegionTooSmall => "Choose a larger alignment region and try again.",
             Self::ReferenceUnavailable => {
@@ -140,6 +151,9 @@ impl AlignmentIssue {
             }
             Self::CoverageUnavailable => {
                 "Use smaller originals or increase the working memory budget."
+            }
+            Self::ReferenceConflict => {
+                "Retry with a fixed reference that shares clear detail with this frame."
             }
         }
     }
@@ -165,7 +179,7 @@ impl PairFit {
     };
 
     /// Preserve the cause of a fit that could not be used.
-    pub(crate) const fn rejected(issue: AlignmentIssue) -> Self {
+    const fn rejected(issue: AlignmentIssue) -> Self {
         Self {
             estimate: Estimate::UNCERTAIN,
             issue: Some(issue),
@@ -257,10 +271,6 @@ pub fn thumbnail_with_scale(
 ///
 /// Returns a shape, budget or readback error.
 #[expect(
-    clippy::arithmetic_side_effects,
-    reason = "u16 dimensions bound the area, and the longest side is nonzero"
-)]
-#[expect(
     clippy::future_not_send,
     reason = "The optional original upload stays with the calling stream"
 )]
@@ -272,6 +282,77 @@ pub(super) async fn prepare_thumbnail(
     budget: usize,
     retain_input: bool,
 ) -> Result<(Thumbnail, Option<ResidentRgb>), String> {
+    let extent = proxy_extent(canvas, limit)?;
+    let (pixels, resident) = make_luma(device, frame, extent, budget, retain_input).await?;
+    Ok((
+        Thumbnail {
+            extent,
+            canvas,
+            pixels,
+            support: None,
+        },
+        resident,
+    ))
+}
+
+/// Draw an aspect-preserving proxy with explicit support for mixed framing.
+/// # Errors
+/// Returns invalid geometry, budget, or device data.
+pub(super) async fn prepare_placed(
+    device: &cubecl::Device,
+    frame: Frame<'_>,
+    canvas: Extent,
+    limit: u32,
+    budget: usize,
+) -> Result<Thumbnail, String> {
+    let extent = proxy_extent(canvas, limit)?;
+    let full = [usize::from(canvas.width), usize::from(canvas.height)];
+    let small = [usize::from(extent.width), usize::from(extent.height)];
+    let size = [
+        usize::from(frame.extent.width),
+        usize::from(frame.extent.height),
+    ];
+    let map = Affine::IDENTITY
+        .placed_source(full, size)?
+        .compose(Affine::IDENTITY.rescale_source(small, full)?)?;
+    let bound = Bounds::new(0, 0, small[0], small[1])?;
+    let pixels = warp_async(device, frame, map, bound, budget).await?;
+    let luma = pixels
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[r, g, b]| {
+            0.299_f32.mul_add(
+                r.clamp(-1e12, 1e12),
+                0.587_f32.mul_add(g.clamp(-1e12, 1e12), 0.114 * b.clamp(-1e12, 1e12)),
+            )
+        })
+        .collect::<Vec<_>>();
+    drop(pixels);
+    let pixels = reduce_luma(device, &luma, extent, extent).await?;
+    let from = map.inverse()?;
+    let [x, y] = from.point(0.0, 0.0);
+    let [right, bottom] = from.point(
+        f32::from(frame.extent.width.saturating_sub(1)),
+        f32::from(frame.extent.height.saturating_sub(1)),
+    );
+    let support = Some([x + 2.0, y + 2.0, right - 2.0, bottom - 2.0]);
+    Ok(Thumbnail {
+        extent,
+        canvas,
+        pixels,
+        support,
+    })
+}
+
+/// Preserve the narrow axis while keeping the proxy small enough for fit scoring.
+/// # Errors
+/// Returns an unsupported extent.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "u16 axes bound the area and validation makes both axes nonzero"
+)]
+fn proxy_extent(canvas: Extent, limit: u32) -> Result<Extent, String> {
     let longest = u32::from(canvas.width.max(canvas.height));
     let shortest = u32::from(canvas.width.min(canvas.height));
     let detail = shortest.min(SHORT_AXIS_DETAIL);
@@ -283,16 +364,7 @@ pub(super) async fn prepare_thumbnail(
         let size = (u32::from(side) * factor + longest / 2) / longest;
         usize::try_from(size.max(1)).map_err(|error| error.to_string())
     };
-    let extent = Extent::new(shrink(canvas.width)?, shrink(canvas.height)?)?;
-    let (pixels, resident) = make_luma(device, frame, extent, budget, retain_input).await?;
-    Ok((
-        Thumbnail {
-            extent,
-            canvas,
-            pixels,
-        },
-        resident,
-    ))
+    Extent::new(shrink(canvas.width)?, shrink(canvas.height)?)
 }
 
 /// Estimate the reference-to-source map from one independent pair of proxies.
@@ -383,7 +455,10 @@ pub async fn fit_pair(
         (initial, source.extent)
     };
     if fit.estimate.transform != Affine::IDENTITY {
-        fit.estimate.transform = lift_map(fit.estimate.transform, extent, source.canvas)?;
+        let lifted = change_extent(fit.estimate.transform, extent, source.canvas)?;
+        let canvas_coordinates = Coordinates::new(source.canvas);
+        fit.estimate.transform =
+            canvas_coordinates.convert(model, canvas_coordinates.parameters(model, lifted))?;
     }
     Ok(fit)
 }
@@ -411,7 +486,7 @@ async fn fit_level(
         max_scale_step,
         max_precision,
     }: FitOptions,
-    seed_map: Option<Affine>,
+    initial: Option<Affine>,
 ) -> Result<PairFit, String> {
     let extent = reference.extent;
     if extent.width.min(extent.height) < MIN_SIDE
@@ -437,7 +512,8 @@ async fn fit_level(
         scale_limit: (model == Model::Breathing).then_some(max_scale_step * coordinates.span),
     };
     let identical = reference.pixels == source.pixels;
-    let mut fit = search.fit(max_precision, identical, seed_map).await?;
+    let prior = initial.map(|map| coordinates.parameters(model, map));
+    let mut fit = search.fit(max_precision, identical, prior).await?;
     if interior
         && matches!(
             fit.issue,
@@ -445,7 +521,7 @@ async fn fit_level(
         )
     {
         search.area = ScoreArea::Whole;
-        fit = search.fit(max_precision, identical, seed_map).await?;
+        fit = search.fit(max_precision, identical, prior).await?;
     }
     Ok(fit)
 }
@@ -463,7 +539,7 @@ async fn recover_coarse(
         max_precision: true,
         ..options
     };
-    let mut reduced = Vec::<(Thumbnail, Thumbnail)>::new();
+    let mut reduced: Vec<(Thumbnail, Thumbnail)> = Vec::new();
     for _ in 0..MAX_COARSE_LEVELS {
         let (fixed, moving) = reduced.last().map_or((reference, source), |(a, b)| (a, b));
         let [w, h] = [
@@ -491,7 +567,7 @@ async fn recover_coarse(
                     .rev()
                     .map(|(a, b)| (a, b))
                     .chain(std::iter::once((reference, source)));
-                return refine_recovered(device, levels, options, fit, extent)
+                return refine_recovered(device, fit, extent, levels, options)
                     .await
                     .map(Some);
             }
@@ -501,61 +577,133 @@ async fn recover_coarse(
     Ok(None)
 }
 
-/// Conjugate a map between two grids with the same underlying image extent.
+/// Use the verified coarse solution as a seed and check both directions at each finer grid.
 /// # Errors
-/// Returns an invalid coordinate mapping.
-fn lift_map(map: Affine, from: Extent, to: Extent) -> Result<Affine, String> {
-    let full = [usize::from(to.width), usize::from(to.height)];
+/// Returns invalid coordinates or a device scoring failure.
+async fn refine_recovered<'a>(
+    device: &cubecl::Device,
+    mut accepted: PairFit,
+    mut extent: Extent,
+    levels: impl Iterator<Item = (&'a Thumbnail, &'a Thumbnail)>,
+    options: FitOptions,
+) -> Result<(PairFit, Extent), String> {
+    for (fixed, moving) in levels {
+        let guess = change_extent(accepted.estimate.transform, extent, fixed.extent)?;
+        let forward = fit_level(device, fixed, moving, options, Some(guess)).await?;
+        let reverse_guess = guess.inverse()?;
+        if forward.estimate.confidence <= 0.0
+            || !within_lattice(
+                reverse_guess.compose(forward.estimate.transform)?,
+                fixed.extent,
+                2.0,
+            )
+        {
+            continue;
+        }
+        let reverse = fit_level(device, moving, fixed, options, Some(reverse_guess)).await?;
+        if reverse.estimate.confidence > 0.0
+            && consistent_at_corners(
+                forward.estimate.transform,
+                reverse.estimate.transform,
+                fixed.extent,
+            )?
+        {
+            accepted = forward;
+            extent = fixed.extent;
+        }
+    }
+    Ok((accepted, extent))
+}
+
+/// Express a fit on a new sampling lattice without changing its geometric center.
+/// # Errors
+/// Returns a nonfinite map.
+fn change_extent(map: Affine, from: Extent, to: Extent) -> Result<Affine, String> {
     let small = [usize::from(from.width), usize::from(from.height)];
-    let down = Affine::IDENTITY.rescale_source(full, small)?;
-    let up = Affine::IDENTITY.rescale_source(small, full)?;
+    let large = [usize::from(to.width), usize::from(to.height)];
+    let down = Affine::IDENTITY.rescale_source(large, small)?;
+    let up = Affine::IDENTITY.rescale_source(small, large)?;
     up.compose(map)?.compose(down)
 }
 
-/// Refine a verified coarse pose on finer data without accepting a new unrelated peak.
-/// # Errors
-/// Returns an invalid coordinate mapping or device error.
-async fn refine_recovered<'a>(
-    device: &cubecl::Device,
-    levels: impl Iterator<Item = (&'a Thumbnail, &'a Thumbnail)>,
-    options: FitOptions,
-    mut fit: PairFit,
-    mut extent: Extent,
-) -> Result<(PairFit, Extent), String> {
-    for (reference, source) in levels {
-        let hint = lift_map(fit.estimate.transform, extent, source.extent)?;
-        let finer = fit_level(device, reference, source, options, Some(hint)).await?;
-        if finer.issue.is_some() || !agreement(finer.estimate.transform, hint, source.extent, 2.0) {
-            continue;
-        }
-        let reverse = fit_level(device, source, reference, options, Some(hint.inverse()?)).await?;
-        if reverse.issue.is_none()
-            && consistent_at_corners(
-                finer.estimate.transform,
-                reverse.estimate.transform,
-                source.extent,
-            )?
-        {
-            (fit, extent) = (finer, source.extent);
-        }
-    }
-    Ok((fit, extent))
-}
-
 impl Thumbnail {
-    /// Whether a potential anchor has measurable texture on the proxy grid.
-    #[must_use]
-    pub(crate) fn observable(&self) -> bool {
-        has_detail(self.pixels.iter().copied())
+    /// Retained luma allocation used when bounding the reference search.
+    pub(crate) const fn retained_bytes(&self) -> usize {
+        size_of_val(self.pixels.as_slice())
     }
 
-    /// Compare paths over the whole canvas in the finest available proxy pixels.
-    /// # Errors
-    /// Returns an invalid coordinate transform.
-    pub(crate) fn agrees(&self, a: Affine, b: Affine) -> Result<bool, String> {
-        let a = lift_map(a, self.canvas, self.extent)?;
-        let b = lift_map(b, self.canvas, self.extent)?;
-        Ok(agreement(a, b, self.extent, 0.65))
+    /// Measure observable contrast in distributed cells for reference selection.
+    pub(crate) fn shared_detail(&self) -> [f32; 30] {
+        let w = f32::from(self.extent.width);
+        let h = f32::from(self.extent.height);
+        std::array::from_fn(|index| {
+            let col = u8::try_from(index % 6).unwrap_or_default();
+            let row = u8::try_from(index / 6).unwrap_or_default();
+            let [x, y] = [
+                (f32::from(col) + 0.5) * w / 6.0,
+                (f32::from(row) + 0.5) * h / 5.0,
+            ];
+            let mut gradient = [0.0_f32; 2];
+            for dy in [-2.0, 0.0, 2.0] {
+                for dx in [-2.0, 0.0, 2.0] {
+                    let (x, y) = (x + dx, y + dy);
+                    if let Some((a, b)) = self.sample(x - 1.0, y).zip(self.sample(x + 1.0, y)) {
+                        gradient[0] += (a - b).abs().min(0.1);
+                    }
+                    if let Some((a, b)) = self.sample(x, y - 1.0).zip(self.sample(x, y + 1.0)) {
+                        gradient[1] += (a - b).abs().min(0.1);
+                    }
+                }
+            }
+            gradient[0].min(gradient[1])
+        })
+    }
+
+    /// Rectangle whose samples can be compared across sources.
+    fn valid(&self) -> [f32; 4] {
+        self.support.unwrap_or_else(|| {
+            [
+                0.0,
+                0.0,
+                f32::from(self.extent.width.saturating_sub(1)),
+                f32::from(self.extent.height.saturating_sub(1)),
+            ]
+        })
+    }
+
+    /// Bilinearly sample a measured point, rejecting any missing support.
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "the four neighboring lattice centers are evaluated in x and y order"
+    )]
+    fn sample(&self, x: f32, y: f32) -> Option<f32> {
+        use num_traits::ToPrimitive as _;
+        let [w, h] = [self.extent.width, self.extent.height];
+        let [left, top, right, bottom] = self.valid();
+        if !(left.max(0.0)..=right.min(f32::from(w.saturating_sub(1)))).contains(&x)
+            || !(top.max(0.0)..=bottom.min(f32::from(h.saturating_sub(1)))).contains(&y)
+        {
+            return None;
+        }
+        let [a, b] = [x.to_u16()?, y.to_u16()?];
+        let [c, d] = [
+            a.saturating_add(1).min(w.saturating_sub(1)),
+            b.saturating_add(1).min(h.saturating_sub(1)),
+        ];
+        let at = |x, y| {
+            self.pixels
+                .get(
+                    usize::from(y)
+                        .saturating_mul(usize::from(w))
+                        .saturating_add(usize::from(x)),
+                )
+                .copied()
+        };
+        let [dx, dy] = [x - f32::from(a), y - f32::from(b)];
+        let [ul, ur, ll, lr] = [at(a, b)?, at(c, b)?, at(a, d)?, at(c, d)?];
+        let top = (ur - ul).mul_add(dx, ul);
+        let bottom = (lr - ll).mul_add(dx, ll);
+        Some((bottom - top).mul_add(dy, top))
     }
 
     /// Prefilter another level without retaining the original RGB.
@@ -566,6 +714,7 @@ impl Thumbnail {
             extent,
             canvas: self.canvas,
             pixels: reduce_luma(device, &self.pixels, self.extent, extent).await?,
+            support: None,
         })
     }
 }
@@ -574,28 +723,22 @@ impl Thumbnail {
 /// # Errors
 /// Returns a nonfinite composed map.
 fn consistent_at_corners(forward: Affine, reverse: Affine, extent: Extent) -> Result<bool, String> {
-    let cycle = reverse.compose(forward)?;
-    Ok(agreement(
-        cycle,
-        Affine::IDENTITY,
+    Ok(within_lattice(
+        reverse.compose(forward)?,
         extent,
         COARSE_CYCLE_TOLERANCE,
     ))
 }
 
-/// Compare all corner displacements to a threshold measured in the same sample grid.
-fn agreement(original: Affine, candidate: Affine, extent: Extent, tolerance: f32) -> bool {
+/// Verify that a proposed adjustment stays close to the preceding estimate.
+fn within_lattice(cycle: Affine, extent: Extent, tolerance: f32) -> bool {
     let right = f32::from(extent.width.saturating_sub(1));
     let bottom = f32::from(extent.height.saturating_sub(1));
     [[0.0, 0.0], [right, 0.0], [0.0, bottom], [right, bottom]]
         .into_iter()
-        .all(|[column, row]| {
-            let [original_x, original_y] = original.point(column, row);
-            let [candidate_x, candidate_y] = candidate.point(column, row);
-            (original_x - candidate_x)
-                .abs()
-                .max((original_y - candidate_y).abs())
-                <= tolerance
+        .all(|[x, y]| {
+            let [u, v] = cycle.point(x, y);
+            (u - x).abs().max((v - y).abs()) <= tolerance
         })
 }
 
@@ -669,6 +812,7 @@ pub(crate) async fn fit_region(
             extent,
             canvas: extent,
             pixels,
+            support: None,
         })
     };
     let mut fit = fit_pair(
@@ -726,27 +870,6 @@ impl Coordinates {
         }
     }
 
-    /// Interpret a coarser accepted map as model parameters on this grid.
-    fn parameters(self, model: Model, map: Affine) -> Parameters {
-        let [horizontal, vertical] = map.point(self.x, self.y);
-        let [[a, b, _], [c, d, _]] = map.matrix();
-        let [scale, skew, shear, vertical_scale] = match model {
-            Model::Translation => [0.0; 4],
-            Model::Euclidean => [c.atan2(a), 0.0, 0.0, 0.0],
-            Model::Similarity => [a - 1.0, c, 0.0, 0.0],
-            Model::Breathing => [a.midpoint(d) - 1.0, 0.0, 0.0, 0.0],
-            Model::Affine => [a - 1.0, b, c, d - 1.0],
-        };
-        Parameters([
-            horizontal - self.x,
-            vertical - self.y,
-            scale * self.span,
-            skew * self.span,
-            shear * self.span,
-            vertical_scale * self.span,
-        ])
-    }
-
     /// Convert one candidate for correlation scoring or final publication.
     ///
     /// # Errors
@@ -769,6 +892,33 @@ impl Coordinates {
         let tx = (-da).mul_add(self.x, (-b).mul_add(self.y, dx));
         let ty = (-c).mul_add(self.x, (-dd).mul_add(self.y, dy));
         Affine::from_matrix([[1.0 + da, b, tx], [c, 1.0 + dd, ty]])
+    }
+
+    /// Project a lifted guess onto the intended model while retaining the mapped center.
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "the equations use conventional homogeneous matrix and coordinate notation"
+    )]
+    fn parameters(self, model: Model, map: Affine) -> Parameters {
+        let [[a, b, _], [c, d, _]] = map.matrix();
+        let [x, y] = map.point(self.x, self.y);
+        let [dx, dy] = [x - self.x, y - self.y];
+        let scale = 0.5_f32.mul_add(a + d, -1.0) * self.span;
+        let skew = 0.5 * (c - b) * self.span;
+        let shape = match model {
+            Model::Translation => [0.0; 4],
+            Model::Euclidean => [(c - b).atan2(a + d) * self.span, 0.0, 0.0, 0.0],
+            Model::Breathing => [scale, 0.0, 0.0, 0.0],
+            Model::Similarity => [scale, skew, 0.0, 0.0],
+            Model::Affine => [
+                (a - 1.0) * self.span,
+                b * self.span,
+                c * self.span,
+                (d - 1.0) * self.span,
+            ],
+        };
+        let [a, b, c, d] = shape;
+        Parameters([dx, dy, a, b, c, d])
     }
 }
 
@@ -796,7 +946,7 @@ async fn seed(
             ]));
         }
     }
-    if let Some([dx, dy]) = pair.spectral_seed().await? {
+    for [dx, dy] in pair.spectral_seeds().await? {
         trials.push(Parameters([dx, dy, 0.0, 0.0, 0.0, 0.0]));
     }
     let maps = trials
@@ -844,7 +994,7 @@ impl Refiner<'_> {
         &self,
         max_precision: bool,
         identical: bool,
-        seed_map: Option<Affine>,
+        prior: Option<Parameters>,
     ) -> Result<PairFit, String> {
         let baseline = one(&self
             .pair
@@ -853,19 +1003,12 @@ impl Refiner<'_> {
         if baseline >= 0.9998 && identical {
             return Ok(PairFit::UNCHANGED);
         }
-        let first = if let Some(map) = seed_map {
-            self.bounded(self.coordinates.parameters(self.model, map))
-        } else {
-            let (translation, ambiguous_peak) =
-                seed(self.pair, self.coordinates, self.area).await?;
-            if ambiguous_peak {
-                return Ok(PairFit::rejected(AlignmentIssue::Ambiguous));
-            }
-            translation
-        };
-        let parameters = self
-            .run(first, baseline, max_precision, seed_map.is_some())
-            .await?;
+        let (translation, ambiguous_peak) = seed(self.pair, self.coordinates, self.area).await?;
+        if ambiguous_peak && prior.is_none() {
+            return Ok(PairFit::rejected(AlignmentIssue::Ambiguous));
+        }
+        let starting = self.model_seed(prior.unwrap_or(translation)).await?;
+        let parameters = self.run(starting, baseline, max_precision).await?;
         let chosen = self.coordinates.convert(self.model, parameters)?;
         let [original, score] = self.pair.compare_on_support(chosen, self.stride).await?;
         let improvement = score - original;
@@ -912,6 +1055,51 @@ impl Refiner<'_> {
         })
     }
 
+    /// Seed scale and rotation jointly so translation can refine around their optimum.
+    /// # Errors
+    /// Returns a device or transform error.
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "the candidate parameters are read in coefficient order"
+    )]
+    async fn model_seed(&self, start: Parameters) -> Result<Parameters, String> {
+        let Parameters([x, y, a, b, c, d]) = start;
+        let mut trials = vec![self.bounded(start)];
+        if self.model != Model::Translation {
+            let step = self.coordinates.span * 0.025;
+            let angles = [-step, 0.0, step];
+            for first in [-step, 0.0, step] {
+                let rotations = if self.model == Model::Similarity {
+                    angles.as_slice()
+                } else {
+                    &[0.0]
+                };
+                for &second in rotations {
+                    let vertical = if self.model == Model::Affine {
+                        d + first
+                    } else {
+                        d
+                    };
+                    trials.push(self.bounded(Parameters([
+                        x,
+                        y,
+                        a + first,
+                        b + second,
+                        c,
+                        vertical,
+                    ])));
+                }
+            }
+        }
+        let scores = self.scores(&trials).await?;
+        trials
+            .into_iter()
+            .zip(scores)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(map, _)| map)
+            .ok_or_else(|| "Input supplied no registration seed.".into())
+    }
+
     /// Constrain scale before evaluating the map and before retaining the candidate.
     fn bounded(&self, parameters: Parameters) -> Parameters {
         let Parameters([dx, dy, scale, rotation, shear, vertical]) = parameters;
@@ -950,7 +1138,6 @@ impl Refiner<'_> {
         seed: Parameters,
         baseline: f32,
         max_precision: bool,
-        refine: bool,
     ) -> Result<Parameters, String> {
         let mut score = one(&self.scores(&[seed]).await?)?;
         let mut parameters = seed;
@@ -960,11 +1147,7 @@ impl Refiner<'_> {
         }
         let levels = [4.0, 2.0, 1.0, 0.5, 0.25, 0.125];
         let level_count = if max_precision { 6_usize } else { 5_usize };
-        for step in levels
-            .into_iter()
-            .take(level_count)
-            .skip(if refine { 2 } else { 0 })
-        {
+        for step in levels.into_iter().take(level_count) {
             for _ in 0..7_usize {
                 let Some((next, next_score)) = self.improve(parameters, score, step).await? else {
                     break;

@@ -97,6 +97,8 @@ pub struct JobSnapshot {
     pub completed: usize,
     /// Number of completed originals with a frame finding.
     pub frame_warnings: usize,
+    /// Most recent affected frame, delivered with the same generation and progress.
+    pub frame_finding: Option<FrameFinding>,
     /// Total original inputs requested.
     pub total: usize,
     /// Most recent instant at which a pause reached a safe boundary.
@@ -107,6 +109,39 @@ pub struct JobSnapshot {
     pub stop_requested: bool,
     /// The result crossed the last safe boundary before publication.
     committed: bool,
+}
+
+/// A recoverable finding tied to one original in capture order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FrameFinding {
+    /// Zero-based ordinal in the frozen request.
+    pub frame: usize,
+    /// Reason for an original-placement fallback, if the fit was rejected.
+    pub issue: Option<crate::registration::AlignmentIssue>,
+    /// Image size differs from the canvas.
+    pub mixed_size: bool,
+    /// A preflight read could not obtain pixels from the source.
+    pub unreadable: bool,
+}
+
+impl FrameFinding {
+    /// Describe the observed source finding for the live inspector.
+    #[must_use]
+    pub fn label(self) -> String {
+        let number = self.frame.saturating_add(1);
+        if self.unreadable {
+            format!("Frame {number} · Source unavailable.")
+        } else if let Some(issue) = self.issue {
+            format!(
+                "Frame {number} · {} Used at its original position.",
+                issue.description()
+            )
+        } else if self.mixed_size {
+            format!("Frame {number} · Different source dimensions.")
+        } else {
+            format!("Frame {number} · Partial coverage.")
+        }
+    }
 }
 
 impl JobSnapshot {
@@ -178,6 +213,7 @@ impl JobSnapshot {
             "stage": format!("{:?}", self.stage),
             "completed": self.completed,
             "frame_warnings": self.frame_warnings,
+            "frame_finding": self.frame_finding.map(FrameFinding::label),
             "total": self.total,
             "frame": self.active_frame(),
             "slab": self.activity.slab,
@@ -375,6 +411,7 @@ impl JobControl {
                         activity: Activity::default(),
                         completed: 0,
                         frame_warnings: 0,
+                        frame_finding: None,
                         total,
                         pause_acknowledged: None,
                         cancel_acknowledged: None,
@@ -626,13 +663,16 @@ impl JobControl {
     ///
     /// Returns a progress error if an inactive or fully counted job advances.
     pub fn complete_frame(&self) -> Result<(), String> {
-        self.complete_checked_frame(false)
+        self.complete_checked_frame(None)
     }
 
     /// Count one original and its frame finding in the same publication.
     /// # Errors
     /// Returns a progress error if an inactive or fully counted job advances.
-    pub(super) fn complete_checked_frame(&self, warning: bool) -> Result<(), String> {
+    pub(super) fn complete_checked_frame(
+        &self,
+        finding: Option<FrameFinding>,
+    ) -> Result<(), String> {
         let mut state = self.lock()?;
         if !matches!(state.snapshot.state, JobState::Running | JobState::Pausing)
             || state.snapshot.committed
@@ -648,7 +688,10 @@ impl JobControl {
         state.snapshot.frame_warnings = state
             .snapshot
             .frame_warnings
-            .saturating_add(usize::from(warning));
+            .saturating_add(usize::from(finding.is_some()));
+        if finding.is_some() {
+            state.snapshot.frame_finding = finding;
+        }
         let snapshot = state.snapshot;
         drop(state);
         self.publish(snapshot);

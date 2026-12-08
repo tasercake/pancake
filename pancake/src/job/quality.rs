@@ -5,9 +5,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Method;
 use crate::image_io::{PackedRgb16, RgbImage};
-use crate::registration::{Affine, Bounds, Coverage};
+use crate::registration::{Bounds, Coverage, Resampling, Sampling, sample_cubic};
 
 use super::{NO_SOURCE_RECORD, unpack_source_record};
+
+#[cfg(test)]
+mod tests;
 
 /// Largest number of independent spatial cells along a source axis.
 const CELLS: usize = 12;
@@ -19,6 +22,8 @@ const EDGE_RADIUS: usize = 4;
 const MAX_PER_ISSUE: usize = 12;
 /// Finest sampling grid for the dominant-source summary of the delivered crop.
 const ATTRIBUTION_EDGE: usize = 128;
+/// Largest low-pass footprint to inspect per point during an advisory preflight.
+const MAX_SOURCE_TAPS: usize = 128;
 
 /// Advisory evidence in the same order and coordinates as the submitted bracket.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -275,13 +280,13 @@ impl Quality {
     pub(super) fn preflight(
         &mut self,
         index: usize,
-        frame: Option<(&RgbImage, Affine)>,
+        frame: Option<(&RgbImage, Sampling)>,
         verified: bool,
     ) {
         self.observe(index, verified, |x, y| {
-            let (image, map) = frame?;
-            let [sx, sy] = map.point(x.to_f32()?, y.to_f32()?);
-            preview_luma(image, sx, sy).map(|value| value.clamp(0.0, 1.0))
+            let (image, sampling) = frame?;
+            let point = [x.to_f32()?, y.to_f32()?];
+            preflight_luma(image, sampling, point).map(|value| value.clamp(0.0, 1.0))
         });
     }
 
@@ -524,6 +529,35 @@ pub(super) fn preview_luma(image: &RgbImage, x: f32, y: f32) -> Option<f32> {
     let a = (sample(right, top)? - top_left).mul_add(dx, top_left);
     let b = (sample(right, bottom)? - bottom_left).mul_add(dx, bottom_left);
     Some((b - a).mul_add(dy, a))
+}
+
+/// Use the actual applied map and reconstruction rule without allocating a registered frame.
+fn preflight_luma(image: &RgbImage, sampling: Sampling, [x, y]: [f32; 2]) -> Option<f32> {
+    if sampling.filter == Resampling::Bilinear {
+        let [column, row] = sampling.transform.point(x, y)?;
+        return preview_luma(image, column, row);
+    }
+    let [width, height] = [image.width(), image.height()];
+    let buffer = image.samples().as_chunks::<3>().0;
+    let mut remaining = MAX_SOURCE_TAPS;
+    sample_cubic(
+        sampling.transform,
+        [x, y],
+        [width, height],
+        |column, row| {
+            // A very wide reduction filter is valid for fusion but too expensive to probe here.
+            remaining = remaining
+                .checked_sub(1)
+                .ok_or("Quality probe exceeded its tap budget.")?;
+            buffer
+                .get(row.saturating_mul(width).saturating_add(column))
+                .copied()
+                .ok_or_else(|| "Quality probe exceeded the source bounds.".into())
+        },
+    )
+    .ok()
+    .flatten()
+    .map(working_luma)
 }
 
 /// Interpret RGB luminance in its existing transfer and range.

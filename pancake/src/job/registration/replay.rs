@@ -1,11 +1,11 @@
 //! Admission of frozen source maps and deliberate corrections.
 
 use crate::job::StackReview;
-use crate::registration::{Coverage, overlap_crop};
+use crate::registration::{Coverage, mapped_crop};
 
 use super::{
-    Affine, Alignment, AlignmentCorrection, Bounds, Candidate, JobError, JobSettings,
-    RegistrationStatus, SourceMap, model_for,
+    Affine, Alignment, AlignmentCorrection, Bounds, Candidate, FrameAdmission, JobError,
+    JobSettings, RegistrationStatus, ResidentRgb, RgbImage, SourceMap, Transform, model_for,
 };
 
 impl SourceMap {
@@ -29,8 +29,10 @@ impl StackReview {
             if frame.error.is_some() {
                 continue;
             }
-            let placement = Affine::IDENTITY.placed_source(self.canvas, frame.size)?;
-            frame.transform = placement.matrix();
+            let placement =
+                Transform::affine(Affine::IDENTITY.placed_source(self.canvas, frame.size)?);
+            frame.transform = placement.linear_rows();
+            frame.projective_transform = None;
             frame.status = RegistrationStatus::Off;
             frame.confidence = 0.0;
             frame.reference = None;
@@ -61,12 +63,15 @@ impl StackReview {
                 "Relink or exclude the unreadable frame before adjusting its alignment.".into(),
             );
         }
-        let map = correction.apply(Affine::from_matrix(frame.transform)?)?;
+        let map = correction
+            .apply(frame.source_mapping()?)?
+            .validate_canvas(canvas)?;
         frame.covered_pixels = Coverage::measure_partial(canvas, map, frame.size)?;
         if frame.covered_pixels == Some(0) {
             return Err("The alignment shift moves the frame outside the canvas.".into());
         }
-        frame.transform = map.matrix();
+        frame.transform = map.linear_rows();
+        frame.projective_transform = map.perspective_rows();
         frame.status = RegistrationStatus::Corrected;
         frame.confidence = 0.0;
         frame.issue = None;
@@ -74,9 +79,9 @@ impl StackReview {
             .frames
             .iter()
             .filter(|frame| frame.error.is_none())
-            .map(|frame| Affine::from_matrix(frame.transform).map(|map| (map, frame.size)))
+            .map(|frame| frame.source_mapping().map(|map| (map, frame.size)))
             .collect::<Result<Vec<_>, _>>()?;
-        adjusted.crop = overlap_crop(canvas, maps.into_iter())?
+        adjusted.crop = mapped_crop(canvas, maps.into_iter())?
             .map(|bounds| [bounds.x(), bounds.y(), bounds.width(), bounds.height()]);
         adjusted.crop_limited = adjusted.crop.is_none();
         Ok(adjusted)
@@ -99,7 +104,7 @@ impl Alignment {
         }
         let mut maps = Vec::with_capacity(source_count);
         #[cfg(not(target_family = "wasm"))]
-        let mut prior = None::<Affine>;
+        let mut prior = None::<Transform>;
         for frame in &report.frames {
             if frame.error.is_some()
                 || frame.status == RegistrationStatus::Unreadable
@@ -108,20 +113,22 @@ impl Alignment {
             {
                 return Err("Saved registration has an unavailable source map.".into());
             }
+            let original = frame.source_mapping()?.validate_canvas(canvas)?;
+            let _inverse = original.inverse()?;
             #[cfg(not(target_family = "wasm"))]
-            let common = Affine::IDENTITY
-                .placed_source(size, frame.size)?
+            let common = Transform::affine(Affine::IDENTITY.placed_source(size, frame.size)?)
                 .inverse()?
-                .compose(Affine::from_matrix(frame.transform)?)?;
+                .compose(original)?;
             #[cfg(not(target_family = "wasm"))]
-            let sequential =
-                prior.map_or(Ok(Affine::IDENTITY), |map| common.compose(map.inverse()?))?;
+            let sequential = prior.map_or(Some(Transform::IDENTITY), |map| {
+                map.inverse().and_then(|back| common.compose(back)).ok()
+            });
             maps.push(SourceMap::from_cache(
                 frame.clone(),
                 #[cfg(not(target_family = "wasm"))]
-                common.matrix(),
+                common,
                 #[cfg(not(target_family = "wasm"))]
-                Some(sequential.matrix()),
+                sequential,
             )?);
             #[cfg(not(target_family = "wasm"))]
             {
@@ -130,19 +137,48 @@ impl Alignment {
         }
         Ok(Self {
             model: model_for(settings.alignment),
+            mode: settings.alignment,
             canvas,
             reference: settings.alignment_reference,
             anchor: 0,
             trusted: None,
+            fixed: None,
+            nearby: None,
+            automatic: false,
             max_scale_step: settings.max_scale_step,
             max_precision: settings.max_precision,
             scale_factor: settings.scale_factor,
             region: settings.alignment_region,
+            sampling: settings.alignment_resampling,
             transforms: Vec::with_capacity(source_count),
             frozen: Some(maps),
             correction: None,
-            recent: std::collections::VecDeque::new(),
         })
+    }
+
+    /// Render a reused geometry with the recipe's original sampling rules.
+    /// # Errors
+    /// Returns a changed source size or a failed resample.
+    pub(super) async fn render_recorded(
+        &self,
+        device: &cubecl::Device,
+        image: RgbImage,
+        map: &SourceMap,
+        admission: &FrameAdmission,
+    ) -> Result<(Vec<f32>, Option<ResidentRgb>), JobError> {
+        if map.size != [image.width(), image.height()] {
+            return Err("A source changed dimensions while its registration was reused.".into());
+        }
+        let pixels = self
+            .render(
+                device,
+                &image,
+                map.original,
+                admission.budget,
+                map.corrected(),
+            )
+            .await?;
+        Ok((pixels.unwrap_or_else(|| image.into_samples()), None))
     }
 
     /// Admit one replay source after comparing its actual raster to the recorded map.
@@ -184,10 +220,102 @@ impl Alignment {
         candidate: &mut Candidate,
     ) -> Result<(), String> {
         if let Some(correction) = self.correction_for(index) {
-            candidate.common = correction.apply(candidate.common)?;
+            candidate.common = correction
+                .apply(candidate.common)?
+                .validate_canvas(self.canvas)?;
             candidate.evidence.status = RegistrationStatus::Corrected;
             candidate.evidence.issue = None;
             candidate.evidence.confidence = 0.0;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::config::AlignmentMode;
+    use crate::job::FrameReview;
+    use crate::registration::Resampling;
+
+    use super::{
+        Alignment, AlignmentCorrection, Bounds, JobSettings, RegistrationStatus, StackReview,
+        Transform,
+    };
+
+    /// Adjust projective geometry in canvas coordinates and replay the same sampling contract.
+    /// # Errors
+    /// Returns a lost projective map, changed reference, or incompatible sampler.
+    #[test]
+    fn correction_replays_the_full_map_and_recipe_sampler() -> Result<(), String> {
+        let dimensions = [32, 24];
+        let bounds = Bounds::new(0, 0, 32, 24)?;
+        let projective =
+            Transform::projective([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.001, -0.0005, 1.0]])?;
+        let frame = |map: Transform, status, reference| FrameReview {
+            size: dimensions,
+            status,
+            confidence: 0.0,
+            transform: map.linear_rows(),
+            projective_transform: map.perspective_rows(),
+            error: None,
+            reference,
+            issue: None,
+            covered_pixels: None,
+        };
+        let review = StackReview {
+            canvas: dimensions,
+            crop: None,
+            frames: vec![
+                frame(Transform::IDENTITY, RegistrationStatus::Reference, None),
+                frame(projective, RegistrationStatus::Aligned, Some(0)),
+            ],
+            crop_limited: false,
+            resources: None,
+            quality: None,
+        };
+        let corrected =
+            review.with_alignment_correction(AlignmentCorrection::new(2, [3.25, -2.0])?)?;
+        let [reference, moved] = corrected.frames.as_slice() else {
+            return Err("The correction did not retain the bracket.".into());
+        };
+        let saved = moved.source_mapping()?;
+        let [expected_x, expected_y] = projective
+            .point(8.75, 10.0)
+            .ok_or("Missing original sample.")?;
+        let [actual_x, actual_y] = saved.point(12.0, 8.0).ok_or("Missing corrected sample.")?;
+        if reference.source_mapping()? != Transform::IDENTITY
+            || moved.status != RegistrationStatus::Corrected
+            || saved.perspective_rows().is_none()
+            || (expected_x - actual_x).hypot(expected_y - actual_y) > 0.000_01
+            || corrected.crop.is_none()
+        {
+            return Err(
+                "Correction did not preserve the perspective map in canvas coordinates.".into(),
+            );
+        }
+        for (report, expected, sampling) in [
+            (&review, projective, Resampling::Cubic),
+            (&corrected, saved, Resampling::Cubic),
+            (
+                &corrected.without_estimated_alignment()?,
+                Transform::IDENTITY,
+                Resampling::Bilinear,
+            ),
+        ] {
+            let settings = JobSettings {
+                alignment: AlignmentMode::Perspective,
+                alignment_resampling: sampling,
+                ..JobSettings::default()
+            };
+            let replay = Alignment::restore(&settings, bounds, 2, report)
+                .map_err(|error| error.to_string())?;
+            let map = replay
+                .frozen_source(1, dimensions)
+                .map_err(|error| error.to_string())?
+                .ok_or("The saved alignment is missing its corrected map.")?;
+            if map.original != expected || replay.sampling != sampling {
+                return Err("Replay changed the original map or its sampler.".into());
+            }
         }
         Ok(())
     }

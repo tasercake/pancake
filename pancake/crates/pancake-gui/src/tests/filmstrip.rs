@@ -422,6 +422,10 @@ fn exercise_cpu_retry(
     {
         return Err("GPU initialization failure had no recovery action or diagnostics.".into());
     }
+    drop(workspace.invoke(
+        "edit-source-order",
+        &[Value::String("toggle".into()), 1_i32.into()],
+    )?);
     drop(workspace.invoke("retry-cpu", &[])?);
     until(receive, || {
         Ok(workspace.get_property("stack-status")? == Value::String("Stack complete".into()))
@@ -430,6 +434,43 @@ fn exercise_cpu_retry(
         || workspace.get_property("retry-cpu-available")? != Value::Bool(false)
     {
         return Err("The one-run retry changed the processing preference.".into());
+    }
+    let saved = pancake::project::Batch::decode(&std::fs::read(
+        profile.path().join("stack-session.json"),
+    )?)?;
+    let project = &saved
+        .tab(
+            saved
+                .active()
+                .ok_or("The retried project was not retained.")?,
+        )?
+        .document;
+    let render = project
+        .variants
+        .first()
+        .ok_or("The retry had no saved render.")?;
+    if project
+        .recipe
+        .frames
+        .iter()
+        .filter(|frame| frame.included)
+        .count()
+        != 3
+        || render
+            .recipe
+            .frames
+            .iter()
+            .filter(|frame| frame.included)
+            .count()
+            != 4
+        || render.recipe.settings.device != pancake::config::DevicePreference::Cpu
+        || render
+            .geometry
+            .as_ref()
+            .and_then(|geometry| geometry.provenance.as_ref())
+            .is_none_or(|provenance| provenance.sources.len() != 4)
+    {
+        return Err("CPU retry did not retain the original bracket with its actual device.".into());
     }
     workspace.hide()?;
     Ok(())

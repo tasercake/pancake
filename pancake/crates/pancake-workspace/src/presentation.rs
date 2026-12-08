@@ -9,7 +9,7 @@ use pancake::config::{
     AlignmentMode, AlignmentReference, BitDepth, DevicePreference, JobSettings, Method,
 };
 use pancake::job::{SourcePixel, StackReview};
-use pancake::registration::Affine;
+use pancake::registration::Transform;
 use pancake_ui::{Accent, LiveMode, follow_start, thumbnail_band};
 use serde::Deserialize;
 use slint::{Color, Image, ModelRc, SharedString, VecModel};
@@ -48,6 +48,22 @@ pub fn text(window: &ComponentInstance, name: &str, message: &str) -> UiResult {
 /// # Errors
 /// Returns an invalid choice or stack field.
 pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResult<JobSettings> {
+    settings_with_base(
+        window,
+        JobSettings {
+            device,
+            ..JobSettings::default()
+        },
+    )
+}
+
+/// Apply the shared controls over the current project's or imported recipe's settings.
+/// # Errors
+/// Returns an invalid choice or stack field.
+pub(super) fn settings_with_base(
+    window: &ComponentInstance,
+    base: JobSettings,
+) -> UiResult<JobSettings> {
     let contract = contract::load()?;
     let method = contract
         .methods
@@ -63,7 +79,7 @@ pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResul
         .parse()?;
     let recipe = value::<SharedString>(window, "stack-recipe")?;
     let defaults = if recipe.is_empty() {
-        JobSettings::default()
+        base
     } else {
         StackRecipe::read(recipe.as_bytes())?.settings
     };
@@ -73,7 +89,11 @@ pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResul
         alignment_reference: {
             let reference: SharedString = value(window, "alignment-reference")?;
             if reference.trim().is_empty() {
-                AlignmentReference::First
+                if alignment == AlignmentMode::Auto {
+                    AlignmentReference::Auto
+                } else {
+                    AlignmentReference::First
+                }
             } else {
                 reference.trim().parse()?
             }
@@ -105,7 +125,8 @@ pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResul
         },
         slab_size: 0,
         slab_overlap: 0,
-        device,
+        device: base.device,
+        gpu_id: base.gpu_id,
         ..defaults
     };
     if method == Method::Parfait && value::<bool>(window, "slab-enabled")? {
@@ -171,6 +192,7 @@ pub fn apply_stack_recipe(window: &ComponentInstance, recipe: &StackRecipe) -> U
             .alignment_correction
             .map_or_else(String::new, |shift| shift.to_string()),
     )?;
+    window.set_property("alignment-precision", settings.max_precision.into())?;
     window.set_property("crop-enabled", settings.auto_crop.into())?;
     window.set_property(
         "require-delivery-review",
@@ -476,6 +498,7 @@ pub fn alignment(
     text(window, "alignment-warning-label", &label)?;
     text(window, "alignment-warning-hint", &hint)?;
     window.set_property("alignment-crop-limited", crop_limited.into())?;
+    window.set_property("alignment-retry-available", (failures > 0).into())?;
     window.set_property(
         "alignment-warning-rows",
         ModelRc::new(VecModel::from(rows)).into(),
@@ -612,7 +635,7 @@ pub fn inspect_sample(
     window: &ComponentInstance,
     name: &str,
     sample: SourcePixel,
-    transform: Affine,
+    transform: impl Into<Transform>,
 ) -> UiResult<bool> {
     let index = i32::try_from(sample.frame)?;
     let changed = value::<i32>(window, "inspect-frame")? != index;
@@ -623,14 +646,16 @@ pub fn inspect_sample(
             "inspect-source-label",
             &format!("Frame {number} · {name}"),
         )?;
-        let [[a, b, tx], [c, d, ty]] = transform.matrix();
+        let [[xx, xy, tx], [yx, yy, ty], [wx, wy, _]] = transform.into().rows();
         let fields = [
-            ("a", a),
-            ("b", b),
+            ("a", xx),
+            ("b", xy),
             ("tx", tx),
-            ("c", c),
-            ("d", d),
+            ("c", yx),
+            ("d", yy),
             ("ty", ty),
+            ("p", wx),
+            ("q", wy),
         ];
         let transform =
             Struct::from_iter(fields.map(|(name, value)| (name.to_owned(), value.into())));
@@ -786,6 +811,7 @@ pub fn job_status(
         blend_count: String,
         completed: u32,
         frame_warnings: i32,
+        frame_finding: Option<String>,
         total: u32,
         frame: Option<i32>,
         can_pause: bool,
@@ -799,6 +825,7 @@ pub fn job_status(
                 blend_count: String::new(),
                 completed: 0,
                 frame_warnings: 0,
+                frame_finding: None,
                 total: 0,
                 frame: None,
                 can_pause: false,
@@ -840,6 +867,11 @@ pub fn job_status(
     text(window, "stack-details", &details.to_string())?;
     window.set_property("frames-blended", status.completed.into())?;
     window.set_property("frame-warnings", status.frame_warnings.into())?;
+    text(
+        window,
+        "frame-finding",
+        status.frame_finding.as_deref().unwrap_or_default(),
+    )?;
     window.set_property("frames-total", status.total.into())?;
     window.set_property("working-frame", status.frame.unwrap_or(-1_i32).into())?;
     window.set_property("can-pause", status.can_pause.into())?;

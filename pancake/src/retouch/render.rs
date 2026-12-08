@@ -239,7 +239,7 @@ impl Document {
     /// # Errors
     /// Rejects a missing donor.
     pub fn donor_sample(&self, donor: Donor, [x, y]: [f32; 2]) -> Result<Option<Pixel>, String> {
-        bilinear(self.asset(donor)?, [x, y])
+        donor_color(self.asset(donor)?, [x, y])
     }
 
     /// Return the last visible repair at a point, with its recorded donor and coverage.
@@ -253,7 +253,7 @@ impl Document {
             (layer.visible
                 && coverage > 0
                 && (matches!(layer.mode, Mode::Tone | Mode::Restore)
-                    || bilinear(asset, point).ok().flatten().is_some()))
+                    || donor_color(asset, point).ok().flatten().is_some()))
             .then_some((layer.name.as_str(), layer.donor, coverage))
         })
     }
@@ -406,7 +406,7 @@ impl<'a> Preparation<'a> {
         } else {
             point
         };
-        let donor = bilinear(asset, point)?;
+        let donor = donor_color(asset, point)?;
         if matches!(self.view, View::Coverage(_)) {
             return Ok([if donor.is_some() { 1.0 } else { 0.0 }; 3]);
         }
@@ -515,7 +515,7 @@ impl PreparedLayer<'_> {
         let raw = if mode == Mode::Tone {
             Some(rgb)
         } else {
-            bilinear(self.donor, source)?
+            donor_color(self.donor, source)?
         };
         let Some(raw) = raw else {
             return Ok(None);
@@ -607,18 +607,23 @@ fn exact(asset: &Asset, bounds: Bounds, x: usize, y: usize) -> Result<Pixel, Str
 ///
 /// # Errors
 /// Returns a failed storage read for a geometrically valid sample.
-fn bilinear(asset: &Asset, [x, y]: [f32; 2]) -> Result<Option<Pixel>, String> {
-    let [x, y] = asset.map.point(x, y);
+fn donor_color(asset: &Asset, point: [f32; 2]) -> Result<Option<Pixel>, String> {
     let [width, height] = asset.data.size();
-    let (Some((left, rx)), Some((top, ry))) = (taps(x, width), taps(y, height)) else {
-        return Ok(None);
-    };
     let fetch = |column: usize, row: usize| {
         let index = row
             .checked_mul(width)
             .and_then(|index| index.checked_add(column))
             .ok_or("Donor sample coordinates exceed address space.")?;
         asset.data.pixel(index)
+    };
+    if asset.sampling == crate::registration::Resampling::Cubic {
+        return crate::registration::sample_cubic(asset.map, point, [width, height], fetch);
+    }
+    let Some([x, y]) = asset.map.point(point[0], point[1]) else {
+        return Ok(None);
+    };
+    let (Some((left, rx)), Some((top, ry))) = (taps(x, width), taps(y, height)) else {
+        return Ok(None);
     };
     let upper_left = fetch(left, top)?;
     if rx == 0.0 && ry == 0.0 {
@@ -720,7 +725,7 @@ fn donor_mean(
 ) -> Result<Option<Pixel>, String> {
     let pixels = neighbors(point, step)
         .into_iter()
-        .map(|point| bilinear(asset, point))
+        .map(|point| donor_color(asset, point))
         .collect::<Result<Vec<_>, _>>()?;
     mean(pixels.into_iter().flatten(), color)
 }

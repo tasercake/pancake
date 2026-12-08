@@ -766,6 +766,19 @@ pub(super) fn start(session: &mut Session, window: &ComponentInstance) -> UiResu
     launch(session, window, recipe, None)
 }
 
+/// Record a retry as another render of its original recipe when it completes.
+/// # Errors
+/// Returns an unavailable result, device, or worker.
+pub(super) fn retry_result(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    let (result, worker) = session
+        .jobs
+        .retry_result(window, &session.host, &session.sources)?;
+    if let Some(project) = edit_recipe(session, result) {
+        session.projects.work = Some((worker, project.recipe, None));
+    }
+    Ok(())
+}
+
 /// Supply a retained render's frozen bracket when first entering Retouch.
 #[must_use]
 pub(super) fn edit_recipe(session: &Session, worker: u32) -> Option<Project> {
@@ -819,7 +832,7 @@ pub(super) fn retry_alignment(
     let mut recipe = variant.recipe.clone();
     recipe.settings.alignment_correction = None;
     let replay = pancake::project::RenderReplay::corrected(report, known_sources);
-    launch_verified(session, window, recipe, None, Some(replay))
+    launch_verified(session, window, recipe, None, Some(&replay))
 }
 
 /// Reopen a named render, or re-run it if the current origin lacks its backing.
@@ -845,7 +858,7 @@ fn variant(session: &mut Session, window: &ComponentInstance, variant: usize) ->
         .ok_or("Choose a saved render.")?;
     let recipe = saved.recipe.clone();
     let replay = saved.frozen_geometry()?.replay()?;
-    launch_verified(session, window, recipe, Some(variant), Some(replay))
+    launch_verified(session, window, recipe, Some(variant), Some(&replay))
 }
 
 /// Resolve each frozen source against this origin's saved File identities.
@@ -868,7 +881,7 @@ fn launch_verified(
     window: &ComponentInstance,
     mut recipe: Recipe,
     variant: Option<usize>,
-    replay: Option<pancake::project::RenderReplay>,
+    replay: Option<&pancake::project::RenderReplay>,
 ) -> UiResult {
     recipe.validate_stack()?;
     let id = session.projects.active()?;
@@ -880,7 +893,7 @@ fn launch_verified(
         &session.host,
         &sources,
         false,
-        Some((recipe.settings, replay.as_ref())),
+        Some((recipe.settings, replay)),
     )?;
     let worker = session
         .jobs

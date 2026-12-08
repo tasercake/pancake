@@ -1,12 +1,16 @@
 //! Exercise a regional proof against the exact pixels of a completed stack.
 
 use std::error::Error;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
 
+use pancake::config::{
+    AlignmentCorrection, BitDepth, DevicePreference, JobSettings, ReviewPolicy, recipe::StackRecipe,
+};
 use pancake::image_io::{RgbImage, decode};
-use pancake::registration::Bounds;
+use pancake::registration::{Bounds, Resampling};
 use pancake::retouch::Document;
 
 /// The same explicitly ordered example frames for both invocations.
@@ -23,7 +27,7 @@ fn cli() -> Command {
 /// Show the actual diagnostic when an invocation fails.
 /// # Errors
 /// Returns the CLI diagnostic.
-fn success(output: Output) -> Result<(), Box<dyn Error>> {
+fn success(output: &Output) -> Result<(), Box<dyn Error>> {
     if output.status.success() {
         Ok(())
     } else {
@@ -40,7 +44,7 @@ fn regional_pixels_match_a_full_stack_and_preserve_the_destination() -> Result<(
     let full = folder.path().join("full.tif");
     let proof = folder.path().join("proof.tif");
     success(
-        cli()
+        &cli()
             .args(["--cpu", "--keep-order", "--bit-depth", "16", "--input"])
             .args(inputs())
             .arg("--output")
@@ -56,33 +60,108 @@ fn regional_pixels_match_a_full_stack_and_preserve_the_destination() -> Result<(
             .arg(&proof);
         command
     };
-    success(proof_command().output()?)?;
-    let retained = decode(&full)?;
-    let crop = decode(&proof)?;
-    if [crop.width(), crop.height()] != [21, 19] || crop.icc_profile() != retained.icc_profile() {
+    success(&proof_command().output()?)?;
+    require_crop(&decode(&full)?, &decode(&proof)?, [11, 17, 21, 19])?;
+    let before = fs::read(&proof)?;
+    if proof_command().output()?.status.success() || fs::read(&proof)? != before {
+        return Err("A proof invocation replaced an existing destination.".into());
+    }
+    Ok(())
+}
+
+/// Both recorded reconstruction rules must see the same registered subpixel samples.
+/// # Errors
+/// Returns an invocation or numeric equality error, including an insensitive fixture.
+#[test]
+fn registered_proofs_match_full_renders_for_bilinear_and_cubic_recipes()
+-> Result<(), Box<dyn Error>> {
+    let folder = tempfile::tempdir()?;
+    let names = ["near.png", "far.png"];
+    let originals = names.map(|name| folder.path().join(name));
+    for (source, destination) in inputs().iter().zip(&originals) {
+        let _copied = fs::copy(source, destination)?;
+    }
+    let mut witnesses = Vec::new();
+    for (name, sampling) in [
+        ("bilinear", Resampling::Bilinear),
+        ("cubic", Resampling::Cubic),
+    ] {
+        let settings = JobSettings {
+            device: DevicePreference::Cpu,
+            bit_depth: BitDepth::Sixteen,
+            alignment_correction: Some(AlignmentCorrection::new(2, [3.5, -2.25])?),
+            alignment_resampling: sampling,
+            review_policy: ReviewPolicy::AllowWarnings,
+            ..JobSettings::default()
+        };
+        let recipe = folder.path().join(format!("{name}.json"));
+        let document = StackRecipe::new(names.map(str::to_owned).to_vec(), settings, Vec::new())?;
+        let _written = document.write_file(&recipe, &originals)?;
+        let full = folder.path().join(format!("{name}.tif"));
+        let proof = folder.path().join(format!("{name}-proof.tif"));
+        success(
+            &cli()
+                .arg("--recipe")
+                .arg(&recipe)
+                .arg("--output")
+                .arg(&full)
+                .output()?,
+        )?;
+        success(
+            &cli()
+                .args(["proof", "render", "--recipe"])
+                .arg(&recipe)
+                .args(["--region", "85,32,70,52", "--output"])
+                .arg(&proof)
+                .output()?,
+        )?;
+        let proof = decode(&proof)?;
+        require_crop(&decode(&full)?, &proof, [85, 32, 70, 52])?;
+        witnesses.push(
+            proof
+                .samples()
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>(),
+        );
+    }
+    if matches!(witnesses.as_slice(), [a, b] if a == b) {
+        return Err("The selected crop must distinguish the two sampling rules.".into());
+    }
+    Ok(())
+}
+
+/// Check exact RGB and color metadata at a rectangle's absolute stack position.
+/// # Errors
+/// Returns invalid geometry, working color, or any difference in retained RGB.
+fn require_crop(
+    full: &RgbImage,
+    proof: &RgbImage,
+    [column, row, width, height]: [usize; 4],
+) -> Result<(), Box<dyn Error>> {
+    if [proof.width(), proof.height()] != [width, height]
+        || proof.icc_profile() != full.icc_profile()
+    {
         return Err("The proof did not preserve dimensions and working color.".into());
     }
-    for (row, actual) in crop.samples().chunks_exact(21 * 3).enumerate() {
-        let offset = row
-            .saturating_add(17)
-            .saturating_mul(retained.width())
-            .saturating_add(11)
+    let stride = width.saturating_mul(3);
+    for (sample_row, actual) in proof.samples().chunks_exact(stride).enumerate() {
+        let offset = sample_row
+            .saturating_add(row)
+            .saturating_mul(full.width())
+            .saturating_add(column)
             .saturating_mul(3);
-        let target = retained
+        let target = full
             .samples()
-            .get(offset..offset.saturating_add(21 * 3))
+            .get(offset..offset.saturating_add(stride))
             .ok_or("Proof coordinates exceed the full stack.")?;
         if !target
             .iter()
             .zip(actual)
-            .all(|(&expected, &actual)| expected.to_bits() == actual.to_bits())
+            .all(|(&expected, &current)| expected.to_bits() == current.to_bits())
         {
-            return Err(format!("The proof changed retained pixels on row {row}.").into());
+            return Err(format!("The proof changed retained pixels on row {sample_row}.").into());
         }
-    }
-    let before = std::fs::read(&proof)?;
-    if proof_command().output()?.status.success() || std::fs::read(&proof)? != before {
-        return Err("A proof invocation replaced an existing destination.".into());
     }
     Ok(())
 }
@@ -124,7 +203,7 @@ fn comparison_exports_the_same_window_of_each_saved_render() -> Result<(), Box<d
     if compare("2,2,2,1")?.status.success() || output_a.exists() || output_b.exists() {
         return Err("Comparison must reject proof pixels outside either crop.".into());
     }
-    success(compare("3,2,2,1")?)?;
+    success(&compare("3,2,2,1")?)?;
     let a = decode(&output_a)?;
     let b = decode(&output_b)?;
     if [a.width(), a.height(), b.width(), b.height()] != [2, 1, 2, 1]

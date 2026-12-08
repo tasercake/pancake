@@ -9,7 +9,7 @@ use js_sys::{Function, Promise, Reflect, Uint8Array};
 
 use pancake::config::{AlignmentMode, BitDepth, JobSettings, Method};
 use pancake::image_io::{ExportFormat, MAX_ENCODED_BYTES, RgbImage, decode_bytes};
-use pancake::registration::Affine;
+use pancake::registration::{Affine, Sampling};
 use pancake::retouch::delivery::{self, Artifact};
 use pancake::retouch::{
     CaptureCatalog, DONOR_RESIDENT_LIMIT, Document, Editor, Encoding, Input, MAX_PROJECT_BYTES,
@@ -32,7 +32,7 @@ pub struct BrowserRetouch {
     saved: [usize; 4],
     /// Source IDs resolved once in capture order.
     frames: BTreeMap<usize, usize>,
-    /// Capture fingerprints from files already decoded by this worker.
+    /// Capture fingerprints recorded by stacking or donor admission.
     fingerprints: BTreeMap<usize, [u8; 32]>,
     /// Numerical settings of the active result, when retained.
     settings: JobSettings,
@@ -103,6 +103,11 @@ impl BrowserImage {
         let document = Document::from_stack(&self.result).map_err(js_error)?;
         let mut editor = BrowserRetouch::new(document);
         editor.settings = *self.result.settings();
+        if let Some(provenance) = self.result.provenance() {
+            editor
+                .fingerprints
+                .extend(provenance.sources.iter().copied().enumerate());
+        }
         Ok(editor)
     }
 }
@@ -303,22 +308,16 @@ impl BrowserRetouch {
         }
         let map = result
             .result
-            .source_transform(index)
+            .source_sampling(index)
             .ok_or_else(|| js_error("Original registration is unavailable."))?;
         let bytes =
             file_bytes(&file, usize::try_from(MAX_ENCODED_BYTES).map_err(js_error)?).await?;
         let digest = fingerprint(&bytes);
-        if let Some(previous) = self
-            .editor
-            .document()
-            .capture_catalog()
-            .and_then(|c| c.originals.get(index))
-            .and_then(|f| f.fingerprint)
-            && previous != digest
+        if self
+            .expected_fingerprint(index)
+            .is_some_and(|previous| previous != digest)
         {
-            return Err(js_error(
-                "The file differs from the original stored in the project.",
-            ));
+            return Err(js_error("The file differs from the recorded original."));
         }
         let image = decode_bytes(&file.name(), bytes).map_err(js_error)?;
         let (image, map) = if result.result.resizes_source(&image) {
@@ -330,7 +329,7 @@ impl BrowserRetouch {
             )
             .await
             .map_err(js_error)?;
-            (resized, Affine::IDENTITY)
+            (resized, Affine::IDENTITY.into())
         } else {
             (image, map)
         };
@@ -344,16 +343,7 @@ impl BrowserRetouch {
     /// Resolve already-recorded bytes before reading a capture from local storage.
     #[must_use]
     pub fn known_fingerprint(&self, index: usize) -> Vec<u8> {
-        self.fingerprints
-            .get(&index)
-            .copied()
-            .or_else(|| {
-                self.editor
-                    .document()
-                    .capture_catalog()
-                    .and_then(|catalog| catalog.originals.get(index))
-                    .and_then(|capture| capture.fingerprint)
-            })
+        self.expected_fingerprint(index)
             .map_or_else(Vec::new, |hash| hash.to_vec())
     }
 
@@ -419,15 +409,16 @@ impl BrowserRetouch {
             .into_iter()
             .enumerate()
             .map(|(index, (name, fingerprint))| {
-                let transform = result
+                let sample = result
                     .result
-                    .source_transform(index)
-                    .ok_or_else(|| js_error("Original registration is unavailable."))?
-                    .matrix();
+                    .source_sampling(index)
+                    .ok_or_else(|| js_error("Original registration is unavailable."))?;
                 Ok::<OriginalCapture, JsValue>(OriginalCapture {
                     name,
-                    fingerprint,
-                    transform,
+                    fingerprint: self.expected_fingerprint(index).or(fingerprint),
+                    transform: sample.transform.linear_rows(),
+                    projective_transform: sample.transform.perspective_rows(),
+                    sampling: sample.filter,
                     embedded: self.frames.get(&index).copied(),
                 })
             })
@@ -502,20 +493,18 @@ impl BrowserRetouch {
         }
         let image = decode_bytes(&capture.name, bytes).map_err(js_error)?;
         let canvas = catalog.canvas_bounds().map_err(js_error)?;
-        let (image, transform) = if catalog.resize_unregistered
-            && [image.width(), image.height()] != [canvas.width(), canvas.height()]
+        let (image, transform) = if catalog
+            .resizes_original(capture, [image.width(), image.height()])
+            .map_err(js_error)?
         {
             (
                 resize_original(runtime.runtime.device(), image, canvas, MAX_PROJECT_BYTES)
                     .await
                     .map_err(js_error)?,
-                Affine::IDENTITY,
+                Affine::IDENTITY.into(),
             )
         } else {
-            (
-                image,
-                Affine::from_matrix(capture.transform).map_err(js_error)?,
-            )
+            (image, capture.source_sampling().map_err(js_error)?)
         };
         let donor = self
             .admit(&capture.name, Arc::new(image), transform, storage)
@@ -657,6 +646,17 @@ impl BrowserRetouch {
 }
 
 impl BrowserRetouch {
+    /// Resolve the identity from the finished stack, verified donor or saved workfile.
+    fn expected_fingerprint(&self, index: usize) -> Option<[u8; 32]> {
+        self.fingerprints.get(&index).copied().or_else(|| {
+            self.editor
+                .document()
+                .capture_catalog()
+                .and_then(|catalog| catalog.originals.get(index))
+                .and_then(|capture| capture.fingerprint)
+        })
+    }
+
     /// Stream a large source into browser-local scratch before admitting it.
     ///
     /// # Errors
@@ -669,7 +669,7 @@ impl BrowserRetouch {
         &mut self,
         name: &str,
         image: Arc<RgbImage>,
-        map: Affine,
+        map: Sampling,
         storage: Option<Function>,
     ) -> Result<usize, JsValue> {
         let encoding = Encoding::for_image(&image);

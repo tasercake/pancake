@@ -9,7 +9,7 @@ use std::rc::Rc;
 use js_sys::Function;
 use pancake::config::order_sources;
 use pancake::job::SourcePixel;
-use pancake::registration::Affine;
+use pancake::registration::Transform;
 use pancake_ui::{Accent, confirmation, neighboring_sources};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -73,6 +73,9 @@ struct InspectedPixel {
     weight: f32,
     /// Registration from the stack canvas into the original raster.
     transform: [[f32; 3]; 2],
+    /// Denominator when alignment applied perspective.
+    #[serde(default)]
+    projective_transform: Option<[[f32; 3]; 3]>,
 }
 
 /// An action that would clear the current workspace.
@@ -438,6 +441,9 @@ impl Session {
                 }
             }
         }),
+        ("retry-result-alignment", |s, w, _| {
+            projects::retry_result(s, w)
+        }),
         ("edit-source-order", Self::edit_source_order),
         ("pause", |s, _, _| s.jobs.control(&s.host, "pause")),
         ("resume", |s, _, _| s.jobs.control(&s.host, "resume")),
@@ -627,23 +633,9 @@ impl Session {
                     self.paint(window, target, picture)?;
                 }
             }
-            Event::PreviewError { id, message } => match self.previews.failed(id) {
-                Some(Target::Selected) => {
-                    window.set_property("source-preview-failed", true.into())?;
-                    text(window, "error-message", &message)?;
-                }
-                Some(Target::Inspect(file))
-                    if self.inspect_file == Some(file)
-                        && value::<bool>(window, "inspecting-source")? =>
-                {
-                    let frame = value(window, "inspect-frame")?;
-                    window.set_property(
-                        "inspect-preview",
-                        photo(Image::default(), 0, 0, frame, true),
-                    )?;
-                }
-                _ => {}
-            },
+            Event::PreviewError { id, message } => {
+                self.receive_preview_error(window, id, &message)?;
+            }
             Event::InspectedPixel { request, sample } => {
                 self.receive_inspection(window, request, sample)?;
             }
@@ -655,6 +647,35 @@ impl Session {
             Event::Job => self.receive_worker(window, serialized, pixels)?,
         }
         Ok(true)
+    }
+
+    /// Mark a failed preview while leaving any newer selection in place.
+    /// # Errors
+    /// Returns an invalid workspace binding.
+    fn receive_preview_error(
+        &mut self,
+        window: &ComponentInstance,
+        id: u32,
+        message: &str,
+    ) -> UiResult {
+        match self.previews.failed(id) {
+            Some(Target::Selected) => {
+                window.set_property("source-preview-failed", true.into())?;
+                text(window, "error-message", message)?;
+            }
+            Some(Target::Inspect(file))
+                if self.inspect_file == Some(file)
+                    && value::<bool>(window, "inspecting-source")? =>
+            {
+                let frame = value(window, "inspect-frame")?;
+                window.set_property(
+                    "inspect-preview",
+                    photo(Image::default(), 0, 0, frame, true),
+                )?;
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// Route batch, editor, and foreground worker output.
@@ -1372,6 +1393,7 @@ impl Session {
             position,
             weight,
             transform,
+            projective_transform,
         }) = sample
         else {
             return self.clear_inspection(window);
@@ -1389,7 +1411,7 @@ impl Session {
                 position,
                 weight,
             },
-            Affine::from_matrix(transform)?,
+            Transform::restore(transform, projective_transform)?,
         )? {
             self.inspect_file = Some(file);
             self.preview(window, Target::Inspect(file), file)?;

@@ -26,6 +26,7 @@ fn coarse_recovery_returns_to_the_finest_supported_sampling_grid() -> Result<(),
             extent,
             canvas: extent,
             pixels: samples,
+            support: None,
         }
     };
     let (fit, measured_extent) = cubecl::future::block_on(recover_coarse(

@@ -12,6 +12,7 @@ use pancake::job::{
     Generation, JobControl, JobSnapshot, LivePreview, StackResult, run_browser_replay,
 };
 use pancake::preview::{AlignmentSample, Quality, Raster, viewport_size};
+use pancake::project::RenderReplay;
 use pancake::registration::Bounds;
 use pancake::result_export::{self, Artifact};
 use pancake::result_view::{DepthMap, Scene, Wiggle, scene_colors};
@@ -184,7 +185,7 @@ impl BrowserStacker {
         observe_state: Option<bool>,
         replay_json: Option<String>,
     ) -> Result<StackTask, JsValue> {
-        let replay: Option<pancake::project::RenderReplay> = replay_json
+        let replay: Option<RenderReplay> = replay_json
             .map(|json| serde_json::from_slice(&json.into_bytes()))
             .transpose()
             .map_err(js_error)?;
@@ -226,27 +227,14 @@ impl BrowserStacker {
                 let file = files
                     .get(index)
                     .ok_or("source frame index is out of range")?;
-                let name = file.name();
-                let bytes = read_encoded_file(file)
-                    .await
-                    .map_err(|detail| pancake::job::input_failure(&name, &detail))?;
-                if !settings.check_frames {
-                    let identity = pancake::retouch::fingerprint(&bytes);
-                    if let Some(replay) = &replay {
-                        replay.verify_source(index, identity, &name)?;
-                    }
-                    let previous = fingerprints
-                        .get_mut(index)
-                        .ok_or("Missing source identity.")?;
-                    if previous
-                        .replace(identity)
-                        .is_some_and(|before| before != identity)
-                    {
-                        return Err(format!("{name} changed during the render."));
-                    }
-                }
-                decode_bytes(&name, bytes)
-                    .map_err(|detail| pancake::job::input_failure(&name, &detail))
+                read_stack_file(
+                    file,
+                    index,
+                    settings.check_frames,
+                    &mut fingerprints,
+                    replay.as_ref(),
+                )
+                .await
             };
             let mut publish_preview = |preview| {
                 if let Some(notify) = &on_preview {
@@ -510,14 +498,18 @@ impl BrowserImage {
         let Some(sample) = self.result.source_at([x, y]) else {
             return "null".into();
         };
-        let Some(transform) = self.result.source_transform(sample.frame) else {
+        let Some(transform) = self.result.source_mapping(sample.frame) else {
             return "null".into();
         };
-        serde_json::json!({
+        let mut value = serde_json::json!({
             "frame": sample.frame, "position": sample.position, "weight": sample.weight,
-            "transform": transform.matrix(),
-        })
-        .to_string()
+            "transform": transform.linear_rows(),
+        });
+        if let (Some(rows), Some(fields)) = (transform.perspective_rows(), value.as_object_mut()) {
+            let _previous =
+                fields.insert("projective_transform".to_owned(), serde_json::json!(rows));
+        }
+        value.to_string()
     }
 
     /// Prepare transferable color and depth for the separate animation worker.
@@ -849,6 +841,42 @@ fn browser_preview(
 )]
 async fn read_file(file: &File) -> Result<RgbImage, String> {
     decode_bytes(&file.name(), read_encoded_file(file).await?)
+}
+
+/// Decode the same bytes recorded for a retained render and reject a changed original.
+/// # Errors
+/// Returns unreadable file data, a mismatched capture or a decoder failure.
+#[expect(
+    clippy::future_not_send,
+    reason = "The file and read promise stay on one Web Worker"
+)]
+async fn read_stack_file(
+    file: &File,
+    index: usize,
+    check_frames: bool,
+    fingerprints: &mut [Option<[u8; 32]>],
+    replay: Option<&RenderReplay>,
+) -> Result<RgbImage, String> {
+    let name = file.name();
+    let bytes = read_encoded_file(file)
+        .await
+        .map_err(|detail| pancake::job::input_failure(&name, &detail))?;
+    if !check_frames {
+        let identity = pancake::retouch::fingerprint(&bytes);
+        if let Some(replay) = replay {
+            replay.verify_source(index, identity, &name)?;
+        }
+        let previous = fingerprints
+            .get_mut(index)
+            .ok_or("Missing source identity.")?;
+        if previous
+            .replace(identity)
+            .is_some_and(|before| before != identity)
+        {
+            return Err(format!("{name} changed during the render."));
+        }
+    }
+    decode_bytes(&name, bytes).map_err(|detail| pancake::job::input_failure(&name, &detail))
 }
 
 /// Read a bounded encoded File into an owned Rust byte buffer.

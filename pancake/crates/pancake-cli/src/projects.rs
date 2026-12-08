@@ -425,19 +425,19 @@ fn run_queue(
         let output = directory.join(format!("{}-{}.tif", safe_stem(name), job.id));
         let outcome = if job.delivery.is_none() {
             prepare_job(batch, &job, &output, cpu).and_then(|(variant, needs_review, warnings)| {
-                print_warnings(diagnostics, &warnings)?;
                 if needs_review {
                     reviews = reviews.saturating_add(1);
                     batch.hold_for_review(job.id, variant)?;
                 }
-                Ok(needs_review)
+                Ok((needs_review, warnings))
             })
         } else {
-            Ok(false)
+            Ok((false, Vec::new()))
         };
         let outcome = match outcome {
-            Ok(held) => {
+            Ok((held, warnings)) => {
                 save_queue(path, batch)?;
+                print_warnings(diagnostics, &warnings)?;
                 if held {
                     Ok(format!("{} needs review", job.id))
                 } else {
@@ -638,4 +638,76 @@ fn line(out: &mut impl Write, bytes: &[u8]) -> Result<(), String> {
 /// Format one recoverable invocation failure.
 fn message(error: impl std::fmt::Display) -> String {
     error.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Write};
+
+    use pancake::{
+        config::{AlignmentMode, BitDepth, JobSettings},
+        image_io::{RgbImage, export},
+        project::{Batch, Phase, Project, Recipe, read_document},
+    };
+
+    use super::run_queue;
+
+    /// Use a broken diagnostic channel to interrupt a warned queue run.
+    struct BrokenDiagnostics;
+
+    impl Write for BrokenDiagnostics {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::from(io::ErrorKind::BrokenPipe))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A diagnostics failure must leave the exact sealed result awaiting approval.
+    /// # Errors
+    /// Returns a fixture, journal, or unexpected publication error.
+    #[test]
+    fn broken_diagnostics_preserve_pending_review() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let paths = ["near.png", "far.png"].map(|name| root.path().join(name));
+        let image = RgbImage::new(32, 24, [0.4, 0.3, 0.2].repeat(32 * 24))?;
+        for path in &paths {
+            export(path, &image, BitDepth::Eight, 95, &[])?;
+        }
+        let recipe = Recipe::new(
+            paths,
+            JobSettings {
+                alignment: AlignmentMode::Translation,
+                ..JobSettings::default()
+            },
+        );
+        let mut batch = Batch::default();
+        let tab = batch.open(Project::new("Bracket", recipe))?;
+        let id = batch.enqueue(tab)?;
+        let journal = root.path().join("queue.json");
+        let output = root.path().join("output");
+        let interrupted = run_queue(
+            &journal,
+            &mut batch,
+            &output,
+            true,
+            false,
+            &mut io::sink(),
+            &mut BrokenDiagnostics,
+        );
+        let restored = Batch::decode(&read_document(&journal)?)?;
+        let entry = restored.job(id)?;
+        if interrupted.is_ok()
+            || entry.phase != Phase::NeedsReview
+            || entry
+                .delivery
+                .as_ref()
+                .is_none_or(|file| file.path.exists() || !file.staged.is_file())
+        {
+            return Err("Interrupted diagnostics discarded the queued review hold.".into());
+        }
+        Ok(())
+    }
 }

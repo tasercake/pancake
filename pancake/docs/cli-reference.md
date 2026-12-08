@@ -113,9 +113,9 @@ Alignment:
           Align inputs with a translation model unless a model is supplied
 
       --alignment-mode <MODE>
-          Select off, translation, euclidean, similarity, affine, or breathing
+          Select the registration model
 
-          [possible values: off, translation, euclidean, similarity, affine, breathing]
+          [possible values: off, translation, euclidean, similarity, affine, breathing, perspective, auto]
 
       --alignment-ref <FRAME>
           Reference frame: first, middle, previous, auto or a one-based frame number.

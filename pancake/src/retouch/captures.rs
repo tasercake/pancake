@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::registration::{Affine, Bounds};
+use crate::registration::{Bounds, Resampling, Sampling, Transform};
 
 use super::{Donor, MAX_ASSETS, check_label, rect_from};
 
@@ -20,8 +20,27 @@ pub struct OriginalCapture {
     pub fingerprint: Option<[u8; 32]>,
     /// Reference-to-original map, before any repair-specific offset.
     pub transform: [[f32; 3]; 2],
+    /// Additional homogeneous row when the applied geometry used perspective.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projective_transform: Option<[[f32; 3]; 3]>,
+    /// Sampler used when the original covered the stack canvas.
+    #[serde(default, skip_serializing_if = "Resampling::is_bilinear")]
+    pub sampling: Resampling,
     /// Decoded project asset, when already available for painting.
     pub embedded: Option<Donor>,
+}
+
+impl OriginalCapture {
+    /// Restore linked donor samples with their exact recorded geometry and filter.
+    /// # Errors
+    /// Returns invalid capture geometry.
+    pub fn source_sampling(&self) -> Result<Sampling, String> {
+        Ok((
+            Transform::restore(self.transform, self.projective_transform)?,
+            self.sampling,
+        )
+            .into())
+    }
 }
 
 /// Capture order and normalization recipe of a project's automatic result.
@@ -37,6 +56,22 @@ pub struct CaptureCatalog {
 }
 
 impl CaptureCatalog {
+    /// Whether this linked capture used a separate unregistered resize.
+    /// # Errors
+    /// Returns invalid saved geometry.
+    pub fn resizes_original(
+        &self,
+        original: &OriginalCapture,
+        size: [usize; 2],
+    ) -> Result<bool, String> {
+        let canvas = self.canvas_bounds()?;
+        let [[a, _, _], [_, d, _]] = original.transform;
+        let historical_stretch = original.sampling.is_bilinear() && (a - d).abs() > f32::EPSILON;
+        Ok(self.resize_unregistered
+            && size != [canvas.width(), canvas.height()]
+            && (canvas.matches_aspect(size) || historical_stretch))
+    }
+
     /// Validate a reselected file before decoding it as a registered capture.
     ///
     /// # Errors
@@ -123,7 +158,11 @@ impl CaptureCatalog {
             if original.embedded.is_some_and(|id| id == 0 || id >= assets) {
                 return Err("The original capture references a missing donor.".into());
             }
-            let _inverse = Affine::from_matrix(original.transform)?.inverse()?;
+            let _inverse = original
+                .source_sampling()?
+                .transform
+                .validate_canvas(canvas)?
+                .inverse()?;
         }
         Ok(())
     }

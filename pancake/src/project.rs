@@ -9,7 +9,7 @@ use crate::config::{
     AlignmentReference, JobConfig, JobSettings, MAX_INPUT_COUNT, order_source_paths,
 };
 use crate::job::{StackResult, StackReview};
-use crate::registration::{Affine, Bounds};
+use crate::registration::Bounds;
 
 mod batch;
 #[cfg(not(target_family = "wasm"))]
@@ -187,7 +187,7 @@ impl Geometry {
     /// Returns an inconsistent registration grid or invalid affine map.
     pub(crate) fn validate(&self, frame_count: usize) -> Result<(), String> {
         let [width, height] = self.review.canvas;
-        let _canvas = Bounds::new(0, 0, width, height)?;
+        let canvas = Bounds::new(0, 0, width, height)?;
         for [x, y, w, h] in std::iter::once(self.crop).chain(self.review.crop) {
             let _crop = Bounds::new(x, y, w, h)?;
             if x.saturating_add(w) > width || y.saturating_add(h) > height {
@@ -203,7 +203,7 @@ impl Geometry {
             return Err("The project render has the wrong number of registered originals.".into());
         }
         for frame in &self.review.frames {
-            let _inverse = Affine::from_matrix(frame.transform)?.inverse()?;
+            let _inverse = frame.source_mapping()?.validate_canvas(canvas)?.inverse()?;
         }
         Ok(())
     }

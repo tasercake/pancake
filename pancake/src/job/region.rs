@@ -6,12 +6,15 @@ use std::str::FromStr;
 use crate::config::{JobSettings, MAX_INPUT_COUNT, Method};
 use crate::fusion::{ParfaitAccumulator, automatic_parameters};
 use crate::image_io::{Original, RgbImage};
-use crate::registration::{Affine, Bounds, Coverage, Frame, warp_async};
+use crate::registration::{Bounds, Coverage, Frame, Resampling, Transform, warp_with_sampling};
 use crate::runtime::SelectedRuntime;
 
 use super::registration::Alignment;
 use super::stream::{Frames, copy_crop};
 use super::{Activity, JobControl, JobError, Stage, settle};
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests;
 
 /// Cap requested 1:1 proof data independently of full-frame admission.
 const MAX_PIXELS: usize = 1_048_576;
@@ -148,6 +151,8 @@ struct Plan {
     kernel: u32,
     /// Effective registration reduction factor derived from the full source.
     factor: u32,
+    /// Reconstruction rule used by the full stack for registered frames.
+    sampling: Resampling,
     /// Budget reserved for source normalization and the single frame warp.
     registration_bytes: usize,
     /// Budget reserved for regional Parfait working planes.
@@ -192,10 +197,36 @@ impl Plan {
             context,
             kernel,
             factor,
+            sampling: request.settings.alignment_resampling,
             registration_bytes,
             fusion_bytes,
         })
     }
+}
+
+/// Qualify a native device against the proof's own working set and caller ceiling.
+/// # Errors
+/// Returns invalid geometry or insufficient space for the source and focus stencil.
+#[cfg(not(target_family = "wasm"))]
+fn native_budget(request: Request<'_>, first: &RgbImage) -> Result<usize, String> {
+    let plan = Plan::new(request, first)?;
+    let regional_fusion = request
+        .working_bytes
+        .saturating_sub(plan.registration_bytes);
+    let regional_rgb = plan
+        .context
+        .width()
+        .saturating_mul(plan.context.height())
+        .saturating_mul(size_of::<[f32; 3]>());
+    // Cover a retained first frame, a fresh decode and upload, and the worst
+    // staging layout for one warp while sharing room for reference proxies.
+    let registration = size_of_val(first.samples())
+        .saturating_mul(3)
+        .saturating_add(regional_rgb.saturating_mul(5))
+        .saturating_add(32 * 1024 * 1024);
+    Ok(request
+        .working_bytes
+        .min(regional_fusion.saturating_add(registration)))
 }
 
 /// Display one source-resolution Parfait region while streaming the original frames.
@@ -257,18 +288,18 @@ pub fn render_files(
     };
     let first = source(0)?;
     let dimensions = [first.width(), first.height()];
-    let runtime = super::choose_runtime(
-        config.settings(),
-        options,
-        options.working_bytes,
-        dimensions,
-    )?;
-    let mut first = Some(first);
     let request = Request {
         settings: config.settings(),
         region,
         frames: config.inputs().len(),
         working_bytes: options.working_bytes,
+    };
+    let working_bytes = native_budget(request, &first)?;
+    let runtime = super::choose_runtime(config.settings(), options, working_bytes, dimensions)?;
+    let mut first = Some(first);
+    let request = Request {
+        working_bytes,
+        ..request
     };
     cubecl::future::block_on(render(request, &runtime, control, async |index| {
         if index == 0
@@ -353,7 +384,7 @@ async fn render_frames(
         accumulator
             .add_normalized_frame(Cow::Owned(pixels), None, &coverage, false)
             .await?;
-        control.complete_checked_frame(alignment.frame_needs_attention(index))?;
+        control.complete_checked_frame(alignment.frame_finding(index))?;
     }
     control.checkpoint_async(Stage::Finalize).await?;
     let (pixels, _) = accumulator.finish_async().await?;
@@ -376,14 +407,22 @@ async fn render_frames(
 async fn sample_region(
     device: &cubecl::Device,
     image: &RgbImage,
-    map: Affine,
+    map: Transform,
     plan: &Plan,
 ) -> Result<Vec<f32>, String> {
-    if map == Affine::IDENTITY {
+    if map == Transform::IDENTITY {
         return copy_crop(image, plan.canvas, plan.context).map(RgbImage::into_samples);
     }
     let frame = Frame::new(image.width(), image.height(), image.samples())?;
-    warp_async(device, frame, map, plan.context, plan.registration_bytes).await
+    warp_with_sampling(
+        device,
+        frame,
+        map,
+        plan.context,
+        plan.registration_bytes,
+        plan.sampling,
+    )
+    .await
 }
 
 /// Preserve the diagnostic through the proof's platform-neutral boundary.

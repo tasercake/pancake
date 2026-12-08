@@ -417,15 +417,13 @@ fn relink(document: &mut Document, index: usize, path: &Path) -> Result<(), Stri
     let Some(mut image) = image else {
         return Ok(());
     };
-    let mut transform = Affine::from_matrix(original.transform)?;
+    let mut transform = original.source_sampling()?;
     let canvas = catalog.canvas_bounds()?;
-    if catalog.resize_unregistered
-        && [image.width(), image.height()] != [canvas.width(), canvas.height()]
-    {
+    if catalog.resizes_original(original, [image.width(), image.height()])? {
         let budget = pancake::DEFAULT_WORKING_BUDGET_BYTES;
         let runtime = pancake::runtime::select_runtime(DevicePreference::Cpu, None, budget, None)?;
         image = pancake::retouch::resize_original_native(runtime.device(), image, canvas, budget)?;
-        transform = Affine::IDENTITY;
+        transform = Affine::IDENTITY.into();
     }
     let donor = document.add_donor(&original.name, Arc::new(image), transform)?;
     catalog
@@ -494,7 +492,10 @@ pub(super) fn summary(document: &Document) -> Value {
         "undo": document.can_undo(), "redo": document.can_redo(), "versions": document.versions(),
         "donors": document.donors().collect::<Vec<_>>(), "layers": layers,
         "captures": document.capture_catalog().map(|catalog| catalog.originals.iter().map(|capture|
-            json!({ "name": capture.name, "donor": capture.embedded, "transform": capture.transform })
+            json!({
+                "name": capture.name, "donor": capture.embedded, "transform": capture.transform,
+                "projective_transform": capture.projective_transform, "sampling": capture.sampling,
+            })
         ).collect::<Vec<_>>()),
     })
 }

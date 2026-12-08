@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::image_io::RgbImage;
-use crate::registration::Affine;
+use crate::registration::{Resampling, Transform};
 
 use super::{
     Document, Encoding, Layer, MAX_ASSET_BYTES, MAX_ASSETS, MAX_HISTORY_BYTES, MAX_REVISIONS, Mask,
@@ -76,6 +76,12 @@ struct AssetRecord {
     size: [usize; 2],
     /// First-frame reference coordinate transform.
     transform: [[f32; 3]; 2],
+    /// Additional homogeneous row for a perspective-aligned donor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    projective: Option<[[f32; 3]; 3]>,
+    /// Reproduce the saved donor's original reconstruction.
+    #[serde(default, skip_serializing_if = "Resampling::is_bilinear")]
+    sampling: Resampling,
     /// Working RGB encoding.
     encoding: Encoding,
     /// Bytes of embedded ICC data preceding the raster.
@@ -330,16 +336,17 @@ impl Document {
             return Err("The base must be resident while editing.".into());
         };
         let mut document = Self::with_encoding(image, crop, base.encoding)?;
-        if document.asset(0)?.map.matrix() != base.transform {
+        if document.asset(0)?.map != Transform::restore(base.transform, base.projective)? {
             return Err("Project original placement differs from its crop.".into());
         }
         for (index, record) in assets {
             let data = read(index, &record)?;
-            let map = Affine::from_matrix(record.transform)?;
+            let map = Transform::restore(record.transform, record.projective)?;
             let _id = document.add_asset(super::Asset {
                 name: record.name,
                 data,
                 map,
+                sampling: record.sampling,
                 encoding: record.encoding,
             })?;
         }
@@ -474,7 +481,9 @@ impl Document {
                 .map(|asset| AssetRecord {
                     name: asset.name.clone(),
                     size: asset.data.size(),
-                    transform: asset.map.matrix(),
+                    transform: asset.map.linear_rows(),
+                    projective: asset.map.perspective_rows(),
+                    sampling: asset.sampling,
                     encoding: asset.encoding,
                     profile_bytes: asset.data.profile().map_or(0, <[u8]>::len),
                     metadata: match &asset.data {
@@ -543,7 +552,9 @@ fn validate_manifest(manifest: &Manifest, backed: bool) -> Result<(), String> {
     let mut storage = 0_u64;
     for asset in &manifest.assets {
         check_label(&asset.name)?;
-        let _inverse = Affine::from_matrix(asset.transform)?.inverse()?;
+        let _inverse = Transform::restore(asset.transform, asset.projective)?
+            .validate_canvas(crop)?
+            .inverse()?;
         let [width, height] = asset.size;
         let _pixels = crate::image_io::checked_pixel_count(width, height)
             .map_err(|error| format!("Unsupported retouch donor dimensions. {error}"))?;

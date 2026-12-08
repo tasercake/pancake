@@ -309,14 +309,9 @@ impl Project {
             .get(index)
             .ok_or("Original frame is unavailable.")?;
         let map = stack
-            .source_transform(index)
+            .source_sampling(index)
             .ok_or("Original registration is unavailable.")?;
-        let expected = self
-            .editor
-            .document()
-            .capture_catalog()
-            .and_then(|c| c.originals.get(index))
-            .and_then(|f| f.fingerprint);
+        let expected = self.expected_fingerprint(stack, index);
         let name = path
             .file_name()
             .unwrap_or(path.as_os_str())
@@ -331,7 +326,7 @@ impl Project {
             let runtime = select_runtime(DevicePreference::Cpu, None, COMPUTE_BYTES, None)?;
             let resized =
                 resize_original_native(runtime.device(), image, stack.canvas(), COMPUTE_BYTES)?;
-            (resized, Affine::IDENTITY)
+            (resized, Affine::IDENTITY.into())
         } else {
             (image, map)
         };
@@ -345,6 +340,21 @@ impl Project {
         let _prior = self.linked.insert(index, source);
         let _old = self.fingerprints.insert(index, digest);
         Ok(source)
+    }
+
+    /// Resolve the identity from the finished stack, saved workfile or verified donor.
+    fn expected_fingerprint(&self, stack: &StackResult, index: usize) -> Option<[u8; 32]> {
+        stack
+            .provenance()
+            .and_then(|provenance| provenance.sources.get(index).copied())
+            .or_else(|| {
+                self.editor
+                    .document()
+                    .capture_catalog()
+                    .and_then(|catalog| catalog.originals.get(index))
+                    .and_then(|capture| capture.fingerprint)
+            })
+            .or_else(|| self.fingerprints.get(&index).copied())
     }
 
     /// Collect original links and optionally materialize every registered donor.
@@ -377,7 +387,6 @@ impl Project {
             }
         }
         let canvas = stack.canvas();
-        let previous = self.editor.document().capture_catalog();
         let originals = stack
             .sources()
             .iter()
@@ -388,24 +397,18 @@ impl Project {
                     .unwrap_or(path.as_os_str())
                     .to_string_lossy()
                     .into_owned();
-                let transform = stack
-                    .source_transform(index)
-                    .ok_or("Original registration is unavailable.")?
-                    .matrix();
+                let sample = stack
+                    .source_sampling(index)
+                    .ok_or("Original registration is unavailable.")?;
                 let fingerprint = self
-                    .fingerprints
-                    .get(&index)
-                    .copied()
-                    .or_else(|| {
-                        previous
-                            .and_then(|catalog| catalog.originals.get(index))
-                            .and_then(|capture| capture.fingerprint)
-                    })
+                    .expected_fingerprint(&stack, index)
                     .or_else(|| fingerprint_file(path).ok());
                 Ok::<_, String>(OriginalCapture {
                     name,
                     fingerprint,
-                    transform,
+                    transform: sample.transform.linear_rows(),
+                    projective_transform: sample.transform.perspective_rows(),
+                    sampling: sample.filter,
                     embedded: self.linked.get(&index).copied(),
                 })
             })
@@ -431,17 +434,16 @@ impl Project {
         let (capture, image) = catalog.open_original(index, path)?;
         if let Some(image) = image {
             let canvas = catalog.canvas_bounds()?;
-            let (image, transform) = if catalog.resize_unregistered
-                && [image.width(), image.height()] != [canvas.width(), canvas.height()]
-            {
-                let runtime = select_runtime(DevicePreference::Cpu, None, COMPUTE_BYTES, None)?;
-                (
-                    resize_original_native(runtime.device(), image, canvas, COMPUTE_BYTES)?,
-                    Affine::IDENTITY,
-                )
-            } else {
-                (image, Affine::from_matrix(capture.transform)?)
-            };
+            let (image, transform) =
+                if catalog.resizes_original(capture, [image.width(), image.height()])? {
+                    let runtime = select_runtime(DevicePreference::Cpu, None, COMPUTE_BYTES, None)?;
+                    (
+                        resize_original_native(runtime.device(), image, canvas, COMPUTE_BYTES)?,
+                        Affine::IDENTITY.into(),
+                    )
+                } else {
+                    (image, capture.source_sampling()?)
+                };
             let encoding = Encoding::for_image(&image);
             let id =
                 self.editor
@@ -1522,7 +1524,60 @@ fn method(index: f32) -> Result<Method, Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BTreeSet, PathBuf, ProjectCopies};
+    use std::sync::Arc;
+
+    use pancake::config::{AlignmentMode, BitDepth, DevicePreference, JobConfig, JobSettings};
+    use pancake::image_io::{RgbImage, export};
+    use pancake::job::{Options, run};
+    use pancake::retouch::{Document, fingerprint_file};
+
+    use super::{BTreeSet, PathBuf, Project, ProjectCopies};
+
+    /// A changed file cannot become a donor or replace the recorded capture identity.
+    /// # Errors
+    /// Returns an image, stack, project, or source identity error.
+    #[test]
+    fn retouch_keeps_completed_capture_identity() -> Result<(), String> {
+        let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let near = folder.path().join("near.png");
+        let far = folder.path().join("far.png");
+        let dark = RgbImage::new(16, 16, vec![0.0; 768])?;
+        let bright = RgbImage::new(16, 16, vec![1.0; 768])?;
+        export(&near, &dark, BitDepth::Eight, 95, &[])?;
+        export(&far, &bright, BitDepth::Eight, 95, &[])?;
+        let identity = fingerprint_file(&near)?;
+        let config = JobConfig::ordered(
+            &[near.clone(), far],
+            None,
+            JobSettings {
+                alignment: AlignmentMode::Off,
+                device: DevicePreference::Cpu,
+                ..JobSettings::default()
+            },
+        )?
+        .with_recorded_provenance();
+        let stack = run(config, &Options::default(), |_| {}).map_err(|error| error.to_string())?;
+        let mut project = Project::new(Document::from_stack(&stack)?, Some(Arc::new(stack)));
+
+        export(&near, &bright, BitDepth::Eight, 95, &[])?;
+        if !matches!(project.frame(0), Err(detail) if detail.contains("differs from the recorded"))
+        {
+            return Err("Retouch admitted a capture whose bytes changed after stacking.".into());
+        }
+        project.save_captures(false)?;
+        let saved = project
+            .editor
+            .document()
+            .capture_catalog()
+            .and_then(|catalog| catalog.originals.first())
+            .and_then(|capture| capture.fingerprint);
+        if saved != Some(identity) {
+            return Err("The new workfile recorded a replacement for the original capture.".into());
+        }
+        export(&near, &dark, BitDepth::Eight, 95, &[])?;
+        let _donor = project.frame(0)?;
+        Ok(())
+    }
 
     /// Replacing a project raises the leave guard when its last exact copy disappears.
     /// # Errors

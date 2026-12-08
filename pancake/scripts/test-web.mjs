@@ -1615,6 +1615,10 @@ test("Completed stacks keep actionable alignment warnings with the affected resu
         (async () => {
             await loadSamples();
             const id = await stack();
+            reply({ type: "job-state", id, snapshot: { status: "Blending frame 2 of 2", completed: 2, total: 2,
+                frame: 1, frame_warnings: 1, frame_finding: "Frame 2 · Too little common detail" } });
+            await until(() => control("stack.frame_warnings")?.textContent === "1 frame needs review"
+                && control("stack.frame_finding")?.textContent === "Frame 2 · Too little common detail");
             reply({ type: "result", id, ...await samplePixels(), geometry,
                 review: { canvas: [192, 128], crop: [0, 0, 192, 128], frames: [
                     { size: [192, 128], status: "reference", confidence: 0, transform: [[1, 0, 0], [0, 1, 0]], error: null },
@@ -1654,12 +1658,26 @@ test("Completed stacks keep actionable alignment warnings with the affected resu
         || opened[1].some(([target, name]) => target === "source" && name === expectedName), JSON.stringify(opened));
     await evaluate('activate("result.0").then(() => until(() => control("alignment.warning")))');
     await evaluate(`
-        stack().then(id => {
-            if (last("stack").files.length !== 2) throw new Error("Showing the warning source changed stack membership.");
-            return complete(id);
-        })
+        (async () => {
+            const original = last("stack");
+            await activate("advanced");
+            await activate("autocrop");
+            await activate("alignment.warning");
+            await activate("alignment.retry");
+            await until(() => last("stack").id !== original.id).catch(error => {
+                throw new Error("Retry did not submit a new generation. " + error.message + " "
+                    + JSON.stringify(requests.slice(-6).map(({ type, id }) => [type, id])));
+            });
+            const retry = last("stack");
+            if (JSON.stringify(retry.sourceIds) !== JSON.stringify(original.sourceIds)
+                || JSON.stringify(retry.settings) !== JSON.stringify(original.settings)) {
+                throw new Error("Retry did not use the original bracket and settings.");
+            }
+            await complete(retry.id);
+        })()
     `);
     await evaluate('until(() => !control("alignment.warning"))');
+    await evaluate('activate("advanced")');
     await evaluate('activate("result.0").then(() => until(() => control("alignment.warning")))');
     assert.deepEqual(failures, []);
 });
@@ -1803,6 +1821,7 @@ test("Advanced alignment controls reach the shared stack request", { timeout: 40
     `);
     assert.equal(settings.alignment, "translation");
     assert.equal(settings.alignment_reference, "previous");
+    assert.equal(settings.alignment_resampling, "cubic");
     assert.equal(settings.max_precision, true);
     assert.equal(settings.auto_crop, true);
     assert.deepEqual(failures, []);
@@ -1900,11 +1919,12 @@ test("the browser engine keeps a failed frame and aligns peripheral detail after
                 const files = await Promise.all([
                     frame("reference.png", 0, 0, true),
                     frame("flat.png", 0, 0, false),
-                    frame("shifted.png", 7, -4, true),
+                    frame("shifted.png", 7.25, -4.5, true),
                 ]);
                 const result = wait("result");
                 worker.postMessage({ type: "stack", id: 1, files, settings: {
                     method: "parfait", alignment: "translation", alignment_reference: "previous",
+                    alignment_resampling: "cubic",
                 } });
                 const completed = await result;
                 return completed.review.frames;
@@ -1918,7 +1938,59 @@ test("the browser engine keeps a failed frame and aligns peripheral detail after
     assert.equal(outcomes[1].reference, 0);
     assert.equal(outcomes[2].reference, 0);
     const [[, , x], [, , y]] = outcomes[2].transform;
-    assert.ok(Math.abs(x - 7) <= 0.2 && Math.abs(y + 4) <= 0.2, JSON.stringify(outcomes[2]));
+    assert.ok(Math.abs(x - 7.25) <= 0.3 && Math.abs(y + 4.5) <= 0.3, JSON.stringify(outcomes[2]));
+});
+
+test("software WebGPU suppresses stripe aliases during aligned reduction", { timeout: 45_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, undefined, softwareWebGpu);
+    const [legacy, cubic] = await evaluate(`
+        (async () => {
+            const worker = new Worker("./worker.js", { type: "module" });
+            const wait = type => new Promise((resolve, reject) => {
+                worker.onmessage = ({ data }) => {
+                    if (data.type === type) resolve(data);
+                    if (data.type.endsWith("-error") || data.type === "unavailable") reject(new Error(data.message));
+                };
+                worker.onerror = ({ message }) => reject(new Error(message));
+            });
+            const image = async (width, height, name, stripes) => {
+                const canvas = new OffscreenCanvas(width, height);
+                const ctx = canvas.getContext("2d");
+                ctx.fillStyle = stripes ? "#000" : "#bcbcbc";
+                ctx.fillRect(0, 0, width, height);
+                if (stripes) {
+                    ctx.fillStyle = "#fff";
+                    for (let x = 0; x < width; x += 2) ctx.fillRect(x, 0, 1, height);
+                }
+                return new File([await canvas.convertToBlob()], name, { type: "image/png" });
+            };
+            try {
+                await wait("ready");
+                worker.postMessage({ type: "preview-viewport", viewport: [32, 24] });
+                const files = await Promise.all([
+                    image(32, 24, "neutral.png", false), image(96, 72, "stripes.png", true),
+                ]);
+                const rows = [];
+                for (const [id, resampling] of [[1, "bilinear"], [2, "cubic"]]) {
+                    const result = wait("result");
+                    worker.postMessage({ type: "stack", files, id, settings: {
+                        method: "parfait", alignment: "translation", alignment_resampling: resampling,
+                    } });
+                    const completed = await result;
+                    if (completed.previewWidth !== 32 || completed.previewHeight !== 24) {
+                        throw new Error("Wrong canvas for the stripe fixture: "
+                            + [completed.previewWidth, completed.previewHeight]);
+                    }
+                    rows.push(Array.from({ length: 12 }, (_, i) => completed.bytes[(12 * 32 + 10 + i) * 4]));
+                }
+                return rows;
+            } finally {
+                worker.terminate();
+            }
+        })()
+    `);
+    assert.ok(Math.max(...legacy) - Math.min(...legacy) > 20, JSON.stringify(legacy));
+    assert.ok(cubic.every(value => value >= 125 && value <= 130), JSON.stringify(cubic));
 });
 
 test("software WebGPU preserves sole coverage across focus slabs and exposure batches", { timeout: 50_000 }, async (t) => {
@@ -2089,9 +2161,10 @@ test("a stack recipe restores processing order and keeps frame identities", { ti
     await writeFile(recipe, JSON.stringify({
         version: 1,
         inputs: ["focus-near.png", "focus-far.png"],
-        settings: { alignment: "translation", alignment_reference: "2", kernel_size: 5 },
+        settings: { alignment: "translation", alignment_reference: "2", kernel_size: 5, max_precision: true },
     }));
     await evaluate('loadSamples()');
+    await evaluate('until(() => frameNamed("focus-near.png"))');
     const near = await evaluate('frameNamed("focus-near.png").dataset.slintId');
     await page("Page.setInterceptFileChooserDialog", { enabled: true });
     await evaluate('activateFile("recipe.open")');
@@ -2103,6 +2176,8 @@ test("a stack recipe restores processing order and keeps frame identities", { ti
     await evaluate("stack()");
     assert.deepEqual(await evaluate('last("stack").files.map(file => file.name)'), ["focus-near.png", "focus-far.png"]);
     assert.equal(await evaluate('last("stack").settings.alignment_reference'), "2");
+    assert.equal(await evaluate('last("stack").settings.alignment_resampling'), "bilinear");
+    assert.equal(await evaluate('last("stack").settings.max_precision'), true);
     assert.equal(await evaluate('last("stack").settings.kernel_size'), 5);
     assert.deepEqual(failures, []);
 });
@@ -3148,6 +3223,48 @@ test("browser hover keeps the confirmed raster until the next detailed preview a
     await evaluate(`renderOriginal(last("preview")).then(() =>
         until(() => control("viewer.live-caption")?.textContent === "Hover preview · frame-c.png"))`);
     assert.deepEqual(failures, []);
+});
+
+test("Retouch rejects changed files before their first admission", { timeout: 45_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, undefined, softwareWebGpu);
+    const actual = await evaluate(`
+        (async () => {
+            const { default: init, BrowserStacker } = await import("./engine.js");
+            await init();
+            const frame = async (name, color) => {
+                const canvas = new OffscreenCanvas(32, 32);
+                const context = canvas.getContext("2d");
+                context.fillStyle = color;
+                context.fillRect(0, 0, canvas.width, canvas.height);
+                return new File([await canvas.convertToBlob()], name);
+            };
+            const near = await frame("near.png", "black");
+            const far = await frame("far.png", "white");
+            const newNear = new File([far], near.name);
+            const stacker = await BrowserStacker.open();
+            const task = stacker.start([near, far], JSON.stringify({ method: "parfait" }), () => {});
+            const image = await task.done;
+            const editor = image.retouch();
+            try {
+                const recorded = JSON.parse(image.provenance()).sources[0];
+                const known = Array.from(editor.known_fingerprint(0));
+                let refused = false;
+                try {
+                    await editor.admit_frame(image, stacker, 0, newNear);
+                } catch (error) {
+                    refused = String(error).includes("differs");
+                }
+                const donor = await editor.admit_frame(image, stacker, 0, near);
+                return [known.length === 32 && known.every((value, i) => value === recorded[i]), refused, donor];
+            } finally {
+                editor.free();
+                image.free();
+                task.free();
+                stacker.free();
+            }
+        })()
+    `);
+    assert.deepEqual(actual, [true, true, 1]);
 });
 
 test("the Retouch worker paints, undoes, saves and reopens the same revision", { timeout: 90_000 }, async (t) => {

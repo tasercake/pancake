@@ -13,7 +13,7 @@ use crate::fusion::{
     FocusTracking, ParfaitAccumulator, automatic_parameters, sharpness_async, slab_ranges,
 };
 use crate::image_io::{Original, RgbImage};
-use crate::registration::{Bounds, Coverage, ResidentRgb, overlap_crop};
+use crate::registration::{Bounds, Coverage, ResidentRgb, mapped_crop};
 use crate::result_view::{DepthEstimator, DepthMap};
 use crate::runtime::SelectedRuntime;
 
@@ -150,6 +150,8 @@ struct Plan {
     accumulator_bytes: usize,
     /// Budget for source normalization and registration staging.
     registration_bytes: usize,
+    /// Allow one warped original to survive the next overlapping slab.
+    reuse_warp: bool,
     /// Full logical budget after active accumulators have been released.
     working_bytes: usize,
     /// Attribution collected while blending originals, within a slab or directly.
@@ -205,6 +207,16 @@ impl Plan {
         // device mask alive while its pixels move into the accumulator.
         let registration_bytes =
             registration_share.saturating_sub(Coverage::working_bytes(canvas).saturating_mul(3));
+        let replay_bytes = width
+            .saturating_mul(height)
+            .saturating_mul(size_of::<[f32; 3]>());
+        let reuse_warp =
+            slab_overlap != 0 && slabs.len() > 1 && replay_bytes <= registration_bytes / 8;
+        let registration_bytes = if reuse_warp {
+            registration_bytes.saturating_sub(replay_bytes)
+        } else {
+            registration_bytes
+        };
         let fusion_bytes = bytes.saturating_sub(registration_share);
         let mut accumulator_bytes = if slabs.len() > 1 {
             fusion_bytes.checked_div(2).ok_or("invalid slab budget")?
@@ -239,6 +251,7 @@ impl Plan {
             scale_factor,
             accumulator_bytes,
             registration_bytes,
+            reuse_warp,
             working_bytes: bytes,
             tracking,
         })
@@ -305,7 +318,7 @@ impl Accumulator {
     )]
     async fn add_frame(
         &mut self,
-        samples: Vec<f32>,
+        samples: Cow<'_, [f32]>,
         resident: Option<ResidentRgb>,
         coverage: &Coverage,
         capture_weights: bool,
@@ -313,7 +326,7 @@ impl Accumulator {
         match self {
             Self::Parfait(accumulator) => {
                 accumulator
-                    .add_normalized_frame(Cow::Owned(samples), resident, coverage, capture_weights)
+                    .add_normalized_frame(samples, resident, coverage, capture_weights)
                     .await
             }
             Self::Exposure(accumulator) => {
@@ -376,6 +389,8 @@ struct Originals<'a, Load> {
     first: Option<RgbImage>,
     /// Registration proxies and compact transform evidence.
     alignment: Alignment,
+    /// Most recent reusable registered frame and its position in the frozen bracket.
+    warped: Option<(usize, Vec<f32>)>,
     /// Optional result depth accumulated alongside RGB.
     depth: Option<DepthEstimator>,
     /// Bounded advisory evidence accumulated alongside the actual blend.
@@ -484,6 +499,8 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
         mut weights: Option<&mut SlabWeights>,
         updates: &mut Updates<'_, impl FnMut(JobSnapshot)>,
     ) -> Result<(), JobError> {
+        let next_warp = (self.plan.reuse_warp && range.end < self.frames.count)
+            .then_some(range.end.saturating_sub(1));
         for index in range {
             self.control
                 .checkpoint_at_async(
@@ -494,21 +511,38 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
                     }),
                 )
                 .await?;
-            let image = if let Some(first) = self.first.take() {
-                Original::Rgb(first)
-            } else {
-                (self.frames.load)(index).await?
-            };
-            self.grayscale_array &= image.is_grayscale_array();
             let capture = weights
                 .as_ref()
                 .is_some_and(|weights| weights.is_shared(index));
-            let image = self
-                .color
-                .normalize(image)
-                .map_err(|error| format!("Frame {}: {error}", index.saturating_add(1)))?;
-            self.blend_source(index, image, accumulator, capture)
-                .await?;
+            if self
+                .warped
+                .as_ref()
+                .is_some_and(|(frame, _)| *frame == index)
+            {
+                let (_, pixels) = self
+                    .warped
+                    .take()
+                    .ok_or("The reusable registered frame is unavailable.")?;
+                let coverage = self.alignment.coverage_for_frame(index)?;
+                self.control.checkpoint_async(Stage::Fuse).await?;
+                // Quality and depth already observed these pixels during the original warp.
+                accumulator
+                    .add_frame(Cow::Owned(pixels), None, &coverage, capture)
+                    .await?;
+            } else {
+                let image = if let Some(first) = self.first.take() {
+                    Original::Rgb(first)
+                } else {
+                    (self.frames.load)(index).await?
+                };
+                self.grayscale_array &= image.is_grayscale_array();
+                let image = self
+                    .color
+                    .normalize(image)
+                    .map_err(|error| format!("Frame {}: {error}", index.saturating_add(1)))?;
+                self.blend_source(index, image, accumulator, capture, next_warp == Some(index))
+                    .await?;
+            }
             if let Some(weights) = &mut weights
                 && capture
             {
@@ -516,7 +550,7 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
             }
             if index == self.control.snapshot()?.completed {
                 self.control
-                    .complete_checked_frame(self.alignment.frame_needs_attention(index))?;
+                    .complete_checked_frame(self.alignment.frame_finding(index))?;
                 let snapshot = self.control.snapshot()?;
                 (updates.progress)(snapshot);
                 if slab.is_none() {
@@ -547,6 +581,7 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
         image: Original,
         accumulator: &mut Accumulator,
         capture_weights: bool,
+        reuse: bool,
     ) -> Result<(), JobError> {
         let image = match image {
             Original::Packed(frame) => {
@@ -590,9 +625,16 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
         if let Some(estimate) = &mut self.depth {
             estimate.add_frame(index, &pixels, &coverage)?;
         }
-        accumulator
-            .add_frame(pixels, resident, &coverage, capture_weights)
-            .await?;
+        if reuse && self.alignment.resampled(index) {
+            accumulator
+                .add_frame(Cow::Borrowed(&pixels), resident, &coverage, capture_weights)
+                .await?;
+            self.warped = Some((index, pixels));
+        } else {
+            accumulator
+                .add_frame(Cow::Owned(pixels), resident, &coverage, capture_weights)
+                .await?;
+        }
         Ok(())
     }
 }
@@ -687,7 +729,7 @@ impl SlabMerge {
         let (rgb, _) = slab.finish().await?;
         control.checkpoint_async(Stage::Fuse).await?;
         self.accumulator
-            .add_frame(rgb, None, coverage, self.inspection.is_some())
+            .add_frame(Cow::Owned(rgb), None, coverage, self.inspection.is_some())
             .await?;
         if let Some(inspection) = &mut self.inspection {
             let (slab_weights, winners, totals) =
@@ -776,6 +818,7 @@ pub(super) async fn process(
         color: crate::color::WorkingColor::new(&first)?,
         first: Some(first),
         alignment,
+        warped: None,
         depth,
         retain_input,
         grayscale_array: true,
@@ -870,14 +913,16 @@ async fn preflight(
         alignment
             .check(device, index, image.clone(), budget, control)
             .await?;
+        let map = alignment.last_transform();
+        let sampling = map.map(|map| (map, review_settings.alignment_resampling).into());
         quality.preflight(
             index,
-            image.as_ref().ok().copied().zip(alignment.last_transform()),
+            image.as_ref().ok().copied().zip(sampling),
             alignment.motion_comparable(index),
         );
         if Some(index) == selected
             && let Ok(image) = image
-            && let Some(map) = alignment.last_transform()
+            && let Some(map) = map
         {
             review_preview = Some(crate::preview::alignment_pair(
                 index,
@@ -887,11 +932,11 @@ async fn preflight(
                 color.display_profile(),
             )?);
         }
-        control.complete_checked_frame(alignment.frame_needs_attention(index))?;
+        control.complete_checked_frame(alignment.frame_finding(index))?;
         progress(control.snapshot()?);
     }
     let transforms = alignment.into_transforms();
-    let safe_crop = overlap_crop(
+    let safe_crop = mapped_crop(
         canvas,
         transforms
             .iter()
@@ -935,7 +980,7 @@ async fn finish(
     control: &JobControl,
 ) -> Result<Product, JobError> {
     let canvas = plan.canvas;
-    let valid = overlap_crop(
+    let valid = mapped_crop(
         canvas,
         transforms.iter().map(|map| (map.original, map.size)),
     )?;
@@ -1125,7 +1170,7 @@ pub(crate) async fn fuse_registered(
     )?;
     let mut accumulator = Accumulator::new(device, &plan, settings.method, FocusTracking::Off)?;
     accumulator
-        .add_frame(first.samples().to_vec(), None, coverage, false)
+        .add_frame(Cow::Borrowed(first.samples()), None, coverage, false)
         .await?;
     for image in &mut images {
         let (image, coverage) = image?;
@@ -1133,7 +1178,7 @@ pub(crate) async fn fuse_registered(
             return Err("Registered restack frames have different dimensions.".into());
         }
         accumulator
-            .add_frame(image.into_samples(), None, &coverage, false)
+            .add_frame(Cow::Owned(image.into_samples()), None, &coverage, false)
             .await?;
     }
     accumulator.finish().await.map(|result| result.0)
