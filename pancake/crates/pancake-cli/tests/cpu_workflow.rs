@@ -1,8 +1,9 @@
 //! Public discovery, preflight, and delivery contracts.
 
 use std::error::Error;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 /// Start the CLI built from this workspace.
 fn cli() -> Command {
@@ -113,6 +114,67 @@ fn events_confirm_a_written_tiff() -> Result<(), Box<dyn Error>> {
         || std::fs::metadata(destination)?.len() == 0
     {
         return Err(format!("Incomplete delivery evidence: {events}").into());
+    }
+    Ok(())
+}
+
+/// Keep a committed image, identify a lost delivery race, and report the files left unwritten.
+///
+/// # Errors
+/// Returns a fixture, process, or delivery contract failure.
+#[test]
+fn partial_delivery_reports_each_artifact() -> Result<(), Box<dyn Error>> {
+    let folder = tempfile::tempdir()?;
+    let image = folder.path().join("result.tif");
+    let depth = folder.path().join("depth.png");
+    let project = folder.path().join("result.pancake");
+    let [near, far] = frames();
+    let input = (0..16_u8)
+        .map(|index| {
+            let path = folder.path().join(format!("source-{index}.png"));
+            let source = if index < 8 { &near } else { &far };
+            std::fs::copy(source, &path).map(|_| path)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut child = cli()
+        .args(["--cpu", "--events=jsonl", "--input"])
+        .args(input)
+        .arg("--output")
+        .arg(&image)
+        .arg("--depth-output")
+        .arg(&depth)
+        .arg("--project-output")
+        .arg(&project)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("Missing progress stream.")?);
+    let mut first = String::new();
+    let _read = stdout.read_line(&mut first)?;
+    std::fs::File::create_new(&depth)?.write_all(b"another process wrote this file")?;
+    let mut remaining = String::new();
+    let _read = stdout.read_to_string(&mut remaining)?;
+    if child.wait()?.code() != Some(1_i32) || !first.contains(r#""event":"progress""#) {
+        return Err(
+            format!("Expected a delivery failure after progress. {first}{remaining}").into(),
+        );
+    }
+    let final_record: serde_json::Value =
+        serde_json::from_str(remaining.lines().last().ok_or("Missing final event.")?)?;
+    let artifacts = final_record
+        .get("artifacts")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("Missing artifact receipts.")?;
+    let statuses = artifacts
+        .iter()
+        .filter_map(|artifact| artifact.get("status")?.as_str())
+        .collect::<Vec<_>>();
+    if statuses != ["saved", "failed", "not_attempted"]
+        || !image.is_file()
+        || std::fs::read(&depth)? != b"another process wrote this file"
+        || project.exists()
+    {
+        return Err(format!("Incorrect partial delivery: {final_record}").into());
     }
     Ok(())
 }

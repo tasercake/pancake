@@ -176,7 +176,40 @@ pub fn project_receipt(path: &Path) -> Value {
     json!({ "status": "saved", "artifact": "project", "path": path.display().to_string(), "format": "pancake" })
 }
 
-/// Keep previously committed receipts when an operation fails.
+/// Keep the requested destination visible even when an earlier write stops delivery.
+#[must_use]
+pub fn pending(mut receipt: Value) -> Value {
+    if let Some(fields) = receipt.as_object_mut() {
+        let _previous = fields.insert("status".into(), "not_attempted".into());
+    }
+    receipt
+}
+
+/// Record the published location or the failure of an attempted artifact.
+/// # Errors
+/// Returns the original publication error after recording the outcome.
+pub fn delivered(
+    receipt: &mut Value,
+    result: Result<PathBuf, String>,
+    cancelled: bool,
+) -> Result<PathBuf, String> {
+    if let Some(fields) = receipt.as_object_mut() {
+        match &result {
+            Ok(path) => {
+                let _previous = fields.insert("status".into(), "saved".into());
+                let _requested = fields.insert("path".into(), json!(path.display().to_string()));
+            }
+            Err(error) => {
+                let status = if cancelled { "cancelled" } else { "failed" };
+                let _previous = fields.insert("status".into(), status.into());
+                let _detail = fields.insert("error".into(), json!({ "message": error }));
+            }
+        }
+    }
+    result
+}
+
+/// Keep the known artifact outcomes when an operation fails.
 #[must_use]
 pub fn failure(code: &str, message: &str, receipts: &[Value]) -> Value {
     let status = if code == "cancelled" {

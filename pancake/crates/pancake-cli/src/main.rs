@@ -769,30 +769,42 @@ fn deliver_stack(
     } else {
         Ok(())
     };
+    let first_diagnostic = receipts.len();
+    receipts.extend(outputs.iter().map(|output| {
+        reporting::pending(reporting::diagnostic_receipt(
+            output.artifact(),
+            output.path(),
+        ))
+    }));
+    receipts.extend(
+        project
+            .iter()
+            .map(|project| reporting::pending(reporting::project_receipt(project.path()))),
+    );
     // Publish requested files even if a reporting pipe closed during the stack.
-    for delivery in outputs {
-        let artifact = delivery.artifact();
-        let path = delivery
-            .publish(|artifact, path| {
-                let check = || !cancelled.load(Ordering::Acquire);
-                if !check() {
-                    return Err("Stack cancelled.".into());
-                }
-                let staged = result_export::prepare(result, artifact, path, |_, _| check())?;
-                if !check() {
-                    return Err("Stack cancelled.".into());
-                }
-                Ok(staged)
-            })
+    for (delivery, receipt) in outputs
+        .into_iter()
+        .zip(receipts.iter_mut().skip(first_diagnostic))
+    {
+        let publication = delivery.publish(|artifact, path| {
+            let check = || !cancelled.load(Ordering::Acquire);
+            if !check() {
+                return Err("Stack cancelled.".into());
+            }
+            let staged = result_export::prepare(result, artifact, path, |_, _| check())?;
+            if !check() {
+                return Err("Stack cancelled.".into());
+            }
+            Ok(staged)
+        });
+        let path = reporting::delivered(receipt, publication, cancelled.load(Ordering::Acquire))
             .map_err(|error| delivery_error(cancelled, error))?;
-        receipts.push(reporting::diagnostic_receipt(artifact, &path));
         diagnostic_writes =
             diagnostic_writes.and_then(|()| writeln!(diagnostics, "exported {}", path.display()));
     }
-    if let Some(project) = project {
-        let editor = retouch::stack_project(result)?;
-        let path = project
-            .publish(|artifact, path| {
+    if let (Some(project), Some(receipt)) = (project, receipts.last_mut()) {
+        let publication = retouch::stack_project(result).and_then(|editor| {
+            project.publish(|artifact, path| {
                 pancake::retouch::delivery::prepare(
                     &editor,
                     artifact,
@@ -801,8 +813,9 @@ fn deliver_stack(
                     |_, _| !cancelled.load(Ordering::Acquire),
                 )
             })
+        });
+        let path = reporting::delivered(receipt, publication, cancelled.load(Ordering::Acquire))
             .map_err(|error| delivery_error(cancelled, error))?;
-        receipts.push(reporting::project_receipt(&path));
         diagnostic_writes =
             diagnostic_writes.and_then(|()| writeln!(diagnostics, "exported {}", path.display()));
     }

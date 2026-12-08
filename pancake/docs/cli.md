@@ -41,7 +41,9 @@ streams progress as one JSON object per line and ends with the outcome and
 committed artifacts. Diagnostics go to standard error. An invalid request
 exits with code 2, and a failed operation exits with code 1. Ctrl+C requests
 cancellation at a processing boundary and exits with code 130 when acknowledged.
-An individual export counts as saved after the file commits.
+An individual export counts as `saved` after the file commits. If delivery
+stops partway through, the final record keeps the saved paths, identifies the
+failed or cancelled artifact, and marks later files as `not_attempted`.
 
 `--inspect-pixel X Y` returns the dominant source and original coordinates
 for a Parfait stack. Coordinates are zero-based in the reference canvas.
@@ -115,26 +117,29 @@ the queue file to act on one entry. Interrupted entries return to waiting.
 
 ## Render a retouch project
 
-Use the same renderer as the editor to check an editable project or export one
-of its saved versions.
+Check a saved workfile and inspect its crop, captures, donors, layers, and revisions.
 
 ```sh
 pancake-cli retouch validate portrait.pancake
-pancake-cli retouch render portrait.pancake --revision "Finished" --output portrait.tif
+pancake-cli retouch inspect portrait.pancake --json
 ```
 
-Leave out `--revision` to export the project's current edit. TIFF and PNG
-default to 16-bit channel precision for retouch exports.
-
-Use `retouch inspect --json` for crop, captures, donors, layers, and revision
-history. Add `--region X Y WIDTH HEIGHT --output region.png` to render an exact
-part of the reference canvas. Use `retouch edit --help` to discover operations
-like relinking, applying a coverage mask, naming revisions, and rebuilding a
-region. Each edit writes a new workfile.
+Add `--region X Y WIDTH HEIGHT --output region.png` to inspect an exact part
+of the reference canvas. To paint from an original in a stack project, relink
+that capture using its zero-based position in the `captures` list. Inspect the
+new workfile for the donor ID. This example uses capture 0 and donor 1.
 
 ```sh
-pancake-cli retouch edit portrait.pancake --output paint.pancake stroke "120 80, 125 84" --donor 1
+pancake-cli retouch edit portrait.pancake --output linked.pancake relink 0 frames/far.tif
+pancake-cli retouch edit linked.pancake --output paint.pancake stroke "120 80, 125 84" --donor 1
+pancake-cli retouch edit paint.pancake --output finished.pancake name Finished
+pancake-cli retouch render finished.pancake --revision Finished --output portrait.tif
 ```
+
+Each edit writes a new workfile. Use `retouch edit --help` to discover actions
+for applying a coverage mask and rebuilding a region. Leave out `--revision`
+to export the project's current edit. TIFF and PNG default to 16-bit channel
+precision for Retouch exports.
 
 Use the stable layer ID from `retouch inspect --json` with `retouch edit … layer`
 to change a layer's name, visibility, or opacity.
@@ -142,7 +147,7 @@ to change a layer's name, visibility, or opacity.
 To deliver separate editing files from the same revision, choose any of these destinations.
 
 ```sh
-pancake-cli retouch render portrait.pancake --revision "Finished" --layered-tiff-output portrait-layers.tiff --patch-bundle-output portrait-patches.tar --project-output portrait-copy.pancake
+pancake-cli retouch render finished.pancake --revision Finished --layered-tiff-output portrait-layers.tiff --patch-bundle-output portrait-patches.tar --project-output portrait-copy.pancake
 ```
 
 - `--layered-tiff-output` writes a 16-bit TIFF with the merged image and layer masks for compatible editors.

@@ -18,7 +18,7 @@ mod edit;
 /// Inspect or render a saved editable Pancake project.
 #[derive(Debug, Args)]
 pub struct RetouchArgs {
-    /// Write the result and committed artifact list as JSON.
+    /// Write the result and artifact outcomes as JSON.
     #[arg(long, global = true)]
     json: bool,
     /// Select project validation or publication.
@@ -219,77 +219,80 @@ impl Render {
         receipts: &mut Vec<Value>,
     ) -> Result<Value, String> {
         let sources = std::slice::from_ref(&self.project);
-        let replace_output = self.output.as_deref().map_or(Ok(false), |path| {
-            delivery::fused_destination(path, sources, self.replace_output)
-        })?;
+        let image = self
+            .output
+            .map(|path| {
+                let format = ExportFormat::from_path(&path)?;
+                let depth = if format == ExportFormat::Jpeg {
+                    BitDepth::Eight
+                } else {
+                    self.bit_depth.unwrap_or(BitDepth::Sixteen)
+                };
+                Ok::<_, String>((
+                    Some(path),
+                    Artifact::Image {
+                        format,
+                        depth,
+                        quality: pancake::config::options::DEFAULT_QUALITY,
+                    },
+                ))
+            })
+            .transpose()?;
         let files = delivery::preflight(
-            self.output.as_deref(),
+            None,
             sources,
-            [
+            image.into_iter().chain([
                 (self.diagnostics.layered_tiff, Artifact::LayeredTiff),
                 (self.diagnostics.patch_bundle, Artifact::PatchBundle),
                 (
                     self.diagnostics.project_copy,
                     Artifact::Project { portable: false },
                 ),
-            ],
-            |_| (self.replace_diagnostics, "--replace-diagnostics"),
+            ]),
+            |artifact| match artifact {
+                Artifact::Image { .. } => (self.replace_output, "--replace-output"),
+                _ => (self.replace_diagnostics, "--replace-diagnostics"),
+            },
             Artifact::validate_path,
         )?;
         let editor = Editor::new(revision(
             open_project(&self.project)?,
             self.revision.as_deref(),
         )?);
-        if let Some(output) = &self.output {
-            let format = ExportFormat::from_path(output)?;
-            let depth = if format == ExportFormat::Jpeg {
-                BitDepth::Eight
-            } else {
-                self.bit_depth.unwrap_or(BitDepth::Sixteen)
-            };
-            let artifact = Artifact::Image {
-                format,
-                depth,
-                quality: 95,
-            };
-            let prepared =
-                retouch_delivery::prepare(&editor, artifact, output, sources, |_, _| true)?;
-            let path = if replace_output {
-                prepared.publish()?;
-                output.canonicalize().unwrap_or_else(|_| output.clone())
-            } else {
-                prepared.publish_no_replace()?
-            };
-            receipts.push(reporting::receipt(
-                "image",
-                &path,
-                format.suffix(),
-                reporting::precision(format, depth),
-            ));
-        }
+        let first = receipts.len();
+        receipts.extend(
+            files
+                .iter()
+                .map(|file| retouch_receipt(file.artifact(), file.path())),
+        );
         let mut diagnostic_writes = Ok(());
-        for file in files {
+        for (file, receipt) in files.into_iter().zip(receipts.iter_mut().skip(first)) {
             let artifact = file.artifact();
-            let path = file.publish(|artifact, path| {
+            let publication = file.publish(|artifact, path| {
                 retouch_delivery::prepare(&editor, artifact, path, sources, |_, _| true)
-            })?;
-            let (name, depth) = match artifact {
-                Artifact::LayeredTiff => ("layered_tiff", Some(16_u8)),
-                Artifact::PatchBundle => ("patch_bundle", None),
-                Artifact::Project { .. } => ("project", None),
-                Artifact::SelectionMask => ("selection_mask", Some(16)),
-                Artifact::Image { format, depth, .. } => {
-                    ("image", Some(reporting::precision(format, depth)))
-                }
-            };
-            receipts.push(
-                json!({ "status": "saved", "artifact": name, "path": path.display().to_string(),
-                "format": artifact.suffix(), "bit_depth": depth }),
-            );
-            diagnostic_writes = diagnostic_writes
-                .and_then(|()| writeln!(diagnostics, "exported {}", path.display()));
+            });
+            let path = reporting::delivered(receipt, publication, false)?;
+            if !matches!(artifact, Artifact::Image { .. }) {
+                diagnostic_writes = diagnostic_writes
+                    .and_then(|()| writeln!(diagnostics, "exported {}", path.display()));
+            }
         }
         diagnostic_writes.map_err(|error| error.to_string())?;
         Ok(edit::summary(editor.document()))
     }
+}
+
+/// Describe the selected revision's artifact before any write starts.
+fn retouch_receipt(artifact: Artifact, path: &Path) -> Value {
+    let (name, depth) = match artifact {
+        Artifact::LayeredTiff => ("layered_tiff", Some(16)),
+        Artifact::PatchBundle => ("patch_bundle", None),
+        Artifact::Project { .. } => ("project", None),
+        Artifact::SelectionMask => ("selection_mask", Some(16)),
+        Artifact::Image { format, depth, .. } => {
+            ("image", Some(reporting::precision(format, depth)))
+        }
+    };
+    json!({ "status": "not_attempted", "artifact": name, "path": path.display().to_string(),
+        "format": artifact.suffix(), "bit_depth": depth })
 }

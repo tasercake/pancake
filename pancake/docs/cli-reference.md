@@ -189,7 +189,7 @@ Commands:
 
 Options:
       --json
-          Write the result and committed artifact list as JSON
+          Write the result and artifact outcomes as JSON
 
   -h, --help
           Print help
@@ -208,7 +208,7 @@ Arguments:
 
 Options:
       --json
-          Write the result and committed artifact list as JSON
+          Write the result and artifact outcomes as JSON
 
       --output <OUTPUT>
           New editable workfile
@@ -233,7 +233,7 @@ Arguments:
 
 Options:
       --json
-          Write the result and committed artifact list as JSON
+          Write the result and artifact outcomes as JSON
 
       --revision <REVISION>
           Revision number or saved name
@@ -276,7 +276,7 @@ Arguments:
 
 Options:
       --json
-          Write the result and committed artifact list as JSON
+          Write the result and artifact outcomes as JSON
 
       --output <OUTPUT>
           New workfile containing the changed revision and history
@@ -297,7 +297,7 @@ Usage: pancake-cli retouch edit --output <OUTPUT> <PROJECT> undo [OPTIONS]
 
 Options:
       --json
-          Write the result and committed artifact list as JSON
+          Write the result and artifact outcomes as JSON
 
   -h, --help
           Print help
@@ -312,7 +312,7 @@ Usage: pancake-cli retouch edit --output <OUTPUT> <PROJECT> redo [OPTIONS]
 
 Options:
       --json
-          Write the result and committed artifact list as JSON
+          Write the result and artifact outcomes as JSON
 
   -h, --help
           Print help
@@ -331,7 +331,7 @@ Arguments:
 
 Options:
       --json
-          Write the result and committed artifact list as JSON
+          Write the result and artifact outcomes as JSON
 
   -h, --help
           Print help
@@ -350,7 +350,7 @@ Arguments:
 
 Options:
       --json
-          Write the result and committed artifact list as JSON
+          Write the result and artifact outcomes as JSON
 
   -h, --help
           Print help
@@ -372,7 +372,7 @@ Arguments:
 
 Options:
       --json
-          Write the result and committed artifact list as JSON
+          Write the result and artifact outcomes as JSON
 
   -h, --help
           Print help
@@ -394,7 +394,7 @@ Options:
           Donor index from retouch inspect
 
       --json
-          Write the result and committed artifact list as JSON
+          Write the result and artifact outcomes as JSON
 
       --name <NAME>
           Label for the repair layer
@@ -426,7 +426,7 @@ Options:
           Donor index from retouch inspect
 
       --json
-          Write the result and committed artifact list as JSON
+          Write the result and artifact outcomes as JSON
 
       --brush-size <BRUSH_SIZE>
           Brush diameter in pixels
@@ -463,7 +463,7 @@ Arguments:
 
 Options:
       --json
-          Write the result and committed artifact list as JSON
+          Write the result and artifact outcomes as JSON
 
       --name <NAME>
           New layer name
@@ -493,7 +493,7 @@ Arguments:
 
 Options:
       --json
-          Write the result and committed artifact list as JSON
+          Write the result and artifact outcomes as JSON
 
   -h, --help
           Print help
@@ -512,7 +512,7 @@ Arguments:
 
 Options:
       --json
-          Write the result and committed artifact list as JSON
+          Write the result and artifact outcomes as JSON
 
   -h, --help
           Print help
@@ -534,7 +534,7 @@ Arguments:
 
 Options:
       --json
-          Write the result and committed artifact list as JSON
+          Write the result and artifact outcomes as JSON
 
   -h, --help
           Print help
@@ -549,7 +549,7 @@ Usage: pancake-cli retouch edit --output <OUTPUT> <PROJECT> rebuild [OPTIONS] --
 
 Options:
       --json
-          Write the result and committed artifact list as JSON
+          Write the result and artifact outcomes as JSON
 
       --region <X> <Y> <WIDTH> <HEIGHT>
           Region in reference-canvas pixels
@@ -580,7 +580,7 @@ Arguments:
 
 Options:
       --json
-          Write the result and committed artifact list as JSON
+          Write the result and artifact outcomes as JSON
 
   -h, --help
           Print help
@@ -599,7 +599,7 @@ Arguments:
 
 Options:
       --json
-          Write the result and committed artifact list as JSON
+          Write the result and artifact outcomes as JSON
 
       --output <PATH>
           Flattened image destination. Its extension selects the format
