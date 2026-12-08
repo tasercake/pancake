@@ -219,8 +219,10 @@ mod tests {
     use crate::presentation::UiResult;
 
     /// Attribution can exist independently of depth, and workfiles stay in their own scope.
+    /// # Errors
+    /// Reports artifact choices that conflict with the result or active scope.
     #[test]
-    fn output_choices_are_scoped_to_retained_data() {
+    fn output_choices_are_scoped_to_retained_data() -> UiResult {
         for (scope, depth, attribution, selection, expected) in [
             ("result", false, false, false, &[0][..]),
             ("result", false, true, false, &[0, 3][..]),
@@ -238,8 +240,11 @@ mod tests {
             let kinds: Vec<_> = (0..OUTPUTS.len())
                 .filter(|kind| available.includes(*kind))
                 .collect();
-            assert_eq!(kinds, expected, "Wrong output choices for {scope}");
+            if kinds != expected {
+                return Err(format!("Wrong output choices for {scope}: {kinds:?}.").into());
+            }
         }
+        Ok(())
     }
 
     /// A menu without depth exposes attribution as its second row while committing kind 3.
