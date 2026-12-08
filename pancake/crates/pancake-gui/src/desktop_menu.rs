@@ -39,7 +39,7 @@ pub(crate) const fn shell_path(path: &Path) -> Cow<'_, Path> {
 /// # Errors
 ///
 /// Returns an inaccessible source path or desktop service error.
-pub fn reveal(path: &std::path::Path) -> Result<(), String> {
+pub fn reveal(path: &Path) -> Result<(), String> {
     let full = path
         .canonicalize()
         .map_err(|error| format!("Could not locate {}: {error}", path.display()))?;
@@ -52,7 +52,7 @@ pub fn reveal(path: &std::path::Path) -> Result<(), String> {
 ///
 /// Returns an error if neither native route can open the folder.
 #[cfg(target_os = "linux")]
-fn reveal_native(path: &std::path::Path) -> Result<(), String> {
+fn reveal_native(path: &Path) -> Result<(), String> {
     use gtk::gio::{self, prelude::FileExt as _};
     use gtk::glib::variant::ToVariant as _;
 
@@ -86,7 +86,7 @@ fn reveal_native(path: &std::path::Path) -> Result<(), String> {
 ///
 /// Returns an open command failure or rejected Finder request.
 #[cfg(target_os = "macos")]
-fn reveal_native(path: &std::path::Path) -> Result<(), String> {
+fn reveal_native(path: &Path) -> Result<(), String> {
     let status = std::process::Command::new("open")
         .arg("-R")
         .arg(path)
@@ -107,7 +107,7 @@ fn reveal_native(path: &std::path::Path) -> Result<(), String> {
 ///
 /// Returns an error if the native file manager could not launch.
 #[cfg(target_os = "windows")]
-fn reveal_native(path: &std::path::Path) -> Result<(), String> {
+fn reveal_native(path: &Path) -> Result<(), String> {
     let mut select = std::ffi::OsString::from("/select,");
     select.push(path);
     let _explorer = std::process::Command::new("explorer.exe")

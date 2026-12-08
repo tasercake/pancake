@@ -11,7 +11,7 @@
     "crates/pancake-cli/src/main.rs": "e3b63c035410afaa120743939cadb481e57e1aa9a0184941eeffce9e61e1a83f",
     "crates/pancake-cli/src/tests.rs": "706708dfe172328478ade337b387aa6e271a23f38a4955913cc972afb601deab",
     "crates/pancake-gui/Cargo.toml": "e25c9c9f74065470b001b31501855e2eb989b05db8786bec134f854d66cd632d",
-    "crates/pancake-gui/src/desktop_menu.rs": "b455591e5158d5f7f50e6abb4938cc09be0f06a87521f71531c741d07681bde0",
+    "crates/pancake-gui/src/desktop_menu.rs": "9e0f6e998d78170b9f43989198162bc548a5226ce504f3ccbc11921c82417d46",
     "crates/pancake-gui/src/filmstrip/tests.rs": "48960aaf33a097a18440cfc5c2e3e9ff44008ee342da3b2de61cdc33356eac41",
     "crates/pancake-gui/src/filmstrip/viewer.rs": "2c776f816fb654f4c4f4dd04b455b94021997b417872195feb2d47c2b9f4cdb2",
     "crates/pancake-gui/src/filmstrip.rs": "5e55ea52be0a0b4ef81656c59c0e7fc9ad9129daec58e9e2d30f6268efec7bbd",
