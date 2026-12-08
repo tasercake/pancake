@@ -13,7 +13,6 @@ use crate::contract;
 use crate::presentation::{UiResult, ordinal, value};
 
 mod catalog;
-pub(crate) use catalog::connect;
 
 /// Leave room for the field's fixed suffix and filesystem collision suffixes.
 const MAX_STEM_BYTES: usize = 220;
@@ -29,6 +28,14 @@ pub struct Draft<Output = Artifact> {
 
 /// One validated delivery choice from the Retouch or project sheet.
 pub type RetouchDraft = Draft<RetouchArtifact>;
+
+/// Install the artifact catalog used in declarative workspace bindings.
+/// # Errors
+/// Returns a missing workspace callback binding.
+pub(crate) fn connect(window: &ComponentInstance) -> UiResult {
+    window.set_global_callback("DeliveryPolicy", "outputs", catalog::outputs)?;
+    Ok(())
+}
 
 /// Validate the artifact, applicable format options, and editable filename.
 /// # Errors

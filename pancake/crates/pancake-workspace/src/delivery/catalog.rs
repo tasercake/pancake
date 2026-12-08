@@ -1,9 +1,9 @@
 //! Artifact choices, presentation, and availability shared by both hosts.
 
 use slint::{ModelRc, SharedString, VecModel};
-use slint_interpreter::{ComponentInstance, Struct, Value};
+use slint_interpreter::{Struct, Value};
 
-use crate::presentation::{UiResult, ordinal};
+use crate::presentation::ordinal;
 
 /// Availability belongs to the result or revision frozen by the host.
 pub(super) struct Availability<'a> {
@@ -136,16 +136,8 @@ const OUTPUTS: [Output; 9] = [
     },
 ];
 
-/// Install the artifact catalog used in declarative workspace bindings.
-/// # Errors
-/// Returns a missing workspace callback binding.
-pub(crate) fn connect(window: &ComponentInstance) -> UiResult {
-    window.set_global_callback("DeliveryPolicy", "outputs", outputs)?;
-    Ok(())
-}
-
 /// Resolve a menu index and its labels from the available stable artifact ordinals.
-fn outputs(args: &[Value]) -> Value {
+pub(super) fn outputs(args: &[Value]) -> Value {
     let [
         Value::String(scope),
         Value::Bool(depth),
@@ -223,7 +215,8 @@ mod tests {
     use slint::Model;
     use slint_interpreter::Value;
 
-    use super::{Availability, OUTPUTS, UiResult, outputs, string};
+    use super::{Availability, OUTPUTS, outputs, string};
+    use crate::presentation::UiResult;
 
     /// Attribution can exist independently of depth, and workfiles stay in their own scope.
     #[test]
