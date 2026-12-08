@@ -204,7 +204,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// Returns a fixture, IO, or stack execution error.
 fn stack(directory: &Path, preview_depth: bool) -> Result<StackResult, String> {
     let inputs = [directory.join("near.png"), directory.join("far.png")];
-    let [width, height] = [32, 16];
+    let [width, height]: [usize; 2] = [32, 16];
     for (index, path) in inputs.iter().enumerate() {
         let samples = (0..height)
             .flat_map(|y| (0..width).map(move |x| (x, y)))
