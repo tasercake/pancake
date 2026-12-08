@@ -12,6 +12,7 @@ function diagnostic(error) {
 
 export function mountFiles(root, receive) {
     const records = new Map();
+    const retouchSources = new Map();
     let nextId = 0;
     let recent = [];
     let preparedRecent;
@@ -235,6 +236,13 @@ export function mountFiles(root, receive) {
         return local;
     }
 
+    function protectRetouchSource(file) {
+        const name = file.name.toLowerCase();
+        const { size, lastModified } = file;
+        const metadata = { size, lastModified };
+        retouchSources.set(JSON.stringify([name, size, lastModified]), { name, metadata });
+    }
+
     async function protectSources(destination) {
         const matchingFiles = [];
         for (const { file, handle } of records.values()) {
@@ -244,6 +252,9 @@ export function mountFiles(root, receive) {
             if (!handle?.isSameEntry && file.name.toLowerCase() === destination.name?.toLowerCase()) {
                 matchingFiles.push(file);
             }
+        }
+        for (const { name, metadata } of retouchSources.values()) {
+            if (name === destination.name?.toLowerCase()) matchingFiles.push(metadata);
         }
         if (matchingFiles.length && destination.getFile) {
             const selected = await destination.getFile();
@@ -280,5 +291,6 @@ export function mountFiles(root, receive) {
     return {
         openFiles, openFolder, prepareRecent, forgetPrepared, openPreparedFolder,
         samples, clearHistory, file, chooseDestination, protectSources, retain,
+        protectRetouchSource, clearRetouchSources: () => retouchSources.clear(),
     };
 }

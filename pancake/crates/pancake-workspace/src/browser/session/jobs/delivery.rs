@@ -1,16 +1,18 @@
 //! Frozen result selection and confirmed browser delivery state.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
 
 use js_sys::Function;
 use pancake::config::BitDepth;
 use pancake::result_export::Artifact;
+use pancake::retouch::delivery::Artifact as EditorArtifact;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use slint::SharedString;
 use slint_interpreter::{ComponentInstance, Value};
 
+use super::super::retouch::Snapshot;
 use super::{Jobs, Retained, send};
 use crate::contract;
 use crate::delivery::{self as shared, Draft};
@@ -30,6 +32,24 @@ pub(in crate::browser::session) enum DeliveryOutcome {
     Failed,
 }
 
+/// Actions that the browser session applies after a file settles.
+#[derive(Debug)]
+pub(in crate::browser::session) enum Next {
+    /// The current workspace and draft stay open.
+    Stay,
+    /// Resume the workspace action carried by a complete stack queue.
+    Leave,
+    /// Mark the captured project save point and, if requested, resume leaving.
+    Project {
+        /// Editor state acknowledged by the file publication.
+        snapshot: Snapshot,
+        /// Physical receipt identity, available only after a confirmed file close.
+        receipt: Option<u32>,
+        /// A workspace transition is waiting for the project.
+        continuing: bool,
+    },
+}
+
 /// Independent receipt slots within a retained result.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Kind {
@@ -39,8 +59,20 @@ pub(super) enum Kind {
     Depth,
     /// Looping Wiggle animation.
     Wiggle,
-    /// Original frame identity for each attributable pixel.
+    /// Original frame identity and registration for each attributable pixel.
     SourceAttribution,
+    /// Flattened photo of the edited revision.
+    EditedImage,
+    /// Revision retaining repair layers in TIFF.
+    Layered,
+    /// Patched regions and masks collected in a TAR.
+    Patches,
+    /// Selection or layer mask in the edit canvas.
+    Selection,
+    /// Editable project with external capture references.
+    Project,
+    /// Editable project with embedded captures.
+    Portable,
 }
 
 impl Kind {
@@ -54,6 +86,18 @@ impl Kind {
         }
     }
 
+    /// Address the receipt slot for the exported editor artifact.
+    const fn edited(artifact: EditorArtifact) -> Self {
+        match artifact {
+            EditorArtifact::Image { .. } => Self::EditedImage,
+            EditorArtifact::LayeredTiff => Self::Layered,
+            EditorArtifact::PatchBundle => Self::Patches,
+            EditorArtifact::SelectionMask => Self::Selection,
+            EditorArtifact::Project { portable: false } => Self::Project,
+            EditorArtifact::Project { portable: true } => Self::Portable,
+        }
+    }
+
     /// Name this artifact in the result's receipt model.
     const fn label(self) -> &'static str {
         match self {
@@ -61,6 +105,12 @@ impl Kind {
             Self::Depth => "Depth map",
             Self::Wiggle => "Wiggle animation",
             Self::SourceAttribution => "Source attribution",
+            Self::EditedImage => "Retouched image",
+            Self::Layered => "Layered TIFF",
+            Self::Patches => "Patches and masks",
+            Self::Selection => "Selection mask",
+            Self::Project => "Editable project",
+            Self::Portable => "Portable project",
         }
     }
 }
@@ -69,7 +119,12 @@ impl Kind {
 #[derive(Debug)]
 pub(super) enum Receipt {
     /// A file with this name was confirmed by the writable stream.
-    Saved(String),
+    Saved {
+        /// Browser-owned identity of the destination request.
+        id: u32,
+        /// Actual name returned from the browser picker.
+        name: String,
+    },
     /// The browser received a download request with this name.
     Requested(String),
 }
@@ -78,7 +133,7 @@ impl Receipt {
     /// Present a written destination or an explicitly unconfirmed request.
     pub(super) fn label(&self) -> String {
         match self {
-            Self::Saved(name) => format!("Saved {name}"),
+            Self::Saved { name, .. } => format!("Saved {name}"),
             Self::Requested(name) => format!("Download requested for {name}"),
         }
     }
@@ -173,6 +228,40 @@ struct Sequence {
     scope: Scope,
     /// Pending explicit consent to advance after an unconfirmed download.
     awaiting_download: bool,
+    /// Downloads the user has acknowledged during this leave or all sequence.
+    acknowledged: BTreeSet<usize>,
+}
+
+/// Open draft rooted in either an immutable result or a frozen editor revision.
+#[derive(Debug)]
+enum Target {
+    /// One or more retained stacks sharing the current photo recipe.
+    Stack(Sequence),
+    /// Retouch output for one captured editor state.
+    Edit {
+        /// Exact document and save point captured when opening.
+        snapshot: Snapshot,
+        /// A pending workspace action is waiting for a project save.
+        continuing: bool,
+        /// Whether the user opened the separate project action.
+        project: bool,
+        /// True while asking the user to acknowledge a requested project download.
+        awaiting_download: bool,
+    },
+}
+
+/// Output captured by a single destination request.
+#[derive(Clone, Copy, Debug)]
+enum Output {
+    /// One retained result and its chosen recipe.
+    Stack {
+        /// Retained result ordinal.
+        index: usize,
+        /// Immutable result export options.
+        artifact: Artifact,
+    },
+    /// Artifact addressed to the editor snapshot in the current draft.
+    Edit(EditorArtifact),
 }
 
 /// Commit knowledge tied to the worker request that owns the bytes.
@@ -180,17 +269,15 @@ struct Sequence {
 struct Publication {
     /// Browser file chooser and worker message identity.
     id: u32,
-    /// Frozen retained result ordinal.
-    index: usize,
-    /// Artifact snapshot, independent of sheet edits.
-    artifact: Artifact,
+    /// Frozen output, independent of sheet edits.
+    output: Output,
 }
 
 /// Export data separate from rendering and import state.
 #[derive(Debug, Default)]
 pub(super) struct Delivery {
     /// Open sheet and the results it will work through.
-    sequence: Option<Sequence>,
+    target: Option<Target>,
     /// File picker, worker and publication for at most one result.
     publication: Option<Publication>,
     /// Local profile value changed only after a confirmed write.
@@ -207,7 +294,7 @@ impl Delivery {
 
     /// Reset only the per-workspace draft and requests.
     pub(super) fn clear(&mut self) {
-        self.sequence = None;
+        self.target = None;
         self.publication = None;
     }
 
@@ -274,9 +361,100 @@ impl Jobs {
             .results
             .iter()
             .enumerate()
-            .filter_map(|(index, retained)| (!retained.saved).then_some(index))
+            .filter_map(|(index, retained)| (!retained.has_fused_copy()).then_some(index))
             .collect();
         self.open_sequence(window, unsaved, Scope::Leave)
+    }
+
+    /// Identify the exact edited revision and open its output or workfile choices.
+    /// # Errors
+    /// Returns a rejected binding or unavailable selection.
+    pub(in crate::browser::session) fn open_retouch_delivery(
+        &mut self,
+        window: &ComponentInstance,
+        snapshot: Snapshot,
+        kind: i32,
+        continuing: bool,
+    ) -> UiResult {
+        if self.delivery.busy() {
+            return Ok(());
+        }
+        let project = kind >= 7_i32;
+        self.prepare_draft(window, if project { "project" } else { "retouch" }, kind)?;
+        let label = format!("Retouch revision {}", snapshot.revision);
+        let [width, height] = snapshot.dimensions;
+        let base = self
+            .results
+            .iter()
+            .enumerate()
+            .find(|(_, result)| result.generation.id == snapshot.document);
+        let (title, stem) = base.map_or_else(
+            || {
+                snapshot.project_name.as_ref().map_or_else(
+                    || (label.clone(), format!("retouch-r{}", snapshot.revision)),
+                    |name| {
+                        let suggestion = shared::suggest_stem(Path::new(name), "retouch", 0);
+                        let base = suggestion.strip_suffix("-01").unwrap_or(&suggestion);
+                        (
+                            format!("{name} · {label}"),
+                            format!("{base}-r{}", snapshot.revision),
+                        )
+                    },
+                )
+            },
+            |(index, result)| {
+                let name = result.generation.label.as_str();
+                let source = result
+                    .generation
+                    .originals
+                    .first()
+                    .map_or_else(|| Path::new("pancake"), |file| file.path.as_path());
+                (
+                    format!("{} · {label}", shared::result_label(name, index)),
+                    format!(
+                        "{}-retouch-r{}",
+                        shared::suggest_stem(source, name, index),
+                        snapshot.revision
+                    ),
+                )
+            },
+        );
+        text(window, "delivery-title", &title)?;
+        text(
+            window,
+            "delivery-summary",
+            &format!("{width} × {height} px"),
+        )?;
+        text(window, "delivery-name", &stem)?;
+        text(window, "delivery-queue-label", "")?;
+        window.set_property("delivery-has-depth", false.into())?;
+        window.set_property("delivery-has-attribution", false.into())?;
+        window.set_property("delivery-has-profile", false.into())?;
+        window.set_property("delivery-has-selection", snapshot.has_selection.into())?;
+        self.delivery.target = Some(Target::Edit {
+            snapshot,
+            continuing,
+            project,
+            awaiting_download: false,
+        });
+        window.set_property("delivery-visible", true.into())?;
+        Ok(())
+    }
+
+    /// Restore remembered image choices and clear prior delivery messages.
+    /// # Errors
+    /// Returns a Slint binding or settings error.
+    fn prepare_draft(&self, window: &ComponentInstance, scope: &str, kind: i32) -> UiResult {
+        text(window, "delivery-scope", scope)?;
+        window.set_property("delivery-kind", kind.into())?;
+        if let Some(recipe) = self.delivery.recipe.as_ref() {
+            recipe.apply(window)?;
+        }
+        text(window, "delivery-status", "")?;
+        text(window, "delivery-error", "")?;
+        text(window, "delivery-destination", self.delivery.destination())?;
+        window.set_property("delivery-can-acknowledge", false.into())?;
+        Ok(())
     }
 
     /// Initialize the visible draft once, preserving it through failed attempts.
@@ -291,20 +469,15 @@ impl Jobs {
         if results.is_empty() {
             return Ok(());
         }
-        window.set_property("delivery-kind", 0_i32.into())?;
-        if let Some(recipe) = self.delivery.recipe.as_ref() {
-            recipe.apply(window)?;
-        }
-        text(window, "delivery-status", "")?;
-        text(window, "delivery-error", "")?;
-        text(window, "delivery-destination", self.delivery.destination())?;
-        window.set_property("delivery-can-acknowledge", false.into())?;
-        self.delivery.sequence = Some(Sequence {
+        self.prepare_draft(window, "result", 0_i32)?;
+        window.set_property("delivery-has-selection", false.into())?;
+        self.delivery.target = Some(Target::Stack(Sequence {
             total: results.len(),
             results,
             scope,
             awaiting_download: false,
-        });
+            acknowledged: BTreeSet::new(),
+        }));
         self.show_delivery_result(window)?;
         window.set_property("delivery-visible", true.into())?;
         Ok(())
@@ -314,11 +487,9 @@ impl Jobs {
     /// # Errors
     /// Returns a missing result or Slint binding failure.
     fn show_delivery_result(&self, window: &ComponentInstance) -> UiResult {
-        let sequence = self
-            .delivery
-            .sequence
-            .as_ref()
-            .ok_or("No export is open.")?;
+        let Some(Target::Stack(sequence)) = self.delivery.target.as_ref() else {
+            return Err("No stack export is open.".into());
+        };
         let index = *sequence
             .results
             .front()
@@ -364,9 +535,14 @@ impl Jobs {
         };
         text(window, "delivery-queue-label", &queue)?;
         // A queue keeps one fused image recipe for every remaining result.
+        let specialists = sequence.scope == Scope::Selected;
         window.set_property(
             "delivery-has-depth",
-            (sequence.scope == Scope::Selected && geometry.depth_bytes != 0).into(),
+            (specialists && geometry.depth_bytes != 0).into(),
+        )?;
+        window.set_property(
+            "delivery-has-attribution",
+            (specialists && geometry.inspection_bytes != 0).into(),
         )?;
         Ok(())
     }
@@ -383,28 +559,8 @@ impl Jobs {
         if self.delivery.busy() {
             return Ok(());
         }
-        let Draft {
-            artifact,
-            file_name,
-        } = shared::request(window, args)?;
-        let sequence = self
-            .delivery
-            .sequence
-            .as_mut()
-            .ok_or("Open export for a retained result first.")?;
-        let index = *sequence
-            .results
-            .front()
-            .ok_or("Select a retained result first.")?;
-        let result = self.results.get(index).ok_or("Result no longer exists.")?;
-        if Kind::of(artifact) != Kind::Image
-            && (sequence.scope != Scope::Selected || result.geometry.depth_bytes == 0)
-        {
-            return Err("This result does not have the selected artifact.".into());
-        }
-        let result_id = result.generation.id;
-        sequence.awaiting_download = false;
         let id = self.request_id()?;
+        let (output, command) = self.publication_request(window, args, id)?;
         window.set_property("delivery-can-acknowledge", false.into())?;
         window.set_property("delivery-busy", true.into())?;
         window.set_property("host-busy", true.into())?;
@@ -419,18 +575,8 @@ impl Jobs {
         )?;
         text(window, "delivery-error", "")?;
         text(window, "delivery-destination", self.delivery.destination())?;
-        self.delivery.publication = Some(Publication {
-            id,
-            index,
-            artifact,
-        });
-        let dispatch = send(
-            host,
-            &json!({
-                "type": "export", "id": id, "result": result_id, "name": file_name,
-                "mime": artifact.mime(), "suffixes": artifact.suffixes(), "artifact": wire_artifact(artifact),
-            }),
-        );
+        self.delivery.publication = Some(Publication { id, output });
+        let dispatch = send(host, &command);
         if let Err(error) = dispatch {
             let _next = self.settle_delivery(
                 window,
@@ -438,9 +584,80 @@ impl Jobs {
                 id,
                 DeliveryOutcome::Failed,
                 &error.to_string(),
+                &[],
             )?;
         }
         Ok(())
+    }
+
+    /// Resolve the shared controls against the frozen result or editor.
+    /// # Errors
+    /// Returns an invalid artifact or a stale draft.
+    fn publication_request(
+        &mut self,
+        window: &ComponentInstance,
+        args: &[Value],
+        id: u32,
+    ) -> UiResult<(Output, Json)> {
+        match self.delivery.target.as_mut().ok_or("Open Export first.")? {
+            Target::Stack(sequence) => {
+                let Draft {
+                    artifact,
+                    file_name,
+                } = shared::request(window, args)?;
+                let index = *sequence
+                    .results
+                    .front()
+                    .ok_or("Select a retained result first.")?;
+                let result = self.results.get(index).ok_or("Result no longer exists.")?;
+                let specialists = sequence.scope == Scope::Selected;
+                let available = match artifact {
+                    Artifact::Image { .. } => true,
+                    Artifact::Depth | Artifact::Wiggle { .. } => {
+                        specialists && result.geometry.depth_bytes != 0
+                    }
+                    Artifact::SourceAttribution => {
+                        specialists && result.geometry.inspection_bytes != 0
+                    }
+                };
+                if !available {
+                    return Err("This result does not have the selected artifact.".into());
+                }
+                sequence.awaiting_download = false;
+                Ok((
+                    Output::Stack { index, artifact },
+                    json!({
+                        "type": "export", "id": id, "result": result.generation.id, "name": file_name,
+                        "mime": artifact.mime(), "suffixes": artifact.suffixes(), "artifact": wire_artifact(artifact),
+                    }),
+                ))
+            }
+            Target::Edit {
+                snapshot,
+                project,
+                awaiting_download,
+                ..
+            } => {
+                let shared::RetouchDraft {
+                    artifact,
+                    file_name,
+                } = shared::request_retouch(window, args)?;
+                if matches!(artifact, EditorArtifact::Project { .. }) != *project
+                    || (artifact == EditorArtifact::SelectionMask && !snapshot.has_selection)
+                {
+                    return Err("This Retouch revision has no matching output.".into());
+                }
+                *awaiting_download = false;
+                Ok((
+                    Output::Edit(artifact),
+                    json!({
+                        "type": "export", "id": id, "result": snapshot.document, "document": snapshot.document,
+                        "savePoint": snapshot.save_point, "name": file_name, "mime": artifact.mime(),
+                        "suffixes": artifact.suffixes(), "artifact": wire_retouch(artifact),
+                    }),
+                ))
+            }
+        }
     }
 
     /// Report progress only for the currently owned request.
@@ -463,7 +680,22 @@ impl Jobs {
         Ok(())
     }
 
-    /// Settle a file action. True means the original leave action can now resume.
+    /// Advance only the exact draft whose catalog the worker prepared.
+    pub(in crate::browser::session) fn retouch_prepared(
+        &mut self,
+        document: u32,
+        before: &[u32],
+        after: Vec<u32>,
+    ) {
+        if let Some(Target::Edit { snapshot, .. }) = self.delivery.target.as_mut()
+            && snapshot.document == document
+            && snapshot.save_point == before
+        {
+            snapshot.save_point = after;
+        }
+    }
+
+    /// Settle a file action and report the next step for the browser session.
     /// # Errors
     /// Returns an invalid receipt binding or browser notification failure.
     pub(in crate::browser::session) fn settle_delivery(
@@ -473,17 +705,18 @@ impl Jobs {
         id: u32,
         outcome: DeliveryOutcome,
         detail: &str,
-    ) -> UiResult<bool> {
+        replaced: &[u32],
+    ) -> UiResult<Next> {
         if self
             .delivery
             .publication
             .as_ref()
             .is_none_or(|request| request.id != id)
         {
-            return Ok(false);
+            return Ok(Next::Stay);
         }
         let Some(request) = self.delivery.publication.take() else {
-            return Ok(false);
+            return Ok(Next::Stay);
         };
         window.set_property("delivery-busy", false.into())?;
         window.set_property("host-busy", false.into())?;
@@ -494,10 +727,12 @@ impl Jobs {
                 text(window, "delivery-error", detail)?;
             }
             DeliveryOutcome::Saved | DeliveryOutcome::Download => {
-                let kind = Kind::of(request.artifact);
                 let confirmed = matches!(outcome, DeliveryOutcome::Saved);
                 let receipt = if confirmed {
-                    Receipt::Saved(detail.to_owned())
+                    Receipt::Saved {
+                        id,
+                        name: detail.to_owned(),
+                    }
                 } else {
                     Receipt::Requested(detail.to_owned())
                 };
@@ -511,33 +746,112 @@ impl Jobs {
                         self.delivery.destination()
                     },
                 )?;
-                if let Some(result) = self.results.get_mut(request.index) {
-                    if confirmed && kind == Kind::Image {
-                        result.saved = true;
+                if !replaced.is_empty() {
+                    for result in &mut self.results {
+                        result.remove_replaced(replaced);
                     }
-                    let _previous = result.receipts.insert(kind, receipt);
+                }
+                return self.record_delivery(window, host, request.output, receipt);
+            }
+        }
+        Ok(Next::Stay)
+    }
+
+    /// Update the appropriate receipt while guarding edited and fused work independently.
+    /// # Errors
+    /// Returns an invalid receipt binding or browser host dispatch error.
+    fn record_delivery(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+        output: Output,
+        receipt: Receipt,
+    ) -> UiResult<Next> {
+        let confirmed = match receipt {
+            Receipt::Saved { id, .. } => Some(id),
+            Receipt::Requested(_) => None,
+        };
+        match output {
+            Output::Stack { index, artifact } => {
+                let kind = Kind::of(artifact);
+                if let Some(result) = self.results.get_mut(index) {
+                    result.record(kind, receipt);
                 }
                 self.refresh_delivery_receipts(window)?;
                 self.notify_unsaved(host)?;
-                if confirmed {
-                    if let Some(recipe) = PhotoRecipe::from_artifact(request.artifact) {
-                        send(
-                            host,
-                            &json!({ "type": "store-export-recipe", "value": &recipe }),
-                        )?;
-                        self.delivery.recipe = Some(recipe);
-                    }
+                if confirmed.is_some() {
+                    self.remember_recipe(host, artifact)?;
                     return self.advance_delivery(window);
                 }
-                if let Some(sequence) = self.delivery.sequence.as_mut()
+                if let Some(Target::Stack(sequence)) = self.delivery.target.as_mut()
                     && sequence.scope != Scope::Selected
                 {
                     sequence.awaiting_download = true;
                     window.set_property("delivery-can-acknowledge", true.into())?;
                 }
             }
+            Output::Edit(artifact) => {
+                if let Some(Target::Edit {
+                    snapshot,
+                    awaiting_download,
+                    ..
+                }) = self.delivery.target.as_mut()
+                {
+                    if let Some(result) = self
+                        .results
+                        .iter_mut()
+                        .find(|result| result.generation.id == snapshot.document)
+                    {
+                        result.record(Kind::edited(artifact), receipt);
+                    }
+                    if confirmed.is_none() && matches!(artifact, EditorArtifact::Project { .. }) {
+                        *awaiting_download = true;
+                        window.set_property("delivery-can-acknowledge", true.into())?;
+                    }
+                }
+                self.refresh_delivery_receipts(window)?;
+                self.notify_unsaved(host)?;
+                if confirmed.is_some() {
+                    match artifact {
+                        EditorArtifact::Project { .. } => {
+                            return self.accept_project(window, confirmed);
+                        }
+                        EditorArtifact::Image {
+                            format,
+                            depth,
+                            quality,
+                        } => {
+                            self.remember_recipe(
+                                host,
+                                Artifact::Image {
+                                    format,
+                                    depth,
+                                    quality,
+                                },
+                            )?;
+                        }
+                        EditorArtifact::LayeredTiff
+                        | EditorArtifact::PatchBundle
+                        | EditorArtifact::SelectionMask => {}
+                    }
+                }
+            }
         }
-        Ok(false)
+        Ok(Next::Stay)
+    }
+
+    /// Persist a successfully delivered fused or edited photo recipe.
+    /// # Errors
+    /// Returns a browser host dispatch failure.
+    fn remember_recipe(&mut self, host: &Function, artifact: Artifact) -> UiResult {
+        if let Some(recipe) = PhotoRecipe::from_artifact(artifact) {
+            send(
+                host,
+                &json!({ "type": "store-export-recipe", "value": &recipe }),
+            )?;
+            self.delivery.recipe = Some(recipe);
+        }
+        Ok(())
     }
 
     /// Leave the current request unconfirmed but allow the user to advance explicitly.
@@ -546,15 +860,53 @@ impl Jobs {
     pub(in crate::browser::session) fn acknowledge_delivery(
         &mut self,
         window: &ComponentInstance,
-    ) -> UiResult<bool> {
-        let Some(sequence) = self.delivery.sequence.as_mut() else {
-            return Ok(false);
-        };
-        if !std::mem::take(&mut sequence.awaiting_download) {
-            return Ok(false);
+    ) -> UiResult<Next> {
+        match self.delivery.target.as_mut() {
+            Some(Target::Stack(sequence)) if sequence.awaiting_download => {
+                sequence.awaiting_download = false;
+                if let Some(index) = sequence.results.front() {
+                    let _new = sequence.acknowledged.insert(*index);
+                }
+                window.set_property("delivery-can-acknowledge", false.into())?;
+                self.advance_delivery(window)
+            }
+            Some(Target::Edit {
+                awaiting_download, ..
+            }) if *awaiting_download => {
+                *awaiting_download = false;
+                window.set_property("delivery-can-acknowledge", false.into())?;
+                self.accept_project(window, None)
+            }
+            _ => Ok(Next::Stay),
         }
-        window.set_property("delivery-can-acknowledge", false.into())?;
-        self.advance_delivery(window)
+    }
+
+    /// Acknowledge the written or explicitly confirmed download of the frozen save point.
+    /// # Errors
+    /// Returns an invalid Slint binding.
+    fn accept_project(
+        &mut self,
+        window: &ComponentInstance,
+        receipt: Option<u32>,
+    ) -> UiResult<Next> {
+        let Some(Target::Edit {
+            snapshot,
+            continuing,
+            ..
+        }) = self.delivery.target.as_ref()
+        else {
+            return Ok(Next::Stay);
+        };
+        let next = Next::Project {
+            snapshot: snapshot.clone(),
+            receipt,
+            continuing: *continuing,
+        };
+        if *continuing {
+            self.delivery.target = None;
+            window.set_property("delivery-visible", false.into())?;
+        }
+        Ok(next)
     }
 
     /// Cancel publication or dismiss the sheet, preserving previously saved results.
@@ -569,11 +921,18 @@ impl Jobs {
             send(host, &json!({ "type": "cancel-export", "id": request.id }))?;
             return Ok(false);
         }
-        let leaving = self
-            .delivery
-            .sequence
-            .take()
-            .is_some_and(|sequence| sequence.scope == Scope::Leave);
+        let leaving = matches!(
+            self.delivery.target.take(),
+            Some(
+                Target::Stack(Sequence {
+                    scope: Scope::Leave,
+                    ..
+                }) | Target::Edit {
+                    continuing: true,
+                    ..
+                }
+            ),
+        );
         window.set_property("delivery-visible", false.into())?;
         Ok(leaving)
     }
@@ -581,23 +940,42 @@ impl Jobs {
     /// Prepare the next user-activated picker or complete the leave action.
     /// # Errors
     /// Returns a stale queued result or Slint binding error.
-    fn advance_delivery(&mut self, window: &ComponentInstance) -> UiResult<bool> {
-        let Some(sequence) = self.delivery.sequence.as_mut() else {
-            return Ok(false);
+    fn advance_delivery(&mut self, window: &ComponentInstance) -> UiResult<Next> {
+        let Some(Target::Stack(sequence)) = self.delivery.target.as_mut() else {
+            return Ok(Next::Stay);
         };
         if sequence.scope == Scope::Selected {
-            return Ok(false);
+            return Ok(Next::Stay);
         }
         let _completed = sequence.results.pop_front();
+        if sequence.results.is_empty() && sequence.scope == Scope::Leave {
+            sequence.results = self
+                .results
+                .iter()
+                .enumerate()
+                .filter_map(|(index, result)| {
+                    (!result.has_fused_copy() && !sequence.acknowledged.contains(&index))
+                        .then_some(index)
+                })
+                .collect();
+            if !sequence.results.is_empty() {
+                sequence.total = sequence.results.len();
+                text(
+                    window,
+                    "delivery-status",
+                    "A previous export needs its own file. Choose another destination.",
+                )?;
+            }
+        }
         if sequence.results.is_empty() {
             let leaving = sequence.scope == Scope::Leave;
-            self.delivery.sequence = None;
+            self.delivery.target = None;
             window.set_property("delivery-visible", false.into())?;
-            return Ok(leaving);
+            return Ok(if leaving { Next::Leave } else { Next::Stay });
         }
         text(window, "delivery-destination", self.delivery.destination())?;
         self.show_delivery_result(window)?;
-        Ok(false)
+        Ok(Next::Stay)
     }
 
     /// Feed each result's current artifact receipts into the shared rows.
@@ -615,17 +993,60 @@ impl Jobs {
     pub(in crate::browser::session) fn undelivered_count(&self) -> usize {
         self.results
             .iter()
-            .filter(|retained| !retained.saved)
+            .filter(|retained| !retained.has_fused_copy())
             .count()
+    }
+
+    /// Browser handles still associated with a confirmed result artifact.
+    pub(in crate::browser::session) fn delivery_receipt_ids(
+        &self,
+    ) -> impl Iterator<Item = u32> + '_ {
+        self.results
+            .iter()
+            .flat_map(|result| result.receipts.values().flatten())
+            .filter_map(|receipt| match receipt {
+                Receipt::Saved { id, .. } => Some(*id),
+                Receipt::Requested(_) => None,
+            })
     }
 }
 
 impl Retained {
+    /// Keep known good copies even when another file is requested or replaced.
+    fn has_fused_copy(&self) -> bool {
+        self.receipts.get(&Kind::Image).is_some_and(|receipts| {
+            receipts
+                .iter()
+                .any(|receipt| matches!(receipt, Receipt::Saved { .. }))
+        })
+    }
+
+    /// Retain actual copies and one pending download receipt per artifact.
+    fn record(&mut self, artifact: Kind, receipt: Receipt) {
+        let receipts = self.receipts.entry(artifact).or_default();
+        receipts.retain(|prior| matches!(prior, Receipt::Saved { .. }));
+        receipts.push(receipt);
+    }
+
+    /// A confirmed replacement retires only matching physical-file receipts.
+    fn remove_replaced(&mut self, replaced: &[u32]) {
+        self.receipts.retain(|_, receipts| {
+            receipts.retain(
+                |receipt| !matches!(receipt, Receipt::Saved { id, .. } if replaced.contains(id)),
+            );
+            !receipts.is_empty()
+        });
+    }
+
     /// Each description conveys the actual known outcome of its artifact.
     fn receipt_label(&self) -> SharedString {
         self.receipts
             .iter()
-            .map(|(artifact, receipt)| format!("{} · {}", artifact.label(), receipt.label()))
+            .filter_map(|(artifact, receipts)| {
+                receipts
+                    .last()
+                    .map(|receipt| format!("{} · {}", artifact.label(), receipt.label()))
+            })
             .collect::<Vec<_>>()
             .join("  |  ")
             .into()
@@ -646,5 +1067,24 @@ fn wire_artifact(artifact: Artifact) -> Json {
             speed,
             pivot,
         } => json!({ "kind": "wiggle", "magnitude": magnitude, "speed": speed, "pivot": pivot }),
+    }
+}
+
+/// Copy the typed Retouch request to the dedicated worker.
+fn wire_retouch(artifact: EditorArtifact) -> Json {
+    match artifact {
+        EditorArtifact::Image {
+            format,
+            depth,
+            quality,
+        } => wire_artifact(Artifact::Image {
+            format,
+            depth,
+            quality,
+        }),
+        EditorArtifact::LayeredTiff => json!({ "kind": "layered-tiff" }),
+        EditorArtifact::PatchBundle => json!({ "kind": "patch-bundle" }),
+        EditorArtifact::SelectionMask => json!({ "kind": "selection-mask" }),
+        EditorArtifact::Project { portable } => json!({ "kind": "project", "portable": portable }),
     }
 }

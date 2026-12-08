@@ -311,13 +311,14 @@ test("the packaged worker qualifies software WebGPU, reports provenance, and exp
                     samples.push({ bytes: computed.geometry.inspectionBytes, sample: (await inspected).sample });
                 }
                 const artifacts = [];
-                for (const [name, artifact] of [
+                for (const [name, artifact, result = 2] of [
                     ["photo.tif", { kind: "image", suffix: "tif", depth: "16", quality: 95 }],
                     ["depth.png", { kind: "depth" }],
                     ["loop.png", { kind: "wiggle", magnitude: 0.05, speed: 1, pivot: 0.5 }],
+                    ["sources.png", { kind: "source-attribution" }, 3],
                 ]) {
                     const delivery = wait("export", "operation-error");
-                    worker.postMessage({ type: "export", id: artifacts.length + 5, result: 2, name, artifact });
+                    worker.postMessage({ type: "export", id: artifacts.length + 5, result, name, artifact });
                     const exported = await delivery;
                     if (exported.type !== "export") throw new Error(exported.message);
                     artifacts.push(Array.from(exported.bytes));
@@ -345,25 +346,39 @@ test("the packaged worker qualifies software WebGPU, reports provenance, and exp
         bytes: 2048,
         sample: { frame: 2, position: [32.5, 8], weight: null, transform: [[2, 0, 0.5], [0, 1, 0]] },
     });
-    const [photo, depth, wiggle] = artifacts.map(bytes => Buffer.from(bytes));
+    const [photo, depth, wiggle, attribution] = artifacts.map(bytes => Buffer.from(bytes));
     const { width, height } = tiff16Contents(photo);
     const pngHeader = [137, 80, 78, 71, 13, 10, 26, 10];
-    for (const file of [depth, wiggle]) {
+    for (const file of [depth, wiggle, attribution]) {
         assert.deepEqual(Array.from(file.subarray(0, 8)), pngHeader);
         assert.equal(file.readUInt32BE(16), width);
         assert.equal(file.readUInt32BE(20), height);
     }
     assert.deepEqual(Array.from(depth.subarray(24, 26)), [16, 0]); // Gray samples.
     assert.deepEqual(Array.from(wiggle.subarray(24, 26)), [8, 6]); // RGBA frames.
-    const animation = new Map();
-    for (let offset = 8; offset + 12 <= wiggle.length;) {
-        const length = wiggle.readUInt32BE(offset);
-        const type = wiggle.toString("ascii", offset + 4, offset + 8);
-        animation.set(type, wiggle.subarray(offset + 8, offset + 8 + length));
-        offset += 12 + length;
-    }
-    assert.equal(animation.get("acTL").readUInt32BE(0), 24);
-    assert.equal(animation.get("acTL").readUInt32BE(4), 0);
+    assert.deepEqual(Array.from(attribution.subarray(24, 26)), [16, 2]); // RGB source data.
+    const pngChunks = file => {
+        const chunks = new Map();
+        for (let offset = 8; offset + 12 <= file.length;) {
+            const length = file.readUInt32BE(offset);
+            const type = file.toString("ascii", offset + 4, offset + 8);
+            chunks.set(type, file.subarray(offset + 8, offset + 8 + length));
+            offset += 12 + length;
+        }
+        return chunks;
+    };
+    const animation = pngChunks(wiggle).get("acTL");
+    assert.equal(animation.readUInt32BE(0), 24);
+    assert.equal(animation.readUInt32BE(4), 0);
+    const metadata = pngChunks(attribution).get("iTXt").toString("utf8");
+    const [keyword,,,,, json] = metadata.split("\0");
+    assert.equal(keyword, "pancake-source-attribution");
+    const sources = JSON.parse(json);
+    assert.equal(sources.schema, "pancake-source-attribution-v1");
+    assert.deepEqual(sources.frames, ["first.png", "middle.png", "last.png"]);
+    assert.deepEqual(sources.crop, [0, 0, width, height]);
+    assert.equal(sources.canvas_to_original.length, sources.frames.length);
+    assert.equal(sources.weight, "parfait-normalized-u16");
 });
 
 test("the Slint workspace imports, stacks, and exports on a hardware WebGPU adapter", { timeout: 120_000 }, async (t) => {
@@ -519,13 +534,22 @@ const fixtures = `
         await activate("stack.start");
         return last("stack").id;
     };
-    window.complete = async id => {
-        reply({ type: "result", id, ...await samplePixels(), geometry: { ...geometry, depthBytes: 96 } });
+    window.complete = async (id, extraGeometry = {}) => {
+        reply({ type: "result", id, ...await samplePixels(), geometry: { ...geometry, depthBytes: 96, ...extraGeometry } });
         await statusIs("Stack complete");
     };
     window.renderOriginal = async request => {
         reply({ type: "preview", id: request.id, ...await samplePixels(), geometry });
     };
+    window.retouchState = async (generation, revision, savePoint, dirty) => ({
+        type: "retouch-state", document: generation, revision, savePoint, dirty, hasSelection: true,
+        state: {
+            donors: [], captures: [], donor: -1, layers: [], versions: {},
+            brush: { diameter: 30 }, undo: true, redo: false, status: "Retouch revision",
+            automatic_depth: true,
+        },
+        bounds: [0, 0, 192, 128], ...await samplePixels(),
+    });
     window.unsaved = () => {
         const event = new Event("beforeunload", { cancelable: true });
         dispatchEvent(event);
@@ -1191,6 +1215,39 @@ test("a row exports its own specialist artifact and Export all keeps the retaine
     assert.deepEqual(failures, []);
 });
 
+test("Source attribution appears only for the retained result that has it", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t, `
+        window.showSaveFilePicker = async ({ suggestedName }) => ({
+            name: suggestedName,
+            createWritable: async () => ({ write: async () => {}, close: async () => {} }),
+        });
+    `);
+    const [correctResult, name, secondHasAttribution] = await evaluate(`
+        (async () => {
+            await loadSamples();
+            const first = await stack();
+            await complete(first, { inspectionBytes: 96, depthBytes: 0 });
+            await complete(await stack());
+            await activate("result.0.export");
+            await activate("export.artifact");
+            await activate("export.artifact.attribution");
+            await activate("export.confirm");
+            await until(() => last("export")?.artifact.kind === "source-attribution");
+            const request = last("export");
+            reply({ type: "export", id: request.id, bytes: new Uint8Array([1]) });
+            await until(() => control("export.status")?.textContent.startsWith("Saved "));
+            await activate("export.cancel");
+            await activate("result.1.export");
+            await activate("export.artifact");
+            return [request.result === first, request.name, Boolean(control("export.artifact.attribution"))];
+        })()
+    `);
+    assert.equal(correctResult, true);
+    assert.match(name, /-sources\.png$/u);
+    assert.equal(secondHasAttribution, false);
+    assert.deepEqual(failures, []);
+});
+
 test("export and continue resumes the original New action after every retained result is saved", { timeout: 40_000 }, async (t) => {
     const { evaluate, failures } = await openFixture(t, `
         window.savedNames = [];
@@ -1226,6 +1283,44 @@ test("export and continue resumes the original New action after every retained r
     `);
     assert.equal(saved.length, 2);
     assert.notEqual(saved[0], saved[1]);
+    assert.deepEqual(failures, []);
+});
+
+test("replacing an earlier file removes its receipt and keeps New waiting for that result", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t, `
+        const handle = () => ({
+            name: "stack.tif",
+            isSameEntry(other) { return other === this; },
+            createWritable: async () => ({ write: async () => {}, close: async () => {} }),
+        });
+        const firstFolder = handle();
+        const secondFolder = handle();
+        let picks = 0;
+        window.showSaveFilePicker = async () => ++picks <= 2 ? firstFolder : secondFolder;
+    `);
+    assert.equal(await evaluate(`
+        (async () => {
+            await loadSamples();
+            const first = await stack();
+            await complete(first);
+            const second = await stack();
+            await complete(second);
+            await activate("workspace.new");
+            await activate("export.before-transition");
+            const write = async result => {
+                await activate("export.confirm");
+                await until(() => last("export")?.result === result);
+                reply({ type: "export", id: last("export").id, bytes: new Uint8Array([1]) });
+            };
+            await write(first);
+            await write(second);
+            await until(() => last("clear") || control("export.status")?.textContent.includes("previous export"));
+            if (last("clear") || !unsaved()) throw new Error("Replacing the only receipt cannot permit leaving.");
+            await write(first);
+            await until(() => last("clear"));
+            return !unsaved();
+        })()
+    `), true);
     assert.deepEqual(failures, []);
 });
 
@@ -1285,7 +1380,7 @@ test("export before replacement obtains the exact recent folder before the async
     assert.deepEqual(failures, []);
 });
 
-test("delivering all fused images still protects unsaved Retouch edits", { timeout: 40_000 }, async (t) => {
+test("leaving a workspace saves the exact Retouch project revision before its fused images", { timeout: 40_000 }, async (t) => {
     const { evaluate, failures } = await openFixture(t, `
         window.showSaveFilePicker = async ({ suggestedName }) => ({
             name: suggestedName,
@@ -1298,26 +1393,113 @@ test("delivering all fused images still protects unsaved Retouch edits", { timeo
     assert.deepEqual(await evaluate(`
         (async () => {
             await loadSamples();
-            const document = await stack();
-            await complete(document);
+            const generation = await stack();
+            await complete(generation);
             await activate("mode.retouch");
-            reply({ type: "retouch-state", document, dirty: true,
-                state: {
-                    donors: [], captures: [], donor: -1, layers: [], versions: {},
-                    brush: { diameter: 30 }, undo: true, redo: false, status: "Retouch revision",
-                    automatic_depth: true,
-                },
-                bounds: [0, 0, 192, 128], ...await samplePixels(),
-            });
+            const retouch = await retouchState(generation, 4, [4, 1], true);
+            reply(retouch);
             await activate("workspace.new");
             await activate("export.before-transition");
             await activate("export.confirm");
-            await until(() => last("export")?.result === document);
+            await until(() => last("retouch-export")?.artifact?.kind === "project");
+            const project = last("retouch-export");
+            const protectedEdit = unsaved() && !last("export") && !last("clear");
+            reply({ type: "retouch-file", id: project.id, document: generation, revision: 4,
+                savePoint: [4, 1], bytes: new Uint8Array([1]) });
+            await until(() => last("retouch-saved"));
+            reply({ ...retouch, dirty: false });
+            await activate("export.confirm");
+            await until(() => last("export")?.result === generation);
             reply({ type: "export", id: last("export").id, bytes: new Uint8Array([1]) });
-            await until(() => control("dialog.error")?.textContent.includes("Retouch project"));
-            return [unsaved(), Boolean(last("clear")), Boolean(control("dialog.cancel"))];
+            await until(() => last("clear"));
+            return [project.savePoint, last("retouch-saved").savePoint, protectedEdit, unsaved()];
         })()
-    `), [true, false, true]);
+    `), [[4, 1], [4, 1], true, false]);
+    assert.deepEqual(failures, []);
+});
+
+test("replacing a confirmed workfile keeps the other Retouch project in the leave sequence", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t, `
+        const handle = () => ({
+            name: "repair.pancake",
+            isSameEntry(other) { return other === this; },
+            createWritable: async () => ({ write: async () => {}, close: async () => {} }),
+        });
+        const firstFolder = handle();
+        const secondFolder = handle();
+        let picks = 0;
+        window.showSaveFilePicker = async () => ++picks <= 2 ? firstFolder : secondFolder;
+    `);
+    assert.equal(await evaluate(`
+        (async () => {
+            await loadSamples();
+            const first = await stack();
+            await complete(first);
+            const second = await stack();
+            await complete(second);
+            await activate("mode.retouch");
+            reply(await retouchState(first, 4, [4, 1], true));
+            reply(await retouchState(second, 5, [5, 1], true));
+            await activate("workspace.new");
+            await activate("export.before-transition");
+            const write = async (generation, revision) => {
+                await activate("export.confirm");
+                await until(() => last("retouch-export")?.document === generation);
+                reply({ type: "retouch-file", id: last("retouch-export").id, document: generation, revision,
+                    savePoint: [revision, 1], bytes: new Uint8Array([1]) });
+            };
+            await write(first, 4);
+            await write(second, 5);
+            await until(() => control("export.result")?.textContent.includes("Retouch revision 4"));
+            if (!control("export.status")?.textContent.includes("workfile was replaced")) {
+                throw new Error("The retry must explain which saved workfile was replaced.");
+            }
+            await write(first, 4);
+            await until(() => control("export.queue")?.textContent === "Result 1 of 2");
+            return !last("clear") && unsaved();
+        })()
+    `), true);
+    assert.deepEqual(failures, []);
+});
+
+test("acknowledging an ordinary project download leaves newer edits protected", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t, `
+        window.showSaveFilePicker = async ({ suggestedName }) => ({
+            name: suggestedName,
+            createWritable: async () => ({ write: async () => {}, close: async () => {} }),
+        });
+    `);
+    assert.deepEqual(await evaluate(`
+        (async () => {
+            await loadSamples();
+            const generation = await stack();
+            await complete(generation);
+            await startExport();
+            reply({ type: "export", id: last("export").id, bytes: new Uint8Array([1]) });
+            await until(() => !unsaved());
+            await activate("export.cancel");
+            window.showSaveFilePicker = undefined;
+            await activate("mode.retouch");
+            const standalone = 0xffffffff;
+            reply({ ...await retouchState(standalone, 4, [4, 1], true),
+                opening: true, projectName: "Specimen study.pancake" });
+            await activate("retouch.save");
+            await until(() => control("export.result")?.textContent === "Specimen study.pancake · Retouch revision 4");
+            await activate("export.confirm");
+            await until(() => last("retouch-export")?.artifact.kind === "project");
+            const request = last("retouch-export");
+            reply({ type: "retouch-prepared", id: request.id, document: standalone, before: [4, 1], after: [4, 2] });
+            reply(await retouchState(standalone, 4, [4, 2], true));
+            reply({ type: "retouch-file", id: request.id, document: standalone, revision: 4,
+                savePoint: [4, 2], bytes: new Uint8Array([1]) });
+            await until(() => control("export.status")?.textContent.startsWith("Download requested"));
+            if (last("retouch-saved")) throw new Error("A download request must not clear the guard.");
+            reply(await retouchState(standalone, 5, [5, 1], true));
+            await activate("export.acknowledge");
+            await until(() => !control("export.acknowledge"));
+            return [last("retouch-saved").savePoint, unsaved(), control("export.status").textContent.startsWith("Download requested")];
+        })()
+    `), [[4, 2], true, true]);
     assert.deepEqual(failures, []);
 });
 
@@ -1671,7 +1853,9 @@ test("the Retouch worker paints, undoes, saves and reopens the same revision", {
                 const painted = await request(edit("up", ""), "retouch-state");
                 const undone = await request(edit("history", "undo"), "retouch-state");
                 const redone = await request(edit("history", "redo"), "retouch-state");
-                const file = await request({ type: "retouch-export", ...bounds, operation: "save", id: 9 }, "retouch-file");
+                const deliver = (artifact, name, savePoint, id, target = bounds) =>
+                    request({ type: "retouch-export", ...target, artifact, name, savePoint, id }, "retouch-file");
+                const file = await deliver({ kind: "project", portable: false }, "repairs.pancake", redone.savePoint, 9);
                 const reopened = await request({
                     type: "retouch-project", document: 8, operation: "open", viewport: [32, 32],
                     file: new File([file.bytes], "repairs.pancake"),
@@ -1683,9 +1867,10 @@ test("the Retouch worker paints, undoes, saves and reopens the same revision", {
                 const refused = await request({ ...relink, file: files[frameIndex] }, "retouch-error");
                 const moved = new File([files[1 - frameIndex]], "relocated.png");
                 const linked = await request({ ...relink, file: moved }, "retouch-state");
-                const portable = await request({
-                    type: "retouch-export", document: 8, operation: "portable", id: 11, viewport: [32, 32],
-                }, "retouch-file");
+                const portable = await deliver(
+                    { kind: "project", portable: true }, "portable.pancake", linked.savePoint, 11,
+                    { document: 8, viewport: [32, 32] },
+                );
                 const embedded = await request({
                     type: "retouch-project", document: 9, operation: "open", viewport: [32, 32],
                     file: new File([portable.bytes], "portable.pancake"),
@@ -1693,20 +1878,26 @@ test("the Retouch worker paints, undoes, saves and reopens the same revision", {
                 const comparison = await request({
                     type: "retouch-view", ...bounds, detail: [8, 8, 16, 16], compare: true,
                 }, "retouch-comparison");
-                const bundle = await request({
-                    type: "retouch-export", ...bounds, operation: "bundle", id: 10,
-                }, "retouch-file");
+                const bundle = await deliver({ kind: "patch-bundle" }, "patches.tar", file.savePoint, 10);
+                const selected = await request(edit("layer", "select", [0, 0, 0]), "retouch-state");
+                if (!selected.hasSelection) throw new Error("Selecting the repair layer must expose its mask.");
+                const mask = await deliver({ kind: "selection-mask" }, "selection.png", selected.savePoint, 12);
+                const image = await deliver({ kind: "image", suffix: "tif", depth: "16", quality: 95 }, "retouched.tiff", file.savePoint, 13);
+                const layers = await deliver({ kind: "layered-tiff" }, "layers.tif", file.savePoint, 14);
                 const same = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
                 return [painted.state.layers.length, same(started.bytes, undone.bytes),
                     same(painted.bytes, redone.bytes), same(painted.bytes, reopened.bytes), reopened.dirty,
                     comparison.previewWidth, comparison.previewHeight, comparison.bytes[0] === started.bytes[0],
                     new TextDecoder().decode(bundle.bytes.slice(257, 262)), reopened.state.captures.length,
                     refused.message.includes("differs"), linked.state.donors.length,
-                    embedded.state.donors.length, embedded.dirty];
+                    embedded.state.donors.length, embedded.dirty, reopened.projectName,
+                    Array.from(mask.bytes.slice(0, 8)), Array.from(image.bytes.slice(0, 4)),
+                    Array.from(layers.bytes.slice(0, 4))];
             } finally {
                 worker.terminate();
             }
         })()
     `);
-    assert.deepEqual(result, [1, true, true, true, false, 16, 16, true, "ustar", 2, true, 3, 3, false]);
+    assert.deepEqual(result, [1, true, true, true, false, 16, 16, true, "ustar", 2, true, 3, 3, false, "repairs.pancake",
+        [137, 80, 78, 71, 13, 10, 26, 10], [73, 73, 42, 0], [73, 73, 42, 0]]);
 });

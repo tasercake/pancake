@@ -2,17 +2,20 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use js_sys::{Function, Promise, Reflect, Uint8Array};
 
 use pancake::config::{AlignmentMode, BitDepth, JobSettings};
-use pancake::image_io::{ExportFormat, MAX_ENCODED_BYTES, RgbImage, decode_bytes, encode_bytes};
+use pancake::image_io::{ExportFormat, MAX_ENCODED_BYTES, RgbImage, decode_bytes};
 use pancake::registration::Affine;
+use pancake::retouch::delivery::{self, Artifact};
 use pancake::retouch::{
     CaptureCatalog, DONOR_RESIDENT_LIMIT, Document, Editor, Encoding, Input, MAX_PROJECT_BYTES,
     OriginalCapture, RasterBacking, Update, fingerprint, resize_original,
 };
+use serde::Deserialize;
 use wasm_bindgen::{JsCast as _, prelude::*};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::File;
@@ -33,6 +36,55 @@ pub struct BrowserRetouch {
     fingerprints: BTreeMap<usize, [u8; 32]>,
     /// Numerical settings of the active result, when retained.
     settings: JobSettings,
+}
+
+/// Retouch encoder choices carried unchanged from the delivery sheet.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+enum ExportRequest {
+    /// One flattened image with an explicit encoder.
+    Image {
+        /// Canonical suffix of the requested codec.
+        suffix: String,
+        /// Effective integer bit depth.
+        depth: String,
+        /// JPEG quality on the percent scale.
+        quality: u8,
+    },
+    /// TIFF containing the edited layers.
+    LayeredTiff,
+    /// Tar archive containing repaired image areas and masks.
+    PatchBundle,
+    /// Current temporary selection or layer mask as PNG.
+    SelectionMask,
+    /// Editable workfile with optional embedded captures.
+    Project {
+        /// Whether all original captures must be embedded.
+        portable: bool,
+    },
+}
+
+impl ExportRequest {
+    /// Resolve the encoder recipe supplied by the shared sheet.
+    /// # Errors
+    /// Returns an invalid flattened image format or precision.
+    fn resolve(self) -> Result<Artifact, String> {
+        Ok(match self {
+            Self::Image {
+                suffix,
+                depth,
+                quality,
+            } => Artifact::Image {
+                format: ExportFormat::from_path(Path::new(&format!("image.{suffix}")))?,
+                depth: depth.parse::<BitDepth>()?,
+                quality,
+            },
+            Self::LayeredTiff => Artifact::LayeredTiff,
+            Self::PatchBundle => Artifact::PatchBundle,
+            Self::SelectionMask => Artifact::SelectionMask,
+            Self::Project { portable } => Artifact::Project { portable },
+        })
+    }
 }
 
 #[wasm_bindgen]
@@ -103,6 +155,12 @@ impl BrowserRetouch {
     #[must_use]
     pub fn state(&self) -> String {
         self.editor.state()
+    }
+
+    /// Whether the current edit has a selection or a layer mask to export.
+    #[must_use]
+    pub fn has_export_mask(&self) -> bool {
+        self.editor.has_export_mask()
     }
 
     /// Bounds of the editing surface in first-frame coordinates.
@@ -542,45 +600,24 @@ impl BrowserRetouch {
     /// Encode the exact current revision or selection in the chosen format.
     ///
     /// # Errors
-    /// Returns unavailable masks, invalid formats or encoding failures.
-    pub fn export(&self, kind: &str, extension: &str, depth: &str) -> Result<Vec<u8>, JsValue> {
-        match kind {
-            "save" | "portable" => self.editor.document().save().map_err(js_error),
-            "export-mask" => {
-                let mut bytes = Vec::new();
-                self.editor.export_mask(&mut bytes).map_err(js_error)?;
-                Ok(bytes)
-            }
-            "bundle" => {
-                let mut bytes = Vec::new();
-                self.editor
-                    .document()
-                    .write_patch_bundle(&mut bytes)
-                    .map_err(js_error)?;
-                Ok(bytes)
-            }
-            "layered" => {
-                let mut bytes = std::io::Cursor::new(Vec::new());
-                self.editor
-                    .document()
-                    .write_layered_tiff(&mut bytes)
-                    .map_err(js_error)?;
-                Ok(bytes.into_inner())
-            }
-            "flattened" => {
-                let format = match extension {
-                    "tiff" => ExportFormat::Tiff,
-                    "png" => ExportFormat::Png,
-                    "jpg" => ExportFormat::Jpeg,
-                    "exr" => ExportFormat::Exr,
-                    _ => return Err(js_error("Unsupported retouch export format.")),
-                };
-                let depth = depth.parse::<BitDepth>().map_err(js_error)?;
-                let image = self.editor.document().render().map_err(js_error)?;
-                encode_bytes(&image, format, depth, 95).map_err(js_error)
-            }
-            _ => Err(js_error("Unsupported retouch output.")),
-        }
+    /// Returns unavailable masks, invalid names or encoding failures.
+    pub fn export(
+        &self,
+        recipe: &str,
+        destination: &str,
+        progress: &Function,
+    ) -> Result<Vec<u8>, JsValue> {
+        let request: ExportRequest = serde_json::from_str(recipe).map_err(js_error)?;
+        let artifact = request.resolve().map_err(js_error)?;
+        artifact
+            .validate_path(Path::new(destination))
+            .map_err(js_error)?;
+        delivery::encode(&self.editor, artifact, |completed, total| {
+            progress
+                .call2(&JsValue::UNDEFINED, &completed.into(), &total.into())
+                .is_ok()
+        })
+        .map_err(js_error)
     }
 }
 

@@ -19,6 +19,11 @@ function diagnostic(error) {
     return error instanceof Error ? error.message : String(error);
 }
 
+function sameSavePoint(left, right) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length
+        && left.every((value, index) => value === right[index]);
+}
+
 async function open() {
     try {
         await init();
@@ -26,7 +31,6 @@ async function open() {
         let unsaved = false;
         let unsavedRetouch = false;
         let publication = null;
-        const retouchExports = new Map();
         let retouchSamples = null;
         let pendingPaint = null;
 
@@ -38,6 +42,7 @@ async function open() {
             retouchSamples = null;
         }
         let downloadUrl;
+        const confirmedDestinations = new Map();
         const pending = [];
         const receive = (event, bytes = emptyBytes) => {
             if (view) return view.receive(JSON.stringify(event), bytes);
@@ -48,10 +53,10 @@ async function open() {
         const files = mountFiles(workspace, receive);
         const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
 
-        function finish(current, outcome, detail = "") {
+        function finish(current, outcome, detail = "", replaced = []) {
             if (publication !== current) return;
             publication = null;
-            delivery({ stage: "finished", id: current.id, outcome, detail });
+            delivery({ stage: "finished", id: current.id, outcome, detail, replaced });
         }
 
         function failExport(current, error) {
@@ -65,15 +70,21 @@ async function open() {
             }
         }
 
-        async function exportStack(command) {
+        async function startExport(command) {
             publication = command;
             try {
                 const destination = await files.chooseDestination(command);
                 if (publication !== command) return;
                 command.destination = destination;
                 deliveryStatus(command, "Preparing export…");
-                const { id, result, artifact, name } = command;
-                worker.postMessage({ type: "export", id, result, artifact, name: destination?.name ?? name });
+                const { id, result, artifact, name, document, savePoint } = command;
+                const targetName = destination?.name ?? name;
+                if (document === undefined) {
+                    worker.postMessage({ type: "export", id, result, artifact, name: targetName });
+                } else {
+                    worker.postMessage({ type: "retouch-export", id, result, document,
+                        artifact, savePoint, name: targetName });
+                }
             } catch (error) {
                 failExport(command, error);
             }
@@ -103,6 +114,12 @@ async function open() {
                 }
                 if (current.destination) {
                     await files.protectSources(current.destination);
+                    const replaced = [];
+                    for (const [id, handle] of confirmedDestinations) {
+                        if (handle === current.destination || await handle.isSameEntry?.(current.destination)) {
+                            replaced.push(id);
+                        }
+                    }
                     if (publication !== current) return;
                     current.phase = "writing";
                     deliveryStatus(current, "Writing file…");
@@ -121,7 +138,9 @@ async function open() {
                         await writer.abort().catch(() => {});
                         throw error;
                     }
-                    finish(current, "saved", current.destination.name);
+                    for (const id of replaced) confirmedDestinations.delete(id);
+                    confirmedDestinations.set(current.id, current.destination);
+                    finish(current, "saved", current.destination.name, replaced);
                 } else {
                     const blob = new Blob([bytes], { type: current.mime });
                     if (downloadUrl) URL.revokeObjectURL(downloadUrl);
@@ -154,53 +173,10 @@ async function open() {
                     document.body.append(input);
                     input.click();
                 });
-                if (file) worker.postMessage({ ...command, type: "retouch-project", file });
-                else retouchStatus(command, "File selection cancelled.");
-            } catch (error) {
-                retouchStatus(command, diagnostic(error), "retouch-error");
-            }
-        }
-
-        async function chooseRetouchDestination(command) {
-            try {
-                const destination = await files.chooseDestination(command);
-                retouchExports.set(command.id, { ...command, destination });
-                worker.postMessage({ ...command, type: "retouch-export" });
-            } catch (error) {
-                retouchStatus(command, error.name === "AbortError" ? "Export cancelled." : diagnostic(error),
-                    error.name === "AbortError" ? "retouch-status" : "retouch-error");
-            }
-        }
-
-        async function publishRetouch(event, bytes) {
-            const command = retouchExports.get(event.id);
-            if (!command) return;
-            retouchExports.delete(event.id);
-            try {
-                const blob = new Blob([bytes], { type: command.mime });
-                if (command.destination) {
-                    await files.protectSources(command.destination);
-                    const writable = await command.destination.createWritable({ mode: "exclusive" });
-                    try {
-                        await writable.write(blob);
-                        await writable.close();
-                    } catch (error) {
-                        await writable.abort().catch(() => {});
-                        throw error;
-                    }
-                    if (["save", "portable"].includes(command.operation)) {
-                        worker.postMessage({ type: "retouch-saved", document: event.document, savePoint: event.savePoint });
-                    }
-                    retouchStatus(command, `Published revision ${event.revision} · ${command.destination.name || command.name}`);
-                } else {
-                    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
-                    downloadUrl = URL.createObjectURL(blob);
-                    const link = Object.assign(document.createElement("a"), { href: downloadUrl, download: command.name });
-                    document.body.append(link);
-                    link.click();
-                    link.remove();
-                    retouchStatus(command, `Download requested for ${command.name}.`);
-                }
+                if (file) {
+                    if (command.operation !== "open") files.protectRetouchSource(file);
+                    worker.postMessage({ ...command, type: "retouch-project", file });
+                } else retouchStatus(command, "File selection cancelled.");
             } catch (error) {
                 retouchStatus(command, diagnostic(error), "retouch-error");
             }
@@ -235,11 +211,22 @@ async function open() {
                 case "open-prepared-folder": void files.openPreparedFolder(command.recent); break;
                 case "open-samples": void files.samples(); break;
                 case "retain-files": files.retain(command.ids); break;
+                case "retain-delivery-receipts": {
+                    const retained = new Set(command.ids);
+                    for (const id of confirmedDestinations.keys()) {
+                        if (!retained.has(id)) confirmedDestinations.delete(id);
+                    }
+                    break;
+                }
+                case "clear":
+                    files.clearRetouchSources();
+                    confirmedDestinations.clear();
+                    worker.postMessage(command);
+                    break;
                 case "clear-recent": void files.clearHistory(); break;
                 case "open-source-notices": window.open("./source.html", "_blank", "noopener,noreferrer"); break;
-                case "export": void exportStack(command); break;
+                case "export": void startExport(command); break;
                 case "retouch-picker": void chooseRetouchFile(command); break;
-                case "retouch-save-picker": void chooseRetouchDestination(command); break;
                 case "cancel-export": cancelExport(command.id); break;
                 case "store-export-recipe":
                     try { localStorage.setItem(exportPreference, JSON.stringify(command.value)); }
@@ -270,13 +257,28 @@ async function open() {
         }
 
         worker.addEventListener("message", ({ data: { bytes, ...event } }) => {
-            if (event.type === "retouch-file") {
-                void publishRetouch(event, bytes);
+            if (event.type === "retouch-prepared") {
+                if (publication?.id === event.id && publication.document === event.document &&
+                    sameSavePoint(publication.savePoint, event.before)) {
+                    publication.savePoint = event.after;
+                }
+                delivery({ stage: "retouch-prepared", document: event.document, before: event.before, after: event.after });
+            } else if (event.type === "retouch-file") {
+                if (publication?.id === event.id && publication.document === event.document) {
+                    if (!sameSavePoint(publication.savePoint, event.savePoint)) {
+                        finish(publication, "failed", "The Retouch export no longer matches this revision.");
+                    } else {
+                        void publishFile(publication, bytes);
+                    }
+                }
             } else if (event.type === "export") {
                 if (publication?.id === event.id) void publishFile(publication, bytes);
             } else if (event.type === "export-progress") {
                 if (publication?.id === event.id && event.total > 1) {
-                    deliveryStatus(publication, `Encoding frame ${event.completed} of ${event.total}…`);
+                    const status = publication.artifact.kind === "wiggle"
+                        ? `Encoding frame ${event.completed} of ${event.total}…`
+                        : `Encoding ${Math.floor(100 * event.completed / event.total)}%…`;
+                    deliveryStatus(publication, status);
                 }
             } else if (event.type === "operation-error") {
                 if (publication?.id === event.id) finish(publication, "failed", event.message);

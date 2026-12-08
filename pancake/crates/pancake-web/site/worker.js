@@ -8,6 +8,7 @@ const retainedFiles = new Map();
 const captureIds = new Map();
 const cancelledRestacks = new Set();
 const retouch = new Map();
+const projectNames = new Map();
 const journals = new Map();
 const pendingCheckpoints = new Map();
 let writingCheckpoint = false;
@@ -134,7 +135,11 @@ self.addEventListener("message", ({ data }) => {
         case "retouch-restack":
         case "retouch-alternate":
             retouchTail = retouchTail.then(() => edit(data)).catch(error => {
-                postMessage({ type: "retouch-error", document: data.document, message: diagnostic(error) });
+                if (data.type === "retouch-export") {
+                    postMessage({ type: "operation-error", id: data.id, message: diagnostic(error) });
+                } else {
+                    postMessage({ type: "retouch-error", document: data.document, message: diagnostic(error) });
+                }
             });
             break;
         case "retouch-cancel":
@@ -144,6 +149,7 @@ self.addEventListener("message", ({ data }) => {
             retouchTail = retouchTail.then(() => {
                 for (const editor of retouch.values()) editor.free();
                 retouch.clear();
+                projectNames.clear();
                 for (const snapshot of pendingCheckpoints.values()) snapshot.free();
                 pendingCheckpoints.clear();
                 journals.clear();
@@ -378,7 +384,13 @@ function deliver({ type, id, result, artifact, name, viewport: size = viewport }
         if (type === "result-preview") {
             sendRaster({ type, id, result, viewport: size, geometry: JSON.parse(image.geometry()) }, image.preview_raster(...size));
         } else {
+            let lastPercent = -1;
             const progress = (completed, total) => {
+                if (artifact.kind === "source-attribution") {
+                    const percent = Math.floor(100 * completed / total);
+                    if (percent === lastPercent) return;
+                    lastPercent = percent;
+                }
                 postMessage({ type: "export-progress", id, completed, total });
             };
             sendBytes({ type: "export", id }, image.export(JSON.stringify(artifact), name, progress));
@@ -408,6 +420,7 @@ async function edit(command) {
         releaseCheckpoint(document);
         editor?.free();
         retouch.set(document, opened);
+        projectNames.set(document, file.name);
         editor = opened;
     }
     if (type === "retouch-recover") {
@@ -416,6 +429,7 @@ async function edit(command) {
         releaseCheckpoint(document);
         editor?.free();
         retouch.set(document, recovered);
+        projectNames.delete(document);
         editor = recovered;
     }
     if (!editor) throw new Error("Finish a stack or open a Retouch project.");
@@ -478,24 +492,39 @@ async function edit(command) {
                 await editor.relink(await engine, command.frame, file, scratchBacking);
             }
             break;
-        case "retouch-export":
-            if (["save", "portable"].includes(command.operation)) {
-                const stack = retained.get(result);
-                const files = retainedFiles.get(result);
-                if (stack && files) await linkCaptures(editor, stack, files, command.operation === "portable");
-                if (command.operation === "portable") editor.check_portable();
+        case "retouch-export": {
+            const { id, artifact, name, savePoint } = command;
+            const actual = Array.from(editor.save_point());
+            if (!Array.isArray(savePoint) || actual.length !== savePoint.length ||
+                actual.some((point, index) => point !== savePoint[index])) {
+                throw new Error("This Retouch revision changed. Reopen Export and try again.");
             }
-            sendBytes({ type: "retouch-file", document, id: command.id, revision: editor.revision(), savePoint: editor.save_point() },
-                editor.export(command.operation, command.extension ?? "", command.depth ?? "16"));
+            let prepared = actual;
+            if (artifact.kind === "project") {
+                try {
+                    const stack = retained.get(result);
+                    const files = retainedFiles.get(result);
+                    if (stack && files) await linkCaptures(editor, stack, files, artifact.portable);
+                    if (artifact.portable) editor.check_portable();
+                } finally {
+                    prepared = Array.from(editor.save_point());
+                    if (prepared.some((point, index) => point !== actual[index])) {
+                        postMessage({ type: "retouch-prepared", id, document, before: actual, after: prepared });
+                        postMessage(retouchState(editor, command));
+                    }
+                }
+            }
+            const bytes = editor.export(JSON.stringify(artifact), name,
+                (completed, total) => postMessage({ type: "export-progress", id, completed, total }));
+            sendBytes({ type: "retouch-file", document, id, revision: editor.revision(), savePoint: prepared }, bytes);
             return;
+        }
         case "retouch-saved":
             editor.saved(command.savePoint);
             image = false;
             break;
     }
-    const event = { type: "retouch-state", document, state: JSON.parse(editor.state()),
-        opening: type === "retouch-recover" || (type === "retouch-project" && command.operation === "open"),
-        dirty: editor.dirty(), bounds: command.detail || [...editor.bounds()], detailed: Boolean(command.detail) };
+    const event = retouchState(editor, command);
     if (image) {
         const detail = Uint32Array.from(command.detail || []);
         sendRaster(event, editor.preview(...size, detail, false));
@@ -509,6 +538,17 @@ async function edit(command) {
     if (editor.dirty() && editor.save_point().some((value, index) => before[index] !== value)) {
         queueCheckpoint(document, editor.checkpoint());
     }
+}
+
+function retouchState(editor, { type, document, operation, detail }) {
+    return {
+        type: "retouch-state", document, state: JSON.parse(editor.state()), dirty: editor.dirty(),
+        opening: type === "retouch-recover" || (type === "retouch-project" && operation === "open"),
+        bounds: detail || [...editor.bounds()], detailed: Boolean(detail), revision: editor.revision(),
+        savePoint: Array.from(editor.save_point()), hasSelection: editor.has_export_mask(),
+        outputBounds: Array.from(editor.bounds()),
+        projectName: projectNames.get(document),
+    };
 }
 
 async function linkCaptures(editor, stack, files, portable) {
