@@ -1,0 +1,452 @@
+//! Typed delivery of finished images and diagnostics using the same encoders on both hosts.
+
+use std::borrow::Cow;
+use std::ffi::OsStr;
+use std::io::{self, Cursor, Seek, SeekFrom, Write};
+use std::path::Path;
+#[cfg(not(target_family = "wasm"))]
+use std::path::PathBuf;
+
+use crate::config::BitDepth;
+#[cfg(not(target_family = "wasm"))]
+use crate::image_io::PreparedExport;
+use crate::image_io::{ExportFormat, quantize16};
+use crate::job::StackResult;
+use crate::registration::Bounds;
+use crate::result_view::{DepthMap, Wiggle};
+
+/// Maximum size of an encoded result kept in memory for browser publication.
+pub const MAX_ENCODED_BYTES: usize = 512 * 1024 * 1024;
+
+/// Maximum per-frame area of a native-size animation. Covers 4K UHD and
+/// bounds the color, depth, backdrop, and projection scratch allocations.
+pub const MAX_WIGGLE_PIXELS: usize = 8 * 1024 * 1024;
+
+/// Number of evenly spaced camera poses in a complete orbit.
+const WIGGLE_FRAMES: u16 = 24;
+
+/// The exact output type and encoding settings chosen before a destination.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    variant_size_differences,
+    reason = "This small copyable recipe carries the three independent motion controls"
+)]
+pub enum Artifact {
+    /// The finished fused pixels in the selected photographic format.
+    Image {
+        /// Typed image encoder.
+        format: ExportFormat,
+        /// Bits per channel for integer formats. `OpenEXR` uses 32-bit float.
+        depth: BitDepth,
+        /// JPEG quality percentage.
+        quality: u8,
+    },
+    /// A cropped grayscale 16-bit PNG of relative focus depth.
+    Depth,
+    /// One continuous loop rendered from the same scene as the Wiggle viewer.
+    Wiggle {
+        /// Displacement across the depth range relative to the long edge.
+        magnitude: f32,
+        /// Full camera turns per second.
+        speed: f32,
+        /// Relative depth of the point held at the center.
+        pivot: f32,
+    },
+}
+
+impl Artifact {
+    /// Keep the preferred extension, accepted aliases, and media type together.
+    const fn file_type(self) -> (&'static str, &'static [&'static str], &'static str) {
+        match self {
+            Self::Image { format, .. } => format.file_type(),
+            Self::Depth => ("png", &["png"], "image/png"),
+            Self::Wiggle { .. } => ("png", &["png", "apng"], "image/png"),
+        }
+    }
+
+    /// Canonical extension, without its leading dot.
+    #[must_use]
+    pub const fn suffix(self) -> &'static str {
+        self.file_type().0
+    }
+
+    /// All filename extensions accepted for this output, with the preferred one first.
+    #[must_use]
+    pub const fn suffixes(self) -> &'static [&'static str] {
+        self.file_type().1
+    }
+
+    /// Browser media type for the actual encoded bytes.
+    #[must_use]
+    pub const fn mime(self) -> &'static str {
+        self.file_type().2
+    }
+
+    /// Validate settings independently of a completed stack or native picker.
+    /// # Errors
+    /// Returns unsupported image precision, JPEG quality, or motion parameters.
+    pub fn validate(self) -> Result<(), String> {
+        match self {
+            Self::Image {
+                format,
+                depth,
+                quality,
+            } => {
+                if format == ExportFormat::Jpeg && depth != BitDepth::Eight {
+                    return Err("JPEG export requires 8-bit precision.".into());
+                }
+                format.check_quality(quality)
+            }
+            Self::Depth => Ok(()),
+            Self::Wiggle {
+                magnitude,
+                speed,
+                pivot,
+            } => {
+                let _view = Wiggle::new(0.0, magnitude, pivot)?;
+                if !(0.25..=2.0).contains(&speed) {
+                    return Err("Wiggle speed must be between 0.25 and 2 turns per second.".into());
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Require the final destination name to identify the selected encoding.
+    /// # Errors
+    /// Returns an invalid recipe or a missing, unsupported, or conflicting suffix.
+    pub fn validate_path(self, path: &Path) -> Result<(), String> {
+        self.validate()?;
+        let extension = path.extension().and_then(OsStr::to_str).unwrap_or_default();
+        if self
+            .suffixes()
+            .iter()
+            .any(|suffix| extension.eq_ignore_ascii_case(suffix))
+        {
+            Ok(())
+        } else {
+            Err(format!(
+                "The file name {} must end in .{} for this export.",
+                path.display(),
+                self.suffix()
+            ))
+        }
+    }
+}
+
+/// Resolve the native parent directory and reject an alias of an input.
+/// The final entry is left intact for the caller to check for collisions.
+/// # Errors
+/// Returns a missing directory, invalid path, or source alias error.
+#[cfg(not(target_family = "wasm"))]
+pub fn validate_destination(path: &Path, sources: &[PathBuf]) -> Result<PathBuf, String> {
+    PreparedExport::resolve_destination(path, sources)
+}
+
+/// Encode an artifact into a bounded byte buffer for browser delivery.
+/// Progress reports completed work units, and returning false cancels encoding.
+/// # Errors
+/// Returns invalid settings, missing diagnostic data, an exceeded resource
+/// budget, a cancelled operation, or an encoding error.
+pub fn encode(
+    result: &StackResult,
+    artifact: Artifact,
+    progress: impl FnMut(u32, u32) -> bool,
+) -> Result<Vec<u8>, String> {
+    artifact.validate()?;
+    let mut output = EncodedBytes::default();
+    encode_into(&mut output, result, artifact, progress)?;
+    Ok(output.bytes.into_inner())
+}
+
+/// Stage the exact chosen artifact next to its native destination.
+/// Progress reports completed work units, and returning false discards staging.
+/// # Errors
+/// Returns a mismatched destination, invalid settings, a source alias, missing
+/// diagnostic data, cancellation, a resource limit, or an encoding error.
+#[cfg(not(target_family = "wasm"))]
+pub fn prepare(
+    result: &StackResult,
+    artifact: Artifact,
+    path: &Path,
+    progress: impl FnMut(u32, u32) -> bool,
+) -> Result<PreparedExport, String> {
+    artifact.validate_path(path)?;
+    PreparedExport::stage(path, result.sources(), None, |writer| {
+        encode_into(writer, result, artifact, progress)
+    })
+}
+
+/// Encode into a seekable sink without any external publication side effects.
+/// # Errors
+/// Returns a cancellation, data, rendering, or codec error.
+fn encode_into(
+    sink: &mut (impl Write + Seek),
+    result: &StackResult,
+    artifact: Artifact,
+    mut progress: impl FnMut(u32, u32) -> bool,
+) -> Result<(), String> {
+    match artifact {
+        Artifact::Wiggle {
+            magnitude,
+            speed,
+            pivot,
+        } => write_wiggle(sink, result, magnitude, speed, pivot, &mut progress),
+        Artifact::Depth => {
+            advance(&mut progress, 0, 1)?;
+            let map = result
+                .depth()
+                .ok_or("This result has no relative depth map.")?;
+            write_depth(sink, map, result.crop())?;
+            advance(&mut progress, 1, 1)
+        }
+        Artifact::Image {
+            format,
+            depth,
+            quality,
+        } => {
+            advance(&mut progress, 0, 1)?;
+            format.encode(sink, result.image(), depth, quality)?;
+            advance(&mut progress, 1, 1)
+        }
+    }
+}
+
+/// Preserve the remaining cancellation boundary after each unit of encoding.
+/// # Errors
+/// Returns an export cancellation when the observer declines to continue.
+fn advance(
+    progress: &mut impl FnMut(u32, u32) -> bool,
+    done: u32,
+    total: u32,
+) -> Result<(), String> {
+    if progress(done, total) {
+        Ok(())
+    } else {
+        Err("Export cancelled.".into())
+    }
+}
+
+/// Send the grayscale depth directly from the retained grid through one row buffer.
+/// # Errors
+/// Returns invalid depth geometry or a PNG write failure.
+fn write_depth(sink: &mut impl Write, depth: &DepthMap, crop: Bounds) -> Result<(), String> {
+    let [width, height] = [crop.width(), crop.height()];
+    let mut samples = depth.samples_at(crop, [width, height])?;
+    let row_bytes = width
+        .checked_mul(2)
+        .ok_or("Depth row exceeds addressable bytes.")?;
+    let mut row = Vec::new();
+    row.try_reserve_exact(row_bytes).map_err(codec_error)?;
+    let [png_width, png_height] = png_dimensions([width, height])?;
+    let mut encoder = png::Encoder::new(sink, png_width, png_height);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::Sixteen);
+    let mut writer = encoder.write_header().map_err(codec_error)?;
+    let mut stream = writer.stream_writer().map_err(codec_error)?;
+    for _ in 0..height {
+        row.clear();
+        for sample in samples.by_ref().take(width) {
+            row.extend_from_slice(&quantize16(1.0 - sample?).to_be_bytes());
+        }
+        stream.write_all(&row).map_err(codec_error)?;
+    }
+    stream.finish().map_err(codec_error)?;
+    writer.finish().map_err(codec_error)
+}
+
+/// Render and encode one image at a time from the immutable cropped scene.
+/// # Errors
+/// Returns missing depth, invalid geometry, cancellation, or an encoding error.
+fn write_wiggle(
+    sink: &mut impl Write,
+    result: &StackResult,
+    magnitude: f32,
+    speed: f32,
+    pivot: f32,
+    progress: &mut impl FnMut(u32, u32) -> bool,
+) -> Result<(), String> {
+    let crop = result.crop();
+    let size = [crop.width(), crop.height()];
+    check_wiggle_area(size)?;
+    let depth = result
+        .depth()
+        .ok_or("This result has no depth for Wiggle.")?;
+    let frames = u32::from(WIGGLE_FRAMES);
+    advance(progress, 0, frames)?;
+    let scene = depth.scene(result.image(), crop)?;
+    let [width, height] = png_dimensions(size)?;
+    let mut info = png::Info::with_size(width, height);
+    info.color_type = png::ColorType::Rgba;
+    info.icc_profile = result.image().icc_profile().map(Cow::Borrowed);
+    let mut encoder = png::Encoder::with_info(sink, info).map_err(codec_error)?;
+    encoder.set_animated(frames, 0).map_err(codec_error)?;
+    encoder
+        .set_frame_delay(delay_ms(speed), 1000)
+        .map_err(codec_error)?;
+    encoder.set_compression(png::Compression::Fast);
+    let mut writer = encoder.write_header().map_err(codec_error)?;
+    for frame in 0..WIGGLE_FRAMES {
+        let turn = f32::from(frame) / f32::from(WIGGLE_FRAMES);
+        let pixels = scene.wiggle(Wiggle::new(turn, magnitude, pivot)?)?;
+        writer
+            .write_image_data(bytemuck::cast_slice(&pixels))
+            .map_err(codec_error)?;
+        advance(progress, u32::from(frame) + 1, frames)?;
+    }
+    writer.finish().map_err(codec_error)
+}
+
+/// Reject animation requests before allocating a projection or backdrop.
+/// # Errors
+/// Returns a resource limit when the area is unaddressable or too large.
+fn check_wiggle_area([width, height]: [usize; 2]) -> Result<(), String> {
+    if width
+        .checked_mul(height)
+        .is_none_or(|area| area > MAX_WIGGLE_PIXELS)
+    {
+        return Err(format!(
+            "Wiggle export is limited to {MAX_WIGGLE_PIXELS} pixels per frame; this result is {width} × {height}."
+        ));
+    }
+    Ok(())
+}
+
+/// Round the frame delay in milliseconds from a validated orbit speed.
+#[expect(
+    clippy::as_conversions,
+    reason = "Validated speed yields a rounded millisecond count from 21 to 167"
+)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "The rounded millisecond count fits in u16"
+)]
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "Validated orbit timing has a positive delay"
+)]
+fn delay_ms(speed: f32) -> u16 {
+    (1000.0 / (speed * f32::from(WIGGLE_FRAMES))).round() as u16
+}
+
+/// Place checked raster dimensions in the PNG header representation.
+/// # Errors
+/// Returns a size that cannot be represented in the codec.
+fn png_dimensions([width, height]: [usize; 2]) -> Result<[u32; 2], String> {
+    Ok([
+        u32::try_from(width).map_err(codec_error)?,
+        u32::try_from(height).map_err(codec_error)?,
+    ])
+}
+
+/// Propagate a render, staging or codec error to the adapter boundary.
+fn codec_error(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+/// Seekable, fallibly grown in-memory sink shared by all browser codecs.
+#[derive(Debug, Default)]
+struct EncodedBytes {
+    /// Cursor supports TIFF directory updates without a second copy.
+    bytes: Cursor<Vec<u8>>,
+}
+
+impl Write for EncodedBytes {
+    /// Reserve bounded capacity before allowing the cursor to grow.
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let end = usize::try_from(self.bytes.position())
+            .ok()
+            .and_then(|position| position.checked_add(bytes.len()))
+            .filter(|&end| end <= MAX_ENCODED_BYTES)
+            .ok_or_else(|| {
+                io::Error::other("Encoded export exceeds the 512 MiB in-memory limit.")
+            })?;
+        let buffer = self.bytes.get_mut();
+        if end > buffer.capacity() {
+            let capacity = buffer
+                .capacity()
+                .saturating_mul(2)
+                .max(end)
+                .min(MAX_ENCODED_BYTES);
+            buffer
+                .try_reserve_exact(capacity.saturating_sub(buffer.len()))
+                .map_err(io::Error::other)?;
+        }
+        self.bytes.write(bytes)
+    }
+
+    /// Flush the in-memory cursor.
+    fn flush(&mut self) -> io::Result<()> {
+        self.bytes.flush()
+    }
+}
+
+impl Seek for EncodedBytes {
+    /// Seek to a codec offset. A subsequent write must remain within the limit.
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.bytes.seek(position)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Exact depth encoding and limits without allocating oversized fixtures.
+
+    use super::{Bounds, Cursor, DepthMap, EncodedBytes, MAX_ENCODED_BYTES, MAX_WIGGLE_PIXELS};
+    use std::io::{Seek as _, SeekFrom, Write as _};
+
+    /// Cropping preserves relative orientation and uses genuine 16-bit samples.
+    /// # Errors
+    /// Returns fixture, codec, or sample comparison failures.
+    #[test]
+    fn depth_crop_preserves_sub_byte_relative_values() -> Result<(), Box<dyn std::error::Error>> {
+        let canvas = Bounds::new(0, 0, 3, 1)?;
+        let crop = Bounds::new(1, 0, 2, 1)?;
+        let map = DepthMap::from_grid(canvas, [3, 1], vec![0.25, 0.0, 0.75])?;
+        let mut encoded = Vec::new();
+        super::write_depth(&mut encoded, &map, crop)?;
+        let mut reader = png::Decoder::new(Cursor::new(encoded)).read_info()?;
+        let mut bytes = [0; 4];
+        let raster = reader.next_frame(&mut bytes)?;
+        if raster.width != 2 || raster.height != 1 || bytes != [255, 255, 64, 0] {
+            return Err("Depth crop changed the near-white and far-dark 16-bit codes.".into());
+        }
+        Ok(())
+    }
+
+    /// A seek beyond the cap cannot grow the output buffer or erase prior bytes.
+    /// # Errors
+    /// Returns an IO error or an unexpected mutation around the limit.
+    #[test]
+    fn encoded_bytes_checks_write_offsets_before_growing() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut encoded = EncodedBytes::default();
+        encoded.write_all(b"header")?;
+        let limit = u64::try_from(MAX_ENCODED_BYTES)?;
+        let _position = encoded.seek(SeekFrom::Start(limit))?;
+        if encoded.write_all(b"above limit").is_ok() || encoded.bytes.get_ref() != b"header" {
+            return Err("A native encoder may seek, but writes past the cap must fail.".into());
+        }
+        let _position = encoded.seek(SeekFrom::Start(0))?;
+        encoded.write_all(b"HEADER")?;
+        if encoded.bytes.get_ref() != b"HEADER" {
+            return Err("An in-limit header rewrite should succeed.".into());
+        }
+        Ok(())
+    }
+
+    /// Allow 4K frames and report oversized or overflowing shapes.
+    /// # Errors
+    /// Returns a diagnostic when a frame's dimensions cross the published limit.
+    #[test]
+    fn wiggle_limit_covers_4k_and_checks_arithmetic() -> Result<(), String> {
+        super::check_wiggle_area([3840, 2160])?;
+        super::check_wiggle_area([MAX_WIGGLE_PIXELS, 1])?;
+        if super::check_wiggle_area([MAX_WIGGLE_PIXELS, 2]).is_ok()
+            || super::check_wiggle_area([usize::MAX, 2]).is_ok()
+        {
+            return Err("The animation check must reject oversize or overflowing area.".into());
+        }
+        Ok(())
+    }
+}
