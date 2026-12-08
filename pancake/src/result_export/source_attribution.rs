@@ -110,8 +110,10 @@ impl Attribution<'_> {
             .iter()
             .map(|map| map.perspective_rows())
             .collect::<Vec<_>>();
-        if maps.iter().any(Option::is_some) {
-            value["projective_transforms"] = serde_json::json!(maps);
+        if maps.iter().any(Option::is_some)
+            && let Some(fields) = value.as_object_mut()
+        {
+            let _prior = fields.insert("projective_transforms".into(), serde_json::json!(maps));
         }
         value.to_string()
     }

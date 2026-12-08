@@ -396,7 +396,7 @@ impl Session {
                 .compare_result(w, &s.host, &s.sources, ordinal(args.first())?)
         }),
         ("retry-result-alignment", |s, w, _| {
-            s.jobs.retry_result(w, &s.host, &s.sources)
+            projects::retry_result(s, w)
         }),
         ("edit-source-order", Self::edit_source_order),
         ("pause", |s, _, _| s.jobs.control(&s.host, "pause")),

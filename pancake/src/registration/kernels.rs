@@ -82,6 +82,10 @@ pub async fn warp_async(
 /// Render an applied map using the sampler stored with its recipe.
 /// # Errors
 /// Returns invalid geometry, an allocation limit, or a device readback failure.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "the registration job shares this item without exposing it as a public API"
+)]
 pub(crate) async fn warp_with_sampling(
     device: &cubecl::Device,
     frame: Frame<'_>,
@@ -126,6 +130,10 @@ pub(crate) async fn warp_with_sampling(
 /// Sample one source subrectangle, using absolute destination pixel centers.
 /// # Errors
 /// Returns invalid geometry or a device readback failure.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the equations use conventional homogeneous matrix and coordinate notation"
+)]
 pub(super) async fn render_piece(
     client: &Client,
     input: TensorHandle,
@@ -156,6 +164,8 @@ pub(super) async fn render_piece(
             scales[1],
             f32::from(source.x),
             f32::from(source.y),
+            f32::from(u8::from(sampling == Resampling::Bilinear)),
+            f32::from(u8::from(transform.perspective_rows().is_some())),
         ],
     );
     let mut output_samples = Vec::with_capacity(expected);
@@ -176,8 +186,6 @@ pub(super) async fn render_piece(
             source.height(),
             output.width(),
             start,
-            sampling == Resampling::Bilinear,
-            transform.perspective_rows().is_some(),
         );
         output_samples.extend(read(client, result, count).await?);
     }
@@ -186,6 +194,10 @@ pub(super) async fn render_piece(
 }
 
 /// Bound the source-space cutoff, including slanted direction changes.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the four scalars are entries of the sampling Jacobian"
+)]
 fn filter_scales([[a, b], [c, d]]: [[f32; 2]; 2]) -> [f32; 2] {
     let x = a.hypot(b);
     let y = c.hypot(d);
@@ -582,8 +594,6 @@ fn warp_rgb(
     height: usize,
     destination_width: usize,
     start: usize,
-    #[comptime] legacy: bool,
-    #[comptime] perspective: bool,
 ) {
     if ABSOLUTE_POS >= output.len() {
         terminate!();
@@ -596,7 +606,7 @@ fn warp_rgb(
     let mut sy = map[3] * x + map[4] * y + map[5];
     let mut scale_x = map[11];
     let mut scale_y = map[12];
-    if perspective {
+    if map[16] != 0.0_f32 {
         let w = map[6] * x + map[7] * y + map[8];
         sx /= w;
         sy /= w;
@@ -611,7 +621,7 @@ fn warp_rgb(
     sx -= map[13];
     sy -= map[14];
     let channel = channel_index % 3;
-    if legacy {
+    if map[15] != 0.0_f32 {
         output[ABSOLUTE_POS] = bilinear(input, sx, sy, width, height, channel, 3);
     } else if sx < 0.0_f32
         || sy < 0.0_f32

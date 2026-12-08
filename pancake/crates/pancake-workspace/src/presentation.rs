@@ -73,7 +73,11 @@ pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResul
         alignment_reference: {
             let reference: SharedString = value(window, "alignment-reference")?;
             if reference.trim().is_empty() {
-                AlignmentReference::First
+                if alignment == AlignmentMode::Auto {
+                    AlignmentReference::Auto
+                } else {
+                    AlignmentReference::First
+                }
             } else {
                 reference.trim().parse()?
             }
@@ -600,16 +604,16 @@ pub fn inspect_sample(
             "inspect-source-label",
             &format!("Frame {number} · {name}"),
         )?;
-        let [[a, b, tx], [c, d, ty], [p, q, _]] = transform.into().rows();
+        let [[xx, xy, tx], [yx, yy, ty], [wx, wy, _]] = transform.into().rows();
         let fields = [
-            ("a", a),
-            ("b", b),
+            ("a", xx),
+            ("b", xy),
             ("tx", tx),
-            ("c", c),
-            ("d", d),
+            ("c", yx),
+            ("d", yy),
             ("ty", ty),
-            ("p", p),
-            ("q", q),
+            ("p", wx),
+            ("q", wy),
         ];
         let transform =
             Struct::from_iter(fields.map(|(name, value)| (name.to_owned(), value.into())));
@@ -765,6 +769,7 @@ pub fn job_status(
         blend_count: String,
         completed: u32,
         frame_warnings: i32,
+        frame_finding: Option<String>,
         total: u32,
         frame: Option<i32>,
         can_pause: bool,
@@ -778,6 +783,7 @@ pub fn job_status(
                 blend_count: String::new(),
                 completed: 0,
                 frame_warnings: 0,
+                frame_finding: None,
                 total: 0,
                 frame: None,
                 can_pause: false,
@@ -819,6 +825,11 @@ pub fn job_status(
     text(window, "stack-details", &details.to_string())?;
     window.set_property("frames-blended", status.completed.into())?;
     window.set_property("frame-warnings", status.frame_warnings.into())?;
+    text(
+        window,
+        "frame-finding",
+        status.frame_finding.as_deref().unwrap_or_default(),
+    )?;
     window.set_property("frames-total", status.total.into())?;
     window.set_property("working-frame", status.frame.unwrap_or(-1_i32).into())?;
     window.set_property("can-pause", status.can_pause.into())?;

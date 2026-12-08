@@ -752,6 +752,19 @@ pub(super) fn start(session: &mut Session, window: &ComponentInstance) -> UiResu
     launch(session, window, recipe, None)
 }
 
+/// Record a retry as another render of its original recipe when it completes.
+/// # Errors
+/// Returns an unavailable result, device, or worker.
+pub(super) fn retry_result(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    let (result, worker) = session
+        .jobs
+        .retry_result(window, &session.host, &session.sources)?;
+    if let Some(project) = edit_recipe(session, result) {
+        session.projects.work = Some((worker, project.recipe, None));
+    }
+    Ok(())
+}
+
 /// Supply a retained render's frozen bracket when first entering Retouch.
 #[must_use]
 pub(super) fn edit_recipe(session: &Session, worker: u32) -> Option<Project> {

@@ -182,10 +182,12 @@ applied alignment of a completed result, open its warning and choose
 **Compare applied alignment** on the affected frame.
 
 Under **Alignment details**, enter a one-based reference frame number in the
-included processing order. You can also enter `first`, `middle`, or `previous`.
+included processing order. You can also enter `auto`, `first`, `middle`, or
+`previous`.
 To align on a textured part of the subject, enter the region as four percentages
-in left, top, right, bottom order, such as `20,20,80,80`. Leave either field
-blank to use the first frame or the whole image.
+in left, top, right, bottom order, such as `20,20,80,80`. Leave the region
+blank to use the whole image. A blank reference uses the first frame in
+manual modes and chooses an anchor in **Auto**.
 
 Pancake Stacker starts in the graphite theme. In **Preferences**, you can choose the
 light theme or enter an accent as a six-digit color such as `#dabb91`. Pancake Stacker
@@ -255,6 +257,8 @@ Pancake starts with slabbing off.
 | --- | --- |
 | A small shift between frames | Set **Alignment** to **Translation** and stack again. |
 | The subject changes size slightly as you refocus | Try **Breathing** alignment. |
+| The viewpoint changes slightly between frames | Try **Perspective** alignment. |
+| A bracket contains different kinds of motion | Try **Auto** alignment to let Pancake select a verified model. Enter **auto** as the reference to let Pancake choose an anchor from the bracket. |
 | Uneven edges after alignment | Open **Advanced settings** and enable **Crop aligned margins** under **Alignment details** before stacking. |
 | Different brightness across a bracket with the same focus | Choose **Exposure fusion** to blend the bracket. |
 | A GPU processing error | Open **Preferences**, set **Processing device** to **CPU**, and try again. |
@@ -270,7 +274,9 @@ position. Hover over the warning beside the result for a summary, or select it
 to see the affected frames, the references, and what to inspect next. Use
 **Alignment details** under **Advanced settings** to change the reference or
 request higher precision before stacking again. **Partial coverage** shows how
-much of the full canvas each affected frame covers.
+much of the full canvas each affected frame covers. Choose **Retry this bracket**
+to rerun the saved originals and settings after checking the inputs. The prior
+result stays available for comparison and export.
 
 ## File formats
 

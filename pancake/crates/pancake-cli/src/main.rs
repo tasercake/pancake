@@ -131,10 +131,10 @@ struct Arguments {
     /// Align inputs with a translation model unless a model is supplied.
     #[arg(long, help_heading = "Alignment")]
     align: bool,
-    /// Select off, translation, euclidean, similarity, affine, or breathing.
+    /// Select the registration model.
     #[arg(long, value_name = "MODE", help_heading = "Alignment", value_parser = PossibleValuesParser::new(options::ids(&AlignmentMode::CHOICES)).try_map(|id| id.parse::<AlignmentMode>()))]
     alignment_mode: Option<AlignmentMode>,
-    /// Reference frame: first, middle, previous, or a one-based frame number.
+    /// Select the registration reference.
     #[arg(
         long = "alignment-ref",
         value_name = "FRAME",
@@ -332,9 +332,13 @@ impl Arguments {
         let settings = JobSettings {
             method: self.method.unwrap_or(defaults.method),
             alignment,
-            alignment_reference: self
-                .alignment_reference
-                .unwrap_or(defaults.alignment_reference),
+            alignment_reference: self.alignment_reference.unwrap_or(
+                if alignment == AlignmentMode::Auto {
+                    AlignmentReference::Auto
+                } else {
+                    defaults.alignment_reference
+                },
+            ),
             alignment_region: pancake::config::parse_alignment_region(
                 self.alignment_region.as_deref().unwrap_or_default(),
             )?,

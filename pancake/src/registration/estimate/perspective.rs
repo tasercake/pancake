@@ -5,10 +5,18 @@ use crate::registration::{Bounds, Transform};
 
 mod native;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "the registration job shares this item without exposing it as a public API"
+)]
 pub(crate) use native::FineDetail;
 
 /// The reported map and its held-out error.
 #[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "the registration job shares this item without exposing it as a public API"
+)]
 pub(crate) struct PerspectiveFit {
     /// Reference canvas to the normalized moving canvas.
     pub(crate) map: Transform,
@@ -53,6 +61,10 @@ struct Search {
 /// General perspective requires a measurable improvement over an affine fit.
 /// # Errors
 /// Returns an invalid normalized grid or unaddressable transform.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "the registration job shares this item without exposing it as a public API"
+)]
 pub(crate) fn fit(
     reference: &Thumbnail,
     source: &Thumbnail,
@@ -87,9 +99,17 @@ pub(crate) fn fit(
     Ok(Some(PerspectiveFit { map, confidence }))
 }
 
-/// Fit a chosen model on independently observed portions of mixed framing.
+/// Fit a chosen model on independently observed regions of the shared scene.
 /// # Errors
 /// Returns invalid normalized coordinates or a singular map.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "the registration job shares this item without exposing it as a public API"
+)]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the equations use conventional homogeneous matrix and coordinate notation"
+)]
 pub(crate) fn fit_supported(
     reference: &Thumbnail,
     source: &Thumbnail,
@@ -101,6 +121,9 @@ pub(crate) fn fit_supported(
     let side = w.max(h) * 0.5;
     let center = [0.5_f32.mul_add(w, -0.5), 0.5_f32.mul_add(h, -0.5)];
     let span = f64::from(side);
+    if model == Model::Translation {
+        return supported_translation(reference, source);
+    }
     let matches = collect(reference, source, Affine::IDENTITY, center, span);
     let training = matches
         .iter()
@@ -118,11 +141,15 @@ pub(crate) fn fit_supported(
     let Some(initial) = fit_family(&training, model, limit) else {
         return Ok(None);
     };
+    let observed = training.len();
     let accepted = training
         .into_iter()
         .filter(|&m| residual(initial, m) * span <= 1.45_f64)
         .collect::<Vec<_>>();
-    if accepted.len() < 6 || quadrants(&accepted) < 3 {
+    if accepted.len() < 6
+        || accepted.len().saturating_mul(3) < observed.saturating_mul(2)
+        || quadrants(&accepted) < 3
+    {
         return Ok(None);
     }
     let Some(parameters) = fit_family(&accepted, model, limit) else {
@@ -153,10 +180,129 @@ pub(crate) fn fit_supported(
     let lifted = super::change_extent(proxy_map, reference.extent, reference.canvas)?;
     let coordinates = super::Coordinates::new(reference.canvas);
     let affine = coordinates.convert(model, coordinates.parameters(model, lifted))?;
-    Ok(Some(PerspectiveFit {
-        map: affine.into(),
-        confidence: finite_float(f64::mul_add(median, -0.5, 1.0)),
-    }))
+    Ok(
+        super::is_plausible(affine, coordinates).then_some(PerspectiveFit {
+            map: affine.into(),
+            confidence: finite_float(f64::mul_add(median, -0.5, 1.0)),
+        }),
+    )
+}
+
+/// Recover a single translation supported by independent patches despite occlusion.
+/// # Errors
+/// Returns a nonfinite or unsupported mapped grid.
+fn supported_translation(
+    reference: &Thumbnail,
+    source: &Thumbnail,
+) -> Result<Option<PerspectiveFit>, String> {
+    let Some(grid) = SharedGrid::new(reference, source) else {
+        return Ok(None);
+    };
+    let Some((forward, confidence)) = grid.translation(reference, source, [0.0, 0.0], 24, 3) else {
+        return Ok(None);
+    };
+    let reciprocal = forward.map(|value| -value);
+    let Some((back, reverse_confidence)) = grid.translation(source, reference, reciprocal, 3, 1)
+    else {
+        return Ok(None);
+    };
+    if (back[0] - reciprocal[0]).hypot(back[1] - reciprocal[1]) > 0.45 {
+        return Ok(None);
+    }
+    let proxy = Affine::from_matrix([[1.0, 0.0, forward[0]], [0.0, 1.0, forward[1]]])?;
+    let lifted = super::change_extent(proxy, reference.extent, reference.canvas)?;
+    let coordinates = super::Coordinates::new(reference.canvas);
+    Ok(
+        super::is_plausible(lifted, coordinates).then_some(PerspectiveFit {
+            map: lifted.into(),
+            confidence: confidence.min(reverse_confidence),
+        }),
+    )
+}
+
+/// One fixed matching lattice inside the support common to both inputs.
+struct SharedGrid {
+    /// Top-left and dimensions of the shared lattice in proxy pixels.
+    area: [f32; 4],
+}
+
+impl SharedGrid {
+    /// Determine where both inputs have genuine source data.
+    fn new(reference: &Thumbnail, source: &Thumbnail) -> Option<Self> {
+        let [x, y, right, bottom] = reference.valid();
+        let [u, v, source_right, source_bottom] = source.valid();
+        let [left, top] = [x.max(u), y.max(v)];
+        let width = right.min(source_right) - left;
+        let height = bottom.min(source_bottom) - top;
+        (width >= 12.0 && height >= 12.0).then_some(Self {
+            area: [left, top, width, height],
+        })
+    }
+
+    /// Pair each textured cell with its fixed position and held-out assignment.
+    fn patches(
+        &self,
+        image: &Thumbnail,
+        seed: Affine,
+    ) -> impl Iterator<Item = (usize, [f32; 2], Template)> {
+        let [left, top, width, height] = self.area;
+        (0_u16..6).flat_map(move |row| {
+            (0_u16..7).filter_map(move |column| {
+                let point = [
+                    (left + (f32::from(column) + 0.5) * width / 7.0).round(),
+                    (top + (f32::from(row) + 0.5) * height / 6.0).round(),
+                ];
+                let (fixed, template) =
+                    choose_patch(image, seed, point, [width / 32.0, height / 32.0])?;
+                let fold = usize::from(row.saturating_add(column.saturating_mul(2)) % 3);
+                Some((fold, fixed, template))
+            })
+        })
+    }
+
+    /// Search against a median of locally normalized cells, then verify reserved cells.
+    fn translation(
+        &self,
+        fixed: &Thumbnail,
+        moving: &Thumbnail,
+        guess: [f32; 2],
+        radius: i16,
+        stride: u16,
+    ) -> Option<([f32; 2], f32)> {
+        let (held, training): (Vec<_>, Vec<_>) = self
+            .patches(fixed, Affine::IDENTITY)
+            .partition(|(fold, ..)| *fold == 0);
+        if training.len() < 8 || held.len() < 5 {
+            return None;
+        }
+        let score = |patches: &[(usize, [f32; 2], Template)], dx, dy| {
+            let mut scores = [0.0_f32; 42];
+            for ((_, [x, y], template), out) in patches.iter().zip(&mut scores) {
+                *out = template
+                    .score(&|x, y| moving.sample(x, y), x + dx, y + dy)
+                    .unwrap_or(-1.0);
+            }
+            let scores = scores.get_mut(..patches.len())?;
+            let middle = scores.len() / 2;
+            if middle == 0 {
+                return None;
+            }
+            let (_, &mut median, upper) = scores.select_nth_unstable_by(middle, f32::total_cmp);
+            let quarter = upper.len() / 2;
+            let (_, &mut upper_quartile, _) = upper.select_nth_unstable_by(quarter, f32::total_cmp);
+            Some(0.75_f32.mul_add(median, 0.25 * upper_quartile))
+        };
+        let search = Search {
+            guess,
+            radius,
+            stride,
+        };
+        let ([dx, dy], confidence) = search.find(|dx, dy| score(&training, dx, dy))?;
+        let validation = score(&held, dx, dy)?;
+        let baseline = score(&held, 0.0, 0.0)?;
+        (validation >= 0.89 && validation - baseline >= 0.003)
+            .then_some(([dx, dy], confidence.min(validation)))
+    }
 }
 
 /// Fit a centered rotation and scale, with specialized degrees of freedom for each model.
@@ -218,15 +364,10 @@ fn collect(
     center: [f32; 2],
     span: f64,
 ) -> Vec<Match> {
+    let Some(grid) = SharedGrid::new(reference, source) else {
+        return Vec::new();
+    };
     let mut matches = Vec::new();
-    let [x, y, right, bottom] = reference.valid();
-    let [u, v, source_right, source_bottom] = source.valid();
-    let [left, top] = [x.max(u), y.max(v)];
-    let width = right.min(source_right) - left;
-    let height = bottom.min(source_bottom) - top;
-    if width < 12.0 || height < 12.0 {
-        return matches;
-    }
     let reverse = seed.inverse().unwrap_or(Affine::IDENTITY);
     let (radius, stride) = if seed == Affine::IDENTITY {
         (24, 3)
@@ -239,47 +380,36 @@ fn collect(
             f64::from(y - center[1]) / span,
         ]
     };
-    for row in 0_u16..6 {
-        for column in 0_u16..7 {
-            let center = [
-                (left + (f32::from(column) + 0.5) * width / 7.0).round(),
-                (top + (f32::from(row) + 0.5) * height / 6.0).round(),
-            ];
-            let Some((fixed, template)) =
-                choose_patch(reference, seed, center, [width / 32.0, height / 32.0])
-            else {
-                continue;
-            };
-            let guess = seed.point(fixed[0], fixed[1]);
-            let search = Search {
-                guess,
-                radius,
-                stride,
-            };
-            let Some((moving, agreement)) = search.locate(source, &template) else {
-                continue;
-            };
-            let Some(back) = Template::new(source, reverse, moving) else {
-                continue;
-            };
-            let reverse_search = Search {
-                guess: fixed,
-                radius: 2,
-                stride: 1,
-            };
-            let Some((again, _)) = reverse_search.locate(reference, &back) else {
-                continue;
-            };
-            if (again[0] - fixed[0]).hypot(again[1] - fixed[1]) > 0.9 {
-                continue;
-            }
-            matches.push(Match {
-                fixed: normalized(fixed),
-                moving: normalized(moving),
-                agreement: f64::from(agreement),
-                held_out: row.saturating_add(column.saturating_mul(2)) % 3 == 0,
-            });
+    for (fold, fixed, template) in grid.patches(reference, seed) {
+        let guess = seed.point(fixed[0], fixed[1]);
+        let search = Search {
+            guess,
+            radius,
+            stride,
+        };
+        let Some((moving, agreement)) = search.locate(source, &template) else {
+            continue;
+        };
+        let Some(back) = Template::new(source, reverse, moving) else {
+            continue;
+        };
+        let reverse_search = Search {
+            guess: fixed,
+            radius: 2,
+            stride: 1,
+        };
+        let Some((again, _)) = reverse_search.locate(reference, &back) else {
+            continue;
+        };
+        if (again[0] - fixed[0]).hypot(again[1] - fixed[1]) > 0.9 {
+            continue;
         }
+        matches.push(Match {
+            fixed: normalized(fixed),
+            moving: normalized(moving),
+            agreement: f64::from(agreement),
+            held_out: fold == 0,
+        });
     }
     matches
 }
@@ -394,17 +524,23 @@ impl Search {
         sample: &impl Fn(f32, f32) -> Option<f32>,
         template: &Template,
     ) -> Option<([f32; 2], f32)> {
+        self.find(|x, y| template.score(sample, x, y))
+    }
+
+    /// Refine the strongest unambiguous candidate on the requested score lattice.
+    fn find(&self, score: impl Fn(f32, f32) -> Option<f32>) -> Option<([f32; 2], f32)> {
         let [x, y] = self.guess;
-        let offsets = (-self.radius..=self.radius).step_by(usize::from(self.stride));
+        let offsets =
+            (self.radius.saturating_neg()..=self.radius).step_by(usize::from(self.stride));
         let trials = offsets.clone().flat_map(|dy| {
             offsets
                 .clone()
                 .map(move |dx| [x + f32::from(dx), y + f32::from(dy)])
         });
-        let mut best = ([x, y], template.score(sample, x, y).unwrap_or(-1.0));
+        let mut best = ([x, y], score(x, y).unwrap_or(-1.0));
         let mut scores = Vec::new();
         for at in trials {
-            if let Some(score) = template.score(sample, at[0], at[1]) {
+            if let Some(score) = score(at[0], at[1]) {
                 scores.push((at, score));
                 if score > best.1 {
                     best = (at, score);
@@ -415,7 +551,7 @@ impl Search {
             let [x, y] = best.0;
             for dy in [-step, 0.0, step] {
                 for dx in [-step, 0.0, step] {
-                    if let Some(score) = template.score(sample, x + dx, y + dy)
+                    if let Some(score) = score(x + dx, y + dy)
                         && score > best.1
                     {
                         best = ([x + dx, y + dy], score);
@@ -431,6 +567,10 @@ impl Search {
 }
 
 /// Fit deterministic hypotheses, then verify their distributed held-out improvement.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the equations use conventional homogeneous matrix and coordinate notation"
+)]
 fn consensus(matches: &[Match], span: f64) -> Option<([[f32; 3]; 3], f32)> {
     let training = matches
         .iter()
@@ -452,7 +592,10 @@ fn consensus(matches: &[Match], span: f64) -> Option<([[f32; 3]; 3], f32)> {
         let mut chosen = std::collections::BTreeSet::new();
         for _ in 0_i32..12_i32 {
             rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            let _inserted = chosen.insert(usize::try_from(rng >> 8_i32).ok()? % training.len());
+            let index = usize::try_from(rng >> 8_i32)
+                .ok()?
+                .checked_rem(training.len())?;
+            let _inserted = chosen.insert(index);
             if chosen.len() == 4 {
                 break;
             }
@@ -516,13 +659,18 @@ fn quadrants(matches: &[Match]) -> u32 {
         .iter()
         .fold(0_u8, |mask, m| {
             let [x, y] = m.fixed;
-            let quadrant = u8::from(x >= 0.0_f64) + 2 * u8::from(y >= 0.0_f64);
-            mask | (1_u8 << quadrant)
+            let quadrant =
+                u8::from(x >= 0.0_f64).saturating_add(2_u8.saturating_mul(u8::from(y >= 0.0_f64)));
+            mask | 1_u8.wrapping_shl(u32::from(quadrant))
         })
         .count_ones()
 }
 
 /// Normalize coordinate error in the image plane, with singular rays rejected.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the equations use conventional homogeneous matrix and coordinate notation"
+)]
 fn residual([a, b, c, d, e, f, p, q]: [f64; 8], m: Match) -> f64 {
     let [x, y] = m.fixed;
     let [u, v] = m.moving;

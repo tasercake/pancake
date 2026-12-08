@@ -50,7 +50,7 @@ fn crop_and_warp_preserve_rgb_coordinates(device: &cubecl::Device) -> Result<(),
 /// # Errors
 /// Returns a warp error or a violation of the support and ringing contracts.
 fn cubic_respects_original_support(device: &cubecl::Device) -> Result<(), String> {
-    let pixels = (0..3)
+    let pixels = (0_u8..3)
         .flat_map(|_| {
             (0_u8..7).map(|x| {
                 let x = f32::from(x);
@@ -82,7 +82,7 @@ fn cubic_respects_original_support(device: &cubecl::Device) -> Result<(), String
 fn reduction_rejects_above_nyquist_texture(device: &cubecl::Device) -> Result<(), String> {
     let pixels = [0_u8, 1].into_iter().cycle().take(90 * 12).flat_map(|code| {
         let gray = f32::from(code);
-        [gray, 2.0 + 4.0 * gray, -3.0]
+        [gray, 4.0_f32.mul_add(gray, 2.0), -3.0]
     }).collect::<Vec<_>>();
     let map = Affine::from_matrix([[3.0, 0.0, 1.0], [0.0, 1.0, 0.0]])?;
     let frame = Frame::new(90, 12, &pixels)?;

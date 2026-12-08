@@ -300,7 +300,7 @@ impl Jobs {
         window: &ComponentInstance,
         host: &Function,
         sources: &[Source],
-    ) -> UiResult {
+    ) -> UiResult<(u32, u32)> {
         let index =
             Self::selection(window, "selected-result")?.ok_or("Choose the result to retry.")?;
         let result = self
@@ -308,6 +308,7 @@ impl Jobs {
             .get(index)
             .ok_or("The selected result is unavailable.")?;
         let settings = result.generation.settings;
+        let previous = result.generation.id;
         let originals = result.generation.originals.clone();
         let indices = originals
             .iter()
@@ -315,10 +316,12 @@ impl Jobs {
             .collect::<Option<Vec<_>>>()
             .unwrap_or_default();
         self.start_with(window, host, &originals, false, Some(settings))?;
-        if let Some(active) = &mut self.active {
-            active.indices = indices;
-        }
-        Ok(())
+        let active = self
+            .active
+            .as_mut()
+            .ok_or("The browser worker could not start this retry.")?;
+        active.indices = indices;
+        Ok((previous, active.id))
     }
 
     /// Submit one immutable stack, with live viewer pixels only for foreground work.

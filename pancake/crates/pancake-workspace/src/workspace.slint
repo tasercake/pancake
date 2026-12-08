@@ -309,7 +309,7 @@ component AlignmentWarning inherits ViewCommand {
                         text: "Retry this bracket";
                         accessible-id: "alignment.retry";
                         accessible-description: "Runs the same originals and settings and keeps this result.";
-                        clicked => { details.close(); root.retry(); }
+                        clicked => { root.retry(); details.close(); }
                     }
                 }
             }
@@ -2838,6 +2838,7 @@ export component Workspace inherits Window {
     callback retry-cpu();
     in property <int> frames-blended;
     in property <int> frame-warnings;
+    in property <string> frame-finding;
     private property <string> working-frame-label: root.working-frame >= 0 && root.working-frame < root.frames.length
         ? (root.stack-operation == "" ? "" : "\{root.stack-operation} · ")
             + "Frame \{root.working-frame + 1} · \{root.frames[root.working-frame]}" : "";
@@ -4322,7 +4323,7 @@ export component Workspace inherits Window {
                                             text <=> root.alignment-reference;
                                             enabled: root.actions.edit;
                                             accessible-id: "alignment.reference";
-                                            accessible-label: "Reference frame number, first, middle, or previous";
+                                            accessible-label: "Reference frame number, auto, first, middle, or previous";
                                         }
                                     }
                                     HorizontalLayout {
@@ -4543,8 +4544,15 @@ export component Workspace inherits Window {
                             if root.running && !root.review-running && root.frame-warnings > 0: DeskText {
                                 text: root.frame-warnings == 1 ? "1 frame needs review" : "\{root.frame-warnings} frames need review";
                                 accessible-id: "stack.frame_warnings";
+                                accessible-description: root.frame-finding;
                                 accessible-live-region: polite;
                                 color: Desk.secondary;
+                            }
+                            if root.running && !root.review-running && root.frame-finding != "": DeskText {
+                                text: root.frame-finding;
+                                wrap: word-wrap;
+                                color: Desk.secondary;
+                                accessible-id: "stack.frame_finding";
                             }
                             if root.running: HorizontalLayout {
                                 height: 30px;

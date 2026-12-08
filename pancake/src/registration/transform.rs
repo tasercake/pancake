@@ -31,6 +31,10 @@ impl Transform {
     /// Normalize a perspective map and reject singular or nonfinite geometry.
     /// # Errors
     /// Returns an invalid homogeneous matrix.
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "the equations use conventional homogeneous matrix and coordinate notation"
+    )]
     pub fn projective([x, y, [p, q, w]]: [[f32; 3]; 3]) -> Result<Self, String> {
         if !w.is_finite() || w.abs() < f32::MIN_POSITIVE {
             return Err("The perspective denominator at the canvas origin is invalid.".into());
@@ -54,10 +58,10 @@ impl Transform {
         affine: [[f32; 3]; 2],
         projective: Option<[[f32; 3]; 3]>,
     ) -> Result<Self, String> {
-        match projective {
-            Some(rows) => Self::projective(rows),
-            None => Affine::from_matrix(affine).map(Self::affine),
-        }
+        projective.map_or_else(
+            || Affine::from_matrix(affine).map(Self::affine),
+            Self::projective,
+        )
     }
 
     /// Full homogeneous coefficients in source x, source y, and denominator order.
@@ -93,11 +97,12 @@ impl Transform {
     /// Apply a map to one pixel center on the positive-denominator side.
     #[must_use]
     pub fn point(self, x: f32, y: f32) -> Option<[f32; 2]> {
-        let [u, v, w] = self.rows.map(|[a, b, c]| a.mul_add(x, b.mul_add(y, c)));
-        if w <= 0.0 {
+        let [horizontal, vertical, divisor] =
+            self.rows.map(|[a, b, c]| a.mul_add(x, b.mul_add(y, c)));
+        if divisor <= 0.0 {
             return None;
         }
-        let point = [u / w, v / w];
+        let point = [horizontal / divisor, vertical / divisor];
         point.into_iter().all(f32::is_finite).then_some(point)
     }
 
@@ -119,6 +124,10 @@ impl Transform {
     /// Apply `after` to the reference coordinate, then apply this map.
     /// # Errors
     /// Returns nonfinite or singular composition.
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "the equations use conventional homogeneous matrix and coordinate notation"
+    )]
     pub fn compose(self, after: Self) -> Result<Self, String> {
         if let (Some(a), Some(b)) = (self.as_affine(), after.as_affine()) {
             return a.compose(b).map(Self::affine);
@@ -136,6 +145,10 @@ impl Transform {
     /// Map upright source coordinates back to the reference canvas.
     /// # Errors
     /// Returns a singular or nonfinite inverse.
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "the equations use conventional homogeneous matrix and coordinate notation"
+    )]
     pub fn inverse(self) -> Result<Self, String> {
         if let Some(affine) = self.as_affine() {
             return affine.inverse().map(Self::affine);

@@ -12,7 +12,8 @@ use crate::registration::{
 };
 
 use super::{
-    Activity, FrameReview, JobControl, JobError, RegistrationStatus, Stage, stream::Frames,
+    Activity, FrameFinding, FrameReview, JobControl, JobError, RegistrationStatus, Stage,
+    stream::Frames,
 };
 
 /// Registration metadata shared between a candidate and the applied geometry.
@@ -163,7 +164,7 @@ pub(super) struct Alignment {
     /// Method chosen by the user or disabled entirely.
     model: Option<Model>,
     /// Whether to test a perspective map against affine geometry.
-    perspective: bool,
+    mode: AlignmentMode,
     /// Fixed first-frame canvas.
     canvas: Bounds,
     /// Whether verified fits replace the reference.
@@ -178,8 +179,6 @@ pub(super) struct Alignment {
     nearby: Option<Reference>,
     /// Select a verified reference from across the bracket and check cycles.
     automatic: bool,
-    /// Prefer the simplest model supported by automatic fits.
-    choose_model: bool,
     /// Scale bound from shared user settings.
     max_scale_step: f32,
     /// User preference for denser subpixel scoring.
@@ -224,10 +223,8 @@ impl Alignment {
         };
         let reference = settings.alignment_reference;
         let automatic = model.is_some()
-            && (reference == AlignmentReference::Auto
-                || (settings.alignment == AlignmentMode::Auto
-                    && reference == AlignmentReference::First));
-        let selected = if automatic {
+            && (reference == AlignmentReference::Auto || settings.alignment == AlignmentMode::Auto);
+        let selected = if model.is_some() && reference == AlignmentReference::Auto {
             select_anchor(device, frames, canvas, scale_factor, budget, control).await?
         } else {
             None
@@ -271,10 +268,7 @@ impl Alignment {
         };
         Ok(Self {
             model,
-            perspective: matches!(
-                settings.alignment,
-                AlignmentMode::Perspective | AlignmentMode::Auto
-            ),
+            mode: settings.alignment,
             canvas,
             reference,
             anchor,
@@ -282,7 +276,6 @@ impl Alignment {
             trusted,
             nearby: None,
             automatic,
-            choose_model: settings.alignment == AlignmentMode::Auto,
             max_scale_step: settings.max_scale_step,
             max_precision: settings.max_precision,
             scale_factor,
@@ -480,10 +473,15 @@ impl Alignment {
     }
 
     /// Read the finding from the committed map without decoding or fitting again.
-    pub(super) fn frame_needs_attention(&self, index: usize) -> bool {
-        self.transforms.get(index).is_some_and(|map| {
-            map.report()
-                .needs_attention([self.canvas.width(), self.canvas.height()])
+    pub(super) fn frame_finding(&self, index: usize) -> Option<FrameFinding> {
+        let map = self.transforms.get(index)?;
+        let canvas = [self.canvas.width(), self.canvas.height()];
+        let report = map.report();
+        report.needs_attention(canvas).then_some(FrameFinding {
+            frame: index,
+            issue: report.fallback_issue(),
+            mixed_size: report.size != canvas,
+            unreadable: report.error.is_some(),
         })
     }
 
@@ -504,9 +502,9 @@ impl Alignment {
         control: &JobControl,
         retain_input: bool,
     ) -> Result<Candidate, JobError> {
-        let Some(model) = self.model else {
+        if self.model.is_none() {
             return Ok(Candidate::original(RegistrationStatus::Off));
-        };
+        }
         if index == self.anchor {
             return Ok(self
                 .anchor_candidate(device, image, budget, retain_input)
@@ -518,10 +516,10 @@ impl Alignment {
                 .as_ref()
                 .map_or(self.anchor, |reference| reference.index),
         );
-        let Some(reference) = self.trusted.as_ref() else {
+        if self.trusted.is_none() {
             candidate.fallback(AlignmentIssue::ReferenceUnavailable);
             return Ok(candidate);
-        };
+        }
         let same_aspect = matches_canvas_aspect(self.canvas, image);
         let Ok((source, resident)) = make_proxy(
             device,
@@ -538,6 +536,56 @@ impl Alignment {
         };
         candidate.resident = resident;
         let follow = self.automatic || self.reference == AlignmentReference::Previous;
+        let (common, confidence, used) = match self
+            .resolve_links(device, index, (&source, image), control)
+            .await?
+        {
+            Ok(fit) => fit,
+            Err(issue) => {
+                candidate.fallback(issue);
+                return Ok(candidate);
+            }
+        };
+        candidate.common = common;
+        candidate.evidence.reference = Some(used);
+        if common != Transform::IDENTITY {
+            candidate.evidence.status = RegistrationStatus::Aligned;
+            candidate.evidence.confidence = confidence;
+        }
+        if follow {
+            candidate.next = Some(Reference {
+                index,
+                thumbnail: Arc::new(source),
+                detail: native_detail(self.canvas, image, self.sampling),
+                common,
+                same_aspect,
+            });
+        }
+        Ok(candidate)
+    }
+
+    /// Compare fixed and nearby links before retaining an anchor-space map.
+    /// # Errors
+    /// Returns cancellation or a classified failure of the available paths.
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(
+            clippy::future_not_send,
+            reason = "The browser job-control token belongs to this worker"
+        )
+    )]
+    async fn resolve_links(
+        &self,
+        device: &cubecl::Device,
+        index: usize,
+        (source, image): (&Thumbnail, &RgbImage),
+        control: &JobControl,
+    ) -> Result<Result<(Transform, f32, usize), AlignmentIssue>, JobError> {
+        let Some((model, reference)) = self.model.zip(self.trusted.as_ref()) else {
+            return Ok(Err(AlignmentIssue::ReferenceUnavailable));
+        };
+        let same_aspect = matches_canvas_aspect(self.canvas, image);
+        let follow = self.automatic || self.reference == AlignmentReference::Previous;
         let alternatives = [
             Some(reference),
             follow.then_some(self.fixed.as_ref()).flatten(),
@@ -552,7 +600,7 @@ impl Alignment {
             }
             attempted = Some(reference.index);
             control.checkpoint_async(Stage::Register).await?;
-            let members = (reference.thumbnail.as_ref(), &source);
+            let members = (reference.thumbnail.as_ref(), source);
             let fit = self
                 .measure(
                     device,
@@ -593,8 +641,7 @@ impl Alignment {
             if let Some((established, old_confidence, _)) = best {
                 if !maps_agree(self.canvas, established, common) {
                     if (old_confidence - confidence).abs() < 0.25 {
-                        candidate.fallback(AlignmentIssue::ReferenceConflict);
-                        return Ok(candidate);
+                        return Ok(Err(AlignmentIssue::ReferenceConflict));
                     }
                     if confidence > old_confidence {
                         best = Some((common, confidence, reference.index));
@@ -609,26 +656,7 @@ impl Alignment {
                 break;
             }
         }
-        let Some((common, confidence, used)) = best else {
-            candidate.fallback(issue);
-            return Ok(candidate);
-        };
-        candidate.common = common;
-        candidate.evidence.reference = Some(used);
-        if common != Transform::IDENTITY {
-            candidate.evidence.status = RegistrationStatus::Aligned;
-            candidate.evidence.confidence = confidence;
-        }
-        if follow {
-            candidate.next = Some(Reference {
-                index,
-                thumbnail: Arc::new(source),
-                detail: native_detail(self.canvas, image, self.sampling),
-                common,
-                same_aspect,
-            });
-        }
-        Ok(candidate)
+        Ok(best.ok_or(issue))
     }
 
     /// Measure a pair on shared observations in one reference's coordinate system.
@@ -659,7 +687,7 @@ impl Alignment {
                 .map(|fit| (fit.map, fit.confidence))
                 .ok_or(AlignmentIssue::DifferentFraming);
         }
-        let triangle = if self.choose_model {
+        let triangle = if self.mode == AlignmentMode::Auto {
             Some(
                 self.pair(device, reference, source, Model::Translation, scale_limit)
                     .await,
@@ -681,12 +709,23 @@ impl Alignment {
         let seed = fit
             .as_ref()
             .map_or(Affine::IDENTITY, |pair| pair.estimate.transform);
-        if self.perspective
+        if matches!(self.mode, AlignmentMode::Perspective | AlignmentMode::Auto)
             && self.region.is_none()
-            && (!self.choose_model || !simplest)
+            && (self.mode != AlignmentMode::Auto || !simplest)
             && let Some(improved) = fit_perspective(reference, source, seed).ok().flatten()
         {
             return Ok((improved.map, improved.confidence));
+        }
+        if self.mode == AlignmentMode::Auto
+            && self.sampling == Resampling::Cubic
+            && self.region.is_none()
+            && fit.as_ref().is_ok_and(|pair| pair.issue.is_some())
+            && let Some(recovered) =
+                fit_supported(reference, source, Model::Translation, scale_limit)
+                    .ok()
+                    .flatten()
+        {
+            return Ok((recovered.map, recovered.confidence));
         }
         let fit = fit.map_err(|_| AlignmentIssue::FitUnavailable)?;
         if let Some(reason) = fit.issue {
@@ -800,6 +839,14 @@ impl Alignment {
         let coverage = Coverage::union(self.canvas, [(map.original, map.size)])?;
         map.covered_pixels = coverage.partial_count();
         Ok(coverage)
+    }
+
+    /// Whether this frame was normalized and can save a resampling pass during a slab overlap.
+    pub(super) fn resampled(&self, index: usize) -> bool {
+        self.transforms.get(index).is_some_and(|map| {
+            map.original != Transform::IDENTITY
+                || map.size != [self.canvas.width(), self.canvas.height()]
+        })
     }
 
     /// Commit only the geometry and outcome used by fusion.

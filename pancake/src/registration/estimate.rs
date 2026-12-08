@@ -9,6 +9,10 @@ use super::{
 
 mod perspective;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "the registration job shares this item without exposing it as a public API"
+)]
 pub(crate) use perspective::{FineDetail, fit as fit_perspective, fit_supported};
 
 /// Longest side of an estimation thumbnail, independent of camera resolution.
@@ -266,10 +270,6 @@ pub fn thumbnail_with_scale(
 ///
 /// Returns a shape, budget or readback error.
 #[expect(
-    clippy::arithmetic_side_effects,
-    reason = "u16 dimensions bound the area, and the longest side is nonzero"
-)]
-#[expect(
     clippy::future_not_send,
     reason = "The optional original upload stays with the calling stream"
 )]
@@ -347,6 +347,10 @@ pub(super) async fn prepare_placed(
 /// Preserve the narrow axis while keeping the proxy small enough for fit scoring.
 /// # Errors
 /// Returns an unsupported extent.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "u16 axes bound the area and validation makes both axes nonzero"
+)]
 fn proxy_extent(canvas: Extent, limit: u32) -> Result<Extent, String> {
     let longest = u32::from(canvas.width.max(canvas.height));
     let shortest = u32::from(canvas.width.min(canvas.height));
@@ -649,15 +653,21 @@ impl Thumbnail {
 
     /// Rectangle whose samples can be compared across sources.
     fn valid(&self) -> [f32; 4] {
-        self.support.unwrap_or([
-            0.0,
-            0.0,
-            f32::from(self.extent.width.saturating_sub(1)),
-            f32::from(self.extent.height.saturating_sub(1)),
-        ])
+        self.support.unwrap_or_else(|| {
+            [
+                0.0,
+                0.0,
+                f32::from(self.extent.width.saturating_sub(1)),
+                f32::from(self.extent.height.saturating_sub(1)),
+            ]
+        })
     }
 
     /// Bilinearly sample a measured point, rejecting any missing support.
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "the four neighboring lattice centers are evaluated in x and y order"
+    )]
     fn sample(&self, x: f32, y: f32) -> Option<f32> {
         use num_traits::ToPrimitive as _;
         let [w, h] = [self.extent.width, self.extent.height];
@@ -869,6 +879,10 @@ impl Coordinates {
     }
 
     /// Project a lifted guess onto the intended model while retaining the mapped center.
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "the equations use conventional homogeneous matrix and coordinate notation"
+    )]
     fn parameters(self, model: Model, map: Affine) -> Parameters {
         let [[a, b, _], [c, d, _]] = map.matrix();
         let [x, y] = map.point(self.x, self.y);
@@ -1028,6 +1042,10 @@ impl Refiner<'_> {
     /// Seed scale and rotation jointly so translation can refine around their optimum.
     /// # Errors
     /// Returns a device or transform error.
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "the candidate parameters are read in coefficient order"
+    )]
     async fn model_seed(&self, start: Parameters) -> Result<Parameters, String> {
         let Parameters([x, y, a, b, c, d]) = start;
         let mut trials = vec![self.bounded(start)];

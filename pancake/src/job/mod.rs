@@ -34,7 +34,8 @@ pub use review::{AlignmentPreview, FrameReview, MemoryEstimate, RegistrationStat
 #[cfg(target_family = "wasm")]
 pub use browser::{run_browser, run_browser_live};
 pub use lifecycle::{
-    Activity, Generation, JobControl, JobSnapshot, JobState, SnapshotObserver, Stage, Stop,
+    Activity, FrameFinding, Generation, JobControl, JobSnapshot, JobState, SnapshotObserver, Stage,
+    Stop,
 };
 pub use live::LivePreview;
 #[cfg(not(target_family = "wasm"))]

@@ -56,28 +56,47 @@ impl From<(Transform, Resampling)> for Sampling {
 /// Limit the result to the two measured interval endpoints. Thin highlights
 /// can retain their range without introducing halos or clipped shadow colors.
 #[cube]
-fn cubic(left: f32, a: f32, b: f32, right: f32, t: f32, start: bool, end: bool) -> f32 {
-    let magnitude = left.abs().max(a.abs()).max(b.abs()).max(right.abs());
+fn cubic(
+    left: f32,
+    first: f32,
+    second: f32,
+    right: f32,
+    fraction: f32,
+    start: bool,
+    end: bool,
+) -> f32 {
+    let magnitude = left
+        .abs()
+        .max(first.abs())
+        .max(second.abs())
+        .max(right.abs());
     let scale = if magnitude > 1e30_f32 {
         magnitude
     } else {
         1.0_f32
     };
-    let u = a / scale;
-    let v = b / scale;
-    let delta = v - u;
-    let m = if start {
+    let upper = first / scale;
+    let lower = second / scale;
+    let delta = lower - upper;
+    let first_slope = if start {
         delta
     } else {
-        0.5 * (v - left / scale)
+        0.5 * (lower - left / scale)
     };
-    let n = if end {
+    let second_slope = if end {
         delta
     } else {
-        0.5 * (right / scale - u)
+        0.5 * (right / scale - upper)
     };
-    let value = u + t * (m + t * ((3.0 * delta - 2.0 * m - n) + t * (m + n - 2.0 * delta)));
-    value.clamp(u.min(v), u.max(v)) * scale
+    let twice_delta = 2.0 * delta;
+    let triple_delta = 3.0 * delta;
+    let twice_slope = 2.0 * first_slope;
+    let bending = triple_delta - twice_slope - second_slope;
+    let rate = first_slope + second_slope - twice_delta;
+    let correction = fraction * rate;
+    let curvature = fraction * (bending + correction);
+    let displacement = fraction * (first_slope + curvature);
+    (upper + displacement).clamp(upper.min(lower), upper.max(lower)) * scale
 }
 
 /// Sample four measured centers in one row, with no extrapolated boundary taps.
@@ -138,6 +157,10 @@ fn lanczos(distance: f32, scale: f32) -> f32 {
 }
 
 /// Match the device cutoff for an affine or perspective map at one point.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the quotient rule uses conventional homogeneous and Jacobian coefficients"
+)]
 pub(super) fn filter_scales(map: Transform, [x, y]: [f32; 2], [u, v]: [f32; 2]) -> [f32; 2] {
     let [[a, b, _], [c, d, _], [p, q, z]] = map.rows();
     let w = p.mul_add(x, q.mul_add(y, z));
@@ -157,6 +180,10 @@ pub(super) fn filter_scales(map: Transform, [x, y]: [f32; 2], [u, v]: [f32; 2]) 
 /// Sample an aligned RGB donor without uploading or materializing its raster.
 /// # Errors
 /// Returns a failed read from valid source coordinates.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "the registration job shares this item without exposing it as a public API"
+)]
 pub(crate) fn sample_cubic(
     map: Transform,
     point: [f32; 2],

@@ -25,6 +25,10 @@ impl Footprint {
     }
 
     /// Clip one output row to usable centers in the original raster.
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "row intersection uses the conventional half-plane matrix coefficients"
+    )]
     fn row(&self, canvas: Bounds, row: u16) -> Range<usize> {
         let mut span = Span {
             low: 0.0,
@@ -296,6 +300,10 @@ pub fn overlap_crop(
 /// Find the largest shared rectangle for affine or perspective source maps.
 /// # Errors
 /// Returns an invalid source or crop extent.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "the registration job shares this item without exposing it as a public API"
+)]
 pub(crate) fn mapped_crop(
     canvas: Bounds,
     sources: impl Iterator<Item = (Transform, [usize; 2])>,

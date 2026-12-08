@@ -7,6 +7,10 @@ use crate::registration::{Affine, Bounds, Frame, Transform};
 
 /// Distributed native-resolution patches retained for a verified reference.
 #[derive(Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "the registration job shares this item without exposing it as a public API"
+)]
 pub(crate) struct FineDetail {
     /// Samples in the reference's untrimmed canvas.
     patches: Vec<NativePatch>,

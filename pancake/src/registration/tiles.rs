@@ -25,7 +25,9 @@ pub(super) async fn warp(
     let permanent = samples
         .checked_add(frame.samples.len())
         .ok_or("Registration image size exceeds the host address space.")?;
-    let spare = (bytes / size_of::<f32>())
+    let spare = bytes
+        .checked_div(size_of::<f32>())
+        .unwrap_or_default()
         .checked_sub(permanent)
         .ok_or("Registration has insufficient space for the original and warped output.")?;
     let mut rendered = Vec::new();
@@ -67,6 +69,10 @@ pub(super) async fn warp(
 /// Cover every original center consulted by a piece's reconstruction kernel.
 /// # Errors
 /// Returns invalid or unbounded projected geometry.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the rectangular halo is formed directly from the mapping coefficients and corner coordinates"
+)]
 fn taps(map: Transform, target: Bounds, frame: Frame<'_>) -> Result<Option<Bounds>, String> {
     let [l, t, r, b] = target.corners();
     let mut low = [f32::INFINITY; 2];
