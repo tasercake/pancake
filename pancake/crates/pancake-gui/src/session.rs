@@ -294,7 +294,9 @@ impl Session {
         let result = self.results.get(index).ok_or("Result no longer exists.")?;
         let canvas = result.stack.canvas();
         let crop = result.stack.crop();
-        let method = &contract::load()?.method(result.stack.settings().method)?.id;
+        let method = &contract::load()?
+            .method(result.stack.settings().method)?
+            .label;
         let geometry = Geometry {
             width: u32::try_from(crop.width())?,
             height: u32::try_from(crop.height())?,

@@ -176,9 +176,10 @@ export function mountAccessibility(root, perform, key) {
         const requested = nextFocusSerial !== focusSerial
             ? tabbable().find(element => element.dataset.slintId === focusId)
             : null;
-        focusSerial = nextFocusSerial;
         if (requested) {
             requested.focus({ preventScroll: true });
+            // The returning control can arrive in a later accessibility snapshot.
+            if (document.activeElement === requested) focusSerial = nextFocusSerial;
         } else if (priorFocus && !priorFocus.isConnected) {
             const controls = tabbable();
             const returning = controls.find(element => element.dataset.slintId

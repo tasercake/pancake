@@ -174,21 +174,22 @@ fn frame_note(frame: &FrameReview, canvas: [usize; 2]) -> String {
             "This frame could not be read. Relink or exclude it and try again. {error}"
         );
     }
-    let placement = if let Some(issue) = frame.fallback_issue() {
-        Some(format!(
-            "{} The preview uses original placement. {}",
-            issue.description(),
-            issue.advice()
-        ))
-    } else {
-        match frame.status {
+    let placement = frame
+        .fallback_issue()
+        .map(|issue| {
+            format!(
+                "{} The preview uses original placement. {}",
+                issue.description(),
+                issue.advice()
+            )
+        })
+        .or_else(|| match frame.status {
             pancake::job::RegistrationStatus::Reference => Some("Alignment reference frame".into()),
             pancake::job::RegistrationStatus::Stationary => {
                 Some("The frame already lines up.".into())
             }
             _ => None,
-        }
-    };
+        });
     let dimensions = (frame.size != canvas).then(|| {
         let [width, height] = frame.size;
         format!("This frame has different dimensions ({width} × {height} px).")

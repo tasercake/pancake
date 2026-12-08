@@ -303,10 +303,12 @@ test("Start stack and Batch report frame problems during ordinary renders", { ti
                 document.activeElement?.dataset.slintId, Boolean(control("review.close"))]), { cause: error }); })`);
     await evaluate('activate("batch.stack_mode")');
     await evaluate('activate("stack.method").then(() => activate("method.exposure_fusion")).then(() => activate("stack.start"))');
-    await evaluate('statusIs("Stack complete").then(() => until(() => control("result.1")?.getAttribute("aria-pressed") === "true"))');
+    await evaluate(`statusIs("Stack complete").then(() => until(() =>
+        names('[data-slint-id^="result."][aria-pressed="true"]').some(name => name.includes("Exposure fusion"))))`);
     await evaluate('activate("batch.open").then(() => activate("batch.review.2"))');
     await evaluate('activate("batch.stack_mode")');
-    await evaluate('until(() => control("result.0")?.getAttribute("aria-pressed") === "true")');
+    await evaluate(`until(() => viewerHasImage() &&
+        names('[data-slint-id^="result."][aria-pressed="true"]').some(name => name.includes("Parfait")))`);
     assert.deepEqual(failures, []);
 });
 

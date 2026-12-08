@@ -30,8 +30,6 @@ pub(super) use delivery::{DeliveryOutcome, Next};
 struct Generation {
     /// Identity announced by the browser worker.
     id: u32,
-    /// Method ID from the shared inspector.
-    method: String,
     /// Display name of the selected method.
     label: SharedString,
     /// Immutable original metadata in processing order.
@@ -272,7 +270,6 @@ impl Jobs {
         Self::dispatch_stack(host, id, &files, settings, false)?;
         self.active = Some(Generation {
             id,
-            method: method.id.clone(),
             label: method.label.as_str().into(),
             originals,
             indices,
@@ -745,7 +742,7 @@ impl Jobs {
     ) -> UiResult {
         window.set_property("review-open", false.into())?;
         let result = self.results.get(index).ok_or("Result no longer exists.")?;
-        view::result(window, index, &result.generation.method, result.geometry)?;
+        view::result(window, index, &result.generation.label, result.geometry)?;
         view::alignment(window, result.review.as_ref(), |frame| {
             result
                 .generation
@@ -974,7 +971,6 @@ impl Jobs {
             generation: Generation {
                 review_mode: None,
                 id,
-                method: method.id.clone(),
                 label: method.label.as_str().into(),
                 originals,
                 indices: Vec::new(),
