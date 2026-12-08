@@ -29,7 +29,7 @@ jobs:
   required:
     name: Pancake required
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_INCREMENTAL: "0"
@@ -78,11 +78,7 @@ jobs:
       - name: Install checksum-pinned actionlint release
         run: bash scripts/install-actionlint.sh "$RUNNER_TEMP/pancake-lint-tools"
       - name: Install Fontconfig for the shared Slint workspace
-        run: |
-          if ! pkg-config --exists fontconfig; then
-            sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
-            sudo apt-get install --yes --no-install-recommends libfontconfig-dev
-          fi
+        run: bash scripts/ci-linux-native-deps.sh --fontconfig-only
       - run: bash scripts/check.sh lint
       - run: bash scripts/check.sh test
       - name: Save compiled headless checks
