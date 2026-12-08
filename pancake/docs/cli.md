@@ -1,5 +1,7 @@
 # Pancake Stacker command line
 
+Run `pancake-cli --help` or append `--help` to any subcommand. The [command reference](cli-reference.md) is generated from the same definitions.
+
 Get the command-line executable for your platform. [Pancake Stacker downloads](install.md)
 
 - On Ubuntu, install the DEB and run `pancake-cli`.
@@ -15,6 +17,38 @@ pancake-cli --cpu --input "near.tif" "far.tif" --output "stacked.tif" --bit-dept
 ```
 
 For an entire series, you can pass a quoted glob such as `"frames/*.tif"`. The output extension selects the format.
+
+## Preview and replay a stack
+
+Keep a recipe beside the source files. Use `--dry-run` to check the inputs,
+settings, and destinations before computing. Add `--save-recipe` to record
+that plan, including the exact source order and any requested outputs. You can
+move the folder and replay the recipe with the same relative paths.
+
+```sh
+pancake-cli --input "frames/*.tif" --output stacked.tif --bit-depth 16 --dry-run --save-recipe stack.json
+pancake-cli --recipe stack.json --events=jsonl
+```
+
+Use `--keep-order` with literal input filenames to supply the same order you
+set in the workspace. Use an explicit `--output` to choose a new fused
+destination when replaying. Existing outputs need the corresponding
+replacement flag. Use `--project-output stack.pancake` to keep an editable
+copy of the same result.
+
+`--json` writes one versioned result to standard output. `--events=jsonl`
+streams progress as one JSON object per line and ends with the outcome and
+committed artifacts. Diagnostics go to standard error. An invalid request
+exits with code 2, and a failed operation exits with code 1. Ctrl+C requests
+cancellation at a processing boundary and exits with code 130 when acknowledged.
+An individual export counts as `saved` after the file commits. If delivery
+stops partway through, the final record keeps the saved paths, identifies the
+failed or cancelled artifact, and marks later files as `not_attempted`.
+
+`--inspect-pixel X Y` returns the dominant source and original coordinates
+for a Parfait stack. Coordinates are zero-based in the reference canvas.
+`--registration-report` adds each source's alignment status and transform to the
+structured result.
 If the output already exists, use a new filename or pass `--replace-output`
 to replace it. The same flag applies to flattened images from `retouch render`.
 
@@ -96,21 +130,37 @@ the submission from the queue.
 
 ## Render a retouch project
 
-Use the same renderer as the editor to check an editable project or export one
-of its saved versions.
+Check a saved workfile and inspect its crop, captures, donors, layers, and revisions.
 
 ```sh
 pancake-cli retouch validate portrait.pancake
-pancake-cli retouch render portrait.pancake --revision "Finished" --output portrait.tif
+pancake-cli retouch inspect portrait.pancake --json
 ```
 
-Leave out `--revision` to export the project's current edit. TIFF and PNG
-default to 16-bit channel precision for retouch exports.
+Add `--region X Y WIDTH HEIGHT --output region.png` to inspect an exact part
+of the reference canvas. To paint from an original in a stack project, relink
+that capture using its zero-based position in the `captures` list. Inspect the
+new workfile for the donor ID. This example uses capture 0 and donor 1.
+
+```sh
+pancake-cli retouch edit portrait.pancake --output linked.pancake relink 0 frames/far.tif
+pancake-cli retouch edit linked.pancake --output paint.pancake stroke "120 80, 125 84" --donor 1
+pancake-cli retouch edit paint.pancake --output finished.pancake name Finished
+pancake-cli retouch render finished.pancake --revision Finished --output portrait.tif
+```
+
+Each edit writes a new workfile. Use `retouch edit --help` to discover actions
+for applying a coverage mask and rebuilding a region. Leave out `--revision`
+to export the project's current edit. TIFF and PNG default to 16-bit channel
+precision for Retouch exports.
+
+Use the stable layer ID from `retouch inspect --json` with `retouch edit … layer`
+to change a layer's name, visibility, or opacity.
 
 To deliver separate editing files from the same revision, choose any of these destinations.
 
 ```sh
-pancake-cli retouch render portrait.pancake --revision "Finished" --layered-tiff-output portrait-layers.tiff --patch-bundle-output portrait-patches.tar --project-output portrait-copy.pancake
+pancake-cli retouch render finished.pancake --revision Finished --layered-tiff-output portrait-layers.tiff --patch-bundle-output portrait-patches.tar --project-output portrait-copy.pancake
 ```
 
 - `--layered-tiff-output` writes a 16-bit TIFF with the merged image and layer masks for compatible editors.

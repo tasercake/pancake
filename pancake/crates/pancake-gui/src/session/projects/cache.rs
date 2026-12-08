@@ -40,6 +40,14 @@ pub(in crate::session) struct Cached {
 }
 
 impl Cached {
+    /// Stable filename published with the retained render variant.
+    pub(in crate::session) fn identity(&self) -> &str {
+        self.path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or_default()
+    }
+
     /// Publish the immutable file before recording its project variant.
     /// # Errors
     /// Returns a cache directory, disk budget or I/O failure.

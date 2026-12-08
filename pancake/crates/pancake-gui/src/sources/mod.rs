@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use pancake::config::order_source_paths;
@@ -44,6 +45,15 @@ impl Sources {
     #[must_use]
     pub fn paths(&self) -> &[PathBuf] {
         &self.files
+    }
+
+    /// Return the source identity in the current processing order.
+    pub fn identities(&self) -> impl Iterator<Item = u64> + '_ {
+        self.files.iter().map(|path| {
+            let mut identity = DefaultHasher::new();
+            path.hash(&mut identity);
+            identity.finish()
+        })
     }
 
     /// Add a user selection transactionally and collapse filesystem aliases.
@@ -140,6 +150,35 @@ impl Sources {
             .iter()
             .map(|path| !self.excluded.contains(path))
             .collect()
+    }
+
+    /// Apply the recorded bracket while retaining the other imported files.
+    /// # Errors
+    /// Returns an ungranted or ambiguous original.
+    pub fn apply_recipe(
+        &mut self,
+        recipe: &pancake::config::recipe::StackRecipe,
+    ) -> Result<(), String> {
+        let order = recipe.input_order(self.files.iter().map(PathBuf::as_path))?;
+        let mut files = Vec::with_capacity(self.files.len());
+        let mut excluded = BTreeSet::new();
+        for (index, included) in
+            pancake_workspace::presentation::ordered_membership(self.files.len(), order)
+        {
+            let path = self
+                .files
+                .get(index)
+                .ok_or("The original list changed.")?
+                .clone();
+            if !included {
+                let _new = excluded.insert(path.clone());
+            }
+            files.push(path);
+        }
+        self.files = files;
+        self.excluded = excluded;
+        self.manual_order = true;
+        Ok(())
     }
 
     /// Toggle a source or change its processing ordinal in place.

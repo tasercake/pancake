@@ -17,7 +17,7 @@ export function mountAccessibility(root, perform, key) {
             return perform(node.key, action, value);
         };
         if (node.activate) element.addEventListener("click", () => forward("activate"));
-        if (node.set_value) element.addEventListener("input", () => perform(node.key, "value", element.value));
+        if (node.set_value) bindValue(element, node.key);
         if (node.role === "combobox") {
             element.setAttribute("aria-haspopup", "dialog");
             element.addEventListener("keydown", (event) => {
@@ -51,6 +51,28 @@ export function mountAccessibility(root, perform, key) {
         return element;
     }
 
+    function bindValue(element, key) {
+        let insertion;
+        if (element.type === "text") {
+            // Keep the replacement when a transparent input loses its native text range.
+            element.addEventListener("beforeinput", (event) => {
+                insertion = undefined;
+                if (event.inputType !== "insertText" || event.isComposing || !event.data) return;
+                const { value, selectionStart, selectionEnd } = element;
+                const text = value.slice(0, selectionStart) + event.data + value.slice(selectionEnd);
+                insertion = { text, caret: selectionStart + event.data.length };
+            });
+        }
+        element.addEventListener("input", (event) => {
+            if (element.value === "" && event.inputType === "insertText" && insertion) {
+                element.value = insertion.text;
+                element.setSelectionRange(insertion.caret, insertion.caret);
+            }
+            insertion = undefined;
+            perform(key, "value", element.value);
+        });
+    }
+
     function attribute(element, name, value) {
         if (value === null) {
             element.removeAttribute(name);
@@ -62,10 +84,7 @@ export function mountAccessibility(root, perform, key) {
     function update(element, node, [parentX, parentY]) {
         attribute(element, "data-slint-id", node.id);
         attribute(element, "aria-expanded", node.expanded);
-        // Structured Slint diagnostics are available to tooling without being spoken as prose.
-        const details = node.description?.startsWith("{") ? node.description : null;
-        attribute(element, "data-slint-details", details);
-        attribute(element, "aria-description", details === null ? node.description : null);
+        attribute(element, "aria-description", node.description);
         attribute(element, "aria-live", node.live);
         attribute(element, "aria-atomic", node.live === null ? null : true);
         if (node.role === "text") {
@@ -85,8 +104,9 @@ export function mountAccessibility(root, perform, key) {
             attribute(element, "max", node.maximum);
             attribute(element, "step", node.step);
         }
-        if (element.tagName === "INPUT" && element.type !== "checkbox" && element.value !== node.value) {
-            element.value = node.value ?? "";
+        const value = node.value ?? "";
+        if (element.tagName === "INPUT" && element.type !== "checkbox" && element.value !== value) {
+            element.value = value;
         }
         if (node.role === "button") attribute(element, "aria-pressed", node.checked);
         if (node.role === "radio") attribute(element, "aria-checked", node.checked);

@@ -15,7 +15,9 @@ use super::{
 };
 
 /// File signature and major schema version.
-const MAGIC: [u8; 8] = *b"PCAKE\0\x01\n";
+const MAGIC: [u8; 8] = *b"PCAKE\0\x02\n";
+/// Earlier workfiles serialized layer order without IDs.
+const LEGACY_MAGIC: [u8; 8] = *b"PCAKE\0\x01\n";
 /// Cap data presented to the manifest decoder before parsing.
 const MAX_MANIFEST_BYTES: usize = 192 * 1024 * 1024;
 /// Maximum project raster plus metadata storage.
@@ -100,6 +102,9 @@ struct RevisionRecord {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct LayerRecord {
+    /// Project-scoped identity. Earlier workfiles used only the layer order.
+    #[serde(default)]
+    id: Option<u32>,
     /// Display name.
     name: String,
     /// Asset index.
@@ -323,7 +328,17 @@ impl Document {
             })?;
         }
         let mut history = Vec::with_capacity(manifest.history.len());
+        let mut next = manifest
+            .history
+            .iter()
+            .flat_map(|revision| &revision.layers)
+            .filter_map(|layer| layer.id)
+            .max()
+            .unwrap_or_default()
+            .checked_add(1)
+            .ok_or("The project reached its layer identity limit.")?;
         for revision in manifest.history {
+            let mut identities = std::collections::BTreeSet::new();
             let layers = revision
                 .layers
                 .into_iter()
@@ -333,6 +348,15 @@ impl Document {
                         .get(layer.mask)
                         .ok_or("Unknown layer mask.")?;
                     let layer = Layer {
+                        id: if let Some(id) = layer.id {
+                            id
+                        } else {
+                            let id = next;
+                            next = next
+                                .checked_add(1)
+                                .ok_or("The project reached its layer identity limit.")?;
+                            id
+                        },
                         name: layer.name,
                         donor: layer.donor,
                         mode: layer.mode,
@@ -341,6 +365,9 @@ impl Document {
                         visible: layer.visible,
                         mask: Arc::clone(mask),
                     };
+                    if layer.id == 0 || !identities.insert(layer.id) {
+                        return Err("The project repeats a layer identity.".into());
+                    }
                     document.validate_layer(&layer)?;
                     Ok::<Layer, String>(layer)
                 })
@@ -352,6 +379,7 @@ impl Document {
         }
         validate_history(history.iter().flat_map(|r| &r.layers))?;
         document.revisions = history;
+        document.next_layer = next;
         document.current = manifest.current;
         document.redo = manifest.redo;
         document.names = manifest.versions;
@@ -399,6 +427,7 @@ impl Document {
                             index
                         });
                         LayerRecord {
+                            id: Some(layer.id),
                             name: layer.name.clone(),
                             donor: layer.donor,
                             mode: layer.mode,
@@ -455,7 +484,7 @@ impl Document {
 /// Rejects incorrect file signatures, sizes, or checksums.
 fn read_manifest(input: &mut impl Read) -> Result<Manifest, String> {
     let magic = read_array::<8>(input)?;
-    if magic != MAGIC {
+    if magic != MAGIC && magic != LEGACY_MAGIC {
         return Err("Unknown Pancake project format or version.".into());
     }
     let length = usize::try_from(u32::from_le_bytes(read_array::<4>(input)?)).map_err(string)?;

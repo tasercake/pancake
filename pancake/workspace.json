@@ -1,29 +1,5 @@
 {
-  "methods": [
-    { "id": "parfait", "label": "Parfait", "parameters": ["kernel_size", "slab_size", "slab_overlap"] },
-    { "id": "exposure_fusion", "label": "Exposure fusion", "parameters": ["pyramid_levels"] }
-  ],
-  "alignments": [
-    { "id": "off", "label": "Off" },
-    { "id": "translation", "label": "Translation" },
-    { "id": "euclidean", "label": "Euclidean" },
-    { "id": "similarity", "label": "Similarity" },
-    { "id": "affine", "label": "Affine" },
-    { "id": "breathing", "label": "Breathing" }
-  ],
-  "defaults": { "method": "parfait", "alignment": "off", "auto_crop": false, "format": "tiff", "depth": 16 },
-  "parameters": [
-    { "id": "kernel_size", "label": "Kernel size", "default": 3, "min": 1, "max": 63 },
-    { "id": "pyramid_levels", "label": "Pyramid levels", "default": 4, "min": 1, "max": 32 },
-    { "id": "slab_size", "label": "Frames per slab", "default": 40, "min": 2, "max": 4096 },
-    { "id": "slab_overlap", "label": "Overlap (frames)", "default": 0, "min": 0, "max": 4095 }
-  ],
-  "formats": [
-    { "id": "png", "label": "PNG", "extension": "png", "mime": "image/png", "bit_depth": true },
-    { "id": "jpg", "label": "JPEG", "extension": "jpg", "mime": "image/jpeg", "bit_depth": false },
-    { "id": "tiff", "label": "TIFF", "extension": "tif", "mime": "image/tiff", "bit_depth": true },
-    { "id": "exr", "label": "OpenEXR", "extension": "exr", "mime": "image/x-exr", "bit_depth": false }
-  ],
+  "defaults": { "format": "tiff", "depth": 16 },
   "source_extensions": ["jpg", "jpeg", "png", "tif", "tiff", "bmp", "exr", "dng", "cr3", "npy"],
   "source_limit": 4096,
   "import_limit": 16384,

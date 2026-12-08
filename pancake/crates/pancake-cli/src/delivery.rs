@@ -18,6 +18,11 @@ pub struct DiagnosticOutput<Artifact> {
 }
 
 impl<Artifact: Copy> DiagnosticOutput<Artifact> {
+    /// Return the resolved destination without opening or writing it.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Return the validated encoding recipe for this destination.
     #[must_use]
     pub const fn artifact(&self) -> Artifact {
@@ -48,7 +53,7 @@ pub fn preflight<Artifact: Copy>(
     fused_path: Option<&Path>,
     sources: &[PathBuf],
     artifacts: impl IntoIterator<Item = (Option<PathBuf>, Artifact)>,
-    allow_replace: bool,
+    allowed_replacement: impl Fn(Artifact) -> (bool, &'static str),
     validate_path: impl Fn(Artifact, &Path) -> Result<(), String>,
 ) -> Result<Vec<DiagnosticOutput<Artifact>>, String> {
     let mut requested = artifacts
@@ -69,12 +74,8 @@ pub fn preflight<Artifact: Copy>(
         validate_path(artifact, &path)?;
         let path = result_export::validate_destination(&path, sources)?;
         distinct(&path, &destinations)?;
-        let replace = replacement(
-            &path,
-            allow_replace,
-            "Diagnostic destination",
-            "--replace-diagnostics",
-        )?;
+        let (allow_replace, flag) = allowed_replacement(artifact);
+        let replace = replacement(&path, allow_replace, "Destination", flag)?;
         destinations.push(path.clone());
         outputs.push(DiagnosticOutput {
             path,
@@ -101,7 +102,7 @@ pub fn fused_destination(
 /// Reject reuse of an earlier output slot even when the path does not exist.
 /// # Errors
 /// Returns an overlapping destination or file identity inspection error.
-fn distinct(path: &Path, destinations: &[PathBuf]) -> Result<(), String> {
+pub(super) fn distinct(path: &Path, destinations: &[PathBuf]) -> Result<(), String> {
     if destinations
         .iter()
         .any(|candidate| candidate.as_path() == path)

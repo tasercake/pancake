@@ -4,6 +4,7 @@ use std::error::Error;
 use std::ops::Range;
 use std::time::Duration;
 
+use pancake::config::recipe::StackRecipe;
 use pancake::config::{AlignmentReference, BitDepth, DevicePreference, JobSettings, Method};
 use pancake::job::{SourcePixel, StackReview};
 use pancake::registration::Affine;
@@ -58,6 +59,12 @@ pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResul
         .ok_or("Invalid alignment mode.")?
         .id
         .parse()?;
+    let recipe = value::<SharedString>(window, "stack-recipe")?;
+    let defaults = if recipe.is_empty() {
+        JobSettings::default()
+    } else {
+        StackRecipe::read(recipe.as_bytes())?.settings
+    };
     let mut settings = JobSettings {
         method,
         alignment,
@@ -83,8 +90,10 @@ pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResul
             &value::<SharedString>(window, "pyramid-levels")?,
         )?,
         auto_crop: value(window, "crop-enabled")?,
+        slab_size: 0,
+        slab_overlap: 0,
         device,
-        ..JobSettings::default()
+        ..defaults
     };
     if method == Method::Parfait && value::<bool>(window, "slab-enabled")? {
         settings.slab_size =
@@ -97,6 +106,7 @@ pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResul
             return Err("Slab overlap must be smaller than the number of frames per slab.".into());
         }
     }
+    settings.validate()?;
     Ok(settings)
 }
 
@@ -109,6 +119,102 @@ pub fn review_frame(included: &[bool], chosen: i32) -> Option<u32> {
         .and_then(|chosen| active.clone().position(|(index, _)| index == chosen))
         .unwrap_or(1);
     u32::try_from(ordinal).ok()
+}
+
+/// Open the same recipe against the originals already loaded by the workspace.
+/// # Errors
+/// Returns a malformed recipe or invalid view binding.
+pub fn apply_stack_recipe(window: &ComponentInstance, recipe: &StackRecipe) -> UiResult {
+    let contract = contract::load()?;
+    let settings = recipe.settings;
+    let method = contract
+        .methods
+        .iter()
+        .position(|choice| choice.id.parse() == Ok(settings.method))
+        .ok_or("The recipe's stacking method is unavailable.")?;
+    let alignment = contract
+        .alignments
+        .iter()
+        .position(|choice| choice.id.parse() == Ok(settings.alignment))
+        .ok_or("The recipe's alignment model is unavailable.")?;
+    let encoded = String::from_utf8(recipe.bytes()?)?;
+    window.set_property("method-index", i32::try_from(method)?.into())?;
+    window.set_property("alignment-index", i32::try_from(alignment)?.into())?;
+    text(
+        window,
+        "alignment-reference",
+        &settings.alignment_reference.to_string(),
+    )?;
+    let region = settings
+        .alignment_region
+        .map_or_else(String::new, |[left, top, right, bottom]| {
+            format!("{left},{top},{right},{bottom}")
+        });
+    text(window, "alignment-region", &region)?;
+    window.set_property("crop-enabled", settings.auto_crop.into())?;
+    window.set_property("slab-enabled", (settings.slab_size > 0).into())?;
+    let slab = if settings.slab_size == 0 {
+        pancake::config::options::SLAB_SIZE
+            .enabled_default
+            .ok_or("Missing enabled slab default.")?
+    } else {
+        settings.slab_size
+    };
+    for (field, value) in [
+        ("kernel-size", settings.kernel_size),
+        ("pyramid-levels", settings.pyramid_levels),
+        ("slab-size", slab),
+        ("slab-overlap", settings.slab_overlap),
+    ] {
+        text(window, field, &value.to_string())?;
+    }
+    text(window, "stack-recipe", &encoded)?;
+    text(window, "stack-recipe-status", "Stack recipe loaded.")
+}
+
+/// Capture visible stack settings and carry forward delivery choices from a loaded recipe.
+///
+/// # Errors
+/// Returns invalid controls, paths, or an invalid saved recipe.
+pub fn capture_stack_recipe(
+    window: &ComponentInstance,
+    paths: Vec<String>,
+    device: DevicePreference,
+) -> UiResult<StackRecipe> {
+    let recipe = value::<SharedString>(window, "stack-recipe")?;
+    let (outputs, project) = if recipe.is_empty() {
+        (Vec::new(), None)
+    } else {
+        let previous = StackRecipe::read(recipe.as_bytes())?;
+        (previous.outputs, previous.project)
+    };
+    let mut recipe = StackRecipe::new(paths, settings(window, device)?, outputs)?;
+    recipe.project = project;
+    Ok(recipe)
+}
+
+/// Put the recipe's originals first and retain unlisted originals as excluded.
+#[must_use]
+pub fn ordered_membership(count: usize, order: Vec<usize>) -> Vec<(usize, bool)> {
+    let included: std::collections::BTreeSet<_> = order.iter().copied().collect();
+    order
+        .into_iter()
+        .map(|index| (index, true))
+        .chain(
+            (0..count)
+                .filter(|index| !included.contains(index))
+                .map(|index| (index, false)),
+        )
+        .collect()
+}
+
+/// Drop a loaded recipe when the original set changes.
+///
+/// # Errors
+/// Returns an invalid Slint binding.
+pub fn clear_stack_recipe(window: &ComponentInstance) -> UiResult {
+    text(window, "stack-recipe", "")?;
+    text(window, "stack-recipe-status", "")
 }
 
 /// Read the shared format and precision controls.
@@ -456,6 +562,26 @@ pub fn inspection_point(args: &[Value]) -> UiResult<Option<[usize; 2]>> {
         return Err("Source inspection requires two canvas coordinates.".into());
     };
     Ok(Some([ordinal(Some(x))?, ordinal(Some(y))?]))
+}
+
+/// Read editable coordinates before dispatching a lookup through either host.
+///
+/// # Errors
+/// Rejects malformed input outside the addressable image canvas.
+pub fn typed_inspection_point(args: &[Value]) -> UiResult<[Value; 2]> {
+    let [column, row] = args else {
+        return Err("Enter a pixel column and row.".into());
+    };
+    let read = |value: &Value| -> UiResult<Value> {
+        let text =
+            SharedString::try_from(value.clone()).map_err(|_| "Enter a whole pixel coordinate.")?;
+        let coordinate: u16 = text
+            .trim()
+            .parse()
+            .map_err(|_| "Enter a nonnegative whole pixel coordinate.")?;
+        Ok(i32::from(coordinate).into())
+    };
+    Ok([read(column)?, read(row)?])
 }
 
 /// Show the contribution and original-space marker. Returns whether the frame changed.

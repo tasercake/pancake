@@ -529,6 +529,13 @@ fn tiff_stack_converts_mixed_profiles() -> Result<(), String> {
             tagged.icc_profile().is_some() && tagged.icc_profile() == result.image().icc_profile(),
             "the mixed-profile stack lost its working ICC profile",
         )?;
+        if profiles.first() == Some(&None) {
+            require(
+                tagged.icc_profile().and_then(|icc| icc.get(24..36))
+                    == Some(&[0x07, 0xd0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0]),
+                "the inferred profile's creation date must be independent of export time",
+            )?;
+        }
         if profiles[1] == Some(different.as_slice()) {
             let first = decode(inputs.first().ok_or("missing reference TIFF")?)?;
             require(

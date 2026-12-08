@@ -115,6 +115,16 @@ enum Event {
         /// File metadata from the browser picker or drop.
         sources: Vec<Source>,
     },
+    /// Recipe read from the user-selected file.
+    StackRecipeRead {
+        /// Bounded UTF-8 recipe.
+        recipe: String,
+    },
+    /// A recipe operation reached a user-visible disposition.
+    StackRecipeStatus {
+        /// Confirmed write or download request.
+        message: String,
+    },
     /// One containing folder selected for multi-bracket import.
     BracketFiles {
         /// Supported originals and their paths relative to the selected root.
@@ -322,6 +332,10 @@ impl Session {
         ("import-folder", |s, w, _| s.open(w, "open-folder", None)),
         ("project-command", projects::command),
         ("import-samples", |s, w, _| s.open(w, "open-samples", None)),
+        ("open-stack-recipe", |session, window, _| {
+            session.open(window, "open-stack-recipe", None)
+        }),
+        ("save-stack-recipe", Self::save_stack_recipe),
         ("new-request", |s, w, _| {
             s.request_transition(w, Transition::New)
         }),
@@ -380,6 +394,9 @@ impl Session {
             s.select_result(w, ordinal(args.first())?)
         }),
         ("inspect-pixel", Self::inspect_pixel),
+        ("inspect-coordinates", |session, window, args| {
+            session.inspect_pixel(window, &view::typed_inspection_point(args)?)
+        }),
         ("select-result-view", |s, w, args| {
             s.jobs.select_effect(w, &s.host, ordinal(args.first())?)
         }),
@@ -502,6 +519,14 @@ impl Session {
                 self.import(window, sources, replacing)?;
                 projects::sync(self, window)?;
             }
+            Event::StackRecipeRead { recipe } => {
+                self.finish_picker(window)?;
+                self.load_stack_recipe(window, recipe.as_bytes())?;
+            }
+            Event::StackRecipeStatus { message } => {
+                self.finish_picker(window)?;
+                text(window, "stack-recipe-status", &message)?;
+            }
             event @ (Event::BracketFiles { .. }
             | Event::RelinkFiles { .. }
             | Event::StackSession { .. }
@@ -552,19 +577,29 @@ impl Session {
             }
             Event::Error { message } => text(window, "error-message", &message)?,
             Event::Delivery { reply } => self.receive_delivery(window, reply)?,
-            Event::Job => {
-                if projects::receive_batch(self, window, serialized)?
-                    || retouch::receive(self, window, serialized, pixels)?
-                {
-                    return Ok(true);
-                }
-                if let Some(previous) = self.jobs.receive(window, &self.host, serialized, pixels)? {
-                    self.restore(window, previous)?;
-                }
-                projects::finished(self, window, serialized)?;
-            }
+            Event::Job => self.receive_worker(window, serialized, pixels)?,
         }
         Ok(true)
+    }
+
+    /// Route batch, editor, and foreground worker output.
+    /// # Errors
+    /// Returns an invalid worker event or failed workspace update.
+    fn receive_worker(
+        &mut self,
+        window: &ComponentInstance,
+        serialized: &str,
+        pixels: &[u8],
+    ) -> UiResult {
+        if projects::receive_batch(self, window, serialized)?
+            || retouch::receive(self, window, serialized, pixels)?
+        {
+            return Ok(());
+        }
+        if let Some(previous) = self.jobs.receive(window, &self.host, serialized, pixels)? {
+            self.restore(window, previous)?;
+        }
+        projects::finished(self, window, serialized)
     }
 
     /// Accept project file, folder and persistence notifications.
@@ -727,7 +762,13 @@ impl Session {
             return Ok(());
         }
         text(window, "error-message", "")?;
-        send(&self.host, &json!({ "type": kind, "recent": recent }))?;
+        send(
+            &self.host,
+            &json!({
+                "type": kind, "recent": recent,
+                "recipeLimit": pancake::config::recipe::MAX_BYTES,
+            }),
+        )?;
         window.set_property("host-busy", true.into())?;
         self.replacing = recent.is_some();
         Ok(())
@@ -740,6 +781,52 @@ impl Session {
         self.replacing = false;
         window.set_property("host-busy", false.into())?;
         Ok(())
+    }
+
+    /// Capture the browser's current originals and submit a normal file save.
+    ///
+    /// # Errors
+    /// Returns incompatible paths, invalid settings, or a host dispatch error.
+    fn save_stack_recipe(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
+        let inputs = self
+            .sources
+            .iter()
+            .filter(|file| !file.excluded)
+            .map(|file| pancake::config::recipe::portable_name(&file.path))
+            .collect::<Result<Vec<_>, _>>()?;
+        let recipe =
+            view::capture_stack_recipe(window, inputs, pancake::config::DevicePreference::Auto)?;
+        let recipe = String::from_utf8(recipe.bytes()?)?;
+        send(
+            &self.host,
+            &json!({ "type": "save-stack-recipe", "recipe": recipe }),
+        )?;
+        window.set_property("host-busy", true.into())?;
+        Ok(())
+    }
+
+    /// Restore a portable bracket using file handles the browser already has.
+    /// # Errors
+    /// Returns an invalid recipe, ungranted original, or failed view binding.
+    fn load_stack_recipe(&mut self, window: &ComponentInstance, bytes: &[u8]) -> UiResult {
+        let recipe = pancake::config::recipe::StackRecipe::read(bytes)?;
+        let order = recipe.input_order(self.sources.iter().map(|file| file.path.as_path()))?;
+        let sources = view::ordered_membership(self.sources.len(), order)
+            .into_iter()
+            .map(|(index, included)| {
+                let mut source = self
+                    .sources
+                    .get(index)
+                    .ok_or("The original list changed.")?
+                    .clone();
+                source.excluded = !included;
+                Ok(source)
+            })
+            .collect::<Result<_, String>>()?;
+        self.manual_order = true;
+        self.install_sources(window, sources)?;
+        view::apply_stack_recipe(window, &recipe)?;
+        projects::sync(self, window)
     }
 
     /// Validate the entire import before publishing capture order or clearing results.
@@ -811,6 +898,7 @@ impl Session {
             &json!({ "type": "drop-thumbnails", "ids": dropped }),
         )?;
         self.previews.clear();
+        view::clear_stack_recipe(window)?;
         self.sources = sources;
         self.bands = [0..0, 0..0];
         window.set_property("selected-source", (-1_i32).into())?;
@@ -828,6 +916,14 @@ impl Session {
             self.sources
                 .iter()
                 .map(|source| SharedString::from(source.name.as_str()))
+                .collect(),
+        )?;
+        view::names(
+            window,
+            "frame-identities",
+            self.sources
+                .iter()
+                .map(|source| source.id.to_string().into())
                 .collect(),
         )?;
         self.release_files()?;

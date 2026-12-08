@@ -5,53 +5,33 @@ use std::error::Error;
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
-use pancake::config::Method;
+use pancake::config::{
+    AlignmentMode, JobSettings, Method,
+    options::{Choice as SettingChoice, INSPECTOR_INTEGERS},
+};
+use pancake::image_io::ExportFormat;
 use serde::Deserialize;
 
 /// An ordered workspace choice with a stable processing identifier.
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 pub struct Choice {
     /// ID accepted by the stack engine.
     pub id: String,
     /// User-facing name.
     pub label: String,
-    /// Parameter IDs displayed for this method.
-    #[serde(default)]
-    parameters: Vec<String>,
 }
 
 /// Starting choices used when opening an empty workspace.
 #[derive(Debug, Deserialize)]
 struct Defaults {
-    /// Processing method ID.
-    method: String,
-    /// Registration ID.
-    alignment: String,
-    /// Whether to crop margins during a stack.
-    auto_crop: bool,
     /// Export format ID.
     format: String,
     /// Default integer precision.
     depth: u32,
 }
 
-/// One editable numeric stack setting.
-#[derive(Debug, Deserialize)]
-struct Parameter {
-    /// Named job setting.
-    id: String,
-    /// Human-readable field label.
-    label: String,
-    /// Initial value, projected into the Slint text edit.
-    default: u32,
-    /// Smallest value accepted by the engine.
-    min: u32,
-    /// Largest value accepted by the engine.
-    max: u32,
-}
-
 /// An available output format.
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 pub struct Format {
     /// Stable application identifier.
     pub id: String,
@@ -88,14 +68,15 @@ pub struct Sponsor {
 #[derive(Debug, Deserialize)]
 pub struct Contract {
     /// Method choices in inspector order.
+    #[serde(skip)]
     pub methods: Vec<Choice>,
     /// Registration choices in inspector order.
+    #[serde(skip)]
     pub alignments: Vec<Choice>,
     /// Initial settings and export choices.
     defaults: Defaults,
-    /// Numeric settings projected into Slint.
-    parameters: Vec<Parameter>,
     /// Export choices in inspector order.
+    #[serde(skip)]
     pub formats: Vec<Format>,
     /// Supported source file suffixes.
     pub source_extensions: Vec<String>,
@@ -125,9 +106,37 @@ pub struct Contract {
 pub fn load() -> Result<&'static Contract, &'static serde_json::Error> {
     /// Embedded data has the same lifetime as the process.
     static CONTRACT: OnceLock<Result<Contract, serde_json::Error>> = OnceLock::new();
-    CONTRACT
-        .get_or_init(|| serde_json::from_str(include_str!("../../../workspace.json")))
-        .as_ref()
+    CONTRACT.get_or_init(load_workspace).as_ref()
+}
+
+/// Load layout and populate the option lists from the engine.
+/// # Errors
+/// Returns a malformed bundled workspace definition.
+fn load_workspace() -> Result<Contract, serde_json::Error> {
+    let mut workspace: Contract = serde_json::from_str(include_str!("../../../workspace.json"))?;
+    workspace.methods = choices(&Method::CHOICES);
+    workspace.alignments = choices(&AlignmentMode::CHOICES);
+    workspace.formats = ExportFormat::CHOICES
+        .iter()
+        .map(|choice| Format {
+            id: choice.id.to_owned(),
+            label: choice.label.to_owned(),
+            extension: choice.value.suffix().to_owned(),
+            bit_depth: choice.value.has_integer_precision(),
+        })
+        .collect();
+    Ok(workspace)
+}
+
+/// Project named processing options into the existing workspace lookup tables.
+fn choices<T>(options: &[SettingChoice<T>]) -> Vec<Choice> {
+    options
+        .iter()
+        .map(|option| Choice {
+            id: option.id.to_owned(),
+            label: option.label.to_owned(),
+        })
+        .collect()
 }
 
 impl Contract {
@@ -145,12 +154,11 @@ impl Contract {
     /// # Errors
     /// Returns an unknown setting or an invalid field value.
     pub fn number(&self, id: &str, value: &str) -> Result<u32, String> {
-        let parameter = self
-            .parameters
+        let parameter = INSPECTOR_INTEGERS
             .iter()
             .find(|item| item.id == id)
             .ok_or("The workspace is missing a stack parameter.")?;
-        pancake_ui::integer(value, &parameter.label, parameter.min, parameter.max)
+        pancake_ui::integer(value, parameter.label, parameter.minimum, parameter.maximum)
     }
 
     /// Resolve a recorded stack method to the same choice used by the inspector.
@@ -213,17 +221,20 @@ impl Contract {
     /// # Errors
     /// Returns invalid defaults or an inability to format the bindings.
     fn write_settings(&self, source: &mut String) -> Result<(), Box<dyn Error>> {
+        let defaults = JobSettings::default();
+        let default_method = Method::CHOICES
+            .iter()
+            .find(|choice| choice.value == defaults.method)
+            .ok_or("Missing default method.")?
+            .id;
+        let default_alignment = AlignmentMode::CHOICES
+            .iter()
+            .find(|choice| choice.value == defaults.alignment)
+            .ok_or("Missing default alignment.")?
+            .id;
         for (name, choices, default) in [
-            (
-                "method",
-                self.methods.as_slice(),
-                self.defaults.method.as_str(),
-            ),
-            (
-                "alignment",
-                self.alignments.as_slice(),
-                self.defaults.alignment.as_str(),
-            ),
+            ("method", self.methods.as_slice(), default_method),
+            ("alignment", self.alignments.as_slice(), default_alignment),
         ] {
             let labels: Vec<&str> = choices.iter().map(|choice| choice.label.as_str()).collect();
             let selected = choices
@@ -239,24 +250,22 @@ impl Contract {
             .map(|choice| format!("method.{}", choice.id))
             .collect();
         write_property(source, "[string]", "method-ids", &ids)?;
-        write_property(
-            source,
-            "bool",
-            "default-auto-crop",
-            &self.defaults.auto_crop,
-        )?;
-        for setting in &self.parameters {
+        write_property(source, "bool", "default-auto-crop", &defaults.auto_crop)?;
+        for setting in INSPECTOR_INTEGERS {
             let key = setting.id.replace('_', "-");
             let enabled: Vec<bool> = self
                 .methods
                 .iter()
-                .map(|choice| choice.parameters.contains(&setting.id))
+                .map(|choice| choice.id.parse::<Method>().ok() == setting.inspector)
                 .collect();
             write_property(
                 source,
                 "string",
                 &format!("default-{key}"),
-                &setting.default.to_string(),
+                &setting
+                    .enabled_default
+                    .unwrap_or(setting.default)
+                    .to_string(),
             )?;
             write_property(source, "string", &format!("label-{key}"), &setting.label)?;
             write_property(source, "[bool]", &format!("{key}-methods"), &enabled)?;
@@ -323,7 +332,7 @@ fn write_property(
 mod tests {
     use std::error::Error;
 
-    use pancake::config::{AlignmentMode, JobSettings, Method};
+    use pancake::config::JobSettings;
 
     /// Both workspace frontends offer exactly the supported fusion methods.
     /// # Errors
@@ -366,22 +375,14 @@ mod tests {
     fn defaults_and_parameter_bounds_match_the_engine() -> Result<(), Box<dyn Error>> {
         let workspace = super::load()?;
         let defaults = JobSettings::default();
-        if workspace.defaults.method.parse::<Method>()? != defaults.method
-            || workspace.defaults.alignment.parse::<AlignmentMode>()? != defaults.alignment
-            || workspace.defaults.auto_crop != defaults.auto_crop
-        {
-            return Err("Workspace and engine default stack choices differ.".into());
-        }
-        if workspace.parameters.len() != 4 {
-            return Err("Workspace and engine numeric settings differ.".into());
-        }
-        for field in &workspace.parameters {
+        for field in super::INSPECTOR_INTEGERS {
+            let default = field.enabled_default.unwrap_or(field.default);
             let mut initial = defaults;
-            let number: fn(&mut JobSettings) -> &mut u32 = match field.id.as_str() {
+            let number: fn(&mut JobSettings) -> &mut u32 = match field.id {
                 "kernel_size" => |settings| &mut settings.kernel_size,
                 "pyramid_levels" => |settings| &mut settings.pyramid_levels,
                 "slab_size" => {
-                    initial.slab_size = field.default;
+                    initial.slab_size = default;
                     |settings| &mut settings.slab_size
                 }
                 "slab_overlap" => {
@@ -390,20 +391,20 @@ mod tests {
                 }
                 _ => return Err("Unknown stack parameter in workspace.".into()),
             };
-            if workspace.number(&field.id, &field.default.to_string())? != *number(&mut initial)
+            if workspace.number(field.id, &default.to_string())? != *number(&mut initial)
                 || initial.validate().is_err()
             {
                 return Err(format!("{} defaults differ.", field.label).into());
             }
             for value in [
-                field.min.saturating_sub(1),
-                field.min,
-                field.max,
-                field.max.saturating_add(1),
+                field.minimum.saturating_sub(1),
+                field.minimum,
+                field.maximum,
+                field.maximum.saturating_add(1),
             ] {
                 let mut settings = initial;
                 *number(&mut settings) = value;
-                if workspace.number(&field.id, &value.to_string()).is_ok()
+                if workspace.number(field.id, &value.to_string()).is_ok()
                     != settings.validate().is_ok()
                 {
                     return Err(format!("{} ranges differ at {value}.", field.label).into());

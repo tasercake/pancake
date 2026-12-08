@@ -1,0 +1,267 @@
+//! Public discovery, preflight, and delivery contracts.
+
+use std::error::Error;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+/// Start the CLI built from this workspace.
+fn cli() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_pancake-cli"))
+}
+
+/// Resolve the two shipped focus frames from the repository.
+fn frames() -> [PathBuf; 2] {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/quickstart");
+    [folder.join("focus-near.png"), folder.join("focus-far.png")]
+}
+
+/// Preserve both output streams in failures.
+///
+/// # Errors
+/// Returns the process output when it exits unsuccessfully.
+fn success(output: Output) -> Result<Vec<u8>, Box<dyn Error>> {
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        )
+        .into())
+    }
+}
+
+/// Discovery and the generated reference cover the same subcommands and flags.
+///
+/// # Errors
+/// Returns a process or UTF-8 error, or missing public documentation.
+#[test]
+fn help_and_reference_include_subcommands() -> Result<(), Box<dyn Error>> {
+    let help = String::from_utf8(success(cli().arg("--help").output()?)?)?;
+    let reference = String::from_utf8(success(cli().arg("reference").output()?)?)?;
+    for name in ["retouch", "project", "reference", "--dry-run", "--events"] {
+        if !help.contains(name) || !reference.contains(name) {
+            return Err(format!("Help or reference is missing {name}.").into());
+        }
+    }
+    if !reference.contains("pancake-cli retouch render")
+        || !reference.contains("pancake-cli project queue run")
+    {
+        return Err("The reference must describe nested commands.".into());
+    }
+    let checked_in = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/cli-reference.md");
+    let _verified = success(
+        cli()
+            .args(["reference", "--check"])
+            .arg(checked_in)
+            .output()?,
+    )?;
+    Ok(())
+}
+
+/// Preflight resolves ordinary inputs without writing a requested export.
+///
+/// # Errors
+/// Returns a process failure or an incorrect preflight outcome.
+#[test]
+fn preflight_reports_a_plan_without_rendering() -> Result<(), Box<dyn Error>> {
+    let folder = tempfile::tempdir()?;
+    let destination = folder.path().join("result.tif");
+    let output = success(
+        cli()
+            .args(["--dry-run", "--json", "--input"])
+            .args(frames())
+            .arg("--output")
+            .arg(&destination)
+            .output()?,
+    )?;
+    let record = String::from_utf8(output)?;
+    if destination.exists()
+        || !record.contains(r#""status":"planned""#)
+        || !record.contains("focus-near.png")
+        || !record.contains("result.tif")
+    {
+        return Err(format!("Incorrect preflight output: {record}").into());
+    }
+    Ok(())
+}
+
+/// The event stream confirms an artifact only when it can be opened.
+///
+/// # Errors
+/// Returns an execution, encoding, or event contract failure.
+#[test]
+fn events_confirm_a_written_tiff() -> Result<(), Box<dyn Error>> {
+    let folder = tempfile::tempdir()?;
+    let destination = folder.path().join("result.tif");
+    let output = success(
+        cli()
+            .args(["--cpu", "--events=jsonl", "--input"])
+            .args(frames())
+            .arg("--output")
+            .arg(&destination)
+            .args(["--bit-depth", "16"])
+            .output()?,
+    )?;
+    let events = String::from_utf8(output)?;
+    if !events
+        .lines()
+        .any(|line| line.contains(r#""event":"progress""#))
+        || !events.contains(r#""status":"saved""#)
+        || !events.contains(r#""bit_depth":16"#)
+        || std::fs::metadata(destination)?.len() == 0
+    {
+        return Err(format!("Incomplete delivery evidence: {events}").into());
+    }
+    Ok(())
+}
+
+/// Keep a committed image, identify a lost delivery race, and report the files left unwritten.
+///
+/// # Errors
+/// Returns a fixture, process, or delivery contract failure.
+#[test]
+fn partial_delivery_reports_each_artifact() -> Result<(), Box<dyn Error>> {
+    let folder = tempfile::tempdir()?;
+    let image = folder.path().join("result.tif");
+    let depth = folder.path().join("depth.png");
+    let project = folder.path().join("result.pancake");
+    let [near, far] = frames();
+    let input = (0..16_u8)
+        .map(|index| {
+            let path = folder.path().join(format!("source-{index}.png"));
+            let source = if index < 8 { &near } else { &far };
+            std::fs::copy(source, &path).map(|_| path)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut child = cli()
+        .args(["--cpu", "--events=jsonl", "--input"])
+        .args(input)
+        .arg("--output")
+        .arg(&image)
+        .arg("--depth-output")
+        .arg(&depth)
+        .arg("--project-output")
+        .arg(&project)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("Missing progress stream.")?);
+    let mut first = String::new();
+    let _read = stdout.read_line(&mut first)?;
+    std::fs::File::create_new(&depth)?.write_all(b"another process wrote this file")?;
+    let mut remaining = String::new();
+    let _read = stdout.read_to_string(&mut remaining)?;
+    if child.wait()?.code() != Some(1_i32) || !first.contains(r#""event":"progress""#) {
+        return Err(
+            format!("Expected a delivery failure after progress. {first}{remaining}").into(),
+        );
+    }
+    let final_record: serde_json::Value =
+        serde_json::from_str(remaining.lines().last().ok_or("Missing final event.")?)?;
+    let artifacts = final_record
+        .get("artifacts")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("Missing artifact receipts.")?;
+    let statuses = artifacts
+        .iter()
+        .filter_map(|artifact| artifact.get("status")?.as_str())
+        .collect::<Vec<_>>();
+    if statuses != ["saved", "failed", "not_attempted"]
+        || !image.is_file()
+        || std::fs::read(&depth)? != b"another process wrote this file"
+        || project.exists()
+    {
+        return Err(format!("Incorrect partial delivery: {final_record}").into());
+    }
+    Ok(())
+}
+
+/// A saved recipe can be moved with its inputs and replayed without changing their order.
+///
+/// # Errors
+/// Returns a failed portable stack or a changed preflight plan.
+#[test]
+fn recipe_round_trips_as_project_relative_paths() -> Result<(), Box<dyn Error>> {
+    let base = tempfile::tempdir()?;
+    let original = base.path().join("original");
+    let moved = base.path().join("moved");
+    std::fs::create_dir(&original)?;
+    for (frame, name) in frames().into_iter().zip(["near.png", "far.png"]) {
+        let _bytes = std::fs::copy(frame, original.join(name))?;
+    }
+    let _record = success(
+        cli()
+            .current_dir(&original)
+            .args([
+                "--cpu",
+                "--input",
+                "*.png",
+                "--output",
+                "stack.tif",
+                "--bit-depth",
+                "16",
+                "--dry-run",
+                "--save-recipe",
+                "stack.json",
+            ])
+            .output()?,
+    )?;
+    std::fs::rename(&original, &moved)?;
+    let finished = success(
+        cli()
+            .arg("--recipe")
+            .arg(moved.join("stack.json"))
+            .arg("--json")
+            .output()?,
+    )?;
+    let finished = String::from_utf8(finished)?;
+    if !moved.join("stack.tif").is_file() || !finished.contains(r#""bit_depth":16"#) {
+        return Err(format!("The moved stack recipe failed: {finished}").into());
+    }
+    let collision = cli()
+        .arg("--recipe")
+        .arg(moved.join("stack.json"))
+        .output()?;
+    if collision.status.success() {
+        return Err("A portable recipe must protect existing outputs.".into());
+    }
+    let _replaced = success(
+        cli()
+            .arg("--recipe")
+            .arg(moved.join("stack.json"))
+            .args(["--replace-output", "--json"])
+            .output()?,
+    )?;
+    Ok(())
+}
+
+/// An untouched stack can be reopened for a later exact Retouch inspection.
+///
+/// # Errors
+/// Returns a failed stack, missing provenance, or malformed project.
+#[test]
+fn stack_delivers_an_editable_base_and_point_diagnostic() -> Result<(), Box<dyn Error>> {
+    let folder = tempfile::tempdir()?;
+    let project = folder.path().join("stack.pancake");
+    let output = success(
+        cli()
+            .args(["--cpu", "--json", "--input"])
+            .args(frames())
+            .arg("--project-output")
+            .arg(&project)
+            .args(["--inspect-pixel", "1", "1"])
+            .output()?,
+    )?;
+    let record = String::from_utf8(output)?;
+    let project = pancake::retouch::Document::read_project(std::fs::File::open(project)?)?;
+    if project.capture_catalog().is_none()
+        || !record.contains(r#""point":[1,1]"#)
+        || !record.contains(r#""artifact":"project""#)
+    {
+        return Err(format!("Missing editable stack or attribution: {record}").into());
+    }
+    Ok(())
+}

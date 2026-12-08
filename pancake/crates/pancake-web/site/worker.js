@@ -582,8 +582,10 @@ async function edit(command) {
                     break;
                 }
             }
-            if (command.input.action === "down" && editor.uses_stack_brush()) {
-                const [x, y] = command.input.numbers;
+            const input = JSON.stringify(command.input);
+            const point = editor.stack_brush_start(input);
+            if (point) {
+                const [x, y] = point;
                 const source = await cachedResult(result);
                 const files = retainedFiles.get(result);
                 const candidates = [];
@@ -598,7 +600,7 @@ async function edit(command) {
                 }
                 editor.prepare_brush(x, y, Uint32Array.from(candidates));
             }
-            image = editor.input(JSON.stringify(command.input));
+            image = editor.input(input);
             if (!image && ["down", "move"].includes(command.input.action)) return;
             break;
         }

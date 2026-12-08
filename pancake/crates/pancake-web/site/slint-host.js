@@ -144,13 +144,7 @@ async function open() {
                     confirmedDestinations.set(current.id, current.destination);
                     finish(current, "saved", current.destination.name, replaced);
                 } else {
-                    const blob = new Blob([bytes], { type: current.mime });
-                    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
-                    downloadUrl = URL.createObjectURL(blob);
-                    const link = Object.assign(document.createElement("a"), { href: downloadUrl, download: current.name });
-                    document.body.append(link);
-                    link.click();
-                    link.remove();
+                    download(new Blob([bytes], { type: current.mime }), current.name);
                     finish(current, "download", current.name);
                 }
             } catch (error) {
@@ -162,19 +156,71 @@ async function open() {
             receive({ type, document: command.document, message });
         }
 
+        function chooseFile(accept) {
+            return new Promise((resolve) => {
+                const input = Object.assign(document.createElement("input"), { type: "file", accept });
+                input.hidden = true;
+                const settle = (file) => { input.remove(); resolve(file); };
+                input.addEventListener("change", () => settle(input.files[0]), { once: true });
+                input.addEventListener("cancel", () => settle(null), { once: true });
+                document.body.append(input);
+                input.click();
+            });
+        }
+
+        async function openStackRecipe(command) {
+            try {
+                const file = await chooseFile(".json,application/json");
+                if (!file) return receive({ type: "file-cancelled" });
+                if (file.size > command.recipeLimit) throw new Error("Stack recipe exceeds the size limit.");
+                receive({ type: "stack-recipe-read", recipe: await file.text() });
+            } catch (error) {
+                receive({ type: "file-error", message: diagnostic(error) });
+            }
+        }
+
+        async function saveStackRecipe(command) {
+            const name = "stack.json";
+            const mime = "application/json";
+            try {
+                const destination = await files.chooseDestination({ name, mime, suffixes: ["json"] });
+                if (!destination) {
+                    download(new Blob([command.recipe], { type: mime }), name);
+                    receive({ type: "stack-recipe-status", message: `Download requested for ${name}.` });
+                    return;
+                }
+                if ((await destination.getFile()).size > 0) {
+                    throw new Error("Choose a new name for the stack recipe.");
+                }
+                const writer = await destination.createWritable({ mode: "exclusive" });
+                try {
+                    await writer.write(command.recipe);
+                    await writer.close();
+                } catch (error) {
+                    await writer.abort().catch(() => {});
+                    throw error;
+                }
+                receive({ type: "stack-recipe-status", message: `Saved stack recipe to ${destination.name}.` });
+            } catch (error) {
+                receive(error.name === "AbortError" ? { type: "file-cancelled" }
+                    : { type: "file-error", message: diagnostic(error) });
+            }
+        }
+
+        function download(blob, name) {
+            if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+            downloadUrl = URL.createObjectURL(blob);
+            const link = Object.assign(document.createElement("a"), { href: downloadUrl, download: name });
+            document.body.append(link);
+            link.click();
+            link.remove();
+        }
+
         async function chooseRetouchFile(command) {
             try {
                 const accept = command.operation === "open" ? ".pancake"
                     : command.operation === "import-mask" ? ".png" : "image/*,.tif,.exr,.dng,.cr3";
-                const file = await new Promise((resolve) => {
-                    const input = Object.assign(document.createElement("input"), { type: "file", accept });
-                    input.hidden = true;
-                    const settle = (file) => { input.remove(); resolve(file); };
-                    input.addEventListener("change", () => settle(input.files[0]), { once: true });
-                    input.addEventListener("cancel", () => settle(null), { once: true });
-                    document.body.append(input);
-                    input.click();
-                });
+                const file = await chooseFile(accept);
                 if (file) {
                     if (command.operation === "open") {
                         const header = await file.slice(0, 8).text();
@@ -288,6 +334,8 @@ async function open() {
                 case "forget-prepared-folder": files.forgetPrepared(command.id); break;
                 case "open-prepared-folder": void files.openPreparedFolder(command.recent); break;
                 case "open-samples": void files.samples(); break;
+                case "open-stack-recipe": void openStackRecipe(command); break;
+                case "save-stack-recipe": void saveStackRecipe(command); break;
                 case "retain-files": files.retain(command.ids); break;
                 case "retain-delivery-receipts": {
                     const retained = new Set(command.ids);

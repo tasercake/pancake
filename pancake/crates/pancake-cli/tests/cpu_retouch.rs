@@ -45,6 +45,95 @@ fn validate_and_export_named_retouch_revision() -> Result<(), Box<dyn std::error
     Ok(())
 }
 
+/// A headless edit preserves history and can be inspected with an exact crop.
+///
+/// # Errors
+/// Returns a failed edit, read, or crop contract.
+#[test]
+fn edit_and_inspect_workfile() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("retouch.pancake");
+    let copy = root.path().join("previous.pancake");
+    write_project(&project)?;
+    let original = std::fs::read(&project)?;
+    let command = || Command::new(env!("CARGO_BIN_EXE_pancake-cli"));
+    let undo = command()
+        .args(["retouch", "edit"])
+        .arg(&project)
+        .arg("--output")
+        .arg(&copy)
+        .args(["--json", "--revision", "first repair", "undo"])
+        .output()?;
+    if !undo.status.success() || std::fs::read(&project)? != original {
+        return Err(format!("Retouch edit failed: {:?}", undo.stderr).into());
+    }
+    let preview = root.path().join("region.png");
+    let inspected = command()
+        .args(["retouch", "inspect"])
+        .arg(&copy)
+        .args(["--json", "--region", "0", "0", "1", "1", "--output"])
+        .arg(&preview)
+        .output()?;
+    if !inspected.status.success() {
+        return Err(format!("Retouch inspection failed: {:?}", inspected.stderr).into());
+    }
+    let image = pancake::image_io::decode(&preview)?;
+    if [image.width(), image.height()] != [1, 1] {
+        return Err("The crop used incorrect coordinates.".into());
+    }
+    Ok(())
+}
+
+/// Coordinate edits and layer changes address the same saved history and stable identity.
+/// # Errors
+/// Returns a failed command, workfile read, or revision mismatch.
+#[test]
+fn edit_coordinate_stroke_and_layer_by_identity() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("retouch.pancake");
+    let paint = root.path().join("painted.pancake");
+    let hidden = root.path().join("hidden.pancake");
+    write_project(&project)?;
+    let edit = |source: &Path, output: &Path| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pancake-cli"));
+        let _command = command
+            .args(["retouch", "edit"])
+            .arg(source)
+            .arg("--output")
+            .arg(output);
+        command
+    };
+    let painted = edit(&project, &paint)
+        .args(["stroke", "0 0, 1 1", "--donor", "1", "--brush-size", "1"])
+        .output()?;
+    if !painted.status.success() {
+        return Err(String::from_utf8(painted.stderr)?.into());
+    }
+    let document = Document::read_project(std::fs::File::open(&paint)?)?;
+    let id = document.layers().last().ok_or("No painted layer.")?.id();
+    let changed = edit(&paint, &hidden)
+        .arg("layer")
+        .arg(id.to_string())
+        .args([
+            "--name",
+            "My repair",
+            "--visible",
+            "false",
+            "--opacity",
+            "32768",
+        ])
+        .output()?;
+    if !changed.status.success() {
+        return Err(String::from_utf8(changed.stderr)?.into());
+    }
+    let document = Document::read_project(std::fs::File::open(hidden)?)?;
+    let layer = document.layers().last().ok_or("No changed layer.")?;
+    if layer.id() != id || layer.name != "My repair" || layer.visible || layer.opacity != 32_768 {
+        return Err("The layer change lost its stable identity or properties.".into());
+    }
+    Ok(())
+}
+
 /// Export layered delivery files and a copy of the named editable revision together.
 /// # Errors
 /// Returns a fixture, codec, or preserved history error.

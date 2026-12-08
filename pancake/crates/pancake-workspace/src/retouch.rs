@@ -61,6 +61,9 @@ struct History {
 /// Single selectable layer label.
 #[derive(Debug, Deserialize)]
 struct Layer {
+    /// Stable identity from the project history.
+    #[serde(default)]
+    id: Option<u32>,
     /// User-editable title.
     name: String,
     /// Whether the layer is visible.
@@ -112,23 +115,7 @@ pub fn state(window: &ComponentInstance, serialized: &str) -> UiResult {
         "retouch-captures",
         state.captures.into_iter().map(SharedString::from).collect(),
     )?;
-    let layer_visible = state
-        .layer
-        .and_then(|layer| usize::try_from(layer).ok())
-        .and_then(|layer| state.layers.get(layer))
-        .is_some_and(|layer| layer.visible);
-    let layers = state
-        .layers
-        .into_iter()
-        .map(|layer| {
-            if layer.visible {
-                layer.name.into()
-            } else {
-                format!("{} · hidden", layer.name).into()
-            }
-        })
-        .collect();
-    names(window, "retouch-layers", layers)?;
+    publish_layers(window, &state.layers, state.layer)?;
     let (versions, indices): (Vec<SharedString>, Vec<i32>) = state
         .versions
         .into_iter()
@@ -140,7 +127,6 @@ pub fn state(window: &ComponentInstance, serialized: &str) -> UiResult {
         ModelRc::new(VecModel::from(indices)).into(),
     )?;
     window.set_property("retouch-layer", state.layer.unwrap_or(-1_i32).into())?;
-    window.set_property("retouch-layer-visible", layer_visible.into())?;
     window.set_property("retouch-undo", state.history.undo.into())?;
     window.set_property("retouch-redo", state.history.redo.into())?;
     window.set_property("retouch-brush-size", f32::from(state.brush.diameter).into())?;
@@ -181,6 +167,46 @@ pub fn state(window: &ComponentInstance, serialized: &str) -> UiResult {
     ]);
     window.set_property("retouch-settings", settings.into())?;
     text(window, "retouch-status", state.status.as_str())
+}
+
+/// Keep stable layer identities, selection, and visibility paired in the chooser.
+/// # Errors
+/// Returns a missing Slint binding.
+fn publish_layers(window: &ComponentInstance, layers: &[Layer], selected: Option<i32>) -> UiResult {
+    let layer_visible = selected
+        .and_then(|layer| usize::try_from(layer).ok())
+        .and_then(|layer| layers.get(layer))
+        .is_some_and(|layer| layer.visible);
+    names(
+        window,
+        "retouch-layer-identities",
+        layers
+            .iter()
+            .enumerate()
+            .map(|(index, layer)| {
+                layer
+                    .id
+                    .map_or_else(
+                        || format!("retouch.layer.legacy-{index}"),
+                        |id| format!("retouch.layer.{id}"),
+                    )
+                    .into()
+            })
+            .collect(),
+    )?;
+    let labels = layers
+        .iter()
+        .map(|layer| {
+            if layer.visible {
+                layer.name.as_str().into()
+            } else {
+                format!("{} · hidden", layer.name).into()
+            }
+        })
+        .collect();
+    names(window, "retouch-layers", labels)?;
+    window.set_property("retouch-layer-visible", layer_visible.into())?;
+    Ok(())
 }
 
 /// Display the revision's pixels at the retained crop's first-frame position.

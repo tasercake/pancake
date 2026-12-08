@@ -28,7 +28,8 @@ pub const MAX_WIGGLE_PIXELS: usize = 8 * 1024 * 1024;
 const WIGGLE_FRAMES: u16 = 24;
 
 /// The exact output type and encoding settings chosen before a destination.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[expect(
     variant_size_differences,
     reason = "This small copyable recipe carries the three independent motion controls"

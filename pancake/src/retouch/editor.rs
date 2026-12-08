@@ -126,6 +126,17 @@ pub struct Editor {
 }
 
 impl Editor {
+    /// Select a precise rectangular region in reference-canvas coordinates.
+    ///
+    /// # Errors
+    /// Rejects a rectangle that has no intersection with the editable image.
+    pub fn select_rectangle(&mut self, rectangle: Bounds) -> Result<(), String> {
+        self.selection = Some(Mask::rectangle(self.document.crop(), rectangle)?);
+        self.selection_visible = true;
+        self.status = "Selected rectangle".into();
+        Ok(())
+    }
+
     /// Keep the original render recipe with the current workfile.
     /// # Errors
     /// Returns invalid ordered bracket metadata.
@@ -194,6 +205,28 @@ impl Editor {
     #[must_use]
     pub const fn uses_stack_brush(&self) -> bool {
         self.pinned.is_none() && self.stack_paint()
+    }
+
+    /// Return the point used to choose an original for a pointer or keyboard stroke.
+    /// # Errors
+    /// Returns an invalid starting coordinate.
+    pub fn stack_brush_start(&self, input: &Input) -> Result<Option<[f32; 2]>, String> {
+        if !self.uses_stack_brush() {
+            return Ok(None);
+        }
+        match input.action.as_str() {
+            "down" => {
+                let [x, y, _] = input.numbers;
+                Ok(Some([x, y]))
+            }
+            "coordinate-stroke" => input
+                .text
+                .split(',')
+                .next()
+                .map(|pair| stroke_point(pair, self.document.crop()))
+                .transpose(),
+            _ => Ok(None),
+        }
     }
 
     /// Whether the active brush transfers pixels from an aligned capture.
@@ -518,7 +551,7 @@ impl Editor {
                 .map(|(index, name)| format!("{} · {name}", index.saturating_add(1))).collect::<Vec<_>>(),
             "pinned_donor": self.pinned.and_then(|id| self.document.donors().nth(id)),
             "layers": self.document.layers().iter().map(|layer| {
-                json!({ "name": layer.name, "visible": layer.visible, "opacity": layer.opacity })
+                json!({ "id": layer.id(), "name": layer.name, "visible": layer.visible, "opacity": layer.opacity })
             }).collect::<Vec<_>>(),
             "layer": self.layer,
             "versions": self.document.versions(),
@@ -709,6 +742,23 @@ impl Editor {
                 Ok(Update::Image)
             }
             "workspace-tool" => self.select_workspace_tool(&input.text),
+            "coordinate-stroke" => {
+                self.coordinate_stroke(&input.text)?;
+                Ok(Update::Image)
+            }
+            "select-rectangle" => {
+                let coordinates = input
+                    .text
+                    .split_ascii_whitespace()
+                    .map(str::parse::<usize>)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| "Enter whole-number region coordinates.")?;
+                let &[x, y, width, height] = coordinates.as_slice() else {
+                    return Err("Enter a column, row, width, and height.".into());
+                };
+                self.select_rectangle(Bounds::new(x, y, width, height)?)?;
+                Ok(Update::Image)
+            }
             "background" => self.background_action(&input.text),
             "capture" => {
                 let index = ordinal(x)?;
@@ -747,6 +797,48 @@ impl Editor {
             }
             _ => Err("Unknown retouch command.".into()),
         }
+    }
+
+    /// Apply a coordinate path through the same gesture used by the pointer.
+    /// # Errors
+    /// Returns invalid coordinates, an incompatible tool, or an edit error.
+    fn coordinate_stroke(&mut self, path: &str) -> Result<(), String> {
+        /// Largest set of points admitted to one pointer gesture.
+        const LIMIT: usize = 2048;
+        if path.len() > 32 * 1024 || self.tool == GestureTool::Pan {
+            return Err("Choose an editing tool and enter up to 2,048 points.".into());
+        }
+        let bounds = self.document.crop();
+        let points = path
+            .split(',')
+            .take(LIMIT + 1)
+            .map(|pair| stroke_point(pair, bounds))
+            .collect::<Result<Vec<_>, String>>()?;
+        let count = points.len();
+        if count > LIMIT
+            || (self.tool == GestureTool::Anchor && count != 1)
+            || (self.tool == GestureTool::Lasso && count < 3)
+        {
+            return Err(
+                "Enter one sample point, three or more lasso points, or up to 2,048 stroke points."
+                    .into(),
+            );
+        }
+        let Some((&first, rest)) = points.split_first() else {
+            return Err("Enter at least one stroke point.".into());
+        };
+        self.begin(first, 1.0)?;
+        let (end, path) = rest
+            .split_last()
+            .map_or((first, &[][..]), |(last, path)| (*last, path));
+        let edited = path
+            .iter()
+            .try_for_each(|&point| self.draw(point, 1.0))
+            .and_then(|()| self.finish(end, 1.0));
+        if edited.is_err() {
+            self.gesture = None;
+        }
+        edited
     }
 
     /// Fix the donor, parameters, and active layer for the entire pointer gesture.
@@ -1410,8 +1502,28 @@ fn fraction(value: f32) -> Result<u16, String> {
     }
 }
 
+/// Read one in-bounds reference pixel from a typed stroke.
+/// # Errors
+/// Returns malformed coordinates or a point outside the image.
+fn stroke_point(pair: &str, bounds: Bounds) -> Result<[f32; 2], String> {
+    let mut values = pair.split_ascii_whitespace();
+    let read = |value: Option<&str>| -> Result<usize, String> {
+        value
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| "Enter each point as a column and row, separated by a space.".into())
+    };
+    let column = read(values.next())?;
+    let row = read(values.next())?;
+    if values.next().is_some()
+        || !(bounds.x()..bounds.x().saturating_add(bounds.width())).contains(&column)
+        || !(bounds.y()..bounds.y().saturating_add(bounds.height())).contains(&row)
+    {
+        return Err("Enter points inside the editable image.".into());
+    }
+    Ok([real(column)?, real(row)?])
+}
+
 /// Convert two pointer corners into a clipped, inclusive selection.
-///
 /// # Errors
 /// Rejects a clipped selection with zero area.
 fn selection_rect(a: [f32; 2], b: [f32; 2], crop: Bounds) -> Result<Bounds, String> {

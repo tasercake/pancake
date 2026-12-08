@@ -100,17 +100,7 @@ impl BrowserImage {
     /// # Errors
     /// Returns invalid result bounds or image geometry.
     pub fn retouch(&self) -> Result<BrowserRetouch, JsValue> {
-        let encoding = if self.result.encoded_color() {
-            Encoding::Encoded
-        } else {
-            Encoding::Linear
-        };
-        let mut document =
-            Document::with_encoding(self.result.shared_image(), self.result.crop(), encoding)
-                .map_err(js_error)?;
-        document
-            .set_automatic_depth(self.result.shared_depth())
-            .map_err(js_error)?;
+        let document = Document::from_stack(&self.result).map_err(js_error)?;
         let mut editor = BrowserRetouch::new(document);
         editor.settings = *self.result.settings();
         Ok(editor)
@@ -367,14 +357,16 @@ impl BrowserRetouch {
             .map_or_else(Vec::new, |hash| hash.to_vec())
     }
 
-    /// Check whether the next gesture needs an original from the retained stack.
-    #[must_use]
-    #[expect(
-        clippy::missing_const_for_fn,
-        reason = "wasm-bindgen exposes ordinary methods"
-    )]
-    pub fn uses_stack_brush(&self) -> bool {
-        self.editor.uses_stack_brush()
+    /// Return the start of a stroke that needs an original capture.
+    /// # Errors
+    /// Returns malformed input or an invalid coordinate.
+    pub fn stack_brush_start(&self, json: &str) -> Result<Option<Box<[f32]>>, JsValue> {
+        let input: Input = serde_json::from_str(json).map_err(js_error)?;
+        Ok(self
+            .editor
+            .stack_brush_start(&input)
+            .map_err(js_error)?
+            .map(Box::<[f32]>::from))
     }
 
     /// Choose an automatic source for this stroke.

@@ -7,7 +7,7 @@ use std::{
     process::ExitCode,
 };
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Subcommand};
 use pancake::{
     config::{AlignmentMode, DevicePreference, JobConfig, JobSettings, Method},
     job::{Options, StackResult, run},
@@ -18,9 +18,9 @@ use pancake::{
 };
 
 /// Work with re-runnable stack projects and their persistent queue.
-#[derive(Debug, Parser)]
-#[command(name = "pancake-cli project", version)]
-struct Arguments {
+#[derive(Debug, Args)]
+#[command(version)]
+pub struct ProjectArgs {
     /// Project operation.
     #[command(subcommand)]
     operation: Operation,
@@ -144,25 +144,8 @@ enum QueueCommand {
     },
 }
 
-/// Parse a project command with the same headless reporting rules.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "Only the CLI parent dispatches the project command"
-)]
-pub(super) fn main() -> ExitCode {
-    let args = std::iter::once(std::ffi::OsString::from("pancake-cli project"))
-        .chain(std::env::args_os().skip(2));
-    let request = match Arguments::try_parse_from(args) {
-        Ok(request) => request,
-        Err(error) => {
-            let status = u8::try_from(error.exit_code()).map_or(ExitCode::FAILURE, ExitCode::from);
-            return if error.print().is_ok() {
-                status
-            } else {
-                ExitCode::FAILURE
-            };
-        }
-    };
+/// Run a project command with the same headless reporting rules.
+pub fn dispatch(request: ProjectArgs) -> ExitCode {
     match request.operation.execute(&mut io::stdout().lock()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => super::report(

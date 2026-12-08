@@ -74,6 +74,18 @@ fn build(kind: &Picker) -> Result<(Dialog, FileChooserWidget, Entry), String> {
             "Select Folder",
             FileChooserAction::SelectFolder,
         ),
+        Picker::OpenRecipe => (
+            "Open stack recipe",
+            "File name",
+            "Open",
+            FileChooserAction::Open,
+        ),
+        Picker::SaveRecipe => (
+            "Save stack recipe",
+            "File name",
+            "Save",
+            FileChooserAction::Save,
+        ),
         Picker::Brackets => (
             "Choose a folder with one subfolder per bracket",
             "Directory",
@@ -107,6 +119,9 @@ fn build(kind: &Picker) -> Result<(Dialog, FileChooserWidget, Entry), String> {
         .ok_or("The file name entry was not available.")?
         .set_name(label);
     entry.set_activates_default(true);
+    if matches!(kind, Picker::SaveRecipe) {
+        chooser.set_current_name("stack.json");
+    }
     if let Picker::SaveProject(name) = kind {
         chooser.set_do_overwrite_confirmation(true);
         chooser.set_current_name(name);

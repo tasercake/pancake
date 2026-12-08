@@ -151,6 +151,10 @@ enum FileRequest {
     RelinkBatch(u32),
     /// Set the destination of the current export sheet.
     ExportFolder,
+    /// Restore the processing settings saved beside the current originals.
+    OpenRecipe,
+    /// Write a portable stack recipe.
+    SaveRecipe,
 }
 
 /// A native popup result associated with the actual selection context.
@@ -210,6 +214,7 @@ impl Session {
             .filmstrip
             .update_sources(window, self.sources.paths())?
         {
+            view::clear_stack_recipe(window)?;
             self.source_selection.reset(window, names.len())?;
             view::source_membership(window, self.sources.membership())?;
             self.cpu_retry = None;
@@ -217,6 +222,22 @@ impl Session {
         }
         view::names(window, "frames", names)?;
         view::names(window, "results", results)?;
+        view::names(
+            window,
+            "frame-identities",
+            self.sources
+                .identities()
+                .map(|id| id.to_string().into())
+                .collect(),
+        )?;
+        view::names(
+            window,
+            "result-identities",
+            self.results
+                .iter()
+                .map(|result| result.stack.identity().into())
+                .collect(),
+        )?;
         delivery::refresh_receipts(self, window)
     }
 
@@ -635,6 +656,43 @@ impl Session {
             FileRequest::RelinkProject => projects::relink(self, window, first),
             FileRequest::RelinkBatch(id) => projects::relink_batch(self, window, id, first),
             FileRequest::ExportFolder => Ok(()),
+            FileRequest::OpenRecipe => {
+                let recipe = pancake::config::recipe::StackRecipe::read_file(first)?;
+                self.sources.apply_recipe(&recipe)?;
+                self.refresh_lists(window)?;
+                view::source_membership(window, self.sources.membership())?;
+                self.show_first_source(window)?;
+                view::apply_stack_recipe(window, &recipe)?;
+                projects::sync(self, window)
+            }
+            FileRequest::SaveRecipe => {
+                let sources = self.sources.paths();
+                let destination = pancake::result_export::validate_destination(first, sources)?;
+                let folder = destination
+                    .parent()
+                    .ok_or("Choose a stack recipe folder.")?;
+                let inputs = sources
+                    .iter()
+                    .zip(self.sources.membership())
+                    .filter(|(_, included)| *included)
+                    .map(|(source, _)| {
+                        let relative = source.strip_prefix(folder).map_err(|_| {
+                            format!(
+                                "Save the stack recipe in a folder containing {}.",
+                                source.display()
+                            )
+                        })?;
+                        pancake::config::recipe::portable_name(relative)
+                    })
+                    .collect::<Result<_, String>>()?;
+                let recipe = view::capture_stack_recipe(window, inputs, settings(window)?.device)?;
+                let written = recipe.write_file(&destination, sources)?;
+                view::text(
+                    window,
+                    "stack-recipe-status",
+                    &format!("Saved stack recipe to {}.", written.display()),
+                )
+            }
             FileRequest::Retouch {
                 operation: retouch::Operation::Open,
                 ..
@@ -739,43 +797,7 @@ pub fn configure(
     }
 
     let session = Rc::new(RefCell::new(session));
-    let actions: &[(&str, Action)] = &[
-        ("select-source", select_source),
-        ("show-alignment-source", show_alignment_source),
-        ("select-result", select_result),
-        ("select-result-view", select_result_view),
-        ("import-files", import_files),
-        ("import-folder", import_folder),
-        ("project-command", projects::command),
-        ("remove-sources", remove_sources),
-        ("remove-selected-sources", remove_selected_sources),
-        ("toggle-all-sources", toggle_all_sources),
-        ("stack", start),
-        ("review-frames", review_frames),
-        ("edit-source-order", edit_source_order),
-        ("retry-cpu", retry_cpu),
-        ("live-view-action", live_view_action),
-        ("desktop-action-ready", Session::receive_desktop_action),
-        ("pause", pause),
-        ("resume", resume),
-        ("cancel", cancel),
-        ("inspect-pixel", inspect_pixel),
-        ("close-request", close),
-        ("preview-sponsor", preview_sponsor),
-        ("dismiss-sponsor", dismiss_sponsor),
-        ("open-sponsor", open_sponsor),
-        ("new-request", new),
-        ("cancel-transition", cancel_transition),
-        ("confirm-transition", confirm_transition),
-        ("export-before-transition", export_before_transition),
-        ("open-recent", open_recent),
-        ("clear-recent", clear_recent),
-        ("source-menu", source_menu),
-        ("reveal-source", reveal_source),
-    ];
-    for &(name, action) in actions {
-        register(window, &session, name, action)?;
-    }
+    register_workspace_actions(window, &session)?;
     delivery::configure(window, &session)?;
     retouch::configure(window, &session)?;
     register_stack_updates(window, &session)?;
@@ -803,6 +825,62 @@ fn register_effects(window: &ComponentInstance, session: &Rc<RefCell<Session>>) 
         }
         Value::Void
     })?;
+    Ok(())
+}
+
+/// Register the commands declared by the shared workspace.
+/// # Errors
+/// Returns an invalid workspace binding.
+fn register_workspace_actions(
+    window: &ComponentInstance,
+    session: &Rc<RefCell<Session>>,
+) -> UiResult {
+    let actions: &[(&str, Action)] = &[
+        ("select-source", select_source),
+        ("project-command", projects::command),
+        ("show-alignment-source", show_alignment_source),
+        ("select-result", select_result),
+        ("select-result-view", select_result_view),
+        ("import-files", import_files),
+        ("import-folder", import_folder),
+        ("open-stack-recipe", |session, window, _| {
+            session.open_file_panel(window, Picker::OpenRecipe, FileRequest::OpenRecipe)
+        }),
+        ("save-stack-recipe", |session, window, _| {
+            session.open_file_panel(window, Picker::SaveRecipe, FileRequest::SaveRecipe)
+        }),
+        ("remove-sources", remove_sources),
+        ("remove-selected-sources", remove_selected_sources),
+        ("toggle-all-sources", toggle_all_sources),
+        ("stack", start),
+        ("review-frames", review_frames),
+        ("edit-source-order", edit_source_order),
+        ("retry-cpu", retry_cpu),
+        ("live-view-action", live_view_action),
+        ("desktop-action-ready", Session::receive_desktop_action),
+        ("pause", pause),
+        ("resume", resume),
+        ("cancel", cancel),
+        ("inspect-pixel", inspect_pixel),
+        ("inspect-coordinates", |session, window, args| {
+            inspect_pixel(session, window, &view::typed_inspection_point(args)?)
+        }),
+        ("close-request", close),
+        ("preview-sponsor", preview_sponsor),
+        ("dismiss-sponsor", dismiss_sponsor),
+        ("open-sponsor", open_sponsor),
+        ("new-request", new),
+        ("cancel-transition", cancel_transition),
+        ("confirm-transition", confirm_transition),
+        ("export-before-transition", export_before_transition),
+        ("open-recent", open_recent),
+        ("clear-recent", clear_recent),
+        ("source-menu", source_menu),
+        ("reveal-source", reveal_source),
+    ];
+    for &(name, action) in actions {
+        register(window, session, name, action)?;
+    }
     Ok(())
 }
 

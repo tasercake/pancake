@@ -49,6 +49,25 @@ with its original images. Pancake rebuilds the saved variants there. Use
 the rendered base, and the stack recipe. **Check frames** also reports the
 estimated storage and fusion memory for large originals.
 
+## Work with the keyboard
+
+Use Tab and Shift+Tab to move among visible controls. Press Enter or Space
+to activate a button, use arrow keys in choices and the filmstrip, and
+press Escape to close a menu or dialog. Press ? to open the shortcut list.
+The desktop and browser share the same workspace controls and accessible names.
+
+In **Inspect source**, enter a pixel column and row and activate **Inspect
+pixel**. In **Retouch**, choose **Rectangle**, enter the column, row, width,
+and height, then activate **Set area**. For brush, lasso, or sample tools,
+enter the points as column and row pairs, with a comma between points.
+Activate **Apply points**, or **Set sample** for Clone and Heal. Coordinates
+use the zero-based reference canvas.
+
+Use **File → Save stack recipe…** to record the ordered originals and stack
+settings. Use **File → Open stack recipe…** to reuse them. Keep the recipe
+with its original frames and load those frames first when using it in the
+workspace. Run the same recipe using the [command line](cli.md#preview-and-replay-a-stack).
+
 ## Watch a stack build
 
 The viewer shows the live composite while the filmstrip marks the source being

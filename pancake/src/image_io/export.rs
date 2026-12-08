@@ -15,14 +15,16 @@ use tiff::encoder::{TiffEncoder, TiffValue, colortype};
 use tiff::tags::Tag;
 
 use super::{RgbImage, quantize16};
-use crate::config::BitDepth;
+use crate::config::{BitDepth, options::Choice};
 
 /// Format selected by the destination suffix.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ExportFormat {
     /// Lossless integer PNG.
     Png,
     /// Lossy eight-bit JPEG.
+    #[serde(rename = "jpg")]
     Jpeg,
     /// Lossless integer TIFF.
     Tiff,
@@ -31,6 +33,42 @@ pub enum ExportFormat {
 }
 
 impl ExportFormat {
+    /// Formats in workspace order, with the names used by settings and docs.
+    pub const CHOICES: [Choice<Self>; 4] = [
+        Choice {
+            id: "png",
+            label: "PNG",
+            value: Self::Png,
+        },
+        Choice {
+            id: "jpg",
+            label: "JPEG",
+            value: Self::Jpeg,
+        },
+        Choice {
+            id: "tiff",
+            label: "TIFF",
+            value: Self::Tiff,
+        },
+        Choice {
+            id: "exr",
+            label: "OpenEXR",
+            value: Self::Exr,
+        },
+    ];
+
+    /// Whether the encoder supports a choice of integer precision.
+    #[must_use]
+    pub const fn has_integer_precision(self) -> bool {
+        matches!(self, Self::Png | Self::Tiff)
+    }
+
+    /// Preferred filename suffix for this encoder.
+    #[must_use]
+    pub const fn suffix(self) -> &'static str {
+        self.file_type().0
+    }
+
     /// Describe the preferred extension, aliases, and media type together.
     pub(crate) const fn file_type(self) -> (&'static str, &'static [&'static str], &'static str) {
         match self {
@@ -47,8 +85,9 @@ impl ExportFormat {
     /// Returns an error if the suffix is absent or unsupported.
     pub fn from_path(path: &Path) -> Result<Self, String> {
         let extension = path.extension().and_then(OsStr::to_str).unwrap_or_default();
-        [Self::Png, Self::Jpeg, Self::Tiff, Self::Exr]
+        Self::CHOICES
             .into_iter()
+            .map(|choice| choice.value)
             .find(|format| {
                 format
                     .file_type()

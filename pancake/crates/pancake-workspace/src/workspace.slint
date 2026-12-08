@@ -1495,6 +1495,7 @@ component FrameTile inherits Rectangle {
 
 component SourceStrip inherits Rectangle {
     in property <[string]> frames;
+    in property <[string]> frame-identities;
     in property <[SourcePhoto]> thumbnails;
     in property <int> selected-index;
     in property <[bool]> selected-frames;
@@ -1636,7 +1637,7 @@ component SourceStrip inherits Rectangle {
                         current: root.selected-index == index;
                         selected: index < root.selected-frames.length && root.selected-frames[index];
                         working: root.working-index == index;
-                        accessible-id: "frame.\{index}";
+                        accessible-id: "frame.\{index < root.frame-identities.length ? root.frame-identities[index] : "\{index}"}";
                         activate(shift, toggle) => { strip-keys.focus(); root.select-frame(index, shift, toggle); }
                         context => { root.frame-menu(index); }
                         preview(inside) => { root.preview-frame(index, inside); }
@@ -1790,7 +1791,6 @@ component ViewCanvas inherits Rectangle {
     private property <string> lasso-path;
     private property <int> lasso-points;
     in property <bool> cropped;
-    in property <string> result-method: "";
     callback next-source(int);
     callback inspect-pixel(int, int);
 
@@ -1858,13 +1858,12 @@ component ViewCanvas inherits Rectangle {
     accessible-label: !root.has-image ? "Image viewer"
         : root.retouch-ready ? "Edited image"
         : root.selected-source >= 0 ? "Image viewer, source preview" : "Image viewer, stack preview";
-    accessible-description:
-        "{\"has_image\":\{root.has-image ? "true" : "false"},"
-        + "\"zoom\":\{root.zoom},\"center\":[\{root.center-x},\{root.center-y}],"
-        + "\"fit\":\{root.fit-mode ? "true" : "false"},"
-        + "\"source_index\":\{root.selected-source < 0 ? "null" : "\{root.selected-source + 1}"},"
-        + "\"result_method\":\"\{root.result-method}\","
-        + "\"cropped\":\{root.cropped ? "true" : "false"}}";
+    accessible-description: !root.has-image ? "No image displayed."
+        : "Zoom \{round(root.zoom * 100)} percent. "
+            + (root.fit-mode ? "Fit to window."
+                : "Center column \{round(root.center-x)}, row \{round(root.center-y)}.")
+            + (root.selected-source < 0 ? "" : " Source frame \{root.selected-source + 1}.")
+            + (root.cropped ? " Cropped result." : "");
 
     changed retouch-ready => {
         if root.retouch-ready && root.shortcuts-enabled { root.focus-viewer(); }
@@ -2322,6 +2321,7 @@ component RetouchToolbar inherits Rectangle {
 }
 
 component RetouchInspector inherits Rectangle {
+    in property <[string]> layer-identities;
     in property <bool> ready;
     in property <bool> busy;
     in property <bool> file-enabled;
@@ -2591,6 +2591,7 @@ component RetouchInspector inherits Rectangle {
                 }
                 if root.layers.length > 0: DeskChoice {
                     model: root.layers;
+                    choice-ids: root.layer-identities;
                     current-index: root.layer;
                     accessible-id: "retouch.layer";
                     accessible-label: "Repair layer";
@@ -2740,10 +2741,12 @@ export component Workspace inherits Window {
 
     // These models hold actual files and finished results provided by the host.
     in property <[string]> frames;
+    in property <[string]> frame-identities;
     in property <[SourcePhoto]> thumbnails;
     in property <[bool]> selected-frames;
     in property <int> selection-count;
     in property <[string]> results;
+    in property <[string]> result-identities;
     in property <[string]> recent-folders;
     in property <bool> result-cropped;
     in property <string> prompt;
@@ -2862,6 +2865,7 @@ export component Workspace inherits Window {
     callback select-source(int, bool, bool);
     callback hover-source(int);
     callback inspect-pixel(int, int);
+    callback inspect-coordinates(string, string);
     callback select-result(int);
     callback stack-updated();
     callback live-view-action();
@@ -2869,6 +2873,10 @@ export component Workspace inherits Window {
     callback render-wiggle();
     callback import-files();
     callback import-samples();
+    callback open-stack-recipe();
+    callback save-stack-recipe();
+    in property <string> stack-recipe;
+    in property <string> stack-recipe-status;
     callback open-recent(int);
     callback clear-recent();
     callback source-menu(int);
@@ -3000,6 +3008,7 @@ export component Workspace inherits Window {
     out property <int> retouch-capture-count: root.retouch-captures.length;
     in-out property <int> retouch-capture: 0;
     in property <[string]> retouch-layers;
+    in property <[string]> retouch-layer-identities;
     in property <[string]> retouch-versions;
     in property <[int]> retouch-version-ids;
     in property <string> retouch-tool: "brush";
@@ -3034,6 +3043,8 @@ export component Workspace inherits Window {
         { label: root.import-brackets-label, identifier: "project.import", enabled: root.can-switch-project, hidden: !root.projects-enabled },
         { label: "Open sample frames", identifier: "import.samples", enabled: root.actions.edit, hidden: !root.browser-host },
         { label: "Recent folders", identifier: "recent.open", enabled: root.actions.edit, section: FileMenuSection.recent },
+        { label: "Open stack recipe…", identifier: "recipe.open", enabled: root.actions.edit && root.frames.length >= 2 },
+        { label: "Save stack recipe…", identifier: "recipe.save", enabled: root.actions.edit && root.frames.length >= 2 },
         { label: "Open project…", identifier: "retouch.open", enabled: root.project-file-enabled, divider: true },
         { label: "Save stack project…", identifier: "project.save", enabled: root.can-switch-project && root.project-tabs.length > 0, hidden: !root.projects-enabled },
         { label: "Relink stack sources…", identifier: "project.relink", enabled: root.can-switch-project && root.project-has-recipe, hidden: !root.projects-enabled },
@@ -3161,6 +3172,8 @@ export component Workspace inherits Window {
         else if identifier == "project.save" { root.project-command("save", 0); }
         else if identifier == "project.relink" { root.project-command("relink", 0); }
         else if identifier == "import.samples" { root.import-samples(); }
+        else if identifier == "recipe.open" { root.open-stack-recipe(); }
+        else if identifier == "recipe.save" { root.save-stack-recipe(); }
         else if identifier == "retouch.open" { root.open-retouch-file("open"); }
         else if identifier == "retouch.save" { root.open-retouch-file("save"); }
         else if identifier == "retouch.portable" { root.open-retouch-file("portable"); }
@@ -3622,7 +3635,7 @@ export component Workspace inherits Window {
                                     border-radius: 4px;
                                     property <bool> chosen: index < root.selected-frames.length && root.selected-frames[index];
                                     background: self.chosen ? Desk.accent : Desk.field;
-                                    accessible-id: "source-list.\{index}";
+                                    accessible-id: "source-list.\{index < root.frame-identities.length ? root.frame-identities[index] : "\{index}"}";
                                     accessible-role: button;
                                     accessible-label: self.review-note == "" ? name : "\{name}, \{self.review-note}";
                                     accessible-checkable: true;
@@ -3734,7 +3747,6 @@ export component Workspace inherits Window {
                             repair(action, data, a, b, c) => { root.retouch-input(action, data, a, b, c); }
                             cropped: root.result-cropped && !root.showing-hover && !root.showing-live;
                             selected-source: root.showing-source ? root.viewed-source-index : -1;
-                            result-method: root.selected-result-method;
                             next-source(step) => {
                                 if !root.retouch-active { root.change-source(step, false, false); }
                             }
@@ -3872,6 +3884,105 @@ export component Workspace inherits Window {
                             select(mode) => { root.select-result-view(mode); }
                         }
                     }
+                    if root.inspecting-source && !root.retouch-active: HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        height: 36px;
+                        spacing: 6px;
+                        alignment: start;
+                        accessible-role: groupbox;
+                        accessible-label: "Inspect a pixel by coordinates";
+                        DeskText { text: "X"; }
+                        column := DeskInput {
+                            width: 60px;
+                            text: "\{root.preview-x}";
+                            accessible-id: "inspect.column";
+                            accessible-label: "Pixel column";
+                        }
+                        DeskText { text: "Y"; }
+                        row := DeskInput {
+                            width: 60px;
+                            text: "\{root.preview-y}";
+                            accessible-id: "inspect.row";
+                            accessible-label: "Pixel row";
+                        }
+                        ViewCommand {
+                            text: "Inspect pixel";
+                            accessible-id: "inspect.commit";
+                            clicked => { root.inspect-coordinates(column.text, row.text); }
+                        }
+                    }
+                    if root.retouch-active && root.retouch-ready && root.retouch-tool == "rectangle": HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        height: 36px;
+                        spacing: 4px;
+                        accessible-role: groupbox;
+                        accessible-label: "Select a rectangle by coordinates";
+                        region-x := DeskInput {
+                            min-width: 38px;
+                            horizontal-stretch: 1;
+                            text: "\{root.retouch-x}";
+                            accessible-id: "retouch.region.x";
+                            accessible-label: "Rectangle column";
+                        }
+                        region-y := DeskInput {
+                            min-width: 38px;
+                            horizontal-stretch: 1;
+                            text: "\{root.retouch-y}";
+                            accessible-id: "retouch.region.y";
+                            accessible-label: "Rectangle row";
+                        }
+                        region-width := DeskInput {
+                            min-width: 38px;
+                            horizontal-stretch: 1;
+                            text: "\{root.retouch-width}";
+                            accessible-id: "retouch.region.width";
+                            accessible-label: "Rectangle width";
+                        }
+                        region-height := DeskInput {
+                            min-width: 38px;
+                            horizontal-stretch: 1;
+                            text: "\{root.retouch-height}";
+                            accessible-id: "retouch.region.height";
+                            accessible-label: "Rectangle height";
+                        }
+                        ViewCommand {
+                            text: "Set area";
+                            accessible-id: "retouch.region.set";
+                            accessible-label: "Set rectangle selection";
+                            enabled: !root.retouch-busy;
+                            clicked => {
+                                root.retouch-input("select-rectangle",
+                                    "\{region-x.text} \{region-y.text} \{region-width.text} \{region-height.text}", 0, 0, 0);
+                            }
+                        }
+                    }
+                    if root.retouch-active && root.retouch-ready && root.retouch-tool != "hand"
+                        && root.retouch-tool != "rectangle": HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        height: 36px;
+                        spacing: 4px;
+                        accessible-role: groupbox;
+                        accessible-label: "Edit by coordinates";
+                        DeskText { text: root.retouch-sampling ? "Sample" : "Points"; }
+                        points := DeskInput {
+                            min-width: 60px;
+                            horizontal-stretch: 1;
+                            text: "\{root.retouch-x} \{root.retouch-y}";
+                            accessible-id: "retouch.points";
+                            accessible-label: root.retouch-sampling ? "Sample point" : "Stroke points";
+                            accessible-description: "Enter a column and row for each point. Separate points with commas.";
+                            enabled: !root.retouch-busy;
+                        }
+                        ViewCommand {
+                            text: root.retouch-sampling ? "Set sample" : "Apply points";
+                            accessible-id: "retouch.points.apply";
+                            enabled: !root.retouch-busy;
+                            clicked => { root.retouch-input("coordinate-stroke", points.text, 0, 0, 0); }
+                        }
+                    }
                     if !root.retouch-active && (root.frames.length > 0 || root.selected-result >= 0): Rectangle {
                         height: SharedUi.viewer-status-height * 1px;
                         background: Desk.pane;
@@ -3978,6 +4089,7 @@ export component Workspace inherits Window {
                         methods: root.methods;
                         pinned-donor: root.retouch-pinned-donor;
                         layers: root.retouch-layers;
+                        layer-identities: root.retouch-layer-identities;
                         layer: root.retouch-layer;
                         layer-visible: root.retouch-layer-visible;
                         versions: root.retouch-versions;
@@ -4174,6 +4286,7 @@ export component Workspace inherits Window {
                                         }
                                     }
                                     for label[index] in root.results: VerticalLayout {
+                                        property <string> stable-id: "result.\{index < root.result-identities.length ? root.result-identities[index] : "\{index}"}";
                                         spacing: 2px;
                                         HorizontalLayout {
                                             spacing: 4px;
@@ -4182,13 +4295,13 @@ export component Workspace inherits Window {
                                                 checkable: true;
                                                 checked: root.selected-result == index;
                                                 horizontal-stretch: 1;
-                                                accessible-id: "result.\{index}";
+                                                accessible-id: stable-id;
                                                 clicked => { root.select-result(index); }
                                             }
                                             if root.delivery-enabled: ViewCommand {
                                                 glyph: Glyph.export;
                                                 flat: true;
-                                                accessible-id: "result.\{index}.export";
+                                                accessible-id: "\{stable-id}.export";
                                                 accessible-label: "Export \{label}";
                                                 enabled: root.delivery-available;
                                                 clicked => { root.open-result-export(index); }
@@ -4199,7 +4312,7 @@ export component Workspace inherits Window {
                                             text: root.delivery-receipts[index];
                                             color: Desk.secondary;
                                             overflow: elide;
-                                            accessible-id: "result.\{index}.receipt";
+                                            accessible-id: "\{stable-id}.receipt";
                                         }
                                     }
                                 }
@@ -4228,7 +4341,7 @@ export component Workspace inherits Window {
                                     text: root.stack-status;
                                     accessible-id: "stack.status";
                                     accessible-label: root.stack-status;
-                                    accessible-description: root.stack-details;
+                                    accessible-description: root.blend-count;
                                     accessible-live-region: polite;
                                     overflow: elide;
                                 }
@@ -4237,6 +4350,12 @@ export component Workspace inherits Window {
                                     color: Desk.secondary;
                                     accessible-label: "Elapsed \{root.elapsed-time}";
                                 }
+                            }
+                            if root.stack-recipe-status != "": DeskText {
+                                text: root.stack-recipe-status;
+                                accessible-id: "recipe.status";
+                                accessible-live-region: polite;
+                                wrap: word-wrap;
                             }
                             if root.running: DeskText {
                                 height: 18px;
@@ -4347,6 +4466,7 @@ export component Workspace inherits Window {
         source-strip := SourceStrip {
             visible: root.show-source-strip;
             frames: root.frames;
+            frame-identities: root.frame-identities;
             thumbnails: root.thumbnails;
             selected-index: root.selected-source;
             selected-frames: root.selected-frames;

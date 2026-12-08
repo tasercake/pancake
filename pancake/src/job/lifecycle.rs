@@ -34,7 +34,8 @@ impl Generation {
 }
 
 /// Last confirmed condition of the stack worker.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum JobState {
     /// The worker has released the previous job's resources.
     Idle,
@@ -53,7 +54,8 @@ pub enum JobState {
 }
 
 /// Last stage admitted by the worker.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Stage {
     /// Preparing the job and selecting an execution runtime.
     Prepare,
