@@ -31,7 +31,7 @@ Sources:
           Run a saved stack recipe with paths relative to its folder
 
       --check-frames
-          Check the bracket and print per-frame evidence as JSON without fusing
+          Print a standalone frame report as JSON and exit before fusion
 
       --keep-order
           Preserve the listed order of literal input paths

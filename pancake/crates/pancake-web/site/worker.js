@@ -1,4 +1,4 @@
-import init, { BrowserImage, BrowserRetouch, BrowserStacker, app_version, preview_file, source_order } from "./engine.js";
+import init, { BrowserImage, BrowserRetouch, BrowserStacker, app_version, preview_alignment_file, preview_file, source_order } from "./engine.js";
 
 // Leave room for the shared stack working set, preview conversion and exports.
 const maxRetainedBytes = 512 * 1024 * 1024;
@@ -64,6 +64,10 @@ self.addEventListener("message", ({ data }) => {
             } else {
                 previews.set(data.target, data);
             }
+            decodeNextPreview();
+            break;
+        case "alignment-preview":
+            previews.set("alignment", data);
             decodeNextPreview();
             break;
         case "warm-previews":
@@ -226,10 +230,12 @@ function sendLatestPreview(request) {
 
 function decodeNextPreview() {
     if (active || previewing) return;
-    const request = previews.get("source") || previews.get("inspect") || previews.get("hover")
+    const request = previews.get("alignment") || previews.get("source") || previews.get("inspect") || previews.get("hover")
         || thumbnails.values().next().value || nearby.values().next().value;
     if (!request) return;
-    if (request.type === "preview") {
+    if (request.type === "alignment-preview") {
+        previews.delete("alignment");
+    } else if (request.type === "preview") {
         nearby.delete(request.id);
         for (const [target, queued] of previews) {
             if (queued.id === request.id) previews.delete(target);
@@ -240,6 +246,11 @@ function decodeNextPreview() {
 
     const { id, file, type } = request;
     const done = wasm.then(async () => {
+        if (type === "alignment-preview") {
+            const pair = await preview_alignment_file(file, JSON.stringify(request.sample));
+            sendRaster({ type, id }, pair);
+            return;
+        }
         const preview = await preview_file(file, type === "thumbnail", ...(request.viewport ?? [1, 1]), true);
         const [width, height] = preview.dimensions();
         const geometry = { width, height, baseWidth: width, baseHeight: height, x: 0, y: 0 };

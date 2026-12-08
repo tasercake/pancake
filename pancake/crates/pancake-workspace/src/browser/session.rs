@@ -382,8 +382,15 @@ impl Session {
         }),
         ("toggle-all-sources", |s, w, _| s.selection.toggle_all(w)),
         ("stack", |s, w, _| projects::start(s, w)),
-        ("review-frames", |s, w, _| {
+        ("preview-alignment", |s, w, _| {
             s.jobs.start(w, &s.host, &s.sources, true)
+        }),
+        ("select-review-frame", |s, w, args| {
+            s.jobs.compare_frame(w, &s.host, ordinal(args.first())?)
+        }),
+        ("compare-result-alignment", |s, w, args| {
+            s.jobs
+                .compare_result(w, &s.host, &s.sources, ordinal(args.first())?)
         }),
         ("edit-source-order", Self::edit_source_order),
         ("pause", |s, _, _| s.jobs.control(&s.host, "pause")),
@@ -1084,6 +1091,9 @@ impl Session {
         range: bool,
         toggle: bool,
     ) -> UiResult {
+        if value::<bool>(window, "review-open")? {
+            return self.jobs.compare_visible(window, &self.host, index);
+        }
         self.selection.activate(window, index, range, toggle)?;
         self.focus_source(window, index)
     }

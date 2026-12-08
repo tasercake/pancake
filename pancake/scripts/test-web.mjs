@@ -229,6 +229,87 @@ async function reloadBatchPage(page, tools) {
     }
 }
 
+test("Start stack and Batch report frame problems during ordinary renders", { timeout: 60_000 }, async (t) => {
+    const picker = `
+        window.stackRequests = [];
+        window.Worker = class extends Worker {
+            postMessage(data, ...args) {
+                if (data.type === "stack") stackRequests.push([data.settings.check_frames, data.settings.alignment]);
+                super.postMessage(data, ...args);
+            }
+        };
+        window.showDirectoryPicker = async () => {
+            const folder = (name, children) => ({ name, kind: "directory", async *values() { yield* children; } });
+            const file = (name, blob) => ({ name, kind: "file", getFile: async () => new File([blob], name) });
+            const picture = await fetch("/examples/focus-far.png").then(response => response.blob());
+            const resized = await createImageBitmap(picture, { resizeWidth: 144, resizeHeight: 96 });
+            const canvas = new OffscreenCanvas(resized.width, resized.height);
+            canvas.getContext("2d").drawImage(resized, 0, 0);
+            resized.close();
+            const smaller = await canvas.convertToBlob();
+            return folder("Specimens", [
+                folder("01 Broken", [file("01.png", picture), file("02-broken.png", "invalid PNG")]),
+                folder("02 Mixed sizes", [file("01.png", picture), file("02-smaller.png", smaller)]),
+                folder("03 Clean", [file("01.png", picture), file("02.png", picture)]),
+            ]);
+        };
+    `;
+    const { evaluate, page, failures } = await openBrowser(t, picker, softwareWebGpu);
+    await page("Emulation.setDeviceMetricsOverride", { width: 1170, height: 1000, deviceScaleFactor: 1, mobile: false });
+    await evaluate(controls);
+    await evaluate(`
+        (async () => {
+            await activateFile("project.import");
+            await until(() => control("batch.choose.3")?.checked);
+            await activate("batch.stack_mode");
+            await activate("project.tab.1");
+            await activate("stack.start");
+            await statusIs("Stack failed");
+            await until(() => control("dialog.error")?.textContent.includes("02-broken.png"));
+        })()
+    `);
+    assert.match(await evaluate('control("dialog.error").textContent'), /relink|exclude/i);
+    const queue = await evaluate(`
+        (async () => {
+            await activate("dialog.accept");
+            await activate("batch.open");
+            await activate("batch.start");
+            await until(() => control("batch.review.3"));
+            return [control("batch.detail.1").textContent, control("batch.detail.2").textContent, stackRequests];
+        })()
+    `);
+    assert.match(queue[0], /02-broken\.png/);
+    assert.match(queue[1], /1 frame needs review/);
+    assert.deepEqual(queue[2], Array.from({ length: 4 }, () => [false, "off"]));
+    await evaluate('activate("batch.review.2").then(() => until(() => control("alignment.warning")))');
+    await evaluate('activate("alignment.warning").then(() => until(() => control("alignment.frame.1")))');
+    assert.match(await evaluate('control("alignment.frame.1").getAttribute("aria-label")'), /different dimensions/i);
+    const comparison = await evaluate(`
+        (async () => {
+            await activate("alignment.compare.1");
+            await until(() => control("review.frame") && viewerHasImage())
+                .catch(error => { throw new Error("The Batch alignment comparison did not load: " +
+                    JSON.stringify([viewerDescription(), names('[data-slint-id^="review."]'),
+                        control("dialog.error")?.textContent]), { cause: error }); });
+            return [control("review.caption").textContent, viewerHasImage()];
+        })()
+    `);
+    assert.deepEqual(comparison, ["02-smaller.png", true]);
+    await evaluate('control("review.close").focus()');
+    await pressKey(page, "Escape", "Escape", 27);
+    await evaluate(`until(() => control("batch.review.2") && document.activeElement?.dataset.slintId === "alignment.warning")
+        .catch(error => { throw new Error("The comparison did not restore Batch and the warning focus: " +
+            JSON.stringify([Boolean(control("batch.review.2")), Boolean(control("alignment.warning")),
+                document.activeElement?.dataset.slintId, Boolean(control("review.close"))]), { cause: error }); })`);
+    await evaluate('activate("batch.stack_mode")');
+    await evaluate('activate("stack.method").then(() => activate("method.exposure_fusion")).then(() => activate("stack.start"))');
+    await evaluate('statusIs("Stack complete").then(() => until(() => control("result.1")?.getAttribute("aria-pressed") === "true"))');
+    await evaluate('activate("batch.open").then(() => activate("batch.review.2"))');
+    await evaluate('activate("batch.stack_mode")');
+    await evaluate('until(() => control("result.0")?.getAttribute("aria-pressed") === "true")');
+    assert.deepEqual(failures, []);
+});
+
 class DevTools {
     constructor(browser) {
         this.browser = browser;
@@ -1378,6 +1459,71 @@ test("Completed stacks keep actionable alignment warnings with the affected resu
     `);
     await evaluate('until(() => !control("alignment.warning"))');
     await evaluate('activate("result.0").then(() => until(() => control("alignment.warning")))');
+    assert.deepEqual(failures, []);
+});
+
+test("Alignment details previews the selected frame and returns focus on Escape", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, failures } = await openBrowser(t, undefined, softwareWebGpu);
+    await evaluate(controls);
+    await evaluate('loadSamples()');
+    assert.equal(await evaluate('Boolean(control("stack.review_frames"))'), false);
+    await evaluate('activate("alignment.open").then(() => activate("alignment.preview"))');
+    await evaluate('until(() => control("review.caption") && viewerHasImage())');
+    assert.match(await evaluate('control("review.summary").textContent'), /Translation preview/);
+    await evaluate('activate("frame.1").then(() => until(() => control("review.caption")?.textContent.includes("focus-near.png") && viewerHasImage()))');
+    assert.deepEqual(await evaluate('["frame.0", "frame.1"].map(name => control(name).getAttribute("aria-pressed"))'),
+        ["false", "true"]);
+    await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 720, deviceScaleFactor: 1, mobile: true });
+    await evaluate('until(() => control("review.summary")?.getBoundingClientRect().right <= 390)');
+    const reviewLayout = await evaluate(`
+        (() => {
+            const viewer = control("viewer").getBoundingClientRect();
+            const summary = control("review.summary")?.getBoundingClientRect();
+            return summary ? [viewer.bottom, summary.top, summary.bottom] : null;
+        })()
+    `);
+    assert.ok(reviewLayout && reviewLayout[0] <= reviewLayout[1] && reviewLayout[2] < 515,
+        `the compact report should be visible below the viewer: ${JSON.stringify(reviewLayout)}`);
+    await page("Emulation.setDeviceMetricsOverride", { width: 1170, height: 730, deviceScaleFactor: 1, mobile: false });
+    await evaluate('until(() => id("canvas").getBoundingClientRect().width === 1170)');
+    await evaluate('control("review.aligned").focus()');
+    await pressKey(page, "Escape", "Escape", 27);
+    await evaluate('until(() => !control("review.caption") && document.activeElement?.dataset.slintId === "alignment.preview")');
+    assert.deepEqual(failures, []);
+});
+
+test("bounded alignment pictures render and late pictures cannot replace the selected frame", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t);
+    const shown = await evaluate(`
+        (async () => {
+            await loadSamples();
+            await activate("alignment.open");
+            await activate("alignment.preview");
+            const id = last("stack").id;
+            const canvas = [4800, 3200];
+            const frame = { size: canvas, status: "stationary", confidence: 1, transform: [[1, 0, 0], [0, 1, 0]], error: null };
+            const partial = { ...frame, status: "aligned", covered_pixels: 11520000 };
+            reply({type: "frame-review", id, review: { canvas, crop: [0, 0, ...canvas], frames: [frame, partial] }});
+            await until(() => last("alignment-preview"));
+            const earlier = last("alignment-preview").id;
+            await activate("frame.1");
+            await until(() => last("alignment-preview").id !== earlier);
+            const latest = last("alignment-preview").id;
+            const { bytes, previewWidth, previewHeight } = await samplePixels();
+            const pair = new Uint8Array(bytes.length * 2);
+            pair.set(bytes);
+            pair.set(bytes, bytes.length);
+            const send = id => reply({type: "alignment-preview", id, bytes: pair, previewWidth, previewHeight});
+            send(earlier);
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const acceptedOld = viewerHasImage();
+            send(latest);
+            await until(() => viewerHasImage());
+            return [acceptedOld, control("review.caption").textContent.includes("focus-near.png"),
+                control("viewer.actual").disabled, control("review.finding")?.textContent];
+        })()
+    `);
+    assert.deepEqual(shown, [false, true, true, "Covers 75.0% of the full canvas."]);
     assert.deepEqual(failures, []);
 });
 

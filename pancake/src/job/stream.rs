@@ -512,7 +512,8 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
                 weights.record(index, accumulator.parfait()?.frame_weights().await?);
             }
             if index == self.control.snapshot()?.completed {
-                self.control.complete_frame()?;
+                self.control
+                    .complete_checked_frame(self.alignment.frame_needs_attention(index))?;
                 let snapshot = self.control.snapshot()?;
                 (updates.progress)(snapshot);
                 if slab.is_none() {
@@ -858,7 +859,7 @@ async fn preflight(
                 color.display_profile(),
             )?);
         }
-        control.complete_frame()?;
+        control.complete_checked_frame(alignment.frame_needs_attention(index))?;
         progress(control.snapshot()?);
     }
     let transforms = alignment.into_transforms();

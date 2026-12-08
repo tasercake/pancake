@@ -243,12 +243,12 @@ pub(in crate::browser::session) fn receive(
     let id = ticket.job;
     match event.get("type").and_then(Json::as_str).unwrap_or_default() {
         "job-state" => {
-            if let Some(label) = event
-                .get("snapshot")
-                .and_then(|snapshot| snapshot.get("batch_status"))
-                .and_then(Json::as_str)
-            {
-                text(window, "batch-progress", label)?;
+            if let Some(snapshot) = event.get("snapshot") {
+                crate::projects::show_progress(
+                    window,
+                    &session.projects.profile.batch.job(id)?.recipe,
+                    snapshot,
+                )?;
             }
         }
         "result" => {

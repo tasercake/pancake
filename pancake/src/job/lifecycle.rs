@@ -95,6 +95,8 @@ pub struct JobSnapshot {
     pub activity: Activity,
     /// Number of original frames successfully accumulated.
     pub completed: usize,
+    /// Number of completed originals with a frame finding.
+    pub frame_warnings: usize,
     /// Total original inputs requested.
     pub total: usize,
     /// Most recent instant at which a pause reached a safe boundary.
@@ -175,11 +177,13 @@ impl JobSnapshot {
             "state": format!("{:?}", self.state),
             "stage": format!("{:?}", self.stage),
             "completed": self.completed,
+            "frame_warnings": self.frame_warnings,
             "total": self.total,
             "frame": self.active_frame(),
             "slab": self.activity.slab,
             "pause_acknowledged": self.pause_acknowledged.is_some(),
             "cancel_acknowledged": self.cancel_acknowledged.is_some(),
+            "stop_requested": self.stop_requested,
             "can_pause": self.can_pause(),
             "can_resume": self.can_resume(),
             "can_cancel": self.can_cancel(),
@@ -370,6 +374,7 @@ impl JobControl {
                         stage: Stage::Prepare,
                         activity: Activity::default(),
                         completed: 0,
+                        frame_warnings: 0,
                         total,
                         pause_acknowledged: None,
                         cancel_acknowledged: None,
@@ -621,6 +626,13 @@ impl JobControl {
     ///
     /// Returns a progress error if an inactive or fully counted job advances.
     pub fn complete_frame(&self) -> Result<(), String> {
+        self.complete_checked_frame(false)
+    }
+
+    /// Count one original and its frame finding in the same publication.
+    /// # Errors
+    /// Returns a progress error if an inactive or fully counted job advances.
+    pub(super) fn complete_checked_frame(&self, warning: bool) -> Result<(), String> {
         let mut state = self.lock()?;
         if !matches!(state.snapshot.state, JobState::Running | JobState::Pausing)
             || state.snapshot.committed
@@ -633,6 +645,10 @@ impl JobControl {
             .checked_add(1)
             .filter(|&completed| completed <= state.snapshot.total)
             .ok_or("completed frames exceed the stack total")?;
+        state.snapshot.frame_warnings = state
+            .snapshot
+            .frame_warnings
+            .saturating_add(usize::from(warning));
         let snapshot = state.snapshot;
         drop(state);
         self.publish(snapshot);

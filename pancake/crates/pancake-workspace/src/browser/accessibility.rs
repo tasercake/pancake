@@ -84,6 +84,8 @@ struct Snapshot {
     popup: bool,
     /// The popup's controls or the controls in the visible workspace page.
     nodes: Vec<Node>,
+    /// Explicit focus return after an in-place workspace view closes.
+    focus_return: (i32, String),
 }
 
 /// Update accessibility after changes to real Slint bindings, coalesced per render.
@@ -128,7 +130,7 @@ impl Bridge {
                     Timer::single_shot(Duration::ZERO, move || {
                         access.pending.set(false);
                         if let Some(view) = weak_view.upgrade() {
-                            access.refresh(view.window());
+                            access.refresh(&view);
                         }
                     });
                 }
@@ -137,9 +139,9 @@ impl Bridge {
     }
 
     /// Read a fresh accessibility tree only when Slint signals a relevant change.
-    fn refresh(&self, view: &Window) {
+    fn refresh(&self, view: &ComponentInstance) {
         if let Some(tree) = self.tracker.as_ref().evaluate_if_dirty(|| {
-            let inner = WindowInner::from_pub(view);
+            let inner = WindowInner::from_pub(view.window());
             let _generation = inner.popups_generation();
             let mut items = self.items.borrow_mut();
             let popup_component = inner
@@ -164,7 +166,15 @@ impl Bridge {
                 .filter_map(|item| items.node(&item, &mut current))
                 .collect::<Vec<_>>();
             items.current = current;
-            Snapshot { popup, nodes }
+            let serial: i32 =
+                crate::presentation::value(view, "focus-return-serial").unwrap_or_default();
+            let id: slint::SharedString =
+                crate::presentation::value(view, "focus-return-id").unwrap_or_default();
+            Snapshot {
+                popup,
+                nodes,
+                focus_return: (serial, id.to_string()),
+            }
         }) && let Ok(json) = serde_json::to_string(&tree)
         {
             let _delivered = self

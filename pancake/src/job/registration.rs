@@ -434,6 +434,14 @@ impl Alignment {
         self.transforms.last().map(|map| map.original)
     }
 
+    /// Read the finding from the committed map without decoding or fitting again.
+    pub(super) fn frame_needs_attention(&self, index: usize) -> bool {
+        self.transforms.get(index).is_some_and(|map| {
+            map.report()
+                .needs_attention([self.canvas.width(), self.canvas.height()])
+        })
+    }
+
     /// Prepare a fit without changing the trusted reference until it is applied.
     ///
     /// # Errors

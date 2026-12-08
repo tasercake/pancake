@@ -369,6 +369,7 @@ async function open() {
                 case "store-accent": localStorage.setItem("pancake-accent", command.value); break;
                 case "thumbnail":
                 case "preview":
+                case "alignment-preview":
                     worker.postMessage({ ...command, file: files.file(command.file) });
                     break;
                 case "warm-previews":

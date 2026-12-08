@@ -385,6 +385,24 @@ impl From<&str> for JobError {
     }
 }
 
+/// Describe a failed original and the recovery available in the bracket editor.
+#[must_use]
+pub fn input_failure(name: &str, detail: &str) -> String {
+    format!("Could not read {name}. Relink or exclude this frame and retry. {detail}")
+}
+
+/// Use the filename first so the error stays useful inside compact queue rows.
+#[cfg(not(target_family = "wasm"))]
+fn original_failure(path: &std::path::Path, detail: &str) -> String {
+    input_failure(
+        &path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy(),
+        detail,
+    )
+}
+
 impl From<Stop> for JobError {
     /// Distinguish a user stop from an illegal lifecycle transition.
     fn from(reason: Stop) -> Self {
@@ -488,7 +506,9 @@ fn execute(
         .first()
         .ok_or("stack requires a first input")?;
     let mut initial_strip = Vec::new();
-    let first = decode_original(initial, &mut initial_strip)?.into_rgb()?;
+    let first = decode_original(initial, &mut initial_strip)
+        .and_then(crate::image_io::Original::into_rgb)
+        .map_err(|detail| original_failure(initial, &detail))?;
     let strip_input = !initial_strip.is_empty();
     drop(initial_strip);
     control.checkpoint_position(Stage::Prepare, Some(Activity::default()))?;
@@ -516,7 +536,14 @@ fn execute(
     let product = inputs::with_loader(config.inputs(), readers, compact, |sources| {
         let mut frames = stream::Frames {
             count: config.inputs().len(),
-            load: async |index| sources.load(index),
+            load: async |index| {
+                sources.load(index).map_err(|detail| {
+                    config
+                        .inputs()
+                        .get(index)
+                        .map_or_else(|| detail.clone(), |path| original_failure(path, &detail))
+                })
+            },
         };
         cubecl::future::block_on(stream::process(
             settings,

@@ -4,6 +4,7 @@ export function mountAccessibility(root, perform, key) {
     const restore = [];
     let popup = false;
     let actionFocus = null;
+    let focusSerial = 0;
 
     function create(node) {
         const tag = node.role === "textbox" || node.role === "slider" || node.role === "checkbox"
@@ -171,7 +172,14 @@ export function mountAccessibility(root, perform, key) {
             element.remove();
             entries.delete(key);
         }
-        if (priorFocus && !priorFocus.isConnected) {
+        const [nextFocusSerial, focusId] = tree.focus_return;
+        const requested = nextFocusSerial !== focusSerial
+            ? tabbable().find(element => element.dataset.slintId === focusId)
+            : null;
+        focusSerial = nextFocusSerial;
+        if (requested) {
+            requested.focus({ preventScroll: true });
+        } else if (priorFocus && !priorFocus.isConnected) {
             const controls = tabbable();
             const returning = controls.find(element => element.dataset.slintId
                 && element.dataset.slintId === restore.at(-1));

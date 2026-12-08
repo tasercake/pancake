@@ -2,7 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use pancake::project::{Batch, Phase, SkippedBracket, Tab};
+use pancake::project::{Batch, Phase, Recipe, SkippedBracket, Tab};
+use serde_json::Value as Json;
 use slint::{ModelRc, SharedString, VecModel};
 use slint_interpreter::ComponentInstance;
 
@@ -173,18 +174,37 @@ impl BatchView {
         for job in batch.jobs() {
             let tab = batch.tab(job.project)?;
             let (status, detail, bucket) = match &job.phase {
-                Phase::Waiting if job.interrupted => {
-                    ("Interrupted", "Starts again when you resume.", 1_usize)
+                Phase::Waiting if job.interrupted => (
+                    "Interrupted",
+                    "Starts again when you resume.".into(),
+                    1_usize,
+                ),
+                Phase::Waiting => ("Waiting", String::new(), 1_usize),
+                Phase::Running => ("Stacking", String::new(), 0_usize),
+                Phase::Complete if job.result.is_some() => {
+                    let detail = job
+                        .result
+                        .and_then(|index| tab.document.variants.get(index))
+                        .and_then(|variant| variant.geometry.as_ref())
+                        .map_or_else(String::new, |geometry| {
+                            let review = &geometry.review;
+                            let mut detail = findings(review.frame_warning_count());
+                            if review.crop_limited {
+                                if !detail.is_empty() {
+                                    detail.push_str(" · ");
+                                }
+                                detail.push_str("Crop limited");
+                            }
+                            detail
+                        });
+                    ("Ready to review", detail, 2_usize)
                 }
-                Phase::Waiting => ("Waiting", "", 1_usize),
-                Phase::Running => ("Stacking", "", 0_usize),
-                Phase::Complete if job.result.is_some() => ("Ready to review", "", 2_usize),
                 Phase::Complete => (
                     "Finished",
-                    "The render is unavailable on this device.",
+                    "The render is unavailable on this device.".into(),
                     2_usize,
                 ),
-                Phase::Failed(message) => ("Needs attention", message.as_str(), 3_usize),
+                Phase::Failed(message) => ("Needs attention", message.clone(), 3_usize),
             };
             if let Some(count) = counts.get_mut(bucket) {
                 *count = count.saturating_add(1);
@@ -220,6 +240,44 @@ impl BatchView {
         window.set_property("batch-busy", (running > 0).into())?;
         window.set_property("batch-finishing", (running > 0 && !self.continuing).into())?;
         view::text(window, "batch-summary", &summary)
+    }
+}
+
+/// Surface the stage and source of the owned background job without changing tabs.
+/// # Errors
+/// Returns a workspace binding error.
+pub fn show_progress(window: &ComponentInstance, recipe: &Recipe, snapshot: &Json) -> UiResult {
+    let stage = snapshot
+        .get("batch_status")
+        .and_then(Json::as_str)
+        .unwrap_or("Stacking…");
+    let source = snapshot
+        .get("frame")
+        .and_then(Json::as_u64)
+        .and_then(|index| usize::try_from(index).ok())
+        .and_then(|index| recipe.included_paths().nth(index))
+        .and_then(std::path::Path::file_name)
+        .map(|name| name.to_string_lossy());
+    let count = snapshot
+        .get("frame_warnings")
+        .and_then(Json::as_u64)
+        .and_then(|count| usize::try_from(count).ok())
+        .unwrap_or_default();
+    let finding = findings(count);
+    let progress = std::iter::once(stage)
+        .chain(source.as_deref())
+        .chain((!finding.is_empty()).then_some(finding.as_str()))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    view::text(window, "batch-progress", &progress)
+}
+
+/// Summarize the affected frames at most once per source.
+fn findings(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        1 => "1 frame needs review".into(),
+        _ => format!("{count} frames need review"),
     }
 }
 

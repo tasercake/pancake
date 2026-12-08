@@ -80,7 +80,7 @@ struct Arguments {
     /// Permit replacing an existing fused image.
     #[arg(long, requires = "fused_destination", help_heading = "Output")]
     replace_output: bool,
-    /// Check the bracket and print per-frame evidence as JSON without fusing.
+    /// Print a standalone frame report as JSON and exit before fusion.
     #[arg(long, conflicts_with_all = ["output", "diagnostic_outputs"], help_heading = "Sources")]
     check_frames: bool,
     /// Preserve the listed order of literal input paths.

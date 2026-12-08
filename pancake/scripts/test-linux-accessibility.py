@@ -107,7 +107,6 @@ def verify(pid):
     window = subprocess.check_output(["xdotool", "search", "--pid", str(pid), "--name",
                                      "^Pancake Stacker$"], text=True).splitlines()[0]
     subprocess.run(["xdotool", "windowfocus", "--sync", window], check=True)
-    start = desktop.entry("stack.start", role.PUSH_BUTTON, "Start stack")
     method = desktop.entry("stack.method", role.COMBO_BOX, "Stack method")
     if not method.get_state_set().contains(Atspi.StateType.ENABLED):
         raise RuntimeError("Stack method should be available")
@@ -123,6 +122,24 @@ def verify(pid):
     desktop.key("Escape")
     desktop.wait(lambda: not desktop.control("recipe.open") and desktop.focused("file.menu"),
                  "Escape to dismiss File and restore its focus")
+    alignment = desktop.entry("alignment.open", role.TOGGLE_BUTTON, "Alignment details")
+    if not alignment.grab_focus():
+        raise RuntimeError("Alignment details should accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("alignment.open"), "focus on Alignment details")
+    desktop.key("Return")
+    desktop.entry("alignment.preview", role.PUSH_BUTTON, "Preview alignment…")
+    desktop.key("Tab")
+    desktop.wait(lambda: desktop.focused("alignment.preview"), "Tab to Preview alignment")
+    desktop.key("Return")
+    close_preview = desktop.entry("review.close", role.PUSH_BUTTON, "Close alignment preview")
+    desktop.entry("review.frame", role.COMBO_BOX, "Frame to compare")
+    if not close_preview.grab_focus():
+        raise RuntimeError("Close alignment preview should accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("review.close"), "focus on Close alignment preview")
+    desktop.key("Escape")
+    desktop.wait(lambda: not desktop.control("review.close") and desktop.focused("alignment.preview"),
+                 "Escape to close the comparison and return to Preview alignment")
+    start = desktop.entry("stack.start", role.PUSH_BUTTON, "Start stack")
     if not start.grab_focus():
         raise RuntimeError("Start stack should accept accessibility focus")
     desktop.wait(lambda: desktop.focused("stack.start"), "focus on Start stack")

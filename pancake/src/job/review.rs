@@ -124,6 +124,15 @@ impl MemoryEstimate {
 }
 
 impl StackReview {
+    /// Count affected frames once, separately from any bracket-level crop warning.
+    #[must_use]
+    pub fn frame_warning_count(&self) -> usize {
+        self.frames
+            .iter()
+            .filter(|frame| frame.needs_attention(self.canvas))
+            .count()
+    }
+
     /// Encode the review for the CLI and browser worker.
     /// # Errors
     /// Returns a serialization failure.
@@ -202,6 +211,19 @@ impl FrameReview {
                 tenths % 10
             ))
         }
+    }
+
+    /// Whether this original has a read error, fallback, different size, or limited coverage.
+    #[must_use]
+    pub fn needs_attention(&self, canvas: [usize; 2]) -> bool {
+        let [width, height] = canvas;
+        self.error.is_some()
+            || self.fallback_issue().is_some()
+            || self.size != canvas
+            || self
+                .covered_pixels
+                .zip(width.checked_mul(height))
+                .is_some_and(|(covered, area)| covered < area)
     }
 
     /// A rejected alignment, including evidence written before reason codes existed.

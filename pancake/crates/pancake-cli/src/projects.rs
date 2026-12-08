@@ -146,7 +146,10 @@ enum QueueCommand {
 
 /// Run a project command with the same headless reporting rules.
 pub fn dispatch(request: ProjectArgs) -> ExitCode {
-    match request.operation.execute(&mut io::stdout().lock()) {
+    let outcome = request
+        .operation
+        .execute(&mut io::stdout().lock(), &mut io::stderr().lock());
+    match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => super::report(
             &mut io::stderr().lock(),
@@ -160,7 +163,7 @@ impl Operation {
     /// Run a closed stack-project operation.
     /// # Errors
     /// Returns invalid workfiles, unsafe output, or an execution error.
-    fn execute(self, out: &mut impl Write) -> Result<(), String> {
+    fn execute(self, out: &mut impl Write, diagnostics: &mut impl Write) -> Result<(), String> {
         match self {
             Self::Create {
                 input,
@@ -210,10 +213,11 @@ impl Operation {
                         .map(|variant| &variant.recipe)
                         .ok_or_else(|| format!("Saved render {name} was not found."))
                 })?;
-                let _result = render(recipe, &output, cpu, replace_output)?;
-                line(out, output.to_string_lossy().as_bytes())
+                let result = render(recipe, &output, cpu, replace_output)?;
+                line(out, output.to_string_lossy().as_bytes())?;
+                print_warnings(diagnostics, result.warnings())
             }
-            Self::Queue { file, action } => action.execute(&file, out),
+            Self::Queue { file, action } => action.execute(&file, out, diagnostics),
         }
     }
 }
@@ -222,7 +226,12 @@ impl QueueCommand {
     /// Load the queue under an exclusive sidecar lock and apply one operation.
     /// # Errors
     /// Returns a concurrent invocation, invalid input, or terminal IO error.
-    fn execute(self, path: &Path, out: &mut impl Write) -> Result<(), String> {
+    fn execute(
+        self,
+        path: &Path,
+        out: &mut impl Write,
+        diagnostics: &mut impl Write,
+    ) -> Result<(), String> {
         let lock_path = path.with_extension("queue-lock");
         let lock = OpenOptions::new()
             .create(true)
@@ -253,7 +262,7 @@ impl QueueCommand {
                 }
                 if let Some(directory) = output_directory {
                     save_queue(path, &batch)?;
-                    return run_queue(path, &mut batch, &directory, cpu, false, out);
+                    return run_queue(path, &mut batch, &directory, cpu, false, out, diagnostics);
                 }
             }
             Self::List => return line(out, &batch.encode()?),
@@ -262,7 +271,15 @@ impl QueueCommand {
                 cpu,
                 one,
             } => {
-                return run_queue(path, &mut batch, &output_directory, cpu, one, out);
+                return run_queue(
+                    path,
+                    &mut batch,
+                    &output_directory,
+                    cpu,
+                    one,
+                    out,
+                    diagnostics,
+                );
             }
             Self::Result { id } => {
                 let output = batch
@@ -330,6 +347,7 @@ fn run_queue(
     cpu: bool,
     one: bool,
     out: &mut impl Write,
+    diagnostics: &mut impl Write,
 ) -> Result<(), String> {
     fs::create_dir_all(directory).map_err(message)?;
     let directory = directory.canonicalize().map_err(message)?;
@@ -338,7 +356,7 @@ fn run_queue(
         save_queue(path, batch)?;
         let name = &batch.tab(job.project)?.document.name;
         let output = directory.join(format!("{}-{}.tif", safe_stem(name), job.id));
-        let receipt = match render(&job.recipe, &output, cpu, false) {
+        let (receipt, warnings) = match render(&job.recipe, &output, cpu, false) {
             Ok(result) => {
                 let project = batch.project_mut(job.project)?;
                 let mut recipe = job.recipe.clone();
@@ -351,18 +369,19 @@ fn run_queue(
                 let variant = project.variants.len().saturating_sub(1);
                 let receipt = format!("{} saved {}", job.id, output.display());
                 batch.complete(job.id, variant, Some(output))?;
-                receipt
+                (receipt, result.warnings().to_vec())
             }
             Err(error) => {
                 failures = failures.saturating_add(1);
                 let missing = job.recipe.included_paths().any(|path| !path.is_file());
                 let receipt = format!("{} failed {error}", job.id);
                 batch.fail(job.id, error, missing)?;
-                receipt
+                (receipt, Vec::new())
             }
         };
         save_queue(path, batch)?;
         line(out, receipt.as_bytes())?;
+        let _reported = print_warnings(diagnostics, &warnings);
         if one {
             break;
         }
@@ -371,6 +390,16 @@ fn run_queue(
         return Err(format!(
             "{failures} stack(s) failed. See the queue for the error and retry by job ID."
         ));
+    }
+    Ok(())
+}
+
+/// Preserve the machine-readable receipt stream while reporting shared findings.
+/// # Errors
+/// Returns a diagnostic write error.
+fn print_warnings(diagnostics: &mut impl Write, warnings: &[String]) -> Result<(), String> {
+    for warning in warnings {
+        writeln!(diagnostics, "warning: {warning}").map_err(message)?;
     }
     Ok(())
 }

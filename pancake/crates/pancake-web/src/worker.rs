@@ -10,7 +10,7 @@ use pancake::image_io::{ExportFormat, MAX_ENCODED_BYTES, RgbImage, decode_bytes}
 use pancake::job::{
     Generation, JobControl, JobSnapshot, LivePreview, StackResult, run_browser, run_browser_live,
 };
-use pancake::preview::{Quality, Raster, viewport_size};
+use pancake::preview::{AlignmentSample, Quality, Raster, viewport_size};
 use pancake::registration::Bounds;
 use pancake::result_export::{self, Artifact};
 use pancake::result_view::{DepthMap, Scene, Wiggle, scene_colors};
@@ -125,7 +125,9 @@ impl BrowserStacker {
                 let file = files
                     .get(index)
                     .ok_or("source frame index is out of range")?;
-                read_file(file).await
+                read_file(file)
+                    .await
+                    .map_err(|detail| pancake::job::input_failure(&file.name(), &detail))
             };
             let result = if let Some(on_preview) = on_preview {
                 run_browser_live(
@@ -631,6 +633,31 @@ pub async fn preview_file(
         display_quality([width, height])
     };
     browser_preview(&frame, quality, rgba.unwrap_or(false)).map_err(js_error)
+}
+
+/// Build a comparison using geometry from a prior review or render.
+/// # Errors
+/// Returns an invalid request, source, or sampled raster.
+#[wasm_bindgen]
+#[expect(
+    clippy::future_not_send,
+    reason = "The comparison uses a worker-owned browser File"
+)]
+pub async fn preview_alignment_file(file: File, geometry: &str) -> Result<BrowserPreview, JsValue> {
+    let sample: AlignmentSample = serde_json::from_str(geometry).map_err(js_error)?;
+    let source = read_file(&file).await.map_err(js_error)?;
+    let [before, aligned] = sample.render(&source).map_err(js_error)?;
+    Ok(BrowserPreview {
+        sample_size: before.size,
+        width: sample.canvas[0],
+        height: sample.canvas[1],
+        bytes: before
+            .pixels
+            .into_iter()
+            .chain(aligned.pixels)
+            .flatten()
+            .collect(),
+    })
 }
 
 /// Sample the same display raster for both the Slint transport and encoded preview callers.

@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use slint_interpreter::{Compiler, ComponentDefinition, ComponentInstance};
 
+pub mod alignment_review;
+
 pub mod branding;
 pub mod contract;
 pub mod delivery;

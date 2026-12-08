@@ -15,6 +15,63 @@ use pancake::job::{
 };
 use pancake::registration::Affine;
 
+/// The normal stack reports source health as each original finishes, including shared slab inputs.
+/// # Errors
+/// Returns a fixture, streaming check or stack failure.
+#[test]
+fn ordinary_stack_reports_each_size_warning_during_fusion() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let paths = ["a.png", "b.png", "c.png"].map(|name| directory.path().join(name));
+    for (path, [width, height]) in paths
+        .iter()
+        .zip([[192_usize, 128_usize], [144, 96], [192, 128]])
+    {
+        let size = width
+            .checked_mul(height)
+            .and_then(|area| area.checked_mul(3))
+            .ok_or("Frame size overflow")?;
+        let image = RgbImage::new(width, height, vec![0.25; size])?;
+        export(path, &image, BitDepth::Eight, 95, &[])?;
+    }
+    let config = JobConfig::ordered(
+        &paths,
+        None,
+        JobSettings {
+            device: DevicePreference::Cpu,
+            alignment: AlignmentMode::Off,
+            slab_size: 2,
+            slab_overlap: 1,
+            ..JobSettings::default()
+        },
+    )?;
+    let mut checks = Vec::new();
+    let result = run(config, &Options::default(), |snapshot| {
+        let state = snapshot.presentation();
+        checks.push((
+            snapshot.completed,
+            state
+                .get("frame_warnings")
+                .and_then(serde_json::Value::as_u64),
+        ));
+    })
+    .map_err(|error| error.to_string())?;
+    require(
+        checks == [(1, Some(0)), (2, Some(1)), (3, Some(1))]
+            && result
+                .frame_review()
+                .frames
+                .iter()
+                .all(|frame| frame.fallback_issue().is_none())
+            && result
+                .warnings()
+                .iter()
+                .filter(|warning| warning.contains("different dimensions"))
+                .count()
+                == 1,
+        &format!("Expected one streamed size warning and no alignment fallback, got {checks:?}."),
+    )
+}
+
 /// The checked bracket distinguishes stationary and unrelated sources in explicit order.
 /// # Errors
 /// Returns a fixture, compute or frame-review contract failure.

@@ -26,6 +26,81 @@ unreadable source, cancellation, or a runtime failure that prevents fusion
 follows the job's existing error contract.
 [CLI reporting](../crates/pancake-cli/src/main.rs) · [Job lifecycle](../src/job/lifecycle.rs)
 
+## Automatic frame checks and alignment preview
+
+### Check frames during each stack
+
+- Route **Start stack** and the **Batch** queue through the same shared checks. At
+  admission, validate the submitted list of included files and their settings.
+  As the worker reaches each file, report missing or unreadable sources and
+  dimension differences. Collect fit outcomes and crop evidence in the
+  existing alignment and crop passes. This lets the live preview appear as
+  frames are blended. With **Alignment Off**, check readability and dimensions
+  and use the original placement on the stack canvas.
+- Publish the current stage and filename and deliver findings through the
+  existing worker events. Report each per-frame finding once, including when
+  slabs overlap. Match updates to the submitted bracket and job attempt and
+  discard events from cancelled or superseded attempts.
+  [Streaming job](../src/job/stream.rs) · [Worker events](../src/job/events.rs)
+
+### Surface findings in the stack and queue
+
+- When a source prevents rendering, name the file and offer the applicable
+  recovery, such as relinking the original or editing the bracket. Continue
+  rendering when the engine has a usable fallback, such as original placement
+  after an uncertain fit. On completion, show the affected frames, the
+  placement Pancake used, and the next action in the result's **Alignment
+  details**. Put common crop and memory estimates in details when available.
+- Put the outcome on the affected queue row. A failed bracket shows its
+  filename and recovery action and the queue proceeds to the next entry.
+  A completed bracket can say **2 frames need review** and
+  open the exact retained result. Store failures with the queue entry and
+  warnings with the result. **Retry** uses the submitted recipe after a file
+  is repaired or relinked. To change frame inclusion or settings, submit the
+  edited bracket again. Use the same findings for a CLI stack.
+  [Queue state](../src/project/batch.rs) · [Review evidence](../src/job/review.rs)
+
+### Keep Preview alignment in Alignment details
+
+- Remove the standalone **Check frames** button. Open **Alignment details**
+  from the Stack inspector before rendering and put **Preview alignment…**
+  there. Show a dedicated preview progress state with **Cancel**. When stack
+  alignment is **Off**, label the optional estimate **Translation preview ·
+  Stack alignment Off**. For a completed result, use its recorded applied maps
+  when comparing alignment.
+- Let the user select an included frame from the filmstrip or findings. Show
+  that frame and its reference by name and offer **Original** and **With
+  alignment** at the same zoom and pan. Generate bounded comparison pixels on
+  demand from the recorded measurements. Bind the image, caption, and findings
+  to the same frame. Show an unavailable state when a comparison cannot be
+  drawn, and label the shared crop with its usable dimensions when available.
+  Prompt for a fresh preview when the included sources, order, or relevant
+  settings change.
+- Give the Files pane, viewer, and inspector distinct bounds at desktop and
+  narrow browser sizes so the findings and photograph stay visible. Give the
+  preview a named close action and support Escape. Restore the previous view
+  and keyboard focus on exit. Define roles, selected states, progress, and
+  completion announcements in shared Slint.
+  [Shared workspace](../crates/pancake-workspace/src/workspace.slint)
+
+### Verify and document the workflow
+
+- Start with failing tests for **Start stack** and the **Batch** queue on native and
+  browser builds. Cover clean frames, too few included files, unreadable first
+  and later sources, excluded bad files, different dimensions, alignment
+  fallback, crop limits, and **Alignment Off**. Verify that the queue advances
+  past a failed bracket, a completed warning links to its result after
+  reopening, and pause, cancellation, and retry preserve the correct bracket
+  and settings. Confirm that a clean stack adds zero full-frame reads or
+  alignment fits for frame checking.
+- Exercise **Preview alignment…** through the UI. Verify that selecting another
+  source changes the image and caption together, including when a late reply
+  arrives. Check wide and compact layouts, keyboard operation, focus return,
+  and native and browser accessibility trees. Update the desktop and browser
+  guides and generate CLI help and reference from the shared definitions.
+  `--check-frames` provides the explicit report for scripts, with JSON on
+  standard output. [Verification commands](../DEVELOPING.md#tests-and-assurance)
+
 ## Remaining implementation
 
 ### 1. Qualify resampling

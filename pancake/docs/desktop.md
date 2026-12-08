@@ -24,15 +24,18 @@ stacks selected and explains which folders were skipped. Uncheck any stacks
 you want to leave out. To use existing tabs, open **Batch → Choose projects…**.
 
 Click **Stack 3 projects** (or the count shown) to start, or **Save for later**
-to stage the selection. Batch processes one bracket at a time while you can
-look at another project. **Pause after current** finishes the active stack.
+to stage the selection. Batch checks the included photos as it processes each
+bracket. You can look at another project while a stack runs. **Pause after
+current** finishes the active stack.
 Click **Resume batch** to continue. If you close Pancake during a stack, its
 row shows that it was interrupted and it starts again on resume.
 
 **View result** opens that job’s exact render, including when its project tab
-was closed. Use Retouch or Export from there. Each failed row explains the
-problem. Use **Relink originals…** for missing photos, then **Retry** to put
-the stack back in the batch. Click **Resume batch** when it is paused.
+was closed. Use Retouch or Export from there. Results with frame findings
+show a count beside the bracket. If a file prevents a stack, Batch names it
+and proceeds to the next bracket. Use **Relink originals…** for missing
+photos, then **Retry** to put the stack back in the batch. Click **Resume
+batch** when it is paused.
 [CLI batch commands](cli.md#work-with-stack-projects-and-queues)
 
 **File → Save stack project…** saves the editable bracket, including processing
@@ -46,8 +49,7 @@ Finished images are cached losslessly on this device and loaded at capture
 resolution for review and export. A stack recipe can move to another device
 with its original images. Pancake rebuilds the saved variants there. Use
 **Save project…** inside Retouch for a workfile containing the editable layers,
-the rendered base, and the stack recipe. **Check frames** also reports the
-estimated storage and fusion memory for large originals.
+the rendered base, and the stack recipe.
 
 ## Work with the keyboard
 
@@ -71,7 +73,12 @@ workspace. Run the same recipe using the [command line](cli.md#preview-and-repla
 ## Watch a stack build
 
 The viewer shows the live composite while the filmstrip marks the source being
-processed. **Preview through frame** tells you which frames the displayed image
+processed. **Start stack** checks that included files open, checks their
+dimensions, and records alignment outcomes as they are processed. If a file
+cannot be read, Pancake names it so you can relink or exclude it and retry.
+Pancake uses the original position when an alignment fit is uncertain. Open
+the warning on the finished result to see the affected frames and their
+references. **Preview through frame** tells you which frames the displayed image
 includes. Click **Hold preview** to freeze the image or click a thumbnail to pin
 that source. Use **Back to live** to catch up or open the finished result.
 **Pause** pauses processing at the next safe boundary.
@@ -160,11 +167,14 @@ In **Files**, clear a frame’s checkbox to exclude it from the next stack. Chec
 it again to include it. Select a source to move it earlier or later, or use
 **Reverse** to flip the whole focus sweep. This changes the processing order.
 
-Choose a frame in the filmstrip and click **Check frames** to review the bracket
-before stacking. The source list marks uncertain matches, unreadable frames,
-and differences in dimensions. Switch between **Before** and **Aligned** at the
-same zoom and use **Valid crop** to see the shared usable area. With Alignment
-off, this check previews Translation without changing your stack settings.
+Open **Alignment details → Preview alignment…** to inspect a bracket before
+stacking. Choose an included photo in the filmstrip or the frame picker. Switch
+between **Original** and **With alignment** at the same zoom and turn on
+**Show shared crop** when the comparison has usable margins. The details also
+show decoded image size and minimum fusion memory for large originals.
+With **Alignment Off**, the comparison previews Translation. To inspect the
+applied alignment of a completed result, open its warning and choose
+**Compare applied alignment** on the affected frame.
 
 Under **Advanced settings**, enter a one-based reference frame number in the
 included processing order. You can also enter `first`, `middle`, or `previous`.

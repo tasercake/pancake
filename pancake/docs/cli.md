@@ -73,9 +73,9 @@ The CLI writes each completed diagnostic path to standard error so progress outp
 - Use `--method exposure_fusion` for an exposure bracket shot at the same focus distance. Use `--pyramid-levels` to set the number of pyramid levels.
 - Add `--align --auto-crop` to align shifts between frames and crop to the usable area.
 - Add `--alignment-mode breathing` to account for changes in scale as focus moves.
-- Run `--check-frames` with the bracket to print alignment evidence and the
-  valid crop as JSON before stacking. This mode takes source files without
-  an output path. With alignment off, the check estimates translation.
+- Run `--check-frames` for a standalone JSON report of the bracket's source and
+  alignment findings and shared crop. Pass the source files and omit the
+  output path. With alignment off, this explicit report estimates Translation.
 - Use `--keep-order` to keep the exact order of literal input paths.
   Set `--alignment-ref 3` to choose the third included frame, or
   `--alignment-region 20,20,80,80` to align using that part of the first-frame
@@ -88,8 +88,11 @@ canvas. A pixel with one contributor uses that frame's color. Areas with no
 coverage appear black. Frame-review JSON includes `covered_pixels` for a
 source with partial coverage on the full canvas.
 
-If a fit fails, stacking continues with the affected frame at its original
-position. The CLI prints the frame, attempted reference, reason, and a next
+Ordinary stacks, saved recipes, and queued jobs check included files during
+processing and report findings to standard error. A failed source names the
+file and its recovery. The queue records the failed bracket and proceeds to
+the next entry. If a fit fails, stacking continues with the affected frame at
+its original position. The CLI prints the frame, attempted reference, reason, and a next
 step to standard error. With `--alignment-ref previous`, subsequent frames
 match the last verified reference. Use `--auto-crop` to retain the largest
 rectangle shared by the frames. If there is no usable common area, the CLI

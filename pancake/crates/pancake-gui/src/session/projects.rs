@@ -599,7 +599,11 @@ pub(super) fn update_batch(
     let Some((id, _)) = session.projects.background else {
         return Ok(());
     };
-    view::text(window, "batch-progress", &update.snapshot.batch_label())?;
+    ui::show_progress(
+        window,
+        &session.projects.batch.job(id)?.recipe,
+        &update.snapshot.presentation(),
+    )?;
     if update.snapshot.state == JobState::Idle {
         session.projects.background = None;
         session.projects.desk.continuing = false;

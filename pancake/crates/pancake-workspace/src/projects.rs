@@ -11,7 +11,7 @@ use crate::{
 };
 
 mod batch;
-pub use batch::BatchView;
+pub use batch::{BatchView, show_progress};
 
 /// Draw the selected project and the persistent state of each batch submission.
 /// # Errors

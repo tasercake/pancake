@@ -5,7 +5,9 @@ use std::ops::Range;
 use std::time::Duration;
 
 use pancake::config::recipe::StackRecipe;
-use pancake::config::{AlignmentReference, BitDepth, DevicePreference, JobSettings, Method};
+use pancake::config::{
+    AlignmentMode, AlignmentReference, BitDepth, DevicePreference, JobSettings, Method,
+};
 use pancake::job::{SourcePixel, StackReview};
 use pancake::registration::Affine;
 use pancake_ui::{Accent, LiveMode, follow_start, thumbnail_band};
@@ -217,6 +219,16 @@ pub fn clear_stack_recipe(window: &ComponentInstance) -> UiResult {
     text(window, "stack-recipe-status", "")
 }
 
+/// Describe the optional review mode independently of the real stack setting.
+#[must_use]
+pub const fn review_mode(alignment: AlignmentMode) -> &'static str {
+    if matches!(alignment, AlignmentMode::Off) {
+        "Translation preview · Stack alignment Off"
+    } else {
+        "Alignment preview"
+    }
+}
+
 /// Read the shared format and precision controls.
 /// # Errors
 /// Returns an invalid format or bit-depth choice.
@@ -317,7 +329,7 @@ pub fn frame_review(
             .into()
         };
     }
-    let warnings = review.warnings().len();
+    let warnings = review.frame_warning_count();
     let resources = review
         .resources
         .filter(|estimate| estimate.full_resolution_bytes >= 128 * 1024 * 1024);
@@ -342,35 +354,6 @@ pub fn frame_review(
     names(window, "review-labels", rows)
 }
 
-/// Display a registered and unregistered raster in a single synchronized viewport.
-/// # Errors
-/// Returns invalid geometry or Slint property bindings.
-pub fn alignment_preview(
-    window: &ComponentInstance,
-    review: &StackReview,
-    before: Image,
-    aligned: Image,
-    caption: &str,
-) -> UiResult {
-    window.set_property("review-before", before.into())?;
-    window.set_property("review-aligned", aligned.into())?;
-    let [width, height] = review.canvas;
-    window.set_property("review-width", i32::try_from(width)?.into())?;
-    window.set_property("review-height", i32::try_from(height)?.into())?;
-    let [x, y, w, h] = review.crop.unwrap_or_default();
-    for (name, number) in [
-        ("review-crop-x", x),
-        ("review-crop-y", y),
-        ("review-crop-width", w),
-        ("review-crop-height", h),
-    ] {
-        window.set_property(name, i32::try_from(number)?.into())?;
-    }
-    text(window, "review-caption", caption)?;
-    window.set_property("review-open", true.into())?;
-    Ok(())
-}
-
 /// Publish only the affected frames of the selected immutable result.
 ///
 /// # Errors
@@ -382,6 +365,7 @@ pub fn alignment(
 ) -> UiResult {
     let mut rows = Vec::<Value>::new();
     let mut hint = String::new();
+    let mut mixed_sizes = false;
     let crop_limited = review.is_some_and(|review| review.crop_limited);
     let failures = review.map_or(0, |review| {
         review
@@ -399,11 +383,11 @@ pub fn alignment(
     }) {
         let issue = frame.fallback_issue();
         let coverage = frame.coverage_note(canvas);
-        if issue.is_none() && coverage.is_none() {
+        if !frame.needs_attention(canvas) {
             continue;
         }
         let title = frame_label(&name, index);
-        let message = match (issue, coverage) {
+        let mut message = match (issue, coverage) {
             (Some(issue), Some(note)) => format!(
                 "{} Used at its original position in the stack. {note}",
                 issue.description()
@@ -414,6 +398,17 @@ pub fn alignment(
             ),
             (None, coverage) => coverage.unwrap_or_default(),
         };
+        if frame.size != canvas {
+            use std::fmt::Write as _;
+            let [width, height] = frame.size;
+            let [base_width, base_height] = canvas;
+            write!(
+                message,
+                " This frame has different dimensions ({width} × {height} px, canvas {base_width} × {base_height} px)."
+            )?;
+            mixed_sizes = true;
+        }
+        let message = message.trim();
         if hint.is_empty() && (failures == 0 || issue.is_some()) {
             hint = format!("{title}. {message}");
         }
@@ -443,6 +438,8 @@ pub fn alignment(
                 .clone_into(&mut hint);
             "Crop limited".to_owned()
         }
+        0 if mixed_sizes && rows.len() == 1 => "1 frame needs review".to_owned(),
+        0 if mixed_sizes => format!("{} frames need review", rows.len()),
         0 if !rows.is_empty() => "Partial coverage".to_owned(),
         0 => String::new(),
         1 => "1 frame unaligned".to_owned(),
@@ -764,6 +761,7 @@ pub fn job_status(
         label: String,
         blend_count: String,
         completed: u32,
+        frame_warnings: i32,
         total: u32,
         frame: Option<i32>,
         can_pause: bool,
@@ -776,6 +774,7 @@ pub fn job_status(
                 label: "Idle".into(),
                 blend_count: String::new(),
                 completed: 0,
+                frame_warnings: 0,
                 total: 0,
                 frame: None,
                 can_pause: false,
@@ -785,12 +784,38 @@ pub fn job_status(
         }
     }
     let status = Status::deserialize(details)?;
-    text(window, "stack-status", &status.label)?;
-    text(window, "blend-count", &status.blend_count)?;
+    let operation = match details.get("stage").and_then(serde_json::Value::as_str) {
+        Some("Decode") => "Reading",
+        Some("Register") => "Aligning",
+        Some("Fuse") => "Blending",
+        _ => "",
+    };
+    text(window, "stack-operation", operation)?;
+    if value::<bool>(window, "review-running")? {
+        let label = match details.get("state").and_then(serde_json::Value::as_str) {
+            Some("Pausing") => "Pausing preview…",
+            Some("Paused") => "Alignment preview paused",
+            Some("Cancelling" | "Idle") => "Cancelling preview…",
+            _ if details.get("stop_requested") == Some(&serde_json::Value::Bool(true)) => {
+                "Cancelling preview…"
+            }
+            _ => "Checking alignment…",
+        };
+        text(window, "stack-status", label)?;
+        text(
+            window,
+            "blend-count",
+            &format!("{} of {} checked", status.completed, status.total),
+        )?;
+    } else {
+        text(window, "stack-status", &status.label)?;
+        text(window, "blend-count", &status.blend_count)?;
+    }
     let seconds = u32::try_from(elapsed.as_secs()).unwrap_or(u32::MAX);
     text(window, "elapsed-time", &pancake_ui::elapsed_label(seconds))?;
     text(window, "stack-details", &details.to_string())?;
     window.set_property("frames-blended", status.completed.into())?;
+    window.set_property("frame-warnings", status.frame_warnings.into())?;
     window.set_property("frames-total", status.total.into())?;
     window.set_property("working-frame", status.frame.unwrap_or(-1_i32).into())?;
     window.set_property("can-pause", status.can_pause.into())?;
@@ -804,6 +829,7 @@ pub fn job_status(
 /// Returns an invalid Slint binding.
 pub fn settle(window: &ComponentInstance) -> UiResult {
     window.set_property("running", false.into())?;
+    window.set_property("review-running", false.into())?;
     window.set_property("can-pause", false.into())?;
     window.set_property("can-resume", false.into())?;
     window.set_property("can-cancel", false.into())?;

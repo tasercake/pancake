@@ -14,6 +14,7 @@ use pancake::job::{
 use pancake::preview::viewport_size;
 use pancake::result_view::Wiggle;
 use pancake_ui::confirmation;
+use pancake_workspace::alignment_review::{self, Review, Source as ReviewSource};
 use pancake_workspace::live::{Frame, LiveView, Navigation, PreviousView};
 use pancake_workspace::presentation::{
     self as view, Geometry, UiResult, clear_image, ordinal, value,
@@ -49,6 +50,8 @@ struct Session {
     generation: Option<Generation>,
     /// Visible ordinals of this generation's included captures.
     processing_indices: Vec<usize>,
+    /// Exact report behind the optional alignment comparison.
+    review: Option<Review<PathBuf>>,
     /// Settings for a recoverable accelerator startup failure.
     cpu_retry: Option<JobSettings>,
     /// Live presentation can remain pinned after the numerical job finishes.
@@ -284,6 +287,7 @@ impl Session {
     ///
     /// Returns missing result, geometry, or dynamic binding errors.
     fn show_result(&mut self, window: &ComponentInstance, index: usize) -> UiResult {
+        window.set_property("review-open", false.into())?;
         self.show_stacked_preview(window, index)?;
         self.filmstrip.clear_view(window)?;
         self.clear_effect();
@@ -377,39 +381,28 @@ impl Session {
                 .unwrap_or(-1_i32)
                 .into(),
         )?;
+        let reviewing = value::<bool>(window, "review-running")?;
         if snapshot.state == JobState::Idle {
             self.settle(window)?;
             self.restore_live_view(window)?;
             projects::clear_work(self);
+            if reviewing {
+                view::text(window, "stack-status", "Alignment preview cancelled")?;
+            }
         } else if let Some(outcome) = update.result {
             self.settle(window)?;
             let result = match outcome {
                 Ok(result) => result,
+                Err(error) if reviewing => {
+                    view::text(window, "stack-status", "Alignment preview failed")?;
+                    return Err(Box::new(error));
+                }
                 Err(error) => return self.stack_failed(window, Box::new(error)),
             };
-            let review = result.frame_review();
             if result.settings().check_frames {
-                self.restore_live_view(window)?;
-                view::frame_review(window, &review, &self.processing_indices)?;
-                window.set_property("sidebar-visible", true.into())?;
-                if let Some(pair) = result.alignment_preview() {
-                    let name = result
-                        .sources()
-                        .get(pair.frame)
-                        .ok_or("Missing reviewed source.")?;
-                    view::alignment_preview(
-                        window,
-                        &review,
-                        effect_image(pair.before.size, &pair.before.pixels)?,
-                        effect_image(pair.aligned.size, &pair.aligned.pixels)?,
-                        &name
-                            .file_name()
-                            .unwrap_or(name.as_os_str())
-                            .to_string_lossy(),
-                    )?;
-                }
-                return view::text(window, "stack-status", "Frame review complete");
+                return self.show_bracket_review(window, &result);
             }
+            let review = result.frame_review();
             let index = match projects::retain(self, result) {
                 Ok(index) => index,
                 Err(error) => {
@@ -445,6 +438,53 @@ impl Session {
                     caption: preview.caption(),
                 },
             )?;
+        }
+        Ok(())
+    }
+
+    /// Open the completed preview report without retaining a fused result.
+    /// # Errors
+    /// Returns inconsistent sources, invalid workspace bindings or a preview error.
+    fn show_bracket_review(
+        &mut self,
+        window: &ComponentInstance,
+        result: &StackResult,
+    ) -> UiResult {
+        self.restore_live_view(window)?;
+        let preferred = view::review_frame(
+            &self.sources.membership(),
+            value(window, "selected-source")?,
+        )
+        .map(usize::try_from)
+        .transpose()?
+        .unwrap_or_default();
+        let sources = result
+            .sources()
+            .iter()
+            .zip(self.processing_indices.iter().copied())
+            .map(|(path, visible)| review_source(path, Some(visible)))
+            .collect();
+        self.review = Some(Review::open(
+            window,
+            result.frame_review(),
+            sources,
+            view::review_mode(result.settings().alignment),
+            false,
+        )?);
+        self.compare_frame(window, preferred)?;
+        view::text(window, "stack-status", "Alignment preview ready")
+    }
+
+    /// Dispatch a comparison for an included source in the current report.
+    /// # Errors
+    /// Returns an invalid frame or preview worker error.
+    fn compare_frame(&self, window: &ComponentInstance, index: usize) -> UiResult {
+        if let Some(review) = &self.review
+            && value::<bool>(window, "review-open")?
+            && let Some(request) = review.select(window, index)?
+            && let Err(error) = self.filmstrip.compare(&request)
+        {
+            alignment_review::deliver(window, request.id, Err(error.into()))?;
         }
         Ok(())
     }
@@ -765,6 +805,7 @@ pub fn configure(
         worker: stack_worker(window, options)?,
         generation: None,
         processing_indices: Vec::new(),
+        review: None,
         cpu_retry: None,
         live: None,
         results: Vec::new(),
@@ -853,7 +894,9 @@ fn register_workspace_actions(
         ("remove-selected-sources", remove_selected_sources),
         ("toggle-all-sources", toggle_all_sources),
         ("stack", start),
-        ("review-frames", review_frames),
+        ("preview-alignment", preview_alignment),
+        ("select-review-frame", select_review_frame),
+        ("compare-result-alignment", compare_result_alignment),
         ("edit-source-order", edit_source_order),
         ("retry-cpu", retry_cpu),
         ("live-view-action", live_view_action),
@@ -1069,6 +1112,16 @@ fn select_source(session: &mut Session, window: &ComponentInstance, args: &[Valu
         return Err("Invalid source activation.".into());
     };
     let index = ordinal(Some(index))?;
+    if value::<bool>(window, "review-open")? {
+        if let Some(index) = session
+            .review
+            .as_ref()
+            .and_then(|review| review.position(index))
+        {
+            session.compare_frame(window, index)?;
+        }
+        return Ok(());
+    }
     session.show_source(window, index, *shift, *toggle)?;
     if let Some(live) = &mut session.live {
         let path = session
@@ -1270,15 +1323,75 @@ fn start(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiRe
     projects::start(session, window)
 }
 
-/// Check the current bracket and preview the selected frame before fusing.
+/// Run a deliberate alignment preview against the current included bracket.
 /// # Errors
 /// Returns an invalid order, view binding, or worker request.
-fn review_frames(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
+fn preview_alignment(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
     let mut settings = settings(window)?;
     settings.check_frames = true;
-    let chosen: i32 = value(window, "selected-source")?;
-    settings.review_frame = view::review_frame(&session.sources.membership(), chosen);
     launch(session, window, settings, false)
+}
+
+/// Change the source without altering normal source selection or processing order.
+/// # Errors
+/// Returns an invalid frame or preview worker error.
+fn select_review_frame(
+    session: &mut Session,
+    window: &ComponentInstance,
+    args: &[Value],
+) -> UiResult {
+    session.compare_frame(window, ordinal(args.first())?)
+}
+
+/// Compare the original against its applied map from the selected result.
+/// # Errors
+/// Returns a stale selection, invalid comparison or worker error.
+fn compare_result_alignment(
+    session: &mut Session,
+    window: &ComponentInstance,
+    args: &[Value],
+) -> UiResult {
+    let result = session
+        .selected
+        .and_then(|index| session.results.get(index))
+        .ok_or("Choose a stack result.")?;
+    let sources = result
+        .stack
+        .sources()
+        .iter()
+        .map(|path| {
+            review_source(
+                path,
+                session
+                    .sources
+                    .paths()
+                    .iter()
+                    .position(|current| current == path),
+            )
+        })
+        .collect();
+    let review = result.stack.frame_review().clone();
+    session.review = Some(Review::open(
+        window,
+        review,
+        sources,
+        "Applied alignment",
+        true,
+    )?);
+    session.compare_frame(window, ordinal(args.first())?)
+}
+
+/// Keep the filename and the immutable original path together.
+fn review_source(path: &Path, visible: Option<usize>) -> ReviewSource<PathBuf> {
+    ReviewSource {
+        file: path.to_path_buf(),
+        name: path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned(),
+        visible,
+    }
 }
 
 /// Rebind order and inclusion together so the same path keeps its membership.
@@ -1352,6 +1465,7 @@ fn launch_config(
         return Err("Wait for Batch to finish or pause after the current stack.".into());
     }
     let settings = *config.settings();
+    session.review = None;
     window.set_property("review-open", false.into())?;
     if let Some(finished) = session.live.as_ref().and_then(|live| live.finished) {
         session.clear_live_view(window)?;
@@ -1366,7 +1480,10 @@ fn launch_config(
     session.generation = Some(generation);
     session.processing_indices = indices;
     session.cpu_retry = None;
-    session.live = Some(LiveView::begin(window, previous, settings)?);
+    window.set_property("review-running", settings.check_frames.into())?;
+    if !settings.check_frames {
+        session.live = Some(LiveView::begin(window, previous, settings)?);
+    }
     session.filmstrip.hover(window, -1)?;
     if let Some(snapshot) = session.worker.snapshot()? {
         render_status(window, snapshot, Duration::ZERO)?;

@@ -160,6 +160,39 @@ impl Raster {
     }
 }
 
+/// Viewport-independent geometry for rebuilding a single alignment comparison.
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+pub struct AlignmentSample {
+    /// Canvas shared by both pictures.
+    pub canvas: [usize; 2],
+    /// Upright source dimensions used to fit the map.
+    pub source: [usize; 2],
+    /// Applied map from canvas pixels back to the source.
+    pub transform: [[f32; 3]; 2],
+}
+
+impl AlignmentSample {
+    /// Produce the original and transformed raster from an existing map.
+    /// # Errors
+    /// Returns an invalid map, changed source geometry, or raster failure.
+    pub fn render(self, source: &RgbImage) -> Result<[Raster; 2], String> {
+        if self.source != [source.width(), source.height()] {
+            return Err("The source dimensions changed. Preview this bracket again.".into());
+        }
+        let [width, height] = self.canvas;
+        let canvas = Bounds::new(0, 0, width, height)?;
+        let color = crate::color::WorkingColor::new(source)?;
+        let pair = alignment_pair(
+            0,
+            source,
+            canvas,
+            Affine::from_matrix(self.transform)?,
+            color.display_profile(),
+        )?;
+        Ok([pair.before, pair.aligned])
+    }
+}
+
 /// Sample both alignment views on the same bounded first-frame grid.
 /// # Errors
 /// Returns invalid transforms, raster dimensions, or display profiles.

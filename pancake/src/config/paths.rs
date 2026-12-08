@@ -67,9 +67,12 @@ pub(super) fn ordered(arguments: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     arguments
         .iter()
         .map(|argument| {
-            let file = argument
-                .canonicalize()
-                .map_err(|error| path_error(argument, &error))?;
+            let file = argument.canonicalize().map_err(|error| {
+                format!(
+                    "{} Relink or exclude this frame and retry.",
+                    path_error(argument, &error)
+                )
+            })?;
             let count = seen.len();
             insert(&mut seen, file.clone())?;
             if seen.len() == count {
