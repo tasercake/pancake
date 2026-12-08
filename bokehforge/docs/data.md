@@ -54,18 +54,6 @@ The generator revision and seed determine the scene type. Separate seed-derived 
 
 Each seed builds one scene and renders its planned exposures and independent reference. Cycles retains scene data across the sweep. The command publishes each finished stack separately, and a replay of the same request reuses completed stacks and finished exposures. Each published stack includes its resolved `generation-request.json`.
 
-### Migrate existing stacks
-
-If you rendered stacks before the Synth rename, close any review or heatmap sessions using that data directory and run this once before generating more stacks.
-
-```sh
-uv run --frozen bokehforge synth migrate
-```
-
-Pass `--root` for a different data directory. Migration moves the dataset to `<data-root>/raw/synth/` and updates its manifest, receipts, and any pending render requests. It reuses the existing image files and seed history. If both dataset folders exist, move the new `raw/synth/` folder aside before migrating.
-
-Stackroom and the heatmap viewer rebuild their indexes for the new dataset ID. Catalog scene IDs and benchmark candidate paths now start with `synth/`. Use the new IDs for shared views, start a new evaluation for migrated scenes, and move benchmark candidate TIFFs under the `synth/` prefix to replay them.
-
 ### Scene types
 
 | Subject | Geometry and capture |

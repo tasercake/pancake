@@ -8,13 +8,12 @@ import tifffile
 
 from bokehforge import DATASET_SYNTH, FusionPairDataset, SceneCatalog, load_dataset
 from bokehforge.cli import main
-from bokehforge.data import generate, _migrate_synth
+from bokehforge.data import generate
 from bokehforge.data._photo_assets import _exports, _select, _usable_model
 from bokehforge.data._synth_models import REVISION, SCENE_TYPES, seed_type
 
 
-@pytest.mark.parametrize("migrate", [False, True], ids=["fresh", "migrated"])
-def test_materialized_generation_feeds_read_only_loaders(tmp_path, monkeypatch, migrate):
+def test_materialized_generation_feeds_read_only_loaders(tmp_path, monkeypatch):
     root = tmp_path / "datasets"
     monkeypatch.setenv("BOKEHFORGE_DATA_ROOT", str(root))
     with pytest.raises(FileNotFoundError, match="bokehforge synth generate"):
@@ -56,25 +55,6 @@ def test_materialized_generation_feeds_read_only_loaders(tmp_path, monkeypatch, 
     manifest = raw / "download-manifest.json"
     published = json.loads(manifest.read_text())
     assert published["id"] == DATASET_SYNTH and published["name"] == "Bokehforge Synth"
-    if migrate:
-        legacy = _migrate_synth.legacy_synth_path(root)
-        generate.save_json(manifest, published | {
-            "id": legacy.name, "name": "Previous generator", "evaluation_domain": "synthetic_" + legacy.name,
-        })
-        raw.rename(legacy)
-        receipt, = legacy.glob("scene-*/generation-request.json")
-        request = json.loads(receipt.read_text())
-        for style in request["styles"].values():
-            style["subject"] = f"{legacy.name}:cloth"
-        generate.save_json(receipt, request)
-        with pytest.raises(ValueError, match="bokehforge synth migrate"):
-            generate.main(args)
-        assert main(["synth", "migrate", "--root", str(root)]) == 0
-        assert main(["synth", "migrate", "--root", str(root)]) == 0
-        assert not legacy.exists() and json.loads(manifest.read_text()) == published
-        migrated_receipt = raw / receipt.relative_to(legacy)
-        style, = json.loads(migrated_receipt.read_text())["styles"].values()
-        assert style["subject"] == "synth:cloth"
     before = set(root.rglob("*"))
     catalog = SceneCatalog(root, datasets=DATASET_SYNTH)
     scene = catalog.scene(catalog.scene_ids[0])
@@ -216,8 +196,7 @@ def test_versioned_sweep_keeps_previously_published_stacks(tmp_path, monkeypatch
     assert "rail_offset_m" not in frame
 
 
-@pytest.mark.parametrize("migrate", [False, True], ids=["same-dataset", "migrated"])
-def test_publish_resumes_after_frames_are_moved(tmp_path, monkeypatch, migrate):
+def test_publish_resumes_after_frames_are_moved(tmp_path, monkeypatch):
     renders = []
 
     def render(_executable, _threads, request, _log, _out):
@@ -248,31 +227,11 @@ def test_publish_resumes_after_frames_are_moved(tmp_path, monkeypatch, migrate):
     (frame,) = raw.glob("scene-*/frame.exr")
     written_at = frame.stat().st_mtime_ns
 
-    if migrate:
-        legacy = _migrate_synth.legacy_synth_path(tmp_path)
-        raw.rename(legacy)
-        assert main(["synth", "migrate", "--root", str(tmp_path)]) == 0
-
     monkeypatch.setattr(generate, "save_json", save_json)
     assert generate.main(args) == 0
     assert len(renders) == 1 and frame.stat().st_mtime_ns == written_at
     assert not list((tmp_path / ".bokehforge" / "work").iterdir())
     assert json.loads((raw / "download-manifest.json").read_text())["files"][0]["size"] == 8
-
-
-def test_migration_rejects_a_conflicting_dataset(tmp_path):
-    legacy = _migrate_synth.legacy_synth_path(tmp_path)
-    legacy.mkdir(parents=True)
-    legacy.joinpath("existing.exr").write_bytes(b"old stack")
-    target = legacy.with_name(DATASET_SYNTH)
-    target.mkdir()
-    target.joinpath("existing.exr").write_bytes(b"new stack")
-
-    with pytest.raises(FileExistsError, match="Both dataset directories exist"):
-        _migrate_synth.migrate(tmp_path)
-
-    assert legacy.joinpath("existing.exr").read_bytes() == b"old stack"
-    assert target.joinpath("existing.exr").read_bytes() == b"new stack"
 
 
 @pytest.mark.parametrize("maximum", ["1", "0", "-2"])

@@ -46,7 +46,7 @@ uv run --frozen bokehforge synth generate --seed 42 --width 480 --max-frames 5
 uv run --frozen bokehforge review --dataset synth
 ```
 
-The first run downloads and prepares the selected assets. Full sweeps default to 4K. [Capture settings and migration for existing stacks](docs/data.md#generate-with-bokehforge-synth)
+The first run downloads and prepares the selected assets. Full sweeps default to 4K. [Capture settings](docs/data.md#generate-with-bokehforge-synth)
 
 ## Benchmark stacks
 

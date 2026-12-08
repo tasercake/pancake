@@ -11,11 +11,11 @@ import requests
 
 from ._asset_packs import load_packs, prepare_pack_assets
 from ._files import safe_path
-from ._migrate_synth import seeded_asset_order
 from .download import acquire, save_json, session
 from ._synth import SYNTH_NAME
 from ._synth_models import (
-    AUTHORED_MODEL_PREFIX, NATURE_TYPES, PHOTO_MACRO_TYPES, SPECIMENS as MEASURED_SPECIMENS, specimen_names,
+    AUTHORED_MODEL_PREFIX, NATURE_TYPES, PHOTO_MACRO_TYPES, SPECIMENS as MEASURED_SPECIMENS,
+    seeded_asset_order, specimen_names,
 )
 
 DIRECTORY = Path(__file__).parent

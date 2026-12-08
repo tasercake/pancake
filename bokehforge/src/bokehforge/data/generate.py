@@ -12,9 +12,8 @@ from ._asset_packs import SCENE_ROLES, load_packs
 from ._config import DEFAULT_CONFIG, data_root, read_config
 from ._files import digest, safe_path
 from ._focus_sweep import MIN_SWEEP_FRAMES
-from ._migrate_synth import legacy_synth_path
 from ._photo_assets import prepare_assets, restore_pack_assets
-from ._synth import DATASET_SYNTH, SYNTH_GENERATE_COMMAND, SYNTH_MIGRATE_COMMAND, SYNTH_NAME
+from ._synth import DATASET_SYNTH, SYNTH_GENERATE_COMMAND, SYNTH_NAME
 from ._synth_models import PHOTO_CAPTURE_REVISION, REVISION, seed_type
 from .download import save_json
 from .layout import METADATA, data_run, exclusive
@@ -96,8 +95,6 @@ def generate_dataset(root, *, seed, count, width, height, samples, max_frames, b
     raw = safe_path(root / "raw", DATASET_SYNTH)
     asset_cache = asset_cache.resolve()
     with data_run(root, "generate", command=SYNTH_GENERATE_COMMAND) as (out, _):
-        if legacy_synth_path(root).exists():
-            raise ValueError(f"Earlier stacks exist in {root}. Run '{SYNTH_MIGRATE_COMMAND}' for this data root first.")
         first = _reserve_seeds(root, count) if seed is None else seed
         print(f"{SYNTH_NAME} is generating {count} seed(s) starting at {first}", file=out, flush=True)
         raw.mkdir(parents=True, exist_ok=True)

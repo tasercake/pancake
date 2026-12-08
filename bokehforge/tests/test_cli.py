@@ -14,10 +14,9 @@ import pytest
     (["bench", "--help"], ["bokehforge bench", "--algorithm", "--candidate-dir", "--no-attention"]),
     (["data", "--help"], ["download"]),
     (["data", "download", "--help"], ["bokehforge data download", "--dataset"]),
-    (["synth", "--help"], ["synth", "generate", "migrate"]),
+    (["synth", "--help"], ["synth", "generate"]),
     (["synth", "generate", "--help"],
      ["bokehforge synth generate", "Bokehforge Synth", "--seed", "--count", "--asset-cache", "--device"]),
-    (["synth", "migrate", "--help"], ["bokehforge synth migrate", "Bokehforge Synth", "--root"]),
 ])
 def test_cli_exposes_data_commands(arguments, expected):
     result = subprocess.run([sys.executable, "-m", "bokehforge", *arguments], capture_output=True, text=True)
@@ -50,7 +49,7 @@ def test_cli_groups_controls_by_task(arguments, heading, option):
 
 
 @pytest.mark.parametrize("arguments", [
-    ["unknown"], ["inspection"], ["data", "unknown"], ["data", "process"], ["data", "generate"],
+    ["unknown"], ["inspection"], ["data", "unknown"], ["data", "process"], ["data", "generate"], ["synth", "migrate"],
 ])
 def test_unknown_command_fails(arguments):
     result = subprocess.run([sys.executable, "-m", "bokehforge", *arguments], capture_output=True, text=True)

@@ -50,7 +50,7 @@ The overlay, damage type, tile size, and opacity carry over when you switch outp
 
 Copy Stackroom’s URL to reopen the same scene, evaluation, source frame, reference, and stacker. It also preserves collapsed viewers, heatmap controls, score details, the open lightbox and its viewport, and open control panels, including an unsent evaluation configuration. Back and Forward restore previous selections. The destination Stackroom server needs the same dataset and saved evaluation for the link to resolve those images.
 
-Ratings and comments stay in the Stackroom store. Hover previews and held-key comparisons are temporary. Existing links using `#dataset=…&scene=…&run=…` still open.
+Ratings and comments stay in the Stackroom store. Hover previews and held-key comparisons are temporary. Existing links using `#dataset=…&scene=…&run=…` still open. Stackroom opens older links to Bokehforge Synth scenes using the current `synth` IDs.
 
 ## Set up the stackers
 

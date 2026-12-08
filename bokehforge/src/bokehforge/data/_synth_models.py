@@ -27,6 +27,13 @@ def seed_type(seed):
     return Random(f"BokehForge scene type {REVISION} {seed}").choice(SCENE_TYPES)
 
 
+def seeded_asset_order(name):
+    """Use the original sort positions for built-in models in seeded draws."""
+    if name.startswith(AUTHORED_MODEL_PREFIX):
+        return "procedural:" + name.removeprefix(AUTHORED_MODEL_PREFIX)
+    return name
+
+
 def source(url, size, sha256, page, license_name, credit, units_m=None):
     record = {"url": url, "path": Path(url).name, "size": size, "sha256": sha256,
               "source": page, "license": license_name, "credit": credit}
