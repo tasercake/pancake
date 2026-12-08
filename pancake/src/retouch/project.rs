@@ -1,0 +1,559 @@
+//! Versioned project snapshots with checked geometry and lossless raster records.
+
+use std::io::{BufReader, BufWriter, Read, Write};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::image_io::RgbImage;
+use crate::registration::Affine;
+
+use super::{
+    Document, Encoding, Layer, MAX_ASSET_BYTES, MAX_ASSETS, MAX_HISTORY_BYTES, MAX_REVISIONS, Mask,
+    Mode, Revision, Settings, check_label, rect_from, rect_values, validate_history,
+};
+
+/// File signature and major schema version.
+const MAGIC: [u8; 8] = *b"PCAKE\0\x01\n";
+/// Cap data presented to the manifest decoder before parsing.
+const MAX_MANIFEST_BYTES: usize = 192 * 1024 * 1024;
+/// Maximum project raster plus metadata storage.
+pub const MAX_PROJECT_BYTES: usize = 1_024 * 1024 * 1024;
+/// SHA-256 digest length.
+const DIGEST_BYTES: usize = 32;
+
+/// Versioned fields required to restore the full editing state.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    /// Placement of the immutable automatic result.
+    crop: [usize; 4],
+    /// Estimated depth from the automatic bracket, if available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    depth: Option<DepthRecord>,
+    /// Hash-verified original links, with optional portable donor assets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    captures: Option<Arc<super::CaptureCatalog>>,
+    /// Records correspond to the order of following raster chunks.
+    assets: Vec<AssetRecord>,
+    /// Shared masks, indexed by the records below.
+    masks: Vec<Arc<Mask>>,
+    /// Ordered branching history.
+    history: Vec<RevisionRecord>,
+    /// Currently selected revision.
+    current: usize,
+    /// Revisions available after the active one.
+    redo: Vec<usize>,
+    /// Kept versions in stable name order.
+    versions: std::collections::BTreeMap<String, usize>,
+}
+
+/// Compact depth grid that keeps automatic provenance after reopening.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DepthRecord {
+    /// Untrimmed first-frame canvas.
+    canvas: [usize; 4],
+    /// Width and height of the bounded estimate.
+    size: [usize; 2],
+    /// Relative focus-depth samples.
+    values: Vec<f32>,
+}
+
+/// Full-precision image record header.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AssetRecord {
+    /// Display name for the source.
+    name: String,
+    /// Raster width and height.
+    size: [usize; 2],
+    /// First-frame reference coordinate transform.
+    transform: [[f32; 3]; 2],
+    /// Working RGB encoding.
+    encoding: Encoding,
+    /// Bytes of embedded ICC data preceding the raster.
+    profile_bytes: usize,
+}
+
+/// A single undoable state in the saved history graph.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RevisionRecord {
+    /// Earlier snapshot that supplies Undo.
+    parent: Option<usize>,
+    /// Ordered operations over the original stack.
+    layers: Vec<LayerRecord>,
+}
+
+/// Paint parameters plus a shared mask reference.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct LayerRecord {
+    /// Display name.
+    name: String,
+    /// Asset index.
+    donor: usize,
+    /// Compositing operation.
+    mode: Mode,
+    /// Native layer controls.
+    settings: Settings,
+    /// Layer strength in 16-bit units.
+    opacity: u16,
+    /// Whether the layer contributes when painting.
+    visible: bool,
+    /// Index into the manifest mask table.
+    mask: usize,
+}
+
+impl Document {
+    /// Encode a portable full-precision project in memory.
+    ///
+    /// # Errors
+    /// Returns invalid project data, a resource limit, or a serialization error.
+    pub fn save(&self) -> Result<Vec<u8>, String> {
+        let disk_bytes = self
+            .assets
+            .iter()
+            .map(|asset| {
+                let [w, h] = asset.data.size();
+                w.saturating_mul(h).saturating_mul(12)
+            })
+            .fold(0_usize, usize::saturating_add);
+        if disk_bytes > MAX_PROJECT_BYTES.saturating_sub(MAX_MANIFEST_BYTES) {
+            return Err(
+                "The portable workfile exceeds this platform's in-memory export budget.".into(),
+            );
+        }
+        let mut output = Vec::new();
+        self.write_project(&mut output)?;
+        Ok(output)
+    }
+
+    /// Write an exact workfile without constructing a second full-resolution raster.
+    ///
+    /// # Errors
+    /// Returns history size, serialization, or writer errors.
+    pub fn write_project(&self, output: &mut impl Write) -> Result<(), String> {
+        self.write_checkpoint(output)?;
+        let mut output = BufWriter::new(output);
+        for index in 0..self.assets.len() {
+            self.write_asset(index, &mut output)?;
+        }
+        output.flush().map_err(string)
+    }
+
+    /// Write only the revision graph and immutable asset declarations.
+    ///
+    /// # Errors
+    /// Returns a serialization, history size, or writer error.
+    pub fn write_checkpoint(&self, target: &mut impl Write) -> Result<(), String> {
+        let manifest = self.manifest();
+        let encoded = serde_json::to_vec(&manifest).map_err(string)?;
+        if encoded.len() > MAX_MANIFEST_BYTES {
+            return Err("Project manifest exceeds its supported size.".into());
+        }
+        let manifest_bytes = u32::try_from(encoded.len()).map_err(string)?;
+        target.write_all(&MAGIC).map_err(string)?;
+        target
+            .write_all(&manifest_bytes.to_le_bytes())
+            .map_err(string)?;
+        target
+            .write_all(&Sha256::digest(&encoded))
+            .map_err(string)?;
+        target.write_all(&encoded).map_err(string)
+    }
+
+    /// Number of immutable assets in the current checkpoint.
+    #[must_use]
+    pub const fn asset_count(&self) -> usize {
+        self.assets.len()
+    }
+
+    /// Write one declared asset with its verified metadata and full-precision samples.
+    ///
+    /// # Errors
+    /// Returns a missing asset, storage, or writer error.
+    pub fn write_asset(&self, index: usize, target: &mut impl Write) -> Result<(), String> {
+        let asset = self.asset(index)?;
+        let mut hash = Sha256::new();
+        if let Some(profile) = asset.data.profile() {
+            hash.update(profile);
+            target.write_all(profile).map_err(string)?;
+        }
+        asset.data.pages(|pixels| {
+            let mut data = Vec::with_capacity(size_of_val(pixels));
+            data.extend(
+                pixels
+                    .iter()
+                    .flatten()
+                    .flat_map(|sample| sample.to_le_bytes()),
+            );
+            hash.update(&data);
+            target.write_all(&data).map_err(string)
+        })?;
+        target.write_all(&hash.finalize()).map_err(string)
+    }
+
+    /// Load from exact portable project bytes.
+    ///
+    /// # Errors
+    /// Rejects invalid asset hashes, geometry, history, or oversize input.
+    pub fn open(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() > MAX_PROJECT_BYTES {
+            return Err("The project exceeds its supported encoded size.".into());
+        }
+        Self::read_project(bytes)
+    }
+
+    /// Load an exact project from an input stream.
+    ///
+    /// # Errors
+    /// Rejects truncated, unsupported, oversized, or inconsistent data.
+    pub fn read_project(input: impl Read) -> Result<Self, String> {
+        let mut input = BufReader::new(input);
+        let manifest = read_manifest(&mut input)?;
+        validate_manifest(&manifest)?;
+        let document = Self::restore(manifest, |_, record| read_asset(&mut input, record))?;
+        if input.read(&mut [0]).map_err(string)? != 0 {
+            return Err("Unexpected data after the final retouch asset.".into());
+        }
+        Ok(document)
+    }
+
+    /// Recover the last published manifest over separately written asset chunks.
+    ///
+    /// # Errors
+    /// Returns invalid project data, a missing asset or a checksum failure.
+    pub fn read_checkpoint<R: Read>(
+        mut header: impl Read,
+        mut asset: impl FnMut(usize) -> Result<R, String>,
+    ) -> Result<Self, String> {
+        let manifest = read_manifest(&mut header)?;
+        validate_manifest(&manifest)?;
+        Self::restore(manifest, |index, record| {
+            read_asset(&mut asset(index)?, record)
+        })
+    }
+
+    /// Build every layer reference after the schema and hashes have been checked.
+    ///
+    /// # Errors
+    /// Rejects invalid geometry, asset handles, or history data.
+    fn restore(
+        manifest: Manifest,
+        mut read: impl FnMut(usize, &AssetRecord) -> Result<Arc<RgbImage>, String>,
+    ) -> Result<Self, String> {
+        let crop = rect_from(manifest.crop)?;
+        let mut assets = manifest.assets.into_iter().enumerate();
+        let (index, base) = assets
+            .next()
+            .ok_or("Project is missing its automatic stack.")?;
+        let image = read(index, &base)?;
+        let mut document = Self::with_encoding(image, crop, base.encoding)?;
+        if document.asset(0)?.map.matrix() != base.transform {
+            return Err("Project original placement differs from its crop.".into());
+        }
+        for (index, record) in assets {
+            let image = read(index, &record)?;
+            let map = Affine::from_matrix(record.transform)?;
+            let _id = document.add_with_encoding(&record.name, image, map, record.encoding)?;
+        }
+        let mut history = Vec::with_capacity(manifest.history.len());
+        for revision in manifest.history {
+            let layers = revision
+                .layers
+                .into_iter()
+                .map(|layer| {
+                    let mask = manifest
+                        .masks
+                        .get(layer.mask)
+                        .ok_or("Unknown layer mask.")?;
+                    let layer = Layer {
+                        name: layer.name,
+                        donor: layer.donor,
+                        mode: layer.mode,
+                        settings: layer.settings,
+                        opacity: layer.opacity,
+                        visible: layer.visible,
+                        mask: Arc::clone(mask),
+                    };
+                    document.validate_layer(&layer)?;
+                    Ok::<Layer, String>(layer)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            history.push(Revision {
+                parent: revision.parent,
+                layers,
+            });
+        }
+        validate_history(history.iter().flat_map(|r| &r.layers))?;
+        document.revisions = history;
+        document.current = manifest.current;
+        document.redo = manifest.redo;
+        document.names = manifest.versions;
+        document.captures = manifest.captures;
+        if let Some(depth) = manifest.depth {
+            let map = crate::result_view::DepthMap::from_grid(
+                rect_from(depth.canvas)?,
+                depth.size,
+                depth.values,
+            )?;
+            document.set_automatic_depth(Some(Arc::new(map)))?;
+        }
+        Ok(document)
+    }
+
+    /// Write an atomic project snapshot to a native destination.
+    ///
+    /// # Errors
+    /// Returns an invalid path, temporary publication, or serialization error.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn save_file(&self, destination: &std::path::Path) -> Result<(), String> {
+        crate::image_io::PreparedExport::stage(destination, &[], None, |output| {
+            self.write_project(output)
+        })?
+        .publish()
+    }
+
+    /// Resolve mask references only once per identity.
+    fn manifest(&self) -> Manifest {
+        let mut mask_ids = std::collections::BTreeMap::new();
+        let mut masks = Vec::new();
+        let history = self
+            .revisions
+            .iter()
+            .map(|revision| RevisionRecord {
+                parent: revision.parent,
+                layers: revision
+                    .layers
+                    .iter()
+                    .map(|layer| {
+                        let mask = *mask_ids.entry(Arc::as_ptr(&layer.mask)).or_insert_with(|| {
+                            let index = masks.len();
+                            masks.push(Arc::clone(&layer.mask));
+                            index
+                        });
+                        LayerRecord {
+                            name: layer.name.clone(),
+                            donor: layer.donor,
+                            mode: layer.mode,
+                            settings: layer.settings,
+                            opacity: layer.opacity,
+                            visible: layer.visible,
+                            mask,
+                        }
+                    })
+                    .collect(),
+            })
+            .collect();
+        Manifest {
+            crop: rect_values(self.crop),
+            captures: self.captures.clone(),
+            depth: self.depth.as_ref().map(|depth| {
+                let (size, values) = depth.grid();
+                DepthRecord {
+                    canvas: rect_values(depth.canvas()),
+                    size,
+                    values: values.to_vec(),
+                }
+            }),
+            assets: self
+                .assets
+                .iter()
+                .map(|asset| AssetRecord {
+                    name: asset.name.clone(),
+                    size: asset.data.size(),
+                    transform: asset.map.matrix(),
+                    encoding: asset.encoding,
+                    profile_bytes: asset.data.profile().map_or(0, <[u8]>::len),
+                })
+                .collect(),
+            masks,
+            history,
+            current: self.current,
+            redo: self.redo.clone(),
+            versions: self.names.clone(),
+        }
+    }
+}
+
+/// Read the authenticated manifest with an explicit source-size budget.
+///
+/// # Errors
+/// Rejects incorrect file signatures, sizes, or checksums.
+fn read_manifest(input: &mut impl Read) -> Result<Manifest, String> {
+    let magic = read_array::<8>(input)?;
+    if magic != MAGIC {
+        return Err("Unknown Pancake project format or version.".into());
+    }
+    let length = usize::try_from(u32::from_le_bytes(read_array::<4>(input)?)).map_err(string)?;
+    if length > MAX_MANIFEST_BYTES {
+        return Err("The project manifest exceeds its size limit.".into());
+    }
+    let expected = read_array::<DIGEST_BYTES>(input)?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(length).map_err(string)?;
+    let _read = input
+        .take(u64::try_from(length).map_err(string)?)
+        .read_to_end(&mut bytes)
+        .map_err(string)?;
+    if bytes.len() != length || <[u8; DIGEST_BYTES]>::from(Sha256::digest(&bytes)) != expected {
+        return Err("Project manifest is incomplete or its checksum differs.".into());
+    }
+    serde_json::from_slice(&bytes).map_err(string)
+}
+
+/// Check addressing and aggregate resource costs before allocating raster chunks.
+///
+/// # Errors
+/// Rejects invalid document geometry, history, or resource sizes.
+fn validate_manifest(manifest: &Manifest) -> Result<(), String> {
+    if let Some(captures) = &manifest.captures {
+        captures.validate(rect_from(manifest.crop)?, manifest.assets.len())?;
+    }
+    let crop = rect_from(manifest.crop)?;
+    if !(1..=MAX_ASSETS).contains(&manifest.assets.len())
+        || !(1..=MAX_REVISIONS).contains(&manifest.history.len())
+        || manifest.current >= manifest.history.len()
+        || manifest.versions.len() > MAX_REVISIONS
+        || manifest.redo.len() >= manifest.history.len()
+    {
+        return Err("Retouch project is missing required data or exceeds its limits.".into());
+    }
+    let mut storage = 0_u64;
+    for asset in &manifest.assets {
+        check_label(&asset.name)?;
+        let _inverse = Affine::from_matrix(asset.transform)?.inverse()?;
+        let [width, height] = asset.size;
+        let _size = rect_from([0, 0, width, height])?;
+        if width > 32_768 || height > 32_768 || width.saturating_mul(height) > 50_000_000 {
+            return Err("Unsupported retouch donor dimensions.".into());
+        }
+        if asset.profile_bytes > 4 * 1024 * 1024 {
+            return Err("Retouch profile exceeds its size limit.".into());
+        }
+        storage = storage
+            .checked_add(
+                u64::try_from(sample_count(asset)?)
+                    .map_err(string)?
+                    .checked_mul(4)
+                    .ok_or("Asset size overflow.")?,
+            )
+            .ok_or("Project sample storage exceeds address space.")?;
+    }
+    let limit = if cfg!(target_family = "wasm") {
+        u64::try_from(MAX_ASSET_BYTES).map_err(string)?
+    } else {
+        48 * 1024 * 1024 * 1024
+    };
+    if storage > limit {
+        return Err("Retouch project exceeds its raster memory limit.".into());
+    }
+    let mut mask_bytes = 0_usize;
+    for mask in &manifest.masks {
+        mask.validate(crop)?;
+        mask_bytes = mask_bytes.saturating_add(mask.bytes());
+    }
+    if mask_bytes > MAX_HISTORY_BYTES {
+        return Err("Retouch project exceeds its history memory limit.".into());
+    }
+    let mut current = manifest.current;
+    for &redo in manifest.redo.iter().rev() {
+        if manifest
+            .history
+            .get(redo)
+            .and_then(|revision| revision.parent)
+            != Some(current)
+        {
+            return Err("Invalid redo history.".into());
+        }
+        current = redo;
+    }
+    for (index, revision) in manifest.history.iter().enumerate() {
+        if index == 0 && (revision.parent.is_some() || !revision.layers.is_empty())
+            || index > 0 && revision.parent.is_none_or(|parent| parent >= index)
+        {
+            return Err("Invalid retouch history branch.".into());
+        }
+    }
+    for (name, &index) in &manifest.versions {
+        check_label(name)?;
+        if index >= manifest.history.len() {
+            return Err("A saved revision is missing from project history.".into());
+        }
+    }
+    Ok(())
+}
+
+/// Decode one full-precision image record and verify its checksum.
+///
+/// # Errors
+/// Rejects truncated rasters, invalid samples, or incorrect checksums.
+fn read_asset(input: &mut impl Read, asset: &AssetRecord) -> Result<Arc<RgbImage>, String> {
+    let mut hash = Sha256::new();
+    let mut profile = vec![0; asset.profile_bytes];
+    input.read_exact(&mut profile).map_err(string)?;
+    hash.update(&profile);
+    let count = sample_count(asset)?;
+    let mut samples = Vec::new();
+    samples.try_reserve_exact(count).map_err(string)?;
+    let mut block = [0_u8; 8_192];
+    let rows = count.div_ceil(block.len() / 4);
+    for _ in 0..rows {
+        let remaining = count.saturating_sub(samples.len()).saturating_mul(4);
+        let length = remaining.min(block.len());
+        let bytes = block
+            .get_mut(..length)
+            .ok_or("Invalid retouch raster chunk.")?;
+        input.read_exact(bytes).map_err(string)?;
+        hash.update(&*bytes);
+        samples.extend(
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(f32::from_le_bytes),
+        );
+    }
+    let expected = read_array::<DIGEST_BYTES>(input)?;
+    if <[u8; DIGEST_BYTES]>::from(hash.finalize()) != expected {
+        return Err(format!(
+            "Retouch asset checksum differs for {}.",
+            asset.name
+        ));
+    }
+    let [width, height] = asset.size;
+    let mut image = RgbImage::new(width, height, samples)?;
+    image.set_icc_profile((!profile.is_empty()).then_some(profile));
+    Ok(Arc::new(image))
+}
+
+/// Number of RGB float samples in a checked asset record.
+///
+/// # Errors
+/// Rejects arithmetic overflow.
+fn sample_count(asset: &AssetRecord) -> Result<usize, String> {
+    let [width, height] = asset.size;
+    width
+        .checked_mul(height)
+        .and_then(|area| area.checked_mul(3))
+        .ok_or_else(|| "Project sample count overflow.".into())
+}
+
+/// Read a fixed-length field without an unchecked slice.
+///
+/// # Errors
+/// Returns an I/O or short-read error.
+fn read_array<const N: usize>(reader: &mut impl Read) -> Result<[u8; N], String> {
+    let mut bytes = [0; N];
+    reader.read_exact(&mut bytes).map_err(string)?;
+    Ok(bytes)
+}
+
+/// Convert I/O, allocation, and manifest errors to recoverable diagnostics.
+fn string(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}

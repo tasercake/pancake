@@ -1130,3 +1130,73 @@ fn lightroom_install_can_repair_an_installed_copy() -> Result<(), Box<dyn Error>
     }
     Ok(())
 }
+
+/// The shared retouch viewer emits a complete image-space gesture.
+///
+/// # Errors
+/// Returns an offscreen setup error or a pointer dispatch regression.
+#[test]
+fn retouch_pointer_dispatches_stroke_without_panning() -> Result<(), Box<dyn Error>> {
+    run_offscreen_test(|| exercise_viewer(observe_retouch_stroke))
+}
+
+/// Exercise ordinary Slint pointer dispatch.
+///
+/// # Errors
+/// Returns a viewer binding or pointer dispatch regression.
+fn observe_retouch_stroke(
+    workspace: &ComponentInstance,
+    adapter: &MinimalSoftwareWindow,
+) -> Result<(), Box<dyn Error>> {
+    let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let recorded = Rc::clone(&events);
+    workspace.set_callback("retouch-input", move |args| {
+        if let Some(action) = args
+            .first()
+            .and_then(|value| slint::SharedString::try_from(value.clone()).ok())
+        {
+            recorded.borrow_mut().push(action);
+        }
+        Value::Void
+    })?;
+    workspace.set_property("retouch-active", true.into())?;
+    workspace.set_property("retouch-ready", true.into())?;
+    workspace.set_property("retouch-picture", workspace.get_property("preview")?)?;
+    workspace.set_property("retouch-width", 40_i32.into())?;
+    workspace.set_property("retouch-height", 640_i32.into())?;
+    let painted = render(adapter)?;
+    let (x, y) = painted
+        .as_chunks::<WIDTH>()
+        .0
+        .iter()
+        .enumerate()
+        .find_map(|(y, row)| {
+            (y > 150 && y < 350)
+                .then(|| row.iter().position(|&pixel| pixel == RESULT))
+                .flatten()
+                .map(|x| (x, y))
+        })
+        .ok_or("The retouch fixture has no visible image.")?;
+    let position = LogicalPosition::new(
+        x.saturating_add(1).to_f32().ok_or("Invalid x")?,
+        y.to_f32().ok_or("Invalid y")?,
+    );
+
+    adapter.dispatch_event(WindowEvent::PointerMoved { position });
+    adapter.dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    adapter.dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+    let received = events.borrow();
+    if !received.iter().any(|event| event == "down") {
+        return Err("Pointer down begins a stroke".into());
+    }
+    if !received.iter().any(|event| event == "up") {
+        return Err("Pointer up commits a stroke".into());
+    }
+    Ok(())
+}

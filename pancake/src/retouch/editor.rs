@@ -1,0 +1,1028 @@
+//! Shared command controller used by native and browser workspace hosts.
+
+use std::sync::Arc;
+
+use num_traits::ToPrimitive as _;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{Brush, Dab, Document, Donor, Layer, Mask, Mode, Refinement, Settings, View, mask};
+use crate::preview::Raster;
+use crate::registration::Bounds;
+
+/// Data from an accessible control or image-space pointer event.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Input {
+    /// Shared workspace action name.
+    pub action: String,
+    /// Positions, numerical values, or ordinals, depending on the action.
+    pub numbers: [f32; 3],
+    /// Text from a name field or choice row.
+    pub text: String,
+}
+
+/// State changed by one controller command.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Update {
+    /// Update only named controls and status data.
+    State,
+    /// Update controls and render the requested image.
+    Image,
+}
+
+/// Selection or repair gesture chosen in the toolbar.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum GestureTool {
+    /// Apply the active repair.
+    #[default]
+    Paint,
+    /// Subtract coverage from the current layer.
+    Erase,
+    /// Fill a clipped selection.
+    Rectangle,
+    /// Draw a freehand selection.
+    Lasso,
+    /// Sample a clone or heal source point.
+    Anchor,
+}
+
+/// Snapshotted information used until the current pointer gesture ends.
+#[derive(Debug)]
+struct Gesture {
+    /// Canonical samples in the reference canvas.
+    points: Vec<Dab>,
+    /// Donor fixed on mouse or pen down.
+    donor: Donor,
+    /// Mode fixed on mouse or pen down.
+    mode: Mode,
+    /// Region or brush tool.
+    tool: GestureTool,
+    /// Brush geometry and strength.
+    brush: Brush,
+    /// Layer selection at the start of the gesture.
+    layer: Option<usize>,
+    /// Layer parameters at the start of the gesture.
+    settings: Settings,
+}
+
+/// One editing workspace, with temporary tools held apart from the project revisions.
+#[derive(Debug)]
+pub struct Editor {
+    /// Complete history and original pixel ownership.
+    pub(super) document: Document,
+    /// Current brush or selection gesture.
+    gesture: Option<Gesture>,
+    /// Current donor for a new layer.
+    donor: Donor,
+    /// Current layer for mask editing and reordering.
+    layer: Option<usize>,
+    /// Current brush and blend.
+    brush: Brush,
+    /// Mode for new repairs.
+    mode: Mode,
+    /// Current brush, selection or source anchor tool.
+    tool: GestureTool,
+    /// Numerical controls and local profile for a new repair.
+    settings: Settings,
+    /// Display selected by the photographer.
+    pub(super) view: View,
+    /// Temporary view restoration after comparing.
+    before_peek: Option<View>,
+    /// Working selection or proposed assisted mask.
+    pub(super) selection: Option<Mask>,
+    /// Whether the selection is currently displayed as a translucent overlay.
+    selection_visible: bool,
+    /// Mask copied from inside the current project.
+    clipboard: Option<Arc<Mask>>,
+    /// Last picked position used for diagnosis.
+    position: [f32; 2],
+    /// Anchor point to use on the next clone or heal stroke.
+    anchor: Option<[f32; 2]>,
+    /// Preview-only display gain in hundredths of an exposure stop.
+    display_exposure: i16,
+    /// Status displayed next to the tools.
+    pub(super) status: String,
+    /// Layer ordinal to mask from one donor in generated variants.
+    pub(super) exclusions: std::collections::BTreeMap<Donor, Arc<Mask>>,
+}
+
+impl Editor {
+    /// Open a document without rendering or copying its full-resolution base.
+    #[must_use]
+    pub fn new(document: Document) -> Self {
+        let crop = document.crop();
+        Self {
+            document,
+            gesture: None,
+            donor: 0,
+            layer: None,
+            brush: Brush {
+                diameter: 36,
+                hardness: 39_321,
+                ..Brush::hard(36)
+            },
+            mode: Mode::Pixels,
+            tool: GestureTool::Paint,
+            settings: Settings::default(),
+            view: View::Result,
+            before_peek: None,
+            selection: None,
+            selection_visible: false,
+            clipboard: None,
+            position: [
+                real(crop.x().saturating_add(crop.width() / 2)).unwrap_or_default(),
+                real(crop.y().saturating_add(crop.height() / 2)).unwrap_or_default(),
+            ],
+            anchor: None,
+            display_exposure: 0,
+            status: "Choose a frame or another result to begin.".into(),
+            exclusions: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// Read the committed project for background save or export.
+    #[must_use]
+    pub const fn document(&self) -> &Document {
+        &self.document
+    }
+
+    /// Update saved links while preserving the current repair tools.
+    ///
+    /// # Errors
+    /// Returns malformed capture geometry or missing embedded donors.
+    pub fn set_capture_catalog(&mut self, catalog: super::CaptureCatalog) -> Result<(), String> {
+        self.document.set_capture_catalog(catalog)
+    }
+
+    /// Source selected for the next repair.
+    #[must_use]
+    pub const fn selected_donor(&self) -> Donor {
+        self.donor
+    }
+
+    /// Admit a new immutable registered source or imported image.
+    ///
+    /// # Errors
+    /// Returns invalid donor data or a storage limit.
+    pub fn add_donor(
+        &mut self,
+        name: &str,
+        image: Arc<crate::image_io::RgbImage>,
+        transform: crate::registration::Affine,
+        encoding: super::Encoding,
+    ) -> Result<Donor, String> {
+        let index = self
+            .document
+            .add_with_encoding(name, image, transform, encoding)?;
+        self.choose(index)?;
+        Ok(index)
+    }
+
+    /// Open a donor whose full samples are kept in the host's backing store.
+    ///
+    /// # Errors
+    /// Returns invalid raster data, geometry, or cache limits.
+    pub fn add_backed(
+        &mut self,
+        name: &str,
+        map: crate::registration::Affine,
+        encoding: super::Encoding,
+        size: [usize; 2],
+        profile: Option<Vec<u8>>,
+        backing: Box<dyn super::RasterBacking>,
+    ) -> Result<Donor, String> {
+        let index = self
+            .document
+            .add_backed(name, map, encoding, size, profile, backing)?;
+        self.choose(index)?;
+        Ok(index)
+    }
+
+    /// Select a donor and show its current registration in the preview.
+    ///
+    /// # Errors
+    /// Rejects an unavailable donor.
+    pub fn choose(&mut self, donor: Donor) -> Result<(), String> {
+        let name = self
+            .document
+            .donors()
+            .nth(donor)
+            .ok_or("Choose an available donor.")?;
+        self.status = format!("Donor · {name}");
+        self.donor = donor;
+        self.view = View::Donor(donor);
+        Ok(())
+    }
+
+    /// Present an exact contribution from the stack's frozen source metadata.
+    ///
+    /// # Errors
+    /// Rejects an unavailable source.
+    pub fn contribution(&mut self, donor: Donor, weight: Option<f32>) -> Result<(), String> {
+        self.choose(donor)?;
+        self.status = weight.map_or_else(
+            || "Recorded selected source".into(),
+            |weight| format!("Largest recorded contribution · {:.1}%", weight * 100.0),
+        );
+        Ok(())
+    }
+
+    /// Import a mask as the selection for an editable repair.
+    ///
+    /// # Errors
+    /// Rejects a mask with invalid data, bounds, or placement.
+    pub fn import_mask(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.selection = Some(Mask::read_png(bytes, self.document.crop())?);
+        self.selection_visible = true;
+        self.status = "Imported selection".into();
+        Ok(())
+    }
+
+    /// Write the selection or current layer's mask.
+    ///
+    /// # Errors
+    /// Returns an unavailable selection or an encoding error.
+    pub fn export_mask(&self, writer: impl std::io::Write) -> Result<(), String> {
+        self.selection
+            .as_ref()
+            .or_else(|| self.current_layer().ok().map(|l| l.mask.as_ref()))
+            .ok_or("Select a region or a repair mask first.")?
+            .write_png(writer)
+    }
+
+    /// Render a registered viewport or the retained crop for display only.
+    ///
+    /// # Errors
+    /// Rejects an unavailable view or a failed profile or pixel conversion.
+    pub fn preview(
+        &self,
+        viewport: [u32; 2],
+        region: Option<Bounds>,
+    ) -> Result<(Bounds, Raster), String> {
+        let (bounds, viewport) = self.preview_dimensions(viewport, region)?;
+        let gain = (f32::from(self.display_exposure) / 100.0).exp2();
+        if let Some(gesture) = &self.gesture
+            && matches!(gesture.tool, GestureTool::Paint | GestureTool::Erase)
+        {
+            let mut draft = self.document.draft();
+            apply_brush(&mut draft, gesture)?;
+            return Ok((
+                bounds,
+                draft.display_raster(bounds, View::Result, viewport, gain)?,
+            ));
+        }
+        let mut picture = self
+            .document
+            .display_raster(bounds, self.view, viewport, gain)?;
+        if self.selection_visible
+            && let Some(selection) = &self.selection
+        {
+            tint_selection(&mut picture, bounds, viewport, selection)?;
+        }
+        Ok((bounds, picture))
+    }
+
+    /// Render the automatic result at the exact scale of its comparison pane.
+    ///
+    /// # Errors
+    /// Returns invalid viewport geometry or a display conversion error.
+    pub fn original_preview(
+        &self,
+        viewport: [u32; 2],
+        region: Option<Bounds>,
+    ) -> Result<(Bounds, Raster), String> {
+        let (bounds, viewport) = self.preview_dimensions(viewport, region)?;
+        let gain = (f32::from(self.display_exposure) / 100.0).exp2();
+        self.document
+            .display_raster(bounds, View::Original, viewport, gain)
+            .map(|raster| (bounds, raster))
+    }
+
+    /// Use native pixel dimensions for a region presented at full resolution.
+    ///
+    /// # Errors
+    /// Returns unrepresentable preview dimensions.
+    fn preview_dimensions(
+        &self,
+        viewport: [u32; 2],
+        region: Option<Bounds>,
+    ) -> Result<(Bounds, [u32; 2]), String> {
+        if let Some(bounds) = region {
+            let width = u32::try_from(bounds.width()).map_err(|error| error.to_string())?;
+            let height = u32::try_from(bounds.height()).map_err(|error| error.to_string())?;
+            Ok((bounds, [width, height]))
+        } else {
+            Ok((self.document.crop(), viewport))
+        }
+    }
+
+    /// Current tools, stable layer IDs, and history command availability.
+    #[must_use]
+    pub fn state(&self) -> String {
+        let repair = self
+            .position
+            .map(|axis| axis.floor().to_usize().unwrap_or_default());
+        let evidence = self.document.repair_at(repair[0], repair[1])
+            .map(|(name, donor, coverage)| json!({ "layer": name, "donor": donor, "coverage": coverage }));
+        json!({
+            "donors": self.document.donors().collect::<Vec<_>>(),
+            "donor": self.donor,
+            "captures": self.document.capture_catalog().map_or_else(Vec::new, |catalog|
+                catalog.originals.iter().enumerate().map(|(i, capture)|
+                    format!("{} · {}", i.saturating_add(1), capture.name)).collect()),
+            "layers": self.document.layers().iter().map(|layer| {
+                json!({ "name": layer.name, "visible": layer.visible, "opacity": layer.opacity })
+            }).collect::<Vec<_>>(),
+            "layer": self.layer,
+            "versions": self.document.versions(),
+            "revision": self.document.revision(),
+            "undo": self.document.can_undo(),
+            "redo": self.document.can_redo(),
+            "selection": self.selection.is_some(),
+            "automatic_depth": self.document.depth.is_some(),
+            "brush": self.brush,
+            "mode": self.mode,
+            "settings": self.settings,
+            "status": self.status,
+            "evidence": evidence,
+        })
+        .to_string()
+    }
+
+    /// Apply one UI interaction on the document's owner thread.
+    ///
+    /// # Errors
+    /// Rejects invalid input or an operation without required pixels or selection.
+    pub fn input(&mut self, input: &Input) -> Result<Update, String> {
+        let [x, y, pressure] = input.numbers;
+        match input.action.as_str() {
+            "down" => {
+                self.begin([x, y], pressure)?;
+                Ok(Update::Image)
+            }
+            "move" => {
+                self.draw([x, y], pressure)?;
+                Ok(Update::Image)
+            }
+            "up" => {
+                self.finish([x, y], pressure)?;
+                Ok(Update::Image)
+            }
+            "cancel" => {
+                self.gesture = None;
+                Ok(Update::Image)
+            }
+            "capture" => {
+                let index = ordinal(x)?;
+                let donor = self
+                    .document
+                    .capture_catalog()
+                    .and_then(|catalog| catalog.originals.get(index))
+                    .and_then(|capture| capture.embedded)
+                    .ok_or("Relink this original before using it as a donor.")?;
+                self.choose(donor)?;
+                Ok(Update::Image)
+            }
+            "donor" => {
+                self.choose(ordinal(x)?)?;
+                Ok(Update::Image)
+            }
+            "brush" | "tone" | "view" | "tool" | "mode" => self.controls(input),
+            "layer" | "history" | "mask" => {
+                self.edits(input)?;
+                Ok(Update::Image)
+            }
+            "assist" => {
+                self.assist(input)?;
+                Ok(Update::Image)
+            }
+            _ => Err("Unknown retouch command.".into()),
+        }
+    }
+
+    /// Fix the donor, parameters, and active layer for the entire pointer gesture.
+    ///
+    /// # Errors
+    /// Rejects invalid pointer coordinates, pressure, or clone offset.
+    fn begin(&mut self, point: [f32; 2], pressure: f32) -> Result<(), String> {
+        self.position = point;
+        if self.tool == GestureTool::Anchor {
+            self.anchor = Some(point);
+            self.tool = GestureTool::Paint;
+            self.status = "Clone anchor set. Paint where you want the sample.".into();
+            return Ok(());
+        }
+        let mut settings = self.settings;
+        if matches!(self.mode, Mode::Clone | Mode::Heal)
+            && let Some([x, y]) = self.anchor
+        {
+            settings.set_offset([x - point[0], y - point[1]])?;
+        }
+        self.gesture = Some(Gesture {
+            points: vec![Dab::at(point[0], point[1], pressure)?],
+            donor: self.donor,
+            mode: self.mode,
+            tool: self.tool,
+            brush: self.brush,
+            layer: self.layer,
+            settings,
+        });
+        Ok(())
+    }
+
+    /// Add ordered samples for the active pointer, bounded by the brush path contract.
+    ///
+    /// # Errors
+    /// Rejects nonfinite samples or an excessively long gesture.
+    fn draw(&mut self, [x, y]: [f32; 2], pressure: f32) -> Result<(), String> {
+        if let Some(gesture) = &mut self.gesture {
+            let point = Dab::at(x, y, pressure)?;
+            if gesture.points.last() != Some(&point) {
+                if gesture.points.len() >= 32_767 {
+                    return Err("The stroke contains too many pointer samples.".into());
+                }
+                gesture.points.push(point);
+            }
+        }
+        Ok(())
+    }
+
+    /// Complete or discard the gesture as one update.
+    ///
+    /// # Errors
+    /// Returns invalid placement, layer reference, or resource limits.
+    fn finish(&mut self, point: [f32; 2], pressure: f32) -> Result<(), String> {
+        self.draw(point, pressure)?;
+        let Some(gesture) = self.gesture.take() else {
+            return Ok(());
+        };
+        let crop = self.document.crop();
+        match gesture.tool {
+            GestureTool::Rectangle => {
+                let first = gesture
+                    .points
+                    .first()
+                    .ok_or("Missing selection start.")?
+                    .point();
+                let rect = selection_rect(first, point, crop)?;
+                self.selection = Some(Mask::rectangle(crop, rect)?);
+                self.selection_visible = true;
+                self.status = "Rectangle selected".into();
+            }
+            GestureTool::Lasso => {
+                let step = gesture.points.len().div_ceil(512).max(1);
+                let vertices: Vec<_> = gesture.points.iter().step_by(step).copied().collect();
+                self.selection = Some(Mask::polygon(crop, &vertices)?);
+                self.selection_visible = true;
+                self.status = "Lasso selected".into();
+            }
+            GestureTool::Erase | GestureTool::Paint => {
+                apply_brush(&mut self.document, &gesture)?;
+                if gesture.tool == GestureTool::Paint {
+                    self.layer = self.document.layers().len().checked_sub(1);
+                }
+                self.view = View::Result;
+                self.status = format!("{} applied", mode_name(gesture.mode));
+            }
+            GestureTool::Anchor => {}
+        }
+        Ok(())
+    }
+
+    /// Handle controls that do not create a revision by themselves.
+    ///
+    /// # Errors
+    /// Rejects an unsupported tool or malformed numeric setting.
+    fn controls(&mut self, input: &Input) -> Result<Update, String> {
+        let [value, second, _] = input.numbers;
+        let change = input.text.as_str();
+        match input.action.as_str() {
+            "brush" => {
+                self.brush_control(change, value)?;
+                Ok(Update::State)
+            }
+            "tone" => {
+                self.tone_control(change, value, second)?;
+                if change == "offset" {
+                    self.compare("difference", 0.0)?;
+                    Ok(Update::Image)
+                } else {
+                    Ok(Update::State)
+                }
+            }
+            "view" => {
+                self.compare(change, value)?;
+                Ok(Update::Image)
+            }
+            "tool" => {
+                self.tool = match change {
+                    "paint" => GestureTool::Paint,
+                    "erase" => GestureTool::Erase,
+                    "rectangle" => GestureTool::Rectangle,
+                    "lasso" => GestureTool::Lasso,
+                    "anchor" => GestureTool::Anchor,
+                    _ => return Err("Unknown selection tool.".into()),
+                };
+                self.status = format!("Tool · {change}");
+                Ok(Update::State)
+            }
+            "mode" => {
+                self.mode =
+                    serde_json::from_value(json!(change)).map_err(|error| error.to_string())?;
+                self.tool = GestureTool::Paint;
+                self.status = format!("Brush · {}", mode_name(self.mode));
+                Ok(Update::State)
+            }
+            _ => Err("Unknown retouch control.".into()),
+        }
+    }
+
+    /// Adjust the next stroke using the same units on each host.
+    ///
+    /// # Errors
+    /// Rejects unknown controls or invalid numeric values.
+    fn brush_control(&mut self, control: &str, value: f32) -> Result<(), String> {
+        match control {
+            "size" => self.brush.diameter = number(value, 1, 2048)?,
+            "size-step" => {
+                let diameter =
+                    f32::from(self.brush.diameter) * if value > 0.0 { 1.25 } else { 0.8 };
+                self.brush.diameter = number(diameter, 1, 2048)?;
+            }
+            "hardness" => self.brush.hardness = fraction(value)?,
+            "opacity" => self.brush.opacity = fraction(value)?,
+            "flow" => self.brush.flow = fraction(value)?,
+            "spacing" => self.brush.spacing = fraction(value)?.max(1),
+            "pressure" => self.brush.pressure_size = value > 0.0,
+            "radius" => self.settings.radius = number(value, 1, 64)?,
+            "tolerance" => self.settings.tolerance = fraction(value)?,
+            _ => return Err("Unknown brush parameter.".into()),
+        }
+        Ok(())
+    }
+
+    /// Set a mask adjustment while retaining the operation's original values until applied.
+    ///
+    /// # Errors
+    /// Rejects invalid tone controls or offsets.
+    fn tone_control(&mut self, control: &str, value: f32, second: f32) -> Result<(), String> {
+        let range = if control == "exposure" {
+            1200.0
+        } else {
+            1000.0
+        };
+        let amount = value
+            .round()
+            .clamp(-range, range)
+            .to_i16()
+            .ok_or("Invalid tone value.")?;
+        match control {
+            "exposure" => self.settings.tone.exposure = amount,
+            "contrast" => self.settings.tone.contrast = amount,
+            "highlights" => self.settings.tone.highlights = amount,
+            "shadows" => self.settings.tone.shadows = amount,
+            "warmth" => self.settings.tone.warmth = amount,
+            "tint" => self.settings.tone.tint = amount,
+            "saturation" => self.settings.tone.saturation = amount,
+            "offset" => self.settings.set_offset([value, second])?,
+            "reset" => self.settings = Settings::default(),
+            _ => return Err("Unknown tone or alignment control.".into()),
+        }
+        Ok(())
+    }
+
+    /// Choose a diagnostic or temporarily peek without touching image revisions.
+    ///
+    /// # Errors
+    /// Returns an unavailable layer, unknown view, or malformed input.
+    fn compare(&mut self, view: &str, value: f32) -> Result<(), String> {
+        self.view = match view {
+            "edited" => View::Result,
+            "before" => View::Original,
+            "donor" => View::Donor(self.donor),
+            "wipe" => {
+                let crop = self.document.crop();
+                let fraction = mask::alpha(fraction(value)?);
+                let x = (real(crop.width())? * fraction)
+                    .to_usize()
+                    .ok_or("Invalid wipe.")?;
+                View::Wipe(self.donor, crop.x().saturating_add(x))
+            }
+            "difference" => View::Aligned {
+                donor: self.donor,
+                settings: self.settings,
+                difference: true,
+            },
+            "aligned" => View::Aligned {
+                donor: self.donor,
+                settings: self.settings,
+                difference: false,
+            },
+            "depth" if self.document.depth.is_some() => View::AutomaticDepth,
+            "depth" => return Err("No automatic depth estimate is available.".into()),
+            "coverage" => View::Coverage(self.donor),
+            "sharpness" => View::Sharpness(self.donor),
+            "mask" => View::Mask(self.layer.ok_or("Choose a layer to inspect its mask.")?),
+            "solo" => View::Solo(self.layer.ok_or("Choose a layer to solo.")?),
+            "peek-before" | "peek-donor" => {
+                if self.before_peek.is_none() {
+                    self.before_peek = Some(self.view);
+                }
+                if view == "peek-before" {
+                    View::Original
+                } else {
+                    View::Donor(self.donor)
+                }
+            }
+            "peek-end" => self.before_peek.take().unwrap_or(self.view),
+            "gain" => {
+                self.display_exposure = value
+                    .round()
+                    .clamp(-400.0, 400.0)
+                    .to_i16()
+                    .ok_or("Invalid display exposure.")?;
+                self.view
+            }
+            _ => return Err("Unknown retouch view.".into()),
+        };
+        Ok(())
+    }
+
+    /// Apply history navigation, layer operations or mask changes.
+    ///
+    /// # Errors
+    /// Returns an unavailable editing command or failed history operation.
+    fn edits(&mut self, input: &Input) -> Result<(), String> {
+        self.view = View::Result;
+        let [value, argument, _] = input.numbers;
+        match input.action.as_str() {
+            "layer" => self.layer_action(&input.text, value, argument),
+            "history" => self.history_action(&input.text, value),
+            "mask" => self.mask_action(&input.text, value),
+            _ => Err("Unknown edit action.".into()),
+        }
+    }
+
+    /// Validate and publish one layer operation.
+    ///
+    /// # Errors
+    /// Rejects missing layers, invalid settings, or history limits.
+    fn layer_action(&mut self, action: &str, value: f32, argument: f32) -> Result<(), String> {
+        if action == "select" {
+            let index = ordinal(value)?;
+            self.layer = Some(index);
+            let layer = self.current_layer()?;
+            let settings = layer.settings;
+            let mode = layer.mode;
+            let donor = layer.donor;
+            self.settings = settings;
+            self.mode = mode;
+            self.donor = donor;
+            return Ok(());
+        }
+        let index = self.layer.ok_or("Choose a repair layer.")?;
+        match action {
+            "remove" => {
+                self.document.remove_layer(index)?;
+                self.layer = None;
+            }
+            "duplicate" => {
+                self.document.duplicate_layer(index)?;
+                self.layer = Some(index.saturating_add(1));
+            }
+            "up" | "down" => {
+                let to = if action == "up" {
+                    index.saturating_add(1)
+                } else {
+                    index.saturating_sub(1)
+                };
+                if to < self.document.layers().len() {
+                    self.document.move_layer(index, to)?;
+                    self.layer = Some(to);
+                }
+            }
+            _ => {
+                let mut layer = self.current_layer()?.clone();
+                if let Some(name) = action.strip_prefix("rename:") {
+                    layer.name = super::label(name)?;
+                } else {
+                    match action {
+                        "toggle" => layer.visible = !layer.visible,
+                        "opacity" => layer.opacity = fraction(value)?,
+                        "update" => {
+                            layer.settings = self.settings;
+                            layer.mode = self.mode;
+                            layer.donor = self.donor;
+                        }
+                        "donor" => layer.donor = ordinal(argument)?,
+                        _ => return Err("Unknown layer operation.".into()),
+                    }
+                }
+                self.document.update_layer(index, layer)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Navigate or name the current branch.
+    ///
+    /// # Errors
+    /// Rejects nonexistent or invalid branch names and indices.
+    fn history_action(&mut self, action: &str, value: f32) -> Result<(), String> {
+        if let Some(name) = action.strip_prefix("keep:") {
+            return self.document.keep(name);
+        }
+        match action {
+            "undo" => {
+                let _changed = self.document.undo();
+            }
+            "redo" => {
+                let _changed = self.document.redo();
+            }
+            "restore" => self.document.select_revision(0)?,
+            "revision" => self.document.select_revision(ordinal(value)?)?,
+            _ => return Err("Unknown history operation.".into()),
+        }
+        self.layer = None;
+        Ok(())
+    }
+
+    /// Use, refine, or exchange the current selection and layer mask.
+    ///
+    /// # Errors
+    /// Rejects invalid selection geometry or missing coverage.
+    fn mask_action(&mut self, action: &str, value: f32) -> Result<(), String> {
+        let crop = self.document.crop();
+        match action {
+            "all" => {
+                self.selection = Some(Mask::full(crop));
+                self.selection_visible = true;
+            }
+            "clear" => {
+                self.selection = None;
+                self.selection_visible = false;
+            }
+            "overlay" => self.selection_visible = !self.selection_visible,
+            "add" | "subtract" => {
+                let selection = self.selection.as_ref().ok_or("Select a region first.")?;
+                let layer = self.layer.ok_or("Choose a repair layer.")?;
+                self.document
+                    .edit_mask(layer, selection, action == "subtract")?;
+            }
+            "invert" => self
+                .selection
+                .get_or_insert_with(|| Mask::empty(crop))
+                .invert(),
+            "copy" => self.clipboard = Some(Arc::clone(&self.current_layer()?.mask)),
+            "paste" => {
+                let mask = Arc::clone(self.clipboard.as_ref().ok_or("Copy a layer mask first.")?);
+                let mut layer = self.current_layer()?.clone();
+                layer.mask = mask;
+                self.document
+                    .update_layer(self.layer.ok_or("Choose a repair layer.")?, layer)?;
+            }
+            "feather" | "grow" | "contract" => {
+                let method = match action {
+                    "feather" => Refinement::Feather,
+                    "grow" => Refinement::Grow,
+                    _ => Refinement::Contract,
+                };
+                let mask = self
+                    .selection
+                    .as_ref()
+                    .ok_or("Select a region to refine.")?;
+                self.selection = Some(mask.refine(number(value, 0, 64)?, method)?);
+            }
+            "show" => {
+                self.view = View::Mask(self.layer.ok_or("Choose a layer to show.")?);
+            }
+            "fill" | "tone" => {
+                let mode = if action == "tone" {
+                    Mode::Tone
+                } else {
+                    self.mode
+                };
+                let mask = self.selection.clone().unwrap_or_else(|| Mask::full(crop));
+                self.document
+                    .apply(mode_name(mode), self.donor, mode, self.settings, mask)?;
+                self.layer = self.document.layers().len().checked_sub(1);
+            }
+            _ => return Err("Unknown mask operation.".into()),
+        }
+        Ok(())
+    }
+
+    /// Resolve a measured donor, residual alignment, or background selection.
+    ///
+    /// # Errors
+    /// Returns unavailable donors, invalid samples, or failed rendering.
+    fn assist(&mut self, input: &Input) -> Result<(), String> {
+        let [x, y, value] = input.numbers;
+        match input.text.as_str() {
+            "pick" | "pick-here" => {
+                if input.text == "pick" {
+                    self.position = [x, y];
+                }
+                let available: Vec<_> = (1..self.document.donors().len()).collect();
+                let candidates = self.document.rank(self.position, &available, value > 0.0)?;
+                let candidate = candidates
+                    .first()
+                    .ok_or("Load a registered donor to rank first.")?;
+                self.choose(candidate.donor)?;
+                self.status = format!(
+                    "Estimated donor · {:.0}% local coverage",
+                    candidate.coverage * 100.0
+                );
+            }
+            "align" => {
+                if let Some(shift) = self.document.align_patch(self.donor, self.position)? {
+                    self.settings.set_offset(shift)?;
+                    self.compare("difference", 0.0)?;
+                    self.status = format!("Estimated offset · {:.2}, {:.2} px", shift[0], shift[1]);
+                } else {
+                    self.status =
+                        "Alignment uncertain. Choose a textured point or set the offset.".into();
+                }
+            }
+            "protect" => {
+                let rgb = self
+                    .document
+                    .donor_sample(0, self.position)?
+                    .ok_or("Pick a point on the stack.")?;
+                self.settings.anchor_color = Some(rgb.map(mask::coverage));
+            }
+            "pattern" => {
+                let region = self
+                    .selection
+                    .as_ref()
+                    .and_then(Mask::active_bounds)
+                    .ok_or("Select the patch to repeat first.")?;
+                self.settings.repeat = Some(super::rect_values(region));
+                self.mode = Mode::Clone;
+                self.status = "Sampled patch set. Paint with Clone to repeat it.".into();
+            }
+            "freeze" => {
+                let id = self.document.freeze("Composite sample")?;
+                self.choose(id)?;
+            }
+            "background" => {
+                let selection = self
+                    .selection
+                    .clone()
+                    .unwrap_or_else(|| Mask::full(self.document.crop()));
+                let suggested = self.document.background(self.donor, &selection)?;
+                self.selection = Some(suggested);
+                self.selection_visible = true;
+                self.status = "Background mask suggested. Refine or fill the selection.".into();
+            }
+            "exclude" => {
+                let selection = self
+                    .selection
+                    .as_ref()
+                    .ok_or("Select a region to exclude.")?;
+                let _old = self
+                    .exclusions
+                    .insert(self.donor, Arc::new(selection.clone()));
+                self.status = "Donor excluded from the selected region in the next restack.".into();
+            }
+            _ => return Err("Unknown assisted repair.".into()),
+        }
+        Ok(())
+    }
+
+    /// Get the immutable coverage and layer controls selected in the inspector.
+    ///
+    /// # Errors
+    /// Returns an error if the layer selection is empty or stale.
+    fn current_layer(&self) -> Result<&Layer, String> {
+        self.layer
+            .and_then(|index| self.document.layers().get(index))
+            .ok_or_else(|| "Choose a repair layer.".into())
+    }
+}
+
+/// Rasterize the same canonical stroke parameters for live preview and commit.
+///
+/// # Errors
+/// Returns invalid gesture geometry or inconsistent layer, source, or mask data.
+fn apply_brush(document: &mut Document, gesture: &Gesture) -> Result<(), String> {
+    let mask = gesture.brush.rasterize(document.crop(), &gesture.points)?;
+    if gesture.tool == GestureTool::Erase {
+        return document.edit_mask(
+            gesture.layer.ok_or("Choose a layer to erase.")?,
+            &mask,
+            true,
+        );
+    }
+    document.apply(
+        mode_name(gesture.mode),
+        gesture.donor,
+        gesture.mode,
+        gesture.settings,
+        mask,
+    )
+}
+
+/// Tint a selected area on the exact same grid as the preview.
+///
+/// # Errors
+/// Returns an invalid display size or coordinate.
+fn tint_selection(
+    raster: &mut Raster,
+    bounds: Bounds,
+    viewport: [u32; 2],
+    mask: &Mask,
+) -> Result<(), String> {
+    let [columns, rows] = viewport.map(|axis| usize::try_from(axis).unwrap_or(1).clamp(1, 8192));
+    let step = bounds
+        .width()
+        .div_ceil(columns)
+        .max(bounds.height().div_ceil(rows))
+        .max(1);
+    let [width, _] = raster.size;
+    for (y, row) in raster.pixels.chunks_exact_mut(width).enumerate() {
+        for (x, pixel) in row.iter_mut().enumerate() {
+            let x = bounds.x().saturating_add(x.saturating_mul(step));
+            let y = bounds.y().saturating_add(y.saturating_mul(step));
+            let opacity = mask::alpha(mask.at(x, y)) * 0.35;
+            for (channel, tint) in pixel.iter_mut().zip([27.0, 207.0, 196.0]) {
+                let current = f32::from(*channel);
+                *channel = (tint - current)
+                    .mul_add(opacity, current)
+                    .round()
+                    .to_u8()
+                    .ok_or("Invalid mask overlay color.")?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A reference point for the center of the opening image.
+///
+/// # Errors
+/// Rejects coordinates beyond registration limits.
+fn real(value: usize) -> Result<f32, String> {
+    super::real(value)
+}
+
+/// Convert a finite UI ordinal to a layer or donor index.
+///
+/// # Errors
+/// Rejects an unrepresentable index.
+fn ordinal(value: f32) -> Result<usize, String> {
+    value
+        .to_usize()
+        .ok_or_else(|| "Invalid retouch index.".into())
+}
+
+/// Convert a bounded numeric setting.
+///
+/// # Errors
+/// Rejects nonfinite numeric controls.
+fn number(value: f32, min: u16, max: u16) -> Result<u16, String> {
+    value
+        .round()
+        .clamp(f32::from(min), f32::from(max))
+        .to_u16()
+        .ok_or_else(|| "Invalid control value.".into())
+}
+
+/// Validate a UI percentage and convert it to mask units.
+///
+/// # Errors
+/// Rejects a nonfinite percentage.
+fn fraction(value: f32) -> Result<u16, String> {
+    if value.is_finite() {
+        Ok(mask::coverage(value / 100.0))
+    } else {
+        Err("Invalid percentage.".into())
+    }
+}
+
+/// Convert two pointer corners into a clipped, inclusive selection.
+///
+/// # Errors
+/// Rejects a clipped selection with zero area.
+fn selection_rect(a: [f32; 2], b: [f32; 2], crop: Bounds) -> Result<Bounds, String> {
+    let x = super::domain(a[0].min(b[0]), a[0].max(b[0]), crop.x(), crop.width())?;
+    let y = super::domain(a[1].min(b[1]), a[1].max(b[1]), crop.y(), crop.height())?;
+    Bounds::new(x.start, y.start, x.len(), y.len())
+}
+
+/// Use the same tool names in status and named layers.
+const fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Pixels => "Pixels",
+        Mode::Lighten => "Lighten",
+        Mode::Darken => "Darken",
+        Mode::Detail => "Detail",
+        Mode::Seamless => "Seamless",
+        Mode::Clone => "Clone",
+        Mode::Heal => "Heal",
+        Mode::Luminance => "Luminance",
+        Mode::Color => "Color",
+        Mode::Tone => "Tone",
+        Mode::Restore => "Restore",
+    }
+}

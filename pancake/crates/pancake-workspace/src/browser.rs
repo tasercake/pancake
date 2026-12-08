@@ -95,6 +95,14 @@ impl BrowserView {
             .action(self.window.window(), node, action, value)
     }
 
+    /// Pass the browser's actual pen pressure and distinguish touch from painting.
+    pub fn retouch_pointer(&self, pressure: f32, touch: bool) {
+        let _pressure = self
+            .window
+            .set_property("retouch-pressure", pressure.clamp(0.0, 1.0).into());
+        let _touch = self.window.set_property("retouch-touch-pan", touch.into());
+    }
+
     /// Send browser key presses to the same app-wide bindings as the native window.
     #[must_use]
     pub fn shortcut_key(&self, event: &KeyboardEvent, editing: Option<bool>) -> bool {

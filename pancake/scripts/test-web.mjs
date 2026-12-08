@@ -914,7 +914,7 @@ test("Inspect source follows the latest hover and previews the original behind t
             return [viewer.x + viewer.width / 2, viewer.y + viewer.height / 2, modes];
         })()
     `);
-    assert.deepEqual(modes, ["mode.inspect-source"]);
+    assert.deepEqual(modes, ["mode.inspect-source", "mode.retouch"]);
     const hover = (x, y) => page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none" });
     await hover(x, y);
     await evaluate(`until(() => last("inspect-pixel"))`);
@@ -1291,4 +1291,87 @@ test("browser hover keeps the confirmed raster until the next detailed preview a
     await evaluate(`renderOriginal(last("preview")).then(() =>
         until(() => control("viewer.live-caption")?.textContent === "Hover preview · frame-c.png"))`);
     assert.deepEqual(failures, []);
+});
+
+test("the Retouch worker paints, undoes, saves and reopens the same revision", { timeout: 90_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, undefined, [
+        "--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader",
+        "--enable-unsafe-swiftshader", "--use-angle=swiftshader",
+    ]);
+    const result = await evaluate(`
+        (async () => {
+            const worker = new Worker("./worker.js", { type: "module" });
+            try {
+                const wait = (...types) => new Promise((resolve, reject) => {
+                    worker.onmessage = ({ data }) => {
+                        if (types.includes(data.type)) resolve(data);
+                        else if (data.type.endsWith("-error")) reject(new Error(data.message));
+                    };
+                    worker.onerror = ({ message }) => reject(new Error(message));
+                });
+                const request = (message, type) => {
+                    const done = wait(type);
+                    worker.postMessage(message);
+                    return done;
+                };
+                const ready = await wait("ready", "unavailable");
+                if (ready.type !== "ready") throw new Error(ready.message);
+                const frame = async (name, color) => {
+                    const canvas = new OffscreenCanvas(32, 32);
+                    const context = canvas.getContext("2d");
+                    context.fillStyle = color;
+                    context.fillRect(0, 0, 32, 32);
+                    return new File([await canvas.convertToBlob()], name, { type: "image/png" });
+                };
+                const files = [await frame("near.png", "#000000"), await frame("far.png", "#ffffff")];
+                const bounds = { document: 7, result: 7, viewport: [32, 32] };
+                await request({ type: "stack", id: 7, settings: { method: "depth_map" }, files }, "result");
+                const started = await request({ type: "retouch-start", ...bounds }, "retouch-state");
+                const frameIndex = started.bytes[0] === 0 ? 1 : 0;
+                await request({ type: "retouch-frame", frame: frameIndex, ...bounds }, "retouch-state");
+                const edit = (action, text, numbers = [16, 16, 1]) =>
+                    ({ type: "retouch-input", ...bounds, input: { action, text, numbers } });
+                const draft = await request(edit("down", ""), "retouch-state");
+                if (draft.state.revision !== 0) throw new Error("A draft published a revision.");
+                const painted = await request(edit("up", ""), "retouch-state");
+                const undone = await request(edit("history", "undo"), "retouch-state");
+                const redone = await request(edit("history", "redo"), "retouch-state");
+                const file = await request({ type: "retouch-export", ...bounds, operation: "save", id: 9 }, "retouch-file");
+                const reopened = await request({
+                    type: "retouch-project", document: 8, operation: "open", viewport: [32, 32],
+                    file: new File([file.bytes], "repairs.pancake"),
+                }, "retouch-state");
+                const relink = {
+                    type: "retouch-project", document: 8, operation: "relink",
+                    frame: 1 - frameIndex, viewport: [32, 32],
+                };
+                const refused = await request({ ...relink, file: files[frameIndex] }, "retouch-error");
+                const moved = new File([files[1 - frameIndex]], "relocated.png");
+                const linked = await request({ ...relink, file: moved }, "retouch-state");
+                const portable = await request({
+                    type: "retouch-export", document: 8, operation: "portable", id: 11, viewport: [32, 32],
+                }, "retouch-file");
+                const embedded = await request({
+                    type: "retouch-project", document: 9, operation: "open", viewport: [32, 32],
+                    file: new File([portable.bytes], "portable.pancake"),
+                }, "retouch-state");
+                const comparison = await request({
+                    type: "retouch-view", ...bounds, detail: [8, 8, 16, 16], compare: true,
+                }, "retouch-comparison");
+                const bundle = await request({
+                    type: "retouch-export", ...bounds, operation: "bundle", id: 10,
+                }, "retouch-file");
+                const same = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
+                return [painted.state.layers.length, same(started.bytes, undone.bytes),
+                    same(painted.bytes, redone.bytes), same(painted.bytes, reopened.bytes), reopened.dirty,
+                    comparison.previewWidth, comparison.previewHeight, comparison.bytes[0] === started.bytes[0],
+                    new TextDecoder().decode(bundle.bytes.slice(257, 262)), reopened.state.captures.length,
+                    refused.message.includes("differs"), linked.state.donors.length,
+                    embedded.state.donors.length, embedded.dirty];
+            } finally {
+                worker.terminate();
+            }
+        })()
+    `);
+    assert.deepEqual(result, [1, true, true, true, false, 16, 16, true, "ustar", 2, true, 3, 3, false]);
 });
