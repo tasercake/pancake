@@ -777,10 +777,14 @@ fn exercise_specialist_delivery(
     }
     let previous = folder.join("detail-depth.png");
     std::fs::write(&previous, b"prior depth")?;
-    let draft = Value::String("detail".into());
-    workspace.set_property("delivery-name", draft.clone())?;
-    for kind in [1_i32, 2_i32] {
+    slint::platform::update_timers_and_animations();
+    workspace.set_property("delivery-speed", 1.25_f32.into())?;
+    workspace.set_property("delivery-magnitude", 5.0_f32.into())?;
+    workspace.set_property("delivery-pivot", 40.0_f32.into())?;
+    for (kind, name) in [(1_i32, "detail-depth"), (2_i32, "detail-wiggle.aPng")] {
+        let draft = Value::String(name.into());
         workspace.set_property("delivery-kind", kind.into())?;
+        workspace.set_property("delivery-name", draft.clone())?;
         drop(workspace.invoke(
             "delivery-save",
             &[
@@ -797,12 +801,18 @@ fn exercise_specialist_delivery(
         until(receive, || {
             Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
         })?;
+        let error = workspace.get_property("delivery-error")?;
+        if error != Value::String("".into()) {
+            return Err(format!("Delivery of {name} failed: {error:?}").into());
+        }
         if workspace.get_property("delivery-name")? != draft {
             return Err("A delivery receipt must preserve the editable filename stem.".into());
         }
     }
-    let depth = pancake::image_io::decode(&folder.join("detail-depth (2).png"))?;
-    let wiggle = std::fs::read(folder.join("detail-wiggle.png"))?;
+    let depth = pancake::image_io::decode(&folder.join("detail-depth (2).png"))
+        .map_err(|error| format!("Could not decode the retained depth export: {error}"))?;
+    let wiggle = std::fs::read(folder.join("detail-wiggle.aPng"))
+        .map_err(|error| format!("Could not read the retained Wiggle export: {error}"))?;
     if std::fs::read(previous)? != b"prior depth"
         || depth.sample_encoding() != pancake::image_io::SampleEncoding::U16
         || !wiggle.windows(b"acTL".len()).any(|chunk| chunk == b"acTL")
