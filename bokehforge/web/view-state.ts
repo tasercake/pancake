@@ -111,10 +111,32 @@ function known<T>(values: Record<string, T>): Record<string, T> {
   return Object.fromEntries(Object.entries(values).filter(([key]) => Object.hasOwn(params, key)));
 }
 
+function synthDataset(value: string): string {
+  return value === "procedural" ? "synth" : value;
+}
+
+function synthScene<T extends string | null>(value: T): string | T {
+  return value?.startsWith("procedural/") ? "synth/" + value.slice("procedural/".length) : value;
+}
+
 export function readView({ search, hash }: Address): ViewState {
   // Existing Stackroom links used a fragment with dataset, scene, and run.
   const legacy = searchStringToObject(hash.slice(1));
-  return decodeQueryParams(params, known({ ...legacy, ...searchStringToObject(search) }));
+  const state = decodeQueryParams(params, known({ ...legacy, ...searchStringToObject(search) }));
+  // Translate old Synth IDs on read so the next history write saves the new URLs.
+  if (state.dataset !== null) state.dataset = synthDataset(state.dataset);
+  state.scene = synthScene(state.scene);
+  state.source = synthScene(state.source);
+  state.reference = synthScene(state.reference);
+  if (state.evaluation?.targets) {
+    state.evaluation.targets = state.evaluation.targets.map(state.evaluation.scope === "datasets" ? synthDataset : synthScene);
+  }
+  if (state.lightbox) {
+    state.lightbox.scene = synthScene(state.lightbox.scene);
+    state.lightbox.reference = synthScene(state.lightbox.reference);
+    if (state.lightbox.image.kind === "frame") state.lightbox.image.id = synthScene(state.lightbox.image.id);
+  }
+  return state;
 }
 
 export function encodeView(state: ViewState): string {

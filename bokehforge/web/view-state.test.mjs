@@ -58,6 +58,39 @@ test("legacy fragment links work and query parameters take precedence", () => {
   assert.equal(state.overlay, "attention");
 });
 
+test("restores saved Synth selections from old query and fragment links", () => {
+  const oldScene = "procedural/seed-42";
+  const oldFrame = oldScene + "/frames/000001.tif";
+  const oldReference = oldScene + "/references/000000.tif";
+  const expected = {
+    ...defaults, dataset: "synth", scene: "synth/seed-42", run: "evaluation", stacker: "lapstack",
+    source: "synth/seed-42/frames/000001.tif", reference: "synth/seed-42/references/000000.tif",
+  };
+  const search = encodeView({
+    ...expected, dataset: "procedural", scene: oldScene, source: oldFrame, reference: oldReference,
+  });
+  assert.deepEqual(readView({ search, hash: "" }), expected);
+  assert.deepEqual(readView({ search: "", hash: "#" + search }), expected);
+
+  const lightbox = {
+    scene: oldScene, run: expected.run, image: { kind: "frame", id: oldFrame }, reference: oldReference,
+    zoom: 2, pixels: false, u: 0.5, v: 0.5, swipe: true, split: 0.5, explain: false, details: [], benchmark: null,
+  };
+  const restored = roundTrip({ ...defaults, lightbox, evaluation: {
+    scope: "scenes", targets: [oldScene, "D31/scene"], tools: [],
+  } });
+  assert.deepEqual(restored.lightbox, {
+    ...lightbox, scene: expected.scene, image: { kind: "frame", id: expected.source }, reference: expected.reference,
+  });
+  assert.deepEqual(restored.evaluation.targets, [expected.scene, "D31/scene"]);
+  const selections = roundTrip({ ...defaults, evaluation: {
+    scope: "datasets", targets: ["procedural", "D31", "procedural-custom"], tools: [],
+  } });
+  assert.deepEqual(selections.evaluation.targets, ["synth", "D31", "procedural-custom"]);
+  const output = { kind: "output", id: "lapstack@build" };
+  assert.deepEqual(roundTrip({ ...defaults, lightbox: { ...lightbox, image: output } }).lightbox.image, output);
+});
+
 test("keeps the selected damage map from links to the old picker", () => {
   const state = readView({ search: "?overlay=damage&family=lost_detail&picker=output", hash: "" });
   assert.deepEqual(state, { ...defaults, overlay: "damage", family: "lost_detail" });
