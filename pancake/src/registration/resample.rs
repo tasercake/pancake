@@ -3,6 +3,8 @@
 use cubecl::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use super::{Affine, Transform};
+
 /// Recorded sampling rule for reproducing a stack or aligned donor.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -14,11 +16,46 @@ pub enum Resampling {
     Cubic,
 }
 
+impl Resampling {
+    /// Omit the historical rule when writing a backwards-compatible record.
+    #[must_use]
+    pub const fn is_bilinear(&self) -> bool {
+        matches!(self, Self::Bilinear)
+    }
+}
+
+/// The exact geometry and reconstruction rule of a registered source.
+#[derive(Clone, Copy, Debug)]
+pub struct Sampling {
+    /// Full-canvas mapping to the upright original.
+    pub transform: Transform,
+    /// The interpolation and low-pass rule recorded with the result.
+    pub filter: Resampling,
+}
+
+impl From<Affine> for Sampling {
+    fn from(map: Affine) -> Self {
+        (map.into(), Resampling::Bilinear).into()
+    }
+}
+
+impl From<Transform> for Sampling {
+    fn from(map: Transform) -> Self {
+        (map, Resampling::Bilinear).into()
+    }
+}
+
+impl From<(Transform, Resampling)> for Sampling {
+    fn from((transform, filter): (Transform, Resampling)) -> Self {
+        Self { transform, filter }
+    }
+}
+
 /// A cubic Hermite interval with centered slopes and one-sided boundary slopes.
 ///
 /// Limit the result to the two measured interval endpoints. Thin highlights
 /// can retain their range without introducing halos or clipped shadow colors.
-#[cube(expand_only)]
+#[cube]
 fn cubic(left: f32, a: f32, b: f32, right: f32, t: f32, start: bool, end: bool) -> f32 {
     let magnitude = left.abs().max(a.abs()).max(b.abs()).max(right.abs());
     let scale = if magnitude > 1e30_f32 {
@@ -86,7 +123,7 @@ pub(super) fn interpolate(
 }
 
 /// Three-lobe windowed sinc, evaluated at the source spacing per output pixel.
-#[cube(expand_only)]
+#[cube]
 fn lanczos(distance: f32, scale: f32) -> f32 {
     let x = distance.abs() / scale;
     if x < 0.000_01_f32 {
@@ -98,6 +135,169 @@ fn lanczos(distance: f32, scale: f32) -> f32 {
         let b = a / 3.0;
         a.sin() * b.sin() / (a * b)
     }
+}
+
+/// Match the device cutoff for an affine or perspective map at one point.
+pub(super) fn filter_scales(map: Transform, [x, y]: [f32; 2], [u, v]: [f32; 2]) -> [f32; 2] {
+    let [[a, b, _], [c, d, _], [p, q, z]] = map.rows();
+    let w = p.mul_add(x, q.mul_add(y, z));
+    let [a, b, c, d] = [
+        (-u).mul_add(p, a) / w,
+        (-u).mul_add(q, b) / w,
+        (-v).mul_add(p, c) / w,
+        (-v).mul_add(q, d) / w,
+    ];
+    let cross = a.mul_add(c, b * d).abs();
+    [
+        a.mul_add(a, b.mul_add(b, cross)).sqrt().max(1.0),
+        c.mul_add(c, d.mul_add(d, cross)).sqrt().max(1.0),
+    ]
+}
+
+/// Sample an aligned RGB donor without uploading or materializing its raster.
+/// # Errors
+/// Returns a failed read from valid source coordinates.
+pub(crate) fn sample_cubic(
+    map: Transform,
+    point: [f32; 2],
+    [width, height]: [usize; 2],
+    mut read: impl FnMut(usize, usize) -> Result<[f32; 3], String>,
+) -> Result<Option<[f32; 3]>, String> {
+    let Some([x, y]) = map.point(point[0], point[1]) else {
+        return Ok(None);
+    };
+    let (Some(col), Some(row)) = (interval(x, width), interval(y, height)) else {
+        return Ok(None);
+    };
+    let scales = filter_scales(map, point, [x, y]);
+    if scales[0] > 1.001 || scales[1] > 1.001 {
+        return smooth_color(&mut read, [x, y], [width, height], scales).map(Some);
+    }
+    let mut stripe = |index| col.sample(|column| read(column, index));
+    row.sample(&mut stripe).map(Some)
+}
+
+/// An interpolation interval with an optional extra measured tap at each end.
+struct Interval {
+    /// Lower and upper center and their neighbors.
+    taps: [usize; 4],
+    /// Fractional location inside the center interval.
+    fraction: f32,
+}
+
+impl Interval {
+    /// Preserve exact center samples and use measured one-sided edge slopes.
+    /// # Errors
+    /// Returns a source read error.
+    fn sample(
+        &self,
+        mut read: impl FnMut(usize) -> Result<[f32; 3], String>,
+    ) -> Result<[f32; 3], String> {
+        let [before, a, b, after] = self.taps;
+        let first = read(a)?;
+        if self.fraction == 0.0 {
+            return Ok(first);
+        }
+        let second = read(b)?;
+        let left = if a == before { first } else { read(before)? };
+        let right = if after == b { second } else { read(after)? };
+        let evaluate =
+            |[l, x, y, r]: [f32; 4]| cubic(l, x, y, r, self.fraction, a == before, b == after);
+        let [lr, lg, lb] = left;
+        let [ar, ag, ab] = first;
+        let [br, bg, bb] = second;
+        let [rr, rg, rb] = right;
+        Ok([
+            evaluate([lr, ar, br, rr]),
+            evaluate([lg, ag, bg, rg]),
+            evaluate([lb, ab, bb, rb]),
+        ])
+    }
+}
+
+/// Establish the same center domain as the registration footprint.
+fn interval(coordinate: f32, length: usize) -> Option<Interval> {
+    use num_traits::ToPrimitive as _;
+    let last = length.checked_sub(1)?;
+    if !(0.0..=f32::from(u16::try_from(last).ok()?)).contains(&coordinate) {
+        return None;
+    }
+    let a = coordinate.to_usize()?;
+    Some(Interval {
+        taps: [
+            a.saturating_sub(1),
+            a,
+            a.saturating_add(1).min(last),
+            a.saturating_add(2).min(last),
+        ],
+        fraction: coordinate.fract(),
+    })
+}
+
+/// Apply the same scale-adaptive, support-normalized low-pass to a backed RGB source.
+/// # Errors
+/// Returns invalid geometry or a source storage error.
+fn smooth_color(
+    read: &mut impl FnMut(usize, usize) -> Result<[f32; 3], String>,
+    [x, y]: [f32; 2],
+    size: [usize; 2],
+    [scale_x, scale_y]: [f32; 2],
+) -> Result<[f32; 3], String> {
+    use num_traits::ToPrimitive as _;
+    let range = |center: f32, scale: f32, length: usize| -> Result<std::ops::Range<u16>, String> {
+        let limit = u16::try_from(length).map_err(|error| error.to_string())?;
+        let extent = f32::from(limit);
+        let radius = 3.0 * scale;
+        let low = (center - radius)
+            .ceil()
+            .clamp(0.0, extent)
+            .to_u16()
+            .ok_or("Unusable filter extent.")?;
+        let high = ((center + radius).floor() + 1.0)
+            .clamp(0.0, extent)
+            .to_u16()
+            .ok_or("Unusable filter extent.")?;
+        Ok(low..high)
+    };
+    let columns = range(x, scale_x, size[0])?;
+    let rows = range(y, scale_y, size[1])?;
+    let center = read(
+        x.to_usize().ok_or("Unusable source x.")?,
+        y.to_usize().ok_or("Unusable source y.")?,
+    )?;
+    let mut bounds = center.map(|value| (value, value, 0.0_f64));
+    let mut total = 0.0_f64;
+    for row in rows {
+        let wy = lanczos(y - f32::from(row), scale_y);
+        for column in columns.clone() {
+            let weight = f64::from(wy * lanczos(x - f32::from(column), scale_x));
+            let rgb = read(usize::from(column), usize::from(row))?;
+            for ((min, max, sum), value) in bounds.iter_mut().zip(rgb) {
+                *min = min.min(value);
+                *max = max.max(value);
+                *sum = weight.mul_add(f64::from(value), *sum);
+            }
+            total += weight;
+        }
+    }
+    Ok(if total > 0.000_01 {
+        bounds.map(|(min, max, sum)| bounded_sample(sum / total, min, max))
+    } else {
+        center
+    })
+}
+
+/// Narrow smoother output inside the measured sample range.
+#[expect(
+    clippy::as_conversions,
+    reason = "the reconstruction is limited to f32 inputs"
+)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "stored donor RGB uses f32 precision"
+)]
+fn bounded_sample(value: f64, min: f32, max: f32) -> f32 {
+    value.clamp(f64::from(min), f64::from(max)) as f32
 }
 
 /// Return the in-bounds lattice centers inside this filter's support.

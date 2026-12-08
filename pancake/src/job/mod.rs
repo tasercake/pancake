@@ -284,6 +284,9 @@ impl StackResult {
     pub fn resizes_source(&self, source: &RgbImage) -> bool {
         self.settings().alignment == crate::config::AlignmentMode::Off
             && [source.width(), source.height()] != [self.canvas.width(), self.canvas.height()]
+            && self
+                .canvas
+                .matches_aspect([source.width(), source.height()])
     }
 
     /// Access the uncropped first-frame coordinate system.
@@ -328,6 +331,18 @@ impl StackResult {
     #[must_use]
     pub fn source_mapping(&self, index: usize) -> Option<Transform> {
         self.transforms.get(index).map(|map| map.original)
+    }
+
+    /// Recover the map and interpolation rule for a donor or a linked preview.
+    #[must_use]
+    pub fn source_sampling(&self, index: usize) -> Option<crate::registration::Sampling> {
+        Some(
+            (
+                self.source_mapping(index)?,
+                self.settings().alignment_resampling,
+            )
+                .into(),
+        )
     }
 
     /// Walk the original-source transforms in the same order as attribution indices.

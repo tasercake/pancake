@@ -304,7 +304,7 @@ impl Project {
             .get(index)
             .ok_or("Original frame is unavailable.")?;
         let map = stack
-            .source_transform(index)
+            .source_sampling(index)
             .ok_or("Original registration is unavailable.")?;
         let bytes = bounded_read(path, u64::from(MAX_ENCODED_BYTES))?;
         let digest = fingerprint(&bytes);
@@ -327,7 +327,7 @@ impl Project {
             let runtime = select_runtime(DevicePreference::Cpu, None, COMPUTE_BYTES, None)?;
             let resized =
                 resize_original_native(runtime.device(), image, stack.canvas(), COMPUTE_BYTES)?;
-            (resized, Affine::IDENTITY)
+            (resized, Affine::IDENTITY.into())
         } else {
             (image, map)
         };
@@ -384,10 +384,9 @@ impl Project {
                     .unwrap_or(path.as_os_str())
                     .to_string_lossy()
                     .into_owned();
-                let transform = stack
-                    .source_transform(index)
-                    .ok_or("Original registration is unavailable.")?
-                    .matrix();
+                let sample = stack
+                    .source_sampling(index)
+                    .ok_or("Original registration is unavailable.")?;
                 let fingerprint = self
                     .fingerprints
                     .get(&index)
@@ -401,7 +400,9 @@ impl Project {
                 Ok::<_, String>(OriginalCapture {
                     name,
                     fingerprint,
-                    transform,
+                    transform: sample.transform.linear_rows(),
+                    projective_transform: sample.transform.perspective_rows(),
+                    sampling: sample.filter,
                     embedded: self.linked.get(&index).copied(),
                 })
             })
@@ -429,17 +430,16 @@ impl Project {
         if capture.embedded.is_none() {
             let image = decode_bytes(&capture.name, bytes)?;
             let canvas = catalog.canvas_bounds()?;
-            let (image, transform) = if catalog.resize_unregistered
-                && [image.width(), image.height()] != [canvas.width(), canvas.height()]
-            {
-                let runtime = select_runtime(DevicePreference::Cpu, None, COMPUTE_BYTES, None)?;
-                (
-                    resize_original_native(runtime.device(), image, canvas, COMPUTE_BYTES)?,
-                    Affine::IDENTITY,
-                )
-            } else {
-                (image, Affine::from_matrix(capture.transform)?)
-            };
+            let (image, transform) =
+                if catalog.resizes_original(capture, [image.width(), image.height()])? {
+                    let runtime = select_runtime(DevicePreference::Cpu, None, COMPUTE_BYTES, None)?;
+                    (
+                        resize_original_native(runtime.device(), image, canvas, COMPUTE_BYTES)?,
+                        Affine::IDENTITY.into(),
+                    )
+                } else {
+                    (image, capture.source_sampling()?)
+                };
             let encoding = Encoding::for_image(&image);
             let id =
                 self.editor

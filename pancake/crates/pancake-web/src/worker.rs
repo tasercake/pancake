@@ -370,14 +370,17 @@ impl BrowserImage {
         let Some(sample) = self.result.source_at([x, y]) else {
             return "null".into();
         };
-        let Some(transform) = self.result.source_transform(sample.frame) else {
+        let Some(transform) = self.result.source_mapping(sample.frame) else {
             return "null".into();
         };
-        serde_json::json!({
+        let mut value = serde_json::json!({
             "frame": sample.frame, "position": sample.position, "weight": sample.weight,
-            "transform": transform.matrix(),
-        })
-        .to_string()
+            "transform": transform.linear_rows(),
+        });
+        if let Some(rows) = transform.perspective_rows() {
+            value["projective_transform"] = serde_json::json!(rows);
+        }
+        value.to_string()
     }
 
     /// Prepare transferable color and depth for the separate animation worker.

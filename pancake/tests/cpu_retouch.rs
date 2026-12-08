@@ -495,6 +495,8 @@ fn original_links_require_exact_file_fingerprints() -> Result<(), String> {
         name: "frame-0001.tif".into(),
         fingerprint: Some(fingerprint(bytes)),
         transform: Affine::IDENTITY.matrix(),
+        projective_transform: None,
+        sampling: pancake::registration::Resampling::Bilinear,
         embedded: None,
     };
     document.set_capture_catalog(CaptureCatalog {

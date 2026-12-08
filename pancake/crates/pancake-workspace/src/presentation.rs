@@ -9,7 +9,7 @@ use pancake::config::{
     AlignmentMode, AlignmentReference, BitDepth, DevicePreference, JobSettings, Method,
 };
 use pancake::job::{SourcePixel, StackReview};
-use pancake::registration::Affine;
+use pancake::registration::Transform;
 use pancake_ui::{Accent, LiveMode, follow_start, thumbnail_band};
 use serde::Deserialize;
 use slint::{Color, Image, ModelRc, SharedString, VecModel};
@@ -452,6 +452,7 @@ pub fn alignment(
     text(window, "alignment-warning-label", &label)?;
     text(window, "alignment-warning-hint", &hint)?;
     window.set_property("alignment-crop-limited", crop_limited.into())?;
+    window.set_property("alignment-retry-available", (failures > 0).into())?;
     window.set_property(
         "alignment-warning-rows",
         ModelRc::new(VecModel::from(rows)).into(),
@@ -588,7 +589,7 @@ pub fn inspect_sample(
     window: &ComponentInstance,
     name: &str,
     sample: SourcePixel,
-    transform: Affine,
+    transform: impl Into<Transform>,
 ) -> UiResult<bool> {
     let index = i32::try_from(sample.frame)?;
     let changed = value::<i32>(window, "inspect-frame")? != index;
@@ -599,7 +600,7 @@ pub fn inspect_sample(
             "inspect-source-label",
             &format!("Frame {number} · {name}"),
         )?;
-        let [[a, b, tx], [c, d, ty]] = transform.matrix();
+        let [[a, b, tx], [c, d, ty], [p, q, _]] = transform.into().rows();
         let fields = [
             ("a", a),
             ("b", b),
@@ -607,6 +608,8 @@ pub fn inspect_sample(
             ("c", c),
             ("d", d),
             ("ty", ty),
+            ("p", p),
+            ("q", q),
         ];
         let transform =
             Struct::from_iter(fields.map(|(name, value)| (name.to_owned(), value.into())));

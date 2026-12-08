@@ -86,6 +86,112 @@ fn perspective_recovers_a_well_constrained_plane() -> Result<(), String> {
     Ok(())
 }
 
+/// Match the common part of an original with a narrower field of view.
+/// # Errors
+/// Returns source setup or a geometry and fallback mismatch.
+#[test]
+fn mixed_aspect_registration_uses_the_shared_scene() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let reference = textured(192, 144, 0)?;
+    let mut samples = Vec::new();
+    for row in reference.samples().chunks_exact(192 * 3) {
+        samples.extend_from_slice(row.get(13 * 3..173 * 3).ok_or("Missing shared scene.")?);
+    }
+    let source = RgbImage::new(160, 144, samples)?;
+    let files = create_sources(directory.path(), [&reference, &source])?;
+    let settings = JobSettings {
+        alignment: AlignmentMode::Translation,
+        device: DevicePreference::Cpu,
+        max_precision: true,
+        ..JobSettings::default()
+    };
+    let result = run(
+        JobConfig::new(&files, None, settings)?,
+        &Options::default(),
+        |_| {},
+    )
+    .map_err(|error| error.to_string())?;
+    let map = result
+        .source_transform(1)
+        .ok_or("No affine map for mixed framing.")?;
+    let [[a, _, tx], [_, d, ty]] = map.matrix();
+    require(
+        (tx + 13.0).abs() < 0.3
+            && ty.abs() < 0.3
+            && (a - 1.0).abs() < f32::EPSILON
+            && (d - 1.0).abs() < f32::EPSILON
+            && result
+                .frame_review()
+                .frames
+                .get(1)
+                .is_some_and(|frame| frame.fallback_issue().is_none()),
+        &format!("Mixed framing lost the shared translation: {map:?}"),
+    )
+}
+
+/// Auto selects an informative anchor while retaining a flat first capture.
+/// # Errors
+/// Returns a bad source, fusion failure or an unsupported anchor selection.
+#[test]
+fn automatic_reference_uses_the_observable_bracket() -> Result<(), String> {
+    use pancake::job::RegistrationStatus;
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let flat = RgbImage::new(96, 72, vec![0.25; 96 * 72 * 3])?;
+    let images = [
+        textured(96, 72, 0)?,
+        textured(96, 72, 2)?,
+        textured(96, 72, 4)?,
+        textured(96, 72, 6)?,
+    ];
+    let [a, b, c, d] = &images;
+    let paths = create_sources(directory.path(), [&flat, a, b, c, d])?;
+    let settings = JobSettings {
+        alignment: "auto".parse()?,
+        device: DevicePreference::Cpu,
+        ..JobSettings::default()
+    };
+    let result = run(
+        JobConfig::new(&paths, None, settings)?,
+        &Options::default(),
+        |_| {},
+    )
+    .map_err(|error| error.to_string())?;
+    let report = result.frame_review();
+    let anchor = report
+        .frames
+        .iter()
+        .position(|frame| frame.status == RegistrationStatus::Reference)
+        .ok_or("Auto did not mark its reference.")?;
+    require(
+        anchor != 0 && result.source_count() == 5,
+        "Auto used the flat first frame or omitted it.",
+    )?;
+    require(
+        report
+            .frames
+            .first()
+            .is_some_and(|frame| frame.fallback_issue().is_some())
+            && result.source_transform(0) == Some(Affine::IDENTITY),
+        "Auto failed to keep the flat frame at original placement.",
+    )?;
+    let offset = |index: usize| [0.0_f32, 0.0, 2.0, 4.0, 6.0].get(index).copied();
+    for index in 1..report.frames.len() {
+        let expected = offset(index).ok_or("Missing input shift.")?
+            - offset(anchor).ok_or("Missing anchor shift.")?;
+        let [[_, _, tx], [_, _, ty]] = result
+            .source_transform(index)
+            .ok_or("Missing automatic affine transform.")?
+            .matrix();
+        require(
+            (tx - expected).abs() < 0.35 && ty.abs() < 0.35,
+            &format!(
+                "Auto frame {index} applied ({tx}, {ty}), expected ({expected}, 0) against {anchor}."
+            ),
+        )?;
+    }
+    Ok(())
+}
+
 /// Exercise real in-memory results, exposure and focus streams, auto and slabs.
 ///
 /// # Errors

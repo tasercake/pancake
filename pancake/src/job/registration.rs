@@ -1,12 +1,14 @@
 //! Bounded reference tracking while originals stream through one at a time.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::config::{AlignmentMode, AlignmentReference, JobSettings};
 use crate::image_io::{Original, RgbImage};
 use crate::registration::{
-    Affine, AlignmentIssue, Bounds, Coverage, Frame, Model, Resampling, ResidentRgb, Thumbnail,
-    Transform, fit_pair, fit_perspective, fit_region, frame_thumbnail, warp_with_sampling,
+    Affine, AlignmentIssue, Bounds, Coverage, FineDetail, Frame, Model, Resampling, ResidentRgb,
+    Thumbnail, Transform, fit_pair, fit_perspective, fit_region, fit_supported, frame_thumbnail,
+    warp_with_sampling,
 };
 
 use super::{
@@ -93,12 +95,14 @@ impl SourceMap {
 }
 
 /// Source that can serve as a verified reference for later frames.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Reference {
     /// Index in the original stack order.
     index: usize,
     /// Single compact source proxy in its unwarped coordinates.
-    thumbnail: Thumbnail,
+    thumbnail: Arc<Thumbnail>,
+    /// Native detail that can verify and refine a fit beyond the proxy lattice.
+    detail: Option<Arc<FineDetail>>,
     /// Applied coordinates from the anchor to this source.
     common: Transform,
     /// Whether the proxy's resize preserves the source aspect ratio.
@@ -168,6 +172,14 @@ pub(super) struct Alignment {
     anchor: usize,
     /// Latest verified reference.
     trusted: Option<Reference>,
+    /// Fixed anchor kept while nearby references advance.
+    fixed: Option<Reference>,
+    /// One additional nearby fit available to bridge a failed link.
+    nearby: Option<Reference>,
+    /// Select a verified reference from across the bracket and check cycles.
+    automatic: bool,
+    /// Prefer the simplest model supported by automatic fits.
+    choose_model: bool,
     /// Scale bound from shared user settings.
     max_scale_step: f32,
     /// User preference for denser subpixel scoring.
@@ -211,6 +223,15 @@ impl Alignment {
             AlignmentMode::Breathing => Some(Model::Breathing),
         };
         let reference = settings.alignment_reference;
+        let automatic = model.is_some()
+            && (reference == AlignmentReference::Auto
+                || (settings.alignment == AlignmentMode::Auto
+                    && reference == AlignmentReference::First));
+        let selected = if automatic {
+            select_anchor(device, frames, canvas, scale_factor, budget, control).await?
+        } else {
+            None
+        };
         let anchor = match (model, reference) {
             (Some(_), AlignmentReference::Middle) => frames.count / 2,
             (Some(_), AlignmentReference::Frame(frame)) if frame > 0 => {
@@ -221,10 +242,10 @@ impl Alignment {
                 }
                 index
             }
-            _ => 0,
+            _ => selected.as_ref().map_or(0, |reference| reference.index),
         };
-        let trusted = if anchor == 0 {
-            None
+        let trusted = if selected.is_some() || anchor == 0 {
+            selected
         } else {
             control
                 .checkpoint_at_async(
@@ -242,7 +263,8 @@ impl Alignment {
                 .ok()
                 .map(|(thumbnail, _)| Reference {
                     index: anchor,
-                    thumbnail,
+                    thumbnail: Arc::new(thumbnail),
+                    detail: native_detail(canvas, &image, settings.alignment_resampling),
                     common: Transform::IDENTITY,
                     same_aspect: matches_canvas_aspect(canvas, &image),
                 })
@@ -256,7 +278,11 @@ impl Alignment {
             canvas,
             reference,
             anchor,
+            fixed: trusted.clone(),
             trusted,
+            nearby: None,
+            automatic,
+            choose_model: settings.alignment == AlignmentMode::Auto,
             max_scale_step: settings.max_scale_step,
             max_precision: settings.max_precision,
             scale_factor,
@@ -496,10 +522,7 @@ impl Alignment {
             candidate.fallback(AlignmentIssue::ReferenceUnavailable);
             return Ok(candidate);
         };
-        if !reference.same_aspect || !matches_canvas_aspect(self.canvas, image) {
-            candidate.fallback(AlignmentIssue::DifferentFraming);
-            return Ok(candidate);
-        }
+        let same_aspect = matches_canvas_aspect(self.canvas, image);
         let Ok((source, resident)) = make_proxy(
             device,
             image,
@@ -514,14 +537,182 @@ impl Alignment {
             return Ok(candidate);
         };
         candidate.resident = resident;
-        control.checkpoint_async(Stage::Register).await?;
-        let fit = if let Some(region) = self.region {
+        let follow = self.automatic || self.reference == AlignmentReference::Previous;
+        let alternatives = [
+            Some(reference),
+            follow.then_some(self.fixed.as_ref()).flatten(),
+            follow.then_some(self.nearby.as_ref()).flatten(),
+        ];
+        let mut best: Option<(Transform, f32, usize)> = None;
+        let mut issue = AlignmentIssue::FitUnavailable;
+        let mut attempted = None;
+        for reference in alternatives.into_iter().flatten() {
+            if attempted == Some(reference.index) {
+                continue;
+            }
+            attempted = Some(reference.index);
+            control.checkpoint_async(Stage::Register).await?;
+            let members = (reference.thumbnail.as_ref(), &source);
+            let fit = self
+                .measure(
+                    device,
+                    model,
+                    members,
+                    index.abs_diff(reference.index),
+                    !reference.same_aspect || !same_aspect,
+                )
+                .await;
+            let (common, confidence) = match fit.and_then(|(map, score)| {
+                let map = if self.region.is_none() && self.sampling == Resampling::Cubic {
+                    reference
+                        .detail
+                        .as_ref()
+                        .and_then(|detail| detail.refine(frame(image).ok()?, self.canvas, map))
+                        .unwrap_or(map)
+                } else {
+                    map
+                };
+                map.compose(reference.common)
+                    .and_then(|map| map.validate_canvas(self.canvas))
+                    .map(|map| (map, score))
+                    .map_err(|_| AlignmentIssue::MotionLimit)
+            }) {
+                Ok(fit) => fit,
+                Err(reason) => {
+                    if reference.index
+                        == self
+                            .trusted
+                            .as_ref()
+                            .map_or(self.anchor, |frame| frame.index)
+                    {
+                        issue = reason;
+                    }
+                    continue;
+                }
+            };
+            if let Some((established, old_confidence, _)) = best {
+                if !maps_agree(self.canvas, established, common) {
+                    if (old_confidence - confidence).abs() < 0.25 {
+                        candidate.fallback(AlignmentIssue::ReferenceConflict);
+                        return Ok(candidate);
+                    }
+                    if confidence > old_confidence {
+                        best = Some((common, confidence, reference.index));
+                    }
+                } else if reference.index == self.anchor {
+                    best = Some((common, confidence, reference.index));
+                }
+                break;
+            }
+            best = Some((common, confidence, reference.index));
+            if !self.automatic || reference.index == self.anchor {
+                break;
+            }
+        }
+        let Some((common, confidence, used)) = best else {
+            candidate.fallback(issue);
+            return Ok(candidate);
+        };
+        candidate.common = common;
+        candidate.evidence.reference = Some(used);
+        if common != Transform::IDENTITY {
+            candidate.evidence.status = RegistrationStatus::Aligned;
+            candidate.evidence.confidence = confidence;
+        }
+        if follow {
+            candidate.next = Some(Reference {
+                index,
+                thumbnail: Arc::new(source),
+                detail: native_detail(self.canvas, image, self.sampling),
+                common,
+                same_aspect,
+            });
+        }
+        Ok(candidate)
+    }
+
+    /// Measure a pair on shared observations in one reference's coordinate system.
+    /// # Errors
+    /// Returns a classified reason why no reliable map could be retained.
+    async fn measure(
+        &self,
+        device: &cubecl::Device,
+        model: Model,
+        (reference, source): (&Thumbnail, &Thumbnail),
+        separation: usize,
+        mixed: bool,
+    ) -> Result<(Transform, f32), AlignmentIssue> {
+        let steps = u16::try_from(separation.max(1)).unwrap_or(u16::MAX);
+        let scale_limit = if self.sampling == Resampling::Bilinear {
+            self.max_scale_step
+        } else {
+            ((1.0 + self.max_scale_step).powf(f32::from(steps)) - 1.0).min(0.35)
+        };
+        if mixed {
+            if self.sampling == Resampling::Bilinear {
+                return Err(AlignmentIssue::DifferentFraming);
+            }
+            let mixed = fit_supported(reference, source, model, scale_limit)
+                .ok()
+                .flatten();
+            return mixed
+                .map(|fit| (fit.map, fit.confidence))
+                .ok_or(AlignmentIssue::DifferentFraming);
+        }
+        let triangle = if self.choose_model {
+            Some(
+                self.pair(device, reference, source, Model::Translation, scale_limit)
+                    .await,
+            )
+        } else {
+            None
+        };
+        let simplest = triangle.as_ref().is_some_and(|fit| {
+            fit.as_ref().is_ok_and(|fit| {
+                fit.issue.is_none() && (fit.estimate.stationary || fit.estimate.confidence >= 0.90)
+            })
+        });
+        let fit = if simplest {
+            triangle.ok_or(AlignmentIssue::FitUnavailable)?
+        } else {
+            self.pair(device, reference, source, model, scale_limit)
+                .await
+        };
+        let seed = fit
+            .as_ref()
+            .map_or(Affine::IDENTITY, |pair| pair.estimate.transform);
+        if self.perspective
+            && self.region.is_none()
+            && (!self.choose_model || !simplest)
+            && let Some(improved) = fit_perspective(reference, source, seed).ok().flatten()
+        {
+            return Ok((improved.map, improved.confidence));
+        }
+        let fit = fit.map_err(|_| AlignmentIssue::FitUnavailable)?;
+        if let Some(reason) = fit.issue {
+            return Err(reason);
+        }
+        Ok((fit.estimate.transform.into(), fit.estimate.confidence))
+    }
+
+    /// Fit on the selected review region or the full shared frame.
+    /// # Errors
+    /// Returns invalid geometry or a failed device operation.
+    async fn pair(
+        &self,
+        device: &cubecl::Device,
+        reference: &Thumbnail,
+        source: &Thumbnail,
+        model: Model,
+        scale_limit: f32,
+    ) -> Result<crate::registration::PairFit, String> {
+        if let Some(region) = self.region {
             fit_region(
                 device,
-                &reference.thumbnail,
-                &source,
+                reference,
+                source,
                 model,
-                self.max_scale_step,
+                scale_limit,
                 self.max_precision,
                 region,
             )
@@ -529,58 +720,14 @@ impl Alignment {
         } else {
             fit_pair(
                 device,
-                &reference.thumbnail,
-                &source,
+                reference,
+                source,
                 model,
-                self.max_scale_step,
+                scale_limit,
                 self.max_precision,
             )
             .await
-        };
-        let improved = if self.perspective && self.region.is_none() {
-            let seed = fit
-                .as_ref()
-                .map_or(Affine::IDENTITY, |pair| pair.estimate.transform);
-            fit_perspective(&reference.thumbnail, &source, seed)
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
-        let (map, confidence) = if let Some(improved) = improved {
-            (improved.map, improved.confidence)
-        } else {
-            let Ok(fit) = fit else {
-                candidate.fallback(AlignmentIssue::FitUnavailable);
-                return Ok(candidate);
-            };
-            if let Some(reason) = fit.issue {
-                candidate.fallback(reason);
-                return Ok(candidate);
-            }
-            (fit.estimate.transform.into(), fit.estimate.confidence)
-        };
-        let Ok(common) = map
-            .compose(reference.common)
-            .and_then(|common| common.validate_canvas(self.canvas))
-        else {
-            candidate.fallback(AlignmentIssue::MotionLimit);
-            return Ok(candidate);
-        };
-        candidate.common = common;
-        if map != Transform::IDENTITY {
-            candidate.evidence.status = RegistrationStatus::Aligned;
-            candidate.evidence.confidence = confidence;
         }
-        if self.reference == AlignmentReference::Previous {
-            candidate.next = Some(Reference {
-                index,
-                thumbnail: source,
-                common,
-                same_aspect: true,
-            });
-        }
-        Ok(candidate)
     }
 
     /// Record original placement and prepare the first-frame reference when needed.
@@ -597,6 +744,7 @@ impl Alignment {
     ) -> Candidate {
         let mut anchor = Candidate::original(RegistrationStatus::Reference);
         if self.anchor == 0
+            && self.fixed.is_none()
             && let Ok((thumbnail, resident)) = make_proxy(
                 device,
                 image,
@@ -609,7 +757,8 @@ impl Alignment {
         {
             anchor.next = Some(Reference {
                 index: self.anchor,
-                thumbnail,
+                thumbnail: Arc::new(thumbnail),
+                detail: native_detail(self.canvas, image, self.sampling),
                 common: Transform::IDENTITY,
                 same_aspect: true,
             });
@@ -684,7 +833,10 @@ impl Alignment {
             covered_pixels: None,
         });
         if let Some(reference) = candidate.next {
-            self.trusted = Some(reference);
+            if reference.index == self.anchor {
+                self.fixed = Some(reference.clone());
+            }
+            self.nearby = self.trusted.replace(reference);
         }
     }
 
@@ -694,9 +846,122 @@ impl Alignment {
     }
 }
 
+/// Choose a fixed anchor whose informative regions recur across the bracket.
+/// # Errors
+/// Returns a pause or cancellation failure. An unusable probe is skipped.
+#[expect(
+    clippy::future_not_send,
+    reason = "Reference selection uses the stack owner's source decoder and compute stream"
+)]
+async fn select_anchor(
+    device: &cubecl::Device,
+    frames: &mut Frames<impl AsyncFnMut(usize) -> Result<Original, String>>,
+    canvas: Bounds,
+    factor: u32,
+    budget: usize,
+    control: &JobControl,
+) -> Result<Option<Reference>, JobError> {
+    let mut probes = Vec::new();
+    let mut previous = None;
+    let mut retained = 0_usize;
+    for step in 0_usize..=4 {
+        let index = frames.count.saturating_sub(1).saturating_mul(step) / 4;
+        if previous == Some(index) {
+            continue;
+        }
+        previous = Some(index);
+        control
+            .checkpoint_at_async(
+                Stage::Register,
+                Some(Activity {
+                    frame: Some(index),
+                    slab: None,
+                }),
+            )
+            .await?;
+        let Ok(image) = (frames.load)(index).await.and_then(Original::into_rgb) else {
+            continue;
+        };
+        let Ok((thumbnail, _)) = make_proxy(
+            device,
+            &image,
+            canvas,
+            factor,
+            budget.saturating_sub(retained),
+            false,
+        )
+        .await
+        else {
+            continue;
+        };
+        let detail = thumbnail.shared_detail();
+        if detail.iter().copied().sum::<f32>() <= 0.001 {
+            continue;
+        }
+        retained = retained.saturating_add(thumbnail.retained_bytes());
+        probes.push((
+            Reference {
+                index,
+                thumbnail: Arc::new(thumbnail),
+                detail: native_detail(canvas, &image, Resampling::Cubic),
+                common: Transform::IDENTITY,
+                same_aspect: matches_canvas_aspect(canvas, &image),
+            },
+            detail,
+        ));
+    }
+    let rank = |cells: &[f32; 30]| {
+        probes
+            .iter()
+            .flat_map(|(_, detail)| cells.iter().zip(detail))
+            .map(|(&a, &b)| a.min(b))
+            .sum::<f32>()
+    };
+    Ok(probes
+        .iter()
+        .max_by(|a, b| {
+            rank(&a.1)
+                .total_cmp(&rank(&b.1))
+                .then_with(|| b.0.index.cmp(&a.0.index))
+        })
+        .map(|(reference, _)| reference.clone()))
+}
+
+/// Collect bounded native evidence only for the new fitting and sampling contract.
+fn native_detail(
+    canvas: Bounds,
+    image: &RgbImage,
+    sampling: Resampling,
+) -> Option<Arc<FineDetail>> {
+    if sampling == Resampling::Bilinear {
+        return None;
+    }
+    FineDetail::prepare(frame(image).ok()?, canvas).map(Arc::new)
+}
+
+/// Bound the displacement of two anchor-space paths across the whole image.
+fn maps_agree(canvas: Bounds, a: Transform, b: Transform) -> bool {
+    let [width, height] = [canvas.width(), canvas.height()]
+        .map(|axis| u16::try_from(axis.saturating_sub(1)).map_or_default(f32::from));
+    let tolerance = 0.001_f32.mul_add(width.max(height), 0.7);
+    [
+        [0.0, 0.0],
+        [width, 0.0],
+        [0.0, height],
+        [width, height],
+        [width * 0.5, height * 0.5],
+    ]
+    .into_iter()
+    .all(|[x, y]| {
+        a.point(x, y)
+            .zip(b.point(x, y))
+            .is_some_and(|([u, v], [r, s])| (u - r).hypot(v - s) <= tolerance)
+    })
+}
+
 /// The registration proxy preserves shape when both axes have the same scale.
 fn matches_canvas_aspect(canvas: Bounds, image: &RgbImage) -> bool {
-    image.width().saturating_mul(canvas.height()) == image.height().saturating_mul(canvas.width())
+    canvas.matches_aspect([image.width(), image.height()])
 }
 
 /// Create a thumbnail at the common reference scale, without retaining a full frame.

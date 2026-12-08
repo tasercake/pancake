@@ -38,10 +38,10 @@ impl Transform {
         let rows = [x, y, [p, q, w]].map(|row| row.map(|value| value / w));
         let [[a, b, tx], [c, d, ty], [p, q, _]] = rows.map(|row| row.map(f64::from));
         let det = a.mul_add(
-            d - ty * q,
-            (-b).mul_add(c - ty * p, tx * c.mul_add(q, -d * p)),
+            f64::mul_add(ty, -q, d),
+            (-b).mul_add(f64::mul_add(ty, -p, c), tx * c.mul_add(q, -d * p)),
         );
-        if !det.is_finite() || det.abs() <= 1e-10 {
+        if !det.is_finite() || det.abs() <= 1e-10_f64 {
             return Err("The perspective transform is singular.".into());
         }
         Ok(Self { rows })

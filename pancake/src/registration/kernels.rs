@@ -92,14 +92,54 @@ pub(crate) async fn warp_with_sampling(
 ) -> Result<Vec<f32>, String> {
     let expected = output.extent.samples()?;
     let tile = expected.min(WARP_TILE);
-    check_budget(frame.samples.len(), expected, tile, working_budget)?;
     let client = device.client();
-    let input = upload(&client, frame.samples);
     let transform = transform.validate_canvas(output)?;
+    // Full uploads remain useful for small images, including the legacy rule.
+    let upload_limit = usize::try_from(client.properties().memory.max_page_size)
+        .unwrap_or(usize::MAX)
+        .checked_div(size_of::<f32>())
+        .ok_or("Invalid device page size.")?;
+    if sampling == Resampling::Cubic
+        && (frame.samples.len() > upload_limit || frame.samples.len() > 16 * WARP_TILE)
+    {
+        return super::tiles::warp(
+            &client,
+            frame,
+            transform,
+            output,
+            working_budget,
+            upload_limit,
+        )
+        .await;
+    }
+    check_budget(frame.samples.len(), expected, tile, working_budget)?;
+    let input = upload(&client, frame.samples);
+    let region = Bounds::new(
+        0,
+        0,
+        usize::from(frame.extent.width),
+        usize::from(frame.extent.height),
+    )?;
+    render_piece(&client, input, region, transform, output, sampling).await
+}
+
+/// Sample one source subrectangle, using absolute destination pixel centers.
+/// # Errors
+/// Returns invalid geometry or a device readback failure.
+pub(super) async fn render_piece(
+    client: &Client,
+    input: TensorHandle,
+    source: Bounds,
+    transform: Transform,
+    output: Bounds,
+    sampling: Resampling,
+) -> Result<Vec<f32>, String> {
+    let expected = output.extent.samples()?;
+    let tile = expected.min(WARP_TILE);
     let [[a, b, tx], [c, d, ty], [p, q, w]] = transform.rows();
     let scales = filter_scales([[a, b], [c, d]]);
     let mapping = upload(
-        &client,
+        client,
         &[
             a,
             b,
@@ -114,30 +154,32 @@ pub(crate) async fn warp_with_sampling(
             f32::from(output.y),
             scales[0],
             scales[1],
+            f32::from(source.x),
+            f32::from(source.y),
         ],
     );
     let mut output_samples = Vec::with_capacity(expected);
     // A checked nonempty extent guarantees a positive tile size.
     for start in (0..expected).step_by(tile) {
         let count = expected.saturating_sub(start).min(tile);
-        let result = TensorHandle::empty(&client, [count], f32::cube_type());
-        let dimension = CubeDim::new(&client, count);
-        let cubes = cubecl::calculate_cube_count_elemwise(&client, count, dimension);
+        let result = TensorHandle::empty(client, [count], f32::cube_type());
+        let dimension = CubeDim::new(client, count);
+        let cubes = cubecl::calculate_cube_count_elemwise(client, count, dimension);
         warp_rgb::launch(
-            &client,
+            client,
             cubes,
             dimension,
             input.clone().into_arg(),
             mapping.clone().into_arg(),
             result.clone().into_arg(),
-            usize::from(frame.extent.width),
-            usize::from(frame.extent.height),
+            source.width(),
+            source.height(),
             output.width(),
             start,
             sampling == Resampling::Bilinear,
             transform.perspective_rows().is_some(),
         );
-        output_samples.extend(read(&client, result, count).await?);
+        output_samples.extend(read(client, result, count).await?);
     }
     let _frame = Frame::new(output.width(), output.height(), &output_samples)?;
     Ok(output_samples)
@@ -334,8 +376,8 @@ impl Pair {
     /// # Errors
     ///
     /// Returns an error for failed FFT readback or a malformed correlation surface.
-    pub(super) async fn spectral_seed(&self) -> Result<Option<[f32; 2]>, String> {
-        super::spectral::phase_peak(&self.client, &self.reference, &self.source, self.extent).await
+    pub(super) async fn spectral_seeds(&self) -> Result<Vec<[f32; 2]>, String> {
+        super::spectral::phase_peaks(&self.client, &self.reference, &self.source, self.extent).await
     }
 
     /// Evaluate correlation for a small batch of candidate maps.
@@ -566,6 +608,8 @@ fn warp_rgb(
         scale_x = (a * a + b * b + cross).sqrt().max(1.0_f32);
         scale_y = (c * c + d * d + cross).sqrt().max(1.0_f32);
     }
+    sx -= map[13];
+    sy -= map[14];
     let channel = channel_index % 3;
     if legacy {
         output[ABSOLUTE_POS] = bilinear(input, sx, sy, width, height, channel, 3);

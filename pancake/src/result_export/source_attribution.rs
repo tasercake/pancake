@@ -185,7 +185,8 @@ mod tests {
     use std::borrow::Cow;
     use std::io::Cursor;
 
-    use super::{Affine, Attribution, Bounds};
+    use super::{Attribution, Bounds, Transform};
+    use crate::registration::Affine;
 
     /// Cropping skips the surrounding records and preserves the exact stored bits.
     /// # Errors

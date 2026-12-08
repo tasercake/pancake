@@ -1,7 +1,11 @@
 //! Recover perspective from spatially distributed, independently matched patches.
 
-use super::{Affine, Thumbnail};
+use super::{Affine, Model, Thumbnail};
 use crate::registration::{Bounds, Transform};
+
+mod native;
+
+pub(crate) use native::FineDetail;
 
 /// The reported map and its held-out error.
 #[derive(Clone, Copy, Debug)]
@@ -26,6 +30,7 @@ struct Match {
 }
 
 /// Coordinates and samples for a single matching window.
+#[derive(Debug)]
 struct Template {
     /// Offsets of the moving samples relative to each candidate center.
     offsets: [[f32; 2]; 25],
@@ -69,7 +74,7 @@ pub(crate) fn fit(
     let down = Affine::IDENTITY.rescale_source(full, small)?;
     let up = Affine::IDENTITY.rescale_source(small, full)?;
     let proxy_seed = down.compose(seed)?.compose(up)?;
-    let matches = collect(reference, source, proxy_seed, [width, height], center, span);
+    let matches = collect(reference, source, proxy_seed, center, span);
     let Some((rows, confidence)) = consensus(&matches, span) else {
         return Ok(None);
     };
@@ -82,16 +87,146 @@ pub(crate) fn fit(
     Ok(Some(PerspectiveFit { map, confidence }))
 }
 
+/// Fit a chosen model on independently observed portions of mixed framing.
+/// # Errors
+/// Returns invalid normalized coordinates or a singular map.
+pub(crate) fn fit_supported(
+    reference: &Thumbnail,
+    source: &Thumbnail,
+    model: Model,
+    limit: f32,
+) -> Result<Option<PerspectiveFit>, String> {
+    let w = f32::from(reference.extent.width);
+    let h = f32::from(reference.extent.height);
+    let side = w.max(h) * 0.5;
+    let center = [0.5_f32.mul_add(w, -0.5), 0.5_f32.mul_add(h, -0.5)];
+    let span = f64::from(side);
+    let matches = collect(reference, source, Affine::IDENTITY, center, span);
+    let training = matches
+        .iter()
+        .copied()
+        .filter(|m| !m.held_out)
+        .collect::<Vec<_>>();
+    let held_out = matches
+        .iter()
+        .copied()
+        .filter(|m| m.held_out)
+        .collect::<Vec<_>>();
+    if training.len() < 6 || held_out.len() < 3 || quadrants(&training) < 3 {
+        return Ok(None);
+    }
+    let Some(initial) = fit_family(&training, model, limit) else {
+        return Ok(None);
+    };
+    let accepted = training
+        .into_iter()
+        .filter(|&m| residual(initial, m) * span <= 1.45_f64)
+        .collect::<Vec<_>>();
+    if accepted.len() < 6 || quadrants(&accepted) < 3 {
+        return Ok(None);
+    }
+    let Some(parameters) = fit_family(&accepted, model, limit) else {
+        return Ok(None);
+    };
+    let mut verification = held_out
+        .iter()
+        .map(|&m| residual(parameters, m) * span)
+        .collect::<Vec<_>>();
+    verification.sort_unstable_by(f64::total_cmp);
+    let Some(&median) = verification.get(verification.len() / 2) else {
+        return Ok(None);
+    };
+    if median > 0.85_f64
+        || verification
+            .iter()
+            .filter(|&&error| error < 1.5_f64)
+            .count()
+            .saturating_mul(3)
+            < verification.len().saturating_mul(2)
+    {
+        return Ok(None);
+    }
+    let [a, b, dx, c, d, dy, ..] = parameters.map(finite_float);
+    let coords = Affine::from_matrix([[side, 0.0, center[0]], [0.0, side, center[1]]])?;
+    let raw = Affine::from_matrix([[a, b, dx], [c, d, dy]])?;
+    let proxy_map = coords.compose(raw)?.compose(coords.inverse()?)?;
+    let lifted = super::change_extent(proxy_map, reference.extent, reference.canvas)?;
+    let coordinates = super::Coordinates::new(reference.canvas);
+    let affine = coordinates.convert(model, coordinates.parameters(model, lifted))?;
+    Ok(Some(PerspectiveFit {
+        map: affine.into(),
+        confidence: finite_float(f64::mul_add(median, -0.5, 1.0)),
+    }))
+}
+
+/// Fit a centered rotation and scale, with specialized degrees of freedom for each model.
+fn fit_family(matches: &[Match], model: Model, limit: f32) -> Option<[f64; 8]> {
+    if model == Model::Affine {
+        return solve(matches.iter().copied(), 6);
+    }
+    let mut total = 0.0_f64;
+    let mut centers = [0.0_f64; 4];
+    for m in matches {
+        total += m.agreement;
+        for (sum, value) in centers.iter_mut().zip(m.fixed.into_iter().chain(m.moving)) {
+            *sum = value.mul_add(m.agreement, *sum);
+        }
+    }
+    let [x0, y0, u0, v0] = centers.map(|sum| sum / total);
+    let mut real = 0.0_f64;
+    let mut imag = 0.0_f64;
+    let mut spread = 0.0_f64;
+    for m in matches {
+        let [x, y] = m.fixed;
+        let [u, v] = m.moving;
+        let (x, y, u, v) = (x - x0, y - y0, u - u0, v - v0);
+        real = f64::mul_add(m.agreement, x.mul_add(u, y * v), real);
+        imag = f64::mul_add(m.agreement, x.mul_add(v, -y * u), imag);
+        spread = f64::mul_add(m.agreement, x.mul_add(x, y * y), spread);
+    }
+    let [a, b] = match model {
+        Model::Translation => [1.0_f64, 0.0_f64],
+        Model::Euclidean => {
+            let angle = imag.atan2(real);
+            [angle.cos(), angle.sin()]
+        }
+        Model::Similarity => [real / spread, imag / spread],
+        Model::Breathing => {
+            let bound = f64::from(limit);
+            [(real / spread).clamp(1.0 - bound, 1.0 + bound), 0.0_f64]
+        }
+        Model::Affine => return None,
+    };
+    let fit = [
+        a,
+        -b,
+        (-a).mul_add(x0, b.mul_add(y0, u0)),
+        b,
+        a,
+        (-b).mul_add(x0, (-a).mul_add(y0, v0)),
+        0.0_f64,
+        0.0_f64,
+    ];
+    fit.into_iter().all(f64::is_finite).then_some(fit)
+}
+
 /// One match per grid cell. Reject flat patches and ambiguous reverse matches.
 fn collect(
     reference: &Thumbnail,
     source: &Thumbnail,
     seed: Affine,
-    [width, height]: [f32; 2],
     center: [f32; 2],
     span: f64,
 ) -> Vec<Match> {
     let mut matches = Vec::new();
+    let [x, y, right, bottom] = reference.valid();
+    let [u, v, source_right, source_bottom] = source.valid();
+    let [left, top] = [x.max(u), y.max(v)];
+    let width = right.min(source_right) - left;
+    let height = bottom.min(source_bottom) - top;
+    if width < 12.0 || height < 12.0 {
+        return matches;
+    }
     let reverse = seed.inverse().unwrap_or(Affine::IDENTITY);
     let (radius, stride) = if seed == Affine::IDENTITY {
         (24, 3)
@@ -107,8 +242,8 @@ fn collect(
     for row in 0_u16..6 {
         for column in 0_u16..7 {
             let center = [
-                ((f32::from(column) + 0.5) * width / 7.0).round(),
-                ((f32::from(row) + 0.5) * height / 6.0).round(),
+                (left + (f32::from(column) + 0.5) * width / 7.0).round(),
+                (top + (f32::from(row) + 0.5) * height / 6.0).round(),
             ];
             let Some((fixed, template)) =
                 choose_patch(reference, seed, center, [width / 32.0, height / 32.0])
@@ -174,16 +309,21 @@ fn choose_patch(
 impl Template {
     /// Read a measured patch and carry the coarse map's orientation into correlation.
     fn new(image: &Thumbnail, map: Affine, [x, y]: [f32; 2]) -> Option<Self> {
+        Self::read(&|x, y| image.sample(x, y), map, [x, y])
+    }
+
+    /// Read a template from a proxy or a bounded native window.
+    fn read(
+        sample: &impl Fn(f32, f32) -> Option<f32>,
+        map: Affine,
+        [x, y]: [f32; 2],
+    ) -> Option<Self> {
         let [u, v] = map.point(x, y);
         let mut offsets = [[0.0; 2]; 25];
         let mut samples = [0.0; 25];
-        for ((dx, dy), (offset, value)) in (-2_i16..=2)
-            .flat_map(|row| {
-                (-2_i16..=2).map(move |col| (f32::from(col) * 2.0, f32::from(row) * 2.0))
-            })
-            .zip(offsets.iter_mut().zip(&mut samples))
+        for ([dx, dy], (offset, value)) in patch_offsets().zip(offsets.iter_mut().zip(&mut samples))
         {
-            *value = image.sample(x + dx, y + dy)?;
+            *value = sample(x + dx, y + dy)?;
             let [sx, sy] = map.point(x + dx, y + dy);
             *offset = [sx - u, sy - v];
         }
@@ -202,12 +342,12 @@ impl Template {
     }
 
     /// Normalize gain and bias separately per patch before comparing evidence.
-    fn score(&self, image: &Thumbnail, x: f32, y: f32) -> Option<f32> {
+    fn score(&self, sample: &impl Fn(f32, f32) -> Option<f32>, x: f32, y: f32) -> Option<f32> {
         let mut sum = 0.0_f32;
         let mut squares = 0.0_f32;
         let mut shared = 0.0_f32;
         for ([dx, dy], fixed) in self.offsets.into_iter().zip(self.samples) {
-            let value = image.sample(x + dx, y + dy)?;
+            let value = sample(x + dx, y + dy)?;
             sum += value;
             squares = value.mul_add(value, squares);
             shared = value.mul_add(fixed, shared);
@@ -217,10 +357,22 @@ impl Template {
     }
 }
 
+/// Lattice of the 25 measured positions within each matching window.
+fn patch_offsets() -> impl Iterator<Item = [f32; 2]> {
+    (-2_i16..=2).flat_map(|row| {
+        (-2_i16..=2).map(move |column| [f32::from(column) * 2.0, f32::from(row) * 2.0])
+    })
+}
+
 /// A structure tensor on the local sample grid rejects unoriented lines.
 fn texture(samples: &[f32; 25]) -> [f32; 3] {
     let mut tensor = [0.0; 3];
-    for (stripe, next) in samples.chunks_exact(5).zip(samples.chunks_exact(5).skip(1)) {
+    for (stripe, next) in samples
+        .as_chunks::<5>()
+        .0
+        .iter()
+        .zip(samples.as_chunks::<5>().0.iter().skip(1))
+    {
         for ((&a, &b), &c) in stripe.iter().zip(stripe.iter().skip(1)).zip(next) {
             let (dx, dy) = (b - a, c - a);
             let [xx, xy, yy] = tensor;
@@ -233,6 +385,15 @@ fn texture(samples: &[f32; 25]) -> [f32; 3] {
 impl Search {
     /// Search distinct basins, then refine the winning basin to a sixteenth of a pixel.
     fn locate(&self, image: &Thumbnail, template: &Template) -> Option<([f32; 2], f32)> {
+        self.sample_best(&|x, y| image.sample(x, y), template)
+    }
+
+    /// Locate a measured patch on either sampling lattice.
+    fn sample_best(
+        &self,
+        sample: &impl Fn(f32, f32) -> Option<f32>,
+        template: &Template,
+    ) -> Option<([f32; 2], f32)> {
         let [x, y] = self.guess;
         let offsets = (-self.radius..=self.radius).step_by(usize::from(self.stride));
         let trials = offsets.clone().flat_map(|dy| {
@@ -240,21 +401,21 @@ impl Search {
                 .clone()
                 .map(move |dx| [x + f32::from(dx), y + f32::from(dy)])
         });
-        let mut best = ([x, y], template.score(image, x, y).unwrap_or(-1.0));
+        let mut best = ([x, y], template.score(sample, x, y).unwrap_or(-1.0));
         let mut scores = Vec::new();
         for at in trials {
-            if let Some(score) = template.score(image, at[0], at[1]) {
+            if let Some(score) = template.score(sample, at[0], at[1]) {
                 scores.push((at, score));
                 if score > best.1 {
                     best = (at, score);
                 }
             }
         }
-        for step in [1.5_f32, 0.75, 0.375, 0.1875, 0.09375, 0.046875] {
+        for step in [1.5_f32, 0.75, 0.375, 0.1875, 0.093_75, 0.046_875] {
             let [x, y] = best.0;
             for dy in [-step, 0.0, step] {
                 for dx in [-step, 0.0, step] {
-                    if let Some(score) = template.score(image, x + dx, y + dy)
+                    if let Some(score) = template.score(sample, x + dx, y + dy)
                         && score > best.1
                     {
                         best = ([x + dx, y + dy], score);
@@ -286,12 +447,12 @@ fn consensus(matches: &[Match], span: f64) -> Option<([[f32; 3]; 3], f32)> {
     }
     let mut rng = 94587_u32;
     let mut best = Vec::new();
-    let tolerance = 1.45 / span;
-    for _ in 0..128 {
+    let tolerance = 1.45_f64 / span;
+    for _ in 0_i32..128_i32 {
         let mut chosen = std::collections::BTreeSet::new();
-        for _ in 0..12 {
+        for _ in 0_i32..12_i32 {
             rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            let _inserted = chosen.insert(usize::try_from(rng >> 8).ok()? % training.len());
+            let _inserted = chosen.insert(usize::try_from(rng >> 8_i32).ok()? % training.len());
             if chosen.len() == 4 {
                 break;
             }
@@ -326,20 +487,23 @@ fn consensus(matches: &[Match], span: f64) -> Option<([[f32; 3]; 3], f32)> {
         .iter()
         .map(|&m| (residual(projective, m) * span, residual(affine, m) * span))
         .collect::<Vec<_>>();
-    let agreeing = held_out.iter().filter(|(error, _)| *error < 1.2).count();
+    let agreeing = held_out
+        .iter()
+        .filter(|(error, _)| *error < 1.2_f64)
+        .count();
     held_out.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     let median = held_out.get(held_out.len() / 2)?.0;
     held_out.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
     let simpler = held_out.get(held_out.len() / 2)?.1;
     if agreeing.saturating_mul(3) < validation.len().saturating_mul(2)
-        || median > 0.75
-        || simpler - median < 0.18
-        || median > simpler * 0.65
+        || median > 0.75_f64
+        || simpler - median < 0.18_f64
+        || median > simpler * 0.65_f64
     {
         return None;
     }
     let [a, b, c, d, e, f, p, q] = projective;
-    let rows = [[a, b, c], [d, e, f], [p, q, 1.0]];
+    let rows = [[a, b, c], [d, e, f], [p, q, 1.0_f64]];
     Some((
         rows.map(|row| row.map(finite_float)),
         finite_float((1.0 - median / 2.0).clamp(0.0, 1.0)),
@@ -352,7 +516,7 @@ fn quadrants(matches: &[Match]) -> u32 {
         .iter()
         .fold(0_u8, |mask, m| {
             let [x, y] = m.fixed;
-            let quadrant = u8::from(x >= 0.0) + 2 * u8::from(y >= 0.0);
+            let quadrant = u8::from(x >= 0.0_f64) + 2 * u8::from(y >= 0.0_f64);
             mask | (1_u8 << quadrant)
         })
         .count_ones()
@@ -363,7 +527,7 @@ fn residual([a, b, c, d, e, f, p, q]: [f64; 8], m: Match) -> f64 {
     let [x, y] = m.fixed;
     let [u, v] = m.moving;
     let w = p.mul_add(x, q.mul_add(y, 1.0));
-    if w <= 0.1 {
+    if w <= 0.1_f64 {
         return f64::INFINITY;
     }
     (a.mul_add(x, b.mul_add(y, c)) / w - u).hypot(d.mul_add(x, e.mul_add(y, f)) / w - v)
@@ -376,8 +540,8 @@ fn solve(matches: impl Iterator<Item = Match>, terms: usize) -> Option<[f64; 8]>
         let [x, y] = m.fixed;
         let [u, v] = m.moving;
         let rows = [
-            [x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y, u],
-            [0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y, v],
+            [x, y, 1.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, -u * x, -u * y, u],
+            [0.0_f64, 0.0_f64, 0.0_f64, x, y, 1.0_f64, -v * x, -v * y, v],
         ];
         for row in rows {
             for (line, value) in matrix.iter_mut().zip(row).take(terms) {
@@ -393,7 +557,7 @@ fn solve(matches: impl Iterator<Item = Match>, terms: usize) -> Option<[f64; 8]>
             value(a).total_cmp(&value(b))
         })?;
         let scale = entry(&matrix, pivot, column)?;
-        if scale.abs() < 1e-8 {
+        if scale.abs() < 1e-8_f64 {
             return None;
         }
         matrix.swap(column, pivot);
@@ -411,7 +575,7 @@ fn solve(matches: impl Iterator<Item = Match>, terms: usize) -> Option<[f64; 8]>
             }
         }
     }
-    let mut result = [0.0; 8];
+    let mut result = [0.0_f64; 8];
     for (value, row) in result.iter_mut().zip(matrix).take(terms) {
         let target = row.last()?;
         if !target.is_finite() {
@@ -436,6 +600,6 @@ fn entry(matrix: &[[f64; 9]; 8], row: usize, col: usize) -> Option<f64> {
     clippy::cast_possible_truncation,
     reason = "applied transforms use checked f32 coordinates"
 )]
-fn finite_float(value: f64) -> f32 {
+const fn finite_float(value: f64) -> f32 {
     value as f32
 }

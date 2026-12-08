@@ -9,7 +9,7 @@ use js_sys::{Function, Promise, Reflect, Uint8Array};
 
 use pancake::config::{AlignmentMode, BitDepth, JobSettings, Method};
 use pancake::image_io::{ExportFormat, MAX_ENCODED_BYTES, RgbImage, decode_bytes};
-use pancake::registration::Affine;
+use pancake::registration::{Affine, Sampling};
 use pancake::retouch::delivery::{self, Artifact};
 use pancake::retouch::{
     CaptureCatalog, DONOR_RESIDENT_LIMIT, Document, Editor, Encoding, Input, MAX_PROJECT_BYTES,
@@ -303,7 +303,7 @@ impl BrowserRetouch {
         }
         let map = result
             .result
-            .source_transform(index)
+            .source_sampling(index)
             .ok_or_else(|| js_error("Original registration is unavailable."))?;
         let bytes =
             file_bytes(&file, usize::try_from(MAX_ENCODED_BYTES).map_err(js_error)?).await?;
@@ -330,7 +330,7 @@ impl BrowserRetouch {
             )
             .await
             .map_err(js_error)?;
-            (resized, Affine::IDENTITY)
+            (resized, Affine::IDENTITY.into())
         } else {
             (image, map)
         };
@@ -419,15 +419,16 @@ impl BrowserRetouch {
             .into_iter()
             .enumerate()
             .map(|(index, (name, fingerprint))| {
-                let transform = result
+                let sample = result
                     .result
-                    .source_transform(index)
-                    .ok_or_else(|| js_error("Original registration is unavailable."))?
-                    .matrix();
+                    .source_sampling(index)
+                    .ok_or_else(|| js_error("Original registration is unavailable."))?;
                 Ok::<OriginalCapture, JsValue>(OriginalCapture {
                     name,
                     fingerprint,
-                    transform,
+                    transform: sample.transform.linear_rows(),
+                    projective_transform: sample.transform.perspective_rows(),
+                    sampling: sample.filter,
                     embedded: self.frames.get(&index).copied(),
                 })
             })
@@ -502,20 +503,18 @@ impl BrowserRetouch {
         }
         let image = decode_bytes(&capture.name, bytes).map_err(js_error)?;
         let canvas = catalog.canvas_bounds().map_err(js_error)?;
-        let (image, transform) = if catalog.resize_unregistered
-            && [image.width(), image.height()] != [canvas.width(), canvas.height()]
+        let (image, transform) = if catalog
+            .resizes_original(capture, [image.width(), image.height()])
+            .map_err(js_error)?
         {
             (
                 resize_original(runtime.runtime.device(), image, canvas, MAX_PROJECT_BYTES)
                     .await
                     .map_err(js_error)?,
-                Affine::IDENTITY,
+                Affine::IDENTITY.into(),
             )
         } else {
-            (
-                image,
-                Affine::from_matrix(capture.transform).map_err(js_error)?,
-            )
+            (image, capture.source_sampling().map_err(js_error)?)
         };
         let donor = self
             .admit(&capture.name, Arc::new(image), transform, storage)
@@ -669,7 +668,7 @@ impl BrowserRetouch {
         &mut self,
         name: &str,
         image: Arc<RgbImage>,
-        map: Affine,
+        map: Sampling,
         storage: Option<Function>,
     ) -> Result<usize, JsValue> {
         let encoding = Encoding::for_image(&image);

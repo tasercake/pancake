@@ -228,6 +228,12 @@ pub struct Bounds {
 }
 
 impl Bounds {
+    /// Whether stretching this source to the bounding rectangle preserves its shape.
+    #[must_use]
+    pub fn matches_aspect(self, [width, height]: [usize; 2]) -> bool {
+        width.saturating_mul(self.height()) == height.saturating_mul(self.width())
+    }
+
     /// Left, top, right, and bottom pixel centers in the untrimmed canvas.
     pub(super) fn corners(self) -> [f32; 4] {
         [

@@ -6,6 +6,7 @@ mod kernels;
 mod overlap;
 mod resample;
 mod spectral;
+mod tiles;
 mod transform;
 
 use std::marker::PhantomData;
@@ -22,14 +23,15 @@ pub use estimate::{
     AlignmentIssue, Estimate, Model, PairFit, Thumbnail, estimate_pair, fit_pair, thumbnail,
     thumbnail_with_scale,
 };
-pub(crate) use estimate::{fit_perspective, fit_region};
+pub(crate) use estimate::{FineDetail, fit_perspective, fit_region, fit_supported};
 pub use geometry::{Affine, Bounds, Frame, symmetric_crop};
 pub use kernels::warp;
 pub use kernels::warp_async;
 pub(crate) use kernels::warp_with_sampling;
 pub use overlap::overlap_crop;
 pub(crate) use overlap::{Coverage, mapped_crop};
-pub use resample::Resampling;
+pub(crate) use resample::sample_cubic;
+pub use resample::{Resampling, Sampling};
 pub use transform::Transform;
 
 /// Immutable packed RGB retained by the owner of the current registration frame.
@@ -99,5 +101,15 @@ pub(crate) async fn frame_thumbnail(
         .checked_div(scale_factor)
         .ok_or("alignment scale factor must be positive")?;
     let side = requested.clamp(u32::from(THUMBNAIL_LIMIT), 768);
+    let bounds = Bounds::new(0, 0, width, height)?;
+    if !bounds.matches_aspect([
+        usize::from(frame.extent.width),
+        usize::from(frame.extent.height),
+    ]) {
+        return Ok((
+            estimate::prepare_placed(device, frame, canvas, side, budget).await?,
+            None,
+        ));
+    }
     estimate::prepare_thumbnail(device, frame, canvas, side, budget, retain_input).await
 }

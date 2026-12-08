@@ -173,12 +173,14 @@ pub fn stack_project(stack: &pancake::job::StackResult) -> Result<Editor, String
             let name = path
                 .file_name()
                 .ok_or("Original capture has no filename.")?;
-            let transform = stack
-                .source_transform(index)
+            let sample = stack
+                .source_sampling(index)
                 .ok_or("Original registration is unavailable.")?;
             Ok::<_, String>(pancake::retouch::OriginalCapture {
                 name: name.to_string_lossy().into_owned(),
-                transform: transform.matrix(),
+                transform: sample.transform.linear_rows(),
+                projective_transform: sample.transform.perspective_rows(),
+                sampling: sample.filter,
                 fingerprint: pancake::retouch::fingerprint_file(path).ok(),
                 embedded: None,
             })

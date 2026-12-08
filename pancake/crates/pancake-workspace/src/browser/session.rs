@@ -9,7 +9,7 @@ use std::rc::Rc;
 use js_sys::Function;
 use pancake::config::order_sources;
 use pancake::job::SourcePixel;
-use pancake::registration::Affine;
+use pancake::registration::Transform;
 use pancake_ui::{Accent, confirmation, neighboring_sources};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -72,6 +72,9 @@ struct InspectedPixel {
     weight: f32,
     /// Registration from the stack canvas into the original raster.
     transform: [[f32; 3]; 2],
+    /// Denominator when alignment applied perspective.
+    #[serde(default)]
+    projective_transform: Option<[[f32; 3]; 3]>,
 }
 
 /// An action that would clear the current workspace.
@@ -391,6 +394,9 @@ impl Session {
         ("compare-result-alignment", |s, w, args| {
             s.jobs
                 .compare_result(w, &s.host, &s.sources, ordinal(args.first())?)
+        }),
+        ("retry-result-alignment", |s, w, _| {
+            s.jobs.retry_result(w, &s.host, &s.sources)
         }),
         ("edit-source-order", Self::edit_source_order),
         ("pause", |s, _, _| s.jobs.control(&s.host, "pause")),
@@ -1303,6 +1309,7 @@ impl Session {
             position,
             weight,
             transform,
+            projective_transform,
         }) = sample
         else {
             return self.clear_inspection(window);
@@ -1320,7 +1327,7 @@ impl Session {
                 position,
                 weight,
             },
-            Affine::from_matrix(transform)?,
+            Transform::restore(transform, projective_transform)?,
         )? {
             self.inspect_file = Some(file);
             self.preview(window, Target::Inspect(file), file)?;

@@ -90,6 +90,8 @@ pub enum AlignmentReference {
     Middle,
     /// Register against the previous frame and compose the results.
     Previous,
+    /// Choose a fixed reference with shared detail in the bracket.
+    Auto,
     /// Fixed one-based frame number in the submitted bracket.
     Frame(u32),
 }
@@ -137,7 +139,7 @@ impl FromStr for AlignmentReference {
                     .filter(|frame| *frame > 0)
                     .map(Self::Frame)
             })
-            .ok_or("expected first, middle, previous, or a one-based frame number")
+            .ok_or("expected first, middle, previous, auto, or a one-based frame number")
     }
 }
 

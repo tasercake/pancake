@@ -226,12 +226,12 @@ struct Span {
 impl Span {
     /// Intersect a positive half-plane evaluated along the current output row.
     fn lower(&mut self, slope: f64, offset: f64) {
-        if slope > 0.0 {
+        if slope > 0.0_f64 {
             self.low = self.low.max(-offset / slope);
-        } else if slope < 0.0 {
+        } else if slope < 0.0_f64 {
             self.high = self.high.min(-offset / slope);
-        } else if offset < 0.0 {
-            self.high = -1.0;
+        } else if offset < 0.0_f64 {
+            self.high = -1.0_f64;
         }
     }
 

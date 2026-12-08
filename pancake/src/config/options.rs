@@ -49,10 +49,11 @@ impl AlignmentMode {
 
 impl AlignmentReference {
     /// Available registration anchors.
-    pub const CHOICES: [Choice<Self>; 3] = [
+    pub const CHOICES: [Choice<Self>; 4] = [
         choice("first", "First", Self::First),
         choice("middle", "Middle", Self::Middle),
         choice("previous", "Previous", Self::Previous),
+        choice("auto", "Auto", Self::Auto),
     ];
 }
 
