@@ -331,9 +331,6 @@ impl Jobs {
                 embedded_profile,
                 review,
             } if self.is_active(id) => {
-                if let Some((review, generation)) = review.as_ref().zip(self.active.as_ref()) {
-                    view::frame_review(window, review, &generation.indices)?;
-                }
                 let outcome = Picture::decode(bytes, sample);
                 match outcome {
                     Ok(picture) => {
@@ -452,6 +449,9 @@ impl Jobs {
         let Some(generation) = self.active.take() else {
             return Ok(());
         };
+        if let Some(review) = &review {
+            view::frame_review(window, review, &generation.indices)?;
+        }
         view::settle(window)?;
         let index = self.results.len();
         self.results.push(Retained {
