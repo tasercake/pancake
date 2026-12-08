@@ -18,25 +18,29 @@ Use **+** beside the project tabs to start another stack in the same window.
 Each tab has one bracket, its own settings, and its own results. Use **×**
 on a tab to close that project.
 
-**File → Import bracket folders…** opens several projects in one step. Pick a
-parent folder with one subfolder per focus sweep. Pancake groups images by
-the folder containing them and creates a tab for each folder with at least
-two images. The [CLI's project import](cli.md#work-with-stack-projects-and-queues)
-uses the same grouping.
+Choose **File → Import bracket folders…** and pick a parent folder with one
+subfolder per focus sweep. The **Batch** inspector opens with the imported
+stacks selected and explains which folders were skipped. Uncheck any stacks
+you want to leave out. To use existing tabs, open **Batch → Choose projects…**.
 
-Click **Add to queue** for the current bracket or **Queue open brackets** in the
-queue. **Run queue** processes them in order. The queue shows when a stack is
-ready to review or gives the error next to the bracket. Use **Retry** after
-fixing a failed job. **Pause after this stack** finishes the current render and
-keeps the remaining entries waiting. An interrupted stack returns to **Waiting**
-on reopening. Select **Run queue** to resume.
+Click **Stack 3 projects** (or the count shown) to start, or **Save for later**
+to stage the selection. Batch processes one bracket at a time while you can
+look at another project. **Pause after current** finishes the active stack.
+Click **Resume batch** to continue. If you close Pancake during a stack, its
+row shows that it was interrupted and it starts again on resume.
+
+**View result** opens that job’s exact render, including when its project tab
+was closed. Use Retouch or Export from there. Each failed row explains the
+problem. Use **Relink originals…** for missing photos, then **Retry** to put
+the stack back in the batch. Click **Resume batch** when it is paused.
+[CLI batch commands](cli.md#work-with-stack-projects-and-queues)
 
 **File → Save stack project…** saves the editable bracket, including processing
 order, excluded frames, settings, and named render recipes with their measured
 registration. Open it with **File → Open project…**. Use **Saved renders** to
 open a local render or rerun its recipe. Use **Relink stack sources…** when the
 originals have moved. Confirm the folder containing the same original filenames.
-The browser stores the queue and its imported files on the current origin.
+The browser stores the batch and its imported files on the current origin.
 
 Finished images are cached losslessly on this device and loaded at capture
 resolution for review and export. A stack recipe can move to another device

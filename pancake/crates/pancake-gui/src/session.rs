@@ -12,7 +12,6 @@ use pancake::job::{
     Generation, JobError, JobSnapshot, JobState, Options, StackResult, StackWorker,
 };
 use pancake::preview::viewport_size;
-use pancake::project::Phase;
 use pancake::result_view::Wiggle;
 use pancake_ui::confirmation;
 use pancake_workspace::live::{Frame, LiveView, Navigation, PreviousView};
@@ -148,6 +147,8 @@ enum FileRequest {
     SaveProject,
     /// Relink sources from a confirmed folder.
     RelinkProject,
+    /// Replace missing originals in one frozen batch submission.
+    RelinkBatch(u32),
     /// Set the destination of the current export sheet.
     ExportFolder,
     /// Restore the processing settings saved beside the current originals.
@@ -358,6 +359,9 @@ impl Session {
             return Ok(());
         };
         let snapshot = update.snapshot;
+        if projects::is_background(self, snapshot.generation) {
+            return projects::update_batch(self, window, update);
+        }
         if self.generation != Some(snapshot.generation) {
             return Ok(());
         }
@@ -376,7 +380,7 @@ impl Session {
         if snapshot.state == JobState::Idle {
             self.settle(window)?;
             self.restore_live_view(window)?;
-            let _returned = projects::settle(self, window, Phase::Waiting)?;
+            projects::clear_work(self);
         } else if let Some(outcome) = update.result {
             self.settle(window)?;
             let result = match outcome {
@@ -426,9 +430,7 @@ impl Session {
             if !cfg!(debug_assertions) && self.sponsor.completed().unwrap_or(false) {
                 window.set_property("sponsor-available", true.into())?;
             }
-            if !projects::settle(self, window, Phase::Complete)? {
-                projects::publish(self, window)?;
-            }
+            projects::publish(self, window)?;
         } else if let Some(live) = &mut self.live
             && let Some(preview) = update.preview
         {
@@ -451,12 +453,6 @@ impl Session {
     /// # Errors
     /// Returns the job failure if no CPU recovery applies, or a workspace binding error.
     fn stack_failed(&mut self, window: &ComponentInstance, error: Box<dyn Error>) -> UiResult {
-        if projects::owns_queue(self) {
-            self.restore_live_view(window)?;
-            view::text(window, "stack-status", "Stack failed")?;
-            let _acknowledged = projects::settle(self, window, Phase::Failed(error.to_string()))?;
-            return Ok(());
-        }
         projects::clear_work(self);
         self.cpu_retry = self
             .live
@@ -658,6 +654,7 @@ impl Session {
             FileRequest::ImportBrackets => projects::import(self, window, first),
             FileRequest::SaveProject => projects::save(self, window, first),
             FileRequest::RelinkProject => projects::relink(self, window, first),
+            FileRequest::RelinkBatch(id) => projects::relink_batch(self, window, id, first),
             FileRequest::ExportFolder => Ok(()),
             FileRequest::OpenRecipe => {
                 let recipe = pancake::config::recipe::StackRecipe::read_file(first)?;
@@ -1351,6 +1348,9 @@ fn launch_config(
     indices: Vec<usize>,
     retry: bool,
 ) -> UiResult {
+    if value::<bool>(window, "batch-busy")? {
+        return Err("Wait for Batch to finish or pause after the current stack.".into());
+    }
     let settings = *config.settings();
     window.set_property("review-open", false.into())?;
     if let Some(finished) = session.live.as_ref().and_then(|live| live.finished) {
@@ -1673,15 +1673,11 @@ fn transition(session: &mut Session, window: &ComponentInstance, action: Transit
         .filter(|result| !result.receipts.has_image())
         .count();
     let dirty = unsaved > 0 || session.retouch.dirty();
-    let queued =
-        matches!(action, Transition::CloseProject(_)) && session.projects.active_is_queued();
-    if queued
-        || confirmation(
-            !session.sources.paths().is_empty(),
-            dirty,
-            matches!(action, Transition::Replace(_)),
-        )
-    {
+    if confirmation(
+        !session.sources.paths().is_empty(),
+        dirty,
+        matches!(action, Transition::Replace(_)),
+    ) {
         let prompt = match action {
             Transition::New => "new",
             Transition::Close => "close",
@@ -1691,7 +1687,6 @@ fn transition(session: &mut Session, window: &ComponentInstance, action: Transit
         session.pending = Some(action);
         window.set_property("prompt-has-unsaved", dirty.into())?;
         window.set_property("prompt-dirty-retouch", session.retouch.dirty().into())?;
-        window.set_property("prompt-queued", queued.into())?;
         window.set_property("prompt-unsaved-count", i32::try_from(unsaved)?.into())?;
         set_prompt(window, prompt)
     } else {

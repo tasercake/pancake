@@ -184,8 +184,19 @@ impl JobSnapshot {
             "can_resume": self.can_resume(),
             "can_cancel": self.can_cancel(),
             "status": self.workspace_label(),
+            "batch_status": self.batch_label(),
             "blend_count": self.blend_count(),
         })
+    }
+
+    /// Show the worker stage until the batch records the durable result.
+    #[must_use]
+    pub fn batch_label(self) -> String {
+        if self.state == JobState::Completed {
+            "Saving result…".into()
+        } else {
+            self.progress_label()
+        }
     }
 
     /// Describe the actual active operation for graphical frontends.

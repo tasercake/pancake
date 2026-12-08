@@ -17,7 +17,9 @@ mod files;
 
 pub use batch::{Batch, Entry, Phase, Tab};
 #[cfg(not(target_family = "wasm"))]
-pub use files::{discover_brackets, read_document, write_document};
+pub use files::{
+    discover_bracket_report, discover_brackets, missing_replacements, read_document, write_document,
+};
 
 /// Largest recipe document the app accepts, excluding pixel caches.
 pub const MAX_DOCUMENT_BYTES: usize = 32 * 1024 * 1024;
@@ -316,28 +318,66 @@ impl Project {
     }
 }
 
-/// Group by the physical containing folder and ignore folders without a bracket.
+/// Why a recognized folder could not become a stack.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SkippedBracket {
+    /// The actual folder that was considered for import.
+    pub folder: PathBuf,
+    /// A human-readable import diagnostic.
+    pub reason: String,
+}
+
+/// Projects and explanations from one explicit folder selection.
+#[derive(Debug, Default)]
+pub struct BracketImport {
+    /// Brackets in deterministic containing-directory order.
+    pub projects: Vec<Project>,
+    /// Folders with too few or too many supported originals.
+    pub skipped: Vec<SkippedBracket>,
+}
+
+/// Group by the containing folder and return all usable brackets.
 /// Paths are ordered by the shared capture-order algorithm within each folder.
 #[must_use]
 pub fn group_brackets(paths: impl IntoIterator<Item = PathBuf>) -> Vec<Project> {
-    let mut groups: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
+    review_brackets(paths, []).projects
+}
+
+/// Use listed leaf folders to explain empty imports when the file picker exposes them.
+#[must_use]
+pub fn review_brackets(
+    paths: impl IntoIterator<Item = PathBuf>,
+    leaves: impl IntoIterator<Item = PathBuf>,
+) -> BracketImport {
+    let mut groups: BTreeMap<PathBuf, BTreeSet<PathBuf>> = leaves
+        .into_iter()
+        .map(|folder| (folder, BTreeSet::new()))
+        .collect();
     for path in paths {
         if let Some(parent) = path.parent() {
             let _inserted = groups.entry(parent.to_path_buf()).or_default().insert(path);
         }
     }
-    groups
-        .into_iter()
-        .filter(|(_, frames)| frames.len() >= 2)
-        .map(|(folder, frames)| {
-            let name = folder
-                .file_name()
-                .map_or_else(|| "Stack".into(), |name| name.to_string_lossy());
-            let mut paths: Vec<_> = frames.into_iter().collect();
-            order_source_paths(&mut paths);
-            Project::new(name, Recipe::new(paths, JobSettings::default()))
-        })
-        .collect()
+    let mut report = BracketImport::default();
+    for (folder, frames) in groups {
+        let name = folder
+            .file_name()
+            .map_or_else(|| "Stack".into(), |name| name.to_string_lossy());
+        let mut paths: Vec<_> = frames.into_iter().collect();
+        order_source_paths(&mut paths);
+        let recipe = Recipe::new(paths, JobSettings::default());
+        if recipe.validate_stack().is_ok() {
+            report.projects.push(Project::new(name, recipe));
+        } else {
+            let reason = match recipe.frames.len() {
+                0 => "No supported source images.".into(),
+                1 => "Only one source image. A stack needs at least two.".into(),
+                count => format!("{count} source images exceed the stack limit."),
+            };
+            report.skipped.push(SkippedBracket { folder, reason });
+        }
+    }
+    report
 }
 
 /// Check identifiers before presenting or persisting them.

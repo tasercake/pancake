@@ -377,7 +377,19 @@ async function open() {
                         requests: command.requests.map((preview) => ({ ...preview, file: files.file(preview.file) })),
                     });
                     break;
-                case "stack": worker.postMessage({ ...command, sourceIds: command.files, files: command.files.map(files.file) }); break;
+                case "stack": {
+                    const originals = command.files.map(files.optionalFile);
+                    if (command.background && originals.some(file => !file)) {
+                        queueMicrotask(() => receive({
+                            type: "stack-error", id: command.id, needsRelink: true,
+                            message: "An original is unavailable. Relink the bracket folder.",
+                        }));
+                    } else {
+                        worker.postMessage({ ...command, sourceIds: command.files,
+                            files: command.background ? originals : command.files.map(files.file) });
+                    }
+                    break;
+                }
                 default: worker.postMessage(command);
             }
         }

@@ -756,6 +756,8 @@ Commands:
   add     Add one or more saved projects with settings frozen at submission
   list    Print all entries and their statuses as JSON
   run     Process waiting entries and write each successful result as a TIFF
+  result  Print the exact rendered file produced by a completed job
+  relink  Relink missing originals in this job's frozen recipe
   retry   Retry one failed bracket with its frozen settings
   remove  Remove a submission by identity
   help    Print this message or the help of the given subcommand(s)
@@ -773,13 +775,19 @@ Options:
 ```text
 Add one or more saved projects with settings frozen at submission
 
-Usage: pancake-cli project queue --file <FILE> add <PROJECTS>...
+Usage: pancake-cli project queue --file <FILE> add [OPTIONS] <PROJECTS>...
 
 Arguments:
   <PROJECTS>...
           Stack workfiles in processing order
 
 Options:
+      --output-directory <OUTPUT_DIRECTORY>
+          Start the batch immediately and put the full-resolution TIFFs here
+
+      --cpu
+          Use the CPU when starting the batch immediately
+
   -h, --help
           Print help
 ```
@@ -810,6 +818,44 @@ Options:
       --cpu
           Use the CPU for all submitted jobs on this machine
 
+      --one
+          Finish one stack and leave the remaining submissions waiting
+
+  -h, --help
+          Print help
+```
+
+## `pancake-cli project queue result`
+
+```text
+Print the exact rendered file produced by a completed job
+
+Usage: pancake-cli project queue --file <FILE> result <ID>
+
+Arguments:
+  <ID>
+          Job identity reported by list
+
+Options:
+  -h, --help
+          Print help
+```
+
+## `pancake-cli project queue relink`
+
+```text
+Relink missing originals in this job's frozen recipe
+
+Usage: pancake-cli project queue --file <FILE> relink <ID> <FOLDER>
+
+Arguments:
+  <ID>
+          Job identity reported by list
+
+  <FOLDER>
+          Folder containing the original filenames
+
+Options:
   -h, --help
           Print help
 ```
@@ -823,7 +869,7 @@ Usage: pancake-cli project queue --file <FILE> retry <ID>
 
 Arguments:
   <ID>
-          Project identity reported by list
+          Job identity reported by list
 
 Options:
   -h, --help
@@ -839,7 +885,7 @@ Usage: pancake-cli project queue --file <FILE> remove <ID>
 
 Arguments:
   <ID>
-          Project identity reported by list
+          Job identity reported by list
 
 Options:
   -h, --help

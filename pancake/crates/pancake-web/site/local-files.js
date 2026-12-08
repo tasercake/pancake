@@ -77,22 +77,26 @@ export async function filesFromDrop(transfer, supported) {
     return records;
 }
 
-export async function filesInFolders(folders, supported) {
+export async function filesInFolders(folders, supported, leaves) {
     const files = [];
     const pending = folders.map((folder) => ({ folder, prefix: folder.name }));
     let examined = 0;
     while (pending.length) {
         const { folder, prefix } = pending.pop();
+        let hasChildren = false;
         for await (const child of folder.values()) {
             if (++examined > contract.import_limit) throw new Error("Too many entries in the selected folder.");
             if (child.name.startsWith(".")) continue;
             const path = `${prefix}/${child.name}`;
-            if (child.kind === "directory") pending.push({ folder: child, prefix: path });
-            else if (supported(child.name)) {
+            if (child.kind === "directory") {
+                hasChildren = true;
+                pending.push({ folder: child, prefix: path });
+            } else if (supported(child.name)) {
                 const handle = typeof child.isSameEntry === "function" ? child : null;
                 files.push({ file: await child.getFile(), path, handle });
             }
         }
+        if (!hasChildren) leaves?.push(prefix);
     }
     return files;
 }

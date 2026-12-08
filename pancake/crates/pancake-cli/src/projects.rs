@@ -11,7 +11,10 @@ use clap::{Args, Subcommand};
 use pancake::{
     config::{AlignmentMode, DevicePreference, JobConfig, JobSettings, Method},
     job::{Options, StackResult, run},
-    project::{Batch, Phase, Project, Recipe, discover_brackets, read_document, write_document},
+    project::{
+        Batch, Project, Recipe, discover_bracket_report, missing_replacements, read_document,
+        write_document,
+    },
 };
 
 /// Work with re-runnable stack projects and their persistent queue.
@@ -96,6 +99,12 @@ enum QueueCommand {
         /// Stack workfiles in processing order.
         #[arg(required = true)]
         projects: Vec<PathBuf>,
+        /// Start the batch immediately and put the full-resolution TIFFs here.
+        #[arg(long)]
+        output_directory: Option<PathBuf>,
+        /// Use the CPU when starting the batch immediately.
+        #[arg(long, requires = "output_directory")]
+        cpu: bool,
     },
     /// Print all entries and their statuses as JSON.
     List,
@@ -107,15 +116,30 @@ enum QueueCommand {
         /// Use the CPU for all submitted jobs on this machine.
         #[arg(long)]
         cpu: bool,
+        /// Finish one stack and leave the remaining submissions waiting.
+        #[arg(long)]
+        one: bool,
+    },
+    /// Print the exact rendered file produced by a completed job.
+    Result {
+        /// Job identity reported by list.
+        id: u32,
+    },
+    /// Relink missing originals in this job's frozen recipe.
+    Relink {
+        /// Job identity reported by list.
+        id: u32,
+        /// Folder containing the original filenames.
+        folder: PathBuf,
     },
     /// Retry one failed bracket with its frozen settings.
     Retry {
-        /// Project identity reported by list.
+        /// Job identity reported by list.
         id: u32,
     },
     /// Remove a submission by identity.
     Remove {
-        /// Project identity reported by list.
+        /// Job identity reported by list.
         id: u32,
     },
 }
@@ -215,21 +239,46 @@ impl QueueCommand {
             Batch::default()
         };
         match self {
-            Self::Add { projects } => {
+            Self::Add {
+                projects,
+                output_directory,
+                cpu,
+            } => {
                 for path in projects {
                     let project = read(&path)?;
                     let id = batch.open(project)?;
                     batch.locate(id, path)?;
-                    batch.enqueue(id)?;
+                    let _job = batch.enqueue(id)?;
+                    batch.close(id)?;
+                }
+                if let Some(directory) = output_directory {
+                    save_queue(path, &batch)?;
+                    return run_queue(path, &mut batch, &directory, cpu, false, out);
                 }
             }
             Self::List => return line(out, &batch.encode()?),
             Self::Run {
                 output_directory,
                 cpu,
-            } => return run_queue(path, &mut batch, &output_directory, cpu, out),
+                one,
+            } => {
+                return run_queue(path, &mut batch, &output_directory, cpu, one, out);
+            }
+            Self::Result { id } => {
+                let output = batch
+                    .job(id)?
+                    .output
+                    .as_deref()
+                    .filter(|path| path.is_file())
+                    .ok_or("The job has no saved result at its recorded location.")?;
+                return line(out, output.to_string_lossy().as_bytes());
+            }
+            Self::Relink { id, folder } => {
+                let replacements = missing_replacements(&batch.job(id)?.recipe, &folder)?;
+                batch.relink_job(id, &replacements)?;
+            }
             Self::Retry { id } => batch.retry(id)?,
-            Self::Remove { id } => batch.close(id)?,
+            Self::Remove { id } => batch.remove_job(id)?,
         }
         save_queue(path, &batch)
     }
@@ -239,10 +288,21 @@ impl QueueCommand {
 /// # Errors
 /// Returns an empty import, naming collision, or write failure.
 fn import(folder: &Path, target: &Path, out: &mut impl Write) -> Result<(), String> {
-    let projects = discover_brackets(folder)?;
+    let report = discover_bracket_report(folder)?;
+    for entry in report.skipped {
+        line(
+            &mut io::stderr().lock(),
+            format!("Skipped {}: {}", entry.folder.display(), entry.reason).as_bytes(),
+        )?;
+    }
+    if report.projects.is_empty() {
+        return Err(
+            "Choose a folder containing at least one bracket of two or more photos.".into(),
+        );
+    }
     fs::create_dir_all(target).map_err(message)?;
     let mut reserved = std::collections::BTreeSet::new();
-    for project in projects {
+    for project in report.projects {
         let stem = safe_stem(&project.name);
         let path = (1_u32..=1_000)
             .map(|index| {
@@ -268,46 +328,48 @@ fn run_queue(
     batch: &mut Batch,
     directory: &Path,
     cpu: bool,
+    one: bool,
     out: &mut impl Write,
 ) -> Result<(), String> {
     fs::create_dir_all(directory).map_err(message)?;
+    let directory = directory.canonicalize().map_err(message)?;
     let mut failures = 0_usize;
     while let Some(job) = batch.start_next()? {
         save_queue(path, batch)?;
         let name = &batch.tab(job.project)?.document.name;
-        let filename = format!("{}-{}.tif", safe_stem(name), job.project);
-        let output = directory.join(filename);
-        let phase = match render(&job.recipe, &output, cpu, false) {
+        let output = directory.join(format!("{}-{}.tif", safe_stem(name), job.id));
+        let receipt = match render(&job.recipe, &output, cpu, false) {
             Ok(result) => {
                 let project = batch.project_mut(job.project)?;
-                let mut recipe = job.recipe;
+                let mut recipe = job.recipe.clone();
                 recipe.settings = *result.settings();
                 project.add_variant(
                     project.next_render_name(result.settings().method),
                     recipe,
                     Some(pancake::project::Geometry::from_stack(&result)),
                 )?;
-                Phase::Complete
+                let variant = project.variants.len().saturating_sub(1);
+                let receipt = format!("{} saved {}", job.id, output.display());
+                batch.complete(job.id, variant, Some(output))?;
+                receipt
             }
             Err(error) => {
                 failures = failures.saturating_add(1);
-                Phase::Failed(error)
+                let missing = job.recipe.included_paths().any(|path| !path.is_file());
+                let receipt = format!("{} failed {error}", job.id);
+                batch.fail(job.id, error, missing)?;
+                receipt
             }
         };
-        let receipt = match &phase {
-            Phase::Complete => format!("{} saved {}", job.project, output.display()),
-            Phase::Failed(error) => format!("{} failed {error}", job.project),
-            Phase::Waiting | Phase::Running => {
-                return Err("Queue did not produce a terminal result.".into());
-            }
-        };
-        batch.finish(job.project, phase)?;
         save_queue(path, batch)?;
         line(out, receipt.as_bytes())?;
+        if one {
+            break;
+        }
     }
     if failures > 0 {
         return Err(format!(
-            "{failures} stack(s) failed. See the queue for the error and retry by project ID."
+            "{failures} stack(s) failed. See the queue for the error and retry by job ID."
         ));
     }
     Ok(())

@@ -208,6 +208,7 @@ impl Jobs {
         frozen: Option<JobSettings>,
     ) -> UiResult {
         if self.active.is_some()
+            || value::<bool>(window, "batch-busy")?
             || self.delivery.busy()
             || sources
                 .iter()
@@ -251,13 +252,7 @@ impl Jobs {
         };
         self.clear_effect(host)?;
         window.set_property("review-open", false.into())?;
-        send(
-            host,
-            &json!({
-                "type": "stack", "id": id, "files": files,
-                "settings": settings,
-            }),
-        )?;
+        Self::dispatch_stack(host, id, &files, settings, false)?;
         self.active = Some(Generation {
             id,
             method: method.id.clone(),
@@ -274,6 +269,25 @@ impl Jobs {
         text(window, "error-message", "")?;
         window.set_property("running", true.into())?;
         Ok(())
+    }
+
+    /// Submit one immutable stack, with live viewer pixels only for foreground work.
+    /// # Errors
+    /// Returns a worker dispatch error.
+    pub(super) fn dispatch_stack(
+        host: &Function,
+        id: u32,
+        files: &[u32],
+        settings: JobSettings,
+        background: bool,
+    ) -> UiResult {
+        send(
+            host,
+            &json!({
+                "type": "stack", "id": id, "files": files, "background": background,
+                "settings": settings,
+            }),
+        )
     }
 
     /// Send an engine control without predicting the worker's response.
@@ -734,6 +748,30 @@ impl Jobs {
         self.clear_effect(host)?;
         self.results = results;
         view::live_mode(window, None)?;
+        self.publish_results(window, host)?;
+        if let Some(index) = self.results.len().checked_sub(1) {
+            self.show_result(window, host, index)?;
+        }
+        Ok(())
+    }
+
+    /// Append a durable batch result while retaining the current viewer selection.
+    /// # Errors
+    /// Returns an invalid result-list binding or a browser notification error.
+    pub(super) fn append_stored(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+        result: Retained,
+    ) -> UiResult {
+        self.results.push(result);
+        self.publish_results(window, host)
+    }
+
+    /// Publish exact output choices and receipts without changing the viewer.
+    /// # Errors
+    /// Returns a binding or browser notification error.
+    fn publish_results(&self, window: &ComponentInstance, host: &Function) -> UiResult {
         view::names(
             window,
             "results",
@@ -746,11 +784,7 @@ impl Jobs {
                 .collect(),
         )?;
         self.refresh_delivery_receipts(window)?;
-        self.notify_unsaved(host)?;
-        if let Some(index) = self.results.len().checked_sub(1) {
-            self.show_result(window, host, index)?;
-        }
-        Ok(())
+        self.notify_unsaved(host)
     }
 
     /// Register metadata of a stored image without loading its full-resolution arrays.
