@@ -1,6 +1,6 @@
 //! Artifact choices, presentation, and availability shared by both hosts.
 
-use slint::{ModelRc, VecModel};
+use slint::{ModelRc, SharedString, VecModel};
 use slint_interpreter::{ComponentInstance, Struct, Value};
 
 use crate::presentation::{UiResult, ordinal};
@@ -176,15 +176,15 @@ fn outputs(args: &[Value]) -> Value {
         .get(selected)
         .map_or(&PHOTO, |(_, choice)| *choice);
     let labels = available.iter().map(|(ordinal, output)| {
-        if *ordinal == 0 && availability.scope == "retouch" {
-            "Flattened photo".into()
+        string(if *ordinal == 0 && availability.scope == "retouch" {
+            "Flattened photo"
         } else {
-            output.label.into()
-        }
+            output.label
+        })
     });
     let ids = available
         .iter()
-        .map(|(_, output)| format!("export.artifact.{}", output.id).into());
+        .map(|(_, output)| string(format!("export.artifact.{}", output.id)));
     let kinds = available
         .iter()
         .filter_map(|(ordinal, _)| i32::try_from(*ordinal).ok().map(Value::from));
@@ -196,11 +196,11 @@ fn outputs(args: &[Value]) -> Value {
             "selected",
             i32::try_from(selected).unwrap_or_default().into(),
         ),
-        ("stem-affix", choice.stem_affix.into()),
-        ("suffix", choice.suffix.into()),
-        ("format", choice.format.into()),
-        ("precision", choice.precision.into()),
-        ("caption", choice.caption.into()),
+        ("stem-affix", string(choice.stem_affix)),
+        ("suffix", string(choice.suffix)),
+        ("format", string(choice.format)),
+        ("precision", string(choice.precision)),
+        ("caption", string(choice.caption)),
     ]
     .map(|(name, value)| (name.to_owned(), value))
     .into_iter()
@@ -211,6 +211,11 @@ fn outputs(args: &[Value]) -> Value {
 /// Convert the small dynamic choice models to values understood by the interpreter.
 fn model(items: impl Iterator<Item = Value>) -> Value {
     ModelRc::new(VecModel::from(items.collect::<Vec<_>>())).into()
+}
+
+/// Share a catalog label or caption with the workspace.
+fn string(text: impl Into<SharedString>) -> Value {
+    Value::String(text.into())
 }
 
 #[cfg(test)]
