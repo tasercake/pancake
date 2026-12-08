@@ -1,9 +1,11 @@
 //! Native delivery with one frozen result, staged writes, and per-artifact receipts.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -17,8 +19,8 @@ use slint::{ComponentHandle as _, SharedString};
 use slint_interpreter::{ComponentInstance, Value};
 
 use super::{
-    FileRequest, Picker, Session, apply_transition, contract, desktop_menu, publish_desktop_action,
-    set_prompt,
+    Action, FileRequest, Picker, Session, apply_transition, contract, desktop_menu,
+    publish_desktop_action, set_prompt,
 };
 
 /// Destination and encoding defaults from the most recent confirmed writes.
@@ -176,7 +178,7 @@ impl Defaults {
             .folder
             .filter(|folder| folder.is_absolute() && folder.is_dir());
         current.photo = current.photo.filter(|photo| {
-            (0..=1).contains(&photo.depth)
+            (0_i32..=1).contains(&photo.depth)
                 && (1..=100).contains(&photo.quality)
                 && contract::load().is_ok_and(|contract| {
                     contract
@@ -284,6 +286,27 @@ impl State {
     }
 }
 
+/// Bind the export workflows to the shared workspace controls.
+/// # Errors
+/// Returns an unsupported shared callback or property.
+pub(super) fn configure(window: &ComponentInstance, session: &Rc<RefCell<Session>>) -> UiResult {
+    let actions: &[(&str, Action)] = &[
+        ("export-save", legacy_sheet),
+        ("delivery-open", open),
+        ("delivery-save", save),
+        ("delivery-choose-folder", choose_folder),
+        ("delivery-dismiss", dismiss),
+        ("delivery-collision", choose_collision),
+        ("delivery-reveal", reveal),
+    ];
+    for &(name, action) in actions {
+        super::register(window, session, name, action)?;
+    }
+    window.set_property("delivery-enabled", true.into())?;
+    window.set_property("delivery-can-choose-folder", true.into())?;
+    Ok(())
+}
+
 /// True for any occupied directory entry, including a dangling symbolic link.
 /// # Errors
 /// Returns a directory error other than an absent entry.
@@ -305,7 +328,7 @@ fn keep_both(path: &Path) -> io::Result<PathBuf> {
     let suffix = path
         .extension()
         .ok_or_else(|| io::Error::other("Missing file extension."))?;
-    for index in 2..=1_000 {
+    for index in 2_u32..=1_000 {
         let mut name = stem.to_os_string();
         name.push(format!(" ({index})."));
         name.push(suffix);
@@ -397,15 +420,11 @@ fn present(session: &Session, window: &ComponentInstance) -> UiResult {
 /// # Errors
 /// Returns a dynamic binding error.
 fn present_folder(session: &Session, window: &ComponentInstance) -> UiResult {
-    if let Some(folder) = &session.delivery.folder {
-        text(window, "delivery-destination", &folder.to_string_lossy())
-    } else {
-        text(
-            window,
-            "delivery-destination",
-            "Choose a destination folder",
-        )
-    }
+    let destination = session.delivery.folder.as_ref().map_or_else(
+        || std::borrow::Cow::Borrowed("Choose a destination folder"),
+        |folder| folder.to_string_lossy(),
+    );
+    text(window, "delivery-destination", &destination)
 }
 
 /// Publish actual paths on every result row after a write or result admission.
@@ -493,8 +512,8 @@ pub(super) fn open(session: &mut Session, window: &ComponentInstance, args: &[Va
     };
     let selection = i32::try_from(index.clone()).map_err(|_| "Invalid export result.")?;
     let indices = match selection {
-        -2 => (0..session.results.len()).collect(),
-        -1 => session
+        -2_i32 => (0..session.results.len()).collect(),
+        -1_i32 => session
             .selected
             .or(session.delivery.recent_result)
             .or_else(|| session.results.len().checked_sub(1))
@@ -815,7 +834,7 @@ pub(super) fn advance(session: &mut Session, window: &ComponentInstance) -> UiRe
                 .ok_or("The export job is unavailable.")?;
             window.set_property("delivery-busy", false.into())?;
             match outcome {
-                Ok(written) => complete(session, window, work.plan, written),
+                Ok(written) => complete(session, window, &work.plan, written),
                 Err(error) if error == CANCELLED => text(window, "delivery-status", CANCELLED),
                 Err(error) => fail(window, &error),
             }
@@ -830,7 +849,7 @@ pub(super) fn advance(session: &mut Session, window: &ComponentInstance) -> UiRe
 fn complete(
     session: &mut Session,
     window: &ComponentInstance,
-    plan: WritePlan,
+    plan: &WritePlan,
     written: Written,
 ) -> UiResult {
     let index = plan.index;

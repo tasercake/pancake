@@ -674,13 +674,6 @@ pub fn configure(
         ("pause", pause),
         ("resume", resume),
         ("cancel", cancel),
-        ("export-save", delivery::legacy_sheet),
-        ("delivery-open", delivery::open),
-        ("delivery-save", delivery::save),
-        ("delivery-choose-folder", delivery::choose_folder),
-        ("delivery-dismiss", delivery::dismiss),
-        ("delivery-collision", delivery::choose_collision),
-        ("delivery-reveal", delivery::reveal),
         ("inspect-pixel", inspect_pixel),
         ("close-request", close),
         ("preview-sponsor", preview_sponsor),
@@ -699,8 +692,7 @@ pub fn configure(
     for &(name, action) in actions {
         register(window, &session, name, action)?;
     }
-    window.set_property("delivery-enabled", true.into())?;
-    window.set_property("delivery-can-choose-folder", true.into())?;
+    delivery::configure(window, &session)?;
     register_stack_updates(window, &session)?;
     register_filmstrip_events(window, &session)?;
     let wiggle_session = Rc::clone(&session);
