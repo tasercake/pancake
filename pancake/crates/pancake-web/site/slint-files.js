@@ -14,6 +14,7 @@ export function mountFiles(root, receive) {
     const records = new Map();
     let nextId = 0;
     let recent = [];
+    let preparedRecent;
     const history = typeof window.showDirectoryPicker === "function"
         ? openFolderHistory().then(async (database) => {
             recent = await loadFolders(database);
@@ -128,10 +129,48 @@ export function mountFiles(root, receive) {
             if (index !== null && await handle.requestPermission({ mode: "read" }) !== "granted") {
                 throw new Error("Permission to read this folder was declined.");
             }
-            const picked = await filesInFolders([handle], supported);
-            if (!picked.length) throw new Error("The selected folder has no supported images.");
-            if (await importFiles(picked)) await rememberFolder(handle);
+            await acceptFolder(handle);
         } catch (error) {
+            fileError(error);
+        }
+    }
+
+    async function acceptFolder(handle) {
+        const picked = await filesInFolders([handle], supported);
+        if (!picked.length) throw new Error("The selected folder has no supported images.");
+        if (await importFiles(picked)) await rememberFolder(handle);
+    }
+
+    // Permission needs the Export and continue gesture, before asynchronous delivery.
+    async function prepareRecent(id, index) {
+        const request = { id, handle: recent[index] };
+        preparedRecent = request;
+        try {
+            if (!request.handle) throw new Error("The recent folder is unavailable.");
+            if (await request.handle.requestPermission({ mode: "read" }) !== "granted") {
+                throw new Error("Permission to read this folder was declined.");
+            }
+            if (preparedRecent === request) receive({ type: "delivery", reply: { stage: "folder-ready", id } });
+        } catch (error) {
+            await Promise.resolve();
+            if (preparedRecent !== request) return;
+            preparedRecent = null;
+            receive({ type: "delivery", reply: { stage: "folder-error", id, message: diagnostic(error) } });
+        }
+    }
+
+    function forgetPrepared(id) {
+        if (preparedRecent?.id === id) preparedRecent = null;
+    }
+
+    async function openPreparedFolder(id) {
+        try {
+            const handle = preparedRecent?.id === id ? preparedRecent.handle : null;
+            forgetPrepared(id);
+            if (!handle) throw new Error("The authorized recent folder is unavailable.");
+            await acceptFolder(handle);
+        } catch (error) {
+            await Promise.resolve();
             fileError(error);
         }
     }
@@ -196,13 +235,37 @@ export function mountFiles(root, receive) {
         return local;
     }
 
-    async function chooseDestination(name, originals) {
-        if (!window.showSaveFilePicker) return null;
-        const destination = await window.showSaveFilePicker({ suggestedName: name, id: "pancake-exports" });
-        for (const id of originals) {
-            if (await records.get(id)?.handle?.isSameEntry(destination)) {
+    async function protectSources(destination) {
+        const matchingFiles = [];
+        for (const { file, handle } of records.values()) {
+            if (await handle?.isSameEntry?.(destination)) {
                 throw new Error("The export destination is an original source.");
             }
+            if (!handle?.isSameEntry && file.name.toLowerCase() === destination.name?.toLowerCase()) {
+                matchingFiles.push(file);
+            }
+        }
+        if (matchingFiles.length && destination.getFile) {
+            const selected = await destination.getFile();
+            if (matchingFiles.some(file => file.size === selected.size && file.lastModified === selected.lastModified)) {
+                throw new Error("The export destination matches an original source.");
+            }
+        }
+    }
+
+    async function chooseDestination({ name, mime, suffixes }) {
+        if (typeof window.showSaveFilePicker !== "function") return null;
+        const extensions = suffixes.map(suffix => `.${suffix}`);
+        const destination = await window.showSaveFilePicker({
+            suggestedName: name,
+            id: "pancake-exports",
+            types: [{ accept: { [mime]: extensions } }],
+            excludeAcceptAllOption: true,
+        });
+        await protectSources(destination);
+        const dot = destination.name?.lastIndexOf(".") ?? -1;
+        if (dot < 1 || !extensions.includes(destination.name.slice(dot).toLowerCase())) {
+            throw new Error(`Choose a filename ending in ${extensions.join(" or ")} for this format.`);
         }
         return destination;
     }
@@ -214,5 +277,8 @@ export function mountFiles(root, receive) {
         }
     }
 
-    return { openFiles, openFolder, samples, clearHistory, file, chooseDestination, retain };
+    return {
+        openFiles, openFolder, prepareRecent, forgetPrepared, openPreparedFolder,
+        samples, clearHistory, file, chooseDestination, protectSources, retain,
+    };
 }

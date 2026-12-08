@@ -45,6 +45,16 @@ impl Retouch {
         !self.dirty.is_empty()
     }
 
+    /// Communicate editable-project status independently of fused deliveries.
+    /// # Errors
+    /// Returns a browser host dispatch error.
+    pub(super) fn notify_unsaved(&self, host: &js_sys::Function) -> UiResult {
+        send(
+            host,
+            &json!({ "type": "unsaved-retouch", "value": self.dirty() }),
+        )
+    }
+
     /// Clear an accepted workspace replacement.
     ///
     /// # Errors
@@ -237,10 +247,7 @@ pub(super) fn receive(
                     view::picture(window, rgba(pixels, width, height)?, bounds, detailed)?;
                 }
             }
-            send(
-                &session.host,
-                &json!({ "type": "unsaved", "value": session.retouch.dirty() || session.jobs.first_unsaved().is_some() }),
-            )?;
+            session.retouch.notify_unsaved(&session.host)?;
         }
         Reply::Comparison {
             document,
@@ -482,9 +489,15 @@ fn publish(
     name: &str,
     depth: &str,
 ) -> UiResult {
-    let ids = session
-        .jobs
-        .original_ids(session.retouch.active.unwrap_or(PROJECT));
+    let (mime, suffixes): (_, &[_]) = match extension {
+        "tiff" | "tif" => ("image/tiff", &["tif", "tiff"]),
+        "jpg" | "jpeg" => ("image/jpeg", &["jpg", "jpeg"]),
+        "png" => ("image/png", &["png"]),
+        "exr" => ("image/x-exr", &["exr"]),
+        "tar" => ("application/x-tar", &["tar"]),
+        "pancake" => ("application/octet-stream", &["pancake"]),
+        _ => return Err("Unsupported Retouch output format.".into()),
+    };
     let id = FIRST_SAVE
         .checked_add(session.retouch.sequence)
         .ok_or("Export request limit reached.")?;
@@ -494,7 +507,7 @@ fn publish(
         &session.host,
         json!({
             "type": "retouch-save-picker", "id": id, "operation": operation,
-            "extension": extension, "name": name, "depth": depth, "originals": ids
+            "extension": extension, "name": name, "depth": depth, "mime": mime, "suffixes": suffixes,
         }),
     )
 }
