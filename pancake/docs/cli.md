@@ -45,7 +45,8 @@ An individual export counts as saved after the file commits.
 
 `--inspect-pixel X Y` returns the dominant source and original coordinates
 for a Parfait stack. Coordinates are zero-based in the reference canvas.
-`--registration-report` adds the source transforms to the structured result.
+`--registration-report` adds each source's alignment status and transform to the
+structured result.
 If the output already exists, use a new filename or pass `--replace-output`
 to replace it. The same flag applies to flattened images from `retouch render`.
 
@@ -78,6 +79,12 @@ The CLI writes each completed diagnostic path to standard error so progress outp
   `--alignment-region 20,20,80,80` to align using that part of the first-frame
   canvas. The four numbers are left, top, right, and bottom percentages.
 - Run `pancake-cli --help` for the full list of methods, alignment modes, device choices, and output options.
+
+If a fit fails, stacking continues with the affected frame at its original
+position. The CLI prints the frame, attempted reference, reason, and a next
+step to standard error. With `--alignment-ref previous`, subsequent frames
+match the last verified reference. If `--auto-crop` finds no usable common
+area, the CLI warns and saves the full canvas.
 
 ## Render a retouch project
 

@@ -308,6 +308,7 @@ impl Session {
         ("retouch-input", retouch::input),
         ("retouch-file", retouch::file),
         ("select-source", Self::activate_source),
+        ("show-alignment-source", Self::show_alignment_source),
         ("hover-source", Self::hover),
         ("source-menu", |_, w, args| {
             w.set_property(
@@ -925,6 +926,21 @@ impl Session {
         )
     }
 
+    /// Show an original from the selected result's alignment warning.
+    /// # Errors
+    /// Returns a missing original or a preview operation error.
+    fn show_alignment_source(&mut self, window: &ComponentInstance, args: &[Value]) -> UiResult {
+        let file = self.jobs.alignment_source(window, ordinal(args.first())?)?;
+        let index = self
+            .sources
+            .iter()
+            .position(|source| source.id == file)
+            .ok_or("Reopen the original to inspect this frame.")?;
+        self.focus_source(window, index)?;
+        let _revealed = window.invoke("reveal-selected-source", &[])?;
+        Ok(())
+    }
+
     /// Publish the original selection and request its view-sized raster.
     /// # Errors
     /// Returns a Slint binding or browser operation error.
@@ -935,13 +951,20 @@ impl Session {
         range: bool,
         toggle: bool,
     ) -> UiResult {
+        self.selection.activate(window, index, range, toggle)?;
+        self.focus_source(window, index)
+    }
+
+    /// Present a source without changing the membership of the next stack.
+    /// # Errors
+    /// Returns an unavailable source, raster queue or workspace binding error.
+    fn focus_source(&mut self, window: &ComponentInstance, index: usize) -> UiResult {
         let file = self
             .sources
             .get(index)
             .ok_or("Source no longer exists.")?
             .id;
         self.jobs.clear_effect(&self.host)?;
-        self.selection.activate(window, index, range, toggle)?;
         let ordinal = i32::try_from(index)?;
         let picture = view::preview_for_source(window, ordinal)?;
         window.set_property("selected-source", ordinal.into())?;

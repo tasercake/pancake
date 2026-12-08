@@ -324,7 +324,7 @@ impl BrowserRetouch {
             .editor
             .stack_brush_start(&input)
             .map_err(js_error)?
-            .map(|point| Box::<[f32]>::from(point)))
+            .map(Box::<[f32]>::from))
     }
 
     /// Choose an automatic source for this stroke.

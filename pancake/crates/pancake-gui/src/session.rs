@@ -243,6 +243,13 @@ impl Session {
         self.filmstrip.focus(window, index)?;
         self.source_selection
             .activate(window, index, shift, toggle)?;
+        self.show_focused_source(window)
+    }
+
+    /// Switch to the focused source without changing the selection for the next stack.
+    /// # Errors
+    /// Returns a viewer binding error.
+    fn show_focused_source(&mut self, window: &ComponentInstance) -> UiResult {
         self.clear_effect();
         view::original(window)?;
         self.selected = None;
@@ -265,6 +272,8 @@ impl Session {
     /// Returns missing result, geometry, or dynamic binding errors.
     fn show_result(&mut self, window: &ComponentInstance, index: usize) -> UiResult {
         self.show_stacked_preview(window, index)?;
+        self.filmstrip.clear_view(window)?;
+        self.clear_effect();
         let result = self.results.get(index).ok_or("Result no longer exists.")?;
         let canvas = result.stack.canvas();
         let crop = result.stack.crop();
@@ -279,9 +288,15 @@ impl Session {
             depth_bytes: u64::from(result.stack.depth().is_some()),
             inspection_bytes: u64::try_from(result.stack.source_inspection_bytes())?,
         };
-        self.filmstrip.clear_view(window)?;
-        self.clear_effect();
         view::result(window, index, method, geometry)?;
+        view::alignment(window, Some(&result.stack.frame_review()), |frame| {
+            result.stack.sources().get(frame).map(|path| {
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+        })?;
         self.selected = Some(index);
         self.delivery.recent_result = Some(index);
         Ok(())
@@ -818,6 +833,7 @@ fn register_workspace_actions(
 ) -> UiResult {
     let actions: &[(&str, Action)] = &[
         ("select-source", select_source),
+        ("show-alignment-source", show_alignment_source),
         ("select-result", select_result),
         ("select-result-view", select_result_view),
         ("import-files", import_files),
@@ -1061,6 +1077,37 @@ fn select_source(session: &mut Session, window: &ComponentInstance, args: &[Valu
             .to_string_lossy();
         live.inspect_source(window, &name)?;
     }
+    Ok(())
+}
+
+/// Show the source associated with a warning on the selected stack.
+///
+/// # Errors
+/// Returns a missing frame, missing catalog entry, or preview binding error.
+fn show_alignment_source(
+    session: &mut Session,
+    window: &ComponentInstance,
+    args: &[Value],
+) -> UiResult {
+    let frame = ordinal(args.first())?;
+    let result = session
+        .selected
+        .and_then(|index| session.results.get(index))
+        .ok_or("Select the stack whose alignment you want to inspect.")?;
+    let path = result
+        .stack
+        .sources()
+        .get(frame)
+        .ok_or("The original is no longer available.")?;
+    let index = session
+        .sources
+        .paths()
+        .iter()
+        .position(|source| source == path)
+        .ok_or("Reopen the original to inspect this frame.")?;
+    session.filmstrip.focus(window, index)?;
+    session.show_focused_source(window)?;
+    let _revealed = window.invoke("reveal-selected-source", &[])?;
     Ok(())
 }
 

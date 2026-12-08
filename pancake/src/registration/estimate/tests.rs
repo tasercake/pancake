@@ -87,18 +87,35 @@ fn euclidean_parameters_produce_a_rigid_map() -> Result<(), String> {
 /// Returns invalid fixture geometry or a failed motion plausibility check.
 #[test]
 fn plausibility_rejects_translation_outside_search_radius() -> Result<(), String> {
-    const RADIUS: f32 = 100.0;
+    let coordinates = Coordinates::new(Extent::new(201, 151)?);
     let translation = |x, y| Affine::from_matrix([[1.0, 0.0, x], [0.0, 1.0, y]]);
     let ordinary = translation(20.0, -25.0)?;
-    if !is_plausible(ordinary, RADIUS) {
+    if !is_plausible(ordinary, coordinates) {
         return Err("ordinary rigid translation was rejected".to_owned());
     }
     for [x, y] in [[125.0_f32, 0.0_f32], [0.0_f32, -125.0_f32]] {
-        if is_plausible(translation(x, y)?, RADIUS) {
+        if is_plausible(translation(x, y)?, coordinates) {
             return Err(format!(
-                "translation [{x}, {y}] exceeded the search radius {RADIUS} but was accepted"
+                "translation [{x}, {y}] exceeded the search radius but was accepted"
             ));
         }
+    }
+    Ok(())
+}
+
+/// Rotation about the reference center must not count as center movement.
+/// # Errors
+/// Returns invalid fixture geometry or a rejected in-range shift.
+#[test]
+fn plausibility_measures_drift_at_the_reference_center() -> Result<(), String> {
+    let coordinates = Coordinates::new(Extent::new(385, 289)?);
+    let angle = 24.0_f32.atan2(143.0_f32);
+    let transform = coordinates.convert(
+        Model::Euclidean,
+        Parameters([110.0, 0.0, angle * coordinates.span, 0.0, 0.0, 0.0]),
+    )?;
+    if !is_plausible(transform, coordinates) {
+        return Err(format!("a 110 px center shift was rejected: {transform:?}"));
     }
     Ok(())
 }

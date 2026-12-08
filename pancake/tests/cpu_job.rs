@@ -415,10 +415,10 @@ fn stack_completion_follows_atomic_export() -> Result<(), String> {
 ///
 /// Returns encoding, job or output geometry errors.
 #[test]
-fn identity_crop_applies_only_to_aligned_jobs() -> Result<(), String> {
+fn identity_auto_crop_preserves_full_coverage() -> Result<(), String> {
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let inputs = sources(directory.path())?;
-    for (alignment, width, height) in [(AlignmentMode::Off, 9, 8), (AlignmentMode::Euclidean, 7, 6)]
+    for (alignment, width, height) in [(AlignmentMode::Off, 9, 8), (AlignmentMode::Euclidean, 9, 8)]
     {
         let output = directory.path().join(format!("{alignment:?}.png"));
         let config = JobConfig::new(
@@ -449,7 +449,11 @@ fn identity_crop_applies_only_to_aligned_jobs() -> Result<(), String> {
 #[test]
 fn tiff_stack_retains_a_shared_profile() -> Result<(), String> {
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let inputs = write_profiled_pair(directory.path(), [Some(STACK_PROFILE), Some(STACK_PROFILE)])?;
+    let inputs = write_profiled_pair(
+        directory.path(),
+        [Some(STACK_PROFILE), Some(STACK_PROFILE)],
+        true,
+    )?;
     let output = directory.path().join("uncropped.tiff");
     for auto_crop in [false, true] {
         let settings = JobSettings {
@@ -503,7 +507,7 @@ fn tiff_stack_converts_mixed_profiles() -> Result<(), String> {
         [Some(STACK_PROFILE), None],
         [None, Some(STACK_PROFILE)],
     ] {
-        let inputs = write_profiled_pair(directory.path(), profiles)?;
+        let inputs = write_profiled_pair(directory.path(), profiles, false)?;
         let output = directory.path().join("mixed.tiff");
         let result = run(request(&inputs, &output)?, &Options::default(), |_| {})
             .map_err(|error| error.to_string())?;
@@ -512,6 +516,13 @@ fn tiff_stack_converts_mixed_profiles() -> Result<(), String> {
             tagged.icc_profile().is_some() && tagged.icc_profile() == result.image().icc_profile(),
             "the mixed-profile stack lost its working ICC profile",
         )?;
+        if profiles.first() == Some(&None) {
+            require(
+                tagged.icc_profile().and_then(|icc| icc.get(24..36))
+                    == Some(&[0x07, 0xd0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0]),
+                "the inferred profile's creation date must be independent of export time",
+            )?;
+        }
         if profiles[1] == Some(different.as_slice()) {
             let first = decode(inputs.first().ok_or("missing reference TIFF")?)?;
             require(
@@ -530,28 +541,46 @@ fn tiff_stack_converts_mixed_profiles() -> Result<(), String> {
 /// Real sRGB profile fixture also used by the codec round-trip tests.
 const STACK_PROFILE: &[u8] = include_bytes!("data/srgb.png.icc");
 
-/// Encode two identical textured 16-bit RGB TIFFs with the requested ICC tags.
+/// Encode two slightly offset 16-bit RGB TIFFs with the requested ICC tags.
 /// # Errors
 /// Returns filesystem and TIFF encoder errors.
 fn write_profiled_pair(
     directory: &Path,
     profiles: [Option<&[u8]>; 2],
+    translated: bool,
 ) -> Result<[PathBuf; 2], String> {
     use tiff::encoder::{TiffEncoder, colortype::RGB16};
     use tiff::tags::Tag;
 
+    let [width, height] = if translated { [63, 49] } else { [9, 8] };
     let inputs = [directory.join("frame-a.tif"), directory.join("frame-b.tif")];
-    let samples = (0_u16..72)
-        .flat_map(|index| {
-            let red = 32_768_u16.saturating_add(index.saturating_mul(271));
-            [red, 18_000, 6144]
-        })
-        .collect::<Vec<_>>();
-    for (path, profile) in inputs.iter().zip(profiles) {
+    for ((path, profile), offset) in inputs.iter().zip(profiles).zip([0_u16, 3]) {
+        let samples = if translated {
+            (0_u16..49)
+                .flat_map(|y| {
+                    (0_u16..63).flat_map(move |x| {
+                        let x = u32::from(x.saturating_sub(offset));
+                        let y = u32::from(y);
+                        let mix = x.wrapping_add(3).wrapping_mul(0x8d12_467b)
+                            ^ y.wrapping_add(1).wrapping_mul(0x42c3_7753)
+                            ^ x.wrapping_mul(y).wrapping_add(1).wrapping_mul(0x0313_bcf1);
+                        let [low, high, _, _] = mix.to_le_bytes();
+                        [low, high, low ^ high].map(|sample| u16::from(sample).saturating_mul(257))
+                    })
+                })
+                .collect::<Vec<_>>()
+        } else {
+            (0_u16..72)
+                .flat_map(|index| {
+                    let red = 32_768_u16.saturating_add(index.saturating_mul(271));
+                    [red, 18_000, 6144]
+                })
+                .collect()
+        };
         let file = std::fs::File::create(path).map_err(|error| error.to_string())?;
         let mut encoder = TiffEncoder::new(file).map_err(|error| error.to_string())?;
         let mut frame = encoder
-            .new_image::<RGB16>(9, 8)
+            .new_image::<RGB16>(width, height)
             .map_err(|error| error.to_string())?;
         if let Some(profile) = profile {
             frame

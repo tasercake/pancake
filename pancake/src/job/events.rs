@@ -38,7 +38,7 @@ pub(super) fn completion(
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     let sequential = transforms
         .iter()
-        .map(|map| map.sequential.matrix())
+        .map(|map| map.sequential.map(crate::registration::Affine::matrix))
         .collect::<Vec<_>>();
     let value = serde_json::json!({
         "event": "stack_complete",

@@ -1114,6 +1114,139 @@ test("Slint announces acknowledged pause and resume, holds live frames, and rest
     assert.deepEqual(failures, []);
 });
 
+test("Completed stacks keep actionable alignment warnings with the affected result", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t);
+    const warning = await evaluate(`
+        (async () => {
+            await loadSamples();
+            const id = await stack();
+            reply({ type: "result", id, ...await samplePixels(), geometry,
+                review: { canvas: [192, 128], crop: [0, 0, 192, 128], frames: [
+                    { size: [192, 128], status: "reference", confidence: 0, transform: [[1, 0, 0], [0, 1, 0]], error: null },
+                    { size: [192, 128], status: "uncertain", confidence: 0, transform: [[1, 0, 0], [0, 1, 0]], error: null,
+                        reference: 0, issue: "low-detail" },
+                ] } });
+            await statusIs("Stack complete");
+            await until(() => control("alignment.warning")?.getAttribute("aria-label")?.includes("1 frame unaligned"));
+            return {
+                warnings: names('[data-slint-id^="alignment."]'),
+                expanded: Boolean(control("alignment.details")),
+                caption: control("viewer.live-caption")?.textContent,
+            };
+        })()
+    `);
+    assert.equal(warning.expanded, false);
+    assert.ok(warning.warnings.some(name => name.includes("1 frame unaligned")), JSON.stringify(warning));
+    await evaluate('activate("alignment.warning").then(() => until(() => control("alignment.frame.1")))');
+    const expanded = await evaluate(`
+        [Boolean(control("alignment.details")), names('[data-slint-id^="alignment.frame."]')]
+    `);
+    assert.ok(expanded[0], JSON.stringify(expanded));
+    assert.ok(expanded[1].some(name => name.includes("Used at its original position")), JSON.stringify(expanded));
+    const expectedName = await evaluate('last("stack").files[1].name');
+    await evaluate(`
+        activate("alignment.source.1").then(() => until(() => !control("alignment.details")
+            && (control("viewer.live-caption")?.textContent === "Source · " + last("stack").files[1].name
+                || requests.some(request => request.type === "preview" && request.target === "source"
+                    && request.file.name === last("stack").files[1].name))))
+    `);
+    const opened = await evaluate(`
+        [control("viewer.live-caption")?.textContent, requests.filter(request => request.type === "preview")
+            .map(request => [request.target, request.file.name])]
+    `);
+    assert.ok(opened[0] === `Source · ${expectedName}`
+        || opened[1].some(([target, name]) => target === "source" && name === expectedName), JSON.stringify(opened));
+    await evaluate('activate("result.0").then(() => until(() => control("alignment.warning")))');
+    await evaluate(`
+        stack().then(id => {
+            if (last("stack").files.length !== 2) throw new Error("Showing the warning source changed stack membership.");
+            return complete(id);
+        })
+    `);
+    await evaluate('until(() => !control("alignment.warning"))');
+    await evaluate('activate("result.0").then(() => until(() => control("alignment.warning")))');
+    assert.deepEqual(failures, []);
+});
+
+test("Advanced alignment controls reach the shared stack request", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t);
+    const settings = await evaluate(`
+        (async () => {
+            await loadSamples();
+            await activate("alignment");
+            await until(() => document.querySelector('[role="radio"][aria-label="Translation"]'));
+            document.querySelector('[role="radio"][aria-label="Translation"]').click();
+            await activate("advanced");
+            await until(() => control("alignment.reference"));
+            const reference = control("alignment.reference");
+            reference.value = "previous";
+            reference.dispatchEvent(new Event("input", { bubbles: true }));
+            await activate("alignment.precision");
+            await stack();
+            return last("stack").settings;
+        })()
+    `);
+    assert.equal(settings.alignment, "translation");
+    assert.equal(settings.alignment_reference, "previous");
+    assert.equal(settings.max_precision, true);
+    assert.deepEqual(failures, []);
+});
+
+test("the browser engine keeps a failed frame and aligns peripheral detail after it", { timeout: 45_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, undefined, softwareWebGpu);
+    const outcomes = await evaluate(`
+        (async () => {
+            const worker = new Worker("./worker.js", { type: "module" });
+            const wait = (type) => new Promise((resolve, reject) => {
+                worker.onmessage = ({ data }) => {
+                    if (data.type === type) resolve(data);
+                    if (data.type.endsWith("-error") || data.type === "unavailable") reject(new Error(data.message));
+                };
+                worker.onerror = ({ message }) => reject(new Error(message));
+            });
+            const frame = async (name, dx, dy, textured) => {
+                const canvas = new OffscreenCanvas(384, 288);
+                const context = canvas.getContext("2d");
+                context.fillStyle = "#666";
+                context.fillRect(0, 0, canvas.width, canvas.height);
+                if (textured) for (const [x, y, diameter, color] of [
+                    [20, 49, 9, "#fff"], [18, 191, 14, "#1d1d1d"],
+                    [213, 20, 11, "#bbb"], [356, 216, 8, "#e8e8e8"],
+                    [105, 262, 12, "#000"],
+                ]) {
+                    context.fillStyle = color;
+                    context.beginPath();
+                    context.arc(x + dx, y + dy, diameter / 2, 0, Math.PI * 2);
+                    context.fill();
+                }
+                return new File([await canvas.convertToBlob()], name, { type: "image/png" });
+            };
+            try {
+                await wait("ready");
+                const files = await Promise.all([
+                    frame("reference.png", 0, 0, true),
+                    frame("flat.png", 0, 0, false),
+                    frame("shifted.png", 7, -4, true),
+                ]);
+                const result = wait("result");
+                worker.postMessage({ type: "stack", id: 1, files, settings: {
+                    method: "parfait", alignment: "translation", alignment_reference: "previous",
+                } });
+                const completed = await result;
+                return completed.review.frames;
+            } finally {
+                worker.terminate();
+            }
+        })()
+    `);
+    assert.deepEqual(outcomes.map(frame => frame.status), ["reference", "uncertain", "aligned"]);
+    assert.equal(outcomes[1].issue, "low-detail");
+    assert.equal(outcomes[1].reference, 0);
+    assert.equal(outcomes[2].reference, 0);
+    const [[, , x], [, , y]] = outcomes[2].transform;
+    assert.ok(Math.abs(x - 7) <= 0.2 && Math.abs(y + 4) <= 0.2, JSON.stringify(outcomes[2]));
+});
+
 test("Inspect source follows the latest hover and previews the original behind the retained result", { timeout: 40_000 }, async (t) => {
     const { page, evaluate, failures } = await openFixture(t);
     const [x, y, modes] = await evaluate(`

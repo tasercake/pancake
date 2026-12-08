@@ -34,7 +34,7 @@ impl WorkingColor {
             self.linear
                 .then(|| {
                     STANDARD_LINEAR
-                        .get_or_init(|| linear_srgb().encode().ok())
+                        .get_or_init(|| encode_standard(&linear_srgb()).ok())
                         .as_deref()
                 })
                 .flatten()
@@ -75,10 +75,8 @@ impl WorkingColor {
     /// # Errors
     /// Returns a failure to serialize the reference profile.
     pub(super) fn tag(self) -> Result<Vec<u8>, String> {
-        self.source.map_or_else(
-            || self.profile.encode().map_err(|error| error.to_string()),
-            Ok,
-        )
+        self.source
+            .map_or_else(|| encode_standard(&self.profile), Ok)
     }
 }
 
@@ -92,7 +90,7 @@ pub(super) fn exr_samples(image: &RgbImage) -> Result<Cow<'_, [f32]>, String> {
         || (embedded.is_none() && linear)
         || embedded.is_some_and(|profile| {
             STANDARD_LINEAR
-                .get_or_init(|| linear_srgb().encode().ok())
+                .get_or_init(|| encode_standard(&linear_srgb()).ok())
                 .as_deref()
                 == Some(profile)
         })
@@ -120,11 +118,31 @@ pub(super) fn display_transform(
     let Some(icc) = icc else {
         return Ok(None);
     };
-    let standard = STANDARD_RGB.get_or_init(|| ColorProfile::new_srgb().encode().ok());
+    let standard = STANDARD_RGB.get_or_init(|| encode_standard(&ColorProfile::new_srgb()).ok());
     if standard.as_deref() == Some(icc) {
         return Ok(None);
     }
     converter(&resolve(Some(icc), false)?, &ColorProfile::new_srgb()).map(Some)
+}
+
+/// Encode a built-in profile using a fixed creation date for reproducible delivery.
+/// # Errors
+/// Returns a failed encoder or an incomplete ICC header.
+fn encode_standard(profile: &ColorProfile) -> Result<Vec<u8>, String> {
+    let mut bytes = profile.encode().map_err(|error| error.to_string())?;
+    // The ICC.1 header stores six big-endian date and time components at bytes 24–35.
+    let date = bytes
+        .get_mut(24..36)
+        .ok_or("The generated ICC header is incomplete.")?;
+    for (target, field) in date
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip([2000_u16, 1, 1, 0, 0, 0])
+    {
+        *target = field.to_be_bytes();
+    }
+    Ok(bytes)
 }
 
 /// Convert samples with bounded scratch storage while retaining float precision.

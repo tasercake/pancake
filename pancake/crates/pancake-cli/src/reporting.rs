@@ -152,9 +152,7 @@ pub fn completion(
         "crop": [crop.x(), crop.y(), crop.width(), crop.height()],
         "sharpness": result.sharpness(), "artifacts": receipts,
         "inspection": inspect.map(|sample| point(result, sample)),
-        "registration": registration.then(|| (0..result.sources().len()).map(|index|
-            result.source_transform(index).map(pancake::registration::Affine::matrix)
-        ).collect::<Vec<_>>()),
+        "registration": registration.then(|| result.frame_review()),
     })
 }
 
