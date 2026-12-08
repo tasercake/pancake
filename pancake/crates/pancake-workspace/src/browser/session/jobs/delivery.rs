@@ -242,7 +242,7 @@ enum Target {
 }
 
 /// Output captured by a single destination request.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 enum Output {
     /// One retained result and its chosen recipe.
     Stack {

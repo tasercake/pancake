@@ -1398,18 +1398,21 @@ test("acknowledging an ordinary project download leaves newer edits protected", 
             await activate("export.cancel");
             window.showSaveFilePicker = undefined;
             await activate("mode.retouch");
-            reply(await retouchState(generation, 4, [4, 1], true));
+            const standalone = 0xffffffff;
+            reply({ ...await retouchState(standalone, 4, [4, 1], true),
+                opening: true, projectName: "Specimen study.pancake" });
             await activate("retouch.save");
+            await until(() => control("export.result")?.textContent === "Specimen study.pancake · Retouch revision 4");
             await activate("export.confirm");
             await until(() => last("retouch-export")?.artifact.kind === "project");
             const request = last("retouch-export");
-            reply({ type: "retouch-prepared", id: request.id, document: generation, before: [4, 1], after: [4, 2] });
-            reply(await retouchState(generation, 4, [4, 2], true));
-            reply({ type: "retouch-file", id: request.id, document: generation, revision: 4,
+            reply({ type: "retouch-prepared", id: request.id, document: standalone, before: [4, 1], after: [4, 2] });
+            reply(await retouchState(standalone, 4, [4, 2], true));
+            reply({ type: "retouch-file", id: request.id, document: standalone, revision: 4,
                 savePoint: [4, 2], bytes: new Uint8Array([1]) });
             await until(() => control("export.status")?.textContent.startsWith("Download requested"));
             if (last("retouch-saved")) throw new Error("A download request must not clear the guard.");
-            reply(await retouchState(generation, 5, [5, 1], true));
+            reply(await retouchState(standalone, 5, [5, 1], true));
             await activate("export.acknowledge");
             await until(() => !control("export.acknowledge"));
             return [last("retouch-saved").savePoint, unsaved(), control("export.status").textContent.startsWith("Download requested")];

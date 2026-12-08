@@ -58,7 +58,7 @@
     "crates/pancake-workspace/src/browser/previews.rs": "8517e9cb5d2b255713892e817afb3c89d63b16eeac985c14da8f44bca853c621",
     "crates/pancake-workspace/src/browser/session.rs": "0990ec8f286a17a265c17943a7d9d2e31c7bf7d2986a70f7836433dd32221c73",
     "crates/pancake-workspace/src/browser/session/jobs.rs": "8d5e35384aa51ccc3e1460ad5c0866a8852aaf4b0919378ab4d4a492e2c3ec39",
-    "crates/pancake-workspace/src/browser/session/jobs/delivery.rs": "d0928371174e18b4b3f1cf204817285f287ef356c0498898e24c08fd8930b1d2",
+    "crates/pancake-workspace/src/browser/session/jobs/delivery.rs": "bddd5b9c8984ae87c4dd2ad8ed09cb4a4d4988754cbe2b734c03aa7282a4ab3d",
     "crates/pancake-workspace/src/browser/session/retouch.rs": "b2191c91fc9fc753a1dbaf0b23bb5adb7233507bdc7ff77365a7ab5fc9158dc8",
     "crates/pancake-workspace/src/contract.rs": "92d2eb0c29748c8e43ba6b9fb86972c79d5b963cde9a71ea6c47995e7c16492b",
     "crates/pancake-workspace/src/delivery.rs": "83e1142f923860f1adaa5c116a8af8d7698c9bf16d1af304853b58e4d73ef2fc",
