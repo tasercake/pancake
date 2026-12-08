@@ -22,6 +22,11 @@ running a small, documented set of scripts. Express dataset selection and
 transformations in code. For example, filter scenes in the BokehForge loader
 and keep the downloaded originals intact.
 
+Quality should come from the rules that build each scene. Use previews, quality
+checks, and novelty checks only during development to improve those rules. In
+production, build one scene for every seed and render its focus sweep and
+reference directly. Publish every completed stack.
+
 ## Interface design
 
 Use [DESIGN.md](DESIGN.md) for shared visual and interaction rules across
