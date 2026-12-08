@@ -35,11 +35,16 @@ parts that require a file manager, a system picker, or browser file permissions.
    Expose a reveal action when the host can open a confirmed location. A
    requested download remains distinguishable from a confirmed write.
 6. **New**, **Close**, or replacing sources reports how many fused results
-   would be lost. **Export and continue** works through the affected results
-   and carries the pending action across confirmed writes. Cancel or a failure
-   gives the photographer the workspace back. Explicit discard remains
+   and editable revisions would be lost. Keep the original action pending while
+   the photographer saves edits and delivers remaining fused results. Cancel or
+   failure gives the photographer the workspace back. Explicit discard remains
    available. A browser download can be acknowledged by the photographer while
    its receipt continues to say that a download was requested.
+7. From Retouch, **Export** identifies the open document and revision. It offers
+   the edited photo and available interchange files. **Save project** offers an
+   editable workfile or a portable copy from the same sheet and says which
+   captures it embeds. Keep the dirty flag tied to that revision and its saved
+   state so a flattened TIFF cannot dismiss an unsaved edit.
 
 ## Deliverables and defaults
 
@@ -50,12 +55,16 @@ parts that require a file manager, a system picker, or browser file permissions.
 | Wiggle animation | A finished result with a depth grid | A looping APNG using the shared Wiggle scene renderer and the chosen magnitude, speed, and pivot. Show the emitted dimensions and reject work beyond the safe encoding budget. |
 | Source attribution | A finished result with retained per-pixel attribution | A 16-bit RGB data PNG in result crop coordinates, with exact dominant frame indices, Parfait weights when present, and embedded metadata for original-frame registration. |
 | Multiple retained results | Two or more retained results, or a leave-workspace continuation | Deliver the fused images in a named sequence. Carry the photo recipe forward and show receipts as files are written. A grouped folder or archive can reuse this sequence where the host can commit it safely. |
+| Retouched image | The active Retouch document | The same flat encoders and precision choices, applied to the selected revision. |
+| Layered TIFF | The active Retouch document | A 16-bit TIFF with the visible revision's named raster layers and masks for external editors. |
+| Patches and masks | The active Retouch document | A TAR with float TIFF patches, 16-bit PNG masks, layer order, and placement in the first-frame canvas. |
+| Selection or layer mask | An active selection or selected repair layer | A 16-bit grayscale PNG. Use the selection when present and the selected layer's mask otherwise. |
+| Editable or portable project | The active Retouch document | A `.pancake` workfile. Editable saves retain history and loaded donors. Fully portable saves embed all original donors and prompt for missing originals before writing. |
 
 Source inspection and alignment previews remain available in the viewer.
 Source attribution delivers the exact retained data behind source inspection.
-Extend the same catalog for future retouch revisions, layers, project files,
-rendered alignment intermediates, and editor handoffs. Give a resumable project
-its own action and explain what it can reopen. The Lightroom Classic handoff
+Extend the same catalog for future output types such as rendered alignment
+intermediates and direct editor handoffs. The Lightroom Classic handoff
 currently uses a written image and Lightroom Import.
 
 ## Implementation
@@ -90,6 +99,12 @@ currently uses a written image and Lightroom Import.
 - CLI diagnostic switches reuse the same artifact functions and stage writes
   independently. Existing fused-image command output and exit behavior remain
   compatible. The diagnostic path validates its destination before rendering.
+- Retouch's typed delivery contract reuses its existing revision, TIFF, TAR,
+  mask, and project encoders. The same contract supplies the sheet options,
+  destination rules, MIME types, and worker dispatch. Complete any capture
+  loading for a portable workfile in the project worker. Keep Retouch render
+  CLI output compatible and add layer, patch, and project destinations that
+  use the selected stored revision.
 
 ### Shared sheet and result state
 
@@ -113,6 +128,14 @@ currently uses a written image and Lightroom Import.
   and failures through explicit state transitions. A leave action must either
   finish through its original continuation, remain available while advancing
   a batch, or be dismissed with the current workspace intact.
+- Keep a Retouch document and revision bound for the lifetime of its sheet.
+  Open existing Retouch Export and Save commands on their corresponding
+  artifact in that sheet. Keep name and destination visible before recipe
+  details and keep reveal usable while long receipts scroll. Record the
+  original project save point only after the writer commits. A download
+  acknowledgement applies to that same save point when the photographer
+  confirms it. An edited photo, layer, patch archive, or mask receipt leaves
+  the dirty workfile protected.
 
 ### Desktop and browser adapters
 
@@ -169,6 +192,7 @@ Use frame indices to distinguish originals with the same basename.
 | Same-method results and source, Depth map, and Wiggle views | Sheet and receipt identify the frozen result and requested artifact. Verify photo precision, grayscale depth, APNG frame count and loop, and source attribution data and geometry from the written bytes. |
 | Options, failure, and recovery | JPEG and OpenEXR show effective precision. Cancelling options preserves the previous recipe. Denied writes settle to failure and preserve the chosen input. |
 | One and several unsaved results | New, Close, and replacement retain the original continuation. Completion advances through the named sequence. Failed and cancelled operations preserve results. A specialist receipt does not clear an unsaved fused image. |
+| Retouch or standalone projects | Export targets the named revision even if there is no stack row. Verify flat and layered TIFF, TAR and masks, and a reopened project. Reject a mismatched suffix for every type. A flattened export keeps unsaved edits protected. A successful project save can advance the pending transition. |
 | Native and browser | Focused Rust tests, native GUI software-renderer tests, Chromium worker and accessibility tests, and native system-picker checks on Linux, macOS, and Windows. Use pinned workspace checks before merge. |
 
 Implement the encoder and shared contract first. Build the Slint sheet, native
