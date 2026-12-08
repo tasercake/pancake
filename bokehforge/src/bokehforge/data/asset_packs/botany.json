@@ -1,0 +1,3077 @@
+{
+  "assets": [
+    {
+      "aim_fraction": 0.59,
+      "credit": "Bandit",
+      "extent_m": 0.062,
+      "files": {
+        "asset": {
+          "path": "bandit-rose.glb",
+          "sha256": "80e785186a285270457bc86893e1da3595274ccccca7d841a996e5e5ba5b0395",
+          "size": 13125696,
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-125/48bc8f9448184489807301064d5dd538.glb"
+        }
+      },
+      "format": "glb",
+      "id": "bandit-rose",
+      "kind": "mesh",
+      "license": "CC-BY-4.0",
+      "lineage": "sketchfab:48bc8f9448184489807301064d5dd538",
+      "relight": true,
+      "roles": [
+        "field-plant"
+      ],
+      "rotation_deg": [
+        0,
+        0,
+        0
+      ],
+      "source": "https://sketchfab.com/3d-models/rose-scan-48bc8f9448184489807301064d5dd538",
+      "title": "Rose petals with inward-curled centers",
+      "view": [
+        -0.37,
+        -0.69,
+        1.14
+      ]
+    },
+    {
+      "aim_fraction": 0.76,
+      "credit": "BokehForge contributors",
+      "id": "bellflower",
+      "kind": "recipe",
+      "license": "GPL-3.0-or-later",
+      "lineage": "bokehforge:bellflower:bellflower",
+      "recipe": {
+        "form": "bellflower",
+        "height_m": 0.052,
+        "spread_m": 0.024
+      },
+      "roles": [
+        "field-plant"
+      ],
+      "source": "https://www.fs.usda.gov/wildflowers/plant-of-the-week/campanula_rotundifolia.shtml",
+      "title": "Five-lobed hanging bellflower",
+      "view": [
+        -0.36,
+        -1,
+        0.06
+      ]
+    },
+    {
+      "aim_fraction": 0.88,
+      "credit": "PlantGen contributors",
+      "crop_fraction": 0.5,
+      "extent_m": 0.18,
+      "files": {
+        "asset": {
+          "path": "camassia-quamash.glb",
+          "sha256": "000ab10a57ca28e8741c8033fd69b9b52e348be873a2688949ed63ae956095e8",
+          "size": 225828,
+          "url": "https://plantgen.io/assets/models/camassia-quamash.glb"
+        }
+      },
+      "format": "glb",
+      "id": "camassia-quamash",
+      "kind": "mesh",
+      "license": "MIT",
+      "lineage": "plantgen:camassia-quamash",
+      "portrait": true,
+      "roles": [
+        "field-plant"
+      ],
+      "source": "https://plantgen.io/",
+      "title": "Common camas with stamen and raceme geometry",
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.72,
+      "credit": "BokehForge contributors",
+      "id": "coiled-fiddlehead",
+      "kind": "recipe",
+      "license": "GPL-3.0-or-later",
+      "lineage": "bokehforge:fiddlehead:coiled-fiddlehead",
+      "recipe": {
+        "form": "fiddlehead",
+        "height_m": 0.067,
+        "spread_m": 0.038
+      },
+      "roles": [
+        "field-plant"
+      ],
+      "source": "https://www.fs.usda.gov/wildflowers/beauty/ferns/biology.shtml",
+      "title": "Unfurling fern fiddlehead with rachis scales",
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.86,
+      "credit": "BokehForge contributors",
+      "crop_fraction": 0.75,
+      "id": "cream-corymb",
+      "kind": "recipe",
+      "license": "GPL-3.0-or-later",
+      "lineage": "bokehforge:compound-florets:cream-corymb",
+      "portrait": true,
+      "recipe": {
+        "form": "compound-florets",
+        "height_m": 0.046,
+        "spread_m": 0.039
+      },
+      "roles": [
+        "field-plant"
+      ],
+      "source": "https://www.fs.usda.gov/wildflowers/plant-of-the-week/achillea_millefolium.shtml",
+      "title": "Cream wildflower corymb with clustered florets",
+      "view": [
+        -0.37,
+        -0.69,
+        1.14
+      ]
+    },
+    {
+      "aim_fraction": 0.78,
+      "credit": "Takashi Ijiri, Hideki Todo, Akira Hirabayashi, Kenji Kohiyama and Yoshinori Dobashi",
+      "crop_fraction": 0.88,
+      "extent_m": 0.061,
+      "files": {
+        "asset": {
+          "path": "eCarnation.zip",
+          "sha256": "d7dd921d11b700ff854d038037938bdd82184c3f97993fdc1c27ad1869216841",
+          "size": 180826687,
+          "url": "https://ftp.ebi.ac.uk/biostudies/fire/S-BSST/S-BSSTxxx121/S-BSST121/Files/eCarnation.zip"
+        }
+      },
+      "format": "obj",
+      "id": "ct-carnation",
+      "kind": "mesh",
+      "license": "CC-BY-4.0",
+      "lineage": "biostudies:S-BSST121:eCarnation",
+      "portrait": true,
+      "preparation": {
+        "archive_members": {
+          "asset": {
+            "path": "eCarnation/eCarnation.obj",
+            "size": 8870467
+          },
+          "color": {
+            "path": "eCarnation/eCarnation_noFill.bmp",
+            "size": 75000054
+          }
+        }
+      },
+      "roles": [
+        "field-plant"
+      ],
+      "rotation_deg": [
+        180,
+        0,
+        0
+      ],
+      "source": "https://www.ebi.ac.uk/biostudies/studies/S-BSST121",
+      "surface_rgb": [
+        0.47,
+        0.16,
+        0.078
+      ],
+      "title": "Carnation with overlapping CT-reconstructed petals",
+      "view": [
+        -0.37,
+        -0.69,
+        1.14
+      ]
+    },
+    {
+      "aim_fraction": 0.78,
+      "credit": "Takashi Ijiri, Hideki Todo, Akira Hirabayashi, Kenji Kohiyama and Yoshinori Dobashi",
+      "crop_fraction": 0.88,
+      "extent_m": 0.074,
+      "files": {
+        "asset": {
+          "path": "dOrchid.zip",
+          "sha256": "eb66c540a71cdc468f15d912ea1030b72b672daab339020a09a8e3a2e491c5c3",
+          "size": 178120815,
+          "url": "https://ftp.ebi.ac.uk/biostudies/fire/S-BSST/S-BSSTxxx121/S-BSST121/Files/dOrchid.zip"
+        }
+      },
+      "format": "obj",
+      "id": "ct-orchid",
+      "kind": "mesh",
+      "license": "CC-BY-4.0",
+      "lineage": "biostudies:S-BSST121:dOrchid",
+      "portrait": true,
+      "preparation": {
+        "archive_members": {
+          "asset": {
+            "path": "dOrchid/dOrchid.obj",
+            "size": 8814707
+          },
+          "color": {
+            "path": "dOrchid/dOrchid_noFill.bmp",
+            "size": 75000054
+          }
+        }
+      },
+      "roles": [
+        "field-plant"
+      ],
+      "rotation_deg": [
+        178,
+        0,
+        -32
+      ],
+      "source": "https://www.ebi.ac.uk/biostudies/studies/S-BSST121",
+      "surface_rgb": [
+        0.47,
+        0.21,
+        0.38
+      ],
+      "title": "Orchid with a CT-reconstructed labellum",
+      "view": [
+        -0.37,
+        -0.69,
+        1.14
+      ]
+    },
+    {
+      "aim_fraction": 0.78,
+      "credit": "Takashi Ijiri, Hideki Todo, Akira Hirabayashi, Kenji Kohiyama and Yoshinori Dobashi",
+      "crop_fraction": 0.88,
+      "extent_m": 0.075,
+      "files": {
+        "asset": {
+          "path": "fPrimula.zip",
+          "sha256": "9aa64572e8c54a8c145a65f6bab2c7b278fe722319541c7ffb734206db6e9619",
+          "size": 158933465,
+          "url": "https://www.ebi.ac.uk/biostudies/files/S-BSST121/fPrimula.zip"
+        }
+      },
+      "format": "obj",
+      "id": "ct-primula",
+      "kind": "mesh",
+      "license": "CC-BY-4.0",
+      "lineage": "biostudies:S-BSST121:fPrimula",
+      "portrait": true,
+      "preparation": {
+        "archive_members": {
+          "asset": {
+            "path": "fPrimula/fPrimula.obj",
+            "size": 8827017
+          },
+          "color": {
+            "path": "fPrimula/fPrimula_noFill.bmp",
+            "size": 75000054
+          }
+        }
+      },
+      "roles": [
+        "field-plant"
+      ],
+      "rotation_deg": [
+        180,
+        0,
+        0
+      ],
+      "source": "https://www.ebi.ac.uk/biostudies/studies/S-BSST121",
+      "surface_rgb": [
+        0.35,
+        0.075,
+        0.048
+      ],
+      "title": "Primrose inflorescence from micro-CT geometry",
+      "view": [
+        -0.37,
+        -0.69,
+        1.14
+      ]
+    },
+    {
+      "aim_fraction": 0.78,
+      "credit": "Takashi Ijiri, Hideki Todo, Akira Hirabayashi, Kenji Kohiyama and Yoshinori Dobashi",
+      "crop_fraction": 0.88,
+      "extent_m": 0.048,
+      "files": {
+        "asset": {
+          "path": "gViola.zip",
+          "sha256": "932d69d1ba64bee678134ea93d84b321f7cf5f9336d80be8170798d97bdee8ec",
+          "size": 150067012,
+          "url": "https://ftp.ebi.ac.uk/biostudies/fire/S-BSST/S-BSSTxxx121/S-BSST121/Files/gViola.zip"
+        }
+      },
+      "format": "obj",
+      "id": "ct-viola",
+      "kind": "mesh",
+      "license": "CC-BY-4.0",
+      "lineage": "biostudies:S-BSST121:gViola",
+      "portrait": true,
+      "preparation": {
+        "archive_members": {
+          "asset": {
+            "path": "gViola/gViola.obj",
+            "size": 8841962
+          },
+          "color": {
+            "path": "gViola/gViola_noFill.bmp",
+            "size": 75000054
+          }
+        }
+      },
+      "roles": [
+        "field-plant"
+      ],
+      "rotation_deg": [
+        180,
+        0,
+        140
+      ],
+      "source": "https://www.ebi.ac.uk/biostudies/studies/S-BSST121",
+      "surface_rgb": [
+        0.19,
+        0.11,
+        0.35
+      ],
+      "title": "Violet with CT-reconstructed overlapping petals",
+      "view": [
+        -0.37,
+        -0.69,
+        1.14
+      ]
+    },
+    {
+      "aim_fraction": 0.79,
+      "credit": "BokehForge contributors",
+      "crop_fraction": 0.79,
+      "id": "dandelion-seed-head",
+      "kind": "recipe",
+      "license": "GPL-3.0-or-later",
+      "lineage": "bokehforge:seed-parachutes:dandelion-seed-head",
+      "portrait": true,
+      "recipe": {
+        "form": "seed-parachutes",
+        "height_m": 0.051,
+        "spread_m": 0.038
+      },
+      "roles": [
+        "field-plant"
+      ],
+      "source": "https://gobotany.nativeplanttrust.org/species/taraxacum/officinale/",
+      "title": "Dandelion seed head with branching pappus",
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.75,
+      "credit": "PlantGen contributors",
+      "extent_m": 0.19,
+      "files": {
+        "asset": {
+          "path": "echinocereus-engelmannii.glb",
+          "sha256": "b76478ac5486bcfe4bf4531747836650673414ce6515dcc3d22c1fdfab1eb656",
+          "size": 7564072,
+          "url": "https://plantgen.io/assets/models/echinocereus-engelmannii.glb"
+        }
+      },
+      "format": "glb",
+      "id": "echinocereus-engelmannii",
+      "kind": "mesh",
+      "license": "MIT",
+      "lineage": "plantgen:echinocereus-engelmannii",
+      "roles": [
+        "field-plant"
+      ],
+      "source": "https://plantgen.io/",
+      "title": "Flowering Engelmann hedgehog cactus",
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.62,
+      "credit": "BokehForge contributors",
+      "id": "fern-spore-rows",
+      "kind": "recipe",
+      "license": "GPL-3.0-or-later",
+      "lineage": "bokehforge:fern-sori:fern-spore-rows",
+      "recipe": {
+        "form": "fern-sori",
+        "height_m": 0.062,
+        "spread_m": 0.05
+      },
+      "roles": [
+        "field-plant"
+      ],
+      "source": "https://www.fs.usda.gov/wildflowers/beauty/ferns/biology.shtml",
+      "title": "Fern pinnae with rows of sori",
+      "view": [
+        -0.28,
+        -0.87,
+        0.32
+      ]
+    },
+    {
+      "aim_fraction": 0.76,
+      "credit": "PlantGen contributors",
+      "extent_m": 0.185,
+      "files": {
+        "asset": {
+          "path": "festuca-idahoensis.glb",
+          "sha256": "4ec82f51f01f468de532f3544558600068d1ddc65f2c6971b59f3830e119f5bb",
+          "size": 3683880,
+          "url": "https://plantgen.io/assets/models/festuca-idahoensis.glb"
+        }
+      },
+      "format": "glb",
+      "id": "festuca-idahoensis",
+      "kind": "mesh",
+      "license": "MIT",
+      "lineage": "plantgen:festuca-idahoensis",
+      "roles": [
+        "field-plant"
+      ],
+      "source": "https://plantgen.io/",
+      "title": "Idaho fescue with individual spikelets",
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.57,
+      "credit": "BokehForge contributors",
+      "id": "leaf-trichomes",
+      "kind": "recipe",
+      "license": "GPL-3.0-or-later",
+      "lineage": "bokehforge:hairy-leaf:leaf-trichomes",
+      "recipe": {
+        "dew": true,
+        "form": "hairy-leaf",
+        "height_m": 0.039,
+        "spread_m": 0.024
+      },
+      "roles": [
+        "field-plant"
+      ],
+      "source": "https://algorithmicbotany.org/papers/venation.sig2005.html",
+      "title": "Raised veins and branched leaf hairs",
+      "view": [
+        -0.37,
+        -0.69,
+        1.14
+      ]
+    },
+    {
+      "aim_fraction": 0.55,
+      "credit": "BokehForge contributors",
+      "id": "milkweed-open-follicle",
+      "kind": "recipe",
+      "license": "GPL-3.0-or-later",
+      "lineage": "bokehforge:milkweed-follicle:milkweed-open-follicle",
+      "recipe": {
+        "form": "milkweed-follicle",
+        "height_m": 0.065,
+        "spread_m": 0.03
+      },
+      "roles": [
+        "field-plant"
+      ],
+      "source": "https://www.fs.usda.gov/wildflowers/plant-of-the-week/asclepias_syriaca.shtml",
+      "title": "Split milkweed follicle with attached silky seed hairs",
+      "view": [
+        -0.37,
+        -0.69,
+        1.14
+      ]
+    },
+    {
+      "aim_fraction": 0.6,
+      "credit": "BokehForge contributors",
+      "id": "moss-capsule-carpet",
+      "kind": "recipe",
+      "license": "GPL-3.0-or-later",
+      "lineage": "bokehforge:moss-sporophytes:moss-capsule-carpet",
+      "recipe": {
+        "form": "moss-sporophytes",
+        "height_m": 0.025,
+        "spread_m": 0.029
+      },
+      "roles": [
+        "field-plant"
+      ],
+      "source": "https://www.anbg.gov.au/bryophyte/what-is-bryophyte.html",
+      "title": "Moss carpet with stalked spore capsules",
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.58,
+      "credit": "OpenScan",
+      "extent_m": 0.038,
+      "files": {
+        "asset": {
+          "path": "open-scan-dandelion.glb",
+          "sha256": "ce6779452a777ccf32141ee9998e8e9606d894156745ca08ac02f894267c4658",
+          "size": 5652224,
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-095/fa3180dd64634951bcd6efe70013d69c.glb"
+        }
+      },
+      "format": "glb",
+      "id": "open-scan-dandelion",
+      "kind": "mesh",
+      "license": "CC-BY-4.0",
+      "lineage": "sketchfab:fa3180dd64634951bcd6efe70013d69c",
+      "relight": false,
+      "roles": [
+        "field-plant"
+      ],
+      "rotation_deg": [
+        0,
+        0,
+        0
+      ],
+      "source": "https://sketchfab.com/3d-models/3d-scanned-dandelion-flower-fa3180dd64634951bcd6efe70013d69c",
+      "title": "Scanned dandelion ray florets",
+      "view": [
+        -0.37,
+        -0.69,
+        1.14
+      ]
+    },
+    {
+      "aim_fraction": 0.67,
+      "credit": "Rob Tuytel, Rico Cilliers / Poly Haven",
+      "extent_m": 0.19,
+      "files": {
+        "asset": {
+          "md5": "e27daedca06f337a3f080c8fe53da036",
+          "path": "anthurium_botany_01_4k.blend",
+          "size": 200933,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/anthurium_botany_01/anthurium_botany_01_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "227644630031ef4bcae2b444a4eb0724",
+          "path": "textures/anthurium_botany_01_alpha_4k.png",
+          "size": 184485,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/anthurium_botany_01/anthurium_botany_01_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "67cc9f6c5df1e3df18483641767b720a",
+          "path": "textures/anthurium_botany_01_diff_4k.jpg",
+          "size": 5528569,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/anthurium_botany_01/anthurium_botany_01_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "2f04716d6bdb849b82611a811e3c5569",
+          "path": "textures/anthurium_botany_01_disp_4k.png",
+          "size": 10527133,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/anthurium_botany_01/anthurium_botany_01_disp_4k.png"
+        },
+        "dependency-3": {
+          "md5": "424f622a07ab1ad2e3fd201aee080f64",
+          "path": "textures/anthurium_botany_01_nor_gl_4k.exr",
+          "size": 16245218,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/anthurium_botany_01/anthurium_botany_01_nor_gl_4k.exr"
+        },
+        "dependency-4": {
+          "md5": "979d979143947d1759212e6469d973b9",
+          "path": "textures/anthurium_botany_01_rough_4k.exr",
+          "size": 8847304,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/anthurium_botany_01/anthurium_botany_01_rough_4k.exr"
+        }
+      },
+      "format": "blend",
+      "id": "poly-anthurium-botany-01",
+      "kind": "mesh",
+      "library_name": "anthurium_botany_01",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:anthurium_botany_01",
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": false,
+      "source": "https://polyhaven.com/a/anthurium_botany_01",
+      "title": "Anthurium with spathe and spadix",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "8605694a10485a9cae73f57e35345b3d",
+              "path": "anthurium_botany_01_2k.blend",
+              "size": 200840,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/anthurium_botany_01/anthurium_botany_01_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "2a14dde9381b983427adcba195c7d6c6",
+              "path": "textures/anthurium_botany_01_alpha_2k.png",
+              "size": 95881,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/anthurium_botany_01/anthurium_botany_01_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "0fc12b2b2db969ff4f5cc783ffdb807c",
+              "path": "textures/anthurium_botany_01_diff_2k.jpg",
+              "size": 1565878,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/anthurium_botany_01/anthurium_botany_01_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "da8dce19fe6144cfa166f5a78970efd9",
+              "path": "textures/anthurium_botany_01_disp_2k.png",
+              "size": 3081059,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/anthurium_botany_01/anthurium_botany_01_disp_2k.png"
+            },
+            "dependency-3": {
+              "md5": "e36c3d061cbf24d761fa0ba92fe71f28",
+              "path": "textures/anthurium_botany_01_nor_gl_2k.exr",
+              "size": 4308519,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/anthurium_botany_01/anthurium_botany_01_nor_gl_2k.exr"
+            },
+            "dependency-4": {
+              "md5": "67b2e9bfd7e907dc4007e12f6766c7d1",
+              "path": "textures/anthurium_botany_01_rough_2k.exr",
+              "size": 3087710,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/anthurium_botany_01/anthurium_botany_01_rough_2k.exr"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.61,
+      "credit": "Rob Tuytel, Rico Cilliers / Poly Haven",
+      "extent_m": 0.23,
+      "files": {
+        "asset": {
+          "md5": "830b193e32882acac765c85f9b1aee0a",
+          "path": "calathea_orbifolia_01_4k.blend",
+          "size": 477855,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/calathea_orbifolia_01/calathea_orbifolia_01_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "45bcd18e667f6a36d540cdce0fbcdbee",
+          "path": "textures/calathea_orbifolia_01_alpha_4k.png",
+          "size": 291693,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/calathea_orbifolia_01/calathea_orbifolia_01_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "87178b284a7b39ccdf44232c123cbce5",
+          "path": "textures/calathea_orbifolia_01_diff_4k.jpg",
+          "size": 5588696,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/calathea_orbifolia_01/calathea_orbifolia_01_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "549fe2b4732de695b0460ef8b231f9e4",
+          "path": "textures/calathea_orbifolia_01_disp_4k.png",
+          "size": 15554668,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/calathea_orbifolia_01/calathea_orbifolia_01_disp_4k.png"
+        },
+        "dependency-3": {
+          "md5": "809e9df316cd191cb9318566bbea3c4a",
+          "path": "textures/calathea_orbifolia_01_nor_gl_4k.exr",
+          "size": 20634447,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/calathea_orbifolia_01/calathea_orbifolia_01_nor_gl_4k.exr"
+        },
+        "dependency-4": {
+          "md5": "94fbdc1ea55de1aef659874c385ba59b",
+          "path": "textures/calathea_orbifolia_01_rough_4k.exr",
+          "size": 8487027,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/calathea_orbifolia_01/calathea_orbifolia_01_rough_4k.exr"
+        }
+      },
+      "format": "blend",
+      "id": "poly-calathea-orbifolia-01",
+      "kind": "mesh",
+      "library_name": "calathea_orbifolia_01",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:calathea_orbifolia_01",
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/calathea_orbifolia_01",
+      "title": "Calathea with ribbed broad leaves",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "9da7c90cad74b42bb1181834762a5f59",
+              "path": "calathea_orbifolia_01_2k.blend",
+              "size": 477692,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/calathea_orbifolia_01/calathea_orbifolia_01_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "389226faf0cbd6f4be2064ce073b0e73",
+              "path": "textures/calathea_orbifolia_01_alpha_2k.png",
+              "size": 126330,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/calathea_orbifolia_01/calathea_orbifolia_01_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "5b0decf990d22c320f0f605e95597716",
+              "path": "textures/calathea_orbifolia_01_diff_2k.jpg",
+              "size": 1584695,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/calathea_orbifolia_01/calathea_orbifolia_01_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "9cdf018d741c61a42b6feac71ab26616",
+              "path": "textures/calathea_orbifolia_01_disp_2k.png",
+              "size": 4459326,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/calathea_orbifolia_01/calathea_orbifolia_01_disp_2k.png"
+            },
+            "dependency-3": {
+              "md5": "d77d2675f84f01c774794782fd0af8a9",
+              "path": "textures/calathea_orbifolia_01_nor_gl_2k.exr",
+              "size": 5263966,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/calathea_orbifolia_01/calathea_orbifolia_01_nor_gl_2k.exr"
+            },
+            "dependency-4": {
+              "md5": "c9f617304617745311d3b49ac2d2a18e",
+              "path": "textures/calathea_orbifolia_01_rough_2k.exr",
+              "size": 2764054,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/calathea_orbifolia_01/calathea_orbifolia_01_rough_2k.exr"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.77,
+      "credit": "Rob Tuytel, Rico Cilliers / Poly Haven",
+      "crop_fraction": 0.79,
+      "extent_m": 0.14,
+      "files": {
+        "asset": {
+          "md5": "bbf85ead5840a769b2cfb24bc97a4add",
+          "path": "celandine_01_4k.blend",
+          "size": 421037,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/celandine_01/celandine_01_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "0c6aaf00d53b5cec565cf889bce96ffd",
+          "path": "textures/celandine_01_alpha_4k.png",
+          "size": 1386295,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/celandine_01/celandine_01_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "89e4edd178829f71001a1dadb2258fa0",
+          "path": "textures/celandine_01_diff_4k.jpg",
+          "size": 4032321,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/celandine_01/celandine_01_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "4e7f4ccae85ab180326abee9793e16c7",
+          "path": "textures/celandine_01_nor_gl_4k.exr",
+          "size": 8590889,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/celandine_01/celandine_01_nor_gl_4k.exr"
+        },
+        "dependency-3": {
+          "md5": "bebe82986cddc756b8b1b719b6fb1ad2",
+          "path": "textures/celandine_01_rough_4k.exr",
+          "size": 5584649,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/celandine_01/celandine_01_rough_4k.exr"
+        }
+      },
+      "format": "blend",
+      "id": "poly-celandine-01",
+      "kind": "mesh",
+      "library_name": "celandine_01",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:celandine_01",
+      "portrait": true,
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/celandine_01",
+      "title": "Celandine with rounded petals",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "5789a310c3d1415c556d49de1befa6b7",
+              "path": "celandine_01_2k.blend",
+              "size": 421267,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/celandine_01/celandine_01_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "7416601d360fba147bff4e7051ebffcd",
+              "path": "textures/celandine_01_alpha_2k.png",
+              "size": 631611,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/celandine_01/celandine_01_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "b0c1ba37fcdd0b3defe988a426e59130",
+              "path": "textures/celandine_01_diff_2k.jpg",
+              "size": 1245607,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/celandine_01/celandine_01_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "973262d76c204f05d0c0c335080cb2fb",
+              "path": "textures/celandine_01_nor_gl_2k.exr",
+              "size": 2762821,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/celandine_01/celandine_01_nor_gl_2k.exr"
+            },
+            "dependency-3": {
+              "md5": "49af47837338ac7b27ef38380ce3803e",
+              "path": "textures/celandine_01_rough_2k.exr",
+              "size": 2058006,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/celandine_01/celandine_01_rough_2k.exr"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.68,
+      "credit": "James Ray Cock, Jenelle van Heerden / Poly Haven",
+      "extent_m": 0.095,
+      "files": {
+        "asset": {
+          "md5": "14abfd9d724684edd7debf976ae1f56e",
+          "path": "cheiridopsis_succulent_4k.blend",
+          "size": 4208722,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/cheiridopsis_succulent/cheiridopsis_succulent_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "fb747c28e58948f3adaebf17499bb62c",
+          "path": "textures/cheiridopsis_succulent_alpha_4k.png",
+          "size": 131092,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/cheiridopsis_succulent/cheiridopsis_succulent_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "80280bcd39fb95da57865b9c59efed21",
+          "path": "textures/cheiridopsis_succulent_diff_4k.jpg",
+          "size": 6244988,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/cheiridopsis_succulent/cheiridopsis_succulent_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "68e849d482200c9057ca8b20d1c86984",
+          "path": "textures/cheiridopsis_succulent_nor_gl_4k.exr",
+          "size": 17762991,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/cheiridopsis_succulent/cheiridopsis_succulent_nor_gl_4k.exr"
+        },
+        "dependency-3": {
+          "md5": "ef8a546cf0ebb1cb8d0dd955a76b91a9",
+          "path": "textures/cheiridopsis_succulent_rough_4k.exr",
+          "size": 4569242,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/cheiridopsis_succulent/cheiridopsis_succulent_rough_4k.exr"
+        },
+        "dependency-4": {
+          "md5": "55145a02b77e899b0b0ad137d475fffc",
+          "path": "textures/cheiridopsis_succulent_translucency_4k.png",
+          "size": 9586190,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/cheiridopsis_succulent/cheiridopsis_succulent_translucency_4k.png"
+        }
+      },
+      "format": "blend",
+      "id": "poly-cheiridopsis-succulent",
+      "kind": "mesh",
+      "library_name": "cheiridopsis_succulent",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:cheiridopsis_succulent",
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/cheiridopsis_succulent",
+      "title": "Cheiridopsis succulent leaf tips",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "91134b2d0b83985acf0c996066b62807",
+              "path": "cheiridopsis_succulent_2k.blend",
+              "size": 4208774,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/cheiridopsis_succulent/cheiridopsis_succulent_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "9cc8fc26d593c7bc59290758ad90a902",
+              "path": "textures/cheiridopsis_succulent_alpha_2k.png",
+              "size": 49530,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/cheiridopsis_succulent/cheiridopsis_succulent_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "34d4ff3c7dd9d234a66c63b061bf20a6",
+              "path": "textures/cheiridopsis_succulent_diff_2k.jpg",
+              "size": 1853686,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/cheiridopsis_succulent/cheiridopsis_succulent_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "407e820029ece9e8975176018bc0b2e6",
+              "path": "textures/cheiridopsis_succulent_nor_gl_2k.exr",
+              "size": 6061666,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/cheiridopsis_succulent/cheiridopsis_succulent_nor_gl_2k.exr"
+            },
+            "dependency-3": {
+              "md5": "971782b8e77e22ba4ef272190b5b13cd",
+              "path": "textures/cheiridopsis_succulent_rough_2k.exr",
+              "size": 1439354,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/cheiridopsis_succulent/cheiridopsis_succulent_rough_2k.exr"
+            },
+            "dependency-4": {
+              "md5": "63816bb9b0db3429c557ae9016c7f9b3",
+              "path": "textures/cheiridopsis_succulent_translucency_2k.png",
+              "size": 3460774,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/cheiridopsis_succulent/cheiridopsis_succulent_translucency_2k.png"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.6,
+      "credit": "James Ray Cock, Jenelle van Heerden / Poly Haven",
+      "extent_m": 0.076,
+      "files": {
+        "asset": {
+          "md5": "62a682f1c77ff754156eb4f621685c91",
+          "path": "crystalline_iceplant_4k.blend",
+          "size": 743539,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/crystalline_iceplant/crystalline_iceplant_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "9fb55840e9a344dbf6d0ec65021d3cca",
+          "path": "textures/crystalline_iceplant_alpha_4k.png",
+          "size": 120092,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/crystalline_iceplant/crystalline_iceplant_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "2c197c38557457fce90e3796e337c328",
+          "path": "textures/crystalline_iceplant_diff_4k.jpg",
+          "size": 6946401,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/crystalline_iceplant/crystalline_iceplant_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "be5c4d8fd99f242179cfbfa8602e7ef2",
+          "path": "textures/crystalline_iceplant_nor_gl_4k.exr",
+          "size": 23114587,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/crystalline_iceplant/crystalline_iceplant_nor_gl_4k.exr"
+        },
+        "dependency-3": {
+          "md5": "5471c3e8457ca7776bec74df9334449e",
+          "path": "textures/crystalline_iceplant_rough_4k.exr",
+          "size": 8308270,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/crystalline_iceplant/crystalline_iceplant_rough_4k.exr"
+        }
+      },
+      "format": "blend",
+      "id": "poly-crystalline-iceplant",
+      "kind": "mesh",
+      "library_name": "crystalline_iceplant",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:crystalline_iceplant",
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/crystalline_iceplant",
+      "title": "Crystalline iceplant rosette",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "4900ff82a37cfe6b358ad7c8c8b7a20d",
+              "path": "crystalline_iceplant_2k.blend",
+              "size": 743655,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/crystalline_iceplant/crystalline_iceplant_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "0632102d8cd5c4c0ad1e541ee3bbe379",
+              "path": "textures/crystalline_iceplant_alpha_2k.png",
+              "size": 66542,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/crystalline_iceplant/crystalline_iceplant_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "0931456377c8cc03e6bc20724163e33a",
+              "path": "textures/crystalline_iceplant_diff_2k.jpg",
+              "size": 1913680,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/crystalline_iceplant/crystalline_iceplant_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "2115568064e333a19dae833abaeaf855",
+              "path": "textures/crystalline_iceplant_nor_gl_2k.exr",
+              "size": 6821353,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/crystalline_iceplant/crystalline_iceplant_nor_gl_2k.exr"
+            },
+            "dependency-3": {
+              "md5": "4c2c094c0d017eb682d3801d8e4d4d5a",
+              "path": "textures/crystalline_iceplant_rough_2k.exr",
+              "size": 2525929,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/crystalline_iceplant/crystalline_iceplant_rough_2k.exr"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.66,
+      "credit": "Rob Tuytel, Rico Cilliers / Poly Haven",
+      "extent_m": 0.132,
+      "files": {
+        "asset": {
+          "md5": "d1a8ef51c28b38c6ac6cfd1f6f324e74",
+          "path": "dandelion_01_4k.blend",
+          "size": 1416487,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/dandelion_01/dandelion_01_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "5fe5edbcf05786f36a225b53846ba094",
+          "path": "textures/dandelion_01_alpha_4k.png",
+          "size": 631790,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/dandelion_01/dandelion_01_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "c8ea6f3b936bb1cfac20246892019cd0",
+          "path": "textures/dandelion_01_diff_4k.jpg",
+          "size": 4592370,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/dandelion_01/dandelion_01_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "bf93488aa2cf00c9f35457c5d1c867f9",
+          "path": "textures/dandelion_01_mask_4k.png",
+          "size": 78034,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/dandelion_01/dandelion_01_mask_4k.png"
+        },
+        "dependency-3": {
+          "md5": "ae2163a8833aad4bf842b4315be4a582",
+          "path": "textures/dandelion_01_nor_gl_4k.exr",
+          "size": 11799715,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/dandelion_01/dandelion_01_nor_gl_4k.exr"
+        },
+        "dependency-4": {
+          "md5": "be32ef0265a5e6792ddd18e292bd4d0c",
+          "path": "textures/dandelion_01_rough_4k.exr",
+          "size": 4249265,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/dandelion_01/dandelion_01_rough_4k.exr"
+        }
+      },
+      "format": "blend",
+      "id": "poly-dandelion-01",
+      "kind": "mesh",
+      "library_name": "dandelion_01",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:dandelion_01",
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/dandelion_01",
+      "title": "Broad-toothed dandelion rosette",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "cc69c2b61cdabcf825b591bc0335a2dc",
+              "path": "dandelion_01_2k.blend",
+              "size": 1416013,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/dandelion_01/dandelion_01_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "10ab0ffc52944f306018e5abd118ada8",
+              "path": "textures/dandelion_01_alpha_2k.png",
+              "size": 295015,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/dandelion_01/dandelion_01_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "e8336416dbb341895680642f0cea619a",
+              "path": "textures/dandelion_01_diff_2k.jpg",
+              "size": 1466191,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/dandelion_01/dandelion_01_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "8d36d0280126b57ab08da49afaa03fa8",
+              "path": "textures/dandelion_01_mask_2k.png",
+              "size": 29725,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/dandelion_01/dandelion_01_mask_2k.png"
+            },
+            "dependency-3": {
+              "md5": "85b091e0195c6dafa041048d944284d8",
+              "path": "textures/dandelion_01_nor_gl_2k.exr",
+              "size": 3626042,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/dandelion_01/dandelion_01_nor_gl_2k.exr"
+            },
+            "dependency-4": {
+              "md5": "8fc115bd00a680fb02761292bab9833c",
+              "path": "textures/dandelion_01_rough_2k.exr",
+              "size": 1344648,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/dandelion_01/dandelion_01_rough_2k.exr"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.69,
+      "credit": "Jenelle van Heerden / Poly Haven",
+      "extent_m": 0.26,
+      "files": {
+        "asset": {
+          "md5": "540bc8c1f7357d173bb7074de8579c22",
+          "path": "didelta_spinosa_4k.blend",
+          "size": 14499179,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/didelta_spinosa/didelta_spinosa_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "fbc9a86d8f2f64d1277f68194ca9401c",
+          "path": "textures/didelta_spinosa_alpha_4k.png",
+          "size": 561041,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/didelta_spinosa/didelta_spinosa_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "9269bcf32894c19c188d2a0cdeca10d3",
+          "path": "textures/didelta_spinosa_ao_4k.jpg",
+          "size": 1423673,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/didelta_spinosa/didelta_spinosa_ao_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "77137fe2fc3a62cbbfe83fcc23e9e028",
+          "path": "textures/didelta_spinosa_diff_4k.jpg",
+          "size": 5064388,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/didelta_spinosa/didelta_spinosa_diff_4k.jpg"
+        },
+        "dependency-3": {
+          "md5": "31aae79879852f9433e6522b1b5e3e83",
+          "path": "textures/didelta_spinosa_disp_4k.png",
+          "size": 8933478,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/didelta_spinosa/didelta_spinosa_disp_4k.png"
+        },
+        "dependency-4": {
+          "md5": "00e3852236d203a173021f7fa2b29720",
+          "path": "textures/didelta_spinosa_nor_gl_4k.exr",
+          "size": 7441933,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/didelta_spinosa/didelta_spinosa_nor_gl_4k.exr"
+        },
+        "dependency-5": {
+          "md5": "838e07afd96e8e1fd16aafff28954835",
+          "path": "textures/didelta_spinosa_rough_4k.exr",
+          "size": 22749,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/didelta_spinosa/didelta_spinosa_rough_4k.exr"
+        },
+        "dependency-6": {
+          "md5": "ef9f7dc4854ab30074355f68f2d4256b",
+          "path": "textures/didelta_spinosa_translucency_4k.png",
+          "size": 655055,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/didelta_spinosa/didelta_spinosa_translucency_4k.png"
+        }
+      },
+      "format": "blend",
+      "id": "poly-didelta-spinosa",
+      "kind": "mesh",
+      "library_name": "didelta_spinosa",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:didelta_spinosa",
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/didelta_spinosa",
+      "title": "Spiny Didelta leaves",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "62bb24275e645cc9d5c6aabce0aa8ba7",
+              "path": "didelta_spinosa_2k.blend",
+              "size": 14499272,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/didelta_spinosa/didelta_spinosa_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "2adc6e3494e650703787bd94540a39cb",
+              "path": "textures/didelta_spinosa_alpha_2k.png",
+              "size": 273083,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/didelta_spinosa/didelta_spinosa_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "16c67fba211c9098e7fd81aabfc2b1f7",
+              "path": "textures/didelta_spinosa_ao_2k.jpg",
+              "size": 511533,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/didelta_spinosa/didelta_spinosa_ao_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "50ef11948f6812f23f6fbfec8eadd1b3",
+              "path": "textures/didelta_spinosa_diff_2k.jpg",
+              "size": 1689113,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/didelta_spinosa/didelta_spinosa_diff_2k.jpg"
+            },
+            "dependency-3": {
+              "md5": "c9c591011aca185b0f9c12f9c1c56472",
+              "path": "textures/didelta_spinosa_disp_2k.png",
+              "size": 3825119,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/didelta_spinosa/didelta_spinosa_disp_2k.png"
+            },
+            "dependency-4": {
+              "md5": "4427ff848a5a64011fd52a528dff788b",
+              "path": "textures/didelta_spinosa_nor_gl_2k.exr",
+              "size": 2543821,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/didelta_spinosa/didelta_spinosa_nor_gl_2k.exr"
+            },
+            "dependency-5": {
+              "md5": "612030611db5ae9d156b45e4b785208a",
+              "path": "textures/didelta_spinosa_rough_2k.exr",
+              "size": 10845,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/didelta_spinosa/didelta_spinosa_rough_2k.exr"
+            },
+            "dependency-6": {
+              "md5": "6e16e606ff7f1a275eca894df1dc5327",
+              "path": "textures/didelta_spinosa_translucency_2k.png",
+              "size": 273611,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/didelta_spinosa/didelta_spinosa_translucency_2k.png"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.58,
+      "credit": "Rob Tuytel, Rico Cilliers / Poly Haven",
+      "extent_m": 0.21,
+      "files": {
+        "asset": {
+          "md5": "3485442b302b2877ffc24c6226f15ee4",
+          "path": "fern_02_4k.blend",
+          "size": 261710,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/fern_02/fern_02_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "520e194db987df18fd73b49d979ada0c",
+          "path": "textures/fern_02_alpha_4k.png",
+          "size": 470827,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/fern_02/fern_02_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "07642c942fe65ae5b03b212398ba7004",
+          "path": "textures/fern_02_diff_4k.jpg",
+          "size": 3025392,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/fern_02/fern_02_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "ec983165b8370ec93880049d780bea4e",
+          "path": "textures/fern_02_nor_gl_4k.exr",
+          "size": 10330145,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/fern_02/fern_02_nor_gl_4k.exr"
+        },
+        "dependency-3": {
+          "md5": "3e15403b8fe8581d1b548074b4b25284",
+          "path": "textures/fern_02_rough_4k.exr",
+          "size": 2986520,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/fern_02/fern_02_rough_4k.exr"
+        }
+      },
+      "format": "blend",
+      "id": "poly-fern-02",
+      "kind": "mesh",
+      "library_name": "fern_02",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:fern_02",
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/fern_02",
+      "title": "Serrated fern frond cluster",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "fa04e3968d9dbfba0fac542b8381788c",
+              "path": "fern_02_2k.blend",
+              "size": 262018,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/fern_02/fern_02_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "ff18f7e8e869c58eac8f9c7d7c519f4a",
+              "path": "textures/fern_02_alpha_2k.png",
+              "size": 230089,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/fern_02/fern_02_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "ba8bbb9dc9ff55bdc081565cd926d776",
+              "path": "textures/fern_02_diff_2k.jpg",
+              "size": 993703,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/fern_02/fern_02_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "4e1fa9220f53965604b406ba28e223b3",
+              "path": "textures/fern_02_nor_gl_2k.exr",
+              "size": 2895843,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/fern_02/fern_02_nor_gl_2k.exr"
+            },
+            "dependency-3": {
+              "md5": "beb315edeb84760a46dcc3d223b609fd",
+              "path": "textures/fern_02_rough_2k.exr",
+              "size": 901394,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/fern_02/fern_02_rough_2k.exr"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.77,
+      "credit": "Jenelle van Heerden, Rico Cilliers / Poly Haven",
+      "crop_fraction": 0.79,
+      "extent_m": 0.081,
+      "files": {
+        "asset": {
+          "md5": "86ee02f5dbdab9c24f511ee991b18961",
+          "path": "flower_empodium_4k.blend",
+          "size": 235735,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/flower_empodium/flower_empodium_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "226a85fd1a55c0c207e0080e6cf7331c",
+          "path": "textures/flower_empodium_alpha_4k.png",
+          "size": 1325781,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/flower_empodium/flower_empodium_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "44f05e4b9925628d26fbf57d1e978671",
+          "path": "textures/flower_empodium_diff_4k.jpg",
+          "size": 1442232,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/flower_empodium/flower_empodium_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "097047269a844d87df8541ff23e8e156",
+          "path": "textures/flower_empodium_nor_gl_4k.exr",
+          "size": 6352277,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/flower_empodium/flower_empodium_nor_gl_4k.exr"
+        },
+        "dependency-3": {
+          "md5": "d2e954ae8e6491ed69e860387150b39f",
+          "path": "textures/flower_empodium_rough_4k.exr",
+          "size": 22749,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/flower_empodium/flower_empodium_rough_4k.exr"
+        }
+      },
+      "format": "blend",
+      "id": "poly-flower-empodium",
+      "kind": "mesh",
+      "library_name": "flower_empodium",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:flower_empodium",
+      "portrait": true,
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/flower_empodium",
+      "title": "Empodium star-shaped flowers",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "3e56dfd28e9119ed419d27458645b61e",
+              "path": "flower_empodium_2k.blend",
+              "size": 235618,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/flower_empodium/flower_empodium_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "21caf7128f2643cfca47154a05987206",
+              "path": "textures/flower_empodium_alpha_2k.png",
+              "size": 357257,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/flower_empodium/flower_empodium_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "c3186a75983dfc1f6dc6a5d8a014ef21",
+              "path": "textures/flower_empodium_diff_2k.jpg",
+              "size": 498381,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/flower_empodium/flower_empodium_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "047508c4f609bcd716b76c780272242e",
+              "path": "textures/flower_empodium_nor_gl_2k.exr",
+              "size": 2160623,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/flower_empodium/flower_empodium_nor_gl_2k.exr"
+            },
+            "dependency-3": {
+              "md5": "244b3b4d65a104692ede4b07db73a143",
+              "path": "textures/flower_empodium_rough_2k.exr",
+              "size": 10845,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/flower_empodium/flower_empodium_rough_2k.exr"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.77,
+      "credit": "James Ray Cock, Jenelle van Heerden / Poly Haven",
+      "crop_fraction": 0.79,
+      "extent_m": 0.12,
+      "files": {
+        "asset": {
+          "md5": "79b93a063b4b7961d9f8a5c9be328205",
+          "path": "flower_gazania_4k.blend",
+          "size": 839323,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/flower_gazania/flower_gazania_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "93f0f8d1a1d5880a5f04ff1a9f2eef8f",
+          "path": "textures/flower_gazania_alpha_4k.png",
+          "size": 761415,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/flower_gazania/flower_gazania_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "3b5f6c18b9d1291364e7f0c0ad57fe2f",
+          "path": "textures/flower_gazania_diff_4k.jpg",
+          "size": 4023208,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/flower_gazania/flower_gazania_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "7da658b823a13cc21bcfa335de4d6173",
+          "path": "textures/flower_gazania_disp_4k.png",
+          "size": 14769521,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/flower_gazania/flower_gazania_disp_4k.png"
+        },
+        "dependency-3": {
+          "md5": "8ae452ba270cbed3b1a19b19bbc8eb5d",
+          "path": "textures/flower_gazania_nor_gl_4k.exr",
+          "size": 19530410,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/flower_gazania/flower_gazania_nor_gl_4k.exr"
+        },
+        "dependency-4": {
+          "md5": "c9d205e86b04799c07138f3afcc62a78",
+          "path": "textures/flower_gazania_rough_4k.exr",
+          "size": 4664272,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/flower_gazania/flower_gazania_rough_4k.exr"
+        }
+      },
+      "format": "blend",
+      "id": "poly-flower-gazania",
+      "kind": "mesh",
+      "library_name": "flower_gazania",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:flower_gazania",
+      "portrait": true,
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/flower_gazania",
+      "title": "Gazania ray and disk flowers",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "b77cdfeddce67c44b076a37e7a2ea75a",
+              "path": "flower_gazania_2k.blend",
+              "size": 839183,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/flower_gazania/flower_gazania_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "a248ffec47deeb49ce6e97911cc0fbae",
+              "path": "textures/flower_gazania_alpha_2k.png",
+              "size": 281216,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/flower_gazania/flower_gazania_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "a3d2044b892b3b7bdd6fe87685908860",
+              "path": "textures/flower_gazania_diff_2k.jpg",
+              "size": 1313843,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/flower_gazania/flower_gazania_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "4451fbf3968082cad0db3bb48a236f7e",
+              "path": "textures/flower_gazania_disp_2k.png",
+              "size": 4508264,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/flower_gazania/flower_gazania_disp_2k.png"
+            },
+            "dependency-3": {
+              "md5": "3bf49d2685ea5649bec24bb0b6f368d6",
+              "path": "textures/flower_gazania_nor_gl_2k.exr",
+              "size": 6268163,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/flower_gazania/flower_gazania_nor_gl_2k.exr"
+            },
+            "dependency-4": {
+              "md5": "cbc8896142e6558e14831980c7c99bb8",
+              "path": "textures/flower_gazania_rough_2k.exr",
+              "size": 1521094,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/flower_gazania/flower_gazania_rough_2k.exr"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.77,
+      "credit": "Jenelle van Heerden / Poly Haven",
+      "crop_fraction": 0.79,
+      "extent_m": 0.125,
+      "files": {
+        "asset": {
+          "md5": "fea48a73f00ac3e7aa7133e70fc702f1",
+          "path": "flower_heliophila_4k.blend",
+          "size": 6112311,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/flower_heliophila/flower_heliophila_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "437664ce9cdfc769ba55aa94921d1d5a",
+          "path": "textures/flower_heliophila_alpha_4k.png",
+          "size": 244466,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/flower_heliophila/flower_heliophila_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "babd8d283a6f1b731a2bdb1ddac40eed",
+          "path": "textures/flower_heliophila_diff_4k.jpg",
+          "size": 3000456,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/flower_heliophila/flower_heliophila_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "12e1a0fb125f781cf7ced5094698c48f",
+          "path": "textures/flower_heliophila_nor_gl_4k.exr",
+          "size": 13252632,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/flower_heliophila/flower_heliophila_nor_gl_4k.exr"
+        },
+        "dependency-3": {
+          "md5": "91f67cf2a9bfa431f2d800a1e2ee5e3a",
+          "path": "textures/flower_heliophila_rough_4k.exr",
+          "size": 3515646,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/flower_heliophila/flower_heliophila_rough_4k.exr"
+        },
+        "dependency-4": {
+          "md5": "c8901813657a02bafc246003368c24f4",
+          "path": "textures/flower_heliophila_translucency_4k.png",
+          "size": 592880,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/flower_heliophila/flower_heliophila_translucency_4k.png"
+        }
+      },
+      "format": "blend",
+      "id": "poly-flower-heliophila",
+      "kind": "mesh",
+      "library_name": "flower_heliophila",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:flower_heliophila",
+      "portrait": true,
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/flower_heliophila",
+      "title": "Heliophila branching wildflowers",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "21574709a10fb9e74228a1ec706ac673",
+              "path": "flower_heliophila_2k.blend",
+              "size": 6111704,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/flower_heliophila/flower_heliophila_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "db0730f93d37d61944af577af9fd1d6d",
+              "path": "textures/flower_heliophila_alpha_2k.png",
+              "size": 100299,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/flower_heliophila/flower_heliophila_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "8f8f66f9ef3504f8ed0ef45df3895679",
+              "path": "textures/flower_heliophila_diff_2k.jpg",
+              "size": 1054550,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/flower_heliophila/flower_heliophila_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "29ab21ae93cb54c0e133a4b8ad0a77ff",
+              "path": "textures/flower_heliophila_nor_gl_2k.exr",
+              "size": 3968587,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/flower_heliophila/flower_heliophila_nor_gl_2k.exr"
+            },
+            "dependency-3": {
+              "md5": "ded0d8ba9654b0df903c8d1a56bcc261",
+              "path": "textures/flower_heliophila_rough_2k.exr",
+              "size": 1162249,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/flower_heliophila/flower_heliophila_rough_2k.exr"
+            },
+            "dependency-4": {
+              "md5": "1068d9f9eb8925728e418a5fb2258c97",
+              "path": "textures/flower_heliophila_translucency_2k.png",
+              "size": 295470,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/flower_heliophila/flower_heliophila_translucency_2k.png"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.77,
+      "credit": "Jenelle van Heerden, Rico Cilliers / Poly Haven",
+      "crop_fraction": 0.79,
+      "extent_m": 0.119,
+      "files": {
+        "asset": {
+          "md5": "b319f8589fbf27538241fc6aac2adff4",
+          "path": "flower_stinkkruid_4k.blend",
+          "size": 2635212,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/flower_stinkkruid/flower_stinkkruid_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "e3609eacb3f8a6afd1df79332c131064",
+          "path": "textures/flower_stinkkruid_alpha_4k.png",
+          "size": 631584,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/flower_stinkkruid/flower_stinkkruid_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "f19ad1aa31b37d7af1a79503baa3b98b",
+          "path": "textures/flower_stinkkruid_diff_4k.jpg",
+          "size": 3184810,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/flower_stinkkruid/flower_stinkkruid_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "48daa9a6bad1cb9aad4f9659d65b5d25",
+          "path": "textures/flower_stinkkruid_nor_gl_4k.exr",
+          "size": 16317221,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/flower_stinkkruid/flower_stinkkruid_nor_gl_4k.exr"
+        },
+        "dependency-3": {
+          "md5": "18329f34d4a7095de0f6d9af1723469d",
+          "path": "textures/flower_stinkkruid_rough_4k.exr",
+          "size": 3551347,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/flower_stinkkruid/flower_stinkkruid_rough_4k.exr"
+        }
+      },
+      "format": "blend",
+      "id": "poly-flower-stinkkruid",
+      "kind": "mesh",
+      "library_name": "flower_stinkkruid",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:flower_stinkkruid",
+      "portrait": true,
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/flower_stinkkruid",
+      "title": "Stinkkruid compact flower heads",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "f708152cfdfa5631d7e2f1676a7fa748",
+              "path": "flower_stinkkruid_2k.blend",
+              "size": 2635186,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/flower_stinkkruid/flower_stinkkruid_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "3f5072600871095f5a43f0865fe35433",
+              "path": "textures/flower_stinkkruid_alpha_2k.png",
+              "size": 327284,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/flower_stinkkruid/flower_stinkkruid_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "fea6f243566f61ea612b2dd3979fe221",
+              "path": "textures/flower_stinkkruid_diff_2k.jpg",
+              "size": 1037938,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/flower_stinkkruid/flower_stinkkruid_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "ff75ae76d28a1b46acca5701d7907149",
+              "path": "textures/flower_stinkkruid_nor_gl_2k.exr",
+              "size": 4687827,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/flower_stinkkruid/flower_stinkkruid_nor_gl_2k.exr"
+            },
+            "dependency-3": {
+              "md5": "f5ad2a9ad43619a765a38c62f09332b1",
+              "path": "textures/flower_stinkkruid_rough_2k.exr",
+              "size": 1085955,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/flower_stinkkruid/flower_stinkkruid_rough_2k.exr"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.77,
+      "credit": "Jenelle van Heerden, Rico Cilliers / Poly Haven",
+      "crop_fraction": 0.79,
+      "extent_m": 0.116,
+      "files": {
+        "asset": {
+          "md5": "3ac07809976957cb78e1d3707711bf58",
+          "path": "flower_ursinia_4k.blend",
+          "size": 987321,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/flower_ursinia/flower_ursinia_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "e4cec0a0ce02821ff9ef1292223b38cb",
+          "path": "textures/flower_ursinia_alpha_4k.png",
+          "size": 723243,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/flower_ursinia/flower_ursinia_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "f11593b626f02b6915dbe97040108812",
+          "path": "textures/flower_ursinia_diff_4k.jpg",
+          "size": 3122908,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/flower_ursinia/flower_ursinia_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "390bb587581b4892446657813e774721",
+          "path": "textures/flower_ursinia_mask_4k.png",
+          "size": 7410898,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/flower_ursinia/flower_ursinia_mask_4k.png"
+        },
+        "dependency-3": {
+          "md5": "cee647ec5effc5be7d20a535708936ce",
+          "path": "textures/flower_ursinia_nor_gl_4k.exr",
+          "size": 17281344,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/flower_ursinia/flower_ursinia_nor_gl_4k.exr"
+        },
+        "dependency-4": {
+          "md5": "d3444e9aa568f1c004b198d4f707f0ef",
+          "path": "textures/flower_ursinia_rough_4k.exr",
+          "size": 2572246,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/flower_ursinia/flower_ursinia_rough_4k.exr"
+        }
+      },
+      "format": "blend",
+      "id": "poly-flower-ursinia",
+      "kind": "mesh",
+      "library_name": "flower_ursinia",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:flower_ursinia",
+      "portrait": true,
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/flower_ursinia",
+      "title": "Ursinia disks and divided foliage",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "2076ff7faa3f28459ee7e2699d59acbf",
+              "path": "flower_ursinia_2k.blend",
+              "size": 986985,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/flower_ursinia/flower_ursinia_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "6d208ab756bfda882dc5560326c8f145",
+              "path": "textures/flower_ursinia_alpha_2k.png",
+              "size": 359926,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/flower_ursinia/flower_ursinia_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "840be9212572591375691d22f95c3b43",
+              "path": "textures/flower_ursinia_diff_2k.jpg",
+              "size": 1090834,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/flower_ursinia/flower_ursinia_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "f5c1d84b16b79fdb5e26ba26f01fcea9",
+              "path": "textures/flower_ursinia_mask_2k.png",
+              "size": 3167778,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/flower_ursinia/flower_ursinia_mask_2k.png"
+            },
+            "dependency-3": {
+              "md5": "c51052aca5c68b7216b43abf5c89af44",
+              "path": "textures/flower_ursinia_nor_gl_2k.exr",
+              "size": 4654406,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/flower_ursinia/flower_ursinia_nor_gl_2k.exr"
+            },
+            "dependency-4": {
+              "md5": "3240636e3148092814a728dba815e891",
+              "path": "textures/flower_ursinia_rough_2k.exr",
+              "size": 862261,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/flower_ursinia/flower_ursinia_rough_2k.exr"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.77,
+      "credit": "Jenelle van Heerden / Poly Haven",
+      "crop_fraction": 0.79,
+      "extent_m": 0.14,
+      "files": {
+        "asset": {
+          "md5": "dd73e5cee43e1f16ad79b72c7015be1f",
+          "path": "leipoldtia_schultzei_4k.blend",
+          "size": 13282894,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/leipoldtia_schultzei/leipoldtia_schultzei_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "5f1334555871988196c75582a2a998f0",
+          "path": "textures/leipoldtia_schultzei_ao_4k.jpg",
+          "size": 1492137,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/leipoldtia_schultzei/leipoldtia_schultzei_ao_4k.jpg"
+        },
+        "dependency-1": {
+          "md5": "ebe9f843d389be34b22c89a11874e53a",
+          "path": "textures/leipoldtia_schultzei_diff_4k.jpg",
+          "size": 3869883,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/leipoldtia_schultzei/leipoldtia_schultzei_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "bde862f289b195c17ee5e92fcc4e0a21",
+          "path": "textures/leipoldtia_schultzei_disp_4k.png",
+          "size": 1311794,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/leipoldtia_schultzei/leipoldtia_schultzei_disp_4k.png"
+        },
+        "dependency-3": {
+          "md5": "efe54a8c862a9c332ce0271670027d28",
+          "path": "textures/leipoldtia_schultzei_mask_4k.png",
+          "size": 762577,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/leipoldtia_schultzei/leipoldtia_schultzei_mask_4k.png"
+        },
+        "dependency-4": {
+          "md5": "5ec6033c0445724f5f64bdbb30daf86a",
+          "path": "textures/leipoldtia_schultzei_nor_gl_4k.exr",
+          "size": 2733690,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/leipoldtia_schultzei/leipoldtia_schultzei_nor_gl_4k.exr"
+        },
+        "dependency-5": {
+          "md5": "0e8861aa68e9b89e0f20236bc15e609d",
+          "path": "textures/leipoldtia_schultzei_rough_4k.exr",
+          "size": 1069673,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/leipoldtia_schultzei/leipoldtia_schultzei_rough_4k.exr"
+        },
+        "dependency-6": {
+          "md5": "94a3bf42204080f2242ae0a52c6de4b9",
+          "path": "textures/leipoldtia_schultzei_translucency_4k.png",
+          "size": 297102,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/leipoldtia_schultzei/leipoldtia_schultzei_translucency_4k.png"
+        }
+      },
+      "format": "blend",
+      "id": "poly-leipoldtia-schultzei",
+      "kind": "mesh",
+      "library_name": "leipoldtia_schultzei",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:leipoldtia_schultzei",
+      "portrait": true,
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/leipoldtia_schultzei",
+      "title": "Leipoldtia pink succulent bloom",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "22c8bddae956aa39c2c134c045abd597",
+              "path": "leipoldtia_schultzei_2k.blend",
+              "size": 13282892,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/leipoldtia_schultzei/leipoldtia_schultzei_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "9fe6e5bb06b2b71c65cbc1d40da61a19",
+              "path": "textures/leipoldtia_schultzei_ao_2k.jpg",
+              "size": 545470,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/leipoldtia_schultzei/leipoldtia_schultzei_ao_2k.jpg"
+            },
+            "dependency-1": {
+              "md5": "5fb2aa1a102b0af532272df79dabe0ed",
+              "path": "textures/leipoldtia_schultzei_diff_2k.jpg",
+              "size": 1413380,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/leipoldtia_schultzei/leipoldtia_schultzei_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "1f314d995be286397742ad1ac7c7eb24",
+              "path": "textures/leipoldtia_schultzei_disp_2k.png",
+              "size": 511729,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/leipoldtia_schultzei/leipoldtia_schultzei_disp_2k.png"
+            },
+            "dependency-3": {
+              "md5": "850656db2121f61a458fc5afe0ef5ca9",
+              "path": "textures/leipoldtia_schultzei_mask_2k.png",
+              "size": 313445,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/leipoldtia_schultzei/leipoldtia_schultzei_mask_2k.png"
+            },
+            "dependency-4": {
+              "md5": "246a9fc8a1d884641ba6b668d2e63160",
+              "path": "textures/leipoldtia_schultzei_nor_gl_2k.exr",
+              "size": 1026164,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/leipoldtia_schultzei/leipoldtia_schultzei_nor_gl_2k.exr"
+            },
+            "dependency-5": {
+              "md5": "0855cd5925010ba6052cc023f7c51bcf",
+              "path": "textures/leipoldtia_schultzei_rough_2k.exr",
+              "size": 409118,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/leipoldtia_schultzei/leipoldtia_schultzei_rough_2k.exr"
+            },
+            "dependency-6": {
+              "md5": "06ecf44fa27c7ea047f3e137111fef4f",
+              "path": "textures/leipoldtia_schultzei_translucency_2k.png",
+              "size": 163228,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/leipoldtia_schultzei/leipoldtia_schultzei_translucency_2k.png"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.51,
+      "credit": "Rob Tuytel / Poly Haven",
+      "extent_m": 0.059,
+      "files": {
+        "asset": {
+          "md5": "3b362ffdd106e348d98c6a6576a979bd",
+          "path": "moss_01_4k.blend",
+          "size": 174342,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/moss_01/moss_01_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "950b611470b343b16a20d1bdc500fb7d",
+          "path": "textures/moss_01_alpha_4k.png",
+          "size": 308924,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/moss_01/moss_01_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "f5e3cb94fddab99ad6fd840eff617bfc",
+          "path": "textures/moss_01_diff_4k.jpg",
+          "size": 1562699,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/moss_01/moss_01_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "ad3943f49180b5a256d23936e9ca8986",
+          "path": "textures/moss_01_nor_gl_4k.exr",
+          "size": 14866408,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/moss_01/moss_01_nor_gl_4k.exr"
+        },
+        "dependency-3": {
+          "md5": "65dbccab3b325ca4d446a614d9a24068",
+          "path": "textures/moss_01_rough_4k.exr",
+          "size": 4357694,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/moss_01/moss_01_rough_4k.exr"
+        }
+      },
+      "format": "blend",
+      "id": "poly-moss-01",
+      "kind": "mesh",
+      "library_name": "moss_01",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:moss_01",
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/moss_01",
+      "title": "Moss cushion with overlapping shoots",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "421f2e3722492fece110c307865996d7",
+              "path": "moss_01_2k.blend",
+              "size": 174175,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/moss_01/moss_01_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "838476c334c1c70807d9c3b999b81186",
+              "path": "textures/moss_01_alpha_2k.png",
+              "size": 167941,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/moss_01/moss_01_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "268c4ea561fa189fead481250ab5835c",
+              "path": "textures/moss_01_diff_2k.jpg",
+              "size": 511727,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/moss_01/moss_01_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "aef74c116e76f721c9fd06cb71110f6f",
+              "path": "textures/moss_01_nor_gl_2k.exr",
+              "size": 3625820,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/moss_01/moss_01_nor_gl_2k.exr"
+            },
+            "dependency-3": {
+              "md5": "1e72de94bdcb8e7bce964b5c12de749d",
+              "path": "textures/moss_01_rough_2k.exr",
+              "size": 1621872,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/moss_01/moss_01_rough_2k.exr"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.62,
+      "credit": "Rob Tuytel, Rico Cilliers / Poly Haven",
+      "extent_m": 0.13,
+      "files": {
+        "asset": {
+          "md5": "60ffa86ce6e06a7940bfd63ded5c0c52",
+          "path": "nettle_plant_4k.blend",
+          "size": 1074412,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/nettle_plant/nettle_plant_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "f9b0064ae8c3af1465d05c98bd59af0e",
+          "path": "textures/nettle_plant_alpha_4k.png",
+          "size": 844175,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/nettle_plant/nettle_plant_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "5bcbdd8f84b54395cbb4384225f6c8e2",
+          "path": "textures/nettle_plant_diff_4k.jpg",
+          "size": 3689833,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/nettle_plant/nettle_plant_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "e1626b2df1da8b91dc7044cbca7be04c",
+          "path": "textures/nettle_plant_dry_diff_4k.png",
+          "size": 34993441,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/nettle_plant/nettle_plant_dry_diff_4k.png"
+        },
+        "dependency-3": {
+          "md5": "ddb78870a434c8163cdf7fff81d52311",
+          "path": "textures/nettle_plant_nor_gl_4k.exr",
+          "size": 17182701,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/nettle_plant/nettle_plant_nor_gl_4k.exr"
+        },
+        "dependency-4": {
+          "md5": "b99995777e125aabc23df4d9f51f12a3",
+          "path": "textures/nettle_plant_rough_4k.exr",
+          "size": 4504925,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/nettle_plant/nettle_plant_rough_4k.exr"
+        }
+      },
+      "format": "blend",
+      "id": "poly-nettle-plant",
+      "kind": "mesh",
+      "library_name": "nettle_plant",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:nettle_plant",
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/nettle_plant",
+      "title": "Serrated nettle sprig",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "637371cf047b17132913df8cb4b1ba3f",
+              "path": "nettle_plant_2k.blend",
+              "size": 1074340,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/nettle_plant/nettle_plant_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "e41081a23ef3480364649e152b0a09b3",
+              "path": "textures/nettle_plant_alpha_2k.png",
+              "size": 421402,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/nettle_plant/nettle_plant_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "bd08db8a634d02c12a0cf4f4daac8937",
+              "path": "textures/nettle_plant_diff_2k.jpg",
+              "size": 1197929,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/nettle_plant/nettle_plant_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "3756bcf7e2cd8b0c0f1acab1d8c0b066",
+              "path": "textures/nettle_plant_dry_diff_2k.png",
+              "size": 11624694,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/nettle_plant/nettle_plant_dry_diff_2k.png"
+            },
+            "dependency-3": {
+              "md5": "eb14bc3f0de33e5806ebe7604dd385dd",
+              "path": "textures/nettle_plant_nor_gl_2k.exr",
+              "size": 4967934,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/nettle_plant/nettle_plant_nor_gl_2k.exr"
+            },
+            "dependency-4": {
+              "md5": "532fe6ca1945c46ddfc1247d2509faef",
+              "path": "textures/nettle_plant_rough_2k.exr",
+              "size": 1459528,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/nettle_plant/nettle_plant_rough_2k.exr"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.64,
+      "credit": "James Ray Cock, Jenelle van Heerden / Poly Haven",
+      "extent_m": 0.193,
+      "files": {
+        "asset": {
+          "md5": "1163a09409f36014d9cc6444cf727668",
+          "path": "othonna_cerarioides_4k.blend",
+          "size": 20096126,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/othonna_cerarioides/othonna_cerarioides_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "03bed7b1ad7624f2e71b4749482bf234",
+          "path": "textures/othonna_cerarioides_alpha_4k.png",
+          "size": 262064,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/othonna_cerarioides/othonna_cerarioides_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "82d1d2d788197d31862b6fd4f53882f6",
+          "path": "textures/othonna_cerarioides_diff_4k.jpg",
+          "size": 8749261,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/othonna_cerarioides/othonna_cerarioides_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "a6e5f2339780a27921df0c3cf68bf170",
+          "path": "textures/othonna_cerarioides_nor_gl_4k.exr",
+          "size": 28828560,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/othonna_cerarioides/othonna_cerarioides_nor_gl_4k.exr"
+        },
+        "dependency-3": {
+          "md5": "d60dadce05e11c565aa1c6dbe763176a",
+          "path": "textures/othonna_cerarioides_rough_4k.exr",
+          "size": 8276929,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/othonna_cerarioides/othonna_cerarioides_rough_4k.exr"
+        }
+      },
+      "format": "blend",
+      "id": "poly-othonna-cerarioides",
+      "kind": "mesh",
+      "library_name": "othonna_cerarioides",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:othonna_cerarioides",
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/othonna_cerarioides",
+      "title": "Othonna branching succulent",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "23dc9cf9c26139febca0a641c4001c61",
+              "path": "othonna_cerarioides_2k.blend",
+              "size": 20095940,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/othonna_cerarioides/othonna_cerarioides_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "3bdfad05258822681a125c2ca35a767d",
+              "path": "textures/othonna_cerarioides_alpha_2k.png",
+              "size": 104020,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/othonna_cerarioides/othonna_cerarioides_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "ab6b9a3aeb16cdbf0fdad5efa1f86f23",
+              "path": "textures/othonna_cerarioides_diff_2k.jpg",
+              "size": 2328094,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/othonna_cerarioides/othonna_cerarioides_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "85d8661fff4ee9305c72bcc7eea9e835",
+              "path": "textures/othonna_cerarioides_nor_gl_2k.exr",
+              "size": 7648840,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/othonna_cerarioides/othonna_cerarioides_nor_gl_2k.exr"
+            },
+            "dependency-3": {
+              "md5": "448ca834797ee068664cbd08abcf5e5b",
+              "path": "textures/othonna_cerarioides_rough_2k.exr",
+              "size": 2238127,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/othonna_cerarioides/othonna_cerarioides_rough_2k.exr"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.66,
+      "credit": "Rob Tuytel, Rico Cilliers / Poly Haven",
+      "extent_m": 0.29,
+      "files": {
+        "asset": {
+          "md5": "3e609147e68f6c4e3057700523b4bc7c",
+          "path": "pachira_aquatica_01_4k.blend",
+          "size": 2127402,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/pachira_aquatica_01/pachira_aquatica_01_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "91c742cd6392c3bca07d74a278089e41",
+          "path": "textures/pachira_aquatica_01_bark_diff_4k.png",
+          "size": 36173184,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/pachira_aquatica_01/pachira_aquatica_01_bark_diff_4k.png"
+        },
+        "dependency-1": {
+          "md5": "be57d4262de6bfcf01bdbf3e15751f7e",
+          "path": "textures/pachira_aquatica_01_bark_nor_gl_4k.png",
+          "size": 38808220,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/pachira_aquatica_01/pachira_aquatica_01_bark_nor_gl_4k.png"
+        },
+        "dependency-2": {
+          "md5": "9c2f7bcece1ee0cea333767b9e98a064",
+          "path": "textures/pachira_aquatica_01_bark_rough_4k.png",
+          "size": 8142982,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/pachira_aquatica_01/pachira_aquatica_01_bark_rough_4k.png"
+        },
+        "dependency-3": {
+          "md5": "5ccb6d4c85d8b06a6ec3bc4fc94099b1",
+          "path": "textures/pachira_aquatica_01_leaves_alpha_4k.png",
+          "size": 386562,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/pachira_aquatica_01/pachira_aquatica_01_leaves_alpha_4k.png"
+        },
+        "dependency-4": {
+          "md5": "c4599e00cccfb58777baabb86fef5334",
+          "path": "textures/pachira_aquatica_01_leaves_diff_4k.png",
+          "size": 27128633,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/pachira_aquatica_01/pachira_aquatica_01_leaves_diff_4k.png"
+        },
+        "dependency-5": {
+          "md5": "645c2009f74e00c07ffb154c6289d15d",
+          "path": "textures/pachira_aquatica_01_leaves_nor_gl_4k.png",
+          "size": 36030883,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/pachira_aquatica_01/pachira_aquatica_01_leaves_nor_gl_4k.png"
+        },
+        "dependency-6": {
+          "md5": "c6b71a38d3fd94872ddbb07db3d5fd24",
+          "path": "textures/pachira_aquatica_01_leaves_rough_4k.png",
+          "size": 6728122,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/pachira_aquatica_01/pachira_aquatica_01_leaves_rough_4k.png"
+        }
+      },
+      "format": "blend",
+      "id": "poly-pachira-aquatica-01",
+      "kind": "mesh",
+      "library_name": "pachira_aquatica_01",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:pachira_aquatica_01",
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/pachira_aquatica_01",
+      "title": "Palmately compound Pachira leaves",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "589539269662cebf31fc7da6c0540611",
+              "path": "pachira_aquatica_01_2k.blend",
+              "size": 2127463,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/pachira_aquatica_01/pachira_aquatica_01_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "1f341052aa6ec010a61b69a3edd3818f",
+              "path": "textures/pachira_aquatica_01_bark_diff_2k.png",
+              "size": 11564938,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/pachira_aquatica_01/pachira_aquatica_01_bark_diff_2k.png"
+            },
+            "dependency-1": {
+              "md5": "ce15897b8b20b67af6d3d193ef8a5683",
+              "path": "textures/pachira_aquatica_01_bark_nor_gl_2k.png",
+              "size": 11940638,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/pachira_aquatica_01/pachira_aquatica_01_bark_nor_gl_2k.png"
+            },
+            "dependency-2": {
+              "md5": "1cbcde7b4b51b6fafcb17ab97bc378ab",
+              "path": "textures/pachira_aquatica_01_bark_rough_2k.png",
+              "size": 3486282,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/pachira_aquatica_01/pachira_aquatica_01_bark_rough_2k.png"
+            },
+            "dependency-3": {
+              "md5": "ddf2aebbcd8d89172e4e569150cd4d10",
+              "path": "textures/pachira_aquatica_01_leaves_alpha_2k.png",
+              "size": 162415,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/pachira_aquatica_01/pachira_aquatica_01_leaves_alpha_2k.png"
+            },
+            "dependency-4": {
+              "md5": "c7d6842e38f7b28636f8b300dba61e5c",
+              "path": "textures/pachira_aquatica_01_leaves_diff_2k.png",
+              "size": 8481246,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/pachira_aquatica_01/pachira_aquatica_01_leaves_diff_2k.png"
+            },
+            "dependency-5": {
+              "md5": "bdf8560c3d634578dca7d2cdd2c13e36",
+              "path": "textures/pachira_aquatica_01_leaves_nor_gl_2k.png",
+              "size": 11274169,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/pachira_aquatica_01/pachira_aquatica_01_leaves_nor_gl_2k.png"
+            },
+            "dependency-6": {
+              "md5": "26f460179821f6c660039e1947a85b7f",
+              "path": "textures/pachira_aquatica_01_leaves_rough_2k.png",
+              "size": 2251537,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/pachira_aquatica_01/pachira_aquatica_01_leaves_rough_2k.png"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.77,
+      "credit": "Amal Kumar / Poly Haven",
+      "crop_fraction": 0.79,
+      "extent_m": 0.14,
+      "files": {
+        "asset": {
+          "md5": "f01753d9fb32ac4bf5d5207f4ed233d6",
+          "path": "periwinkle_plant_4k.blend",
+          "size": 1681533,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/periwinkle_plant/periwinkle_plant_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "7e7c39c1ff2c1b04119be2394e4ce082",
+          "path": "textures/periwinkle_plant_diff_4k.jpg",
+          "size": 2914048,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/periwinkle_plant/periwinkle_plant_diff_4k.jpg"
+        },
+        "dependency-1": {
+          "md5": "fa239769077518b47fd46e8e07187190",
+          "path": "textures/periwinkle_plant_disp_4k.png",
+          "size": 11235552,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/periwinkle_plant/periwinkle_plant_disp_4k.png"
+        },
+        "dependency-2": {
+          "md5": "5a07a253a29ef1c76bee179e06c74659",
+          "path": "textures/periwinkle_plant_nor_gl_4k.exr",
+          "size": 6975134,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/periwinkle_plant/periwinkle_plant_nor_gl_4k.exr"
+        },
+        "dependency-3": {
+          "md5": "33190ee7e6bc1fe55cf36277a18cb3eb",
+          "path": "textures/periwinkle_plant_opacity_4k.png",
+          "size": 464824,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/periwinkle_plant/periwinkle_plant_opacity_4k.png"
+        },
+        "dependency-4": {
+          "md5": "94db95659917d0d7797382741fc6ffe1",
+          "path": "textures/periwinkle_plant_rough_4k.exr",
+          "size": 1574372,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/periwinkle_plant/periwinkle_plant_rough_4k.exr"
+        },
+        "dependency-5": {
+          "md5": "aeaf9c78848119c6eca2886c3d4b4ae8",
+          "path": "textures/periwinkle_plant_translucency_4k.png",
+          "size": 54712386,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/periwinkle_plant/periwinkle_plant_translucency_4k.png"
+        }
+      },
+      "format": "blend",
+      "id": "poly-periwinkle-plant",
+      "kind": "mesh",
+      "library_name": "periwinkle_plant",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:periwinkle_plant",
+      "portrait": true,
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/periwinkle_plant",
+      "title": "Periwinkle with pinwheel corollas",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "3b1bdfd52a141ee74baed9690af5d07a",
+              "path": "periwinkle_plant_2k.blend",
+              "size": 1681322,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/periwinkle_plant/periwinkle_plant_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "b09235daae59c35d2053c69d7f07ef5d",
+              "path": "textures/periwinkle_plant_diff_2k.jpg",
+              "size": 1025276,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/periwinkle_plant/periwinkle_plant_diff_2k.jpg"
+            },
+            "dependency-1": {
+              "md5": "702f88b3a020438cce2fd7a31586bd54",
+              "path": "textures/periwinkle_plant_disp_2k.png",
+              "size": 4535665,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/periwinkle_plant/periwinkle_plant_disp_2k.png"
+            },
+            "dependency-2": {
+              "md5": "cdac16e0dcc5e46e4b694685462ccc9d",
+              "path": "textures/periwinkle_plant_nor_gl_2k.exr",
+              "size": 2614895,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/periwinkle_plant/periwinkle_plant_nor_gl_2k.exr"
+            },
+            "dependency-3": {
+              "md5": "63e47a58bf56a98091302ccc1dd45413",
+              "path": "textures/periwinkle_plant_opacity_2k.png",
+              "size": 195845,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/periwinkle_plant/periwinkle_plant_opacity_2k.png"
+            },
+            "dependency-4": {
+              "md5": "2e40eccfd56f06ea9a485d66fe68a51f",
+              "path": "textures/periwinkle_plant_rough_2k.exr",
+              "size": 543847,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/periwinkle_plant/periwinkle_plant_rough_2k.exr"
+            },
+            "dependency-5": {
+              "md5": "bab89fb8338673469c1241a73a8775b3",
+              "path": "textures/periwinkle_plant_translucency_2k.png",
+              "size": 18487011,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/periwinkle_plant/periwinkle_plant_translucency_2k.png"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.62,
+      "credit": "James Ray Cock, Jenelle van Heerden / Poly Haven",
+      "extent_m": 0.25,
+      "files": {
+        "asset": {
+          "md5": "49b1cb3662d3b2f5e3cfcca0991a4b58",
+          "path": "searsia_burchellii_4k.blend",
+          "size": 43783206,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/searsia_burchellii/searsia_burchellii_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "7185070eb99989017f15f1437e46ed13",
+          "path": "textures/searsia_burchellii_alpha_4k.png",
+          "size": 203289,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/searsia_burchellii/searsia_burchellii_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "b4ed9b285ac87a3230252c9bc3a56d7c",
+          "path": "textures/searsia_burchellii_diff_4k.jpg",
+          "size": 6037496,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/searsia_burchellii/searsia_burchellii_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "62bbdc3af7b9a8dfa453ba236ec4e3ad",
+          "path": "textures/searsia_burchellii_nor_gl_4k.exr",
+          "size": 15075029,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/searsia_burchellii/searsia_burchellii_nor_gl_4k.exr"
+        },
+        "dependency-3": {
+          "md5": "3c996b4775cb8f7b228b51999ce13d3a",
+          "path": "textures/searsia_burchellii_rough_4k.exr",
+          "size": 3257878,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/searsia_burchellii/searsia_burchellii_rough_4k.exr"
+        }
+      },
+      "format": "blend",
+      "id": "poly-searsia-burchellii",
+      "kind": "mesh",
+      "library_name": "searsia_burchellii",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:searsia_burchellii",
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/searsia_burchellii",
+      "title": "Dense Searsia trifoliate sprig",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "8b9329f2489056e87648ddcf4d59919d",
+              "path": "searsia_burchellii_2k.blend",
+              "size": 43783296,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/searsia_burchellii/searsia_burchellii_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "68add821aca147aa5a17db4fd7d13823",
+              "path": "textures/searsia_burchellii_alpha_2k.png",
+              "size": 90520,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/searsia_burchellii/searsia_burchellii_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "4eaa95cb6016f417e8240f4a8ec755d1",
+              "path": "textures/searsia_burchellii_diff_2k.jpg",
+              "size": 1558401,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/searsia_burchellii/searsia_burchellii_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "e284f97dd392a354a1a262dbe99a704f",
+              "path": "textures/searsia_burchellii_nor_gl_2k.exr",
+              "size": 3859081,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/searsia_burchellii/searsia_burchellii_nor_gl_2k.exr"
+            },
+            "dependency-3": {
+              "md5": "d2d18424717ea056577ec1461869dc0b",
+              "path": "textures/searsia_burchellii_rough_2k.exr",
+              "size": 878989,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/searsia_burchellii/searsia_burchellii_rough_2k.exr"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.6,
+      "credit": "James Ray Cock, Jenelle van Heerden / Poly Haven",
+      "extent_m": 0.235,
+      "files": {
+        "asset": {
+          "md5": "5a02de0664d6e245e91d7c21f14b3ef6",
+          "path": "searsia_lucida_4k.blend",
+          "size": 20499860,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/searsia_lucida/searsia_lucida_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "e17412396edb083b31d9b78df19503cd",
+          "path": "textures/searsia_lucida_alpha_4k.png",
+          "size": 304919,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/searsia_lucida/searsia_lucida_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "3ab3e4e91bdfc83564c05f1f149a12ee",
+          "path": "textures/searsia_lucida_diff_4k.jpg",
+          "size": 6799146,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/searsia_lucida/searsia_lucida_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "e7402ffe114449f13f436bce2ed45b80",
+          "path": "textures/searsia_lucida_nor_gl_4k.exr",
+          "size": 23449975,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/searsia_lucida/searsia_lucida_nor_gl_4k.exr"
+        },
+        "dependency-3": {
+          "md5": "7080399d941efff78772f96560c14c30",
+          "path": "textures/searsia_lucida_rough_4k.exr",
+          "size": 5689831,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/searsia_lucida/searsia_lucida_rough_4k.exr"
+        }
+      },
+      "format": "blend",
+      "id": "poly-searsia-lucida",
+      "kind": "mesh",
+      "library_name": "searsia_lucida",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:searsia_lucida",
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/searsia_lucida",
+      "title": "Glossy Searsia foliage",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "2180c2ca70aacedb034c4f66e7a90460",
+              "path": "searsia_lucida_2k.blend",
+              "size": 20499377,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/searsia_lucida/searsia_lucida_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "eb306e2f66e07e17e4e79477d50bf6d3",
+              "path": "textures/searsia_lucida_alpha_2k.png",
+              "size": 126913,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/searsia_lucida/searsia_lucida_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "38b70b5dfc6ac049cefc8a502fa94bf5",
+              "path": "textures/searsia_lucida_diff_2k.jpg",
+              "size": 1797791,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/searsia_lucida/searsia_lucida_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "4594b12e5ef4c64471f97a1a26234b67",
+              "path": "textures/searsia_lucida_nor_gl_2k.exr",
+              "size": 6301586,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/searsia_lucida/searsia_lucida_nor_gl_2k.exr"
+            },
+            "dependency-3": {
+              "md5": "9da5fe9440c1546987350d5d9dd26048",
+              "path": "textures/searsia_lucida_rough_2k.exr",
+              "size": 1728165,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/searsia_lucida/searsia_lucida_rough_2k.exr"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.62,
+      "credit": "Rico Cilliers / Poly Haven",
+      "extent_m": 0.096,
+      "files": {
+        "asset": {
+          "md5": "98548450b82249640d29978b389127fa",
+          "path": "shrub_sorrel_01_4k.blend",
+          "size": 197503,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/shrub_sorrel_01/shrub_sorrel_01_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "40a66d7edd958d80c81b34211e793a76",
+          "path": "textures/shrub_sorrel_01_alpha_4k.png",
+          "size": 378948,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/shrub_sorrel_01/shrub_sorrel_01_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "fee14261fdd37660fcaf3205ce340180",
+          "path": "textures/shrub_sorrel_01_diff_4k.jpg",
+          "size": 3661355,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/shrub_sorrel_01/shrub_sorrel_01_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "28843cc371f224509635a42b8b8cfddc",
+          "path": "textures/shrub_sorrel_01_nor_gl_4k.exr",
+          "size": 12396698,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/shrub_sorrel_01/shrub_sorrel_01_nor_gl_4k.exr"
+        },
+        "dependency-3": {
+          "md5": "25248acbd60252718bc1ab0af86470af",
+          "path": "textures/shrub_sorrel_01_rough_4k.exr",
+          "size": 4026720,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/shrub_sorrel_01/shrub_sorrel_01_rough_4k.exr"
+        }
+      },
+      "format": "blend",
+      "id": "poly-shrub-sorrel-01",
+      "kind": "mesh",
+      "library_name": "shrub_sorrel_01",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:shrub_sorrel_01",
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/shrub_sorrel_01",
+      "title": "Sorrel with triangular leaflets",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "e804a9eb819d0b83246cd443f7588f47",
+              "path": "shrub_sorrel_01_2k.blend",
+              "size": 197583,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/shrub_sorrel_01/shrub_sorrel_01_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "103c750f2bcac491ea47b4efea48477c",
+              "path": "textures/shrub_sorrel_01_alpha_2k.png",
+              "size": 152339,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/shrub_sorrel_01/shrub_sorrel_01_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "8fd8dac54992e90fb4d6548cc24ac627",
+              "path": "textures/shrub_sorrel_01_diff_2k.jpg",
+              "size": 1208902,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/shrub_sorrel_01/shrub_sorrel_01_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "43d97b0bd6f0e8dc56dd22dd356c2a7b",
+              "path": "textures/shrub_sorrel_01_nor_gl_2k.exr",
+              "size": 3640028,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/shrub_sorrel_01/shrub_sorrel_01_nor_gl_2k.exr"
+            },
+            "dependency-3": {
+              "md5": "7c2b1cffcd818c8fd801ba1d60f527c1",
+              "path": "textures/shrub_sorrel_01_rough_2k.exr",
+              "size": 1521621,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/shrub_sorrel_01/shrub_sorrel_01_rough_2k.exr"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.6,
+      "credit": "Rob Tuytel, Rico Cilliers / Poly Haven",
+      "extent_m": 0.1,
+      "files": {
+        "asset": {
+          "md5": "33a2297dd4518129ce254a7b04ac288e",
+          "path": "weed_plant_02_4k.blend",
+          "size": 464664,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/weed_plant_02/weed_plant_02_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "348302d9e56bae12cbe8ec7c39e70c24",
+          "path": "textures/weed_plant_02_alpha_4k.png",
+          "size": 967603,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/weed_plant_02/weed_plant_02_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "d143b348209a52520feabaf20066f71b",
+          "path": "textures/weed_plant_02_diff_4k.jpg",
+          "size": 5261936,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/weed_plant_02/weed_plant_02_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "c56663718636de70364d9ca635a61e28",
+          "path": "textures/weed_plant_02_nor_gl_4k.exr",
+          "size": 21135576,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/weed_plant_02/weed_plant_02_nor_gl_4k.exr"
+        },
+        "dependency-3": {
+          "md5": "960faf755c2acb04221e6281bacfc611",
+          "path": "textures/weed_plant_02_rough_4k.exr",
+          "size": 6716824,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/weed_plant_02/weed_plant_02_rough_4k.exr"
+        }
+      },
+      "format": "blend",
+      "id": "poly-weed-plant-02",
+      "kind": "mesh",
+      "library_name": "weed_plant_02",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:weed_plant_02",
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/weed_plant_02",
+      "title": "Low groundcover rosette",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "b218c6dea7da8c36f47853b60a3b9d46",
+              "path": "weed_plant_02_2k.blend",
+              "size": 464684,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/weed_plant_02/weed_plant_02_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "47efb600ae3dc785c2978bf65f84c15b",
+              "path": "textures/weed_plant_02_alpha_2k.png",
+              "size": 420666,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/weed_plant_02/weed_plant_02_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "97165d40d029a652ada297f06f382c4f",
+              "path": "textures/weed_plant_02_diff_2k.jpg",
+              "size": 1566453,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/weed_plant_02/weed_plant_02_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "b39ac0675ece0a0dbe5cdfea988ffa72",
+              "path": "textures/weed_plant_02_nor_gl_2k.exr",
+              "size": 5631811,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/weed_plant_02/weed_plant_02_nor_gl_2k.exr"
+            },
+            "dependency-3": {
+              "md5": "64c0ac60de3db67973c16edc5f7443d6",
+              "path": "textures/weed_plant_02_rough_2k.exr",
+              "size": 1980037,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/weed_plant_02/weed_plant_02_rough_2k.exr"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.65,
+      "credit": "James Ray Cock, Jenelle van Heerden / Poly Haven",
+      "extent_m": 0.196,
+      "files": {
+        "asset": {
+          "md5": "cccfdb8f32e422dee2ba1a3e6a335863",
+          "path": "wild_rooibos_bush_4k.blend",
+          "size": 2607477,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/4k/wild_rooibos_bush/wild_rooibos_bush_4k.blend"
+        },
+        "dependency-0": {
+          "md5": "6d65814b29af4c092c69314307712450",
+          "path": "textures/wild_rooibos_bush_alpha_4k.png",
+          "size": 497878,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/4k/wild_rooibos_bush/wild_rooibos_bush_alpha_4k.png"
+        },
+        "dependency-1": {
+          "md5": "d11cf6506dc763b30b570d24343c7b29",
+          "path": "textures/wild_rooibos_bush_diff_4k.jpg",
+          "size": 5368181,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/wild_rooibos_bush/wild_rooibos_bush_diff_4k.jpg"
+        },
+        "dependency-2": {
+          "md5": "41ad01ce2279209001f735dabca7a885",
+          "path": "textures/wild_rooibos_bush_nor_gl_4k.exr",
+          "size": 15533620,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/wild_rooibos_bush/wild_rooibos_bush_nor_gl_4k.exr"
+        },
+        "dependency-3": {
+          "md5": "6370d24565f119d26c19d8b8ff4c6075",
+          "path": "textures/wild_rooibos_bush_rough_4k.exr",
+          "size": 3277570,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/4k/wild_rooibos_bush/wild_rooibos_bush_rough_4k.exr"
+        }
+      },
+      "format": "blend",
+      "id": "poly-wild-rooibos-bush",
+      "kind": "mesh",
+      "library_name": "wild_rooibos_bush",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:wild_rooibos_bush",
+      "provider": "polyhaven",
+      "quality": "4k",
+      "roles": [
+        "field-plant"
+      ],
+      "single_mesh": true,
+      "source": "https://polyhaven.com/a/wild_rooibos_bush",
+      "title": "Rooibos with slender stems",
+      "variants": {
+        "2k": {
+          "files": {
+            "asset": {
+              "md5": "97b42f62432e25d6bb1a02c2a05c20d6",
+              "path": "wild_rooibos_bush_2k.blend",
+              "size": 2607728,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/blend/2k/wild_rooibos_bush/wild_rooibos_bush_2k.blend"
+            },
+            "dependency-0": {
+              "md5": "54f2820a6fce80d83ce013f57ce6421a",
+              "path": "textures/wild_rooibos_bush_alpha_2k.png",
+              "size": 206554,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/wild_rooibos_bush/wild_rooibos_bush_alpha_2k.png"
+            },
+            "dependency-1": {
+              "md5": "620baee5986d736ab68603c4a2e938eb",
+              "path": "textures/wild_rooibos_bush_diff_2k.jpg",
+              "size": 1383104,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wild_rooibos_bush/wild_rooibos_bush_diff_2k.jpg"
+            },
+            "dependency-2": {
+              "md5": "0c96a1a600118156ae8bdb21ba40e727",
+              "path": "textures/wild_rooibos_bush_nor_gl_2k.exr",
+              "size": 3964292,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/wild_rooibos_bush/wild_rooibos_bush_nor_gl_2k.exr"
+            },
+            "dependency-3": {
+              "md5": "bb9c3883d45c843834abbb1a302645d4",
+              "path": "textures/wild_rooibos_bush_rough_2k.exr",
+              "size": 879422,
+              "url": "https://dl.polyhaven.org/file/ph-assets/Models/exr/2k/wild_rooibos_bush/wild_rooibos_bush_rough_2k.exr"
+            }
+          }
+        }
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.67,
+      "credit": "BokehForge contributors",
+      "id": "poppy-pore-capsule",
+      "kind": "recipe",
+      "license": "GPL-3.0-or-later",
+      "lineage": "bokehforge:poppy-capsule:poppy-pore-capsule",
+      "recipe": {
+        "form": "poppy-capsule",
+        "height_m": 0.056,
+        "spread_m": 0.037
+      },
+      "roles": [
+        "field-plant"
+      ],
+      "source": "https://www.botanybrisbane.com/plants/papaveraceae/papaver/papaver-somniferum/",
+      "title": "Ribbed poppy capsule with openings under the lid",
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ]
+    },
+    {
+      "aim_fraction": 0.5,
+      "credit": "BokehForge contributors",
+      "id": "skeletonized-leaf",
+      "kind": "recipe",
+      "license": "GPL-3.0-or-later",
+      "lineage": "bokehforge:skeleton-leaf:skeletonized-leaf",
+      "recipe": {
+        "form": "skeleton-leaf",
+        "height_m": 0.069,
+        "spread_m": 0.039
+      },
+      "roles": [
+        "field-plant"
+      ],
+      "source": "https://algorithmicbotany.org/papers/venation.sig2005.html",
+      "title": "Weathered leaf retaining a branching vein network",
+      "view": [
+        -0.37,
+        -0.69,
+        1.14
+      ]
+    },
+    {
+      "aim_fraction": 0.72,
+      "credit": "BokehForge contributors",
+      "id": "trifoliate-clover",
+      "kind": "recipe",
+      "license": "GPL-3.0-or-later",
+      "lineage": "bokehforge:clover:trifoliate-clover",
+      "recipe": {
+        "form": "clover",
+        "height_m": 0.027,
+        "spread_m": 0.048
+      },
+      "roles": [
+        "field-plant"
+      ],
+      "source": "https://www.fs.usda.gov/wildflowers/plant-of-the-week/trifolium_repens.shtml",
+      "title": "Overlapping trifoliate clover leaves",
+      "view": [
+        -0.37,
+        -0.69,
+        1.14
+      ]
+    }
+  ],
+  "version": 1
+}

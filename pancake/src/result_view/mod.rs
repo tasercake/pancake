@@ -54,6 +54,12 @@ impl DepthMap {
         })
     }
 
+    /// Full first-frame canvas of the automatic depth estimate.
+    #[must_use]
+    pub const fn canvas(&self) -> Bounds {
+        self.canvas
+    }
+
     /// Borrow the compact grid and its dimensions for transfer between workers.
     #[must_use]
     pub const fn grid(&self) -> ([usize; 2], &[f32]) {

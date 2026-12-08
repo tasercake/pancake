@@ -24,6 +24,7 @@ use crate::presentation::{self as view, UiResult, ordinal, photo, text, value, v
 use crate::selection::Selection;
 
 mod jobs;
+mod retouch;
 use jobs::Jobs;
 
 /// One accepted file. The JS adapter alone owns the browser File and its permission.
@@ -176,6 +177,8 @@ pub(super) struct Session {
     inspect_file: Option<u32>,
     /// Transfer of job checkpoints, retained result metadata, and exports.
     jobs: Jobs,
+    /// Browser editing mode with worker-owned documents.
+    retouch: retouch::Retouch,
     /// User confirmation before disposing of unsaved results.
     pending: Option<Transition>,
     /// A browser picker is replacing the entire catalog when it succeeds.
@@ -223,6 +226,9 @@ impl Session {
             s.thumbnails(ordinal(args.first())?, ordinal(args.get(1))?)
         }),
         ("resize-preview", Self::resize),
+        ("retouch-toggle", retouch::toggle),
+        ("retouch-input", retouch::input),
+        ("retouch-file", retouch::file),
         ("select-source", Self::activate_source),
         ("hover-source", Self::hover),
         ("source-menu", |_, w, args| {
@@ -252,7 +258,13 @@ impl Session {
             s.jobs.select_effect(w, &s.host, ordinal(args.first())?)
         }),
         ("render-wiggle", |s, w, _| s.jobs.effect(w, &s.host)),
-        ("export-save", |s, w, args| s.jobs.export(w, &s.host, args)),
+        ("export-save", |s, w, args| {
+            if s.retouch.active() {
+                retouch::export(s, w, args)
+            } else {
+                s.jobs.export(w, &s.host, args)
+            }
+        }),
         ("save-preferences", Self::save_preferences),
         ("save-accent", Self::save_accent),
         ("preview-sponsor", |_, w, _| {
@@ -297,6 +309,7 @@ impl Session {
             inspect_pending: None,
             inspect_file: None,
             jobs: Jobs::default(),
+            retouch: retouch::Retouch::default(),
             pending: None,
             replacing: false,
             appearance,
@@ -403,6 +416,9 @@ impl Session {
             }
             Event::Error { message } => text(window, "error-message", &message)?,
             Event::Job => {
+                if retouch::receive(self, window, serialized, pixels)? {
+                    return Ok(true);
+                }
                 if let Some(previous) = self.jobs.receive(window, &self.host, serialized, pixels)? {
                     self.restore(window, previous)?;
                 }
@@ -645,6 +661,11 @@ impl Session {
     /// # Errors
     /// Returns a Slint binding or browser operation error.
     fn activate_source(&mut self, window: &ComponentInstance, args: &[Value]) -> UiResult {
+        if self.retouch.active() {
+            return self
+                .retouch
+                .frame(window, &self.host, ordinal(args.first())?);
+        }
         let [index, Value::Bool(range), Value::Bool(toggle)] = args else {
             return Err("Invalid source activation.".into());
         };
@@ -739,6 +760,9 @@ impl Session {
     /// # Errors
     /// Returns a Slint binding or browser operation error.
     fn resize(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
+        if self.retouch.active() {
+            return self.retouch.resize(window, &self.host);
+        }
         let size = viewport(window)?;
         if size.contains(&0) {
             return Ok(());
@@ -910,7 +934,13 @@ impl Session {
     fn select_result(&mut self, window: &ComponentInstance, index: usize) -> UiResult {
         self.clear_hover(window)?;
         self.previews.drop_target(&self.host, Target::Selected)?;
-        self.jobs.choose_result(window, &self.host, index)
+        self.jobs.choose_result(window, &self.host, index)?;
+        if self.retouch.active()
+            && let Some(result) = self.jobs.retained_id(window)?
+        {
+            self.retouch.start(window, &self.host, result)?;
+        }
+        Ok(())
     }
 
     /// Move from hold or inspection to the most recently completed frame or result.
@@ -939,7 +969,7 @@ impl Session {
     /// Returns a Slint binding or browser operation error.
     fn request_transition(&mut self, window: &ComponentInstance, action: Transition) -> UiResult {
         let replacing = matches!(action, Transition::Recent(_));
-        let unsaved = self.jobs.first_unsaved().is_some();
+        let unsaved = self.retouch.dirty() || self.jobs.first_unsaved().is_some();
         if confirmation(!self.sources.is_empty(), unsaved, replacing) {
             self.pending = Some(action);
             window.set_property("prompt-has-unsaved", unsaved.into())?;
@@ -966,6 +996,7 @@ impl Session {
     /// # Errors
     /// Returns a Slint binding or browser operation error.
     fn clear(&mut self, window: &ComponentInstance) -> UiResult {
+        self.retouch.clear(window)?;
         self.jobs.reset(window, &self.host)?;
         self.previews.clear();
         self.clear_hover(window)?;

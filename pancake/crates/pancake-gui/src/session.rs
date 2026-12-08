@@ -32,6 +32,8 @@ use super::sources::{Sources, folder_files};
 use super::wiggle::WiggleFrames;
 use super::{contract, desktop_menu, sponsor};
 
+mod retouch;
+
 /// Every published view property describes the same workspace state.
 type Action = fn(&mut Session, &ComponentInstance, &[Value]) -> UiResult;
 
@@ -50,6 +52,8 @@ struct Session {
     live: Option<LiveView>,
     /// Full-precision result ownership independent of any rendered preview.
     results: Vec<Retained>,
+    /// Native Retouch controller and its background pixel owner.
+    retouch: retouch::Jobs,
     /// Profile-local recently opened directories.
     history: RecentFolders,
     /// Profile-local funding request and completion count.
@@ -115,6 +119,20 @@ struct FilePanel {
 /// Continuation for a real file selection before any workspace mutation.
 #[derive(Debug)]
 enum FileRequest {
+    /// Import or publish a file in the Retouch workspace.
+    Retouch {
+        /// File operation captured when the panel opened.
+        operation: retouch::Operation,
+        /// Target document at the time of the file command.
+        document: Option<usize>,
+    },
+    /// Publish a specific edited document from Retouch.
+    RetouchExport {
+        /// Document selected before opening the panel.
+        document: usize,
+        /// Requested export precision.
+        depth: BitDepth,
+    },
     /// Import accepted source images.
     OpenFiles,
     /// Import accepted folder contents.
@@ -549,6 +567,13 @@ impl Session {
             }
             FileRequest::OpenFolder => import_chosen_folder(self, window, first),
             FileRequest::Save { index, depth } => publish_result(self, index, depth, first),
+            FileRequest::Retouch {
+                operation,
+                document,
+            } => self.retouch.file(window, operation, document, first),
+            FileRequest::RetouchExport { document, depth } => {
+                self.retouch.export(window, document, depth, first)
+            }
         }
     }
 }
@@ -608,6 +633,7 @@ pub fn configure(
         cpu_retry: None,
         live: None,
         results: Vec::new(),
+        retouch: retouch::Jobs::new(window, profile)?,
         history: RecentFolders::open(profile)?,
         sponsor: sponsor::Prompt::active(profile)?,
         previews,
@@ -639,6 +665,10 @@ pub fn configure(
 
     let session = Rc::new(RefCell::new(session));
     let actions: &[(&str, Action)] = &[
+        ("retouch-toggle", retouch::toggle),
+        ("retouch-input", retouch::input),
+        ("retouch-file", retouch::file),
+        ("retouch-updated", retouch::receive),
         ("select-source", select_source),
         ("select-result", select_result),
         ("select-result-view", select_result_view),
@@ -818,6 +848,9 @@ fn register_filmstrip_events(
 /// # Errors
 /// Returns a preview, worker coordination, or dynamic binding error.
 fn resize_previews(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    if session.retouch.is_active() {
+        return session.retouch.resize(window);
+    }
     if !session.filmstrip.resize(window)? {
         return Ok(());
     }
@@ -878,6 +911,9 @@ fn request_thumbnail_band(session: &mut Session, args: &[Value]) -> UiResult {
 ///
 /// Returns invalid input, worker coordination, or view errors.
 fn select_source(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
+    if session.retouch.is_active() {
+        return session.retouch.select_frame(window, ordinal(args.first())?);
+    }
     let [index, Value::Bool(shift), Value::Bool(toggle)] = args else {
         return Err("Invalid source activation.".into());
     };
@@ -904,6 +940,18 @@ fn select_source(session: &mut Session, window: &ComponentInstance, args: &[Valu
 ///
 /// Returns invalid index or view errors.
 fn select_result(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
+    if session.retouch.is_active() {
+        let index = ordinal(args.first())?;
+        let stack = Arc::clone(
+            &session
+                .results
+                .get(index)
+                .ok_or("Result no longer exists.")?
+                .stack,
+        );
+        session.show_result(window, index)?;
+        return session.retouch.start(window, index, stack);
+    }
     let index = ordinal(args.first())?;
     session.show_result(window, index)?;
     if session.generation.is_none() {
@@ -1148,6 +1196,13 @@ fn cancel(session: &mut Session, _: &ComponentInstance, _: &[Value]) -> UiResult
 /// Returns invalid format or a native panel and publication error.
 fn save(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
     let (format, depth) = view::export_options(args)?;
+    if let Some(document) = session.retouch.document() {
+        return session.open_file_panel(
+            window,
+            Picker::Save(format!("pancake-retouched.{}", format.extension)),
+            FileRequest::RetouchExport { document, depth },
+        );
+    }
     let index = session.selected.ok_or("No computed result is selected.")?;
     session.open_file_panel(
         window,
@@ -1394,7 +1449,7 @@ fn transition(session: &mut Session, window: &ComponentInstance, action: Transit
     if session.generation.is_some() && !matches!(action, Transition::Close) {
         return Err("Wait for the running stack to finish or stop it first.".into());
     }
-    let unsaved = session.results.iter().any(|result| !result.saved);
+    let unsaved = session.retouch.dirty() || session.results.iter().any(|result| !result.saved);
     if confirmation(
         !session.sources.paths().is_empty(),
         unsaved,
@@ -1451,6 +1506,7 @@ fn apply_transition(
     session.sources = new_sources;
     session.selected = None;
     session.results.clear();
+    session.retouch.clear(window)?;
     session.clear_live_view(window)?;
     session.previews.clear();
     session.retained_bytes = 0;

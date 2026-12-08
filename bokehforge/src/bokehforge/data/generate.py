@@ -8,10 +8,11 @@ from secrets import randbits
 import shutil
 import subprocess
 
+from ._asset_packs import SCENE_ROLES, load_packs
 from ._config import DEFAULT_CONFIG, data_root, read_config
 from ._files import digest, safe_path
 from ._focus_sweep import MIN_SWEEP_FRAMES
-from ._photo_assets import prepare_assets
+from ._photo_assets import prepare_assets, restore_pack_assets
 from ._procedural_models import REVISION, seed_type
 from .datasets import DATASET_PROCEDURAL
 from .download import save_json
@@ -59,7 +60,21 @@ def _publish(raw, stage, source, previous, expected):
     # Keep the resolved request beside the generated stack. A crash between
     # the rename and the manifest write leaves the receipt in the work area.
     if output != destination:
-        shutil.copyfile(stage / "request.json", output / "generation-request.json")
+        request_path = stage / "request.json"
+        request = json.loads(request_path.read_text())
+        cache = request.pop("asset_cache_root", None)
+        receipt = output / "generation-request.json"
+        if cache is None:
+            shutil.copyfile(request_path, receipt)
+        else:
+            request["assets"] = {
+                name: {role: Path(value).relative_to(cache).as_posix()
+                       if isinstance(value, str) and Path(value).is_absolute() else value
+                       for role, value in asset.items()}
+                for name, asset in request["assets"].items()
+            }
+            request["asset_path_base"] = "asset-cache"
+            save_json(receipt, request)
         output.rename(destination)
     snapshot = {
         **source, "status": "available", "files": files, "scenes": {**previous.get("scenes", {}), **scenes},
@@ -78,6 +93,7 @@ def _reserve_seeds(root, count):
 def generate_dataset(root, *, seed, count, width, height, samples, max_frames, blender, threads, device, asset_cache):
     source = next(item for item in read_config(DEFAULT_CONFIG)["datasets"] if item["id"] == DATASET_PROCEDURAL)
     raw = safe_path(root / "raw", DATASET_PROCEDURAL)
+    asset_cache = asset_cache.resolve()
     with data_run(root, "generate") as (out, _):
         first = _reserve_seeds(root, count) if seed is None else seed
         print(f"Generating {count} seed(s) starting at {first}", file=out, flush=True)
@@ -89,24 +105,43 @@ def generate_dataset(root, *, seed, count, width, height, samples, max_frames, b
         for scene_seed in range(first, first + count):
             scenario = seed_type(scene_seed)
             family = f"v{REVISION}/{scenario}/{scene_seed}"
+            pack = load_packs().select(scenario, scene_seed, width) if scenario in SCENE_ROLES else {}
+            version = f"/p{pack['identity'][:24]}" if pack else ""
             cap = "" if max_frames is None else f"-n{max_frames}"
-            scene_id = f"{family}/w{width}h{height}-s{samples}{cap}-{device}"
+            scene_id = f"{family}{version}/w{width}h{height}-s{samples}{cap}-{device}"
             if scene_id in previous.get("scenes", {}):
                 print(f"Focus stack {scene_id} already exists", file=out, flush=True)
                 continue
             spec = {"scenario": scenario, "seed": scene_seed, "source_family": family, "generator_revision": REVISION}
+            if pack:
+                spec["asset_pack_identity"] = pack["identity"]
             name = "scene-" + sha256(scene_id.encode()).hexdigest()[:24]
             stage = root / METADATA / "work" / name
             stage.mkdir(exist_ok=True)
             request = stage / "request.json"
+            rendered = stage / "rendered.json"
             if not request.exists():
                 scenes = {scene_id: spec}
+                plans = {scene_id: {**spec, "asset_pack": pack}} if pack else scenes
                 with exclusive(asset_cache, "assets.lock"):
-                    styles, assets = prepare_assets(asset_cache, scenes, width, out)
-                save_json(request, {"width": width, "height": height, "samples": samples,
-                                    "max_frames": max_frames, "device": device, "assets": assets,
-                                    "scenes": scenes, "styles": styles})
-            if not (stage / "rendered.json").exists():
+                    styles, assets = prepare_assets(asset_cache, plans, width, out)
+                payload = {"width": width, "height": height, "samples": samples, "max_frames": max_frames,
+                           "device": device, "assets": assets, "scenes": scenes, "styles": styles}
+                if pack:
+                    payload.update(asset_pack=pack, asset_cache_root=str(asset_cache))
+                save_json(request, payload)
+            elif pack and not rendered.exists():
+                payload = json.loads(request.read_text())
+                records = {name: record for name, record in payload["asset_pack"]["assets"].items()
+                           if name in payload["assets"]}
+                if records:
+                    cache = Path(payload["asset_cache_root"])
+                    with exclusive(cache, "assets.lock"):
+                        restored = restore_pack_assets(cache, records, payload["assets"])
+                    if any(payload["assets"][name] != asset for name, asset in restored.items()):
+                        payload["assets"].update(restored)
+                        save_json(request, payload)
+            if not rendered.exists():
                 _render(blender, threads, request, root / METADATA / "logs" / "generate-blender.log", out)
             previous = _publish(raw, stage, source, previous, {scene_id})
             shutil.rmtree(stage)

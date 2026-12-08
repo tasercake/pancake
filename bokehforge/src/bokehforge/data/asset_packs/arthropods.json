@@ -1,0 +1,3405 @@
+{
+  "version": 1,
+  "assets": [
+    {
+      "id": "disc3d-1502",
+      "title": "Carabus violaceus meyeri",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/1502/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/1jzm-8356",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/1jzm-8356",
+      "extent_m": [
+        0.022,
+        0.034
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "1502",
+        "doi": "10.7479/1jzm-8356",
+        "scan": "20250502T134005__067a30__Carabus_violaceus_meyeri__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/1502/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "1974-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/1974/1974-preview.glb",
+          "size": 15158524,
+          "etag": "\"10be2d219fff87940b768cf4cd568237-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-1647",
+      "title": "Carabus auronitens ssp. festivus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/1647/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/e45n-fa67",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/e45n-fa67",
+      "extent_m": [
+        0.02,
+        0.031
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "1647",
+        "doi": "10.7479/e45n-fa67",
+        "scan": "20250505T153252__0679d3__Carabus_auronitens_ssp._festivus__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/1647/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2011-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2011/2011-preview.glb",
+          "size": 13943112,
+          "etag": "\"a72fc78db3a91b66f2276f27d6caa7aa-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-1804",
+      "title": "Carabus nemoralis pseudomontivagus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/1804/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/w33z-4r37",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/w33z-4r37",
+      "extent_m": [
+        0.02,
+        0.032
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "1804",
+        "doi": "10.7479/w33z-4r37",
+        "scan": "20250514T143841__067a53__Carabus_nemoralis_pseudomontivagus__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/1804/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2047-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2047/2047-preview.glb",
+          "size": 15348696,
+          "etag": "\"2f10cdfc86cc03dcc2cca843d512e365-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-2069",
+      "title": "Carabus auratus var. honnoratii",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/2069/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/vx7h-2177",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/vx7h-2177",
+      "extent_m": [
+        0.019,
+        0.03
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "2069",
+        "doi": "10.7479/vx7h-2177",
+        "scan": "20250521T104644__067a18__Carabus_auratus_var._honnoratii__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/2069/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2075-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2075/2075-preview.glb",
+          "size": 15042316,
+          "etag": "\"aaf90b4490e8d297de3383cdd7e75ecf-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-3319",
+      "title": "Carabus intricatus kaadeni",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/3319/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/xqjd-4280",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/xqjd-4280",
+      "extent_m": [
+        0.022,
+        0.035
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "3319",
+        "doi": "10.7479/xqjd-4280",
+        "scan": "20250709T150753__067790__Carabus_intricatus_kaadeni__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/3319/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2226-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2226/2226-preview.glb",
+          "size": 12970376,
+          "etag": "\"03fdaca36d46d899ee17bf7767b41a4f-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4450",
+      "title": "Carabus janthinus manfredschmidi",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4450/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/8qfy-ke24",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/8qfy-ke24",
+      "extent_m": [
+        0.019,
+        0.031
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4450",
+        "doi": "10.7479/8qfy-ke24",
+        "scan": "20250804T105209__067a20__Carabus_janthinus_manfredschmidi__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4450/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2313-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2313/2313-preview.glb",
+          "size": 14397140,
+          "sha256": "0f6254932060484690bfb66d8c567fcb8cd61497781577afffa3c96261a17710",
+          "etag": "\"ebdcd454dff2b92e4759002add72e9ee-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4884",
+      "title": "Gasteracantha mammosa",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4884/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/8zwc-g045",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/8zwc-g045",
+      "extent_m": [
+        0.012,
+        0.023
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4884",
+        "doi": "10.7479/8zwc-g045",
+        "scan": "20250903T152423__0679f5__Gasteracantha_mammosa__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4884/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2417-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2417/2417-preview.glb",
+          "size": 8855276,
+          "etag": "\"d19c2903ccedfb4f203a41273571c4bd-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4887",
+      "title": "Gasteracantha acutispina",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4887/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/1jjc-3848",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/1jjc-3848",
+      "extent_m": [
+        0.01,
+        0.019
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4887",
+        "doi": "10.7479/1jjc-3848",
+        "scan": "20250904T091322__0e72d1__Gasteracantha_acutispina__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4887/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2420-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2420/2420-preview.glb",
+          "size": 5980192,
+          "etag": "\"1e9895d6230049c51cc174aba54e6b6f\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4888",
+      "title": "Gasteracantha cicatricosa",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4888/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/v0rt-9166",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/v0rt-9166",
+      "extent_m": [
+        0.008,
+        0.017
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4888",
+        "doi": "10.7479/v0rt-9166",
+        "scan": "20250904T133223__0e73fa__Gasteracantha_cicatricosa__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4888/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2421-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2421/2421-preview.glb",
+          "size": 6503788,
+          "etag": "\"375c208e52a45cfa0b9b3fd3b46739a4\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4899",
+      "title": "Epeira haematomera",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4899/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/8ejj-ab61",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/8ejj-ab61",
+      "extent_m": [
+        0.012,
+        0.025
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4899",
+        "doi": "10.7479/8ejj-ab61",
+        "scan": "20250905T162452__7dcce7__Epeira_haematomera__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4899/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2432-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2432/2432-preview.glb",
+          "size": 14879012,
+          "etag": "\"9c624f2c8e328b2e780b3264dbd5ab91-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4900",
+      "title": "Aetrocantha falkensteini",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4900/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/avmh-hc16",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/avmh-hc16",
+      "extent_m": [
+        0.01,
+        0.021
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4900",
+        "doi": "10.7479/avmh-hc16",
+        "scan": "20250905T120632__7dd0b7__Aetrocantha_falkensteini__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4900/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2433-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2433/2433-preview.glb",
+          "size": 4415652,
+          "etag": "\"0ef4922f4893194aeb79d2a892a9177d\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4901",
+      "title": "Gasteracantha martensi",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4901/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/3s84-bh89",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/3s84-bh89",
+      "extent_m": [
+        0.012,
+        0.022
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4901",
+        "doi": "10.7479/3s84-bh89",
+        "scan": "20250905T141406__06799e__Gasteracantha_martensi__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4901/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2434-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2434/2434-preview.glb",
+          "size": 8884600,
+          "etag": "\"e35d0e622b2ee177736d8cde3a458596-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4903",
+      "title": "Gasteracantha clavigera",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4903/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/3szz-qf79",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/3szz-qf79",
+      "extent_m": [
+        0.011,
+        0.02
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4903",
+        "doi": "10.7479/3szz-qf79",
+        "scan": "20250908T085617__7dce49__Gasteracantha_clavigera__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4903/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2436-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2436/2436-preview.glb",
+          "size": 12997980,
+          "etag": "\"8c1eda3c78cdbc5b7cc7a239ea319171-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4907",
+      "title": "Gasteracantha hemisphaerica",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4907/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/2g7b-qj36",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/2g7b-qj36",
+      "extent_m": [
+        0.01,
+        0.021
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4907",
+        "doi": "10.7479/2g7b-qj36",
+        "scan": "20250909T143053__0e3cfa__Gasteracantha_hemisphaerica__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4907/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2440-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2440/2440-preview.glb",
+          "size": 13513316,
+          "etag": "\"81ab7187ec91efe3d629a2e4b253b40c-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4914",
+      "title": "Actinacantha maculata",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4914/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/av1s-3d05",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/av1s-3d05",
+      "extent_m": [
+        0.012,
+        0.022
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4914",
+        "doi": "10.7479/av1s-3d05",
+        "scan": "20250910T085645__0e3d71__Actinacantha_maculata__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4914/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2447-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2447/2447-preview.glb",
+          "size": 7956740,
+          "etag": "\"8777d8b660888a8246e64f3dd67fbad3\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4926",
+      "title": "Pachygnatha tristriata",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4926/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/6cjh-kb62",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/6cjh-kb62",
+      "extent_m": [
+        0.007,
+        0.015
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4926",
+        "doi": "10.7479/6cjh-kb62",
+        "scan": "20250911T132001__7dd421__Pachygnatha_tristriata__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4926/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2459-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2459/2459-preview.glb",
+          "size": 3871764,
+          "etag": "\"f8ce1dd578711acaa74d0e6da4cd428a\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4927",
+      "title": "Eresus semicinctus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4927/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/1b45-f685",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/1b45-f685",
+      "extent_m": [
+        0.01,
+        0.019
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4927",
+        "doi": "10.7479/1b45-f685",
+        "scan": "20250911T100556__068901__Eresus_semicinctus__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4927/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2460-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2460/2460-preview.glb",
+          "size": 12747492,
+          "etag": "\"b9966982f9ce530010fca8474adefe50-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4935",
+      "title": "Nephila amoenula",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4935/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/zc1r-4021",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/zc1r-4021",
+      "extent_m": [
+        0.023,
+        0.042
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4935",
+        "doi": "10.7479/zc1r-4021",
+        "scan": "20250915T132116__0e3c55__Nephila_amoenula__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4935/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2468-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2468/2468-preview.glb",
+          "size": 3385920,
+          "etag": "\"eb16b17d314a76777c2c75859a693747\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4937",
+      "title": "Latrodectus geometricus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4937/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/5njr-ax55",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/5njr-ax55",
+      "extent_m": [
+        0.012,
+        0.025
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4937",
+        "doi": "10.7479/5njr-ax55",
+        "scan": "20250915T121703__0e3dcc__Latrodectus_geometricus__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4937/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2470-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2470/2470-preview.glb",
+          "size": 3842116,
+          "etag": "\"86067bcfc5fb6c21796e8d1ee569cdeb\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4940",
+      "title": "Eresus molitor",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4940/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/a8sh-1s88",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/a8sh-1s88",
+      "extent_m": [
+        0.011,
+        0.02
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4940",
+        "doi": "10.7479/a8sh-1s88",
+        "scan": "20250915T100816__7dca91__Eresus_molitor__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4940/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2473-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2473/2473-preview.glb",
+          "size": 13187572,
+          "etag": "\"e287d9e6deaa716d948ccf76ebff007e-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4943",
+      "title": "Deinopis cornigera",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4943/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/rpgs-dv84",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/rpgs-dv84",
+      "extent_m": [
+        0.023,
+        0.041
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4943",
+        "doi": "10.7479/rpgs-dv84",
+        "scan": "20250916T133904__7dc863__Deinopis_cornigera__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4943/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2476-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2476/2476-preview.glb",
+          "size": 7027560,
+          "etag": "\"e59184c57287fe83e80708576d68a4a7\"",
+          "sha256": "c6c1d60adf98cf8369aec59592fa520a7abafe2fa348c9b1586217798a760b5c"
+        }
+      }
+    },
+    {
+      "id": "disc3d-4944",
+      "title": "Alelacantha heterodoxa",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4944/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/10ym-6a12",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/10ym-6a12",
+      "extent_m": [
+        0.009,
+        0.019
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4944",
+        "doi": "10.7479/10ym-6a12",
+        "scan": "20250916T102804__7dccc3__Alelacantha_heterodoxa__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4944/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2477-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2477/2477-preview.glb",
+          "size": 8712800,
+          "etag": "\"26cb270ad4d27866d9d27acdfa7248ce-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4945",
+      "title": "Tetragnatha gemmata",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4945/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/4dpf-g117",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/4dpf-g117",
+      "extent_m": [
+        0.013,
+        0.028
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4945",
+        "doi": "10.7479/4dpf-g117",
+        "scan": "20250916T113319__7dd4a4__Tetragnatha_gemmata__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4945/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2478-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2478/2478-preview.glb",
+          "size": 3631000,
+          "etag": "\"5e94544ab7297c1ab615be68e09dd21a\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4946",
+      "title": "Gasteracantha annulipes",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4946/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/aqr7-pa92",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/aqr7-pa92",
+      "extent_m": [
+        0.009,
+        0.019
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4946",
+        "doi": "10.7479/aqr7-pa92",
+        "scan": "20250916T081915__7dd485__Gasteracantha_annulipes__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4946/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2479-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2479/2479-preview.glb",
+          "size": 5990096,
+          "etag": "\"aae11744697a029fa2988a1d685d8dcb\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4948",
+      "title": "Gasteracantha radiata",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4948/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/m5yz-n627",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/m5yz-n627",
+      "extent_m": [
+        0.011,
+        0.021
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4948",
+        "doi": "10.7479/m5yz-n627",
+        "scan": "20250917T121542__0e3a33__Gasteracantha_radiata__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4948/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2481-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2481/2481-preview.glb",
+          "size": 13065212,
+          "etag": "\"ea935af3fc4c4a01ee1e63fb10dcbe18-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4949",
+      "title": "Arkys brevipalpus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4949/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/8whp-9885",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/8whp-9885",
+      "extent_m": [
+        0.007,
+        0.014
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4949",
+        "doi": "10.7479/8whp-9885",
+        "scan": "20250917T090428__0e3c97__Arkys_brevipalpus__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4949/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2482-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2482/2482-preview.glb",
+          "size": 3663084,
+          "etag": "\"80bf3310b0d8a62d0c402a55e8848c42\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4951",
+      "title": "Herennia sampitana",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4951/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/mbhs-e976",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/mbhs-e976",
+      "extent_m": [
+        0.013,
+        0.025
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4951",
+        "doi": "10.7479/mbhs-e976",
+        "scan": "20250917T075116__0e664b__Herennia_sampitana__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4951/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2484-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2484/2484-preview.glb",
+          "size": 12065208,
+          "etag": "\"886b456077415f90017c4e6395b1eef7-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4969",
+      "title": "Selenops sansibaricus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4969/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/qgdp-dj52",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/qgdp-dj52",
+      "extent_m": [
+        0.012,
+        0.025
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4969",
+        "doi": "10.7479/qgdp-dj52",
+        "scan": "20250922T080201__0e7425__Selenops_sansibaricus__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4969/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2501-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2501/2501-preview.glb",
+          "size": 14655716,
+          "etag": "\"42187b67076481168c13497327934a5b-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4973",
+      "title": "Cheiracanthium longimanum",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4973/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/cxd1-p889",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/cxd1-p889",
+      "extent_m": [
+        0.01,
+        0.022
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4973",
+        "doi": "10.7479/cxd1-p889",
+        "scan": "20250922T101024__067876__Cheiracanthium_longimanum__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4973/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2505-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2505/2505-preview.glb",
+          "size": 2844180,
+          "etag": "\"3716b9ee508daeec1fe078913febcc08\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4975",
+      "title": "Tristichops aculeatus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4975/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/0a7k-7g87",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/0a7k-7g87",
+      "extent_m": [
+        0.005,
+        0.01
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4975",
+        "doi": "10.7479/0a7k-7g87",
+        "scan": "20250923T085223__0e73cc__Tristichops_aculeatus__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4975/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2507-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2507/2507-preview.glb",
+          "size": 12999796,
+          "etag": "\"3c2efc145ec223239bca5fd453f150cd-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4978",
+      "title": "Olios occidentalis",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4978/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/934p-1r74",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/934p-1r74",
+      "extent_m": [
+        0.013,
+        0.027
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4978",
+        "doi": "10.7479/934p-1r74",
+        "scan": "20250923T131224__7dc7aa__Olios_occidentalis__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4978/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2510-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2510/2510-preview.glb",
+          "size": 6960472,
+          "etag": "\"0cd12ee2a7f67bc417edba790f4dc023\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-4983",
+      "title": "Ascyltus divinus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/4983/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/1a0b-te66",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/1a0b-te66",
+      "extent_m": [
+        0.006,
+        0.013
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "4983",
+        "doi": "10.7479/1a0b-te66",
+        "scan": "20250924T125644__0e6623__Ascyltus_divinus__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/4983/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2515-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2515/2515-preview.glb",
+          "size": 12945256,
+          "etag": "\"08dc9be1bb183064022d79dc316da4aa-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-5062",
+      "title": "Salticus furcatus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/5062/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/cy9j-ht49",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/cy9j-ht49",
+      "extent_m": [
+        0.005,
+        0.011
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "5062",
+        "doi": "10.7479/cy9j-ht49",
+        "scan": "20250925T110406__0e2b8e__Salticus_furcatus__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/5062/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2522-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2522/2522-preview.glb",
+          "size": 1963872,
+          "etag": "\"fb2e2f80d1c136a9d675373f2bc7027c\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-5064",
+      "title": "Maevia flavocincta",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/5064/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/5g2b-n224",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/5g2b-n224",
+      "extent_m": [
+        0.007,
+        0.013
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "5064",
+        "doi": "10.7479/5g2b-n224",
+        "scan": "20250925T085435__0e3c08__Maevia_flavocincta__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/5064/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2524-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2524/2524-preview.glb",
+          "size": 5851312,
+          "etag": "\"4ebb964580addf328bebfaa741ae6910\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-5087",
+      "title": "Plexippus lacertosus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/5087/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/3f2q-p421",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/3f2q-p421",
+      "extent_m": [
+        0.008,
+        0.017
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "5087",
+        "doi": "10.7479/3f2q-p421",
+        "scan": "20250926T161115__7dc8ad__Plexippus_lacertosus__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/5087/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2534-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2534/2534-preview.glb",
+          "size": 8736728,
+          "etag": "\"cc0635b6ada4b33e2218421785fcea9c-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-5089",
+      "title": "Marpissa incerta",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/5089/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/7py8-r965",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/7py8-r965",
+      "extent_m": [
+        0.007,
+        0.016
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "5089",
+        "doi": "10.7479/7py8-r965",
+        "scan": "20250926T140630__0677f3__Marpissa_incerta__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/5089/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2536-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2536/2536-preview.glb",
+          "size": 1933372,
+          "etag": "\"4bba86b86ee8e44d96805ba73e31f997\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-5129",
+      "title": "Eris niveipalpis",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/5129/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/6vhy-3850",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/6vhy-3850",
+      "extent_m": [
+        0.005,
+        0.011
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "5129",
+        "doi": "10.7479/6vhy-3850",
+        "scan": "20251009T114354__0e3d50__Eris_niveipalpis__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/5129/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2549-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2549/2549-preview.glb",
+          "size": 8856372,
+          "etag": "\"6a5ec1a5dc85502703b9bbca3e0d8132-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-5130",
+      "title": "Dendryphantes nebulosus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/5130/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/48xr-sn43",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/48xr-sn43",
+      "extent_m": [
+        0.006,
+        0.012
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "5130",
+        "doi": "10.7479/48xr-sn43",
+        "scan": "20251009T080918__0e660c__Dendryphantes_nebulosus__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/5130/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2550-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2550/2550-preview.glb",
+          "size": 11512600,
+          "etag": "\"8d1c3fcd654e4166ecde61ee06403449-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-5168",
+      "title": "Maratus amoenus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/5168/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/yjjr-2338",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/yjjr-2338",
+      "extent_m": [
+        0.004,
+        0.008
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "5168",
+        "doi": "10.7479/yjjr-2338",
+        "scan": "20251010T075116__0e396d__Maratus_amoenus__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/5168/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2559-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2559/2559-preview.glb",
+          "size": 3668616,
+          "etag": "\"c52864d11a0576214ba855c4ce90887b\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-5173",
+      "title": "Phidippus bucculentus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/5173/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/0fp3-9z58",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/0fp3-9z58",
+      "extent_m": [
+        0.01,
+        0.021
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "5173",
+        "doi": "10.7479/0fp3-9z58",
+        "scan": "20251010T133626__067938__Phidippus_bucculentus__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/5173/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2564-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2564/2564-preview.glb",
+          "size": 14860972,
+          "etag": "\"52e85250795d583d700c82a8e5f3b150-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-5182",
+      "title": "Salticus dilatatus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/5182/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/03q6-zn88",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/03q6-zn88",
+      "extent_m": [
+        0.006,
+        0.011
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "5182",
+        "doi": "10.7479/03q6-zn88",
+        "scan": "20251013T151648__0679ea__Salticus_dilatatus__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/5182/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2573-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2573/2573-preview.glb",
+          "size": 15084928,
+          "etag": "\"3aeb48a12f0616ce1d8bbe60c940f2ef-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-5234",
+      "title": "Phidippus regius",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/5234/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/2kaq-c862",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/2kaq-c862",
+      "extent_m": [
+        0.012,
+        0.024
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "5234",
+        "doi": "10.7479/2kaq-c862",
+        "scan": "20251014T084611__7dd41c__Phidippus_regius__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/5234/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2604-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2604/2604-preview.glb",
+          "size": 15450492,
+          "etag": "\"7c8bc8d94799f41f6a87a92bcd8a6eb0-2\"",
+          "sha256": "0ead5908fb8d01db6b9996712e51957cb8914a13790a56cc2eb5bdbdfc7bd83f"
+        }
+      }
+    },
+    {
+      "id": "disc3d-5243",
+      "title": "Salticus albocinctus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/5243/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/pqh3-7837",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/pqh3-7837",
+      "extent_m": [
+        0.005,
+        0.011
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "5243",
+        "doi": "10.7479/pqh3-7837",
+        "scan": "20251020T114450__067a3d__Salticus_albocinctus__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/5243/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2613-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2613/2613-preview.glb",
+          "size": 2810384,
+          "etag": "\"d3610fad0466e4994c896e67b8669858\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-5316",
+      "title": "Amblyomma cohaerens",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/5316/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/3has-s108",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/3has-s108",
+      "extent_m": [
+        0.004,
+        0.009
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "5316",
+        "doi": "10.7479/3has-s108",
+        "scan": "20251022T152414__0e3c04__Amblyomma_cohaerens__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/5316/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2686-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2686/2686-preview.glb",
+          "size": 14460720,
+          "etag": "\"6dc55a0ee92a9d49cb4b3c56987bbaea-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-5417",
+      "title": "Ornithodoros pavimentosus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/5417/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/04a4-ba93",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/04a4-ba93",
+      "extent_m": [
+        0.003,
+        0.008
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "5417",
+        "doi": "10.7479/04a4-ba93",
+        "scan": "20251103T141057__0677ad__Ornithodoros_pavimentosus__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/5417/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2756-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2756/2756-preview.glb",
+          "size": 13641712,
+          "etag": "\"d1691d690d2ace4f4536f66c91bd8d26-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-5448",
+      "title": "Ixodes sexpunctatus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/5448/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/2xk8-cs31",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/2xk8-cs31",
+      "extent_m": [
+        0.003,
+        0.007
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "5448",
+        "doi": "10.7479/2xk8-cs31",
+        "scan": "20251105T082910__0678ec__Ixodes_sexpunctatus__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/5448/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2787-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2787/2787-preview.glb",
+          "size": 2699636,
+          "etag": "\"16b3715c66cd97ce6cb4b5cb4c067bbf\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-5450",
+      "title": "Ixodes vespertilionis",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/5450/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/k9w6-tc95",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/k9w6-tc95",
+      "extent_m": [
+        0.003,
+        0.007
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "5450",
+        "doi": "10.7479/k9w6-tc95",
+        "scan": "20251105T095025__067996__Ixodes_vespertilionis__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/5450/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2789-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2789/2789-preview.glb",
+          "size": 15157216,
+          "etag": "\"6d47667a3c25d06e7168157386ff4ca4-2\""
+        }
+      }
+    },
+    {
+      "id": "disc3d-5479",
+      "title": "Rhipicephalus muehlensi",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://data.disc3d.org/datasets/5479/",
+      "license": "CC0-1.0",
+      "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
+      "lineage": "disc3d:10.7479/0apd-dw93",
+      "format": "glb",
+      "revision": "https://doi.org/10.7479/0apd-dw93",
+      "extent_m": [
+        0.003,
+        0.007
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "DISC3D",
+        "id": "5479",
+        "doi": "10.7479/0apd-dw93",
+        "scan": "20251107T115701__7dc974__Rhipicephalus_muehlensi__DISC3D",
+        "viewer": "https://data.disc3d.org/datasets/5479/3d-viewer/",
+        "geometry": "specimen scan"
+      },
+      "files": {
+        "asset": {
+          "path": "2818-preview.glb",
+          "url": "https://data.disc3d.org/secure-media/optimized-model/2818/2818-preview.glb",
+          "size": 15144004,
+          "etag": "\"e240fd747ae22487a613f21519fe1653-2\""
+        }
+      }
+    },
+    {
+      "id": "eidc-amellifera10",
+      "title": "Apis mellifera",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Amellifera10",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.011,
+        0.018
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Amellifera10",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Amellifera10.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Amellifera10.obj",
+          "size": 19568676,
+          "etag": "\"663e3261-12a9824\""
+        },
+        "mtl": {
+          "path": "Amellifera10.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Amellifera10.mtl",
+          "size": 135,
+          "etag": "\"663e3260-87\""
+        },
+        "texture": {
+          "path": "Amellifera10_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Amellifera10_map0.jpg",
+          "size": 2593235,
+          "etag": "\"663e3260-2791d3\""
+        }
+      }
+    },
+    {
+      "id": "eidc-amellifera7",
+      "title": "Apis mellifera",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Amellifera7",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.011,
+        0.018
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Amellifera7",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Amellifera7.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Amellifera7.obj",
+          "size": 16311519,
+          "etag": "\"663e3261-f8e4df\""
+        },
+        "mtl": {
+          "path": "Amellifera7.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Amellifera7.mtl",
+          "size": 133,
+          "etag": "\"663e3261-85\""
+        },
+        "texture": {
+          "path": "Amellifera7_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Amellifera7_map0.jpg",
+          "size": 2584596,
+          "etag": "\"663e3260-277014\""
+        }
+      }
+    },
+    {
+      "id": "eidc-amellifera8",
+      "title": "Apis mellifera",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Amellifera8",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.011,
+        0.018
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Amellifera8",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Amellifera8.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Amellifera8.obj",
+          "size": 14557084,
+          "etag": "\"663e3261-de1f9c\""
+        },
+        "mtl": {
+          "path": "Amellifera8.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Amellifera8.mtl",
+          "size": 133,
+          "etag": "\"663e3261-85\""
+        },
+        "texture": {
+          "path": "Amellifera8_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Amellifera8_map0.jpg",
+          "size": 2617238,
+          "etag": "\"663e3261-27ef96\""
+        }
+      }
+    },
+    {
+      "id": "eidc-amystaceus1",
+      "title": "Argogorytes mystaceus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Amystaceus1",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.009,
+        0.017
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Amystaceus1",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Amystaceus1.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Amystaceus1.obj",
+          "size": 14700162,
+          "etag": "\"663e3261-e04e82\""
+        },
+        "mtl": {
+          "path": "Amystaceus1.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Amystaceus1.mtl",
+          "size": 133,
+          "etag": "\"663e3261-85\""
+        },
+        "texture": {
+          "path": "Amystaceus1_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Amystaceus1_map0.jpg",
+          "size": 2304484,
+          "etag": "\"663e3261-2329e4\""
+        }
+      }
+    },
+    {
+      "id": "eidc-amystaceus2",
+      "title": "Argogorytes mystaceus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Amystaceus2",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.009,
+        0.017
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Amystaceus2",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Amystaceus2.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Amystaceus2.obj",
+          "size": 10310644,
+          "etag": "\"663e3262-9d53f4\""
+        },
+        "mtl": {
+          "path": "Amystaceus2.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Amystaceus2.mtl",
+          "size": 133,
+          "etag": "\"663e3261-85\""
+        },
+        "texture": {
+          "path": "Amystaceus2_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Amystaceus2_map0.jpg",
+          "size": 2363005,
+          "etag": "\"663e3261-240e7d\""
+        }
+      }
+    },
+    {
+      "id": "eidc-amystaceus3",
+      "title": "Argogorytes mystaceus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Amystaceus3",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.009,
+        0.017
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Amystaceus3",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Amystaceus3.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Amystaceus3.obj",
+          "size": 11258394,
+          "etag": "\"663e3262-abca1a\""
+        },
+        "mtl": {
+          "path": "Amystaceus3.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Amystaceus3.mtl",
+          "size": 133,
+          "etag": "\"663e3262-85\""
+        },
+        "texture": {
+          "path": "Amystaceus3_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Amystaceus3_map0.jpg",
+          "size": 2386401,
+          "etag": "\"663e3262-2469e1\""
+        }
+      }
+    },
+    {
+      "id": "eidc-carcuatum1",
+      "title": "Chrysotoxum arcuatum",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Carcuatum1",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.008,
+        0.014
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Carcuatum1",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Carcuatum1.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Carcuatum1.obj",
+          "size": 9127311,
+          "etag": "\"663e3263-8b458f\""
+        },
+        "mtl": {
+          "path": "Carcuatum1.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Carcuatum1.mtl",
+          "size": 131,
+          "etag": "\"663e3263-83\""
+        },
+        "texture": {
+          "path": "Carcuatum1_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Carcuatum1_map0.jpg",
+          "size": 391700,
+          "etag": "\"663e3263-5fa14\""
+        }
+      }
+    },
+    {
+      "id": "eidc-cverralli1",
+      "title": "Chrysotoxum verralli",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Cverralli1",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.008,
+        0.014
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Cverralli1",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Cverralli1.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Cverralli1.obj",
+          "size": 12875786,
+          "etag": "\"663e3265-c4780a\""
+        },
+        "mtl": {
+          "path": "Cverralli1.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Cverralli1.mtl",
+          "size": 131,
+          "etag": "\"663e3265-83\""
+        },
+        "texture": {
+          "path": "Cverralli1_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Cverralli1_map0.jpg",
+          "size": 2370195,
+          "etag": "\"663e3264-242a93\""
+        }
+      }
+    },
+    {
+      "id": "eidc-ebalteatus10",
+      "title": "Episyrphus balteatus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Ebalteatus10",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.008,
+        0.015
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Ebalteatus10",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Ebalteatus10.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Ebalteatus10.obj",
+          "size": 13714749,
+          "etag": "\"663e3265-d1453d\""
+        },
+        "mtl": {
+          "path": "Ebalteatus10.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Ebalteatus10.mtl",
+          "size": 135,
+          "etag": "\"663e3265-87\""
+        },
+        "texture": {
+          "path": "Ebalteatus10_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Ebalteatus10_map0.jpg",
+          "size": 641488,
+          "etag": "\"663e3265-9c9d0\""
+        }
+      }
+    },
+    {
+      "id": "eidc-eluniger2",
+      "title": "Eupeodes luniger",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Eluniger2",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.007,
+        0.013
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Eluniger2",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Eluniger2.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Eluniger2.obj",
+          "size": 13188645,
+          "etag": "\"663e3265-c93e25\""
+        },
+        "mtl": {
+          "path": "Eluniger2.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Eluniger2.mtl",
+          "size": 129,
+          "etag": "\"663e3265-81\""
+        },
+        "texture": {
+          "path": "Eluniger2_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Eluniger2_map0.jpg",
+          "size": 2347831,
+          "etag": "\"663e3265-23d337\""
+        }
+      }
+    },
+    {
+      "id": "eidc-eluniger3",
+      "title": "Eupeodes luniger",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Eluniger3",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.007,
+        0.013
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Eluniger3",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Eluniger3.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Eluniger3.obj",
+          "size": 12166618,
+          "etag": "\"663e3266-b9a5da\""
+        },
+        "mtl": {
+          "path": "Eluniger3.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Eluniger3.mtl",
+          "size": 129,
+          "etag": "\"663e3265-81\""
+        },
+        "texture": {
+          "path": "Eluniger3_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Eluniger3_map0.jpg",
+          "size": 675163,
+          "etag": "\"663e3265-a4d5b\""
+        }
+      }
+    },
+    {
+      "id": "eidc-epertinax7",
+      "title": "Eristalis pertinax",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Epertinax7",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.012,
+        0.019
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Epertinax7",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Epertinax7.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Epertinax7.obj",
+          "size": 12853336,
+          "etag": "\"663e3266-c42058\""
+        },
+        "mtl": {
+          "path": "Epertinax7.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Epertinax7.mtl",
+          "size": 131,
+          "etag": "\"663e3265-83\""
+        },
+        "texture": {
+          "path": "Epertinax7_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Epertinax7_map0.jpg",
+          "size": 2475248,
+          "etag": "\"663e3266-25c4f0\""
+        }
+      }
+    },
+    {
+      "id": "eidc-etenax4",
+      "title": "Eristalis tenax",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Etenax4",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.012,
+        0.02
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Etenax4",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Etenax4.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Etenax4.obj",
+          "size": 15172154,
+          "etag": "\"663e3267-e7823a\""
+        },
+        "mtl": {
+          "path": "Etenax4.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Etenax4.mtl",
+          "size": 125,
+          "etag": "\"663e3267-7d\""
+        },
+        "texture": {
+          "path": "Etenax4_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Etenax4_map0.jpg",
+          "size": 2587137,
+          "etag": "\"663e3266-277a01\""
+        }
+      }
+    },
+    {
+      "id": "eidc-etenax8",
+      "title": "Eristalis tenax",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Etenax8",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.012,
+        0.02
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Etenax8",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Etenax8.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Etenax8.obj",
+          "size": 16381891,
+          "etag": "\"663e3267-f9f7c3\""
+        },
+        "mtl": {
+          "path": "Etenax8.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Etenax8.mtl",
+          "size": 125,
+          "etag": "\"663e3267-7d\""
+        },
+        "texture": {
+          "path": "Etenax8_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Etenax8_map0.jpg",
+          "size": 775575,
+          "etag": "\"663e3267-bd597\""
+        }
+      }
+    },
+    {
+      "id": "eidc-mflorea13",
+      "title": "Myathropa florea",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Mflorea13",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.008,
+        0.014
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Mflorea13",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Mflorea13.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Mflorea13.obj",
+          "size": 8902829,
+          "etag": "\"663e3267-87d8ad\""
+        },
+        "mtl": {
+          "path": "Mflorea13.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Mflorea13.mtl",
+          "size": 129,
+          "etag": "\"663e3267-81\""
+        },
+        "texture": {
+          "path": "Mflorea13_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Mflorea13_map0.jpg",
+          "size": 701452,
+          "etag": "\"663e3267-ab40c\""
+        }
+      }
+    },
+    {
+      "id": "eidc-mmeridiana1",
+      "title": "Mesembrina meridiana",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Mmeridiana1",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.01,
+        0.017
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Mmeridiana1",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Mmeridiana1.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Mmeridiana1.obj",
+          "size": 14266456,
+          "etag": "\"663e326a-d9b058\"",
+          "sha256": "056b1ebcbb97cd0e49377713e8384b0d9c71d2cfec6ab456e7da8fd073439331"
+        },
+        "mtl": {
+          "path": "Mmeridiana1.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Mmeridiana1.mtl",
+          "size": 133,
+          "etag": "\"663e326a-85\"",
+          "sha256": "cedd43271f9f5dcc4df3c532fb337d918259d522051fc6407491241b54dbc435"
+        },
+        "texture": {
+          "path": "Mmeridiana1_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Mmeridiana1_map0.jpg",
+          "size": 2386800,
+          "etag": "\"663e326a-246b70\"",
+          "sha256": "d404321813eae66aa9f2c9a445eafe2fa252b555f7fc0d707c350789db63a3a5"
+        }
+      }
+    },
+    {
+      "id": "eidc-mmeridiana2",
+      "title": "Mesembrina meridiana",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Mmeridiana2",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.01,
+        0.017
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Mmeridiana2",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Mmeridiana2.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Mmeridiana2.obj",
+          "size": 22653575,
+          "etag": "\"663e326a-159aa87\""
+        },
+        "mtl": {
+          "path": "Mmeridiana2.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Mmeridiana2.mtl",
+          "size": 133,
+          "etag": "\"663e326a-85\""
+        },
+        "texture": {
+          "path": "Mmeridiana2_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Mmeridiana2_map0.jpg",
+          "size": 2405036,
+          "etag": "\"663e326a-24b2ac\""
+        }
+      }
+    },
+    {
+      "id": "eidc-sribesii14",
+      "title": "Syrphus ribesii",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Sribesii14",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.009,
+        0.017
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Sribesii14",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Sribesii14.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Sribesii14.obj",
+          "size": 12618764,
+          "etag": "\"663e326e-c08c0c\""
+        },
+        "mtl": {
+          "path": "Sribesii14.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Sribesii14.mtl",
+          "size": 131,
+          "etag": "\"663e326d-83\""
+        },
+        "texture": {
+          "path": "Sribesii14_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Sribesii14_map0.jpg",
+          "size": 2354970,
+          "etag": "\"663e326d-23ef1a\""
+        }
+      }
+    },
+    {
+      "id": "eidc-ssilentis5",
+      "title": "Sericomyia silentis",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Ssilentis5",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.01,
+        0.018
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Ssilentis5",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Ssilentis5.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Ssilentis5.obj",
+          "size": 15568370,
+          "etag": "\"663e326e-ed8df2\""
+        },
+        "mtl": {
+          "path": "Ssilentis5.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Ssilentis5.mtl",
+          "size": 131,
+          "etag": "\"663e326e-83\""
+        },
+        "texture": {
+          "path": "Ssilentis5_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Ssilentis5_map0.jpg",
+          "size": 2594216,
+          "etag": "\"663e326e-2795a8\""
+        }
+      }
+    },
+    {
+      "id": "eidc-ssilentis6",
+      "title": "Sericomyia silentis",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Ssilentis6",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.01,
+        0.018
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Ssilentis6",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Ssilentis6.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Ssilentis6.obj",
+          "size": 9448424,
+          "etag": "\"663e326e-902be8\""
+        },
+        "mtl": {
+          "path": "Ssilentis6.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Ssilentis6.mtl",
+          "size": 131,
+          "etag": "\"663e326e-83\""
+        },
+        "texture": {
+          "path": "Ssilentis6_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Ssilentis6_map0.jpg",
+          "size": 430736,
+          "etag": "\"663e326e-69290\""
+        }
+      }
+    },
+    {
+      "id": "eidc-tfera1",
+      "title": "Tachina fera",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Tfera1",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.009,
+        0.017
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Tfera1",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Tfera1.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Tfera1.obj",
+          "size": 15414564,
+          "etag": "\"663e3272-eb3524\""
+        },
+        "mtl": {
+          "path": "Tfera1.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Tfera1.mtl",
+          "size": 123,
+          "etag": "\"663e3272-7b\""
+        },
+        "texture": {
+          "path": "Tfera1_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Tfera1_map0.jpg",
+          "size": 2618830,
+          "etag": "\"663e3272-27f5ce\""
+        }
+      }
+    },
+    {
+      "id": "eidc-tfera2",
+      "title": "Tachina fera",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Tfera2",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.009,
+        0.017
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Tfera2",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Tfera2.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Tfera2.obj",
+          "size": 14863705,
+          "etag": "\"663e3273-e2cd59\""
+        },
+        "mtl": {
+          "path": "Tfera2.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Tfera2.mtl",
+          "size": 123,
+          "etag": "\"663e3272-7b\""
+        },
+        "texture": {
+          "path": "Tfera2_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Tfera2_map0.jpg",
+          "size": 2583784,
+          "etag": "\"663e3272-276ce8\""
+        }
+      }
+    },
+    {
+      "id": "eidc-vcrabro5",
+      "title": "Vespa crabro",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Vcrabro5",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.02,
+        0.034
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Vcrabro5",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Vcrabro5.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vcrabro5.obj",
+          "size": 15501572,
+          "etag": "\"663e3273-ec8904\""
+        },
+        "mtl": {
+          "path": "Vcrabro5.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vcrabro5.mtl",
+          "size": 127,
+          "etag": "\"663e3273-7f\""
+        },
+        "texture": {
+          "path": "Vcrabro5_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vcrabro5_map0.jpg",
+          "size": 804585,
+          "etag": "\"663e3273-c46e9\""
+        }
+      }
+    },
+    {
+      "id": "eidc-vcrabro6",
+      "title": "Vespa crabro",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Vcrabro6",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.02,
+        0.034
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Vcrabro6",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Vcrabro6.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vcrabro6.obj",
+          "size": 16408124,
+          "etag": "\"663e3274-fa5e3c\""
+        },
+        "mtl": {
+          "path": "Vcrabro6.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vcrabro6.mtl",
+          "size": 127,
+          "etag": "\"663e3273-7f\""
+        },
+        "texture": {
+          "path": "Vcrabro6_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vcrabro6_map0.jpg",
+          "size": 805708,
+          "etag": "\"663e3273-c4b4c\""
+        }
+      }
+    },
+    {
+      "id": "eidc-vgermanica4",
+      "title": "Vespula germanica",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Vgermanica4",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.011,
+        0.018
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Vgermanica4",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Vgermanica4.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vgermanica4.obj",
+          "size": 13975594,
+          "etag": "\"663e3274-d5402a\""
+        },
+        "mtl": {
+          "path": "Vgermanica4.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vgermanica4.mtl",
+          "size": 133,
+          "etag": "\"663e3273-85\""
+        },
+        "texture": {
+          "path": "Vgermanica4_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vgermanica4_map0.jpg",
+          "size": 2454295,
+          "etag": "\"663e3273-257317\""
+        }
+      }
+    },
+    {
+      "id": "eidc-vgermanica9",
+      "title": "Vespula germanica",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Vgermanica9",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.011,
+        0.018
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Vgermanica9",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Vgermanica9.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vgermanica9.obj",
+          "size": 17542278,
+          "etag": "\"663e3274-10bac86\""
+        },
+        "mtl": {
+          "path": "Vgermanica9.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vgermanica9.mtl",
+          "size": 133,
+          "etag": "\"663e3274-85\""
+        },
+        "texture": {
+          "path": "Vgermanica9_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vgermanica9_map0.jpg",
+          "size": 751367,
+          "etag": "\"663e3273-b7707\""
+        }
+      }
+    },
+    {
+      "id": "eidc-vvulgaris12",
+      "title": "Vespula vulgaris",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Vvulgaris12",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.01,
+        0.017
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Vvulgaris12",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Vvulgaris12.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vvulgaris12.obj",
+          "size": 19009000,
+          "etag": "\"663e3274-1220de8\""
+        },
+        "mtl": {
+          "path": "Vvulgaris12.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vvulgaris12.mtl",
+          "size": 133,
+          "etag": "\"663e3274-85\""
+        },
+        "texture": {
+          "path": "Vvulgaris12_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vvulgaris12_map0.jpg",
+          "size": 714501,
+          "etag": "\"663e3274-ae705\""
+        }
+      }
+    },
+    {
+      "id": "eidc-vvulgaris13",
+      "title": "Vespula vulgaris",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Vvulgaris13",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.01,
+        0.017
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Vvulgaris13",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Vvulgaris13.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vvulgaris13.obj",
+          "size": 17429082,
+          "etag": "\"663e3275-109f25a\""
+        },
+        "mtl": {
+          "path": "Vvulgaris13.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vvulgaris13.mtl",
+          "size": 133,
+          "etag": "\"663e3274-85\""
+        },
+        "texture": {
+          "path": "Vvulgaris13_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vvulgaris13_map0.jpg",
+          "size": 432259,
+          "etag": "\"663e3274-69883\""
+        }
+      }
+    },
+    {
+      "id": "eidc-vzonaria1",
+      "title": "Volucella zonaria",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "license": "OGL-UK-3.0",
+      "credit": "Christopher Taylor and Tom Reader (2024). Contains data supplied by UK Centre for Ecology & Hydrology. https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "lineage": "eidc:Vzonaria1",
+      "format": "obj",
+      "revision": "https://doi.org/10.5285/05169766-7355-4c3c-8ade-091db0583f9d",
+      "extent_m": [
+        0.015,
+        0.024
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "EIDC",
+        "id": "Vzonaria1",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "Vzonaria1.obj",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vzonaria1.obj",
+          "size": 10224530,
+          "etag": "\"663e3275-9c0392\"",
+          "sha256": "8946bd2c916507db88b466fc655804bdd0d0bf85db425d2220fdbc97fbc68da5"
+        },
+        "mtl": {
+          "path": "Vzonaria1.mtl",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vzonaria1.mtl",
+          "size": 129,
+          "etag": "\"663e3275-81\"",
+          "sha256": "e460357d16b881f1ba790e3a146175dd0cfe4e5608494e2b093226eb8a996372"
+        },
+        "texture": {
+          "path": "Vzonaria1_map0.jpg",
+          "url": "https://catalogue.ceh.ac.uk/datastore/eidchub/05169766-7355-4c3c-8ade-091db0583f9d/Vzonaria1_map0.jpg",
+          "size": 2533674,
+          "etag": "\"663e3275-26a92a\"",
+          "sha256": "ae1024b333d69bd208c14f043a3c49db4aa0673910c433d193eb344e6f49bcda"
+        }
+      }
+    },
+    {
+      "id": "objaverse-carpenter-bee",
+      "title": "Xylocopa appendiculata circumvolans",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://sketchfab.com/3d-models/cc0-bumblebee-83a27b2b104e4f7f8b42c3c8654153db",
+      "license": "CC-BY-4.0",
+      "credit": "ffish.asia / floraZia.com",
+      "lineage": "sketchfab:83a27b2b104e4f7f8b42c3c8654153db",
+      "format": "glb",
+      "revision": "556637099bf4fa79ea7b239d0d9c328b8a2e9ac8",
+      "extent_m": [
+        0.019,
+        0.027
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span",
+        "exclude_subtrees": [
+          "Cube_2"
+        ]
+      },
+      "provider": {
+        "name": "Objaverse",
+        "id": "83a27b2b104e4f7f8b42c3c8654153db",
+        "publisher_license": "CC0-1.0",
+        "mirror_license": "CC-BY-4.0",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "83a27b2b104e4f7f8b42c3c8654153db.glb",
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-156/83a27b2b104e4f7f8b42c3c8654153db.glb",
+          "size": 15292964,
+          "etag": "\"5c355cb5e08b73e113063b7d7eb84e9279f26cfac7a30902eae6b2d753d16163\"",
+          "sha256": "2f9c2991455aaa7fbf0f3a18a1191032f8fe4fb5522df05e8b5b80ca09aa8765"
+        }
+      }
+    },
+    {
+      "id": "objaverse-fishing-spider",
+      "title": "Dolomedes orion",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://sketchfab.com/3d-models/cc0-fishing-spider-dolomedes-orion-320e77ebe2e049dcbb759dd79ee03a8c",
+      "license": "CC-BY-4.0",
+      "credit": "ffish.asia / floraZia.com",
+      "lineage": "sketchfab:320e77ebe2e049dcbb759dd79ee03a8c",
+      "format": "glb",
+      "revision": "556637099bf4fa79ea7b239d0d9c328b8a2e9ac8",
+      "extent_m": [
+        0.025,
+        0.045
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span",
+        "exclude_subtrees": [
+          "Cube_2"
+        ]
+      },
+      "provider": {
+        "name": "Objaverse",
+        "id": "320e77ebe2e049dcbb759dd79ee03a8c",
+        "publisher_license": "CC0-1.0",
+        "mirror_license": "CC-BY-4.0",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "320e77ebe2e049dcbb759dd79ee03a8c.glb",
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-101/320e77ebe2e049dcbb759dd79ee03a8c.glb",
+          "size": 20358852,
+          "sha256": "bb4de791c8ae5d35d7a1b9477c4bafb8b4a6a39529b80840d4db1e8f150ab2cb",
+          "etag": "\"2d19ceec50d0dda5f6389faef95a887aa7c8c846d29f2480d3a41ede8922e471\""
+        }
+      }
+    },
+    {
+      "id": "objaverse-grasshopper",
+      "title": "Grasshopper",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://sketchfab.com/3d-models/grasshopper-7ec38e3f2a45496295efa41bd65ed975",
+      "license": "CC-BY-4.0",
+      "credit": "Derek Rainkins (photography), Maureen Saverot (model), University Libraries at Virginia Tech",
+      "lineage": "sketchfab:7ec38e3f2a45496295efa41bd65ed975",
+      "format": "glb",
+      "revision": "556637099bf4fa79ea7b239d0d9c328b8a2e9ac8",
+      "extent_m": [
+        0.024,
+        0.04
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "Objaverse",
+        "id": "7ec38e3f2a45496295efa41bd65ed975",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "7ec38e3f2a45496295efa41bd65ed975.glb",
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-040/7ec38e3f2a45496295efa41bd65ed975.glb",
+          "size": 8105528,
+          "etag": "\"88734a8e59a0de28b15d4612de4de2539c40c0715135a1bdc212966b1bc636b8\""
+        }
+      }
+    },
+    {
+      "id": "objaverse-housefly",
+      "title": "Musca domestica",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://sketchfab.com/3d-models/musca-domestica-157900941156422fbd9dcdfc38a3be19",
+      "license": "CC0-1.0",
+      "credit": "Digital Archive of Natural History (DiNArDa)",
+      "lineage": "sketchfab:157900941156422fbd9dcdfc38a3be19",
+      "format": "glb",
+      "revision": "556637099bf4fa79ea7b239d0d9c328b8a2e9ac8",
+      "extent_m": [
+        0.005,
+        0.007
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span",
+        "clip_below_z": -2.0
+      },
+      "provider": {
+        "name": "Objaverse",
+        "id": "157900941156422fbd9dcdfc38a3be19",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "157900941156422fbd9dcdfc38a3be19.glb",
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-058/157900941156422fbd9dcdfc38a3be19.glb",
+          "size": 4497752,
+          "sha256": "285900b41ce8b4eabb474cc049e7a3871932262e7f61c47f509911ba351ff6b9",
+          "etag": "\"4ffa22204c18516a432b001a103e287ca56daf34fab264c3b8b1fc3b745fd65b\""
+        }
+      }
+    },
+    {
+      "id": "objaverse-hoverfly",
+      "title": "Syrphus ribesii",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://sketchfab.com/3d-models/syrphus-ribesii-77e2b8c9032945248951e06bc7e209e0",
+      "license": "CC-BY-4.0",
+      "credit": "Digital Archive of Natural History (DiNArDa)",
+      "lineage": "sketchfab:77e2b8c9032945248951e06bc7e209e0",
+      "format": "glb",
+      "revision": "556637099bf4fa79ea7b239d0d9c328b8a2e9ac8",
+      "extent_m": [
+        0.009,
+        0.017
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span",
+        "forward_axis": [
+          0.954909353,
+          -0.057483349,
+          -0.291279576
+        ],
+        "up_axis": [
+          0.293600825,
+          0.037034768,
+          0.955210438
+        ],
+        "eye_finish": {
+          "bounds_m": [
+            [
+              0.00232,
+              -0.00124,
+              0.00193
+            ],
+            [
+              0.00385,
+              0.00124,
+              0.004
+            ]
+          ],
+          "roughness": 0.27,
+          "surround_roughness": 0.64,
+          "basis": "authored response within the eye region of this pinned scan"
+        }
+      },
+      "provider": {
+        "name": "Objaverse",
+        "id": "77e2b8c9032945248951e06bc7e209e0",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "77e2b8c9032945248951e06bc7e209e0.glb",
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-008/77e2b8c9032945248951e06bc7e209e0.glb",
+          "size": 6816204,
+          "etag": "\"c82c006da9aa099ce8e95e0453177baa16a297d736a080b3af556a85812f6b20\"",
+          "sha256": "db65ff199af018d1b175cb95bbf7e4d2e617b4abadfe54ef8405cea3e1319727"
+        }
+      }
+    },
+    {
+      "id": "objaverse-oribatid-mite",
+      "title": "Steganacarus magnus",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://sketchfab.com/3d-models/steganacarus-magnus-1bd145d7953947b88dee8f8facb5f74c",
+      "license": "CC-BY-4.0",
+      "credit": ".hapto GmbH and Senckenberg Museum für Naturkunde Görlitz",
+      "lineage": "sketchfab:1bd145d7953947b88dee8f8facb5f74c",
+      "format": "glb",
+      "revision": "556637099bf4fa79ea7b239d0d9c328b8a2e9ac8",
+      "extent_m": [
+        0.001,
+        0.0016
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "Objaverse",
+        "id": "1bd145d7953947b88dee8f8facb5f74c",
+        "geometry": "authored reference model"
+      },
+      "files": {
+        "asset": {
+          "path": "1bd145d7953947b88dee8f8facb5f74c.glb",
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-062/1bd145d7953947b88dee8f8facb5f74c.glb",
+          "size": 6955580,
+          "sha256": "73cdad6249766d721a4f883023aec1e4f434ad17ff800fa801594910c149d099",
+          "etag": "\"ed552fdd8b04343fe81ad9ac2392b9f3b3d9203bd973d5f5cd4d2f784a6f6e3f\""
+        }
+      }
+    },
+    {
+      "id": "objaverse-scoliid",
+      "title": "Double-Banded Scoliid Wasp",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "source": "https://sketchfab.com/3d-models/double-banded-scoliid-wasp-71a4bcb183a34dd3a3d032842a0e9b64",
+      "license": "CC-BY-4.0",
+      "credit": "Maureen Saverot (photography), Tianyu Ge (processing), Jillian Sy (model), University Libraries at Virginia Tech",
+      "lineage": "sketchfab:71a4bcb183a34dd3a3d032842a0e9b64",
+      "format": "glb",
+      "revision": "556637099bf4fa79ea7b239d0d9c328b8a2e9ac8",
+      "extent_m": [
+        0.015,
+        0.029
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "provider": {
+        "name": "Objaverse",
+        "id": "71a4bcb183a34dd3a3d032842a0e9b64",
+        "geometry": "specimen photogrammetry"
+      },
+      "files": {
+        "asset": {
+          "path": "71a4bcb183a34dd3a3d032842a0e9b64.glb",
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-131/71a4bcb183a34dd3a3d032842a0e9b64.glb",
+          "size": 9741612,
+          "etag": "\"c288d51292b393ab64588a5a0d47ea40a7a42b3d710ed168cdc93e202e7732e0\""
+        }
+      }
+    }
+  ]
+}

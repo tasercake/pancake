@@ -35,7 +35,7 @@ Download InfinigenDefocus (D29) by default. Select MicroSplat or BokehMe BLB wit
 uv run --frozen bokehforge data download
 ```
 
-With Blender installed, use `uv run --frozen bokehforge data generate --seed 42 --count 10` to render ten procedural focus stacks at 4K. Each seed selects its scene type, including field macro, fungi, mounted insects, and extreme macro. Add `--width 480 --max-frames 5` for a smaller, sparse development capture. [Procedural capture settings](docs/data.md#generate-procedural-stacks)
+With Blender installed, use `uv run --frozen bokehforge data generate --seed 42 --count 10` to render ten procedural focus stacks at 4K. Each seed selects its scene type and ingredients from pinned asset packs. The generator downloads and prepares the selected assets on first use. Add `--width 480 --max-frames 5` for a smaller, sparse development capture. [Procedural capture settings](docs/data.md#generate-procedural-stacks)
 
 The downloader, Python library, benchmark, and Stackroom share one per-user dataset directory across installations and Git worktrees. Set `BOKEHFORGE_DATA_ROOT` to reuse an existing directory. See the [data guide](docs/data.md) for platform defaults and custom sources.
 

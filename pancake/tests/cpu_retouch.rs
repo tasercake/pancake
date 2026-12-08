@@ -1,0 +1,549 @@
+//! Retouch contracts through the shared native and browser engine.
+
+use std::sync::Arc;
+
+use pancake::image_io::RgbImage;
+use pancake::registration::{Affine, Bounds};
+use pancake::retouch::{Brush, Dab, Document, Mode};
+
+/// A matching-sample donor paints only the covered area and survives exact replay.
+///
+/// # Errors
+/// Returns an error when the rendered edit differs from the expected result.
+#[test]
+fn exact_stroke_history_and_project() -> Result<(), String> {
+    let base = Arc::new(RgbImage::new(8, 8, vec![0.125; 192])?);
+    let crop = Bounds::new(3, 5, 8, 8)?;
+    let mut document = Document::new(base, crop)?;
+    let donor = Arc::new(RgbImage::new(8, 8, vec![0.75; 192])?);
+    let map = Affine::from_matrix([[1.0, 0.0, -3.0], [0.0, 1.0, -5.0]])?;
+    let source = document.add_donor("Frame 1", donor, map)?;
+    let point = Dab::at(6.0, 8.0, 1.0)?;
+    document.paint("Bristle", source, Mode::Pixels, Brush::hard(1), &[point])?;
+    let edited = document.render()?;
+    let center = edited.samples().get(81..84).ok_or("Missing edited pixel")?;
+    if center != [0.75; 3] {
+        return Err("Full coverage copies the donor sample".into());
+    }
+    if edited.samples().first() != Some(&0.125) {
+        return Err("The corner is untouched".into());
+    }
+    if !document.undo() {
+        return Err("The finished stroke is one undo step".into());
+    }
+    if document.render()?.samples() != [0.125; 192] {
+        return Err("Undo restores exact pixels".into());
+    }
+    if !document.redo() {
+        return Err("The edit can be redone".into());
+    }
+    let bytes = document.save()?;
+    let restored = Document::open(&bytes)?;
+    if restored.render()?.samples() != edited.samples() {
+        return Err("Project replay is exact".into());
+    }
+    if Document::open(bytes.get(..12).ok_or("Missing header")?).is_ok() {
+        return Err("Truncated project is rejected".into());
+    }
+    Ok(())
+}
+
+/// Invalid source footprints cannot copy clamped border pixels into the stack.
+///
+/// # Errors
+/// Returns an error when the rendered edit differs from the expected result.
+#[test]
+fn donor_coverage_is_geometric() -> Result<(), String> {
+    let base = Arc::new(RgbImage::new(2, 2, vec![0.25; 12])?);
+    let mut document = Document::new(base, Bounds::new(0, 0, 2, 2)?)?;
+    let black = Arc::new(RgbImage::new(2, 2, vec![0.0; 12])?);
+    let map = Affine::from_matrix([[1.0, 0.0, -1.0], [0.0, 1.0, 0.0]])?;
+    let donor = document.add_donor("Black source", black, map)?;
+    document.paint(
+        "Edge",
+        donor,
+        Mode::Pixels,
+        Brush::hard(8),
+        &[Dab::at(0.0, 0.0, 1.0)?],
+    )?;
+    if document.render()?.samples()
+        != [
+            0.25, 0.25, 0.25, 0.0, 0.0, 0.0, 0.25, 0.25, 0.25, 0.0, 0.0, 0.0,
+        ]
+    {
+        return Err(
+            "Black is a valid captured sample only where the donor covers the destination".into(),
+        );
+    }
+    Ok(())
+}
+
+/// A selection keeps reference coordinates and values in external PNG interchange.
+///
+/// # Errors
+/// Returns an error when the rendered edit differs from the expected result.
+#[test]
+fn mask_and_named_versions() -> Result<(), String> {
+    use pancake::retouch::{Mask, Settings};
+
+    let crop = Bounds::new(7, 4, 4, 4)?;
+    let image = Arc::new(RgbImage::new(4, 4, vec![0.25; 48])?);
+    let mut document = Document::new(image, crop)?;
+    let mut mask = Mask::empty(crop);
+    mask.set(8, 5, 10_000)?;
+    let mut png = Vec::new();
+    mask.write_png(&mut png)?;
+    let mask = Mask::read_png(&png, crop)?;
+    if mask.at(8, 5) != 10_000 {
+        return Err("Mask coverage survives roundtrip".into());
+    }
+    if mask.at(0, 0) != 0 {
+        return Err("Mask alpha remains in the retained crop".into());
+    }
+    let settings = Settings {
+        tone: pancake::retouch::Tone {
+            exposure: 100,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    document.apply("Raise exposure", 0, Mode::Tone, settings, mask)?;
+    document.keep("Raised exposure")?;
+    if !document.undo() {
+        return Err("Named versions do not hide the prior snapshot".into());
+    }
+    document.apply(
+        "Another pass",
+        0,
+        Mode::Restore,
+        Settings::default(),
+        Mask::full(crop),
+    )?;
+    let revision = *document
+        .versions()
+        .get("Raised exposure")
+        .ok_or("Missing named version")?;
+    document.select_revision(revision)?;
+    if document.layers().len() != 1 {
+        return Err("Named branch remains reachable".into());
+    }
+    if document.layers().first().map(|layer| layer.name.as_str()) != Some("Raise exposure") {
+        return Err("Branch restores the selected repair".into());
+    }
+    Ok(())
+}
+
+/// A layered TIFF exposes the same 16-bit composite to ordinary TIFF readers.
+///
+/// # Errors
+/// Returns an error when the rendered edit differs from the expected result.
+#[test]
+fn layered_export_keeps_merged_pixels() -> Result<(), Box<dyn std::error::Error>> {
+    use pancake::retouch::{Mask, Settings};
+
+    let crop = Bounds::new(0, 0, 3, 2)?;
+    let mut document = Document::new(Arc::new(RgbImage::new(3, 2, vec![0.0; 18])?), crop)?;
+    let donor = document.add_donor(
+        "Detail",
+        Arc::new(RgbImage::new(3, 2, vec![0.5; 18])?),
+        Affine::IDENTITY,
+    )?;
+    let mask = Mask::rectangle(crop, Bounds::new(1, 0, 1, 1)?)?;
+    document.apply("Repair", donor, Mode::Pixels, Settings::default(), mask)?;
+    let mut output = std::io::Cursor::new(Vec::new());
+    document.write_layered_tiff(&mut output)?;
+    let mut decoder = tiff::decoder::Decoder::new(std::io::Cursor::new(output.into_inner()))?;
+    let tag = decoder.get_tag_u8_vec(tiff::tags::Tag::Unknown(37724))?;
+    if !tag.starts_with(b"Adobe Photoshop Document Data Block\0") {
+        return Err("The TIFF carries Photoshop image-source data".into());
+    }
+    let tiff::decoder::DecodingResult::U16(samples) = decoder.read_image()? else {
+        return Err("The merged TIFF image must be 16-bit.".into());
+    };
+    if samples.get(3..6) != Some(&[32_768, 32_768, 32_768][..]) {
+        return Err("The merged raster contains the retouched pixel".into());
+    }
+    if samples.first() != Some(&0) {
+        return Err("Untouched pixels retain black".into());
+    }
+    Ok(())
+}
+
+/// A live stroke has pixels before release and creates no revision on cancellation.
+///
+/// # Errors
+/// Returns an error when the rendered edit differs from the expected result.
+#[test]
+fn live_brush_cancel_restores_committed_view() -> Result<(), String> {
+    use pancake::retouch::{Editor, Encoding, Input};
+
+    let image = Arc::new(RgbImage::new(8, 8, vec![0.125; 192])?);
+    let crop = Bounds::new(0, 0, 8, 8)?;
+    let mut editor = Editor::new(Document::new(image, crop)?);
+    let donor = Arc::new(RgbImage::new(8, 8, vec![0.75; 192])?);
+    let _id = editor.add_donor("Near focus", donor, Affine::IDENTITY, Encoding::Linear)?;
+    let request = |action: &str, text: &str| Input {
+        action: action.into(),
+        text: text.into(),
+        numbers: [4.0, 4.0, 1.0],
+    };
+    let _view = editor.input(&request("view", "edited"))?;
+    let before = editor.preview([8, 8], None)?.1.pixels;
+    let _draft = editor.input(&request("down", ""))?;
+    let staged = editor.preview([8, 8], None)?.1.pixels;
+    if before == staged {
+        return Err("The camera frame is visible in the live draft".into());
+    }
+    if editor.document().revision() != 0 {
+        return Err("A draft does not publish a revision".into());
+    }
+    let _cancelled = editor.input(&request("cancel", ""))?;
+    if editor.preview([8, 8], None)?.1.pixels != before {
+        return Err("Cancel removes the draft pixels".into());
+    }
+    if editor.document().revision() != 0 {
+        return Err("Cancelling a stroke does not add history".into());
+    }
+    Ok(())
+}
+
+/// A recovery head validates chunks and reproduces the published image.
+///
+/// # Errors
+/// Returns invalid fixture data or a recovery parity failure.
+#[test]
+fn checkpoint_requires_matching_assets() -> Result<(), String> {
+    let crop = Bounds::new(0, 0, 8, 8)?;
+    let image = Arc::new(RgbImage::new(8, 8, vec![0.25; 192])?);
+    let mut document = Document::new(image, crop)?;
+    let donor = document.add_donor(
+        "Original B",
+        Arc::new(RgbImage::new(8, 8, vec![0.875; 192])?),
+        Affine::IDENTITY,
+    )?;
+    document.paint(
+        "Repair",
+        donor,
+        Mode::Pixels,
+        Brush::hard(3),
+        &[Dab::at(4.0, 4.0, 1.0)?],
+    )?;
+    let mut header = Vec::new();
+    document.write_checkpoint(&mut header)?;
+    let mut chunks = Vec::new();
+    for id in 0..document.asset_count() {
+        let mut bytes = Vec::new();
+        document.write_asset(id, &mut bytes)?;
+        chunks.push(bytes);
+    }
+    let recovered = Document::read_checkpoint(header.as_slice(), |index| {
+        chunks
+            .get(index)
+            .map(Vec::as_slice)
+            .ok_or_else(|| "Missing recovery chunk".into())
+    })?;
+    if recovered.render()?.samples() != document.render()?.samples() {
+        return Err("Recovery changed the edited raster.".into());
+    }
+    let result = Document::read_checkpoint(header.as_slice(), |index| {
+        if index == donor {
+            Ok(&[][..])
+        } else {
+            chunks
+                .get(index)
+                .map(Vec::as_slice)
+                .ok_or_else(|| "Missing recovery chunk".into())
+        }
+    });
+    if result.is_ok() {
+        return Err("Recovery accepted an incomplete donor chunk.".into());
+    }
+    Ok(())
+}
+
+/// Detail rendering samples surrounding pixels consistently in cropped viewports.
+///
+/// # Errors
+/// Returns invalid fixture data or a tile boundary mismatch.
+#[test]
+fn detail_tiles_match_the_flattened_result() -> Result<(), String> {
+    let crop = Bounds::new(2, 3, 8, 12)?;
+    let image = Arc::new(RgbImage::new(8, 12, vec![0.25; 288])?);
+    let mut document = Document::new(image, crop)?;
+    let samples = (0_u16..288)
+        .map(|sample| f32::from(sample % 23) / 23.0)
+        .collect();
+    let donor = document.add_donor(
+        "Detail",
+        Arc::new(RgbImage::new(8, 12, samples)?),
+        Affine::from_matrix([[1.0, 0.0, -2.0], [0.0, 1.0, -3.0]])?,
+    )?;
+    document.paint(
+        "Bristle",
+        donor,
+        Mode::Detail,
+        Brush::hard(8),
+        &[Dab::at(6.0, 9.0, 1.0)?],
+    )?;
+    let result = document.render()?;
+    let band = document.render_region(Bounds::new(2, 8, 8, 3)?, pancake::retouch::View::Result)?;
+    if result.samples().get(120..192) != Some(band.image.samples()) {
+        return Err("Retouching at a viewport edge changed detail transfer.".into());
+    }
+    Ok(())
+}
+
+/// Restore samples the automatic stack at the destination even after cloning.
+///
+/// # Errors
+/// Returns an invalid fixture or an unexpected restored pixel.
+#[test]
+fn restore_uses_the_original_destination() -> Result<(), String> {
+    use pancake::retouch::{Mask, Settings};
+
+    let crop = Bounds::new(2, 3, 3, 1)?;
+    let base = RgbImage::new(
+        3,
+        1,
+        vec![0.125, 0.125, 0.125, 0.25, 0.25, 0.25, 0.5, 0.5, 0.5],
+    )?;
+    let mut document = Document::new(Arc::new(base), crop)?;
+    let mask = Mask::rectangle(crop, Bounds::new(3, 3, 1, 1)?)?;
+    document.apply(
+        "Brighten",
+        0,
+        Mode::Tone,
+        Settings {
+            tone: pancake::retouch::Tone {
+                exposure: 100,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        mask.clone(),
+    )?;
+    let mut settings = Settings::default();
+    settings.set_offset([1.0, 0.0])?;
+    document.apply("Restore", 0, Mode::Restore, settings, mask)?;
+    if document.render()?.samples().get(3..6) != Some(&[0.25; 3][..]) {
+        return Err("Restore must use the automatic sample at the destination.".into());
+    }
+    Ok(())
+}
+
+/// Alignment-off donors use the stack's box filter when the capture is larger.
+///
+/// # Errors
+/// Returns failed normalization or an unexpected source sample.
+#[test]
+fn donor_resize_uses_the_stack_kernel() -> Result<(), String> {
+    let image = RgbImage::new(
+        4,
+        1,
+        vec![
+            0.0, 0.0, 0.0, 0.25, 0.25, 0.25, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0,
+        ],
+    )?;
+    let device = cubecl::Device::Cpu(cubecl::cpu::CpuDevice);
+    let resized = cubecl::future::block_on(pancake::retouch::resize_original(
+        &device,
+        image,
+        Bounds::new(0, 0, 2, 1)?,
+        1024 * 1024,
+    ))?;
+    if resized.samples() != [0.125, 0.125, 0.125, 0.75, 0.75, 0.75] {
+        return Err("The retouch donor must use normalized capture samples.".into());
+    }
+    Ok(())
+}
+
+/// A patch bundle carries floating-point pixels and an independently editable mask.
+///
+/// # Errors
+/// Returns invalid fixture data or missing, misaligned or quantized bundle data.
+#[test]
+fn patch_bundle_keeps_mask_and_extended_samples() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Read as _;
+
+    let crop = Bounds::new(8, 3, 2, 2)?;
+    let base = Arc::new(RgbImage::new(2, 2, vec![0.5; 12])?);
+    let mut document = Document::new(base, crop)?;
+    let donor = document.add_donor(
+        "Extended sample",
+        Arc::new(RgbImage::new(
+            2,
+            2,
+            vec![
+                1.25, -0.25, 0.5, 1.25, -0.25, 0.5, 1.25, -0.25, 0.5, 1.25, -0.25, 0.5,
+            ],
+        )?),
+        Affine::from_matrix([[1.0, 0.0, -8.0], [0.0, 1.0, -3.0]])?,
+    )?;
+    document.paint(
+        "Texture",
+        donor,
+        Mode::Pixels,
+        Brush::hard(1),
+        &[Dab::at(9.0, 4.0, 1.0)?],
+    )?;
+    let mut bytes = Vec::new();
+    document.write_patch_bundle(&mut bytes)?;
+    let mut entries = std::collections::BTreeMap::new();
+    for file in tar::Archive::new(bytes.as_slice()).entries()? {
+        let mut file = file?;
+        let path = file.path()?.into_owned();
+        let mut data = Vec::new();
+        let _written = file.read_to_end(&mut data)?;
+        let _previous = entries.insert(path, data);
+    }
+    let entry = |path: &str| {
+        entries
+            .get(std::path::Path::new(path))
+            .ok_or("Missing patch bundle entry.")
+    };
+    let metadata: serde_json::Value = serde_json::from_slice(entry("manifest.json")?)?;
+    if metadata.pointer("/layers/0/bounds") != Some(&serde_json::to_value([9_usize, 4, 1, 1])?) {
+        return Err("The bundle must preserve reference placement.".into());
+    }
+    let mut patch =
+        tiff::decoder::Decoder::new(std::io::Cursor::new(entry("0001.tiff")?.as_slice()))?;
+    let tiff::decoder::DecodingResult::F32(samples) = patch.read_image()? else {
+        return Err("The patch lost its floating-point format.".into());
+    };
+    if samples != [1.25, -0.25, 0.5] {
+        return Err("The patch changed the resolved donor samples.".into());
+    }
+    let mask = pancake::retouch::Mask::read_png(entry("0001.png")?, crop)?;
+    if mask.at(9, 4) != u16::MAX || mask.at(8, 3) != 0 {
+        return Err("The mask lost its coverage or placement.".into());
+    }
+    Ok(())
+}
+
+/// Automatic depth has its own fixed canvas and remains available after reopen.
+///
+/// # Errors
+/// Returns invalid fixture geometry or changed automatic depth samples.
+#[test]
+fn automatic_depth_survives_retouch_project_reopen() -> Result<(), String> {
+    use pancake::result_view::DepthMap;
+    use pancake::retouch::View;
+
+    let canvas = Bounds::new(0, 0, 8, 8)?;
+    let crop = Bounds::new(2, 1, 6, 6)?;
+    let image = Arc::new(RgbImage::new(6, 6, vec![0.4; 108])?);
+    let mut document = Document::new(image, crop)?;
+    let depth = DepthMap::from_grid(canvas, [3, 3], vec![0.25; 9])?;
+    document.set_automatic_depth(Some(Arc::new(depth)))?;
+    let pixels = document.render_region(crop, View::AutomaticDepth)?.image;
+    let reopened = Document::open(&document.save()?)?;
+    let restored = reopened.render_region(crop, View::AutomaticDepth)?.image;
+    if pixels.samples() == [0.4; 108] || restored.samples() != pixels.samples() {
+        return Err(
+            "The saved project must keep automatic depth on the original coordinate grid.".into(),
+        );
+    }
+    Ok(())
+}
+
+/// Original links retain their identity, registration, and capture order.
+///
+/// # Errors
+/// Returns invalid reference data or a mismatch in relocation validation.
+#[test]
+fn original_links_require_exact_file_fingerprints() -> Result<(), String> {
+    use pancake::retouch::{CaptureCatalog, OriginalCapture, fingerprint};
+
+    let crop = Bounds::new(0, 0, 4, 4)?;
+    let mut document = Document::new(Arc::new(RgbImage::new(4, 4, vec![0.25; 48])?), crop)?;
+    let bytes = b"original fixture";
+    let capture = OriginalCapture {
+        name: "frame-0001.tif".into(),
+        fingerprint: Some(fingerprint(bytes)),
+        transform: Affine::IDENTITY.matrix(),
+        embedded: None,
+    };
+    document.set_capture_catalog(CaptureCatalog {
+        canvas: [0, 0, 4, 4],
+        resize_unregistered: false,
+        originals: vec![capture.clone(), capture],
+    })?;
+    let reopen = Document::open(&document.save()?)?;
+    let catalog = reopen
+        .capture_catalog()
+        .ok_or("Missing original catalog.")?;
+    if catalog.originals.len() != 2
+        || catalog.match_original(1, b"replacement").is_ok()
+        || catalog.match_original(1, bytes)?.name != "frame-0001.tif"
+    {
+        return Err("The workfile accepted changed bytes or merged two captures.".into());
+    }
+    Ok(())
+}
+
+/// A cancelled contextual restack publishes no edit. Per-source exclusions then
+/// leave only the eligible original inside the selected repair.
+///
+/// # Errors
+/// Returns a failed setup, cancellation, or unexpected compositing result.
+#[test]
+fn regional_fusion_respects_exclusions_and_cancellation() -> Result<(), String> {
+    use pancake::config::{DevicePreference, JobSettings, Method};
+    use pancake::retouch::{Editor, Encoding, Input, Mask};
+    use pancake::runtime::select_runtime;
+
+    let crop = Bounds::new(0, 0, 8, 8)?;
+    let image = Arc::new(RgbImage::new(8, 8, vec![0.25; 192])?);
+    let mut editor = Editor::new(Document::new(image, crop)?);
+    let near = editor.add_donor(
+        "Near",
+        Arc::new(RgbImage::new(8, 8, vec![0.875; 192])?),
+        Affine::IDENTITY,
+        Encoding::Linear,
+    )?;
+    let far = editor.add_donor(
+        "Far",
+        Arc::new(RgbImage::new(8, 8, vec![0.5; 192])?),
+        Affine::IDENTITY,
+        Encoding::Linear,
+    )?;
+    editor.choose(near)?;
+    let excluded = Mask::rectangle(crop, Bounds::new(3, 3, 2, 2)?)?;
+    let mut png = Vec::new();
+    excluded.write_png(&mut png)?;
+    editor.import_mask(&png)?;
+    let _updated = editor.input(&Input {
+        action: "assist".into(),
+        text: "exclude".into(),
+        numbers: [0.0; 3],
+    })?;
+    let selection = Mask::rectangle(crop, Bounds::new(1, 1, 6, 6)?)?;
+    png.clear();
+    selection.write_png(&mut png)?;
+    editor.import_mask(&png)?;
+    let runtime = select_runtime(DevicePreference::Cpu, None, 256 * 1024 * 1024, None)?;
+    let settings = JobSettings {
+        method: Method::DepthMap,
+        ..JobSettings::default()
+    };
+    let cancelled = editor.restack_native(&runtime, &settings, &[near, far], true, |_, _| {
+        Err("Cancelled the regional computation.".into())
+    });
+    if cancelled.is_ok()
+        || editor.document().revision() != 0
+        || editor.document().donors().len() != 3
+    {
+        return Err("A cancelled restack changed the project.".into());
+    }
+    let _variant = editor.restack_native(&runtime, &settings, &[near, far], true, |_, _| Ok(()))?;
+    let output = editor.document().render()?;
+    if output.samples().get(81..84) != Some(&[0.5; 3][..])
+        || output.samples().first() != Some(&0.25)
+        || editor.document().layers().len() != 1
+    {
+        return Err(
+            "The region must use the remaining donor and preserve pixels outside selection.".into(),
+        );
+    }
+    Ok(())
+}

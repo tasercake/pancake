@@ -115,8 +115,9 @@ async fn execute(
         control.checkpoint_async(Stage::Finalize).await?;
         control.commit()?;
         Ok(StackResult {
-            image: product.image,
-            depth: product.depth,
+            image: std::sync::Arc::new(product.image),
+            encoded_color: product.encoded_color,
+            depth: product.depth.map(std::sync::Arc::new),
             source_codes: product.source_codes,
             settings: *settings,
             canvas: product.canvas,

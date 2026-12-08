@@ -106,6 +106,8 @@ impl<'a, Progress: FnMut(JobSnapshot)> Updates<'a, Progress> {
 /// Geometry, budget partitions, and derived parameters for a stack.
 #[derive(Debug)]
 struct Plan {
+    /// Record the source transfer independently of numerical kernel behavior.
+    encoded_color: bool,
     /// Common first-frame dimensions and zero crop origin.
     canvas: Bounds,
     /// Slab input ranges, or one original range without slabbing.
@@ -204,6 +206,7 @@ impl Plan {
             None
         };
         Ok(Self {
+            encoded_color: first.sample_encoding() != crate::image_io::SampleEncoding::Float,
             canvas,
             slabs,
             kernel_size,
@@ -557,6 +560,8 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
 pub(super) struct Product {
     /// Full-precision result after optional crop.
     pub(super) image: RgbImage,
+    /// Whether the input bracket uses encoded RGB samples.
+    pub(super) encoded_color: bool,
     /// Optional preview depth extracted in the original registered canvas.
     pub(super) depth: Option<DepthMap>,
     /// Optional packed source information in the original registered canvas.
@@ -807,6 +812,7 @@ async fn finish(
     };
     Ok(Product {
         image,
+        encoded_color: plan.encoded_color,
         depth,
         source_codes,
         canvas,
@@ -923,4 +929,55 @@ fn rgb_stride(width: usize) -> Result<usize, String> {
 /// Returns host address-space overflow.
 fn to_usize(value: u32) -> Result<usize, String> {
     usize::try_from(value).map_err(|error| error.to_string())
+}
+
+/// Fuse already registered donor pixels through the ordinary accumulation path.
+///
+/// # Errors
+/// Returns invalid frame, fusion, budget, or cancellation errors.
+#[expect(
+    clippy::future_not_send,
+    reason = "Normalized frames and accumulator remain on the owning worker"
+)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "Keep the crate-visible fusion path private to Pancake"
+)]
+pub(crate) async fn fuse_registered(
+    device: &cubecl::Device,
+    settings: &JobSettings,
+    first: &RgbImage,
+    mut images: impl Iterator<Item = Result<RgbImage, String>>,
+    frames: usize,
+    budget: usize,
+) -> Result<Vec<f32>, String> {
+    let options = JobSettings {
+        slab_size: 0,
+        slab_overlap: 0,
+        ..*settings
+    };
+    let plan = Plan::new(
+        &options,
+        frames,
+        first,
+        Resources {
+            bytes: budget,
+            preview_depth: false,
+            inspect_source: false,
+        },
+    )?;
+    let mut accumulator = Accumulator::new(device, &plan, settings.method, FocusTracking::Off)?;
+    accumulator
+        .add_frame(first.samples().to_vec(), None, false)
+        .await?;
+    for image in &mut images {
+        let image = image?;
+        if [image.width(), image.height()] != [first.width(), first.height()] {
+            return Err("Registered restack frames have different dimensions.".into());
+        }
+        accumulator
+            .add_frame(image.into_samples(), None, false)
+            .await?;
+    }
+    accumulator.finish().await.map(|result| result.0)
 }
