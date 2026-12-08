@@ -35,13 +35,15 @@ impl Method {
 
 impl AlignmentMode {
     /// Registration models in workspace order.
-    pub const CHOICES: [Choice<Self>; 6] = [
+    pub const CHOICES: [Choice<Self>; 8] = [
         choice("off", "Off", Self::Off),
         choice("translation", "Translation", Self::Translation),
         choice("euclidean", "Euclidean", Self::Euclidean),
         choice("similarity", "Similarity", Self::Similarity),
         choice("affine", "Affine", Self::Affine),
         choice("breathing", "Breathing", Self::Breathing),
+        choice("perspective", "Perspective", Self::Perspective),
+        choice("auto", "Auto", Self::Auto),
     ];
 }
 

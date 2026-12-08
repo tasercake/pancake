@@ -5,8 +5,9 @@ use cubecl::prelude::*;
 use cubecl::std::tensor::TensorHandle;
 
 use super::{
-    ResidentRgb,
+    ResidentRgb, Transform,
     geometry::{Affine, Bounds, Extent, Frame},
+    resample::{self, Resampling},
 };
 
 /// Limit one warp output allocation to one MiB of f32 samples.
@@ -39,8 +40,8 @@ impl ScoreArea {
 
 /// Resample one RGB source into a reference-space rectangle.
 ///
-/// The source upload remains resident across output tiles. The same bilinear
-/// pixel-center sampler runs on CPU and GPU; borders extend the nearest sample.
+/// The source upload remains resident across output tiles. The same bounded
+/// cubic and low-pass filters run on CPU and GPU. Uncovered centers are zero.
 ///
 /// # Errors
 ///
@@ -67,15 +68,53 @@ pub async fn warp_async(
     output: Bounds,
     working_budget: usize,
 ) -> Result<Vec<f32>, String> {
+    warp_with_sampling(
+        device,
+        frame,
+        transform.into(),
+        output,
+        working_budget,
+        Resampling::Cubic,
+    )
+    .await
+}
+
+/// Render an applied map using the sampler stored with its recipe.
+/// # Errors
+/// Returns invalid geometry, an allocation limit, or a device readback failure.
+pub(crate) async fn warp_with_sampling(
+    device: &cubecl::Device,
+    frame: Frame<'_>,
+    transform: Transform,
+    output: Bounds,
+    working_budget: usize,
+    sampling: Resampling,
+) -> Result<Vec<f32>, String> {
     let expected = output.extent.samples()?;
     let tile = expected.min(WARP_TILE);
     check_budget(frame.samples.len(), expected, tile, working_budget)?;
     let client = device.client();
     let input = upload(&client, frame.samples);
-    let [[a, b, tx], [c, d, ty]] = transform.matrix();
+    let transform = transform.validate_canvas(output)?;
+    let [[a, b, tx], [c, d, ty], [p, q, w]] = transform.rows();
+    let scales = filter_scales([[a, b], [c, d]]);
     let mapping = upload(
         &client,
-        &[a, b, tx, c, d, ty, f32::from(output.x), f32::from(output.y)],
+        &[
+            a,
+            b,
+            tx,
+            c,
+            d,
+            ty,
+            p,
+            q,
+            w,
+            f32::from(output.x),
+            f32::from(output.y),
+            scales[0],
+            scales[1],
+        ],
     );
     let mut output_samples = Vec::with_capacity(expected);
     // A checked nonempty extent guarantees a positive tile size.
@@ -95,11 +134,26 @@ pub async fn warp_async(
             usize::from(frame.extent.height),
             output.width(),
             start,
+            sampling == Resampling::Bilinear,
+            transform.perspective_rows().is_some(),
         );
         output_samples.extend(read(&client, result, count).await?);
     }
     let _frame = Frame::new(output.width(), output.height(), &output_samples)?;
     Ok(output_samples)
+}
+
+/// Bound the source-space cutoff, including slanted direction changes.
+fn filter_scales([[a, b], [c, d]]: [[f32; 2]; 2]) -> [f32; 2] {
+    let x = a.hypot(b);
+    let y = c.hypot(d);
+    let cross = a.mul_add(c, b * d).abs();
+    // For orthogonal rows the footprint is separable. A shear enlarges both
+    // cutoffs so its most compressed direction cannot leak an alias.
+    [
+        x.mul_add(x, cross).sqrt().max(1.0),
+        y.mul_add(y, cross).sqrt().max(1.0),
+    ]
 }
 
 /// Check explicit caller, device, staging and returned-buffer sizes before use.
@@ -486,14 +540,47 @@ fn warp_rgb(
     height: usize,
     destination_width: usize,
     start: usize,
+    #[comptime] legacy: bool,
+    #[comptime] perspective: bool,
 ) {
+    if ABSOLUTE_POS >= output.len() {
+        terminate!();
+    }
     let channel_index = ABSOLUTE_POS + start;
     let pixel = channel_index / 3;
-    let x = f32::cast_from(pixel % destination_width) + map[6];
-    let y = f32::cast_from(pixel / destination_width) + map[7];
-    let sx = map[0] * x + map[1] * y + map[2];
-    let sy = map[3] * x + map[4] * y + map[5];
-    output[ABSOLUTE_POS] = bilinear(input, sx, sy, width, height, channel_index % 3, 3);
+    let x = f32::cast_from(pixel % destination_width) + map[9];
+    let y = f32::cast_from(pixel / destination_width) + map[10];
+    let mut sx = map[0] * x + map[1] * y + map[2];
+    let mut sy = map[3] * x + map[4] * y + map[5];
+    let mut scale_x = map[11];
+    let mut scale_y = map[12];
+    if perspective {
+        let w = map[6] * x + map[7] * y + map[8];
+        sx /= w;
+        sy /= w;
+        let a = (map[0] - sx * map[6]) / w;
+        let b = (map[1] - sx * map[7]) / w;
+        let c = (map[3] - sy * map[6]) / w;
+        let d = (map[4] - sy * map[7]) / w;
+        let cross = (a * c + b * d).abs();
+        scale_x = (a * a + b * b + cross).sqrt().max(1.0_f32);
+        scale_y = (c * c + d * d + cross).sqrt().max(1.0_f32);
+    }
+    let channel = channel_index % 3;
+    if legacy {
+        output[ABSOLUTE_POS] = bilinear(input, sx, sy, width, height, channel, 3);
+    } else if sx < 0.0_f32
+        || sy < 0.0_f32
+        || sx > f32::cast_from(width - 1)
+        || sy > f32::cast_from(height - 1)
+    {
+        output[ABSOLUTE_POS] = 0.0_f32;
+    } else if scale_x > 1.001_f32 || scale_y > 1.001_f32 {
+        output[ABSOLUTE_POS] =
+            resample::low_pass(input, sx, sy, width, height, channel, scale_x, scale_y);
+    } else {
+        output[ABSOLUTE_POS] = resample::interpolate(input, sx, sy, width, height, channel);
+    }
 }
 
 /// Binomial five-tap low-pass coefficients.

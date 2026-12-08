@@ -44,6 +44,9 @@ pub struct FrameReview {
     pub confidence: f32,
     /// Full-canvas pixel centers mapped to the upright source.
     pub transform: [[f32; 3]; 2],
+    /// Applied homogeneous matrix when the affine compatibility rows are insufficient.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projective_transform: Option<[[f32; 3]; 3]>,
     /// Decoder or profile error, when the input could not be admitted.
     pub error: Option<String>,
     /// Zero-based original used as the reference for this fit.
@@ -190,6 +193,13 @@ impl StackReview {
 }
 
 impl FrameReview {
+    /// Restore the exact source map used to sample this frame.
+    /// # Errors
+    /// Returns invalid stored geometry.
+    pub fn source_mapping(&self) -> Result<crate::registration::Transform, String> {
+        crate::registration::Transform::restore(self.transform, self.projective_transform)
+    }
+
     /// Describe partial coverage against the original canvas before any result crop.
     #[must_use]
     pub fn coverage_note(&self, [width, height]: [usize; 2]) -> Option<String> {

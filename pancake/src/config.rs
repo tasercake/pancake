@@ -64,6 +64,10 @@ pub enum AlignmentMode {
     Affine,
     /// Register focus breathing between adjacent frames.
     Breathing,
+    /// Register a plane with perspective change when enough features agree.
+    Perspective,
+    /// Select a supported geometric model from independent evidence.
+    Auto,
 }
 
 impl FromStr for AlignmentMode {
@@ -71,7 +75,7 @@ impl FromStr for AlignmentMode {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         options::parse(&Self::CHOICES, value)
-            .ok_or("expected off, translation, euclidean, similarity, affine, or breathing")
+            .ok_or("expected off, translation, euclidean, similarity, affine, breathing, perspective, or auto")
     }
 }
 
@@ -211,6 +215,9 @@ pub struct JobSettings {
     pub alignment_reference: AlignmentReference,
     /// Left, top, right and bottom of the alignment region in percent of the canvas.
     pub alignment_region: Option<[u8; 4]>,
+    /// Source reconstruction rule saved with the recipe.
+    #[serde(default)]
+    pub alignment_resampling: crate::registration::Resampling,
     /// Complete a bracket and alignment review without running fusion or publishing an image.
     pub check_frames: bool,
     /// Optional zero-based frame to show in the before and after review.
@@ -252,6 +259,7 @@ impl Default for JobSettings {
             alignment: AlignmentMode::default(),
             alignment_reference: AlignmentReference::default(),
             alignment_region: None,
+            alignment_resampling: crate::registration::Resampling::Cubic,
             check_frames: false,
             review_frame: None,
             kernel_size: options::KERNEL_SIZE.default,

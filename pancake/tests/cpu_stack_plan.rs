@@ -11,6 +11,81 @@ use pancake::job::{Generation, JobControl, Options, StackResult, run, run_contro
 use pancake::registration::Affine;
 use pancake::runtime::Backend;
 
+/// Recover perspective across the full image and report the map used for fusion.
+/// # Errors
+/// Returns a fixture, registration or landmark residual error.
+#[test]
+fn perspective_recovers_a_well_constrained_plane() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let render = |moving| {
+        let pixels = (0_u16..144)
+            .flat_map(|row| {
+                (0_u16..192).flat_map(move |column| {
+                    let (u, v) = (f32::from(column), f32::from(row));
+                    let x = if moving {
+                        (u - 4.0) / 0.000_67_f32.mul_add(-u, 1.0)
+                    } else {
+                        u
+                    };
+                    let y = if moving {
+                        v * 0.000_67_f32.mul_add(x, 1.0) + 2.0
+                    } else {
+                        v
+                    };
+                    let wave = (0.17_f32.mul_add(x, 0.13 * y) + (0.07 * y).sin()).sin()
+                        + (0.000_8_f32.mul_add(x, 0.53) * y + 0.014 * x).cos()
+                        + (0.27_f32.mul_add(x, 0.06 * y) + (0.06 * x).cos()).sin();
+                    [0.15_f32.mul_add(wave, 0.5); 3]
+                })
+            })
+            .collect::<Vec<_>>();
+        RgbImage::new(192, 144, pixels)
+    };
+    let files = create_sources(directory.path(), [&render(false)?, &render(true)?])?;
+    let settings = JobSettings {
+        alignment: "perspective".parse()?,
+        device: DevicePreference::Cpu,
+        max_precision: true,
+        ..JobSettings::default()
+    };
+    let result = run(
+        JobConfig::new(&files, None, settings)?,
+        &Options::default(),
+        |_| {},
+    )
+    .map_err(|error| error.to_string())?;
+    let report: serde_json::Value =
+        serde_json::from_str(&result.frame_review().json()?).map_err(|error| error.to_string())?;
+    let frame = report
+        .get("frames")
+        .and_then(|frames| frames.get(1))
+        .ok_or("Missing moving frame evidence.")?;
+    let Some(map) = frame.get("projective_transform") else {
+        return Err(format!(
+            "Perspective fit did not record the applied projective map: {frame}"
+        ));
+    };
+    let [x_row, y_row, w_row]: [[f64; 3]; 3] =
+        serde_json::from_value(map.clone()).map_err(|error| error.to_string())?;
+    for [x, y] in [
+        [20.0_f64, 20.0],
+        [161.0, 24.0],
+        [32.0, 121.0],
+        [164.0, 112.0],
+    ] {
+        let at = |[a, b, c]: [f64; 3]| a.mul_add(x, b.mul_add(y, c));
+        let w = at(w_row);
+        let expected = 0.000_67_f64.mul_add(x, 1.0);
+        let error =
+            (at(x_row) / w - (x + 4.0) / expected).hypot(at(y_row) / w - (y - 2.0) / expected);
+        require(
+            error < 0.55,
+            &format!("Perspective residual {error} at ({x}, {y})."),
+        )?;
+    }
+    Ok(())
+}
+
 /// Exercise real in-memory results, exposure and focus streams, auto and slabs.
 ///
 /// # Errors

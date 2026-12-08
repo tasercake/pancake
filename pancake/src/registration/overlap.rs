@@ -2,13 +2,13 @@
 
 use std::ops::Range;
 
-use super::{Affine, Bounds};
+use super::{Affine, Bounds, Transform};
 
 /// Two source-bound constraints for one reference-to-source map.
 #[derive(Clone, Copy)]
 struct Footprint {
     /// Map rows in output x/y order.
-    rows: [[f64; 3]; 2],
+    rows: [[f64; 3]; 3],
     /// Last usable pixel centers in the original source.
     last: [f64; 2],
 }
@@ -17,9 +17,9 @@ impl Footprint {
     /// Use the dimensions of the original actually sampled by the warp.
     /// # Errors
     /// Returns an invalid original extent.
-    fn new(map: Affine, [width, height]: [usize; 2]) -> Result<Self, String> {
+    fn new(map: Transform, [width, height]: [usize; 2]) -> Result<Self, String> {
         Ok(Self {
-            rows: map.matrix().map(|row| row.map(f64::from)),
+            rows: map.rows().map(|row| row.map(f64::from)),
             last: [last_center(width)?, last_center(height)?],
         })
     }
@@ -32,8 +32,13 @@ impl Footprint {
         };
         let x = f64::from(canvas.x);
         let y = f64::from(canvas.y) + f64::from(row);
-        for ([a, b, translation], limit) in self.rows.into_iter().zip(self.last) {
-            span.clip(a, a.mul_add(x, b.mul_add(y, translation)), limit);
+        let [horizontal, vertical, [p, q, w]] = self.rows;
+        let denominator = p.mul_add(x, q.mul_add(y, w));
+        span.lower(p, denominator - 0.000_001);
+        for ([a, b, translation], limit) in [horizontal, vertical].into_iter().zip(self.last) {
+            let offset = a.mul_add(x, b.mul_add(y, translation));
+            span.lower(a, offset);
+            span.lower(limit.mul_add(p, -a), limit.mul_add(denominator, -offset));
         }
         span.pixels()
     }
@@ -70,14 +75,14 @@ impl Coverage {
     /// Returns invalid source dimensions or unaddressable mask storage.
     pub(crate) fn union(
         canvas: Bounds,
-        sources: impl IntoIterator<Item = (Affine, [usize; 2])>,
+        sources: impl IntoIterator<Item = (impl Into<Transform>, [usize; 2])>,
     ) -> Result<Self, String> {
         let area = canvas.extent.area()?;
         let width = canvas.width();
         let height = canvas.extent.height;
         let mut mask = None;
         for (map, size) in sources {
-            let footprint = Footprint::new(map, size)?;
+            let footprint = Footprint::new(map.into(), size)?;
             if footprint.covers(canvas) {
                 return Ok(Self::Full);
             }
@@ -111,10 +116,10 @@ impl Coverage {
     /// Returns an invalid source extent.
     pub(crate) fn fully_covers(
         canvas: Bounds,
-        map: Affine,
+        map: impl Into<Transform>,
         size: [usize; 2],
     ) -> Result<bool, String> {
-        Ok(Footprint::new(map, size)?.covers(canvas))
+        Ok(Footprint::new(map.into(), size)?.covers(canvas))
     }
 
     /// Measure the footprint during preflight without allocating a full-size mask.
@@ -122,10 +127,10 @@ impl Coverage {
     /// Returns an invalid source extent.
     pub(crate) fn measure_partial(
         canvas: Bounds,
-        map: Affine,
+        map: impl Into<Transform>,
         size: [usize; 2],
     ) -> Result<Option<usize>, String> {
-        let footprint = Footprint::new(map, size)?;
+        let footprint = Footprint::new(map.into(), size)?;
         if footprint.covers(canvas) {
             return Ok(None);
         }
@@ -219,6 +224,17 @@ struct Span {
 }
 
 impl Span {
+    /// Intersect a positive half-plane evaluated along the current output row.
+    fn lower(&mut self, slope: f64, offset: f64) {
+        if slope > 0.0 {
+            self.low = self.low.max(-offset / slope);
+        } else if slope < 0.0 {
+            self.high = self.high.min(-offset / slope);
+        } else if offset < 0.0 {
+            self.high = -1.0;
+        }
+    }
+
     /// Intersect with the source's bound for a linear coordinate.
     fn clip(&mut self, slope: f64, offset: f64, limit: f64) {
         if slope > 0.0_f64 {
@@ -274,6 +290,16 @@ pub fn overlap_crop(
     canvas: Bounds,
     sources: impl Iterator<Item = (Affine, [usize; 2])>,
 ) -> Result<Option<Bounds>, String> {
+    mapped_crop(canvas, sources.map(|(map, size)| (map.into(), size)))
+}
+
+/// Find the largest shared rectangle for affine or perspective source maps.
+/// # Errors
+/// Returns an invalid source or crop extent.
+pub(crate) fn mapped_crop(
+    canvas: Bounds,
+    sources: impl Iterator<Item = (Transform, [usize; 2])>,
+) -> Result<Option<Bounds>, String> {
     let footprints = sources
         .map(|(map, size)| Footprint::new(map, size))
         .collect::<Result<Vec<_>, _>>()?;
@@ -282,8 +308,10 @@ pub fn overlap_crop(
     let right = last_center(width)?;
     let bottom = last_center(height)?;
     if footprints.iter().all(|footprint| {
-        let [[_, b, _], [c, _, _]] = footprint.rows;
-        b.abs() <= f64::EPSILON && c.abs() <= f64::EPSILON
+        let [[_, b, _], [c, _, _], [p, q, _]] = footprint.rows;
+        [b, c, p, q]
+            .into_iter()
+            .all(|value| value.abs() <= f64::EPSILON)
     }) {
         let mut x = Span {
             low: 0.0,
@@ -294,35 +322,42 @@ pub fn overlap_crop(
             high: bottom,
         };
         for footprint in footprints {
-            let [[a, _, tx], [_, d, ty]] = footprint.rows;
+            let [[a, _, tx], [_, d, ty], _] = footprint.rows;
             let [last_x, last_y] = footprint.last;
-            x.clip(a, tx, last_x);
-            y.clip(d, ty, last_y);
+            x.clip(a, a.mul_add(f64::from(canvas.x), tx), last_x);
+            y.clip(d, d.mul_add(f64::from(canvas.y), ty), last_y);
         }
         let x = x.pixels();
         let y = y.pixels();
         return if x.is_empty() || y.is_empty() {
             Ok(None)
         } else {
-            Bounds::new(x.start, y.start, x.len(), y.len()).map(Some)
+            Bounds::new(
+                canvas.x().saturating_add(x.start),
+                canvas.y().saturating_add(y.start),
+                x.len(),
+                y.len(),
+            )
+            .map(Some)
         };
     }
 
-    let rows = (0..=u16::try_from(height.saturating_sub(1)).map_err(|error| error.to_string())?)
-        .map(|row| {
-            let y = f64::from(row);
-            let mut span = Span {
-                low: 0.0,
-                high: right,
-            };
-            for footprint in &footprints {
-                for ([a, b, translation], limit) in footprint.rows.into_iter().zip(footprint.last) {
-                    span.clip(a, b.mul_add(y, translation), limit);
-                }
-            }
-            span.pixels()
-        });
-    largest_rectangle(width, rows)
+    let rows = (0..canvas.extent.height).map(|row| {
+        footprints.iter().fold(0..width, |shared, footprint| {
+            let covered = footprint.row(canvas, row);
+            shared.start.max(covered.start)..shared.end.min(covered.end)
+        })
+    });
+    largest_rectangle(width, rows)?
+        .map(|crop| {
+            Bounds::new(
+                canvas.x().saturating_add(crop.x()),
+                canvas.y().saturating_add(crop.y()),
+                crop.width(),
+                crop.height(),
+            )
+        })
+        .transpose()
 }
 
 /// Find the largest rectangle across the row spans with one column histogram.

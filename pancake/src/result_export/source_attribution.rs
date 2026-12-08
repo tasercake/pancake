@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use std::io::Write;
 
 use crate::job::{StackResult, unpack_source_record};
-use crate::registration::{Affine, Bounds};
+use crate::registration::{Bounds, Transform};
 
 use super::{advance, codec_error, png_dimensions};
 
@@ -28,7 +28,7 @@ struct Attribution<'a> {
     /// Original basenames in the same order used during fusion.
     frames: Vec<Cow<'a, str>>,
     /// Canvas-to-original transforms in matching order.
-    transforms: Vec<[[f32; 3]; 2]>,
+    transforms: Vec<Transform>,
 }
 
 /// Stream the finished result's attribution without another full-size plane.
@@ -66,7 +66,7 @@ pub(super) fn write(
         crop: result.crop(),
         records,
         frames,
-        transforms: transforms.map(Affine::matrix).collect(),
+        transforms: transforms.collect(),
     }
     .encode(sink, progress)
 }
@@ -98,14 +98,22 @@ fn native_labels(_result: &StackResult) -> Result<Vec<Cow<'_, str>>, String> {
 impl Attribution<'_> {
     /// Emit a versioned UTF-8 manifest with each transform keyed by red channel index.
     fn metadata(&self) -> String {
-        serde_json::json!({
+        let mut value = serde_json::json!({
             "schema": "pancake-source-attribution-v1",
             "crop": [self.crop.x(), self.crop.y(), self.crop.width(), self.crop.height()],
             "frames": self.frames,
-            "canvas_to_original": self.transforms,
+            "canvas_to_original": self.transforms.iter().map(|map| map.linear_rows()).collect::<Vec<_>>(),
             "weight": "parfait-normalized-u16",
-        })
-        .to_string()
+        });
+        let maps = self
+            .transforms
+            .iter()
+            .map(|map| map.perspective_rows())
+            .collect::<Vec<_>>();
+        if maps.iter().any(Option::is_some) {
+            value["projective_transforms"] = serde_json::json!(maps);
+        }
+        value.to_string()
     }
 
     /// Write the exact data channels one cropped row at a time.
@@ -207,7 +215,7 @@ mod tests {
             crop,
             records: &records,
             frames: vec![Cow::Borrowed("前.png"), Cow::Borrowed("후.png")],
-            transforms: vec![Affine::IDENTITY.matrix(), transform.matrix()],
+            transforms: vec![Transform::IDENTITY, transform.into()],
         };
         let expected = [
             [1, 0x1234, u16::MAX],

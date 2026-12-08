@@ -6,6 +6,10 @@ use super::{
     kernels::{Pair, ScoreArea, make_luma, reduce_luma},
 };
 
+mod perspective;
+
+pub(crate) use perspective::fit as fit_perspective;
+
 /// Longest side of an estimation thumbnail, independent of camera resolution.
 pub(super) const THUMBNAIL_LIMIT: u16 = 384;
 /// Preserve enough detail on the narrow axis to estimate small displacements.
@@ -497,6 +501,36 @@ async fn recover_coarse(
 }
 
 impl Thumbnail {
+    /// Bilinearly sample a measured point, rejecting any missing support.
+    fn sample(&self, x: f32, y: f32) -> Option<f32> {
+        use num_traits::ToPrimitive as _;
+        let [w, h] = [self.extent.width, self.extent.height];
+        if !(0.0..=f32::from(w.saturating_sub(1))).contains(&x)
+            || !(0.0..=f32::from(h.saturating_sub(1))).contains(&y)
+        {
+            return None;
+        }
+        let [a, b] = [x.to_u16()?, y.to_u16()?];
+        let [c, d] = [
+            a.saturating_add(1).min(w.saturating_sub(1)),
+            b.saturating_add(1).min(h.saturating_sub(1)),
+        ];
+        let at = |x, y| {
+            self.pixels
+                .get(
+                    usize::from(y)
+                        .saturating_mul(usize::from(w))
+                        .saturating_add(usize::from(x)),
+                )
+                .copied()
+        };
+        let [dx, dy] = [x - f32::from(a), y - f32::from(b)];
+        let [ul, ur, ll, lr] = [at(a, b)?, at(c, b)?, at(a, d)?, at(c, d)?];
+        let top = (ur - ul).mul_add(dx, ul);
+        let bottom = (lr - ll).mul_add(dx, ll);
+        Some((bottom - top).mul_add(dy, top))
+    }
+
     /// Prefilter another level without retaining the original RGB.
     /// # Errors
     /// Returns a device or geometry error.

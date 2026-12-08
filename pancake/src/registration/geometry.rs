@@ -228,6 +228,16 @@ pub struct Bounds {
 }
 
 impl Bounds {
+    /// Left, top, right, and bottom pixel centers in the untrimmed canvas.
+    pub(super) fn corners(self) -> [f32; 4] {
+        [
+            f32::from(self.x),
+            f32::from(self.y),
+            f32::from(self.x.saturating_add(self.extent.width.saturating_sub(1))),
+            f32::from(self.y.saturating_add(self.extent.height.saturating_sub(1))),
+        ]
+    }
+
     /// Create a nonempty output rectangle at the given reference origin.
     ///
     /// # Errors

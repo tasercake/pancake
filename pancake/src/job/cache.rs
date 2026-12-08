@@ -9,6 +9,8 @@ use sha2::{Digest as _, Sha256};
 use crate::config::{JobSettings, MAX_INPUT_COUNT};
 use crate::image_io::{RgbImage, checked_pixel_count};
 use crate::registration::Bounds;
+#[cfg(not(target_family = "wasm"))]
+use crate::registration::Transform;
 use crate::result_view::DepthMap;
 use crate::runtime::Backend;
 
@@ -66,9 +68,15 @@ struct Frame {
     review: FrameReview,
     /// Common-canvas map before size normalization.
     common: [[f32; 3]; 2],
+    /// Common map when a perspective denominator was applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    common_projective: Option<[[f32; 3]; 3]>,
     /// Native relative step used in completion records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sequential: Option<[[f32; 3]; 2]>,
+    /// Adjacent-frame map with a perspective denominator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sequential_projective: Option<[[f32; 3]; 3]>,
 }
 
 impl StackResult {
@@ -159,13 +167,21 @@ impl Header {
                 .map(|frame| Frame {
                     review: frame.report(),
                     #[cfg(not(target_family = "wasm"))]
-                    common: frame.common.matrix(),
+                    common: frame.common.linear_rows(),
                     #[cfg(target_family = "wasm")]
                     common: crate::registration::Affine::IDENTITY.matrix(),
                     #[cfg(not(target_family = "wasm"))]
-                    sequential: frame.sequential.map(crate::registration::Affine::matrix),
+                    common_projective: frame.common.perspective_rows(),
+                    #[cfg(target_family = "wasm")]
+                    common_projective: None,
+                    #[cfg(not(target_family = "wasm"))]
+                    sequential: frame.sequential.map(Transform::linear_rows),
                     #[cfg(target_family = "wasm")]
                     sequential: None,
+                    #[cfg(not(target_family = "wasm"))]
+                    sequential_projective: frame.sequential.and_then(Transform::perspective_rows),
+                    #[cfg(target_family = "wasm")]
+                    sequential_projective: None,
                 })
                 .collect(),
             depth: result.depth().map(|depth| depth.grid().0),
@@ -244,12 +260,16 @@ impl Header {
             .frames
             .into_iter()
             .map(|frame| {
+                let _map = frame.review.source_mapping()?.validate_canvas(canvas)?;
                 SourceMap::from_cache(
                     frame.review,
                     #[cfg(not(target_family = "wasm"))]
-                    frame.common,
+                    Transform::restore(frame.common, frame.common_projective)?,
                     #[cfg(not(target_family = "wasm"))]
-                    frame.sequential,
+                    frame
+                        .sequential
+                        .map(|rows| Transform::restore(rows, frame.sequential_projective))
+                        .transpose()?,
                 )
             })
             .collect::<Result<_, _>>()?;

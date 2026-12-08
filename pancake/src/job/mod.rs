@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use crate::config::JobSettings;
 mod review;
 use crate::image_io::RgbImage;
-use crate::registration::{Affine, Bounds};
+use crate::registration::{Affine, Bounds, Transform};
 use crate::runtime::Backend;
 #[cfg(not(target_family = "wasm"))]
 use crate::{
@@ -217,11 +217,11 @@ impl StackResult {
         let address = y.checked_mul(self.canvas.width())?.checked_add(x)?;
         let [frame, code] = unpack_source_record(*codes.get(address)?);
         let frame = usize::from(frame);
-        let transform = self.source_transform(frame)?;
+        let transform = self.source_mapping(frame)?;
         let [column, row] = [x, y].map(|axis| u16::try_from(axis).map(f32::from).ok());
         Some(SourcePixel {
             frame,
-            position: transform.point(column?, row?),
+            position: transform.point(column?, row?)?,
             weight: f32::from(code) / f32::from(u16::MAX),
         })
     }
@@ -318,14 +318,20 @@ impl StackResult {
             .transpose()
     }
 
-    /// Map a result-canvas pixel to the indexed original source.
+    /// Read an exact affine map, when the original used affine geometry.
     #[must_use]
     pub fn source_transform(&self, index: usize) -> Option<Affine> {
+        self.source_mapping(index)?.as_affine()
+    }
+
+    /// Read the exact affine or perspective map for an indexed original.
+    #[must_use]
+    pub fn source_mapping(&self, index: usize) -> Option<Transform> {
         self.transforms.get(index).map(|map| map.original)
     }
 
     /// Walk the original-source transforms in the same order as attribution indices.
-    pub(crate) fn source_transforms(&self) -> impl ExactSizeIterator<Item = Affine> {
+    pub(crate) fn source_transforms(&self) -> impl ExactSizeIterator<Item = Transform> {
         self.transforms.iter().map(|map| map.original)
     }
 

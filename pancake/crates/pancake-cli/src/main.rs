@@ -338,6 +338,7 @@ impl Arguments {
             alignment_region: pancake::config::parse_alignment_region(
                 self.alignment_region.as_deref().unwrap_or_default(),
             )?,
+            alignment_resampling: defaults.alignment_resampling,
             check_frames: self.check_frames,
             review_frame: None,
             kernel_size: self.kernel_size.unwrap_or(defaults.kernel_size),

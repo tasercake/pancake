@@ -5,8 +5,8 @@ use std::ops::Range;
 use crate::config::{AlignmentMode, AlignmentReference, JobSettings};
 use crate::image_io::{Original, RgbImage};
 use crate::registration::{
-    Affine, AlignmentIssue, Bounds, Coverage, Frame, Model, ResidentRgb, Thumbnail, fit_pair,
-    fit_region, frame_thumbnail, warp_async,
+    Affine, AlignmentIssue, Bounds, Coverage, Frame, Model, Resampling, ResidentRgb, Thumbnail,
+    Transform, fit_pair, fit_perspective, fit_region, frame_thumbnail, warp_with_sampling,
 };
 
 use super::{
@@ -31,14 +31,14 @@ struct Evidence {
 pub(super) struct SourceMap {
     /// Common-canvas map retained for adjacent-step diagnostics.
     #[cfg(not(target_family = "wasm"))]
-    pub(super) common: Affine,
+    pub(super) common: Transform,
     /// Reference-to-source map in the original raster's pixel coordinates.
-    pub(super) original: Affine,
+    pub(super) original: Transform,
     /// Size of the original actually sampled by the warp.
     pub(super) size: [usize; 2],
     /// Map between consecutive frames' applied positions, independent of reference choice.
     #[cfg(not(target_family = "wasm"))]
-    pub(super) sequential: Option<Affine>,
+    pub(super) sequential: Option<Transform>,
     /// Outcome of applying this geometry.
     evidence: Evidence,
     /// Codec or profile failure encountered during preflight.
@@ -53,17 +53,17 @@ impl SourceMap {
     /// Returns a nonfinite or invalid cached transform.
     pub(super) fn from_cache(
         frame: FrameReview,
-        #[cfg(not(target_family = "wasm"))] common: [[f32; 3]; 2],
-        #[cfg(not(target_family = "wasm"))] sequential: Option<[[f32; 3]; 2]>,
+        #[cfg(not(target_family = "wasm"))] common: Transform,
+        #[cfg(not(target_family = "wasm"))] sequential: Option<Transform>,
     ) -> Result<Self, String> {
-        let original = Affine::from_matrix(frame.transform)?;
+        let original = frame.source_mapping()?;
         let _inverse = original.inverse()?;
         Ok(Self {
             #[cfg(not(target_family = "wasm"))]
-            common: Affine::from_matrix(common)?,
+            common,
             original,
             #[cfg(not(target_family = "wasm"))]
-            sequential: sequential.map(Affine::from_matrix).transpose()?,
+            sequential,
             size: frame.size,
             evidence: Evidence {
                 status: frame.status,
@@ -82,7 +82,8 @@ impl SourceMap {
             size: self.size,
             status: self.evidence.status,
             confidence: self.evidence.confidence,
-            transform: self.original.matrix(),
+            transform: self.original.linear_rows(),
+            projective_transform: self.original.perspective_rows(),
             error: self.error.clone(),
             reference: self.evidence.reference,
             issue: self.evidence.issue,
@@ -99,7 +100,7 @@ struct Reference {
     /// Single compact source proxy in its unwarped coordinates.
     thumbnail: Thumbnail,
     /// Applied coordinates from the anchor to this source.
-    common: Affine,
+    common: Transform,
     /// Whether the proxy's resize preserves the source aspect ratio.
     same_aspect: bool,
 }
@@ -107,7 +108,7 @@ struct Reference {
 /// Pair evidence and allocations awaiting a successful warp.
 struct Candidate {
     /// Proposed map in the common canvas.
-    common: Affine,
+    common: Transform,
     /// Proposed outcome, replaced if the warp fails.
     evidence: Evidence,
     /// Reusable original upload for an unchanged canvas.
@@ -120,7 +121,7 @@ impl Candidate {
     /// Begin with original placement and no device ownership.
     const fn original(status: RegistrationStatus) -> Self {
         Self {
-            common: Affine::IDENTITY,
+            common: Transform::IDENTITY,
             evidence: Evidence {
                 status,
                 reference: None,
@@ -134,7 +135,7 @@ impl Candidate {
 
     /// Restore the original placement while preserving the attempted reference.
     fn fallback(&mut self, reason: AlignmentIssue) {
-        self.common = Affine::IDENTITY;
+        self.common = Transform::IDENTITY;
         self.evidence.status = RegistrationStatus::Uncertain;
         self.evidence.issue = Some(reason);
         self.evidence.confidence = 0.0;
@@ -157,6 +158,8 @@ pub(super) struct FrameAdmission {
 pub(super) struct Alignment {
     /// Method chosen by the user or disabled entirely.
     model: Option<Model>,
+    /// Whether to test a perspective map against affine geometry.
+    perspective: bool,
     /// Fixed first-frame canvas.
     canvas: Bounds,
     /// Whether verified fits replace the reference.
@@ -173,6 +176,8 @@ pub(super) struct Alignment {
     scale_factor: u32,
     /// Optional region with informative registration detail.
     region: Option<[u8; 4]>,
+    /// Resampler frozen with this recipe.
+    sampling: Resampling,
     /// Previously applied maps, indexed by monotonic source order.
     transforms: Vec<SourceMap>,
 }
@@ -200,7 +205,9 @@ impl Alignment {
             AlignmentMode::Translation => Some(Model::Translation),
             AlignmentMode::Euclidean => Some(Model::Euclidean),
             AlignmentMode::Similarity => Some(Model::Similarity),
-            AlignmentMode::Affine => Some(Model::Affine),
+            AlignmentMode::Affine | AlignmentMode::Perspective | AlignmentMode::Auto => {
+                Some(Model::Affine)
+            }
             AlignmentMode::Breathing => Some(Model::Breathing),
         };
         let reference = settings.alignment_reference;
@@ -236,12 +243,16 @@ impl Alignment {
                 .map(|(thumbnail, _)| Reference {
                     index: anchor,
                     thumbnail,
-                    common: Affine::IDENTITY,
+                    common: Transform::IDENTITY,
                     same_aspect: matches_canvas_aspect(canvas, &image),
                 })
         };
         Ok(Self {
             model,
+            perspective: matches!(
+                settings.alignment,
+                AlignmentMode::Perspective | AlignmentMode::Auto
+            ),
             canvas,
             reference,
             anchor,
@@ -250,6 +261,7 @@ impl Alignment {
             max_precision: settings.max_precision,
             scale_factor,
             region: settings.alignment_region,
+            sampling: settings.alignment_resampling,
             transforms: Vec::with_capacity(frames.count),
         })
     }
@@ -266,14 +278,14 @@ impl Alignment {
             return Ok(false);
         }
         if let Some(map) = self.transforms.get(index) {
-            return Ok(map.original == Affine::IDENTITY);
+            return Ok(map.original == Transform::IDENTITY);
         }
         if index != self.transforms.len() {
             return Err("registration inputs were not presented in order".into());
         }
         self.record(
             Candidate::original(RegistrationStatus::Off),
-            Affine::IDENTITY,
+            Transform::IDENTITY,
             size,
             None,
         );
@@ -326,13 +338,13 @@ impl Alignment {
             .await?;
         let mut original = self.original_map(candidate.common, &image)?;
         if !admission.allow_partial
-            && candidate.common != Affine::IDENTITY
+            && candidate.common != Transform::IDENTITY
             && !Coverage::fully_covers(self.canvas, original, [image.width(), image.height()])?
         {
             candidate.fallback(AlignmentIssue::CoverageUnavailable);
             original = self.original_map(candidate.common, &image)?;
         }
-        if original != Affine::IDENTITY {
+        if original != Transform::IDENTITY {
             drop(candidate.resident.take());
         }
         control.checkpoint_async(stage).await?;
@@ -341,7 +353,7 @@ impl Alignment {
             .await
         {
             Ok(pixels) => pixels,
-            Err(error) if candidate.common != Affine::IDENTITY => {
+            Err(error) if candidate.common != Transform::IDENTITY => {
                 candidate.fallback(AlignmentIssue::WarpUnavailable);
                 original = self.original_map(candidate.common, &image)?;
                 control.checkpoint_async(stage).await?;
@@ -363,18 +375,25 @@ impl Alignment {
         &self,
         device: &cubecl::Device,
         image: &RgbImage,
-        original: Affine,
+        original: Transform,
         budget: usize,
     ) -> Result<Option<Vec<f32>>, String> {
-        if original == Affine::IDENTITY
+        if original == Transform::IDENTITY
             && [image.width(), image.height()] == [self.canvas.width(), self.canvas.height()]
         {
             return Ok(None);
         }
         if self.model.is_some() || !matches_canvas_aspect(self.canvas, image) {
-            warp_async(device, frame(image)?, original, self.canvas, budget)
-                .await
-                .map(Some)
+            warp_with_sampling(
+                device,
+                frame(image)?,
+                original,
+                self.canvas,
+                budget,
+                self.sampling,
+            )
+            .await
+            .map(Some)
         } else {
             crate::fusion::resize_async(
                 device,
@@ -421,7 +440,7 @@ impl Alignment {
             }
             Err(error) => self.record(
                 Candidate::original(RegistrationStatus::Unreadable),
-                Affine::IDENTITY,
+                Transform::IDENTITY,
                 [0, 0],
                 Some(error),
             ),
@@ -430,7 +449,7 @@ impl Alignment {
     }
 
     /// Fetch the most recent source map for the selected review preview.
-    pub(super) fn last_transform(&self) -> Option<Affine> {
+    pub(super) fn last_transform(&self) -> Option<Transform> {
         self.transforms.last().map(|map| map.original)
     }
 
@@ -518,22 +537,40 @@ impl Alignment {
             )
             .await
         };
-        let Ok(fit) = fit else {
-            candidate.fallback(AlignmentIssue::FitUnavailable);
-            return Ok(candidate);
+        let improved = if self.perspective && self.region.is_none() {
+            let seed = fit
+                .as_ref()
+                .map_or(Affine::IDENTITY, |pair| pair.estimate.transform);
+            fit_perspective(&reference.thumbnail, &source, seed)
+                .ok()
+                .flatten()
+        } else {
+            None
         };
-        if let Some(reason) = fit.issue {
-            candidate.fallback(reason);
-            return Ok(candidate);
-        }
-        let Ok(common) = fit.estimate.transform.compose(reference.common) else {
+        let (map, confidence) = if let Some(improved) = improved {
+            (improved.map, improved.confidence)
+        } else {
+            let Ok(fit) = fit else {
+                candidate.fallback(AlignmentIssue::FitUnavailable);
+                return Ok(candidate);
+            };
+            if let Some(reason) = fit.issue {
+                candidate.fallback(reason);
+                return Ok(candidate);
+            }
+            (fit.estimate.transform.into(), fit.estimate.confidence)
+        };
+        let Ok(common) = map
+            .compose(reference.common)
+            .and_then(|common| common.validate_canvas(self.canvas))
+        else {
             candidate.fallback(AlignmentIssue::MotionLimit);
             return Ok(candidate);
         };
         candidate.common = common;
-        if fit.estimate.transform != Affine::IDENTITY {
+        if map != Transform::IDENTITY {
             candidate.evidence.status = RegistrationStatus::Aligned;
-            candidate.evidence.confidence = fit.estimate.confidence;
+            candidate.evidence.confidence = confidence;
         }
         if self.reference == AlignmentReference::Previous {
             candidate.next = Some(Reference {
@@ -573,7 +610,7 @@ impl Alignment {
             anchor.next = Some(Reference {
                 index: self.anchor,
                 thumbnail,
-                common: Affine::IDENTITY,
+                common: Transform::IDENTITY,
                 same_aspect: true,
             });
             anchor.resident = resident;
@@ -584,11 +621,12 @@ impl Alignment {
     /// Lift common coordinates into the actual original raster.
     /// # Errors
     /// Returns invalid raster dimensions or nonfinite geometry.
-    fn original_map(&self, common: Affine, image: &RgbImage) -> Result<Affine, String> {
-        common.placed_source(
+    fn original_map(&self, common: Transform, image: &RgbImage) -> Result<Transform, String> {
+        let placement = Affine::IDENTITY.placed_source(
             [self.canvas.width(), self.canvas.height()],
             [image.width(), image.height()],
-        )
+        )?;
+        Transform::affine(placement).compose(common)
     }
 
     /// Reuse each original's applied geometry for its individual or slab mask.
@@ -619,7 +657,7 @@ impl Alignment {
     fn record(
         &mut self,
         candidate: Candidate,
-        original: Affine,
+        original: Transform,
         size: [usize; 2],
         error: Option<String>,
     ) {
@@ -627,7 +665,7 @@ impl Alignment {
         let sequential = self
             .transforms
             .last()
-            .map_or(Some(Affine::IDENTITY), |previous| {
+            .map_or(Some(Transform::IDENTITY), |previous| {
                 previous
                     .common
                     .inverse()

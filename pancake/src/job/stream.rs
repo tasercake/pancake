@@ -13,7 +13,7 @@ use crate::fusion::{
     FocusTracking, ParfaitAccumulator, automatic_parameters, sharpness_async, slab_ranges,
 };
 use crate::image_io::{Original, RgbImage};
-use crate::registration::{Bounds, Coverage, ResidentRgb, overlap_crop};
+use crate::registration::{Bounds, Coverage, ResidentRgb, mapped_crop};
 use crate::result_view::{DepthEstimator, DepthMap};
 use crate::runtime::SelectedRuntime;
 
@@ -863,7 +863,7 @@ async fn preflight(
         progress(control.snapshot()?);
     }
     let transforms = alignment.into_transforms();
-    let safe_crop = overlap_crop(
+    let safe_crop = mapped_crop(
         canvas,
         transforms
             .iter()
@@ -906,7 +906,7 @@ async fn finish(
     control: &JobControl,
 ) -> Result<Product, JobError> {
     let canvas = plan.canvas;
-    let valid = overlap_crop(
+    let valid = mapped_crop(
         canvas,
         transforms.iter().map(|map| (map.original, map.size)),
     )?;
