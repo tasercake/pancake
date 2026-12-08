@@ -1,5 +1,7 @@
 //! Typed delivery of finished images and diagnostics using the same encoders on both hosts.
 
+mod source_attribution;
+
 use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::io::{self, Cursor, Seek, SeekFrom, Write};
@@ -43,6 +45,8 @@ pub enum Artifact {
     },
     /// A cropped grayscale 16-bit PNG of relative focus depth.
     Depth,
+    /// Per-pixel original frame attribution in a cropped, self-describing RGB16 PNG.
+    SourceAttribution,
     /// One continuous loop rendered from the same scene as the Wiggle viewer.
     Wiggle {
         /// Displacement across the depth range relative to the long edge.
@@ -59,7 +63,7 @@ impl Artifact {
     const fn file_type(self) -> (&'static str, &'static [&'static str], &'static str) {
         match self {
             Self::Image { format, .. } => format.file_type(),
-            Self::Depth => ("png", &["png"], "image/png"),
+            Self::Depth | Self::SourceAttribution => ("png", &["png"], "image/png"),
             Self::Wiggle { .. } => ("png", &["png", "apng"], "image/png"),
         }
     }
@@ -97,7 +101,7 @@ impl Artifact {
                 }
                 format.check_quality(quality)
             }
-            Self::Depth => Ok(()),
+            Self::Depth | Self::SourceAttribution => Ok(()),
             Self::Wiggle {
                 magnitude,
                 speed,
@@ -143,7 +147,11 @@ pub fn validate_destination(path: &Path, sources: &[PathBuf]) -> Result<PathBuf,
     PreparedExport::resolve_destination(path, sources)
 }
 
-/// Encode an artifact into a bounded byte buffer for browser delivery.
+/// Encode an artifact into a bounded byte buffer.
+///
+/// Native source attribution uses the result's original basenames. For an
+/// in-memory browser result, provide the captured names to
+/// [`encode_with_source_labels`].
 /// Progress reports completed work units, and returning false cancels encoding.
 /// # Errors
 /// Returns invalid settings, missing diagnostic data, an exceeded resource
@@ -153,10 +161,38 @@ pub fn encode(
     artifact: Artifact,
     progress: impl FnMut(u32, u32) -> bool,
 ) -> Result<Vec<u8>, String> {
+    encode_memory(result, artifact, None, progress)
+}
+
+/// Encode an artifact with the ordered original labels owned by the caller.
+///
+/// Source attribution copies only basenames to its metadata. Pass the labels
+/// captured with this result in the same order used to compute it.
+/// # Errors
+/// Returns an encoding error, cancellation, unavailable data, or missing or
+/// mismatched source labels for attribution.
+pub fn encode_with_source_labels(
+    result: &StackResult,
+    artifact: Artifact,
+    source_labels: &[String],
+    progress: impl FnMut(u32, u32) -> bool,
+) -> Result<Vec<u8>, String> {
+    encode_memory(result, artifact, Some(source_labels), progress)
+}
+
+/// Encode into the same bounded buffer regardless of label ownership.
+/// # Errors
+/// Returns validation, cancellation, allocation, or encoding errors.
+fn encode_memory(
+    result: &StackResult,
+    artifact: Artifact,
+    source_labels: Option<&[String]>,
+    progress: impl FnMut(u32, u32) -> bool,
+) -> Result<Vec<u8>, String> {
     artifact.validate()?;
-    let mut output = EncodedBytes::default();
-    encode_into(&mut output, result, artifact, progress)?;
-    Ok(output.bytes.into_inner())
+    let mut output = EncodedBytes::new(MAX_ENCODED_BYTES);
+    encode_into(&mut output, result, artifact, source_labels, progress)?;
+    Ok(output.into_inner())
 }
 
 /// Stage the exact chosen artifact next to its native destination.
@@ -173,7 +209,7 @@ pub fn prepare(
 ) -> Result<PreparedExport, String> {
     artifact.validate_path(path)?;
     PreparedExport::stage(path, result.sources(), None, |writer| {
-        encode_into(writer, result, artifact, progress)
+        encode_into(writer, result, artifact, None, progress)
     })
 }
 
@@ -184,9 +220,13 @@ fn encode_into(
     sink: &mut (impl Write + Seek),
     result: &StackResult,
     artifact: Artifact,
+    source_labels: Option<&[String]>,
     mut progress: impl FnMut(u32, u32) -> bool,
 ) -> Result<(), String> {
     match artifact {
+        Artifact::SourceAttribution => {
+            source_attribution::write(sink, result, source_labels, &mut progress)
+        }
         Artifact::Wiggle {
             magnitude,
             speed,
@@ -344,30 +384,46 @@ fn codec_error(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-/// Seekable, fallibly grown in-memory sink shared by all browser codecs.
-#[derive(Debug, Default)]
-struct EncodedBytes {
+/// Seekable, fallibly grown in-memory sink for browser exports.
+#[derive(Debug)]
+pub(crate) struct EncodedBytes {
     /// Cursor supports TIFF directory updates without a second copy.
     bytes: Cursor<Vec<u8>>,
+    /// Maximum byte count before publication.
+    limit: usize,
+}
+
+impl EncodedBytes {
+    /// Set the byte limit before allocating output.
+    pub(crate) const fn new(limit: usize) -> Self {
+        Self {
+            bytes: Cursor::new(Vec::new()),
+            limit,
+        }
+    }
+
+    /// Move the encoded bytes to the delivery adapter without copying them.
+    pub(crate) fn into_inner(self) -> Vec<u8> {
+        self.bytes.into_inner()
+    }
 }
 
 impl Write for EncodedBytes {
     /// Reserve bounded capacity before allowing the cursor to grow.
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let limit = self.limit;
         let end = usize::try_from(self.bytes.position())
             .ok()
             .and_then(|position| position.checked_add(bytes.len()))
-            .filter(|&end| end <= MAX_ENCODED_BYTES)
+            .filter(|&end| end <= limit)
             .ok_or_else(|| {
-                io::Error::other("Encoded export exceeds the 512 MiB in-memory limit.")
+                io::Error::other(format!(
+                    "Encoded export exceeds the in-memory limit of {limit} bytes."
+                ))
             })?;
         let buffer = self.bytes.get_mut();
         if end > buffer.capacity() {
-            let capacity = buffer
-                .capacity()
-                .saturating_mul(2)
-                .max(end)
-                .min(MAX_ENCODED_BYTES);
+            let capacity = buffer.capacity().saturating_mul(2).max(end).min(limit);
             buffer
                 .try_reserve_exact(capacity.saturating_sub(buffer.len()))
                 .map_err(io::Error::other)?;
@@ -420,7 +476,7 @@ mod tests {
     #[test]
     fn encoded_bytes_checks_write_offsets_before_growing() -> Result<(), Box<dyn std::error::Error>>
     {
-        let mut encoded = EncodedBytes::default();
+        let mut encoded = EncodedBytes::new(MAX_ENCODED_BYTES);
         encoded.write_all(b"header")?;
         let limit = u64::try_from(MAX_ENCODED_BYTES)?;
         let _position = encoded.seek(SeekFrom::Start(limit))?;
@@ -431,6 +487,21 @@ mod tests {
         encoded.write_all(b"HEADER")?;
         if encoded.bytes.get_ref() != b"HEADER" {
             return Err("An in-limit header rewrite should succeed.".into());
+        }
+        Ok(())
+    }
+
+    /// A separate export budget permits its exact boundary and rejects any further growth.
+    /// # Errors
+    /// Returns an IO error or a mismatch at the configured boundary.
+    #[test]
+    fn encoded_bytes_uses_the_requested_limit() -> Result<(), Box<dyn std::error::Error>> {
+        let mut encoded = EncodedBytes::new(5);
+        encoded.write_all(b"12345")?;
+        if encoded.write_all(b"6").is_ok() || encoded.into_inner() != b"12345" {
+            return Err(
+                "The encoded buffer must preserve writes within the supplied limit.".into(),
+            );
         }
         Ok(())
     }
