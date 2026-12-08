@@ -7,7 +7,13 @@ uv run --project bokehforge --frozen bokehforge data download
 uv run --project bokehforge --frozen bokehforge bench --algorithm mean --output artifacts/bench-mean --save-images --progress
 ```
 
-Repeat `--dataset` or `--scene` to select a fixed cohort. By default the benchmark selects all scenes from the configured downloads. Every selected scene must declare exactly one supported all-in-focus RGB reference. If any scene fails this requirement, the command rejects the entire selection before it runs a stacker or creates a report. The shipped configuration selects D29. `--root`, `--config`, and `--lock` have the same meanings as in the catalog. Check that the cohort fingerprint and score version match before comparing runs. Candidate images depend on the stacker environment, so pin the stacker and its dependencies too.
+Repeat `--dataset` or `--scene` to select a fixed cohort. By default the benchmark selects all scenes from the configured local datasets. Every selected scene must declare exactly one supported all-in-focus RGB reference. If any scene fails this requirement, the command rejects the entire selection before it runs a stacker or creates a report. `--root`, `--config`, and `--lock` have the same meanings as in the catalog. Check that the cohort fingerprint and score version match before comparing runs. Candidate images depend on the stacker environment, so pin the stacker and its dependencies too.
+
+To score [Bokehforge Synth](data.md#generate-with-bokehforge-synth) stacks after rendering them, select the `synth` dataset.
+
+```sh
+uv run --project bokehforge --frozen bokehforge bench --dataset synth --algorithm mean --output artifacts/bench-synth
+```
 
 ## Stacker interface
 

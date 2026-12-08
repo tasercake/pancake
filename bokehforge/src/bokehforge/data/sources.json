@@ -316,12 +316,12 @@
       ]
     },
     {
-      "id": "procedural",
-      "name": "Procedural Focus Stacks",
+      "id": "synth",
+      "name": "Bokehforge Synth",
       "provider": "generated",
       "layout": "explicit_frames",
       "transfer": "linear",
-      "evaluation_domain": "synthetic_procedural",
+      "evaluation_domain": "synthetic_focus_stacks",
       "reference_type": "rendered_all_in_focus",
       "reference_semantics": "Independent direct render at the declared reference view and optical model"
     }

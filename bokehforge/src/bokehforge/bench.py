@@ -20,6 +20,7 @@ from ._score_contract import (
 from .data._canonical import encode_tiff
 from .data._files import digest
 from .data._config import DEFAULT_CONFIG, data_root
+from .data._synth import DATASET_SYNTH, SYNTH_NAME
 from .data.lazy import SceneCatalog
 from .stacking import StackFrame, StackInput
 
@@ -278,7 +279,8 @@ def bench(argv=None):
     selection = parser.add_argument_group("Scene selection")
     selection.add_argument("--root", type=Path,
                            help="Dataset directory (default: the shared BokehForge data location)")
-    selection.add_argument("--dataset", action="append", help="Dataset ID, repeatable. Defaults to configured downloads")
+    selection.add_argument("--dataset", action="append",
+                           help=f"Dataset ID, repeatable. Use '{DATASET_SYNTH}' for {SYNTH_NAME}")
     selection.add_argument("--scene", action="append",
                            help="Exact catalog scene ID, repeatable. Every selected scene requires RGB ground truth")
     selection.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Dataset source configuration")

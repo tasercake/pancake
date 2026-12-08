@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refresh source pins for the curated Poly Haven models in the botany pack.
+"""Refresh Poly Haven source pins for the Bokehforge Synth botany pack.
 
 Run with uv run --frozen python scripts/refresh_flora_pack.py from bokehforge/.
 This fetches provider file metadata. Model downloads happen during generation.
@@ -18,7 +18,7 @@ from bokehforge.data.download import save_json
 
 PACK = Path(__file__).resolve().parents[1] / "src/bokehforge/data/asset_packs/botany.json"
 API = "https://api.polyhaven.com"
-HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; BokehForge flora metadata refresh; +https://github.com/tasercake/pancake)"}
+HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; Bokehforge Synth flora metadata refresh; +https://github.com/tasercake/pancake)"}
 
 
 def files(release):

@@ -11,8 +11,12 @@ import requests
 
 from ._asset_packs import load_packs, prepare_pack_assets
 from ._files import safe_path
+from ._migrate_synth import seeded_asset_order
 from .download import acquire, save_json, session
-from ._procedural_models import NATURE_TYPES, PHOTO_MACRO_TYPES, SPECIMENS as MEASURED_SPECIMENS, specimen_names
+from ._synth import SYNTH_NAME
+from ._synth_models import (
+    AUTHORED_MODEL_PREFIX, NATURE_TYPES, PHOTO_MACRO_TYPES, SPECIMENS as MEASURED_SPECIMENS, specimen_names,
+)
 
 DIRECTORY = Path(__file__).parent
 CONTEXTS = json.loads((DIRECTORY / "photographic_assets.json").read_text(encoding="utf-8"))
@@ -34,7 +38,7 @@ NATIVE_MODELS = {
 
 def _client():
     client = session()
-    client.headers["User-Agent"] = "BokehForge photographer scene generator (https://github.com/tasercake/pancake)"
+    client.headers["User-Agent"] = f"{SYNTH_NAME} (https://github.com/tasercake/pancake)"
     return client
 
 
@@ -56,7 +60,7 @@ def _candidates(style, field, catalog):
     discovered = {name for name, entry in catalog.items()
                   if entry.get("category", "").startswith(prefixes)
                   and min(entry.get("max_resolution", (0, 0))) >= 2048}
-    return sorted(set(style.get(field, ())) | discovered)
+    return sorted(set(style.get(field, ())) | discovered, key=seeded_asset_order)
 
 
 def _select(spec, catalogs):
@@ -83,7 +87,7 @@ def _select(spec, catalogs):
     props = next((group["props"] for group in style.get("prop_groups", ()) if subject in group["subjects"]), None)
     if props is None:
         props = _candidates(style, "props", models)
-    props = sorted(set(props) - {subject})
+    props = sorted(set(props) - {subject}, key=seeded_asset_order)
     selected = {name: list(style.get(name, ())) for name in MODEL_FIELDS if name != "props"}
     selected["props"] = rng.sample(props, min(len(props), style.get("prop_pool", 7)))
     if selected["backdrops"]:
@@ -248,7 +252,7 @@ def prepare_assets(cache, scenes, width, out):
         style = styles[scene]
         models = [style["subject"], *(name for field in MODEL_FIELDS for name in style[field])]
         materials = {style[key] for key in ("surface", "foreground", "wall", "fabric")} - {None}
-        work.update(("model", name) for name in models if not name.startswith("procedural:"))
+        work.update(("model", name) for name in models if not name.startswith(AUTHORED_MODEL_PREFIX))
         work.update(("surface", name) for name in materials)
         work.add(("light", style["light"]))
         if spec["scenario"] in PHOTO_MACRO_TYPES:

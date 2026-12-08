@@ -14,6 +14,7 @@ from scipy.ndimage import gaussian_filter
 
 from .bench import has_benchmark_reference
 from .data._canonical import RETIRED_LAYOUTS
+from .data._synth import SYNTH_GENERATE_COMMAND
 from .data.download import download_datasets
 from .data.layout import METADATA, exclusive, local_source
 from .data.lazy import SceneCatalog
@@ -129,7 +130,7 @@ class HeatmapCache:
         name = source["name"]
         if local_source(self.root, dataset, pins=source) is None:
             if source.get("provider") == "generated":
-                raise FileNotFoundError(f"Run 'bokehforge data generate' to create {name} first.")
+                raise FileNotFoundError(f"Run '{SYNTH_GENERATE_COMMAND}' to create {name} first.")
             report(f"Preparing download for {name}")
             files = {}
             lock = Lock()

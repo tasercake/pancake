@@ -17,7 +17,7 @@ from _nature_geometry import (
     organic, scanned_surface, shell, stl_mesh,
 )
 from _photo_scene import area, configure_environment, surface
-from _procedural_models import extreme_subject
+from _synth_models import extreme_subject
 from _wing_models import wing_scales
 
 

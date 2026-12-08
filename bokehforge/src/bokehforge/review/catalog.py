@@ -10,6 +10,7 @@ from tempfile import NamedTemporaryFile
 from ..data._canonical import RETIRED_LAYOUTS, runtime_recipe
 from ..data._config import DEFAULT_CONFIG, read_config
 from ..data._files import safe_path
+from ..data._synth import SYNTH_GENERATE_COMMAND
 from ..data.layout import local_source
 from ..data.lazy import (
     _Asset, _file_stamp, _LOADER_SHA256, _Original, Frame, FrameDecoder, Scene, SceneCatalog,
@@ -72,8 +73,8 @@ def local_sources(args, progress):
             elif policy.get("provider") != "generated":
                 missing[dataset_id] = policy.get("name") or dataset_id
             elif args.dataset:
-                errors[dataset_id] = (f"Dataset is missing or incomplete in {args.root}. "
-                                      "Run 'bokehforge data generate' first.")
+                errors[dataset_id] = (f"{policy.get('name', dataset_id)} is missing or incomplete in {args.root}. "
+                                      f"Run '{SYNTH_GENERATE_COMMAND}' first.")
         except (AttributeError, OSError, KeyError, TypeError, ValueError) as exc:
             errors[dataset_id] = str(exc)
     return present, missing, errors

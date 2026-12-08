@@ -44,6 +44,7 @@ let startingRun = false;
 let warmupTimer, warming = [];
 let catalogRevision = -1, catalogLoading = true, lastDownload, rateTimeout, startingDownload = false;
 let catalogProgress = { phase: "connecting" }, catalogNotice = null;
+let catalogDatasets = new Map();
 let outputLoading = false;
 let runOptions = "", outputState = "", candidateState = "";
 let candidateScore = null, candidatePreview = null;
@@ -55,6 +56,10 @@ const ACCENT_KEY = "bokehforge.review.accent";
 const DEFAULT_ACCENT = "#ffffff";
 let localAccent = DEFAULT_ACCENT;
 const CHANNEL_WEIGHTS = [0.2126, 0.7152, 0.0722];
+
+function datasetName(id) {
+  return catalogDatasets.get(id) ?? id;
+}
 
 function luminance(channels) {
   return channels.reduce((result, value, index) => {
@@ -1109,7 +1114,7 @@ function sceneEntry(item, index) {
   const preview = part("span", undefined, "scene-preview preview-thumbnail");
   preview.append(image);
   const text = part("span", undefined, "scene-entry-text");
-  text.append(part("strong", item.name), part("small", `${item.dataset} · ${number.format(item.frames)} frames`));
+  text.append(part("strong", item.name), part("small", `${datasetName(item.dataset)} · ${number.format(item.frames)} frames`));
   button.append(preview, text);
   const inspect = inspectButton(`scene preview · ${item.name}`, params, image, item.id);
   preview.ondblclick = inspect.onclick;
@@ -1187,7 +1192,7 @@ function goTo(position) {
   $("scene-name").textContent = next.name;
   $("active-scene-name").textContent = next.name;
   $("active-scene").title = next.name;
-  $("scene-meta").textContent = `${next.dataset} · ${number.format(next.frames)} source frames`;
+  $("scene-meta").textContent = `${datasetName(next.dataset)} · ${number.format(next.frames)} source frames`;
   $("jump").value = index + 1;
   $("jump").max = visible.length;
   $("previous").disabled = visible.length <= 1;
@@ -1630,7 +1635,7 @@ function renderRuns() {
     } else {
       phaseMeter.removeAttribute("value");
     }
-    const sceneText = currentScene ? `${currentScene.name} · ${currentScene.dataset}` : banner.current_scene;
+    const sceneText = currentScene ? `${currentScene.name} · ${datasetName(currentScene.dataset)}` : banner.current_scene;
     const stepText = steps?.total > 0 ?
       `${number.format(steps.completed)} of ${number.format(steps.total)} ${banner.phase === "staging" ? "frames" : "steps"}` : "";
     showMessage($("run-scene"), [
@@ -1765,7 +1770,7 @@ function configureScope() {
   function choices(kind) {
     if (!lists.has(kind)) {
       const forScenes = kind === "scenes";
-      const entries = forScenes ? scenes.map(item => [item.id, `${item.name} · ${item.dataset}`]) :
+      const entries = forScenes ? scenes.map(item => [item.id, `${item.name} · ${datasetName(item.dataset)}`]) :
         [...datasetNames];
       lists.set(kind, entries.map(([id, text]) => {
         const row = part("label");
@@ -1915,6 +1920,7 @@ function applyCatalog(catalog) {
   }
   catalogRevision = catalog.revision;
   imageVersion = catalog.image_version;
+  catalogDatasets = new Map(Object.entries(catalog.datasets ?? {}));
   for (const tool of catalog.stackers) tools.set(tool.id, tool);
   scenes = indexedScenes;
   $("show-scenes").disabled = !scenes.length;
@@ -1927,8 +1933,8 @@ function applyCatalog(catalog) {
   workspace.hidden = !scenes.length;
   catalogNotice = null;
   if (scenes.length) {
-    dataset.replaceChildren(new Option("All datasets", ""), ...Object.entries(catalog.datasets)
-      .map(([id, name]) => new Option(name === id ? id : `${name} (${id})`, id)));
+    dataset.replaceChildren(new Option("All datasets", ""), ...Array.from(catalogDatasets,
+      ([id, name]) => new Option(name === id ? id : `${name} (${id})`, id)));
     dataset.value = selected ?? "";
     if (dataset.selectedIndex < 0) dataset.value = "";
     if (restoringView) {
@@ -1964,7 +1970,7 @@ function renderCatalogNotice() {
   if (!message) return;
   const [title, note] = message;
   if ($("catalog-title").textContent !== title) $("catalog-title").textContent = title;
-  const location = [catalogProgress?.dataset, catalogProgress?.file].filter(Boolean).join(" · ");
+  const location = [datasetName(catalogProgress?.dataset), catalogProgress?.file].filter(Boolean).join(" · ");
   $("catalog-note").textContent = location || note;
   $("catalog-meter").hidden = !catalogProgress;
   if (!catalogProgress) return;

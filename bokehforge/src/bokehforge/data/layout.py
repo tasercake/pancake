@@ -77,13 +77,13 @@ class _Tee:
 
 
 @contextlib.contextmanager
-def data_run(root, action):
+def data_run(root, action, *, command):
     private = root / METADATA
     with exclusive(private / "locks", "data.lock"):
         for directory in ["logs", "reports", "probes", "work"]:
             (private / directory).mkdir(parents=True, exist_ok=True)
         with (private / "logs" / f"{action}.log").open("a", encoding="utf-8", buffering=1) as log:
-            log.write(f"\n=== bokehforge data {action} ===\n")
+            log.write(f"\n=== {command} ===\n")
             mutex = threading.Lock()
             try:
                 yield _Tee(sys.stdout, log, mutex), _Tee(sys.stderr, log, mutex)

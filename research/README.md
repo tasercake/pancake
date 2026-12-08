@@ -1,6 +1,6 @@
 # Macro focus-stacking research
 
-**New review, 2026-11-17:** [Synthetic focus-stack generation](06-synthetic-generation/README.md) covers procedural datasets, optical/rendering and sensor models, motion/degradations, and a proposed generator with validation gates. Start there for the synthetic-pipeline work. The sections below retain the earlier benchmark review and its 2026-11-15 cutoff.
+[Bokehforge Synth](../bokehforge/docs/data.md#generate-with-bokehforge-synth) is the implementation for rendering seeded focus sweeps. The [November 2026 synthesis review](06-synthetic-generation/README.md) covers related datasets, optical and sensor models, capture imperfections, and proposed validation experiments. The sections below cover the earlier benchmark review with its 2026-11-15 cutoff.
 
 Research cutoff: **2026-11-15**. All four reviews and final integration are complete. Scope: design a defensible quality benchmark and dataset strategy before choosing or changing the stacking algorithm.
 

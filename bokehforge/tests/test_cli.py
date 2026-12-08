@@ -8,13 +8,16 @@ import pytest
 
 
 @pytest.mark.parametrize("arguments,expected", [
-    (["--help"], ["bokehforge", "data", "bench", "review", "Stackroom", "heatmaps"]),
+    (["--help"], ["bokehforge", "data", "bench", "review", "Stackroom", "heatmaps", "synth", "Bokehforge Synth"]),
     (["review", "--help"], ["bokehforge review", "Stackroom", "--root", "--store", "--host", "--no-attention"]),
     (["heatmaps", "--help"], ["bokehforge heatmaps", "--host", "--port"]),
     (["bench", "--help"], ["bokehforge bench", "--algorithm", "--candidate-dir", "--no-attention"]),
-    (["data", "--help"], ["download", "generate"]),
+    (["data", "--help"], ["download"]),
     (["data", "download", "--help"], ["bokehforge data download", "--dataset"]),
-    (["data", "generate", "--help"], ["bokehforge data generate", "--seed", "--count", "--asset-cache", "--device"]),
+    (["synth", "--help"], ["synth", "generate", "migrate"]),
+    (["synth", "generate", "--help"],
+     ["bokehforge synth generate", "Bokehforge Synth", "--seed", "--count", "--asset-cache", "--device"]),
+    (["synth", "migrate", "--help"], ["bokehforge synth migrate", "Bokehforge Synth", "--root"]),
 ])
 def test_cli_exposes_data_commands(arguments, expected):
     result = subprocess.run([sys.executable, "-m", "bokehforge", *arguments], capture_output=True, text=True)
@@ -46,7 +49,9 @@ def test_cli_groups_controls_by_task(arguments, heading, option):
 
 
 
-@pytest.mark.parametrize("arguments", [["unknown"], ["inspection"], ["data", "unknown"], ["data", "process"]])
+@pytest.mark.parametrize("arguments", [
+    ["unknown"], ["inspection"], ["data", "unknown"], ["data", "process"], ["data", "generate"],
+])
 def test_unknown_command_fails(arguments):
     result = subprocess.run([sys.executable, "-m", "bokehforge", *arguments], capture_output=True, text=True)
     assert result.returncode == 2
