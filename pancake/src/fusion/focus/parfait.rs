@@ -2,6 +2,7 @@
 
 use cubecl::{prelude::*, std::tensor::TensorHandle};
 
+use super::super::buffers::covered;
 use filter::context_coefficients;
 use kernel::composite;
 
@@ -43,17 +44,20 @@ impl Context {
         state: &FocusState,
         shape: ImageShape,
         frame: &TensorHandle,
+        coverage: Option<&TensorHandle>,
         local_radius: usize,
         submission: Submission,
     ) {
         let client = &state.client;
         let (groups, dim) = elementwise(client, shape.area);
+        let coverage = || coverage.map(|mask| mask.clone().binding().into_buffer_arg());
         coherent_energy::launch(
             client,
             groups.clone(),
             dim,
             frame.clone().into_arg(),
             state.energy.clone().into_arg(),
+            coverage().into(),
             shape.width,
             shape.height,
         );
@@ -102,6 +106,7 @@ impl Context {
             state.energy.clone().into_arg(),
             state.scores.clone().into_arg(),
             state.image.clone().into_arg(),
+            coverage().into(),
             sources.into(),
             submission.source,
             shape.width,
@@ -126,7 +131,7 @@ fn signal(frame: &Tensor<f32>, index: usize) -> f32 {
     let magnitude = sample.abs();
     if magnitude > 1.0 {
         let compressed = 2.0 - 1.0 / magnitude;
-        if sample < 0.0 {
+        if sample < 0.0_f32 {
             -compressed
         } else {
             compressed
@@ -179,7 +184,7 @@ fn supported_span(samples: &Array<f32>, x: usize, y: usize, width: usize, height
             }
         }
     }
-    f32::max(0.0, second_high - second_low)
+    f32::max(0.0_f32, second_high - second_low)
 }
 
 /// A one-dimensional derivative has no transverse support to check. When
@@ -222,7 +227,13 @@ fn adjacent(site: usize, count: usize) -> (usize, usize) {
 /// Cap the directional energy by the contrast after dropping each channel's
 /// minimum and maximum. A point cannot carry focus into its surroundings.
 #[cube(launch, expand_only)]
-fn coherent_energy(frame: &Tensor<f32>, energy: &mut Tensor<f32>, width: usize, height: usize) {
+fn coherent_energy(
+    frame: &Tensor<f32>,
+    energy: &mut Tensor<f32>,
+    coverage: ComptimeOption<Box<[u32]>>,
+    width: usize,
+    height: usize,
+) {
     let pixel = ABSOLUTE_POS;
     if pixel >= energy.len() {
         terminate!();
@@ -234,6 +245,32 @@ fn coherent_energy(frame: &Tensor<f32>, energy: &mut Tensor<f32>, width: usize, 
     let top = top * width;
     let middle = y * width;
     let bottom = bottom * width;
+    // An incomplete derivative stencil supplies no focus evidence.
+    if !covered(&coverage, top + left)
+        || !covered(&coverage, top + x)
+        || !covered(&coverage, top + right)
+        || !covered(&coverage, middle + left)
+        || !covered(&coverage, pixel)
+        || !covered(&coverage, middle + right)
+        || !covered(&coverage, bottom + left)
+        || !covered(&coverage, bottom + x)
+        || !covered(&coverage, bottom + right)
+    {
+        energy[pixel] = 0.0_f32;
+        terminate!();
+    }
+    if width == 1 || height == 1 {
+        let length = usize::max(width, height);
+        if length >= 5 {
+            let start = usize::min(pixel.saturating_sub(2), length - 5);
+            for offset in 0..5 {
+                if !covered(&coverage, start + offset) {
+                    energy[pixel] = 0.0_f32;
+                    terminate!();
+                }
+            }
+        }
+    }
     let mut total = 0.0_f32;
     let mut supported = 0.0_f32;
     for channel in 0..3 {
@@ -289,6 +326,7 @@ fn coherent_energy(frame: &Tensor<f32>, energy: &mut Tensor<f32>, width: usize, 
 #[cube(expand_only)]
 fn coarse_variation(
     source: &Tensor<f32>,
+    coverage: &ComptimeOption<Box<[u32]>>,
     pixel: usize,
     width: usize,
     height: usize,
@@ -303,10 +341,10 @@ fn coarse_variation(
     let mut variation = 0.0_f32;
     for channel in 0..3 {
         let center = signal(source, pixel * 3 + channel);
-        let a = signal(source, left * 3 + channel) - center;
-        let b = signal(source, right * 3 + channel) - center;
-        let c = signal(source, top * 3 + channel) - center;
-        let d = signal(source, bottom * 3 + channel) - center;
+        let a = variation_at(source, coverage, left, channel, center);
+        let b = variation_at(source, coverage, right, channel, center);
+        let c = variation_at(source, coverage, top, channel, center);
+        let d = variation_at(source, coverage, bottom, channel, center);
         let left = a * a;
         let right = b * b;
         let top = c * c;
@@ -326,6 +364,22 @@ fn coarse_variation(
     variation * 0.25
 }
 
+/// Ignore a broad contrast probe that lands outside this source.
+#[cube(expand_only)]
+fn variation_at(
+    source: &Tensor<f32>,
+    coverage: &ComptimeOption<Box<[u32]>>,
+    pixel: usize,
+    channel: usize,
+    center: f32,
+) -> f32 {
+    if covered(coverage, pixel) {
+        signal(source, pixel * 3 + channel) - center
+    } else {
+        0.0_f32
+    }
+}
+
 /// Interpolate inside the source interval even for arbitrary finite signed RGB values.
 #[cube(expand_only)]
 fn between(previous: f32, current: f32, fraction: f32) -> f32 {
@@ -333,7 +387,7 @@ fn between(previous: f32, current: f32, fraction: f32) -> f32 {
         previous
     } else {
         // Subtracting values of opposite signs can overflow even when their blend is finite.
-        let blended = if (previous < 0.0) != (current < 0.0) {
+        let blended = if (previous < 0.0_f32) != (current < 0.0_f32) {
             previous * (1.0 - fraction) + current * fraction
         } else {
             previous + fraction * (current - previous)
@@ -355,7 +409,7 @@ fn between(previous: f32, current: f32, fraction: f32) -> f32 {
 mod kernel {
     use cubecl::prelude::*;
 
-    use super::{between, coarse_variation, filter};
+    use super::{between, coarse_variation, covered, filter};
 
     /// Maintain a convex RGB mean with a fallback that favors smooth source regions.
     #[cube(launch, expand_only)]
@@ -366,6 +420,7 @@ mod kernel {
         context: &Tensor<f32>,
         totals: &mut Tensor<f32>,
         output: &mut Tensor<f32>,
+        coverage: ComptimeOption<Box<[u32]>>,
         sources: ComptimeOption<Box<[u32]>>,
         source_index: u32,
         width: usize,
@@ -380,6 +435,84 @@ mod kernel {
         if pixel >= local.len() {
             terminate!();
         }
+        let supported = covered(&coverage, pixel);
+        let weight = if supported {
+            focus_weight(
+                source,
+                local,
+                coefficients,
+                context,
+                &coverage,
+                pixel,
+                width,
+                height,
+                distance,
+                radius,
+            )
+        } else {
+            0.0_f32
+        };
+        let offset = pixel * 3;
+        #[comptime]
+        if let ComptimeOption::Some(mut records) = sources {
+            if record_source {
+                let best = pixel + local.len();
+                let mut replaces = true;
+                if first == 0 {
+                    replaces = weight > f32::reinterpret(records[best]);
+                }
+                if replaces {
+                    records[pixel] = source_index;
+                    records[best] = u32::reinterpret(weight);
+                }
+            }
+            if capture_weights {
+                if record_source {
+                    records[2 * local.len() + pixel] = u32::reinterpret(weight);
+                } else {
+                    records[pixel] = u32::reinterpret(weight);
+                }
+            }
+        }
+        if first != 0 {
+            totals[pixel] = weight;
+            for channel in 0..3 {
+                output[offset + channel] = if supported {
+                    source[offset + channel]
+                } else {
+                    0.0_f32
+                };
+            }
+        } else if supported {
+            let previous = totals[pixel];
+            let total = previous + weight;
+            let fraction = weight / total;
+            totals[pixel] = total;
+            for channel in 0..3 {
+                let address = offset + channel;
+                output[address] = if previous == 0.0_f32 {
+                    source[address]
+                } else {
+                    between(output[address], source[address], fraction)
+                };
+            }
+        }
+    }
+
+    /// Combine local and broad evidence for a source that covers this pixel.
+    #[cube(expand_only)]
+    fn focus_weight(
+        source: &Tensor<f32>,
+        local: &Tensor<f32>,
+        coefficients: &Tensor<f32>,
+        context: &Tensor<f32>,
+        coverage: &ComptimeOption<Box<[u32]>>,
+        pixel: usize,
+        width: usize,
+        height: usize,
+        distance: usize,
+        radius: usize,
+    ) -> f32 {
         let fine = filter::direct_sum(
             local,
             coefficients,
@@ -406,50 +539,13 @@ mod kernel {
         let base = magnitude * magnitude;
         // The fallback factor is at most one. A probe is unnecessary when even
         // its largest adjustment rounds away with either form of the multiply-add.
-        let weight =
-            if base.abs() + adjustment == base && fma(strength, strength, adjustment) == base {
-                base
-            } else {
-                let variation = coarse_variation(source, pixel, width, height, distance);
-                let falloff = 1.0 + variation / (coarse_contrast * coarse_contrast);
-                let quiet = 0.08 + 0.92 / (falloff * falloff);
-                strength * strength + floor * floor * quiet
-            };
-        let offset = pixel * 3;
-        #[comptime]
-        if let ComptimeOption::Some(mut records) = sources {
-            if record_source {
-                let best = pixel + local.len();
-                let mut replaces = true;
-                if first == 0 {
-                    replaces = weight > f32::reinterpret(records[best]);
-                }
-                if replaces {
-                    records[pixel] = source_index;
-                    records[best] = u32::reinterpret(weight);
-                }
-            }
-            if capture_weights {
-                if record_source {
-                    records[2 * local.len() + pixel] = u32::reinterpret(weight);
-                } else {
-                    records[pixel] = u32::reinterpret(weight);
-                }
-            }
-        }
-        if first != 0 {
-            totals[pixel] = weight;
-            for channel in 0..3 {
-                output[offset + channel] = source[offset + channel];
-            }
+        if base.abs() + adjustment == base && fma(strength, strength, adjustment) == base {
+            base
         } else {
-            let total = totals[pixel] + weight;
-            let fraction = weight / total;
-            totals[pixel] = total;
-            for channel in 0..3 {
-                let address = offset + channel;
-                output[address] = between(output[address], source[address], fraction);
-            }
+            let variation = coarse_variation(source, coverage, pixel, width, height, distance);
+            let falloff = 1.0 + variation / (coarse_contrast * coarse_contrast);
+            let quiet = 0.08 + 0.92 / (falloff * falloff);
+            strength * strength + floor * floor * quiet
         }
     }
 }

@@ -218,14 +218,21 @@ Pancake starts with slabbing off.
 | A small shift between frames | Set **Alignment** to **Translation** and stack again. |
 | The subject changes size slightly as you refocus | Try **Breathing** alignment. |
 | Uneven edges after alignment | Enable **Crop aligned margins** before stacking. |
+| Different brightness across a bracket with the same focus | Choose **Exposure fusion** to blend the bracket. |
+| A GPU processing error | Open **Preferences**, set **Processing device** to **CPU**, and try again. |
+
+Both methods blend only the pixels each frame covers. Pancake centers frames
+with different aspect ratios and preserves their shape. When a single frame
+covers a pixel, the stack uses that frame's color. Areas with no source
+coverage appear black. Use **Crop aligned margins** to keep the area shared
+by every frame.
 
 If a frame cannot be aligned, Pancake keeps it in the stack at its original
 position. Hover over the warning beside the result for a summary, or select it
 to see the affected frames, the references, and what to inspect next. Use
 **Advanced settings** to change the reference or request higher precision
-before stacking again.
-| Different brightness across a bracket with the same focus | Choose **Exposure fusion** to blend the bracket. |
-| A GPU processing error | Open **Preferences**, set **Processing device** to **CPU**, and try again. |
+before stacking again. **Partial coverage** shows how much of the full
+canvas each affected frame covers.
 
 ## File formats
 

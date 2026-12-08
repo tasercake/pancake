@@ -211,7 +211,7 @@ component AlignmentWarning inherits ViewCommand {
     accessible-id: "alignment.warning";
     accessible-name: "Stack complete. \{root.text}. Show alignment details.";
     accessible-description: root.hint;
-    glyph: Glyph.warning;
+    glyph: root.text == "Partial coverage" ? Glyph.none : Glyph.warning;
     changed result-index => { details.close(); }
     clicked => { details.show(); }
 
@@ -275,7 +275,11 @@ component AlignmentWarning inherits ViewCommand {
                                     color: Desk.secondary;
                                     wrap: word-wrap;
                                 }
-                                DeskText { text: row.advice; color: Desk.secondary; wrap: word-wrap; }
+                                if row.advice != "": DeskText {
+                                    text: row.advice;
+                                    color: Desk.secondary;
+                                    wrap: word-wrap;
+                                }
                                 HorizontalLayout {
                                     spacing: 6px;
                                     ViewCommand {

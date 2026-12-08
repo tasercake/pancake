@@ -2,6 +2,8 @@
 
 use cubecl::{prelude::*, std::tensor::TensorHandle};
 
+use crate::job::NO_SOURCE_RECORD;
+
 use super::elementwise;
 
 /// Winner indices, maximum weights, and an optional current weight plane.
@@ -111,6 +113,10 @@ fn pack_weight(records: &mut Tensor<u32>, totals: &Tensor<f32>) {
     let pixel = ABSOLUTE_POS;
     let area = totals.len();
     if pixel >= area {
+        terminate!();
+    }
+    if totals[pixel] == 0.0 {
+        records[pixel] = NO_SOURCE_RECORD;
         terminate!();
     }
     let best = f32::reinterpret(records[pixel + area]);

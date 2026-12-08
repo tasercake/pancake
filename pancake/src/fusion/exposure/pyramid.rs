@@ -36,15 +36,39 @@ pub(super) fn reduce(
 ) -> Result<(TensorHandle, TensorHandle), String> {
     let intermediate = ImageShape::new([coarse.width, fine.height])?;
     let (horizontal_image, horizontal_weights) =
-        half_pass(client, image, weights, fine, intermediate, true)?;
+        half_pass(client, image, weights, fine, intermediate, 1, true)?;
     half_pass(
         client,
         &horizontal_image,
         &horizontal_weights,
         intermediate,
         coarse,
+        1,
         false,
     )
+}
+
+/// One normalized-convolution level with separate RGB and evidence bindings.
+pub(super) struct Supported {
+    /// Three premultiplied color components per pixel.
+    pub(super) color: TensorHandle,
+    /// Interleaved exposure weight and fractional validity.
+    pub(super) evidence: TensorHandle,
+}
+
+/// Reduce premultiplied colors, blend weights and support with identical filters.
+/// # Errors
+/// Returns invalid or unaddressable intermediate geometry.
+pub(super) fn reduce_supported(
+    client: &Client,
+    image: &Supported,
+    fine: ImageShape,
+    coarse: ImageShape,
+) -> Result<Supported, String> {
+    let middle = ImageShape::new([coarse.width, fine.height])?;
+    let (rows, evidence) = half_pass(client, &image.color, &image.evidence, fine, middle, 2, true)?;
+    let (color, evidence) = half_pass(client, &rows, &evidence, middle, coarse, 2, false)?;
+    Ok(Supported { color, evidence })
 }
 
 /// Dispatch one axis for both input planes without changing the sample order.
@@ -57,15 +81,20 @@ fn half_pass(
     weights: &TensorHandle,
     input: ImageShape,
     output: ImageShape,
+    evidence_channels: usize,
     horizontal: bool,
 ) -> Result<(TensorHandle, TensorHandle), String> {
+    let evidence = output
+        .area
+        .checked_mul(evidence_channels)
+        .ok_or("pyramid evidence count overflow")?;
     let samples = output
         .samples
-        .checked_add(output.area)
+        .checked_add(evidence)
         .ok_or("pyramid work item count overflow")?;
     let _addressable = u32::try_from(samples).map_err(|_| "pyramid dispatch exceeds u32")?;
     let reduced_image = empty(client, output.samples);
-    let reduced_weights = empty(client, output.area);
+    let reduced_weights = empty(client, evidence);
     let (blocks, threads) = elementwise(client, samples);
     half_axis::launch(
         client,
@@ -78,6 +107,7 @@ fn half_pass(
         input.width,
         input.height,
         output.width,
+        evidence_channels,
         u32::from(horizontal),
     );
     Ok((reduced_image, reduced_weights))
@@ -93,6 +123,7 @@ fn half_axis(
     width: usize,
     height: usize,
     output_width: usize,
+    evidence_channels: usize,
     horizontal: u32,
 ) {
     let sample = ABSOLUTE_POS;
@@ -102,8 +133,15 @@ fn half_axis(
     } else {
         let weight = sample - reduced_image.len();
         if weight < reduced_weights.len() {
-            reduced_weights[weight] =
-                half_value(weights, weight, width, height, output_width, 1, horizontal);
+            reduced_weights[weight] = half_value(
+                weights,
+                weight,
+                width,
+                height,
+                output_width,
+                evidence_channels,
+                horizontal,
+            );
         }
     }
 }
@@ -169,14 +207,28 @@ pub(super) fn expanded(
     coarse_width: usize,
     coarse_height: usize,
 ) -> f32 {
+    expand_channel(coarse, x, y, channel, 3, coarse_width, coarse_height)
+}
+
+/// Bilinearly expand one component of an interleaved pyramid.
+#[cube(expand_only)]
+pub(super) fn expand_channel(
+    coarse: &Tensor<f32>,
+    x: usize,
+    y: usize,
+    channel: usize,
+    channels: usize,
+    coarse_width: usize,
+    coarse_height: usize,
+) -> f32 {
     let x0 = x / 2;
     let y0 = y / 2;
     let x1 = clamp_after(x0, 1, coarse_width - 1);
     let y1 = clamp_after(y0, 1, coarse_height - 1);
-    let top_left = coarse[(y0 * coarse_width + x0) * 3 + channel];
-    let top_right = coarse[(y0 * coarse_width + x1) * 3 + channel];
-    let bottom_left = coarse[(y1 * coarse_width + x0) * 3 + channel];
-    let bottom_right = coarse[(y1 * coarse_width + x1) * 3 + channel];
+    let top_left = coarse[(y0 * coarse_width + x0) * channels + channel];
+    let top_right = coarse[(y0 * coarse_width + x1) * channels + channel];
+    let bottom_left = coarse[(y1 * coarse_width + x0) * channels + channel];
+    let bottom_right = coarse[(y1 * coarse_width + x1) * channels + channel];
     let wx = f32::cast_from(x % 2) * 0.5;
     let wy = f32::cast_from(y % 2) * 0.5;
     let top = top_left + (top_right - top_left) * wx;

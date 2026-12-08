@@ -87,6 +87,10 @@ pub enum AlignmentIssue {
     FitUnavailable,
     /// The source could not be resampled with the fitted map.
     WarpUnavailable,
+    /// The frames have different aspect ratios on the matching grid.
+    DifferentFraming,
+    /// The available fusion budget could not represent the fitted footprint.
+    CoverageUnavailable,
 }
 
 impl AlignmentIssue {
@@ -102,6 +106,10 @@ impl AlignmentIssue {
             Self::ReferenceUnavailable => "Pancake could not prepare the alignment reference.",
             Self::FitUnavailable => "Pancake could not finish calculating the alignment.",
             Self::WarpUnavailable => "Pancake could not apply the fitted alignment to this image.",
+            Self::DifferentFraming => "The frame and matching grid use different aspect ratios.",
+            Self::CoverageUnavailable => {
+                "The fitted frame needs more working memory to blend its partial coverage."
+            }
         }
     }
 
@@ -120,6 +128,12 @@ impl AlignmentIssue {
             Self::FitUnavailable => "Try stacking on another device or with smaller input images.",
             Self::WarpUnavailable => {
                 "Try smaller input images or a device that can process the full frame."
+            }
+            Self::DifferentFraming => {
+                "Use originals with matching aspect ratios to estimate motion."
+            }
+            Self::CoverageUnavailable => {
+                "Use smaller originals or increase the working memory budget."
             }
         }
     }

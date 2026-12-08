@@ -5,10 +5,12 @@ use std::{borrow::Cow, fmt};
 use cubecl::{prelude::*, std::tensor::TensorHandle};
 
 use crate::image_io::PackedRgb16;
-use crate::registration::ResidentRgb;
+use crate::registration::{Coverage, ResidentRgb};
 
 use super::FocusTracking;
-use super::buffers::{ImageShape, elementwise, empty, read_image, upload, upload_owned};
+use super::buffers::{
+    ImageShape, elementwise, empty, read_image, upload, upload_coverage, upload_owned,
+};
 
 use convolution::{gaussian_coefficients, reflect};
 use inspection::Inspection;
@@ -199,7 +201,12 @@ impl ParfaitAccumulator {
     /// submission invalidates the accumulator.
     pub fn add_frame(&mut self, samples: &[f32]) -> Result<(), String> {
         self.shape.validate(samples)?;
-        cubecl::future::block_on(self.add_normalized_frame(Cow::Borrowed(samples), None, false))
+        cubecl::future::block_on(self.add_normalized_frame(
+            Cow::Borrowed(samples),
+            None,
+            &Coverage::Full,
+            false,
+        ))
     }
 
     /// Use validated host samples or the current frame's existing registration input.
@@ -216,6 +223,7 @@ impl ParfaitAccumulator {
         &mut self,
         samples: Cow<'_, [f32]>,
         resident: Option<ResidentRgb>,
+        coverage: &Coverage,
         capture_weights: bool,
     ) -> Result<(), String> {
         let input = if let Some(resident) = resident {
@@ -224,7 +232,7 @@ impl ParfaitAccumulator {
             self.shape.validate_count(samples.len())?;
             FocusInput::Rgb(samples)
         };
-        self.add_input(input, capture_weights).await
+        self.add_input(input, coverage, capture_weights).await
     }
 
     /// Transfer RGB16 codes before expanding them to their normalized working samples.
@@ -240,7 +248,7 @@ impl ParfaitAccumulator {
         capture_weights: bool,
     ) -> Result<(), String> {
         self.shape.validate_count(image.count())?;
-        self.add_input(FocusInput::Packed(image), capture_weights)
+        self.add_input(FocusInput::Packed(image), &Coverage::Full, capture_weights)
             .await
     }
 
@@ -254,6 +262,7 @@ impl ParfaitAccumulator {
     async fn add_input(
         &mut self,
         input: FocusInput<'_>,
+        coverage: &Coverage,
         capture_weights: bool,
     ) -> Result<(), String> {
         if capture_weights && !self.tracking.captures_weights() {
@@ -280,6 +289,7 @@ impl ParfaitAccumulator {
                     .expand(&client, image.into_upload())
             }
         };
+        let coverage = upload_coverage(&client, coverage);
         let state = previous.get_or_insert_with(|| {
             FocusState::new(client, self.shape, self.kernel_size | 1, self.tracking)
         });
@@ -289,7 +299,13 @@ impl ParfaitAccumulator {
             capture_weights,
         };
         if let Err(error) = state
-            .process(self.shape, &frame, self.kernel_size, submission)
+            .process(
+                self.shape,
+                &frame,
+                coverage.as_ref(),
+                self.kernel_size,
+                submission,
+            )
             .await
         {
             self.state = Err(error.clone());
@@ -421,11 +437,18 @@ impl FocusState {
         &self,
         shape: ImageShape,
         frame: &TensorHandle,
+        coverage: Option<&TensorHandle>,
         kernel_size: u16,
         submission: Submission,
     ) -> Result<(), String> {
-        self.context
-            .submit(self, shape, frame, usize::from(kernel_size) / 2, submission);
+        self.context.submit(
+            self,
+            shape,
+            frame,
+            coverage,
+            usize::from(kernel_size) / 2,
+            submission,
+        );
         let inspection = self
             .inspection
             .iter()

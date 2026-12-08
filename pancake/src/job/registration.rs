@@ -1,10 +1,12 @@
 //! Bounded reference tracking while originals stream through one at a time.
 
+use std::ops::Range;
+
 use crate::config::{AlignmentMode, AlignmentReference, JobSettings};
 use crate::image_io::{Original, RgbImage};
 use crate::registration::{
-    Affine, AlignmentIssue, Bounds, Frame, Model, ResidentRgb, Thumbnail, fit_pair, fit_region,
-    frame_thumbnail, warp_async,
+    Affine, AlignmentIssue, Bounds, Coverage, Frame, Model, ResidentRgb, Thumbnail, fit_pair,
+    fit_region, frame_thumbnail, warp_async,
 };
 
 use super::{
@@ -41,6 +43,8 @@ pub(super) struct SourceMap {
     evidence: Evidence,
     /// Codec or profile failure encountered during preflight.
     error: Option<String>,
+    /// Covered pixel count when the applied footprint is partial.
+    covered_pixels: Option<usize>,
 }
 
 impl SourceMap {
@@ -68,6 +72,7 @@ impl SourceMap {
                 issue: frame.issue,
             },
             error: frame.error,
+            covered_pixels: frame.covered_pixels,
         })
     }
 
@@ -81,6 +86,7 @@ impl SourceMap {
             error: self.error.clone(),
             reference: self.evidence.reference,
             issue: self.evidence.issue,
+            covered_pixels: self.covered_pixels,
         }
     }
 }
@@ -94,6 +100,8 @@ struct Reference {
     thumbnail: Thumbnail,
     /// Applied coordinates from the anchor to this source.
     common: Affine,
+    /// Whether the proxy's resize preserves the source aspect ratio.
+    same_aspect: bool,
 }
 
 /// Pair evidence and allocations awaiting a successful warp.
@@ -132,6 +140,16 @@ impl Candidate {
         self.evidence.confidence = 0.0;
         self.next = None;
     }
+}
+
+/// Resources available when admitting a fitted frame into fusion.
+pub(super) struct FrameAdmission {
+    /// Working bytes for the proxy and RGB warp.
+    pub(super) budget: usize,
+    /// Allow the original upload to pass through for unchanged geometry.
+    pub(super) retain_input: bool,
+    /// Whether fusion has enough storage for a fitted partial footprint.
+    pub(super) allow_partial: bool,
 }
 
 /// Input-by-input alignment and compact reference image ownership.
@@ -219,6 +237,7 @@ impl Alignment {
                     index: anchor,
                     thumbnail,
                     common: Affine::IDENTITY,
+                    same_aspect: matches_canvas_aspect(canvas, &image),
                 })
         };
         Ok(Self {
@@ -274,9 +293,8 @@ impl Alignment {
         device: &cubecl::Device,
         index: usize,
         image: RgbImage,
-        budget: usize,
         control: &JobControl,
-        retain_input: bool,
+        admission: FrameAdmission,
     ) -> Result<(Vec<f32>, Option<ResidentRgb>), JobError> {
         let stage = if self.model.is_some() {
             Stage::Register
@@ -289,7 +307,7 @@ impl Alignment {
         if let Some(previous) = self.transforms.get(index) {
             // Slab overlaps reuse the first pass's geometry and outcome.
             let pixels = self
-                .render(device, &image, previous.original, budget)
+                .render(device, &image, previous.original, admission.budget)
                 .await?;
             return Ok((pixels.unwrap_or_else(|| image.into_samples()), None));
         }
@@ -301,23 +319,33 @@ impl Alignment {
                 device,
                 index,
                 &image,
-                budget,
+                admission.budget,
                 control,
-                retain_input && matching_canvas,
+                admission.retain_input && matching_canvas,
             )
             .await?;
         let mut original = self.original_map(candidate.common, &image)?;
+        if !admission.allow_partial
+            && candidate.common != Affine::IDENTITY
+            && !Coverage::fully_covers(self.canvas, original, [image.width(), image.height()])?
+        {
+            candidate.fallback(AlignmentIssue::CoverageUnavailable);
+            original = self.original_map(candidate.common, &image)?;
+        }
         if original != Affine::IDENTITY {
             drop(candidate.resident.take());
         }
         control.checkpoint_async(stage).await?;
-        let pixels = match self.render(device, &image, original, budget).await {
+        let pixels = match self
+            .render(device, &image, original, admission.budget)
+            .await
+        {
             Ok(pixels) => pixels,
             Err(error) if candidate.common != Affine::IDENTITY => {
                 candidate.fallback(AlignmentIssue::WarpUnavailable);
                 original = self.original_map(candidate.common, &image)?;
                 control.checkpoint_async(stage).await?;
-                self.render(device, &image, original, budget)
+                self.render(device, &image, original, admission.budget)
                     .await
                     .map_err(|_| error)?
             }
@@ -343,7 +371,7 @@ impl Alignment {
         {
             return Ok(None);
         }
-        if self.model.is_some() {
+        if self.model.is_some() || !matches_canvas_aspect(self.canvas, image) {
             warp_async(device, frame(image)?, original, self.canvas, budget)
                 .await
                 .map(Some)
@@ -384,7 +412,12 @@ impl Alignment {
                     .estimate(device, index, image, budget, control, false)
                     .await?;
                 let original = self.original_map(candidate.common, image)?;
-                self.record(candidate, original, [image.width(), image.height()], None);
+                let size = [image.width(), image.height()];
+                let covered_pixels = Coverage::measure_partial(self.canvas, original, size)?;
+                self.record(candidate, original, size, None);
+                if let Some(map) = self.transforms.last_mut() {
+                    map.covered_pixels = covered_pixels;
+                }
             }
             Err(error) => self.record(
                 Candidate::original(RegistrationStatus::Unreadable),
@@ -422,26 +455,9 @@ impl Alignment {
             return Ok(Candidate::original(RegistrationStatus::Off));
         };
         if index == self.anchor {
-            let mut anchor = Candidate::original(RegistrationStatus::Reference);
-            if index == 0
-                && let Ok((thumbnail, resident)) = make_proxy(
-                    device,
-                    image,
-                    self.canvas,
-                    self.scale_factor,
-                    budget,
-                    retain_input,
-                )
-                .await
-            {
-                anchor.next = Some(Reference {
-                    index,
-                    thumbnail,
-                    common: Affine::IDENTITY,
-                });
-                anchor.resident = resident;
-            }
-            return Ok(anchor);
+            return Ok(self
+                .anchor_candidate(device, image, budget, retain_input)
+                .await);
         }
         let mut candidate = Candidate::original(RegistrationStatus::Stationary);
         candidate.evidence.reference = Some(
@@ -453,6 +469,10 @@ impl Alignment {
             candidate.fallback(AlignmentIssue::ReferenceUnavailable);
             return Ok(candidate);
         };
+        if !reference.same_aspect || !matches_canvas_aspect(self.canvas, image) {
+            candidate.fallback(AlignmentIssue::DifferentFraming);
+            return Ok(candidate);
+        }
         let Ok((source, resident)) = make_proxy(
             device,
             image,
@@ -512,19 +532,79 @@ impl Alignment {
                 index,
                 thumbnail: source,
                 common,
+                same_aspect: true,
             });
         }
         Ok(candidate)
+    }
+
+    /// Record original placement and prepare the first-frame reference when needed.
+    #[expect(
+        clippy::future_not_send,
+        reason = "The optional original upload remains on its compute stream"
+    )]
+    async fn anchor_candidate(
+        &self,
+        device: &cubecl::Device,
+        image: &RgbImage,
+        budget: usize,
+        retain_input: bool,
+    ) -> Candidate {
+        let mut anchor = Candidate::original(RegistrationStatus::Reference);
+        if self.anchor == 0
+            && let Ok((thumbnail, resident)) = make_proxy(
+                device,
+                image,
+                self.canvas,
+                self.scale_factor,
+                budget,
+                retain_input,
+            )
+            .await
+        {
+            anchor.next = Some(Reference {
+                index: self.anchor,
+                thumbnail,
+                common: Affine::IDENTITY,
+                same_aspect: true,
+            });
+            anchor.resident = resident;
+        }
+        anchor
     }
 
     /// Lift common coordinates into the actual original raster.
     /// # Errors
     /// Returns invalid raster dimensions or nonfinite geometry.
     fn original_map(&self, common: Affine, image: &RgbImage) -> Result<Affine, String> {
-        common.rescale_source(
+        common.placed_source(
             [self.canvas.width(), self.canvas.height()],
             [image.width(), image.height()],
         )
+    }
+
+    /// Reuse each original's applied geometry for its individual or slab mask.
+    /// # Errors
+    /// Returns missing maps or invalid coverage geometry.
+    pub(super) fn coverage(&self, frames: Range<usize>) -> Result<Coverage, String> {
+        let maps = self
+            .transforms
+            .get(frames)
+            .ok_or("missing applied source geometry")?;
+        Coverage::union(self.canvas, maps.iter().map(|map| (map.original, map.size)))
+    }
+
+    /// Build one source mask and retain its measured coverage with the result.
+    /// # Errors
+    /// Returns missing maps or invalid coverage geometry.
+    pub(super) fn coverage_for_frame(&mut self, index: usize) -> Result<Coverage, String> {
+        let map = self
+            .transforms
+            .get_mut(index)
+            .ok_or("missing applied source geometry")?;
+        let coverage = Coverage::union(self.canvas, [(map.original, map.size)])?;
+        map.covered_pixels = coverage.partial_count();
+        Ok(coverage)
     }
 
     /// Commit only the geometry and outcome used by fusion.
@@ -555,6 +635,7 @@ impl Alignment {
             sequential,
             evidence: candidate.evidence,
             error,
+            covered_pixels: None,
         });
         if let Some(reference) = candidate.next {
             self.trusted = Some(reference);
@@ -565,6 +646,11 @@ impl Alignment {
     pub(super) fn into_transforms(self) -> Vec<SourceMap> {
         self.transforms
     }
+}
+
+/// The registration proxy preserves shape when both axes have the same scale.
+fn matches_canvas_aspect(canvas: Bounds, image: &RgbImage) -> bool {
+    image.width().saturating_mul(canvas.height()) == image.height().saturating_mul(canvas.width())
 }
 
 /// Create a thumbnail at the common reference scale, without retaining a full frame.

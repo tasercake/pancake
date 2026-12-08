@@ -52,6 +52,9 @@ pub struct FrameReview {
     /// Observed reason why original placement was used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<AlignmentIssue>,
+    /// Supported centers when this source covers only part of the full canvas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered_pixels: Option<usize>,
 }
 
 /// Evidence and geometry for a bracket's alignment review.
@@ -149,10 +152,17 @@ impl StackReview {
                 let reference = frame.reference.map_or_else(String::new, |index| {
                     format!(" Reference frame {}.", index.saturating_add(1))
                 });
+                let coverage = frame
+                    .coverage_note(self.canvas)
+                    .map_or_else(String::new, |note| format!(" {note}"));
                 warnings.push(format!(
-                    "{title}. {} Used at its original position.{reference} {}",
+                    "{title}. {} Used at its original position.{reference}{coverage} {}",
                     issue.description(),
                     issue.advice()
+                ));
+            } else if frame.covered_pixels == Some(0) {
+                warnings.push(format!(
+                    "{title} has no usable coverage on the full canvas."
                 ));
             } else if frame.size != self.canvas {
                 warnings.push(format!(
@@ -171,6 +181,29 @@ impl StackReview {
 }
 
 impl FrameReview {
+    /// Describe partial coverage against the original canvas before any result crop.
+    #[must_use]
+    pub fn coverage_note(&self, [width, height]: [usize; 2]) -> Option<String> {
+        let covered = u64::try_from(self.covered_pixels?).ok()?;
+        let area = u64::try_from(width.checked_mul(height)?).ok()?;
+        if covered >= area {
+            return None;
+        }
+        if covered == 0 {
+            return Some("No usable coverage on the full canvas.".to_owned());
+        }
+        let tenths = covered.saturating_mul(1_000).checked_div(area)?;
+        if tenths == 0 {
+            Some("Covers less than 0.1% of the full canvas.".to_owned())
+        } else {
+            Some(format!(
+                "Covers {}.{}% of the full canvas.",
+                tenths / 10,
+                tenths % 10
+            ))
+        }
+    }
+
     /// A rejected alignment, including evidence written before reason codes existed.
     #[must_use]
     pub const fn fallback_issue(&self) -> Option<AlignmentIssue> {

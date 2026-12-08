@@ -6,7 +6,7 @@ use cubecl::std::tensor::TensorHandle;
 
 use super::super::buffers::{ImageShape, empty};
 use super::elementwise;
-use super::pyramid::expanded;
+use super::pyramid::{Supported, expand_channel, expanded};
 
 /// Resident output and scores for one level of a streaming pyramid.
 #[derive(Debug)]
@@ -63,17 +63,48 @@ impl Level {
         );
     }
 
-    /// Finish one band. The next batch overwrites the resulting device buffers.
+    /// Accumulate one support-normalized band or the coarsest Gaussian plane.
+    pub(super) fn accumulate_supported(
+        &self,
+        client: &Client,
+        fine: &Supported,
+        coarse: Option<(&Supported, ImageShape)>,
+        first: bool,
+    ) {
+        let (blocks, threads) = elementwise(client, self.grid.area);
+        let (lower, lower_width, lower_height) = coarse.map_or((fine, 0, 0), |(lower, grid)| {
+            (lower, grid.width, grid.height)
+        });
+        add_supported::launch(
+            client,
+            blocks,
+            threads,
+            fine.color.clone().into_arg(),
+            fine.evidence.clone().into_arg(),
+            lower.color.clone().into_arg(),
+            lower.evidence.clone().into_arg(),
+            self.primary.clone().into_arg(),
+            self.scores.clone().into_arg(),
+            u32::from(first),
+            self.grid.width,
+            lower_width,
+            lower_height,
+        );
+    }
+
+    /// Return a normalized band while keeping the running statistics for later frames.
     pub(super) fn finish(&self, client: &Client) -> TensorHandle {
         let (blocks, threads) = elementwise(client, self.grid.samples);
+        let band = empty(client, self.grid.samples);
         normalize::launch(
             client,
             blocks,
             threads,
             self.primary.clone().into_arg(),
             self.scores.clone().into_arg(),
+            band.clone().into_arg(),
         );
-        self.primary.clone()
+        band
     }
 }
 
@@ -121,14 +152,76 @@ fn add_weighted(
     }
 }
 
+/// Subtract only a support-normalized coarse color and weight the valid band.
+#[cube(launch, expand_only)]
+fn add_supported(
+    fine: &Tensor<f32>,
+    evidence: &Tensor<f32>,
+    lower: &Tensor<f32>,
+    lower_evidence: &Tensor<f32>,
+    primary: &mut Tensor<f32>,
+    scores: &mut Tensor<f32>,
+    first: u32,
+    width: usize,
+    lower_width: usize,
+    lower_height: usize,
+) {
+    let pixel = ABSOLUTE_POS;
+    if pixel >= scores.len() {
+        terminate!();
+    }
+    let address = pixel * 2;
+    let support = evidence[address + 1];
+    let score = if support > 0.0_f32 {
+        evidence[address].max(0.0_f32)
+    } else {
+        0.0_f32
+    };
+    if first != 0 {
+        scores[pixel] = score;
+    } else {
+        scores[pixel] += score;
+    }
+    let x = pixel % width;
+    let y = pixel / width;
+    let coarse_support = if score > 0.0_f32 && lower_width != 0 {
+        expand_channel(lower_evidence, x, y, 1, 2, lower_width, lower_height)
+    } else {
+        0.0_f32
+    };
+    for channel in 0..3 {
+        let sample = pixel * 3 + channel;
+        let mut scaled = 0.0_f32;
+        if score > 0.0_f32 {
+            let current = fine[sample] / support;
+            let band = if coarse_support > 0.0_f32 {
+                current - expanded(lower, x, y, channel, lower_width, lower_height) / coarse_support
+            } else {
+                current
+            };
+            scaled = score * band;
+        }
+        if first != 0 {
+            primary[sample] = scaled;
+        } else {
+            primary[sample] += scaled;
+        }
+    }
+}
+
 /// Obtain one weighted exposure band before reconstructing the batch.
 #[cube(launch, expand_only)]
-fn normalize(primary: &mut Tensor<f32>, scores: &Tensor<f32>) {
+fn normalize(primary: &Tensor<f32>, scores: &Tensor<f32>, band: &mut Tensor<f32>) {
     let sample = ABSOLUTE_POS;
     if sample >= primary.len() {
         terminate!();
     }
-    primary[sample] /= scores[sample / 3];
+    let score = scores[sample / 3];
+    band[sample] = if score > 0.0_f32 {
+        primary[sample] / score
+    } else {
+        0.0_f32
+    };
 }
 
 /// Add a reconstructed exposure batch at equal weight to earlier batches.

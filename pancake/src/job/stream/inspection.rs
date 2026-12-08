@@ -18,7 +18,9 @@ struct Winner {
 impl Winner {
     /// Combine candidate decisions in any order, favoring an earlier original on a tie.
     fn consider(&mut self, frame: u32, weight: f64) {
-        if weight > self.weight || (weight.to_bits() == self.weight.to_bits() && frame < self.frame)
+        if weight > 0.0_f64
+            && (weight > self.weight
+                || (weight.to_bits() == self.weight.to_bits() && frame < self.frame))
         {
             *self = Self { frame, weight };
         }
@@ -132,7 +134,10 @@ impl Inspection {
         if weights.len() != area
             || inner.len() != area
             || outer.len() != area
-            || inner.iter().any(|&total| total <= 0.0)
+            || inner
+                .iter()
+                .zip(outer)
+                .any(|(&inner, &outer)| inner < 0.0 || (inner == 0.0 && outer > 0.0))
         {
             return Err("Parfait slab weights do not match the canvas.".to_owned());
         }
@@ -141,12 +146,13 @@ impl Inspection {
         scale
             .try_reserve_exact(area)
             .map_err(|error| error.to_string())?;
-        scale.extend(
-            outer
-                .iter()
-                .zip(inner)
-                .map(|(&a, &b)| f64::from(a) / f64::from(b)),
-        );
+        scale.extend(outer.iter().zip(inner).map(|(&a, &b)| {
+            if b > 0.0 {
+                f64::from(a) / f64::from(b)
+            } else {
+                0.0_f64
+            }
+        }));
         for (((best, &local), &bits), &factor) in
             self.best.iter_mut().zip(sources).zip(weights).zip(&scale)
         {
@@ -208,6 +214,9 @@ impl Inspection {
             .into_iter()
             .zip(totals)
             .map(|(winner, &total)| {
+                if total == 0.0 {
+                    return Ok(crate::job::NO_SOURCE_RECORD);
+                }
                 let weight = (winner.weight / f64::from(total)).clamp(0.0, 1.0);
                 let code = (weight * f64::from(u16::MAX))
                     .round()
