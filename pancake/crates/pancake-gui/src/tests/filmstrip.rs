@@ -787,6 +787,11 @@ fn exercise_retouch_export_routes(
     until(receive, || {
         Ok(workspace.get_property("retouch-ready")? == Value::Bool(true))
     })?;
+    check_portable_project(workspace, receive, folder)?;
+    drop(workspace.invoke("select-source", &[1_i32.into(), false.into(), false.into()])?);
+    until(receive, || {
+        Ok(workspace.get_property("retouch-busy")? == Value::Bool(false))
+    })?;
     for action in ["down", "up"] {
         drop(workspace.invoke(
             "retouch-input",
@@ -811,8 +816,16 @@ fn exercise_retouch_export_routes(
         Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
     })?;
     let photo = pancake::image_io::decode(&folder.join("retouched.tif"))?;
-    if photo.sample_encoding() != pancake::image_io::SampleEncoding::U16 {
-        return Err("The Retouch photo should use the selected TIFF precision.".into());
+    let pixels = photo.samples().as_chunks::<3>().0;
+    let edited = 64_usize
+        .saturating_mul(photo.width())
+        .saturating_add(64_usize);
+    if photo.sample_encoding() != pancake::image_io::SampleEncoding::U16
+        || pixels.get(edited) == pixels.first()
+    {
+        return Err(
+            "The Retouch TIFF should contain the edited pixels at the selected precision.".into(),
+        );
     }
     drop(workspace.invoke("delivery-dismiss", &[])?);
     for (kind, stem, name) in [
@@ -836,6 +849,26 @@ fn exercise_retouch_export_routes(
     }
     drop(workspace.invoke("delivery-dismiss", &[])?);
     drop(workspace.invoke("retouch-toggle", &[])?);
+    Ok(())
+}
+
+/// Save a copy independently of the normal project used in a leave sequence.
+/// # Errors
+/// Returns a callback, project encoding or publication failure.
+fn check_portable_project(
+    workspace: &ComponentInstance,
+    receive: &Receiver<Event>,
+    folder: &Path,
+) -> Result<(), Box<dyn Error>> {
+    drop(workspace.invoke("delivery-open-retouch", &[8_i32.into()])?);
+    write_retouch_output(workspace, 8_i32, "portable")?;
+    until(receive, || {
+        Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
+    })?;
+    if !folder.join("portable.pancake").is_file() {
+        return Err("A portable Retouch project should publish from the project sheet.".into());
+    }
+    drop(workspace.invoke("delivery-dismiss", &[])?);
     Ok(())
 }
 

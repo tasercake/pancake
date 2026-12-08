@@ -190,8 +190,11 @@ pub(super) fn complete(
         .editor_receipts
         .entry(document)
         .or_default();
-    receipts.retain(|(previous, _)| {
-        std::mem::discriminant(previous) != std::mem::discriminant(&artifact)
+    receipts.retain(|(previous, _)| match (*previous, artifact) {
+        (Artifact::Project { portable: previous }, Artifact::Project { portable: current }) => {
+            previous != current
+        }
+        _ => std::mem::discriminant(previous) != std::mem::discriminant(&artifact),
     });
     receipts.insert(0, (artifact, path));
     if matches!(artifact, Artifact::Project { .. }) {
