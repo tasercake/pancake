@@ -62,9 +62,10 @@ follows the job's existing error contract.
 
 ### Keep Preview alignment in Alignment details
 
-- Remove the standalone **Check frames** button. Open **Alignment details**
-  from the Stack inspector before rendering and put **Preview alignment…**
-  there. Show a dedicated preview progress state with **Cancel**. When stack
+- Remove the standalone **Check frames** button. In the Stack inspector, group
+  **Preview alignment…**, **Crop aligned margins**, and alignment tuning under
+  the **Alignment details** heading in **Advanced settings**. Show a dedicated
+  preview progress state with **Cancel**. When stack
   alignment is **Off**, label the optional estimate **Translation preview ·
   Stack alignment Off**. For a completed result, use its recorded applied maps
   when comparing alignment.

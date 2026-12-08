@@ -167,8 +167,9 @@ In **Files**, clear a frame’s checkbox to exclude it from the next stack. Chec
 it again to include it. Select a source to move it earlier or later, or use
 **Reverse** to flip the whole focus sweep. This changes the processing order.
 
-Open **Alignment details → Preview alignment…** to inspect a bracket before
-stacking. Choose an included photo in the filmstrip or the frame picker. Switch
+In the Stack inspector, open **Advanced settings** and choose **Preview
+alignment…** under **Alignment details** to inspect a bracket before stacking.
+Choose an included photo in the filmstrip or the frame picker. Switch
 between **Original** and **With alignment** at the same zoom and turn on
 **Show shared crop** when the comparison has usable margins. The details also
 show decoded image size and minimum fusion memory for large originals.
@@ -176,7 +177,7 @@ With **Alignment Off**, the comparison previews Translation. To inspect the
 applied alignment of a completed result, open its warning and choose
 **Compare applied alignment** on the affected frame.
 
-Under **Advanced settings**, enter a one-based reference frame number in the
+Under **Alignment details**, enter a one-based reference frame number in the
 included processing order. You can also enter `first`, `middle`, or `previous`.
 To align on a textured part of the subject, enter the region as four percentages
 in left, top, right, bottom order, such as `20,20,80,80`. Leave either field
@@ -250,22 +251,22 @@ Pancake starts with slabbing off.
 | --- | --- |
 | A small shift between frames | Set **Alignment** to **Translation** and stack again. |
 | The subject changes size slightly as you refocus | Try **Breathing** alignment. |
-| Uneven edges after alignment | Enable **Crop aligned margins** before stacking. |
+| Uneven edges after alignment | Open **Advanced settings** and enable **Crop aligned margins** under **Alignment details** before stacking. |
 | Different brightness across a bracket with the same focus | Choose **Exposure fusion** to blend the bracket. |
 | A GPU processing error | Open **Preferences**, set **Processing device** to **CPU**, and try again. |
 
 Both methods blend only the pixels each frame covers. Pancake centers frames
 with different aspect ratios and preserves their shape. When a single frame
 covers a pixel, the stack uses that frame's color. Areas with no source
-coverage appear black. Use **Crop aligned margins** to keep the area shared
-by every frame.
+coverage appear black. Use **Crop aligned margins** under **Alignment details**
+to keep the area shared by every frame.
 
 If a frame cannot be aligned, Pancake keeps it in the stack at its original
 position. Hover over the warning beside the result for a summary, or select it
 to see the affected frames, the references, and what to inspect next. Use
-**Advanced settings** to change the reference or request higher precision
-before stacking again. **Partial coverage** shows how much of the full
-canvas each affected frame covers.
+**Alignment details** under **Advanced settings** to change the reference or
+request higher precision before stacking again. **Partial coverage** shows how
+much of the full canvas each affected frame covers.
 
 ## File formats
 

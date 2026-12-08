@@ -122,12 +122,16 @@ def verify(pid):
     desktop.key("Escape")
     desktop.wait(lambda: not desktop.control("recipe.open") and desktop.focused("file.menu"),
                  "Escape to dismiss File and restore its focus")
-    alignment = desktop.entry("alignment.open", role.TOGGLE_BUTTON, "Alignment details")
-    if not alignment.grab_focus():
-        raise RuntimeError("Alignment details should accept accessibility focus")
-    desktop.wait(lambda: desktop.focused("alignment.open"), "focus on Alignment details")
-    desktop.key("Return")
+    advanced = desktop.entry("advanced", role.CHECK_BOX, "Advanced settings")
+    if any(desktop.control(identity) for identity in ("alignment.open", "alignment.preview", "autocrop")):
+        raise RuntimeError("Alignment details should be hidden while Advanced settings is closed")
+    if not advanced.grab_focus():
+        raise RuntimeError("Advanced settings should accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("advanced"), "focus on Advanced settings")
+    desktop.key("space")
+    desktop.entry("alignment.settings", role.PANEL, "Alignment details")
     desktop.entry("alignment.preview", role.PUSH_BUTTON, "Preview alignment…")
+    desktop.entry("autocrop", role.CHECK_BOX, "Crop aligned margins")
     desktop.key("Tab")
     desktop.wait(lambda: desktop.focused("alignment.preview"), "Tab to Preview alignment")
     desktop.key("Return")

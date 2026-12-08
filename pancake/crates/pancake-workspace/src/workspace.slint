@@ -2771,7 +2771,6 @@ export component Workspace inherits Window {
     in property <int> review-crop-height;
     private property <bool> show-aligned: true;
     private property <bool> show-review-crop: false;
-    private property <bool> alignment-details-open;
     private property <bool> review-stale;
     private property <bool> showing-alignment: root.review-open && !root.running && !root.retouch-active;
     in-out property <bool> alignment-precision: false;
@@ -3295,7 +3294,7 @@ export component Workspace inherits Window {
     changed review-open => {
         if root.review-open {
             root.review-stale = false;
-            root.alignment-details-open = true;
+            if !root.review-from-result { root.advanced-visible = true; }
             root.show-aligned = true;
             root.show-review-crop = false;
         }
@@ -4303,23 +4302,26 @@ export component Workspace inherits Window {
                                         accessible-label: "Alignment";
                                     }
                                 }
+                                if root.projects-enabled && root.project-has-recipe && root.frames.length == 0: ViewCommand {
+                                    text: "Relink originals…";
+                                    accessible-id: "project.relink_missing";
+                                    enabled: root.can-switch-project;
+                                    clicked => { root.project-command("relink", 0); }
+                                }
                                 DeskCheck {
-                                    text: "Crop aligned margins";
-                                    accessible-id: "autocrop";
-                                    checked <=> root.crop-enabled;
-                                    enabled: root.actions.edit;
+                                    text: "Advanced settings";
+                                    accessible-id: "advanced";
+                                    checked <=> root.advanced-visible;
                                 }
-                                ViewCommand {
-                                    text: "Alignment details";
-                                    accessible-id: "alignment.open";
-                                    accessible-expandable: true;
-                                    accessible-expanded: root.alignment-details-open;
-                                    checkable: true;
-                                    checked: root.alignment-details-open;
-                                    clicked => { root.alignment-details-open = !root.alignment-details-open; }
-                                }
-                                if root.alignment-details-open: VerticalLayout {
+                                if root.advanced-visible: VerticalLayout {
                                     spacing: 6px;
+                                    accessible-role: groupbox;
+                                    accessible-id: "alignment.settings";
+                                    accessible-label: alignment-title.text;
+                                    alignment-title := SectionLabel {
+                                        text: "Alignment details";
+                                        accessible-role: none;
+                                    }
                                     ViewCommand {
                                         init => {
                                             if root.return-focus-to("alignment.preview") { self.focus-command(); }
@@ -4334,43 +4336,38 @@ export component Workspace inherits Window {
                                         wrap: word-wrap;
                                         accessible-live-region: polite;
                                     }
-                                }
-                                if root.projects-enabled && root.project-has-recipe && root.frames.length == 0: ViewCommand {
-                                    text: "Relink originals…";
-                                    accessible-id: "project.relink_missing";
-                                    enabled: root.can-switch-project;
-                                    clicked => { root.project-command("relink", 0); }
-                                }
-                                DeskCheck {
-                                    text: "Advanced settings";
-                                    accessible-id: "advanced";
-                                    checked <=> root.advanced-visible;
-                                }
-                                if root.advanced-visible: HorizontalLayout {
-                                    spacing: 6px;
-                                    DeskText { text: "Reference"; width: 80px; }
-                                    DeskInput {
-                                        text <=> root.alignment-reference;
+                                    DeskCheck {
+                                        text: "Crop aligned margins";
+                                        accessible-id: "autocrop";
+                                        checked <=> root.crop-enabled;
                                         enabled: root.actions.edit;
-                                        accessible-id: "alignment.reference";
-                                        accessible-label: "Reference frame number, first, middle, or previous";
                                     }
-                                }
-                                if root.advanced-visible: HorizontalLayout {
-                                    spacing: 6px;
-                                    DeskText { text: "Region (%)"; width: 80px; }
-                                    DeskInput {
-                                        text <=> root.alignment-region;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        DeskText { text: "Reference"; width: 80px; }
+                                        DeskInput {
+                                            text <=> root.alignment-reference;
+                                            enabled: root.actions.edit;
+                                            accessible-id: "alignment.reference";
+                                            accessible-label: "Reference frame number, first, middle, or previous";
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        DeskText { text: "Region (%)"; width: 80px; }
+                                        DeskInput {
+                                            text <=> root.alignment-region;
+                                            enabled: root.actions.edit;
+                                            accessible-id: "alignment.region";
+                                            accessible-label: "Alignment region: left, top, right, bottom percentages";
+                                        }
+                                    }
+                                    if root.alignment-index != 0: DeskCheck {
+                                        text: "Higher alignment precision";
+                                        accessible-id: "alignment.precision";
+                                        checked <=> root.alignment-precision;
                                         enabled: root.actions.edit;
-                                        accessible-id: "alignment.region";
-                                        accessible-label: "Alignment region: left, top, right, bottom percentages";
                                     }
-                                }
-                                if root.advanced-visible && root.alignment-index != 0: DeskCheck {
-                                    text: "Higher alignment precision";
-                                    accessible-id: "alignment.precision";
-                                    checked <=> root.alignment-precision;
-                                    enabled: root.actions.edit;
                                 }
                                 if root.advanced-visible && SharedUi.kernel-size-methods[root.method-index]: Parameter {
                                     label: SharedUi.label-kernel-size;

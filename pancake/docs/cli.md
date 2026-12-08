@@ -71,7 +71,9 @@ The CLI writes each completed diagnostic path to standard error so progress outp
 
 - Parfait is the default for focus stacks. Use `--kernel-size` to adjust its focus neighborhood.
 - Use `--method exposure_fusion` for an exposure bracket shot at the same focus distance. Use `--pyramid-levels` to set the number of pyramid levels.
-- Add `--align --auto-crop` to align shifts between frames and crop to the usable area.
+- Add `--align --auto-crop` to align shifts between frames and crop to the
+  usable area. In the app, **Crop aligned margins** is under **Alignment details**
+  in **Advanced settings**. [Desktop alignment settings](desktop.md#browse-sources-and-adjust-the-workspace)
 - Add `--alignment-mode breathing` to account for changes in scale as focus moves.
 - Run `--check-frames` for a standalone JSON report of the bracket's source and
   alignment findings and shared crop. Pass the source files and omit the

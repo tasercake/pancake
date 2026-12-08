@@ -301,7 +301,8 @@ test("Start stack and Batch report frame problems during ordinary renders", { ti
         .catch(error => { throw new Error("The comparison did not restore Batch and the warning focus: " +
             JSON.stringify([Boolean(control("batch.review.2")), Boolean(control("alignment.warning")),
                 document.activeElement?.dataset.slintId, Boolean(control("review.close"))]), { cause: error }); })`);
-    await evaluate('activate("batch.stack_mode")');
+    await evaluate('activate("batch.stack_mode").then(() => until(() => control("advanced")))');
+    assert.equal(await evaluate('control("advanced").checked'), false);
     await evaluate('activate("stack.method").then(() => activate("method.exposure_fusion")).then(() => activate("stack.start"))');
     await evaluate(`statusIs("Stack complete").then(() => until(() =>
         names('[data-slint-id^="result."][aria-pressed="true"]').some(name => name.includes("Exposure fusion"))))`);
@@ -1464,12 +1465,24 @@ test("Completed stacks keep actionable alignment warnings with the affected resu
     assert.deepEqual(failures, []);
 });
 
-test("Alignment details previews the selected frame and returns focus on Escape", { timeout: 40_000 }, async (t) => {
+test("Advanced settings reveals alignment details and the preview returns focus on Escape", { timeout: 40_000 }, async (t) => {
     const { evaluate, page, failures } = await openBrowser(t, undefined, softwareWebGpu);
     await evaluate(controls);
     await evaluate('loadSamples()');
-    assert.equal(await evaluate('Boolean(control("stack.review_frames"))'), false);
-    await evaluate('activate("alignment.open").then(() => activate("alignment.preview"))');
+    assert.deepEqual(await evaluate(`
+        ["alignment.open", "alignment.settings", "alignment.preview", "autocrop"].filter(name => control(name))
+    `), []);
+    await evaluate('activate("advanced").then(() => until(() => control("alignment.settings")))');
+    const section = await evaluate(`
+        (() => {
+            const group = control("alignment.settings");
+            return [group.getAttribute("role"), group.getAttribute("aria-label"),
+                group.contains(control("alignment.preview")), group.contains(control("autocrop")),
+                group.contains(control("alignment.reference")), group.contains(control("alignment.region"))];
+        })()
+    `);
+    assert.deepEqual(section, ["group", "Alignment details", true, true, true, true]);
+    await evaluate('activate("alignment.preview")');
     await evaluate('until(() => control("review.caption") && viewerHasImage())');
     assert.match(await evaluate('control("review.summary").textContent'), /Translation preview/);
     await evaluate('activate("frame.1").then(() => until(() => control("review.caption")?.textContent.includes("focus-near.png") && viewerHasImage()))');
@@ -1490,7 +1503,7 @@ test("Alignment details previews the selected frame and returns focus on Escape"
     await evaluate('until(() => id("canvas").getBoundingClientRect().width === 1170)');
     await evaluate('control("review.aligned").focus()');
     await pressKey(page, "Escape", "Escape", 27);
-    await evaluate('until(() => !control("review.caption") && document.activeElement?.dataset.slintId === "alignment.preview")');
+    await evaluate('until(() => !control("review.caption") && control("advanced")?.checked && document.activeElement?.dataset.slintId === "alignment.preview")');
     assert.deepEqual(failures, []);
 });
 
@@ -1499,7 +1512,7 @@ test("bounded alignment pictures render and late pictures cannot replace the sel
     const shown = await evaluate(`
         (async () => {
             await loadSamples();
-            await activate("alignment.open");
+            await activate("advanced");
             await activate("alignment.preview");
             const id = last("stack").id;
             const canvas = [4800, 3200];
@@ -1543,6 +1556,9 @@ test("Advanced alignment controls reach the shared stack request", { timeout: 40
             reference.value = "previous";
             reference.dispatchEvent(new Event("input", { bubbles: true }));
             await activate("alignment.precision");
+            await activate("autocrop");
+            await activate("advanced");
+            await until(() => !control("autocrop"));
             await stack();
             return last("stack").settings;
         })()
@@ -1550,6 +1566,7 @@ test("Advanced alignment controls reach the shared stack request", { timeout: 40
     assert.equal(settings.alignment, "translation");
     assert.equal(settings.alignment_reference, "previous");
     assert.equal(settings.max_precision, true);
+    assert.equal(settings.auto_crop, true);
     assert.deepEqual(failures, []);
 });
 

@@ -18,8 +18,9 @@ fewer samples than the original are shown in Fit until the full result is ready.
    frames shift between shots. For a focus bracket you can also
    [configure slabbing](desktop.md#adjust-a-stack) in **Advanced settings**.
    Click **Start stack**. Pancake checks included files and reports alignment
-   findings as it renders. Use **Alignment details → Preview alignment…** for
-   a deliberate comparison before stacking. [Preview alignment](desktop.md#browse-sources-and-adjust-the-workspace)
+   findings as it renders. For a comparison before stacking, open **Advanced
+   settings** and choose **Preview alignment…** under **Alignment details**.
+   [Preview alignment](desktop.md#browse-sources-and-adjust-the-workspace)
 3. Use **Fit**, **1:1**, or the zoom buttons to inspect the result.
    Click a thumbnail to inspect a source, or a retained result under **Results**
    to return to that stack. If the result has an alignment warning, open it
