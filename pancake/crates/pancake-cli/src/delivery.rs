@@ -3,14 +3,12 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use pancake::config::JobConfig;
-use pancake::image_io::ExportFormat;
-use pancake::job::StackResult;
-use pancake::result_export::{self, Artifact};
+use pancake::image_io::{ExportFormat, PreparedExport};
+use pancake::result_export;
 
 /// One diagnostic file with its resolved location and replacement permission.
 #[derive(Debug)]
-pub struct DiagnosticOutput {
+pub struct DiagnosticOutput<Artifact> {
     /// The physical parent and exact filename supplied by the caller.
     path: PathBuf,
     /// The typed encoder and its settings.
@@ -19,12 +17,21 @@ pub struct DiagnosticOutput {
     replace: bool,
 }
 
-impl DiagnosticOutput {
+impl<Artifact: Copy> DiagnosticOutput<Artifact> {
+    /// Return the validated encoding recipe for this destination.
+    #[must_use]
+    pub const fn artifact(&self) -> Artifact {
+        self.artifact
+    }
+
     /// Encode one result and return the path only after successful publication.
     /// # Errors
     /// Returns an encoding, file system, or source safety error.
-    pub fn publish(self, result: &StackResult) -> Result<PathBuf, String> {
-        let file = result_export::prepare(result, self.artifact, &self.path, |_, _| true)?;
+    pub fn publish(
+        self,
+        prepare: impl FnOnce(Artifact, &Path) -> Result<PreparedExport, String>,
+    ) -> Result<PathBuf, String> {
+        let file = prepare(self.artifact, &self.path)?;
         if self.replace {
             file.publish()?;
             Ok(self.path)
@@ -37,11 +44,13 @@ impl DiagnosticOutput {
 /// Check diagnostic settings, aliases, and names before the numerical job.
 /// # Errors
 /// Returns a path, format, parameter, or collision error.
-pub fn preflight(
-    config: &JobConfig,
-    artifacts: [(Option<PathBuf>, Artifact); 2],
+pub fn preflight<Artifact: Copy>(
+    fused_path: Option<&Path>,
+    sources: &[PathBuf],
+    artifacts: impl IntoIterator<Item = (Option<PathBuf>, Artifact)>,
     allow_replace: bool,
-) -> Result<Vec<DiagnosticOutput>, String> {
+    validate_path: impl Fn(Artifact, &Path) -> Result<(), String>,
+) -> Result<Vec<DiagnosticOutput<Artifact>>, String> {
     let mut requested = artifacts
         .into_iter()
         .filter_map(|(path, artifact)| path.map(|path| (path, artifact)))
@@ -51,14 +60,14 @@ pub fn preflight(
     }
 
     let mut destinations = Vec::new();
-    if let Some(path) = config.output() {
+    if let Some(path) = fused_path {
         let _format = ExportFormat::from_path(path)?;
-        destinations.push(result_export::validate_destination(path, config.inputs())?);
+        destinations.push(result_export::validate_destination(path, sources)?);
     }
     let mut outputs = Vec::new();
     for (path, artifact) in requested {
-        artifact.validate_path(&path)?;
-        let path = result_export::validate_destination(&path, config.inputs())?;
+        validate_path(artifact, &path)?;
+        let path = result_export::validate_destination(&path, sources)?;
         distinct(&path, &destinations)?;
         let replace = replacement(&path, allow_replace)?;
         destinations.push(path.clone());
