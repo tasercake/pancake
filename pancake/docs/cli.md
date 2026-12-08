@@ -16,6 +16,20 @@ pancake-cli --cpu --input "near.tif" "far.tif" --output "stacked.tif" --bit-dept
 
 For an entire series, you can pass a quoted glob such as `"frames/*.tif"`. The output extension selects the format.
 
+## Export depth and Wiggle
+
+To keep the fused image, relative depth map, and Wiggle animation from one stack, give each file a destination.
+
+```sh
+pancake-cli --input near.tif far.tif --output stacked.tif --bit-depth 16 --depth-output depth.png --wiggle-output wiggle.apng
+```
+
+- `--depth-output` writes a 16-bit grayscale PNG at the cropped result size. White represents the first focus plane and black represents the last. The values describe relative focus depth.
+- `--wiggle-output` writes a looping 8-bit animated PNG at the result size, up to 8,388,608 pixels per frame. Use either `.apng` or `.png` for its filename. Set `--wiggle-magnitude` as a percentage of the long edge, `--wiggle-speed` in turns per second, and `--wiggle-pivot` as a percentage of the depth range. Their defaults are 3, 1, and 50.
+- Omit `--output` to save only the requested diagnostic files. Use distinct paths in existing folders. Existing diagnostic files are protected by default. Pass `--replace-diagnostics` to opt in to replacement. Each file commits independently, so earlier files remain available if a later write fails.
+
+The CLI writes each completed diagnostic path to standard error so progress output on standard output stays machine-readable.
+
 ## Choose settings
 
 - Parfait is the default for focus stacks. Use `--method hybrid` to select the previous default.

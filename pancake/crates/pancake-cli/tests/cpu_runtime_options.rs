@@ -8,6 +8,152 @@ use pancake::config::{BitDepth, DevicePreference};
 use pancake::image_io::{RgbImage, SampleEncoding, decode, export};
 use pancake::runtime::select_runtime;
 
+/// A single numerical stack can furnish the fused image and both diagnostic files.
+///
+/// # Errors
+/// Returns fixture, process, raster, or animation inspection errors.
+#[test]
+fn diagnostic_exports_share_the_stack() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    write_sources(directory.path())?;
+    let outcome = cmd(directory.path())
+        .args([
+            "--output",
+            "stack.tif",
+            "--bit-depth",
+            "16",
+            "--depth-output",
+            "depth.PNG",
+            "--wiggle-output",
+            "wiggle.apng",
+            "--wiggle-magnitude",
+            "0",
+            "--wiggle-speed",
+            "2",
+            "--wiggle-pivot",
+            "25",
+        ])
+        .output()?;
+    let standard = String::from_utf8(outcome.stdout)?;
+    let diagnostics = String::from_utf8(outcome.stderr)?;
+    if !outcome.status.success() || standard.matches("progress 2/2").count() != 1 {
+        return Err(format!("Expected one stack: {standard}\n{diagnostics}").into());
+    }
+    if !diagnostics.contains("depth.PNG") || !diagnostics.contains("wiggle.apng") {
+        return Err(format!("The delivered filenames were missing: {diagnostics}").into());
+    }
+    let stack = decode(&directory.path().join("stack.tif"))?;
+    let depth = decode(&directory.path().join("depth.PNG"))?;
+    let encoded_depth = std::fs::read(directory.path().join("depth.PNG"))?;
+    if [stack.width(), stack.height()] != [13, 11]
+        || [depth.width(), depth.height()] != [13, 11]
+        || encoded_depth.get(24..26) != Some(&[16, 0])
+    {
+        return Err("Expected full-size fused pixels and a grayscale sixteen-bit PNG.".into());
+    }
+    let wiggle = std::fs::read(directory.path().join("wiggle.apng"))?;
+    if !wiggle.starts_with(b"\x89PNG\r\n\x1a\n")
+        || !wiggle.windows(4).any(|chunk| chunk == b"acTL")
+        || wiggle.windows(4).filter(|chunk| *chunk == b"fcTL").count() < 2
+    {
+        return Err("Expected an animated PNG with more than one frame.".into());
+    }
+    Ok(())
+}
+
+/// Invalid diagnostic destinations fail before any stack progress or delivery.
+///
+/// # Errors
+/// Returns a fixture, process, or unsafe publication error.
+#[test]
+fn diagnostic_destination_preflight_protects_existing_files()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    write_sources(directory.path())?;
+    let original_depth = directory.path().join("existing.png");
+    std::fs::write(&original_depth, b"keep the previous depth map")?;
+    let first = directory.path().join("first.png");
+    let original_source = std::fs::read(&first)?;
+    std::fs::hard_link(&first, directory.path().join("source-copy.png"))?;
+    for (args, expected) in [
+        (
+            &["--output", "fused.tif", "--depth-output", "existing.png"][..],
+            "already exists",
+        ),
+        (
+            &["--output", "same.png", "--depth-output", "./same.png"][..],
+            "same destination",
+        ),
+        (
+            &[
+                "--depth-output",
+                "same.png",
+                "--wiggle-output",
+                "./same.png",
+            ][..],
+            "same destination",
+        ),
+        (
+            &[
+                "--output",
+                "fused.tif",
+                "--depth-output",
+                "source-copy.png",
+                "--replace-diagnostics",
+            ][..],
+            "aliases input",
+        ),
+        (&["--depth-output", "wrong.jpg"][..], "wrong.jpg"),
+        (
+            &["--wiggle-output", "motion.apng", "--wiggle-speed", "3"][..],
+            "speed",
+        ),
+    ] {
+        let outcome = cmd(directory.path()).args(args).output()?;
+        let diagnostic = String::from_utf8(outcome.stderr)?;
+        if outcome.status.code() != Some(2_i32)
+            || !outcome.stdout.is_empty()
+            || !diagnostic.contains(expected)
+        {
+            return Err(format!("{args:?} was not rejected before stacking: {diagnostic}").into());
+        }
+    }
+    if directory.path().join("fused.tif").exists()
+        || directory.path().join("same.png").exists()
+        || std::fs::read(&original_depth)? != b"keep the previous depth map"
+        || std::fs::read(first)? != original_source
+    {
+        return Err("An invalid request changed a file or published a fused image.".into());
+    }
+    Ok(())
+}
+
+/// Explicit replacement allows a diagnostic-only export without a fused destination.
+///
+/// # Errors
+/// Returns fixture, executable, or delivery verification errors.
+#[test]
+fn diagnostic_only_export_can_replace_a_prior_delivery() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    write_sources(directory.path())?;
+    let depth = directory.path().join("depth.png");
+    std::fs::write(&depth, b"previous depth")?;
+    let outcome = cmd(directory.path())
+        .args(["--depth-output", "depth.png", "--replace-diagnostics"])
+        .output()?;
+    if !outcome.status.success()
+        || std::fs::read(&depth)?.get(24..26) != Some(&[16, 0])
+        || decode(&depth)?.width() != 13
+    {
+        return Err(format!(
+            "Expected a confirmed diagnostic-only replacement: {}",
+            String::from_utf8(outcome.stderr)?
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Environment mistakes fail before numerical processing and preserve exports.
 ///
 /// # Errors
@@ -255,7 +401,7 @@ fn missing_vulkan_device_falls_back_only_when_unforced() -> Result<(), String> {
 }
 
 /// An absent progress reader must cause a CLI delivery failure
-/// while retaining the already completed stack and its truthful observation.
+/// while retaining each requested file and the truthful stack observation.
 ///
 /// # Errors
 /// Returns a pipe, fixture, process, observer or publication error.
@@ -271,7 +417,14 @@ fn closed_progress_stream_leaves_a_completed_export() -> Result<(), Box<dyn std:
     let outcome = cmd(root)
         .env("CONFORMANCE_EVENTS_PATH", &events)
         .stdout(writer)
-        .args(["--output", "result.png", "--bit-depth", "16"])
+        .args([
+            "--output",
+            "result.png",
+            "--bit-depth",
+            "16",
+            "--depth-output",
+            "depth.png",
+        ])
         .output()?;
     let diagnostic = String::from_utf8(outcome.stderr)?;
     if outcome.status.code() != Some(1_i32)
@@ -289,11 +442,14 @@ fn closed_progress_stream_leaves_a_completed_export() -> Result<(), Box<dyn std:
     {
         return Err("progress delivery failure changed the completed CPU stack".into());
     }
+    if !root.join("depth.png").is_file() || !diagnostic.contains("depth.png") {
+        return Err("closed progress stream lost or misrepresented the depth export".into());
+    }
     Ok(())
 }
 
 /// Closing the diagnostic reader makes the genuine JPEG precision warning
-/// undeliverable. The process reports that failure after publication.
+/// undeliverable. The process reports that failure after each file commits.
 ///
 /// # Errors
 /// Returns a pipe, fixture, process or JPEG verification error.
@@ -306,7 +462,16 @@ fn closed_warning_stream_leaves_a_completed_export() -> Result<(), Box<dyn std::
     drop(reader);
     let outcome = cmd(root)
         .stderr(writer)
-        .args(["--output", "result.jpg", "--bit-depth", "16"])
+        .args([
+            "--output",
+            "result.jpg",
+            "--bit-depth",
+            "16",
+            "--depth-output",
+            "depth.png",
+            "--wiggle-output",
+            "wiggle.apng",
+        ])
         .output()?;
     let progress = String::from_utf8(outcome.stdout)?;
     let published = decode(&root.join("result.jpg"))?;
@@ -320,6 +485,9 @@ fn closed_warning_stream_leaves_a_completed_export() -> Result<(), Box<dyn std::
         ) != (13, 11, SampleEncoding::U8)
     {
         return Err("closed warning stream lost or misrepresented the published JPEG".into());
+    }
+    if !root.join("depth.png").is_file() || !root.join("wiggle.apng").is_file() {
+        return Err("closed warning stream prevented one or more diagnostic exports".into());
     }
     Ok(())
 }
