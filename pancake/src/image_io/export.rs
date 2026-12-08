@@ -160,7 +160,7 @@ impl PreparedExport {
     /// Stage any export with the existing destination and rollback contract.
     /// # Errors
     /// Returns a destination, source alias, encoding, or flush error.
-    pub(crate) fn stage(
+    pub fn stage(
         path: &Path,
         sources: &[PathBuf],
         warning: Option<&'static str>,

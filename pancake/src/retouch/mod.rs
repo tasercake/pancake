@@ -1,0 +1,884 @@
+//! Non-destructive, reference-space retouching shared by desktop, browser, and CLI.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::sync::Arc;
+
+use num_traits::ToPrimitive as _;
+use serde::{Deserialize, Serialize};
+
+use crate::image_io::{RgbImage, SampleEncoding};
+use crate::registration::{Affine, Bounds};
+
+mod assist;
+mod captures;
+mod editor;
+mod layered;
+mod mask;
+mod patch_bundle;
+mod project;
+mod render;
+mod restack;
+mod storage;
+use storage::RasterData;
+
+pub use assist::Candidate;
+#[cfg(not(target_family = "wasm"))]
+pub use captures::fingerprint_file;
+pub use captures::{CaptureCatalog, OriginalCapture, fingerprint};
+pub use editor::{Editor, Input, Update};
+pub use mask::{Brush, Dab, Mask, OPAQUE, Refinement};
+pub use project::MAX_PROJECT_BYTES;
+pub use render::{Region, View};
+pub use restack::Variant;
+pub use storage::{DONOR_RESIDENT_LIMIT, PAGE_PIXELS, RasterBacking};
+
+/// Hard storage ceiling for admitted donor rasters.
+const MAX_ASSET_BYTES: usize = 768 * 1024 * 1024;
+/// Total mask samples admitted across the revision graph.
+const MAX_HISTORY_BYTES: usize = 128 * 1024 * 1024;
+/// Bound the serialized history graph independently of its raster data.
+const MAX_REVISIONS: usize = 4096;
+/// Bound the catalog independently of raster storage.
+const MAX_ASSETS: usize = 4096;
+
+/// Normalize an unregistered capture that differs in size from the first frame.
+///
+/// Use the automatic stack's resampler before any subpixel repair offsets.
+/// Matched frames can be used directly without copying their pixels.
+///
+/// # Errors
+/// Rejects invalid dimensions, insufficient working memory, or compute failure.
+pub async fn resize_original(
+    device: &cubecl::Device,
+    original: RgbImage,
+    canvas: Bounds,
+    budget: usize,
+) -> Result<RgbImage, String> {
+    let source = [original.width(), original.height()];
+    let destination = [canvas.width(), canvas.height()];
+    if source == destination {
+        return Ok(original);
+    }
+    let samples =
+        crate::fusion::resize_async(device, source, destination, original.samples(), budget)
+            .await?;
+    original.resampled(destination, samples)
+}
+
+/// Normalize a captured frame on the desktop worker.
+///
+/// # Errors
+/// Returns invalid dimensions, memory admission, or compute errors.
+#[cfg(not(target_family = "wasm"))]
+pub fn resize_original_native(
+    device: &cubecl::Device,
+    original: RgbImage,
+    canvas: Bounds,
+    budget: usize,
+) -> Result<RgbImage, String> {
+    cubecl::future::block_on(resize_original(device, original, canvas, budget))
+}
+
+/// Stable donor ordinal within a project. Zero is the immutable original stack.
+pub type Donor = usize;
+
+/// Repair operation evaluated in layer order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Mix donor samples directly.
+    #[default]
+    Pixels,
+    /// Mix a donor only where it lightens the layer input.
+    Lighten,
+    /// Mix a donor only where it darkens the layer input.
+    Darken,
+    /// Replace local donor detail while retaining broad tones.
+    Detail,
+    /// Match donor shading near the repair before blending.
+    Seamless,
+    /// Sample an offset on an immutable donor or a frozen composite.
+    Clone,
+    /// Transfer sampled texture into the layer input's local shading.
+    Heal,
+    /// Transfer the donor's luminance while retaining destination chroma.
+    Luminance,
+    /// Transfer the donor's chroma while retaining destination luminance.
+    Color,
+    /// Apply saved exposure and tone adjustments.
+    Tone,
+    /// Bring back the unedited stack.
+    Restore,
+}
+
+/// Tone controls expressed in stable integer units.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tone {
+    /// Exposure in hundredths of a stop.
+    pub exposure: i16,
+    /// Contrast adjustment in thousandths.
+    pub contrast: i16,
+    /// Highlight adjustment in thousandths.
+    pub highlights: i16,
+    /// Shadow adjustment in thousandths.
+    pub shadows: i16,
+    /// Red-to-blue warmth in thousandths.
+    pub warmth: i16,
+    /// Green-to-magenta balance in thousandths.
+    pub tint: i16,
+    /// Saturation adjustment in thousandths.
+    pub saturation: i16,
+}
+
+/// Saved rendering parameters for a layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settings {
+    /// Fractional canvas offset in units of 1/256 image pixel.
+    pub offset: [i32; 2],
+    /// Radius of the texture or shading neighborhood.
+    pub radius: u16,
+    /// Maximum normalized color distance from the optional anchor.
+    pub tolerance: u16,
+    /// Optional encoded RGB color used to protect pixels outside the color range.
+    pub anchor_color: Option<[u16; 3]>,
+    /// Optional source region sampled as a repeating patch.
+    pub repeat: Option<[usize; 4]>,
+    /// Exposure and color corrections applied to the selected samples.
+    pub tone: Tone,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            offset: [0; 2],
+            radius: 4,
+            tolerance: OPAQUE,
+            anchor_color: None,
+            repeat: None,
+            tone: Tone::default(),
+        }
+    }
+}
+
+impl Settings {
+    /// Set the source offset to a canonical subpixel value.
+    ///
+    /// # Errors
+    /// Rejects nonfinite or unrepresentable offsets.
+    pub fn set_offset(&mut self, [x, y]: [f32; 2]) -> Result<(), String> {
+        self.offset = [mask::coordinate(x)?, mask::coordinate(y)?];
+        Ok(())
+    }
+
+    /// Reject excessive filter support and invalid repeat bounds.
+    ///
+    /// # Errors
+    /// Rejects bounds or parameters outside their supported ranges.
+    fn validate(self) -> Result<(), String> {
+        if !(1..=64).contains(&self.radius)
+            || self.tone.exposure.unsigned_abs() > 1200
+            || [
+                self.tone.contrast,
+                self.tone.highlights,
+                self.tone.shadows,
+                self.tone.warmth,
+                self.tone.tint,
+                self.tone.saturation,
+            ]
+            .into_iter()
+            .any(|value| value.unsigned_abs() > 1000)
+        {
+            return Err("Repair settings exceed their supported range.".into());
+        }
+        if let Some(bounds) = self.repeat {
+            let _bounds = rect_from(bounds)?;
+        }
+        Ok(())
+    }
+}
+
+/// Color encoding used by a raster entering or leaving the editor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Encoding {
+    /// Scene-linear or already linear RGB samples.
+    Linear,
+    /// RGB samples with an embedded profile or the standard sRGB transfer.
+    Encoded,
+}
+
+impl Encoding {
+    /// Interpret float formats as linear and integer formats as encoded.
+    #[must_use]
+    pub const fn for_image(image: &RgbImage) -> Self {
+        match image.sample_encoding() {
+            SampleEncoding::Float => Self::Linear,
+            SampleEncoding::U8 | SampleEncoding::U16 => Self::Encoded,
+        }
+    }
+}
+
+/// An immutable donor and the map from reference pixels into its upright raster.
+#[derive(Clone, Debug)]
+struct Asset {
+    /// Display name recorded across reopen.
+    name: String,
+    /// Immutable full-resolution samples.
+    data: RasterData,
+    /// Sampling from document coordinates.
+    map: Affine,
+    /// Encoding used when compositing and exporting.
+    encoding: Encoding,
+}
+
+/// A repair layer with an editable mask and source settings.
+#[derive(Clone, Debug)]
+pub struct Layer {
+    /// Human-readable layer name.
+    pub name: String,
+    /// Persisted source used by the operation.
+    pub donor: Donor,
+    /// Compositing operation.
+    pub mode: Mode,
+    /// Per-layer settings.
+    pub settings: Settings,
+    /// Global layer strength.
+    pub opacity: u16,
+    /// Whether the layer contributes to the rendered result.
+    pub visible: bool,
+    /// Sparse coverage shared between history entries.
+    pub mask: Arc<Mask>,
+}
+
+/// Snapshot of one committed revision.
+#[derive(Clone, Debug)]
+struct Revision {
+    /// Parent revision when branching or undoing.
+    parent: Option<usize>,
+    /// Complete ordered layer references.
+    layers: Vec<Layer>,
+}
+
+/// Editable image, source catalog, and branching history.
+///
+/// Pixels are immutable and shared with the stack result. Edits only change
+/// ordered layer descriptors and sparse masks until a region is rendered.
+#[derive(Clone, Debug)]
+pub struct Document {
+    /// Retained base pixels in first-frame coordinates.
+    crop: Bounds,
+    /// Optional automatic estimate independent of the applied edits.
+    depth: Option<Arc<crate::result_view::DepthMap>>,
+    /// Optional linked originals and existing project assets.
+    captures: Option<Arc<CaptureCatalog>>,
+    /// Identifies catalog changes independently of the paint history.
+    capture_version: usize,
+    /// Immutable assets, with the original stack at zero.
+    assets: Vec<Asset>,
+    /// Logical bytes used by the catalog.
+    asset_bytes: usize,
+    /// Published edit states.
+    revisions: Vec<Revision>,
+    /// Most recent committed state.
+    current: usize,
+    /// Stack of revision indices popped by redo.
+    redo: Vec<usize>,
+    /// Explicitly kept revisions.
+    names: BTreeMap<String, usize>,
+}
+
+impl Document {
+    /// Create a document over the original pixels without copying its raster.
+    ///
+    /// # Errors
+    /// Rejects mismatched canvas geometry.
+    pub fn new(image: Arc<RgbImage>, crop: Bounds) -> Result<Self, String> {
+        let encoding = Encoding::for_image(&image);
+        Self::with_encoding(image, crop, encoding)
+    }
+
+    /// Create a document with the known encoding of the stack's output.
+    ///
+    /// # Errors
+    /// Rejects invalid bounds or excessive base storage.
+    pub fn with_encoding(
+        image: Arc<RgbImage>,
+        crop: Bounds,
+        encoding: Encoding,
+    ) -> Result<Self, String> {
+        if [image.width(), image.height()] != [crop.width(), crop.height()] {
+            return Err("Base image dimensions differ from the retained stack bounds.".into());
+        }
+        let map =
+            Affine::from_matrix([[1.0, 0.0, -real(crop.x())?], [0.0, 1.0, -real(crop.y())?]])?;
+        Ok(Self {
+            crop,
+            depth: None,
+            captures: None,
+            capture_version: 0,
+            asset_bytes: size_of_val(image.samples()),
+            assets: vec![Asset {
+                name: "Original stack".into(),
+                data: RasterData::Resident(image),
+                map,
+                encoding,
+            }],
+            revisions: vec![Revision {
+                parent: None,
+                layers: Vec::new(),
+            }],
+            current: 0,
+            redo: Vec::new(),
+            names: BTreeMap::new(),
+        })
+    }
+
+    /// Bounds retained by the original stack.
+    #[must_use]
+    pub const fn crop(&self) -> Bounds {
+        self.crop
+    }
+
+    /// Attach the original result's recorded depth, which never changes with edits.
+    ///
+    /// # Errors
+    /// Rejects incompatible depth and image canvas geometry.
+    pub fn set_automatic_depth(
+        &mut self,
+        depth: Option<Arc<crate::result_view::DepthMap>>,
+    ) -> Result<(), String> {
+        if depth
+            .as_ref()
+            .is_some_and(|depth| intersection(depth.canvas(), self.crop) != Some(self.crop))
+        {
+            return Err("Automatic depth is outside the retained image canvas.".into());
+        }
+        self.depth = depth;
+        Ok(())
+    }
+
+    /// Registered capture order retained in the workfile.
+    #[must_use]
+    pub fn capture_catalog(&self) -> Option<&CaptureCatalog> {
+        self.captures.as_deref()
+    }
+
+    /// Preserve verified source metadata for later relinking and portable saves.
+    ///
+    /// # Errors
+    /// Returns malformed capture placement or missing embedded donors.
+    pub fn set_capture_catalog(&mut self, catalog: CaptureCatalog) -> Result<(), String> {
+        catalog.validate(self.crop, self.assets.len())?;
+        self.captures = Some(Arc::new(catalog));
+        self.capture_version = self.capture_version.saturating_add(1);
+        Ok(())
+    }
+
+    /// Stable identifier for the current history snapshot.
+    #[must_use]
+    pub const fn revision(&self) -> usize {
+        self.current
+    }
+
+    /// Identify the current head and the saved history it can reach.
+    #[must_use]
+    pub fn save_point(&self) -> [usize; 4] {
+        [
+            self.current,
+            self.revisions.len(),
+            self.names.len(),
+            self.capture_version,
+        ]
+    }
+
+    /// Return the committed layers in compositing order.
+    #[must_use]
+    pub fn layers(&self) -> &[Layer] {
+        self.revisions
+            .get(self.current)
+            .map_or(&[], |revision| revision.layers.as_slice())
+    }
+
+    /// Return labels for immutable donors in their recorded order.
+    pub fn donors(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.assets.iter().map(|donor| donor.name.as_str())
+    }
+
+    /// Saved versions and their revision numbers.
+    #[must_use]
+    pub const fn versions(&self) -> &BTreeMap<String, usize> {
+        &self.names
+    }
+
+    /// Full-resolution automatic result.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid project missing its base asset.
+    pub fn base(&self) -> Result<&RgbImage, String> {
+        match &self.asset(0)?.data {
+            RasterData::Resident(image) => Ok(image.as_ref()),
+            RasterData::Paged(_) => Err("The original stack is unavailable.".into()),
+        }
+    }
+
+    /// Admit a registered frame or external image.
+    ///
+    /// # Errors
+    /// Rejects an invalid label, singular transform, or excessive memory.
+    pub fn add_donor(
+        &mut self,
+        name: &str,
+        image: Arc<RgbImage>,
+        map: Affine,
+    ) -> Result<Donor, String> {
+        let encoding = Encoding::for_image(&image);
+        self.add_with_encoding(name, image, map, encoding)
+    }
+
+    /// Admit a donor with an associated color encoding.
+    ///
+    /// # Errors
+    /// Rejects invalid metadata or a resource limit.
+    pub fn add_with_encoding(
+        &mut self,
+        name: &str,
+        image: Arc<RgbImage>,
+        map: Affine,
+        encoding: Encoding,
+    ) -> Result<Donor, String> {
+        self.add_asset(Asset {
+            name: label(name)?,
+            data: storage::store(image)?,
+            map,
+            encoding,
+        })
+    }
+
+    /// Attach a bounded storage source in the same canvas space as resident donors.
+    ///
+    /// # Errors
+    /// Rejects invalid geometry, profile, donor identity, or memory limits.
+    pub fn add_backed(
+        &mut self,
+        name: &str,
+        map: Affine,
+        encoding: Encoding,
+        size: [usize; 2],
+        profile: Option<Vec<u8>>,
+        backing: Box<dyn RasterBacking>,
+    ) -> Result<Donor, String> {
+        self.add_asset(Asset {
+            name: label(name)?,
+            map,
+            encoding,
+            data: RasterData::paged(size, profile, backing)?,
+        })
+    }
+
+    /// Keep the currently rendered composite for clone and heal sampling.
+    ///
+    /// # Errors
+    /// Returns a rendering or donor admission error.
+    pub fn freeze(&mut self, name: &str) -> Result<Donor, String> {
+        let image = Arc::new(self.render()?);
+        let base = self.asset(0)?;
+        self.add_with_encoding(name, image, base.map, base.encoding)
+    }
+
+    /// Add a layer from one completed brush gesture.
+    ///
+    /// # Errors
+    /// Returns invalid stroke, donor, or history data.
+    pub fn paint(
+        &mut self,
+        name: &str,
+        donor: Donor,
+        mode: Mode,
+        brush: Brush,
+        points: &[Dab],
+    ) -> Result<(), String> {
+        let mask = brush.rasterize(self.crop, points)?;
+        self.apply(name, donor, mode, Settings::default(), mask)
+    }
+
+    /// Add a named layer with an explicitly prepared mask.
+    ///
+    /// # Errors
+    /// Rejects an invalid layer, mask placement, or history limit.
+    pub fn apply(
+        &mut self,
+        name: &str,
+        donor: Donor,
+        mode: Mode,
+        settings: Settings,
+        mask: Mask,
+    ) -> Result<(), String> {
+        let layer = Layer {
+            name: label(name)?,
+            donor,
+            mode,
+            settings,
+            opacity: OPAQUE,
+            visible: true,
+            mask: Arc::new(mask),
+        };
+        if layer.mask.is_empty() {
+            return Ok(());
+        }
+        let mut layers = self.layers().to_vec();
+        layers.push(layer);
+        self.commit(layers)
+    }
+
+    /// Replace a layer descriptor in one undoable action.
+    ///
+    /// # Errors
+    /// Rejects a missing index, invalid layer, or history limit.
+    pub fn update_layer(&mut self, index: usize, layer: Layer) -> Result<(), String> {
+        let mut layers = self.layers().to_vec();
+        *layers.get_mut(index).ok_or("Choose a repair layer.")? = layer;
+        self.commit(layers)
+    }
+
+    /// Remove one layer and retain it in undo history.
+    ///
+    /// # Errors
+    /// Returns an invalid index or history limit.
+    pub fn remove_layer(&mut self, index: usize) -> Result<(), String> {
+        let mut layers = self.layers().to_vec();
+        if index >= layers.len() {
+            return Err("Choose a repair layer.".into());
+        }
+        drop(layers.remove(index));
+        self.commit(layers)
+    }
+
+    /// Place one repair at another position in stacking order.
+    ///
+    /// # Errors
+    /// Returns an invalid index or history limit.
+    pub fn move_layer(&mut self, from: usize, to: usize) -> Result<(), String> {
+        let mut layers = self.layers().to_vec();
+        if from >= layers.len() || to >= layers.len() {
+            return Err("Layer order exceeds the layer list.".into());
+        }
+        if from == to {
+            return Ok(());
+        }
+        let item = layers.remove(from);
+        layers.insert(to, item);
+        self.commit(layers)
+    }
+
+    /// Duplicate a layer and its reference to immutable mask storage.
+    ///
+    /// # Errors
+    /// Returns an invalid index or history limit.
+    pub fn duplicate_layer(&mut self, index: usize) -> Result<(), String> {
+        let mut layers = self.layers().to_vec();
+        let mut layer = layers.get(index).ok_or("Choose a repair layer.")?.clone();
+        layer.name = label(&format!("{} copy", layer.name))?;
+        layers.insert(index.saturating_add(1), layer);
+        self.commit(layers)
+    }
+
+    /// Apply coverage to the selected layer, or erase that coverage.
+    ///
+    /// # Errors
+    /// Rejects incompatible mask placement, a missing layer, or a history limit.
+    pub fn edit_mask(&mut self, index: usize, other: &Mask, subtract: bool) -> Result<(), String> {
+        let mut layer = self
+            .layers()
+            .get(index)
+            .ok_or("Choose a repair layer.")?
+            .clone();
+        Arc::make_mut(&mut layer.mask).combine(other, subtract)?;
+        self.update_layer(index, layer)
+    }
+
+    /// Name the current reproducible snapshot.
+    ///
+    /// # Errors
+    /// Rejects invalid or duplicate names.
+    pub fn keep(&mut self, name: &str) -> Result<(), String> {
+        let name = label(name)?;
+        if self.names.contains_key(&name) || self.names.len() >= MAX_REVISIONS {
+            return Err("This version name already exists or the project is full.".into());
+        }
+        let _previous = self.names.insert(name, self.current);
+        Ok(())
+    }
+
+    /// Use a history snapshot as the current edit state.
+    ///
+    /// # Errors
+    /// Rejects unknown revisions.
+    pub fn select_revision(&mut self, index: usize) -> Result<(), String> {
+        if index >= self.revisions.len() {
+            return Err("This project does not have that revision.".into());
+        }
+        self.current = index;
+        self.redo.clear();
+        Ok(())
+    }
+
+    /// Check whether the current state has a parent.
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        self.revisions
+            .get(self.current)
+            .is_some_and(|revision| revision.parent.is_some())
+    }
+
+    /// Check whether the last undone state can be reapplied.
+    #[must_use]
+    pub const fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Return to the current revision's parent.
+    pub fn undo(&mut self) -> bool {
+        let Some(parent) = self
+            .revisions
+            .get(self.current)
+            .and_then(|revision| revision.parent)
+        else {
+            return false;
+        };
+        self.redo.push(self.current);
+        self.current = parent;
+        true
+    }
+
+    /// Restore the most recently undone revision.
+    pub fn redo(&mut self) -> bool {
+        let Some(index) = self.redo.pop() else {
+            return false;
+        };
+        self.current = index;
+        true
+    }
+
+    /// Borrow shared immutable assets for a live draft and keep history out of it.
+    fn draft(&self) -> Self {
+        Self {
+            crop: self.crop,
+            depth: self.depth.clone(),
+            captures: self.captures.clone(),
+            capture_version: self.capture_version,
+            assets: self.assets.clone(),
+            asset_bytes: self.asset_bytes,
+            revisions: vec![Revision {
+                parent: None,
+                layers: self.layers().to_vec(),
+            }],
+            current: 0,
+            redo: Vec::new(),
+            names: BTreeMap::new(),
+        }
+    }
+
+    /// Validate and publish all layer descriptors at once.
+    ///
+    /// # Errors
+    /// Rejects malformed layer descriptors or an exceeded history limit.
+    fn commit(&mut self, layers: Vec<Layer>) -> Result<(), String> {
+        if self.revisions.len() >= MAX_REVISIONS {
+            return Err("The retouch project reached its history limit.".into());
+        }
+        for layer in &layers {
+            self.validate_layer(layer)?;
+        }
+        let masks = self.revisions.iter().flat_map(|r| &r.layers).chain(&layers);
+        validate_history(masks)?;
+        let next = self.revisions.len();
+        self.revisions.push(Revision {
+            parent: Some(self.current),
+            layers,
+        });
+        self.current = next;
+        self.redo.clear();
+        Ok(())
+    }
+
+    /// Validate references and mask placement before publication.
+    ///
+    /// # Errors
+    /// Rejects an invalid name, donor, settings, or mask placement.
+    fn validate_layer(&self, layer: &Layer) -> Result<(), String> {
+        check_label(&layer.name)?;
+        let _asset = self.asset(layer.donor)?;
+        layer.settings.validate()?;
+        layer.mask.validate(self.crop)
+    }
+
+    /// Checked lookup that also validates malformed project references.
+    ///
+    /// # Errors
+    /// Returns an unavailable asset reference.
+    fn asset(&self, index: Donor) -> Result<&Asset, String> {
+        self.assets
+            .get(index)
+            .ok_or_else(|| "The retouch donor is unavailable.".into())
+    }
+
+    /// Validate and publish one immutable asset.
+    ///
+    /// # Errors
+    /// Rejects singular geometry or an exceeded donor memory limit.
+    fn add_asset(&mut self, asset: Asset) -> Result<Donor, String> {
+        let _inverse = asset.map.inverse()?;
+        let bytes = self
+            .asset_bytes
+            .checked_add(asset.data.resident_bytes())
+            .ok_or("Retouch donor storage exceeds address space.")?;
+        if self.assets.len() >= MAX_ASSETS || bytes > MAX_ASSET_BYTES {
+            return Err("The retouch donor exceeds the workspace's resident storage limit.".into());
+        }
+        let index = self.assets.len();
+        self.assets.push(asset);
+        self.asset_bytes = bytes;
+        Ok(index)
+    }
+}
+
+/// Limit duplicate descriptors and unique mask storage across all history states.
+///
+/// # Errors
+/// Returns an error for excessive mask or history storage.
+fn validate_history<'a>(layers: impl Iterator<Item = &'a Layer>) -> Result<(), String> {
+    let mut masks = BTreeSet::new();
+    let mut bytes = 0_usize;
+    for (index, layer) in layers.enumerate() {
+        if index > 262_144 {
+            return Err("The project contains too many layer references.".into());
+        }
+        if masks.insert(Arc::as_ptr(&layer.mask)) {
+            bytes = bytes.saturating_add(layer.mask.bytes());
+            if bytes > MAX_HISTORY_BYTES {
+                return Err("The retouch project reached its mask history storage limit.".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Make a stable, nonempty display name without controls.
+///
+/// # Errors
+/// Rejects an empty, overlong, or control-bearing name.
+fn label(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    check_label(name)?;
+    Ok(name.into())
+}
+
+/// Reject unreasonably long or unprintable names.
+///
+/// # Errors
+/// Rejects invalid names.
+fn check_label(name: &str) -> Result<(), String> {
+    if name.trim().is_empty() || name.len() > 240 || name.chars().any(char::is_control) {
+        return Err("Enter a repair name between 1 and 240 bytes.".into());
+    }
+    Ok(())
+}
+
+/// Return canvas origin and size in a single manifest record.
+fn rect_values(bounds: Bounds) -> [usize; 4] {
+    [bounds.x(), bounds.y(), bounds.width(), bounds.height()]
+}
+
+/// Validate manifest coordinates using the shared registration bounds.
+///
+/// # Errors
+/// Rejects zero area or coordinate overflow.
+fn rect_from([x, y, w, h]: [usize; 4]) -> Result<Bounds, String> {
+    Bounds::new(x, y, w, h)
+}
+
+/// Half-open axes of a checked rectangle.
+fn axes(bounds: Bounds) -> (Range<usize>, Range<usize>) {
+    (
+        bounds.x()..bounds.x().saturating_add(bounds.width()),
+        bounds.y()..bounds.y().saturating_add(bounds.height()),
+    )
+}
+
+/// Intersection in image coordinates, or no overlap.
+fn intersection(a: Bounds, b: Bounds) -> Option<Bounds> {
+    let (ax, ay) = axes(a);
+    let (bx, by) = axes(b);
+    let x = ax.start.max(bx.start);
+    let y = ay.start.max(by.start);
+    Bounds::new(
+        x,
+        y,
+        ax.end.min(bx.end).saturating_sub(x),
+        ay.end.min(by.end).saturating_sub(y),
+    )
+    .ok()
+}
+
+/// Clip a span of edit coordinates to the raster.
+///
+/// # Errors
+/// Rejects nonfinite or unaddressable coordinates.
+fn domain(lo: f32, hi: f32, start: usize, len: usize) -> Result<Range<usize>, String> {
+    let lo = lo
+        .ceil()
+        .max(0.0)
+        .to_usize()
+        .ok_or("Invalid selection origin.")?;
+    let hi = hi
+        .floor()
+        .max(0.0)
+        .to_usize()
+        .ok_or("Invalid selection limit.")?;
+    Ok(lo.max(start)..hi.saturating_add(1).min(start.saturating_add(len)))
+}
+
+/// Convert a checked reference coordinate to float.
+///
+/// # Errors
+/// Rejects coordinates beyond registration limits.
+fn real(value: usize) -> Result<f32, String> {
+    u16::try_from(value)
+        .map(f32::from)
+        .map_err(|_| "Retouch coordinate is out of range.".into())
+}
+
+/// Serialize geometry through the checked registration constructor.
+mod rect_serde {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::registration::Bounds;
+
+    /// Write origin and size as one record.
+    ///
+    /// # Errors
+    /// Returns an underlying serialization error.
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        expect(
+            clippy::trivially_copy_pass_by_ref,
+            reason = "Serde requires the field serializer to borrow its value"
+        )
+    )]
+    pub(super) fn serialize<S: Serializer>(
+        bounds: &Bounds,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        super::rect_values(*bounds).serialize(serializer)
+    }
+
+    /// Reject invalid or overflowing coordinates.
+    ///
+    /// # Errors
+    /// Rejects invalid serialized coordinates.
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Bounds, D::Error> {
+        super::rect_from(<[usize; 4]>::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
+}

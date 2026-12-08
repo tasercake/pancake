@@ -10,6 +10,7 @@ pub mod contract;
 pub mod delivery;
 pub mod live;
 pub mod presentation;
+pub mod retouch;
 pub mod selection;
 pub mod shortcuts;
 pub mod view_policy;

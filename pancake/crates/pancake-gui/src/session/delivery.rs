@@ -518,6 +518,9 @@ pub(super) fn open(session: &mut Session, window: &ComponentInstance, args: &[Va
         return Err("Missing export result.".into());
     };
     let selection = i32::try_from(index.clone()).map_err(|_| "Invalid export result.")?;
+    if selection == -1_i32 && session.retouch.is_active() {
+        return text(window, "page", "export");
+    }
     let indices = match selection {
         -2_i32 => (0..session.results.len()).collect(),
         -1_i32 => session
@@ -539,7 +542,17 @@ pub(super) fn legacy_sheet(
     window: &ComponentInstance,
     args: &[Value],
 ) -> UiResult {
-    let _validated = view::export_options(args)?;
+    let (format_choice, bit_depth) = view::export_options(args)?;
+    if let Some(document) = session.retouch.document() {
+        return session.open_file_panel(
+            window,
+            Picker::Save(format!("pancake-retouched.{}", format_choice.extension)),
+            FileRequest::RetouchExport {
+                document,
+                depth: bit_depth,
+            },
+        );
+    }
     let [format, depth] = args else {
         return Err("Missing export settings.".into());
     };
@@ -905,6 +918,11 @@ fn complete(
     }
     let leaving = queue.continues_transition();
     if leaving {
+        if session.retouch.dirty()
+            && let Some(action) = session.pending.take()
+        {
+            return super::transition(session, window, action);
+        }
         let remaining = session.unsaved_indices();
         if !remaining.is_empty() {
             begin(session, window, remaining, true)?;

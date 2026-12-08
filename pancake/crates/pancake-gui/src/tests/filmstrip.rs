@@ -696,6 +696,7 @@ fn exercise_delivery(
             Ok(workspace.get_property("stack-status")? == Value::String("Stack complete".into()))
         })?;
     }
+    exercise_retouch_export_routes(&workspace, receive)?;
     click(&workspace, 1, &[])?;
     exercise_specialist_delivery(&workspace, receive, profile.path())?;
     drop(workspace.invoke("new-request", &[])?);
@@ -758,6 +759,31 @@ fn exercise_delivery(
         return Err("New must complete only after the last confirmed export.".into());
     }
     workspace.hide()?;
+    Ok(())
+}
+
+/// Preserve Retouch delivery while keeping a result-row export tied to the stack.
+/// # Errors
+/// Returns a routing or worker publication error.
+fn exercise_retouch_export_routes(
+    workspace: &ComponentInstance,
+    receive: &Receiver<Event>,
+) -> Result<(), Box<dyn Error>> {
+    drop(workspace.invoke("retouch-toggle", &[])?);
+    until(receive, || {
+        Ok(workspace.get_property("retouch-ready")? == Value::Bool(true))
+    })?;
+    drop(workspace.invoke("delivery-open", &[(-1_i32).into()])?);
+    if workspace.get_property("page")? != Value::String("export".into()) {
+        return Err("Current export should preserve the active Retouch workflow.".into());
+    }
+    workspace.set_property("page", Value::String("workspace".into()))?;
+    drop(workspace.invoke("delivery-open", &[0_i32.into()])?);
+    if workspace.get_property("delivery-title")? != Value::String("Parfait · 01".into()) {
+        return Err("An explicit result export should address its original stack.".into());
+    }
+    drop(workspace.invoke("delivery-dismiss", &[])?);
+    drop(workspace.invoke("retouch-toggle", &[])?);
     Ok(())
 }
 

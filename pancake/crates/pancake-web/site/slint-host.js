@@ -24,6 +24,17 @@ async function open() {
         let view;
         let unsaved = false;
         let publication = null;
+        const retouchExports = new Map();
+        let retouchSamples = null;
+        let pendingPaint = null;
+
+        function flushRetouchSamples() {
+            if (pendingPaint !== null) cancelAnimationFrame(pendingPaint);
+            pendingPaint = null;
+            if (!retouchSamples) return;
+            worker.postMessage(retouchSamples);
+            retouchSamples = null;
+        }
         let downloadUrl;
         const pending = [];
         const receive = (event, bytes = emptyBytes) => {
@@ -88,6 +99,73 @@ async function open() {
             }
         }
 
+        function retouchStatus(command, message, type = "retouch-status") {
+            receive({ type, document: command.document, message });
+        }
+
+        async function chooseRetouchFile(command) {
+            try {
+                const accept = command.operation === "open" ? ".pancake"
+                    : command.operation === "import-mask" ? ".png" : "image/*,.tif,.exr,.dng,.cr3";
+                const file = await new Promise((resolve) => {
+                    const input = Object.assign(document.createElement("input"), { type: "file", accept });
+                    input.hidden = true;
+                    const settle = (file) => { input.remove(); resolve(file); };
+                    input.addEventListener("change", () => settle(input.files[0]), { once: true });
+                    input.addEventListener("cancel", () => settle(null), { once: true });
+                    document.body.append(input);
+                    input.click();
+                });
+                if (file) worker.postMessage({ ...command, type: "retouch-project", file });
+                else retouchStatus(command, "File selection cancelled.");
+            } catch (error) {
+                retouchStatus(command, diagnostic(error), "retouch-error");
+            }
+        }
+
+        async function chooseRetouchDestination(command) {
+            try {
+                const destination = await files.chooseDestination(command.name, command.originals);
+                retouchExports.set(command.id, { ...command, destination });
+                worker.postMessage({ ...command, type: "retouch-export" });
+            } catch (error) {
+                retouchStatus(command, error.name === "AbortError" ? "Export cancelled." : diagnostic(error));
+            }
+        }
+
+        async function publishRetouch(event, bytes) {
+            const command = retouchExports.get(event.id);
+            if (!command) return;
+            retouchExports.delete(event.id);
+            try {
+                const blob = new Blob([bytes], { type: "application/octet-stream" });
+                if (command.destination) {
+                    const writable = await command.destination.createWritable();
+                    try {
+                        await writable.write(blob);
+                        await writable.close();
+                    } catch (error) {
+                        await writable.abort().catch(() => {});
+                        throw error;
+                    }
+                    if (["save", "portable"].includes(command.operation)) {
+                        worker.postMessage({ type: "retouch-saved", document: event.document, savePoint: event.savePoint });
+                    }
+                    retouchStatus(command, `Published revision ${event.revision} · ${command.destination.name || command.name}`);
+                } else {
+                    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+                    downloadUrl = URL.createObjectURL(blob);
+                    const link = Object.assign(document.createElement("a"), { href: downloadUrl, download: command.name });
+                    document.body.append(link);
+                    link.click();
+                    link.remove();
+                    retouchStatus(command, `Download requested for ${command.name}.`);
+                }
+            } catch (error) {
+                retouchStatus(command, diagnostic(error), "retouch-error");
+            }
+        }
+
         function trackSponsor() {
             const record = () => {
                 if (localStorage.getItem(sponsorOptOut) !== null) return;
@@ -101,6 +179,14 @@ async function open() {
 
         function dispatch(serialized) {
             const command = JSON.parse(serialized);
+            if (command.type === "retouch-input" && command.input.action === "move") {
+                if (retouchSamples?.document !== command.document) flushRetouchSamples();
+                retouchSamples ??= { ...command, type: "retouch-samples", samples: [] };
+                retouchSamples.samples.push(command.input);
+                pendingPaint ??= requestAnimationFrame(flushRetouchSamples);
+                return;
+            }
+            flushRetouchSamples();
             switch (command.type) {
                 case "open-files": void files.openFiles(); break;
                 case "open-folder": void files.openFolder(command.recent); break;
@@ -109,6 +195,8 @@ async function open() {
                 case "clear-recent": void files.clearHistory(); break;
                 case "open-source-notices": window.open("./source.html", "_blank", "noopener,noreferrer"); break;
                 case "export": void exportStack(command); break;
+                case "retouch-picker": void chooseRetouchFile(command); break;
+                case "retouch-save-picker": void chooseRetouchDestination(command); break;
                 case "unsaved": unsaved = command.value; break;
                 case "stack-completed": trackSponsor(); break;
                 case "sponsor-action":
@@ -127,13 +215,15 @@ async function open() {
                         requests: command.requests.map((preview) => ({ ...preview, file: files.file(preview.file) })),
                     });
                     break;
-                case "stack": worker.postMessage({ ...command, files: command.files.map(files.file) }); break;
+                case "stack": worker.postMessage({ ...command, sourceIds: command.files, files: command.files.map(files.file) }); break;
                 default: worker.postMessage(command);
             }
         }
 
         worker.addEventListener("message", ({ data: { bytes, ...event } }) => {
-            if (event.type === "export") {
+            if (event.type === "retouch-file") {
+                void publishRetouch(event, bytes);
+            } else if (event.type === "export") {
                 if (publication?.id === event.id) void publishFile(publication, bytes);
             } else {
                 if (event.type === "operation-error" && publication?.id === event.id) publication = null;
@@ -156,6 +246,12 @@ async function open() {
         view = await BrowserView.open(publish, dispatch, preference("pancake-theme"), preference("pancake-accent"));
         const canvas = document.getElementById("canvas");
         canvas.tabIndex = -1;
+        const pointer = (event) => view.retouch_pointer(
+            event.pointerType === "pen" && event.pressure > 0 ? event.pressure : 1,
+            event.pointerType === "touch",
+        );
+        canvas.addEventListener("pointerdown", pointer, { capture: true });
+        canvas.addEventListener("pointermove", pointer, { capture: true });
         document.addEventListener("keydown", (event) => {
             const target = event.target;
             const editing = target === canvas ? undefined

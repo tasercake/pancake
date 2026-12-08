@@ -9,7 +9,7 @@ mod inputs;
 mod lifecycle;
 mod live;
 mod registration;
-mod stream;
+pub(crate) mod stream;
 #[cfg(not(target_family = "wasm"))]
 mod worker;
 
@@ -106,9 +106,11 @@ impl Options {
 #[derive(Debug)]
 pub struct StackResult {
     /// Full-precision output in its actual cropped or uncropped canvas.
-    image: RgbImage,
+    image: std::sync::Arc<RgbImage>,
+    /// Whether automatic output uses the input RGB transfer function.
+    encoded_color: bool,
     /// Optional display-sized focus depth in full canvas coordinates.
-    depth: Option<crate::result_view::DepthMap>,
+    depth: Option<std::sync::Arc<crate::result_view::DepthMap>>,
     /// One packed original index and optional blend weight per untrimmed canvas pixel.
     source_codes: Option<Vec<u32>>,
     /// Ordered original sources and validated settings for this result.
@@ -147,14 +149,32 @@ pub struct SourcePixel {
 impl StackResult {
     /// Read the immutable full-precision result.
     #[must_use]
-    pub const fn image(&self) -> &RgbImage {
+    pub fn image(&self) -> &RgbImage {
         &self.image
+    }
+
+    /// Share the automatic result with Retouch without copying the raster.
+    #[must_use]
+    pub fn shared_image(&self) -> std::sync::Arc<RgbImage> {
+        std::sync::Arc::clone(&self.image)
+    }
+
+    /// Distinguish integer code-space results from scene-linear stacks.
+    #[must_use]
+    pub const fn encoded_color(&self) -> bool {
+        self.encoded_color
     }
 
     /// Relative depth estimated from the ordered original frames, when requested.
     #[must_use]
-    pub const fn depth(&self) -> Option<&crate::result_view::DepthMap> {
-        self.depth.as_ref()
+    pub fn depth(&self) -> Option<&crate::result_view::DepthMap> {
+        self.depth.as_deref()
+    }
+
+    /// Give a retouch project the existing estimate without copying its grid.
+    #[must_use]
+    pub fn shared_depth(&self) -> Option<std::sync::Arc<crate::result_view::DepthMap>> {
+        self.depth.clone()
     }
 
     /// Retained storage for source inspection, or zero when it is unavailable.
@@ -204,6 +224,13 @@ impl StackResult {
         return self.config.settings();
         #[cfg(target_family = "wasm")]
         return &self.settings;
+    }
+
+    /// Whether the stack normalized this original with its size-matching resampler.
+    #[must_use]
+    pub fn resizes_source(&self, source: &RgbImage) -> bool {
+        self.settings().alignment == crate::config::AlignmentMode::Off
+            && [source.width(), source.height()] != [self.canvas.width(), self.canvas.height()]
     }
 
     /// Access the uncropped first-frame coordinate system.
@@ -477,8 +504,9 @@ fn execute(
     }
 
     Ok(StackResult {
-        image: product.image,
-        depth: product.depth,
+        image: std::sync::Arc::new(product.image),
+        encoded_color: product.encoded_color,
+        depth: product.depth.map(std::sync::Arc::new),
         source_codes: product.source_codes,
         config,
         canvas: product.canvas,

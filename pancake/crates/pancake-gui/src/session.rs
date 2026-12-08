@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pancake::config::{DevicePreference, JobConfig, JobSettings};
+use pancake::config::{BitDepth, DevicePreference, JobConfig, JobSettings};
 use pancake::job::{
     Generation, JobError, JobSnapshot, JobState, Options, StackResult, StackWorker,
 };
@@ -32,6 +32,7 @@ use super::wiggle::WiggleFrames;
 use super::{contract, desktop_menu, sponsor};
 
 mod delivery;
+mod retouch;
 
 /// Every published view property describes the same workspace state.
 type Action = fn(&mut Session, &ComponentInstance, &[Value]) -> UiResult;
@@ -51,6 +52,8 @@ struct Session {
     live: Option<LiveView>,
     /// Full-precision result ownership independent of any rendered preview.
     results: Vec<Retained>,
+    /// Native Retouch controller and its background pixel owner.
+    retouch: retouch::Jobs,
     /// Profile-local recently opened directories.
     history: RecentFolders,
     /// Profile-local funding request and completion count.
@@ -118,6 +121,20 @@ struct FilePanel {
 /// Continuation for a real file selection before any workspace mutation.
 #[derive(Debug)]
 enum FileRequest {
+    /// Import or publish a file in the Retouch workspace.
+    Retouch {
+        /// File operation captured when the panel opened.
+        operation: retouch::Operation,
+        /// Target document at the time of the file command.
+        document: Option<usize>,
+    },
+    /// Publish a specific edited document from Retouch.
+    RetouchExport {
+        /// Document selected before opening the panel.
+        document: usize,
+        /// Requested export precision.
+        depth: BitDepth,
+    },
     /// Import accepted source images.
     OpenFiles,
     /// Import accepted folder contents.
@@ -568,6 +585,13 @@ impl Session {
             }
             FileRequest::OpenFolder => import_chosen_folder(self, window, first),
             FileRequest::ExportFolder => Ok(()),
+            FileRequest::Retouch {
+                operation,
+                document,
+            } => self.retouch.file(window, operation, document, first),
+            FileRequest::RetouchExport { document, depth } => {
+                self.retouch.export(window, document, depth, first)
+            }
         }
     }
 }
@@ -627,6 +651,7 @@ pub fn configure(
         cpu_retry: None,
         live: None,
         results: Vec::new(),
+        retouch: retouch::Jobs::new(window, profile)?,
         history: RecentFolders::open(profile)?,
         sponsor: sponsor::Prompt::active(profile)?,
         previews,
@@ -693,6 +718,7 @@ pub fn configure(
         register(window, &session, name, action)?;
     }
     delivery::configure(window, &session)?;
+    retouch::configure(window, &session)?;
     register_stack_updates(window, &session)?;
     register_filmstrip_events(window, &session)?;
     let wiggle_session = Rc::clone(&session);
@@ -838,6 +864,9 @@ fn register_filmstrip_events(
 /// # Errors
 /// Returns a preview, worker coordination, or dynamic binding error.
 fn resize_previews(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    if session.retouch.is_active() {
+        return session.retouch.resize(window);
+    }
     if !session.filmstrip.resize(window)? {
         return Ok(());
     }
@@ -898,6 +927,9 @@ fn request_thumbnail_band(session: &mut Session, args: &[Value]) -> UiResult {
 ///
 /// Returns invalid input, worker coordination, or view errors.
 fn select_source(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
+    if session.retouch.is_active() {
+        return session.retouch.select_frame(window, ordinal(args.first())?);
+    }
     let [index, Value::Bool(shift), Value::Bool(toggle)] = args else {
         return Err("Invalid source activation.".into());
     };
@@ -924,6 +956,18 @@ fn select_source(session: &mut Session, window: &ComponentInstance, args: &[Valu
 ///
 /// Returns invalid index or view errors.
 fn select_result(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
+    if session.retouch.is_active() {
+        let index = ordinal(args.first())?;
+        let stack = Arc::clone(
+            &session
+                .results
+                .get(index)
+                .ok_or("Result no longer exists.")?
+                .stack,
+        );
+        session.show_result(window, index)?;
+        return session.retouch.start(window, index, stack);
+    }
     let index = ordinal(args.first())?;
     session.show_result(window, index)?;
     if session.generation.is_none() {
@@ -1344,6 +1388,14 @@ fn export_before_transition(
     if session.generation.is_some() || session.pending.is_none() {
         return Ok(());
     }
+    if session.retouch.dirty() {
+        cancel_transition(session, window, &[])?;
+        return view::text(
+            window,
+            "stack-status",
+            "Save the edited project from Retouch before continuing.",
+        );
+    }
     let indices = session.unsaved_indices();
     if indices.is_empty() {
         return confirm_transition(session, window, &[]);
@@ -1387,9 +1439,10 @@ fn transition(session: &mut Session, window: &ComponentInstance, action: Transit
         .iter()
         .filter(|result| !result.receipts.has_image())
         .count();
+    let dirty = unsaved > 0 || session.retouch.dirty();
     if confirmation(
         !session.sources.paths().is_empty(),
-        unsaved > 0,
+        dirty,
         matches!(action, Transition::Replace(_)),
     ) {
         let prompt = match action {
@@ -1398,7 +1451,7 @@ fn transition(session: &mut Session, window: &ComponentInstance, action: Transit
             Transition::Replace(_) => "replace",
         };
         session.pending = Some(action);
-        window.set_property("prompt-has-unsaved", (unsaved > 0).into())?;
+        window.set_property("prompt-has-unsaved", dirty.into())?;
         window.set_property("prompt-unsaved-count", i32::try_from(unsaved)?.into())?;
         set_prompt(window, prompt)
     } else {
@@ -1445,6 +1498,7 @@ fn apply_transition(
     session.selected = None;
     session.results.clear();
     session.delivery.recent_result = None;
+    session.retouch.clear(window)?;
     session.clear_live_view(window)?;
     session.previews.clear();
     session.retained_bytes = 0;
