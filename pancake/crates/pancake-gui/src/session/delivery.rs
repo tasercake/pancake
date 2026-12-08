@@ -178,7 +178,7 @@ impl Defaults {
             .folder
             .filter(|folder| folder.is_absolute() && folder.is_dir());
         current.photo = current.photo.filter(|photo| {
-            (0_i32..=1).contains(&photo.depth)
+            (0_i32..=1_i32).contains(&photo.depth)
                 && (1..=100).contains(&photo.quality)
                 && contract::load().is_ok_and(|contract| {
                     contract

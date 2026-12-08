@@ -690,7 +690,7 @@ fn exercise_delivery(
     let profile = tempfile::tempdir()?;
     let workspace = open(adapter, profile.path())?;
     workspace.set_property("device-index", 1_i32.into())?;
-    for _iteration in 0..2_i32 {
+    for _iteration in 0_u8..2_u8 {
         drop(workspace.invoke("stack", &[])?);
         until(receive, || {
             Ok(workspace.get_property("stack-status")? == Value::String("Stack complete".into()))
