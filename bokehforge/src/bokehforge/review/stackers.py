@@ -39,9 +39,7 @@ SETTINGS = {
     "pancake": {
         "device": Setting("Processing device", "auto", {**AUTO_CPU, "gpu": "GPU only"}),
         "method": Setting("Fusion method", "parfait", {
-            "parfait": "Parfait",
-            "hybrid": "Hybrid", "laplacian": "Laplacian pyramid",
-            "weighted_average": "Weighted average", "depth_map": "Depth map",
+            "parfait": "Parfait", "exposure_fusion": "Exposure Fusion",
         }),
         "alignment": Setting("Alignment", "off", {
             "off": "Off", "translation": "Translation", "euclidean": "Translation and rotation",

@@ -209,8 +209,8 @@ fn source_attribution_binds_records_to_ordered_basename_labels() -> TestResult {
             && raster.bit_depth == png::BitDepth::Sixteen
             && usize::from(u16::from_be_bytes(r)) == sample.frame
             && u16::from_be_bytes(b) == u16::MAX
-            && sample.weight.map(f32::to_bits)
-                == Some((f32::from(u16::from_be_bytes(g)) / f32::from(u16::MAX)).to_bits())
+            && sample.weight.to_bits()
+                == (f32::from(u16::from_be_bytes(g)) / f32::from(u16::MAX)).to_bits()
             && metadata
                 == serde_json::json!({
                     "schema": "pancake-source-attribution-v1",
@@ -244,14 +244,12 @@ fn source_attribution_preserves_destinations_when_unavailable_or_cancelled() -> 
     let unsupported = stack(directory.path(), true, Method::ExposureFusion)?;
     require(
         Method::Parfait.supports_source_attribution()
-            && Method::DepthMap.supports_source_attribution()
             && !Method::ExposureFusion.supports_source_attribution()
-            && !Method::WeightedAverage.supports_source_attribution()
             && prepare(&unsupported, artifact, &destination, |_, _| true).is_err()
             && !destination.exists(),
         "Unavailable attribution must fail without creating a file.",
     )?;
-    let supported = stack(directory.path(), true, Method::DepthMap)?;
+    let supported = stack(directory.path(), true, Method::Parfait)?;
     fs::write(&destination, b"previous export")?;
     require(
         prepare(&supported, artifact, &destination, |done, _| done == 0)

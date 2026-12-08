@@ -111,7 +111,7 @@ pub struct StackResult {
     encoded_color: bool,
     /// Optional display-sized focus depth in full canvas coordinates.
     depth: Option<std::sync::Arc<crate::result_view::DepthMap>>,
-    /// One packed original index and optional blend weight per untrimmed canvas pixel.
+    /// One packed original index and blend weight per untrimmed canvas pixel.
     source_codes: Option<Vec<u32>>,
     /// Ordered original sources and validated settings for this result.
     #[cfg(not(target_family = "wasm"))]
@@ -142,8 +142,8 @@ pub struct SourcePixel {
     pub frame: usize,
     /// Position in the original raster, in pixel-center coordinates before border clamping.
     pub position: [f32; 2],
-    /// Largest normalized Parfait blend weight. Depth map copies the whole sample.
-    pub weight: Option<f32>,
+    /// Largest normalized Parfait blend weight.
+    pub weight: f32,
 }
 
 /// Split an engine record into the original frame and its retained weight code.
@@ -199,9 +199,7 @@ impl StackResult {
 
     /// Inspect the winner at a pixel on the untrimmed first-frame canvas.
     ///
-    /// Parfait returns the largest contribution, and Depth map returns its selected
-    /// original. Parfait breaks ties by original order. Each Depth map pass
-    /// breaks ties by its input order.
+    /// Parfait returns the largest contribution and breaks ties by original order.
     #[must_use]
     pub fn source_at(&self, [x, y]: [usize; 2]) -> Option<SourcePixel> {
         let codes = self.source_records()?;
@@ -213,12 +211,10 @@ impl StackResult {
         let frame = usize::from(frame);
         let transform = self.source_transform(frame)?;
         let [column, row] = [x, y].map(|axis| u16::try_from(axis).map(f32::from).ok());
-        let weight = (self.settings().method == crate::config::Method::Parfait)
-            .then(|| f32::from(code) / f32::from(u16::MAX));
         Some(SourcePixel {
             frame,
             position: transform.point(column?, row?),
-            weight,
+            weight: f32::from(code) / f32::from(u16::MAX),
         })
     }
 

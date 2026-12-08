@@ -164,8 +164,7 @@ currently uses a written image and Lightroom Import.
 Read the 16-bit RGB samples as unsigned integers. Blue is 65,535 for a valid
 sample and zero for a missing sample. Red indexes the zero-based `frames` array
 of original basenames. Green divided by 65,535 gives the retained normalized
-Parfait weight when `weight` is `parfait-normalized-u16`. With `unweighted`, the
-selected frame supplied the sample and green is zero.
+Parfait weight. The manifest records its encoding as `parfait-normalized-u16`.
 
 Read the JSON in the PNG international text entry `pancake-source-attribution`.
 The `schema` field is `pancake-source-attribution-v1`. Add the first two values

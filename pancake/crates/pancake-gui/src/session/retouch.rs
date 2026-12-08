@@ -18,8 +18,7 @@ use pancake::registration::Affine;
 use pancake::retouch::delivery::{self as encoding, Artifact};
 use pancake::retouch::{
     CaptureCatalog, Document, Editor, Encoding, Input, OriginalCapture, Update, fingerprint,
-    fingerprint_file, rebuild_method, resize_original_native, stack_brush_candidates,
-    stack_brush_frames,
+    fingerprint_file, resize_original_native, stack_brush_candidates, stack_brush_frames,
 };
 use pancake::runtime::select_runtime;
 use pancake_workspace::presentation::{UiResult, ordinal, text, value, viewport};
@@ -1303,7 +1302,7 @@ pub(super) fn input(session: &mut Session, window: &ComponentInstance, args: &[V
             let mut settings =
                 current.map_or_else(JobSettings::default, |result| *result.stack.settings());
             settings.method = if input.numbers[0] < 0.0 {
-                rebuild_method(settings.method)
+                settings.method
             } else {
                 method(input.numbers[0])?
             };

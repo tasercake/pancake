@@ -304,7 +304,7 @@ fn relative_glob_processes_the_selected_sources() -> Result<(), Box<dyn Error>> 
             "out.tif",
             "--cpu",
             "--method",
-            "weighted_average",
+            "exposure_fusion",
         ])
         .output()?;
     let diagnostic = String::from_utf8(result.stderr)?;

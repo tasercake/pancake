@@ -150,7 +150,8 @@ def test_evaluation_retains_per_stacker_failures_and_canonical_outputs(tmp_path,
                 sys.executable, "--output", "lapstack.tif", "--no-metadata", "frames",
             ]
             raise RuntimeError("example exit")
-        assert tool.options == {"device": "cpu", "method": "depth_map", "alignment": "off", "crop": False}
+        assert tool.options == {"device": "cpu", "method": "exposure_fusion", "alignment": "off", "crop": False}
+        assert tool.command(frames, "fused.tif")[3:5] == ["--method", "exposure_fusion"]
         staged = tifffile.imread(work / frames[0])
         assert staged.dtype == np.uint16
         assert np.all(staged > np.uint16(0.25 * 65535))
@@ -167,7 +168,7 @@ def test_evaluation_retains_per_stacker_failures_and_canonical_outputs(tmp_path,
     with app.events.subscribe() as (reader, writer):
         reader.settimeout(10)
         job = app.start({"scope": "scene", "scene": scene, "stackers": ["pancake", "lapstack"],
-                         "options": {"pancake": {"method": "depth_map", "device": "cpu"}}})
+                         "options": {"pancake": {"method": "exposure_fusion", "device": "cpu"}}})
         app.runs.worker.join(timeout=10)
         assert not app.runs.worker.is_alive()
         summary, = next(event_payload(packet)[1] for packet in app.events.take(reader, writer)
@@ -175,7 +176,7 @@ def test_evaluation_retains_per_stacker_failures_and_canonical_outputs(tmp_path,
     assert (summary["status"], summary["ready"], summary["failed"]) == ("completed_with_errors", 1, 1)
     assert summary["options"]["pancake"]["device"] == "cpu"
     assert summary["options"]["lapstack"]["device"] == "cpu"
-    assert summary["methods"]["pancake"] == "Depth map"
+    assert summary["methods"]["pancake"] == "Exposure Fusion"
     batch = app.runs.directory(job) / "batches" / summary["batch_id"]
     timing = json.loads((batch / "progress.json").read_text())["timings"]
     assert timing == summary["timings"]
@@ -379,7 +380,7 @@ def test_stacking_in_an_evaluation_pushes_progress_and_reuses_only_matching_outp
                 assert "staging_seconds" not in skipped
                 assert timing_file.read_bytes() == saved_timing
 
-                post({**form, "run": run, "options": {"pancake": {"method": "depth_map", "device": "cpu"}}})
+                post({**form, "run": run, "options": {"pancake": {"method": "exposure_fusion", "device": "cpu"}}})
                 summary = completed(summary["batch_id"])
                 build = "updated-build"
                 post({**form, "run": run})
@@ -389,7 +390,7 @@ def test_stacking_in_an_evaluation_pushes_progress_and_reuses_only_matching_outp
                 by_id = {row["stacker"]: row for row in rows}
                 assert len(by_id) == 3 and len({row["image"] for row in rows}) == 3
                 assert {(row["stacker_version"], row["method"]) for row in rows} == {
-                    ("first-build", "Parfait"), ("first-build", "Depth map"), ("updated-build", "Parfait")}
+                    ("first-build", "Parfait"), ("first-build", "Exposure Fusion"), ("updated-build", "Parfait")}
                 assert by_id["pancake"]["artifact_revision"] == revision
                 assert by_id["pancake"]["rating"]["grade"] == 4
                 for row in rows:

@@ -488,7 +488,7 @@ fn original_links_require_exact_file_fingerprints() -> Result<(), String> {
 /// Returns a failed setup, cancellation, or unexpected compositing result.
 #[test]
 fn regional_fusion_respects_exclusions_and_cancellation() -> Result<(), String> {
-    use pancake::config::{DevicePreference, JobSettings, Method};
+    use pancake::config::{DevicePreference, JobSettings};
     use pancake::retouch::{Editor, Encoding, Input, Mask};
     use pancake::runtime::select_runtime;
 
@@ -522,10 +522,7 @@ fn regional_fusion_respects_exclusions_and_cancellation() -> Result<(), String> 
     selection.write_png(&mut png)?;
     editor.import_mask(&png)?;
     let runtime = select_runtime(DevicePreference::Cpu, None, 256 * 1024 * 1024, None)?;
-    let settings = JobSettings {
-        method: Method::DepthMap,
-        ..JobSettings::default()
-    };
+    let settings = JobSettings::default();
     let cancelled = editor.restack_native(&runtime, &settings, &[near, far], true, |_, _| {
         Err("Cancelled the regional computation.".into())
     });

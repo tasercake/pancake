@@ -70,12 +70,11 @@ preview estimates newly exposed background from visible parts of the photo.
 Use the export sheet to choose the fused image or one of its available
 diagnostics.
 
-For a selected **Parfait** or **Depth map** stack, click **Inspect source**
+For a selected **Parfait** stack, click **Inspect source**
 in the toolbar. Hover over the stack on the left to see the original
 frame and corresponding point on the right. Parfait shows the frame with
-the largest blend weight and its percentage. Depth map shows the exact
-frame selected by fusion. When you stack in slabs, Parfait adds the
-contributions of an original that appears in more than one slab.
+the largest blend weight and its percentage. When you stack in slabs, Parfait
+adds the contributions of an original that appears in more than one slab.
 Zoom in on the stack and drag to pan both views together. The inspector
 is available when its source-tracking data fits in the working memory budget.
 
@@ -112,8 +111,10 @@ you choose a different spot. Use **Restore original** to paint back part of the
 automatic stack. Completed repairs are separate, undoable layers.
 
 Draw a rectangle or lasso around a problem area. **Rebuild area** recombines the
-original frames inside that selection. To smooth a background, select it, click
-**Preview smoother background**, and review the result before applying it.
+original frames inside that selection. It uses the result's stacking method
+when editing a finished stack and defaults to Parfait for a standalone
+workfile. To smooth a background, select it, click **Preview smoother background**,
+and review the result before applying it.
 
 Open or save a workfile from **Project** in the main sidebar below **Output**.
 **Recover edits** opens the latest local checkpoint. Use **More** to save a
@@ -136,7 +137,10 @@ Retouch is available in the browser build with the same editing tools.
 **Parfait** combines whole source pixels using focus evidence from nearby detail.
 It uses both fine and broad neighborhoods to help preserve texture and reduce
 halos. In Advanced settings, **Kernel size** adjusts the size of the focus
-neighborhood. **Hybrid** is available in the method list for earlier workflows.
+neighborhood.
+
+Choose **Exposure fusion** to blend frames taken at the same focus distance
+with different exposures. **Pyramid levels** adjusts the blend in Advanced settings.
 
 To split a focus stack into groups, open **Advanced settings** and turn on
 **Use slabs**. Set **Frames per slab** and the number of frames neighboring

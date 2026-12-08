@@ -67,8 +67,8 @@ Set `PANCAKE_CHROME_FLAGS` to a JSON array of any adapter flags your machine
 requires. Set `PANCAKE_CHROME_VISIBLE=1` to see the test window. Set
 `PANCAKE_NATIVE_CLI` to a built CLI to compare 16-bit pixels with
 the native CPU result. The check also exercises source loading, registration,
-all six methods, pause and cancellation, result retention, source inspection, and
-actual TIFF downloads. The browser CI job runs the workspace, preview codec,
+Parfait and Exposure Fusion, pause and cancellation, result retention, source
+inspection, and actual TIFF downloads. The browser CI job runs the workspace, preview codec,
 and Wiggle worker checks in Chromium with
 `node --test --test-skip-pattern='on a hardware WebGPU adapter' scripts/test-web.mjs`.
 For a software-only CI display, set `PANCAKE_CHROME_FLAGS` to
@@ -156,9 +156,9 @@ the [Miri host contract](docs/archive/p0-miri-host-boundary.md), and
 [dependency policy](docs/dependency-policy.md) apply when their gates run.
 
 Miri runs the workspace's library tests, including Parfait's host-side tile
-geometry. The bit-exact comparison of the direct and tiled filters with the
-original aggregation runs in `cpu_parfait_filter`, a native integration test
-that uses the real CubeCL CPU runtime.
+geometry. The bit-exact comparison of the direct and tiled filters with an
+ordered float32 host reference runs in `cpu_parfait_filter` using the CubeCL
+CPU runtime.
 
 Full workspace mutation analysis is an explicit local or dedicated-runner
 operation. Start with an affected file or shard and keep the full CPU suite for

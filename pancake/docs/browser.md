@@ -26,7 +26,7 @@ fewer samples than the original are shown in Fit until the full result is ready.
    choose the destination there. Otherwise Pancake requests a download with
    the proposed filename.
 
-With a **Parfait** or **Depth map** result selected, **Inspect source** opens
+With a **Parfait** result selected, **Inspect source** opens
 the same hover-driven source viewer as the desktop app. [Inspect a stack](desktop.md#inspect-result-depth-and-motion).
 
 Hover over a thumbnail for a temporary preview, or click to keep that frame

@@ -292,7 +292,7 @@ fn prepared_wgpu_respects_each_jobs_budget() -> Result<(), String> {
             &originals,
             Some(destination.clone()),
             JobSettings {
-                method: Method::WeightedAverage,
+                method: Method::Parfait,
                 device: DevicePreference::Gpu,
                 bit_depth: BitDepth::Sixteen,
                 ..JobSettings::default()

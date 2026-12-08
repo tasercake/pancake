@@ -42,22 +42,6 @@ pub(super) async fn read_image(
     tensor: TensorHandle,
     expected_samples: usize,
 ) -> Result<Vec<f32>, String> {
-    let output = read_f32(client, tensor, expected_samples).await?;
-    if output.iter().any(|sample| !sample.is_finite()) {
-        return Err("device returned a nonfinite image sample".to_owned());
-    }
-    Ok(output)
-}
-
-/// Read a checked f32 plane while preserving its device values, including raw focus scores.
-///
-/// # Errors
-/// Returns a runtime or readback size error.
-pub(super) async fn read_f32(
-    client: &Client,
-    tensor: TensorHandle,
-    expected_samples: usize,
-) -> Result<Vec<f32>, String> {
     let buffers = client
         .read_tensor_async(vec![tensor.into_copy_descriptor()])
         .await
@@ -69,8 +53,12 @@ pub(super) async fn read_f32(
     if !remainder.is_empty() || samples.len() != expected_samples {
         return Err("device returned a truncated or oversized image".to_owned());
     }
-    Ok(samples
+    let output: Vec<_> = samples
         .iter()
         .map(|sample| f32::from_ne_bytes(*sample))
-        .collect())
+        .collect();
+    if output.iter().any(|sample| !sample.is_finite()) {
+        return Err("device returned a nonfinite image sample".to_owned());
+    }
+    Ok(output)
 }

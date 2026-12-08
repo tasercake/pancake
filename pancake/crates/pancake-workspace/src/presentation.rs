@@ -68,15 +68,11 @@ pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResul
             "pyramid_levels",
             &value::<SharedString>(window, "pyramid-levels")?,
         )?,
-        scale_factor: contract.number(
-            "scale_factor",
-            &value::<SharedString>(window, "scale-factor")?,
-        )?,
         auto_crop: value(window, "crop-enabled")?,
         device,
         ..JobSettings::default()
     };
-    if method != Method::ExposureFusion && value::<bool>(window, "slab-enabled")? {
+    if method == Method::Parfait && value::<bool>(window, "slab-enabled")? {
         settings.slab_size =
             contract.number("slab_size", &value::<SharedString>(window, "slab-size")?)?;
         settings.slab_overlap = contract.number(
@@ -211,14 +207,9 @@ pub fn inspect_sample(
             Struct::from_iter(fields.map(|(name, value)| (name.to_owned(), value.into())));
         window.set_property("inspect-transform", transform.into())?;
     }
-    let caption = sample.weight.map_or_else(
-        || format!("Frame {number} · {name}"),
-        |weight| {
-            format!(
-                "Frame {number} · {:.1}% blend weight · {name}",
-                weight * 100.0
-            )
-        },
+    let caption = format!(
+        "Frame {number} · {:.1}% blend weight · {name}",
+        sample.weight * 100.0
     );
     text(window, "inspect-caption", &caption)?;
     let [x, y] = sample.position;

@@ -128,7 +128,7 @@ fn depth_preview_is_optional_and_independent_of_rgb_fusion() -> Result<(), Strin
 /// # Errors
 /// Returns a setup, computation or source-attribution contract error.
 #[test]
-fn source_inspection_tracks_parfait_weights_and_depth_winners() -> Result<(), String> {
+fn source_inspection_tracks_parfait_weights() -> Result<(), String> {
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let width = 32;
     let height = 16;
@@ -148,10 +148,9 @@ fn source_inspection_tracks_parfait_weights_and_depth_winners() -> Result<(), St
             &[],
         )?;
     }
-    let run_stack = |paths: &[PathBuf], method, options: &Options| {
+    let run_stack = |paths: &[PathBuf], options: &Options| {
         let settings = JobSettings {
             device: DevicePreference::Cpu,
-            method,
             ..JobSettings::default()
         };
         run(JobConfig::new(paths, None, settings)?, options, |_| {})
@@ -164,44 +163,35 @@ fn source_inspection_tracks_parfait_weights_and_depth_winners() -> Result<(), St
         inspect_source: true,
         ..Options::default()
     };
-    for method in [Method::Parfait, Method::DepthMap] {
-        let reference = run_stack(&paths, method, &baseline)?;
-        let stack = run_stack(&paths, method, &inspection)?;
-        let sample = stack.source_at(xy).ok_or("Source inspection is missing.")?;
-        require(
-            reference.source_at(xy).is_none()
-                && reference
-                    .image()
-                    .samples()
-                    .iter()
-                    .map(|value| value.to_bits())
-                    .eq(stack.image().samples().iter().map(|value| value.to_bits()))
-                && sample.frame == 1
-                && sample.position.map(f32::to_bits) == [16.0_f32.to_bits(), 8.0_f32.to_bits()]
-                && stack.source_at([width, 0]).is_none()
-                && stack.source_at([0, height]).is_none(),
-            "Inspection changed output bits or reported the wrong frame or position.",
-        )?;
-        let red = *stack
-            .image()
-            .samples()
-            .get((8 * width + 16) * 3)
-            .ok_or("Missing output pixel.")?;
-        require(
-            if method == Method::Parfait {
-                // The two registered red values are 0 and 1, so the result is the second frame's weight.
-                sample
-                    .weight
-                    .is_some_and(|weight| (weight - red).abs() < 0.000_02)
-            } else {
-                sample.weight.is_none() && (red - 1.0).abs() < f32::EPSILON
-            },
-            "The reported blend weight or exact frame does not match the fused pixel.",
-        )?;
-    }
+    let reference = run_stack(&paths, &baseline)?;
+    let stack = run_stack(&paths, &inspection)?;
+    let sample = stack.source_at(xy).ok_or("Source inspection is missing.")?;
+    require(
+        reference.source_at(xy).is_none()
+            && reference
+                .image()
+                .samples()
+                .iter()
+                .map(|value| value.to_bits())
+                .eq(stack.image().samples().iter().map(|value| value.to_bits()))
+            && sample.frame == 1
+            && sample.position.map(f32::to_bits) == [16.0_f32.to_bits(), 8.0_f32.to_bits()]
+            && stack.source_at([width, 0]).is_none()
+            && stack.source_at([0, height]).is_none(),
+        "Inspection changed output bits or reported the wrong frame or position.",
+    )?;
+    let red = *stack
+        .image()
+        .samples()
+        .get((8 * width + 16) * 3)
+        .ok_or("Missing output pixel.")?;
+    // The two registered red values are 0 and 1, so the result is the second frame's weight.
+    require(
+        (sample.weight - red).abs() < 0.000_02,
+        "The reported blend weight does not match the fused pixel.",
+    )?;
     let bounded = run_stack(
         &paths,
-        Method::Parfait,
         &Options {
             working_bytes: 52_000,
             ..inspection.clone()
@@ -214,17 +204,12 @@ fn source_inspection_tracks_parfait_weights_and_depth_winners() -> Result<(), St
     let identical = directory.path().join("frame-c.png");
     let _copied = std::fs::copy(&first, &identical).map_err(|error| error.to_string())?;
     let tie = [first, identical];
-    for method in [Method::Parfait, Method::DepthMap] {
-        let stack = run_stack(&tie, method, &inspection)?;
-        let sample = stack.source_at(xy).ok_or("Missing tied source.")?;
-        require(
-            sample.frame == 0
-                && sample
-                    .weight
-                    .is_none_or(|weight| (weight - 0.5).abs() < 0.000_02),
-            "Equal focus evidence did not keep the earlier frame.",
-        )?;
-    }
+    let stack = run_stack(&tie, &inspection)?;
+    let sample = stack.source_at(xy).ok_or("Missing tied source.")?;
+    require(
+        sample.frame == 0 && (sample.weight - 0.5).abs() < 0.000_02,
+        "Equal focus evidence did not keep the earlier frame.",
+    )?;
     Ok(())
 }
 
@@ -289,9 +274,7 @@ fn slabbed_parfait_reports_combined_frame_weights() -> Result<(), String> {
         let channel = stack.image().samples().get((8 * 32 + 16) * 3 + frame);
         require(
             sample.frame == frame
-                && sample
-                    .weight
-                    .is_some_and(|value| (value - expected).abs() < 0.000_02)
+                && (sample.weight - expected).abs() < 0.000_02
                 && channel.is_some_and(|value| (*value - expected).abs() < 0.000_02)
                 && reference
                     .image()
@@ -314,140 +297,7 @@ fn slabbed_parfait_reports_combined_frame_weights() -> Result<(), String> {
     Ok(())
 }
 
-/// A winning pixel in a later slab traces back to a global original and its coordinates.
-///
-/// # Errors
-///
-/// Returns a fixture, computation or attribution error.
-#[test]
-fn slabbed_depth_map_reports_the_selected_original_pixel() -> Result<(), String> {
-    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let mut paths = Vec::new();
-    for index in 0..4_u8 {
-        let path = directory.path().join(format!("frame-{index}.png"));
-        let width = if index == 3 { 64 } else { 32 };
-        let samples = (0..16_usize)
-            .flat_map(|_| {
-                (0..width).map(move |x| [f32::from(u8::from(index == 3 && x % 4 < 2)); 3])
-            })
-            .collect::<Vec<_>>()
-            .into_flattened();
-        export(
-            &path,
-            &RgbImage::new(width, 16, samples)?,
-            BitDepth::Sixteen,
-            95,
-            &[],
-        )?;
-        paths.push(path);
-    }
-    for slab_overlap in [0, 1] {
-        let settings = JobSettings {
-            method: Method::DepthMap,
-            device: DevicePreference::Cpu,
-            slab_size: 2,
-            slab_overlap,
-            ..JobSettings::default()
-        };
-        let execute = |inspect_source| {
-            run(
-                JobConfig::new(&paths, None, settings)?,
-                &Options {
-                    inspect_source,
-                    ..Options::default()
-                },
-                |_| {},
-            )
-            .map_err(|error| error.to_string())
-        };
-        let reference = execute(false)?;
-        let stack = execute(true)?;
-        let sample = stack
-            .source_at([16, 8])
-            .ok_or("Slabbed Depth map is missing source inspection.")?;
-        require(
-            sample.frame == 3
-                && sample.position.map(f32::to_bits) == [32.5_f32.to_bits(), 8.0_f32.to_bits()]
-                && sample.weight.is_none()
-                && reference.image().samples() == stack.image().samples(),
-            "Slabbed Depth map returned the wrong source or changed the finished pixel.",
-        )?;
-    }
-    Ok(())
-}
-
-/// Extremely bright signed inputs can overflow a focus score while RGB stays finite.
-///
-/// # Errors
-///
-/// Returns a fixture, computation or source attribution error.
-#[test]
-fn slabbed_depth_map_tracks_raw_scores_for_extended_rgb() -> Result<(), String> {
-    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let mut paths = Vec::new();
-    for phase in 0..3_usize {
-        let path = directory.path().join(format!("frame-{phase}.exr"));
-        let raster = (0..16_usize)
-            .flat_map(|_| {
-                (0..32_usize).map(|x| {
-                    [if x % 2 == phase % 2 {
-                        1.0e38_f32
-                    } else {
-                        -1.0e38
-                    }; 3]
-                })
-            })
-            .collect::<Vec<_>>()
-            .into_flattened();
-        export(
-            &path,
-            &RgbImage::new(32, 16, raster)?,
-            BitDepth::Sixteen,
-            95,
-            &[],
-        )?;
-        paths.push(path);
-    }
-    let settings = JobSettings {
-        method: Method::DepthMap,
-        device: DevicePreference::Cpu,
-        slab_size: 2,
-        slab_overlap: 1,
-        ..JobSettings::default()
-    };
-    let execute = |inspect_source| {
-        run(
-            JobConfig::new(&paths, None, settings)?,
-            &Options {
-                inspect_source,
-                ..Options::default()
-            },
-            |_| {},
-        )
-        .map_err(|error| error.to_string())
-    };
-    let reference = execute(false)?;
-    let inspected = execute(true)?;
-    let source = inspected
-        .source_at([16, 8])
-        .ok_or("Missing extended RGB source.")?;
-    require(
-        source.frame == 0
-            && inspected
-                .image()
-                .samples()
-                .iter()
-                .map(|value| value.to_bits())
-                .eq(reference
-                    .image()
-                    .samples()
-                    .iter()
-                    .map(|value| value.to_bits())),
-        "Inspect source must follow the same Depth map tie and keep finite RGB intact.",
-    )
-}
-
-/// A completed weighted stack preserves identity, publishes and then logs.
+/// A completed stack preserves identity, publishes and then logs.
 ///
 /// # Errors
 ///
@@ -516,7 +366,7 @@ fn identity_crop_applies_only_to_aligned_jobs() -> Result<(), String> {
                 alignment,
                 auto_crop: true,
                 device: DevicePreference::Cpu,
-                method: Method::WeightedAverage,
+                method: Method::Parfait,
                 ..JobSettings::default()
             },
         )?;
@@ -673,7 +523,7 @@ fn repeated_registration_keeps_unwarped_cpu_export() -> Result<(), String> {
             auto_crop: false,
             bit_depth: BitDepth::Sixteen,
             device: DevicePreference::Cpu,
-            method: Method::WeightedAverage,
+            method: Method::Parfait,
             ..JobSettings::default()
         };
         let config = JobConfig::new(&inputs, Some(output.to_owned()), settings)?;
@@ -731,9 +581,8 @@ fn repeated_registration_keeps_unwarped_cpu_export() -> Result<(), String> {
 #[test]
 fn interrupted_execution_retains_an_existing_export() -> Result<(), String> {
     for (method, alignment) in [
-        (Method::WeightedAverage, AlignmentMode::Off),
-        (Method::WeightedAverage, AlignmentMode::Similarity),
-        (Method::Hybrid, AlignmentMode::Similarity),
+        (Method::Parfait, AlignmentMode::Off),
+        (Method::Parfait, AlignmentMode::Similarity),
         (Method::ExposureFusion, AlignmentMode::Euclidean),
     ] {
         verify_interrupted_execution(method, alignment)?;
@@ -820,7 +669,7 @@ fn sources(directory: &Path) -> Result<[PathBuf; 2], String> {
     Ok(inputs)
 }
 
-/// Select forced CPU weighted processing with lossless integer export.
+/// Select forced CPU Parfait processing with lossless integer export.
 ///
 /// # Errors
 ///
@@ -832,7 +681,7 @@ fn request(inputs: &[PathBuf], output: &Path) -> Result<JobConfig, String> {
         JobSettings {
             bit_depth: BitDepth::Sixteen,
             device: DevicePreference::Cpu,
-            method: Method::WeightedAverage,
+            method: Method::Parfait,
             ..JobSettings::default()
         },
     )
@@ -971,7 +820,7 @@ fn memory_result_appends_complete_geometry_to_an_existing_observer() -> Result<(
         None,
         JobSettings {
             device: DevicePreference::Cpu,
-            method: Method::WeightedAverage,
+            method: Method::Parfait,
             quality_report: true,
             ..JobSettings::default()
         },

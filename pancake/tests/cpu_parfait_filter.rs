@@ -1,4 +1,4 @@
-//! Check the float32 products and tap order against the original aggregation.
+//! Compare the Parfait filters with an ordered float32 host reference.
 
 /// Native fixture sharing the production modules without exporting their internals.
 #[path = "."]
@@ -16,7 +16,7 @@ mod parity {
     #[path = "../src/fusion/tensor.rs"]
     mod tensor;
 
-    use convolution::{aggregate, gaussian_coefficients, reflect};
+    use convolution::{gaussian_coefficients, reflect};
     use filter::{context_coefficients, direct, launch};
     use pancake as _;
     use tensor::{elementwise, empty, read_image, upload, upload_owned};
@@ -56,7 +56,7 @@ mod parity {
     /// # Errors
     /// Returns a validation, device or bit-exact comparison error.
     #[test]
-    fn gaussian_passes_match_legacy_aggregation() -> Result<(), String> {
+    fn gaussian_passes_match_ordered_host_aggregation() -> Result<(), String> {
         let client = cubecl::Device::Cpu(cubecl::cpu::CpuDevice).client();
         for ([width, height], local, context) in [
             ([263_usize, 69_usize], 3_u16, 161_u16),
@@ -89,7 +89,7 @@ mod parity {
         Ok(())
     }
 
-    /// Compare the direct pass and, for context, the shared tile with the old pass.
+    /// Compare the direct pass and the shared tile with an independent reference.
     /// # Errors
     /// Returns an error when an output fails or rounds to a different sample.
     fn compare_passes(
@@ -101,42 +101,25 @@ mod parity {
     ) -> Result<(), String> {
         let area = samples.len();
         let radius = coefficients.len() / 2;
-        let coefficients = upload(client, coefficients);
-        let input = upload(client, samples);
+        let device_coefficients = upload(client, coefficients);
+        let input = upload_owned(client, samples.to_vec());
         for horizontal in [true, false] {
             let cube_input = contextual && horizontal;
-            let baseline_input = if cube_input {
-                let cubes = samples
-                    .iter()
-                    .map(|&value| value * value * value)
-                    .collect::<Vec<_>>();
-                upload_owned(client, cubes)
-            } else {
-                input.clone()
-            };
-            let expected = empty(client, area);
+            let expected = reference_pass(
+                [width, height],
+                samples,
+                coefficients,
+                horizontal,
+                contextual,
+            )?;
             let actual = empty(client, area);
             let (groups, dim) = elementwise(client, area);
-            aggregate::launch(
-                client,
-                groups.clone(),
-                dim,
-                baseline_input.into_arg(),
-                coefficients.clone().into_arg(),
-                expected.clone().into_arg(),
-                width,
-                height,
-                radius,
-                u32::from(horizontal),
-                0,
-                0,
-            );
             direct::launch(
                 client,
                 groups,
                 dim,
                 input.clone().into_arg(),
-                coefficients.clone().into_arg(),
+                device_coefficients.clone().into_arg(),
                 actual.clone().into_arg(),
                 width,
                 height,
@@ -144,7 +127,6 @@ mod parity {
                 horizontal,
                 cube_input,
             );
-            let expected = cubecl::future::block_on(read_image(client, expected, area))?;
             let direct = cubecl::future::block_on(read_image(client, actual, area))?;
             compare_bits(&expected, &direct, [width, height], radius, horizontal)?;
             if contextual {
@@ -153,7 +135,7 @@ mod parity {
                     client,
                     [width, height],
                     &input,
-                    &coefficients,
+                    &device_coefficients,
                     &tiled,
                     radius,
                     horizontal,
@@ -163,6 +145,64 @@ mod parity {
             }
         }
         Ok(())
+    }
+
+    /// Apply one Gaussian pass, rounding every product before adding it.
+    /// # Errors
+    /// Returns invalid fixture dimensions or an out-of-bounds reference tap.
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "The reference must round the product separately from the addition"
+    )]
+    fn reference_pass(
+        [width, height]: [usize; 2],
+        input: &[f32],
+        coefficients: &[f32],
+        horizontal: bool,
+        contextual: bool,
+    ) -> Result<Vec<f32>, String> {
+        if width == 0 || height == 0 || width.checked_mul(height) != Some(input.len()) {
+            return Err("Invalid reference raster dimensions.".to_owned());
+        }
+        let radius = coefficients.len() / 2;
+        let mut output = Vec::with_capacity(input.len());
+        for (y, row) in input.chunks_exact(width).enumerate() {
+            for x in 0..row.len() {
+                let mut sum = 0.0_f32;
+                for (tap, &coefficient) in coefficients.iter().enumerate() {
+                    let (column, row) = if horizontal {
+                        (reflected(x, tap, radius, width), y)
+                    } else {
+                        (x, reflected(y, tap, radius, height))
+                    };
+                    let index = row.saturating_mul(width).saturating_add(column);
+                    let sample = *input
+                        .get(index)
+                        .ok_or("Reference tap outside the raster.")?;
+                    let value = if contextual && horizontal {
+                        sample * sample * sample
+                    } else {
+                        sample
+                    };
+                    sum += value * coefficient;
+                }
+                output.push(sum);
+            }
+        }
+        Ok(output)
+    }
+
+    /// Fold a tap's distance from the first sample across both endpoints.
+    fn reflected(site: usize, tap: usize, radius: usize, length: usize) -> usize {
+        let period = length.saturating_sub(1).saturating_mul(2);
+        let Some(folded) = site
+            .saturating_add(tap)
+            .abs_diff(radius)
+            .checked_rem(period)
+        else {
+            return 0;
+        };
+        folded.min(period.saturating_sub(folded))
     }
 
     /// Locate the first difference in float32 representation, including signed zero.

@@ -1961,7 +1961,6 @@ export component Workspace inherits Window {
     in-out property <bool> crop-enabled: SharedUi.default-auto-crop;
     in-out property <string> kernel-size: SharedUi.default-kernel-size;
     in-out property <string> pyramid-levels: SharedUi.default-pyramid-levels;
-    in-out property <string> scale-factor: SharedUi.default-scale-factor;
     in-out property <bool> slab-enabled: false;
     in-out property <string> slab-size: SharedUi.default-slab-size;
     in-out property <string> slab-overlap: SharedUi.default-slab-overlap;
@@ -3040,11 +3039,6 @@ export component Workspace inherits Window {
                                     label: SharedUi.label-pyramid-levels;
                                     identifier: "pyramid-levels";
                                     value <=> root.pyramid-levels;
-                                }
-                                if root.advanced-visible && SharedUi.scale-factor-methods[root.method-index]: Parameter {
-                                    label: SharedUi.label-scale-factor;
-                                    identifier: "scale-factor";
-                                    value <=> root.scale-factor;
                                 }
                                 if root.advanced-visible && SharedUi.slab-size-methods[root.method-index]: VerticalLayout {
                                     spacing: 6px;

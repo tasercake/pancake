@@ -54,8 +54,8 @@ struct InspectedPixel {
     frame: usize,
     /// Pixel-center position in that original.
     position: [f32; 2],
-    /// Normalized weight for Parfait, or an exact frame for Depth map.
-    weight: Option<f32>,
+    /// Normalized Parfait blend weight.
+    weight: f32,
     /// Registration from the stack canvas into the original raster.
     transform: [[f32; 3]; 2],
 }

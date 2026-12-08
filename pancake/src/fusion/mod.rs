@@ -1,16 +1,18 @@
-//! Bounded focus fusion and RGB resampling on interchangeable `CubeCL` devices.
+//! Bounded focus stacking, exposure fusion, and RGB resampling on `CubeCL` devices.
 
-/// Shared multiscale focus and exposure methods.
-pub mod advanced;
+/// Multiscale fusion for exposure brackets.
+pub mod exposure;
 
 mod buffers;
 mod focus;
+mod plan;
 pub(crate) mod preview;
 mod resize;
 mod tensor;
 
 pub use focus::sharpness_async;
-pub use focus::{FocusAccumulator, FocusMethod, sharpness};
+pub use focus::{ParfaitAccumulator, sharpness};
+pub use plan::{AutomaticParameters, automatic_parameters, slab_ranges};
 pub use resize::resize;
 pub use resize::resize_async;
 
@@ -19,11 +21,11 @@ pub use resize::resize_async;
 pub(crate) enum FocusTracking {
     /// Run only the image computation.
     Off,
-    /// Retain the ordinary source map for a direct stack or a Depth map slab.
+    /// Retain the source map for a direct stack.
     Source,
     /// Record Parfait's unquantized winners and weights for shared originals.
     SlabSources,
-    /// Read the focus score or blend weight of each incoming rendered slab.
+    /// Read the blend weight of each incoming rendered slab.
     SlabMerge,
 }
 

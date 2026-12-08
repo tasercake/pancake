@@ -13,8 +13,7 @@ use pancake::registration::Affine;
 use pancake::retouch::delivery::{self, Artifact};
 use pancake::retouch::{
     CaptureCatalog, DONOR_RESIDENT_LIMIT, Document, Editor, Encoding, Input, MAX_PROJECT_BYTES,
-    OriginalCapture, RasterBacking, Update, fingerprint, rebuild_method, resize_original,
-    stack_brush_frames,
+    OriginalCapture, RasterBacking, Update, fingerprint, resize_original, stack_brush_frames,
 };
 use serde::Deserialize;
 use wasm_bindgen::{JsCast as _, prelude::*};
@@ -493,7 +492,7 @@ impl BrowserRetouch {
         cancel: Function,
     ) -> Result<(), JsValue> {
         let method = if method.is_empty() {
-            rebuild_method(self.settings.method)
+            self.settings.method
         } else {
             method.parse().map_err(js_error)?
         };
