@@ -12,7 +12,11 @@ use super::{Project, Recipe, decode, encode};
 /// Keep tab and queue sizes bounded independently of image resolution.
 const MAX_TABS: usize = 64;
 /// Distinguish the session file from a standalone project.
-const BATCH_FORMAT: &str = "pancake-stack-session/1";
+const BATCH_FORMAT: &str = "pancake-stack-session/2";
+/// Older sessions addressed a job by its project ID.
+const LEGACY_FORMAT: &str = "pancake-stack-session/1";
+/// Bound completed history and closed projects separately from visible tabs.
+const MAX_JOBS: usize = 256;
 
 /// A project open in the current window.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -44,12 +48,27 @@ pub enum Phase {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
+    /// Durable submission identity, independent of tab order.
+    #[serde(default)]
+    pub id: u32,
     /// Project that receives the rendered result.
     pub project: u32,
     /// Exact settings and included source order at submission.
     pub recipe: Recipe,
     /// Waiting, running, completed, or actionable failure.
     pub phase: Phase,
+    /// Exact immutable variant produced by this submission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<usize>,
+    /// Confirmed rendered file for headless submissions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<PathBuf>,
+    /// The previous process stopped before completing this job.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
+    /// The failure needs a replacement original or permission to read it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_relink: bool,
 }
 
 /// Project tabs and queue state shared by the desktop, browser, and CLI.
@@ -60,8 +79,14 @@ pub struct Batch {
     format: String,
     /// Monotone identity allocated independently of visual order.
     next: u32,
+    /// Monotone submission identity independent of new project allocation.
+    #[serde(default)]
+    next_job: u32,
     /// Open documents in visible tab order.
     tabs: Vec<Tab>,
+    /// Projects still owned by submissions after their tabs are closed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    detached: Vec<Tab>,
     /// Selected document, if any.
     active: Option<u32>,
     /// Persistent submissions in the order they will be processed.
@@ -73,7 +98,9 @@ impl Default for Batch {
         Self {
             format: BATCH_FORMAT.into(),
             next: 0,
+            next_job: 0,
             tabs: Vec::new(),
+            detached: Vec::new(),
             active: None,
             jobs: Vec::new(),
         }
@@ -127,8 +154,9 @@ impl Batch {
     pub fn tab(&self, id: u32) -> Result<&Tab, String> {
         self.tabs
             .iter()
+            .chain(&self.detached)
             .find(|tab| tab.id == id)
-            .ok_or_else(|| "That project is closed.".into())
+            .ok_or_else(|| "That project is unavailable.".into())
     }
 
     /// Edit the project in an existing tab.
@@ -150,22 +178,39 @@ impl Batch {
     /// # Errors
     /// Returns a stale project identity error.
     pub fn select(&mut self, id: u32) -> Result<(), String> {
-        let _existing = self.tab(id)?;
+        if !self.tabs.iter().any(|tab| tab.id == id) {
+            return Err("That project tab is closed.".into());
+        }
         self.active = Some(id);
         Ok(())
     }
 
-    /// Close a project after the caller has resolved its unsaved work.
+    /// Select a visible project or restore its tab from a batch submission.
     /// # Errors
-    /// Returns an active job or stale project error.
+    /// Returns a missing project or a full tab strip.
+    pub fn reopen(&mut self, id: u32) -> Result<(), String> {
+        if let Some(index) = self.detached.iter().position(|tab| tab.id == id) {
+            if self.tabs.len() >= MAX_TABS {
+                return Err("Close a project before opening more tabs.".into());
+            }
+            self.tabs.push(self.detached.remove(index));
+        }
+        self.select(id)
+    }
+
+    /// Close a tab after the caller resolves its unsaved work.
+    /// # Errors
+    /// Returns a stale project error.
     pub fn close(&mut self, id: u32) -> Result<(), String> {
         let index = self
             .tabs
             .iter()
             .position(|tab| tab.id == id)
             .ok_or("That project is closed.")?;
-        self.remove_job(id)?;
-        let _closed = self.tabs.remove(index);
+        let closed = self.tabs.remove(index);
+        if self.jobs.iter().any(|entry| entry.project == id) {
+            self.detached.push(closed);
+        }
         if self.active == Some(id) {
             self.active = self
                 .tabs
@@ -176,80 +221,135 @@ impl Batch {
         Ok(())
     }
 
-    /// Submit the current bracket. Resubmission moves a finished job to the back.
+    /// Submit the current bracket as a new durable operation.
     /// # Errors
-    /// Returns a busy project or unusable recipe.
-    pub fn enqueue(&mut self, id: u32) -> Result<(), String> {
-        let recipe = self.tab(id)?.document.recipe.clone();
+    /// Returns a busy project, unusable recipe, or full batch.
+    pub fn enqueue(&mut self, project: u32) -> Result<u32, String> {
+        let recipe = self.tab(project)?.document.recipe.clone();
         recipe.validate_stack()?;
-        if self
-            .jobs
-            .iter()
-            .any(|job| job.project == id && matches!(job.phase, Phase::Waiting | Phase::Running))
-        {
-            return Err("This project is already in the queue.".into());
+        if self.pending(project) {
+            return Err("This project already has a stack waiting or running.".into());
         }
-        self.remove_job(id)?;
+        if self.jobs.len() >= MAX_JOBS {
+            return Err("Remove older batch entries before adding more stacks.".into());
+        }
+        let id = self
+            .next_job
+            .checked_add(1)
+            .ok_or("Batch job identities are exhausted.")?;
+        self.next_job = id;
         self.jobs.push(Entry {
-            project: id,
+            id,
+            project,
             recipe,
             phase: Phase::Waiting,
+            result: None,
+            output: None,
+            interrupted: false,
+            needs_relink: false,
         });
-        Ok(())
+        Ok(id)
+    }
+
+    /// Whether the project already has an unfinished submission ready to run.
+    #[must_use]
+    pub fn pending(&self, project: u32) -> bool {
+        self.jobs.iter().any(|entry| {
+            entry.project == project && matches!(entry.phase, Phase::Waiting | Phase::Running)
+        })
+    }
+
+    /// Look up the immutable submission record independently of its project tab.
+    /// # Errors
+    /// Returns a missing batch job.
+    pub fn job(&self, id: u32) -> Result<&Entry, String> {
+        self.jobs
+            .iter()
+            .find(|entry| entry.id == id)
+            .ok_or_else(|| "This batch job was removed.".into())
     }
 
     /// Requeue one failed submission using its exact frozen recipe.
     /// # Errors
-    /// Returns a job that no longer exists or cannot be retried.
+    /// Returns a missing job or a busy project.
     pub fn retry(&mut self, id: u32) -> Result<(), String> {
         let index = self
             .jobs
             .iter()
-            .position(|entry| entry.project == id && matches!(entry.phase, Phase::Failed(_)))
+            .position(|entry| entry.id == id && matches!(entry.phase, Phase::Failed(_)))
             .ok_or("Choose a failed stack to retry.")?;
+        if self.pending(self.job(id)?.project) {
+            return Err("This project already has a stack waiting or running.".into());
+        }
         let mut job = self.jobs.remove(index);
         job.phase = Phase::Waiting;
         self.jobs.push(job);
         Ok(())
     }
 
-    /// Repair paths in a waiting or failed entry after an explicit original relink.
+    /// Repair the links of one frozen, waiting or failed submission.
     /// # Errors
-    /// Returns busy work or a recipe containing duplicate replacement paths.
-    pub fn relink(
+    /// Returns an invalid replacement, stale submission, or active job.
+    pub fn relink_job(
         &mut self,
         id: u32,
         replacements: &BTreeMap<PathBuf, PathBuf>,
     ) -> Result<(), String> {
-        let Some(entry) = self.jobs.iter_mut().find(|entry| entry.project == id) else {
-            return Ok(());
-        };
-        if entry.phase == Phase::Running {
-            return Err("Stop the stack before changing its original links.".into());
+        let job = self
+            .jobs
+            .iter_mut()
+            .find(|job| job.id == id)
+            .ok_or("This batch job was removed.")?;
+        if !matches!(job.phase, Phase::Waiting | Phase::Failed(_)) {
+            return Err("Choose a waiting or failed stack to relink.".into());
         }
-        let mut recipe = entry.recipe.clone();
+        let mut recipe = job.recipe.clone();
         for frame in &mut recipe.frames {
             if let Some(path) = replacements.get(&frame.path) {
                 frame.path.clone_from(path);
             }
         }
         recipe.validate_stack()?;
-        entry.recipe = recipe;
+        job.recipe = recipe;
+        job.needs_relink = false;
         Ok(())
     }
 
-    /// Clear one submission without removing its project or finished renders.
+    /// Repair paths in all waiting or failed submissions of the project.
     /// # Errors
-    /// Returns an active job that must first be stopped.
-    pub fn remove_job(&mut self, id: u32) -> Result<(), String> {
-        if self
+    /// Returns invalid linked originals.
+    pub fn relink(
+        &mut self,
+        project: u32,
+        replacements: &BTreeMap<PathBuf, PathBuf>,
+    ) -> Result<(), String> {
+        let ids = self
             .jobs
             .iter()
-            .any(|entry| entry.project == id && entry.phase == Phase::Running)
-        {
-            return Err("Stop the running stack before removing it from the queue.".into());
+            .filter(|job| {
+                job.project == project && matches!(job.phase, Phase::Waiting | Phase::Failed(_))
+            })
+            .map(|job| job.id)
+            .collect::<Vec<_>>();
+        for id in ids {
+            self.relink_job(id, replacements)?;
         }
-        self.jobs.retain(|entry| entry.project != id);
+        Ok(())
+    }
+
+    /// Clear one submission and release a closed project after its last job is removed.
+    /// # Errors
+    /// Returns a missing or currently running submission.
+    pub fn remove_job(&mut self, id: u32) -> Result<(), String> {
+        let job = self.job(id)?;
+        if job.phase == Phase::Running {
+            return Err("Wait for the running stack to finish before removing it.".into());
+        }
+        let project = job.project;
+        self.jobs.retain(|entry| entry.id != id);
+        if !self.jobs.iter().any(|job| job.project == project) {
+            self.detached.retain(|tab| tab.id != project);
+        }
         Ok(())
     }
 
@@ -266,6 +366,8 @@ impl Batch {
             .find(|entry| entry.phase == Phase::Waiting)
             .map(|entry| {
                 entry.phase = Phase::Running;
+                entry.interrupted = false;
+                entry.needs_relink = false;
                 entry.clone()
             }))
     }
@@ -282,9 +384,47 @@ impl Batch {
         let entry = self
             .jobs
             .iter_mut()
-            .find(|entry| entry.project == id && entry.phase == Phase::Running)
+            .find(|entry| entry.id == id && entry.phase == Phase::Running)
             .ok_or("The queue no longer owns the running stack.")?;
+        entry.interrupted = phase == Phase::Waiting;
         entry.phase = phase;
+        Ok(())
+    }
+
+    /// Settle a failed stack and provide the right recovery action.
+    /// # Errors
+    /// Returns a job the worker no longer owns.
+    pub fn fail(&mut self, id: u32, message: String, needs_relink: bool) -> Result<(), String> {
+        self.finish(id, Phase::Failed(message))?;
+        self.jobs
+            .iter_mut()
+            .find(|entry| entry.id == id)
+            .ok_or("This batch job was removed.")?
+            .needs_relink = needs_relink;
+        Ok(())
+    }
+
+    /// Link a successful job to the exact retained variant and optional delivery.
+    /// # Errors
+    /// Returns missing result metadata or an unowned job.
+    pub fn complete(
+        &mut self,
+        id: u32,
+        result: usize,
+        output: Option<PathBuf>,
+    ) -> Result<(), String> {
+        let project = self.job(id)?.project;
+        if self.tab(project)?.document.variants.get(result).is_none() {
+            return Err("The completed batch result is missing.".into());
+        }
+        self.finish(id, Phase::Complete)?;
+        let job = self
+            .jobs
+            .iter_mut()
+            .find(|entry| entry.id == id)
+            .ok_or("This batch job was removed.")?;
+        job.result = Some(result);
+        job.output = output;
         Ok(())
     }
 
@@ -301,10 +441,14 @@ impl Batch {
     /// Returns invalid, unsupported or oversized session data.
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let mut session: Self = decode(bytes)?;
+        if session.format == LEGACY_FORMAT {
+            session.migrate();
+        }
         session.validate()?;
         for entry in &mut session.jobs {
             if entry.phase == Phase::Running {
                 entry.phase = Phase::Waiting;
+                entry.interrupted = true;
             }
         }
         Ok(session)
@@ -316,8 +460,34 @@ impl Batch {
     fn tab_mut(&mut self, id: u32) -> Result<&mut Tab, String> {
         self.tabs
             .iter_mut()
+            .chain(&mut self.detached)
             .find(|tab| tab.id == id)
-            .ok_or_else(|| "That project is closed.".into())
+            .ok_or_else(|| "That project is unavailable.".into())
+    }
+
+    /// Preserve the old numerical IDs and infer results only when the recipe is unambiguous.
+    fn migrate(&mut self) {
+        self.format = BATCH_FORMAT.into();
+        self.next_job = self.next;
+        for entry in &mut self.jobs {
+            entry.id = entry.project;
+            if entry.phase != Phase::Complete {
+                continue;
+            }
+            if let Some(tab) = self.tabs.iter().find(|tab| tab.id == entry.project) {
+                let mut matching =
+                    tab.document
+                        .variants
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, variant)| {
+                            variant.recipe == entry.recipe && variant.geometry.is_some()
+                        });
+                if let (Some((index, _)), None) = (matching.next(), matching.next()) {
+                    entry.result = Some(index);
+                }
+            }
+        }
     }
 
     /// Validate persisted references and bound the number of active tickets.
@@ -326,7 +496,8 @@ impl Batch {
     fn validate(&self) -> Result<(), String> {
         if self.format != BATCH_FORMAT
             || self.tabs.len() > MAX_TABS
-            || self.jobs.len() > self.tabs.len()
+            || self.jobs.len() > MAX_JOBS
+            || self.detached.len() > self.jobs.len()
         {
             return Err("Unsupported stack session format or too many entries.".into());
         }
@@ -343,15 +514,35 @@ impl Batch {
         {
             return Err("The selected project is missing.".into());
         }
+        for tab in &self.detached {
+            tab.document.validate()?;
+            if tab.id == 0
+                || tab.id > self.next
+                || !tabs.insert(tab.id)
+                || !self.jobs.iter().any(|job| job.project == tab.id)
+            {
+                return Err("The session contains an invalid closed project.".into());
+            }
+        }
         let mut jobs = BTreeSet::new();
+        let mut pending = BTreeSet::new();
         let mut running = false;
         for entry in &self.jobs {
             entry.recipe.validate_stack()?;
-            if !tabs.contains(&entry.project)
-                || !jobs.insert(entry.project)
+            let tab = self.tab(entry.project)?;
+            if entry.id == 0
+                || entry.id > self.next_job
+                || !jobs.insert(entry.id)
+                || (matches!(entry.phase, Phase::Running | Phase::Waiting)
+                    && !pending.insert(entry.project))
                 || (entry.phase == Phase::Running && std::mem::replace(&mut running, true))
+                || (entry.result.is_some() && entry.phase != Phase::Complete)
+                || entry
+                    .result
+                    .is_some_and(|index| tab.document.variants.get(index).is_none())
+                || (entry.output.is_some() && entry.result.is_none())
             {
-                return Err("The session contains an invalid queue entry.".into());
+                return Err("The session contains an invalid batch job.".into());
             }
         }
         Ok(())

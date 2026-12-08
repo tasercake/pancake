@@ -119,6 +119,9 @@ enum Event {
     BracketFiles {
         /// Supported originals and their paths relative to the selected root.
         sources: Vec<Source>,
+        /// Leaf folders which the picker could enumerate even if empty.
+        #[serde(default)]
+        leaves: Vec<PathBuf>,
     },
     /// The photographer selected a folder to relink saved originals.
     RelinkFiles {
@@ -134,6 +137,13 @@ enum Event {
     StackSessionSaved {
         /// Latest host write identity.
         write: u32,
+    },
+    /// Browser storage rejected a session snapshot.
+    StackSessionWriteFailed {
+        /// Rejected host transaction.
+        write: u32,
+        /// Storage or permission error.
+        message: String,
     },
     /// A standalone stack recipe was selected.
     StackProjectFile {
@@ -492,29 +502,16 @@ impl Session {
                 self.import(window, sources, replacing)?;
                 projects::sync(self, window)?;
             }
-            Event::BracketFiles { sources } => {
-                self.finish_picker(window)?;
-                projects::import(self, window, sources)?;
+            event @ (Event::BracketFiles { .. }
+            | Event::RelinkFiles { .. }
+            | Event::StackSession { .. }
+            | Event::StackSessionSaved { .. }
+            | Event::StackSessionWriteFailed { .. }
+            | Event::StackProjectFile { .. }
+            | Event::OpenEditTab { .. }
+            | Event::StackProjectSaved { .. }) => {
+                self.receive_project_event(window, event)?;
             }
-            Event::RelinkFiles { sources } => {
-                self.finish_picker(window)?;
-                projects::relink(self, window, sources)?;
-            }
-            Event::StackSession { state } => projects::restore(self, window, &state)?,
-            Event::StackSessionSaved { write } => projects::acknowledge(self, window, write)?,
-            Event::StackProjectFile { state } => {
-                window.set_property("retouch-busy", false.into())?;
-                projects::open_file(self, window, &state)?;
-            }
-            Event::OpenEditTab { name } => {
-                window.set_property("retouch-busy", false.into())?;
-                let document = projects::open_editor(self, window, &name)?;
-                send(
-                    &self.host,
-                    &json!({ "type": "open-tab-editor", "document": document, "viewport": viewport(window)? }),
-                )?;
-            }
-            Event::StackProjectSaved { message } => text(window, "stack-status", &message)?,
             Event::Recent { folders } => view::names(
                 window,
                 "recent-folders",
@@ -556,7 +553,9 @@ impl Session {
             Event::Error { message } => text(window, "error-message", &message)?,
             Event::Delivery { reply } => self.receive_delivery(window, reply)?,
             Event::Job => {
-                if retouch::receive(self, window, serialized, pixels)? {
+                if projects::receive_batch(self, window, serialized)?
+                    || retouch::receive(self, window, serialized, pixels)?
+                {
                     return Ok(true);
                 }
                 if let Some(previous) = self.jobs.receive(window, &self.host, serialized, pixels)? {
@@ -566,6 +565,41 @@ impl Session {
             }
         }
         Ok(true)
+    }
+
+    /// Accept project file, folder and persistence notifications.
+    /// # Errors
+    /// Returns a storage, source or workspace error.
+    fn receive_project_event(&mut self, window: &ComponentInstance, event: Event) -> UiResult {
+        match event {
+            Event::BracketFiles { sources, leaves } => {
+                self.finish_picker(window)?;
+                projects::import(self, window, sources, leaves)
+            }
+            Event::RelinkFiles { sources } => {
+                self.finish_picker(window)?;
+                projects::relink(self, window, sources)
+            }
+            Event::StackSession { state } => projects::restore(self, window, &state),
+            Event::StackSessionSaved { write } => projects::acknowledge(self, window, write),
+            Event::StackSessionWriteFailed { write, message } => {
+                projects::write_failed(self, window, write, &message)
+            }
+            Event::StackProjectFile { state } => {
+                window.set_property("retouch-busy", false.into())?;
+                projects::open_file(self, window, &state)
+            }
+            Event::OpenEditTab { name } => {
+                window.set_property("retouch-busy", false.into())?;
+                let document = projects::open_editor(self, window, &name)?;
+                send(
+                    &self.host,
+                    &json!({ "type": "open-tab-editor", "document": document, "viewport": viewport(window)? }),
+                )
+            }
+            Event::StackProjectSaved { message } => text(window, "stack-status", &message),
+            _ => Ok(()),
+        }
     }
 
     /// Accept a file drop only once the current view can receive its sources.
@@ -645,6 +679,13 @@ impl Session {
         text(window, "error-message", "Pancake couldn’t start WebGPU.")?;
         text(window, "error-details", message)?;
         window.set_property("error-expanded", false.into())?;
+        if value::<bool>(window, "batch-busy")? {
+            projects::pause_for_error(
+                self,
+                window,
+                "WebGPU is unavailable. Resume Batch when the device is ready.",
+            )?;
+        }
         Ok(())
     }
 
@@ -1241,16 +1282,12 @@ impl Session {
             return Ok(());
         }
         let replacing = matches!(action, Transition::Recent(_));
-        let queued =
-            matches!(action, Transition::CloseProject(_)) && self.projects.active_is_queued();
         let unsaved = self.jobs.undelivered_count();
-        if queued
-            || confirmation(
-                !self.sources.is_empty(),
-                self.retouch.dirty() || unsaved > 0,
-                replacing,
-            )
-        {
+        if confirmation(
+            !self.sources.is_empty(),
+            self.retouch.dirty() || unsaved > 0,
+            replacing,
+        ) {
             self.pending = Some(action);
             self.leave_photos_complete = false;
             self.show_transition_prompt(window, action)
@@ -1280,9 +1317,6 @@ impl Session {
         window.set_property("prompt-has-unsaved", (unsaved > 0).into())?;
         window.set_property("prompt-unsaved-count", i32::try_from(unsaved)?.into())?;
         window.set_property("prompt-dirty-retouch", self.retouch.dirty().into())?;
-        let queued =
-            matches!(action, Transition::CloseProject(_)) && self.projects.active_is_queued();
-        window.set_property("prompt-queued", queued.into())?;
         text(
             window,
             "prompt",

@@ -264,7 +264,7 @@ async function control(action, request) {
     }
 }
 
-async function stack({ id, files, settings, sourceIds }) {
+async function stack({ id, files, settings, sourceIds, background = false }) {
     const request = { id, task: null, cancelled: false, previewInFlight: false, latestPreview: null };
     active = request;
     try {
@@ -276,10 +276,10 @@ async function stack({ id, files, settings, sourceIds }) {
             const snapshot = JSON.parse(serialized);
             request.cancelled = snapshot.state === "Idle" && snapshot.cancel_acknowledged;
             postMessage({ type: "job-state", id, snapshot });
-        }, (info, bytes) => {
+        }, background ? undefined : (info, bytes) => {
             request.latestPreview = { ...JSON.parse(info), bytes };
             sendLatestPreview(request);
-        });
+        }, background);
         const image = await request.task.done;
         // Commit ownership only after the stack fits and its preview is ready.
         try {
@@ -295,6 +295,15 @@ async function stack({ id, files, settings, sourceIds }) {
             const size = geometry.width * geometry.height * 12 + geometry.depthBytes + geometry.inspectionBytes;
             const names = files.map(file => file.name);
             const key = await writeResult(image);
+            if (background) {
+                if (!key) throw new Error("Could not save the full-resolution result. Free browser storage and retry.");
+                postMessage({
+                    type: "result", id, geometry, review, backing: key,
+                    embeddedProfile: image.has_embedded_profile(),
+                });
+                image.free();
+                return;
+            }
             await retouchTail;
             evictResults(size);
             if (!key && retainedBytes + size > Math.max(maxSingleResultBytes, size)) {

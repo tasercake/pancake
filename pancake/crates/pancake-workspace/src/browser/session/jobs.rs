@@ -208,6 +208,7 @@ impl Jobs {
         frozen: Option<JobSettings>,
     ) -> UiResult {
         if self.active.is_some()
+            || value::<bool>(window, "batch-busy")?
             || self.delivery.busy()
             || sources
                 .iter()
@@ -231,11 +232,6 @@ impl Jobs {
         settings.validate()?;
         let contract = contract::load()?;
         let method = contract.method(settings.method)?;
-        let alignment = contract
-            .alignments
-            .iter()
-            .find(|choice| choice.id.parse() == Ok(settings.alignment))
-            .ok_or("Invalid alignment mode.")?;
         if let Some(finished) = self.live.as_ref().and_then(|live| live.finished) {
             let _previous = self.leave_live(window)?;
             self.show_result(window, host, finished)?;
@@ -256,23 +252,7 @@ impl Jobs {
         };
         self.clear_effect(host)?;
         window.set_property("review-open", false.into())?;
-        send(
-            host,
-            &json!({
-                "type": "stack", "id": id, "files": files,
-                "settings": {
-                    "method": method.id, "alignment": alignment.id, "auto_crop": settings.auto_crop,
-                    "max_precision": settings.max_precision,
-                    "kernel_size": settings.kernel_size, "pyramid_levels": settings.pyramid_levels,
-                    "slab_size": settings.slab_size, "slab_overlap": settings.slab_overlap,
-                    "scale_factor": settings.scale_factor, "max_scale_step": settings.max_scale_step,
-                    "max_precision": settings.max_precision, "auto": settings.auto,
-                    "alignment_region": settings.alignment_region,
-                    "alignment_reference": settings.alignment_reference.to_string(),
-                    "check_frames": settings.check_frames, "review_frame": settings.review_frame,
-                },
-            }),
-        )?;
+        Self::dispatch_stack(host, id, &files, settings, false)?;
         self.active = Some(Generation {
             id,
             method: method.id.clone(),
@@ -289,6 +269,41 @@ impl Jobs {
         text(window, "error-message", "")?;
         window.set_property("running", true.into())?;
         Ok(())
+    }
+
+    /// Submit one immutable stack, with live viewer pixels only for foreground work.
+    /// # Errors
+    /// Returns an invalid numerical option or worker dispatch error.
+    pub(super) fn dispatch_stack(
+        host: &Function,
+        id: u32,
+        files: &[u32],
+        settings: JobSettings,
+        background: bool,
+    ) -> UiResult {
+        let contract = contract::load()?;
+        let method = contract.method(settings.method)?;
+        let alignment = contract
+            .alignments
+            .iter()
+            .find(|choice| choice.id.parse() == Ok(settings.alignment))
+            .ok_or("Invalid alignment mode.")?;
+        send(
+            host,
+            &json!({
+                "type": "stack", "id": id, "files": files, "background": background,
+                "settings": {
+                    "method": method.id, "alignment": alignment.id, "auto_crop": settings.auto_crop,
+                    "kernel_size": settings.kernel_size, "pyramid_levels": settings.pyramid_levels,
+                    "slab_size": settings.slab_size, "slab_overlap": settings.slab_overlap,
+                    "scale_factor": settings.scale_factor, "max_scale_step": settings.max_scale_step,
+                    "max_precision": settings.max_precision, "auto": settings.auto,
+                    "alignment_region": settings.alignment_region,
+                    "alignment_reference": settings.alignment_reference.to_string(),
+                    "check_frames": settings.check_frames, "review_frame": settings.review_frame,
+                },
+            }),
+        )
     }
 
     /// Send an engine control without predicting the worker's response.
@@ -741,6 +756,30 @@ impl Jobs {
         self.clear_effect(host)?;
         self.results = results;
         view::live_mode(window, None)?;
+        self.publish_results(window, host)?;
+        if let Some(index) = self.results.len().checked_sub(1) {
+            self.show_result(window, host, index)?;
+        }
+        Ok(())
+    }
+
+    /// Append a durable batch result while retaining the current viewer selection.
+    /// # Errors
+    /// Returns an invalid result-list binding or a browser notification error.
+    pub(super) fn append_stored(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+        result: Retained,
+    ) -> UiResult {
+        self.results.push(result);
+        self.publish_results(window, host)
+    }
+
+    /// Publish exact output choices and receipts without changing the viewer.
+    /// # Errors
+    /// Returns a binding or browser notification error.
+    fn publish_results(&self, window: &ComponentInstance, host: &Function) -> UiResult {
         view::names(
             window,
             "results",
@@ -753,11 +792,7 @@ impl Jobs {
                 .collect(),
         )?;
         self.refresh_delivery_receipts(window)?;
-        self.notify_unsaved(host)?;
-        if let Some(index) = self.results.len().checked_sub(1) {
-            self.show_result(window, host, index)?;
-        }
-        Ok(())
+        self.notify_unsaved(host)
     }
 
     /// Register metadata of a stored image without loading its full-resolution arrays.

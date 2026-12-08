@@ -66,7 +66,7 @@ export function mountFiles(root, receive) {
             : { type: "file-error", message: diagnostic(error) });
     }
 
-    async function importFiles(picked, type = "files") {
+    async function importFiles(picked, type = "files", leaves) {
         if (picked.length > contract.import_limit) throw new Error("The selection has too many files.");
         const candidates = new Map();
         const known = [...records.values()];
@@ -99,7 +99,7 @@ export function mountFiles(root, receive) {
                 }
                 sources.push({ id: matched.id, name: file.name, path });
             }
-            accepted = receive({ type, sources });
+            accepted = receive({ type, sources, leaves });
             return accepted;
         } finally {
             if (!accepted) for (const id of created) records.delete(id);
@@ -141,9 +141,10 @@ export function mountFiles(root, receive) {
     }
 
     async function acceptFolder(handle, mode = "files") {
-        const picked = await filesInFolders([handle], supported);
-        if (!picked.length) throw new Error("The selected folder has no supported images.");
-        if (await importFiles(picked, mode) && mode === "files") await rememberFolder(handle);
+        const leaves = mode === "bracket-files" ? [] : undefined;
+        const picked = await filesInFolders([handle], supported, leaves);
+        if (!picked.length && !leaves) throw new Error("The selected folder has no supported images.");
+        if (await importFiles(picked, mode, leaves) && mode === "files") await rememberFolder(handle);
     }
 
     // Permission needs the Export and continue gesture, before asynchronous delivery.
@@ -339,7 +340,7 @@ export function mountFiles(root, receive) {
             });
             receive({ type: "stack-session-saved", write });
         }).catch(error => {
-            receive({ type: "error", message: "Could not save the stack queue. " + diagnostic(error) });
+            receive({ type: "stack-session-write-failed", write, message: diagnostic(error) });
         });
     }
 

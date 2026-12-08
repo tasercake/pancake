@@ -61,14 +61,44 @@ fn project_import_and_queue_can_resume_in_a_new_process() -> Result<(), Box<dyn 
             "--output-directory",
             "output",
             "--cpu",
+            "--one",
         ],
     )?;
-    let queue = pancake::project::Batch::decode(&std::fs::read(root.path().join("queue.json"))?)?;
+    let journal = root.path().join("queue.json");
+    let queue = pancake::project::Batch::decode(&std::fs::read(&journal)?)?;
+    let phases = queue
+        .jobs()
+        .iter()
+        .map(|job| &job.phase)
+        .collect::<Vec<_>>();
+    if phases
+        != [
+            &pancake::project::Phase::Complete,
+            &pancake::project::Phase::Waiting,
+        ]
+    {
+        return Err("The batch did not stop between jobs.".into());
+    }
+    call(
+        root.path(),
+        &[
+            "project",
+            "queue",
+            "--file",
+            "queue.json",
+            "run",
+            "--output-directory",
+            "output",
+            "--cpu",
+        ],
+    )?;
+    let queue = pancake::project::Batch::decode(&std::fs::read(journal)?)?;
     if queue.jobs().len() != 2
-        || !queue
-            .jobs()
-            .iter()
-            .all(|job| job.phase == pancake::project::Phase::Complete)
+        || !queue.jobs().iter().all(|job| {
+            job.phase == pancake::project::Phase::Complete
+                && job.result.is_some()
+                && job.output.as_deref().is_some_and(Path::is_file)
+        })
         || std::fs::read_dir(root.path().join("output"))?.count() != 2
     {
         return Err("The queue failed to settle both persisted brackets.".into());

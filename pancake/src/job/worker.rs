@@ -22,6 +22,8 @@ struct Work {
     control: JobControl,
     /// This explicit CPU retry bypasses the default GPU runtime overrides.
     cpu_retry: bool,
+    /// Whether the foreground viewer requested partial composite rasters.
+    live_preview: bool,
 }
 
 /// One finished stack or failure, keyed by the job that produced it.
@@ -160,7 +162,14 @@ impl StackWorker {
     ///
     /// Returns unavailable worker, active stack, outstanding result or overflow.
     pub fn start(&mut self, config: JobConfig) -> Result<Generation, String> {
-        self.enqueue(config, false)
+        self.enqueue(config, false, true)
+    }
+
+    /// Start a stack with state updates and a final result, without live preview rasters.
+    /// # Errors
+    /// Returns unavailable worker, active stack, outstanding result or overflow.
+    pub fn start_background(&mut self, config: JobConfig) -> Result<Generation, String> {
+        self.enqueue(config, false, false)
     }
 
     /// Retry on the CPU for one request even when a runtime override was configured.
@@ -170,13 +179,18 @@ impl StackWorker {
         if config.settings().device != DevicePreference::Cpu {
             return Err("A CPU retry requires CPU processing settings.".to_owned());
         }
-        self.enqueue(config, true)
+        self.enqueue(config, true, true)
     }
 
     /// Submit an immutable request with its selected runtime policy.
     /// # Errors
     /// Returns an unavailable worker, active stack, outstanding result or overflow.
-    fn enqueue(&mut self, config: JobConfig, cpu_retry: bool) -> Result<Generation, String> {
+    fn enqueue(
+        &mut self,
+        config: JobConfig,
+        cpu_retry: bool,
+        live_preview: bool,
+    ) -> Result<Generation, String> {
         if let Some(last) = self.snapshot()?
             && !(last.state == JobState::Idle || self.delivered)
         {
@@ -201,6 +215,7 @@ impl StackWorker {
                 config,
                 control: control.clone(),
                 cpu_retry,
+                live_preview,
             })
             .map_err(|error| error.to_string())?;
         self.counter = counter;
@@ -385,7 +400,7 @@ fn serve(
             }
         };
         let callback: &mut dyn FnMut(LivePreview) = &mut publish;
-        let preview = updates.map(|_| callback);
+        let preview = updates.filter(|_| request.live_preview).map(|_| callback);
         let retry_options = request.cpu_retry.then(|| Options {
             runtime: None,
             prepared_wgpu: None,

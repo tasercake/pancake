@@ -77,84 +77,157 @@ test("project tabs put close on each tab and keep the active project when closin
     assert.deepEqual(failures, []);
 });
 
-test("project queue restores two bracket tabs and their full-resolution renders", { timeout: 60_000 }, async (t) => {
-    const picker = `
+test("Batch imports, selects, pauses, resumes and reopens exact renders", { timeout: 90_000 }, async (t) => {
+    const setup = `
         window.showDirectoryPicker = async () => {
             const folder = (name, children) => ({ name, kind: "directory", async *values() { yield* children; } });
-            const bracket = name => folder(name, ["focus-near.png", "focus-far.png"].map(filename => ({
-                name: filename, kind: "file",
-                getFile: async () => new File([await (await fetch("/examples/" + filename)).blob()], filename),
-            })));
-            return folder("Specimens", [bracket("Fern"), bracket("Moss")]);
+            const capture = (name, filename) => ({
+                name: name + "-" + filename, kind: "file",
+                getFile: async () => new File([await (await fetch("/examples/" + filename)).blob()], name + "-" + filename),
+            });
+            const bracket = name => folder(name, ["focus-near.png", "focus-far.png"].map(filename => capture(name, filename)));
+            return folder("Specimens", [
+                bracket("Fern"), bracket("Lichen"), bracket("Moss"),
+                folder("Incomplete", [capture("Incomplete", "focus-near.png")]),
+            ]);
+        };
+        window.batchLaunches = [];
+        window.releaseJob = null;
+        window.waitForBatchLaunch = () => releaseJob ? Promise.resolve() :
+            new Promise(resolve => window.addEventListener("test-batch-launch", resolve, { once: true }));
+        window.Worker = class extends Worker {
+            postMessage(data, ...rest) {
+                if (data.type === "stack" && data.background) {
+                    batchLaunches.push(data.files.map(file => file.name));
+                    window.releaseJob = () => {
+                        window.releaseJob = null;
+                        super.postMessage(data, ...rest);
+                    };
+                    window.dispatchEvent(new Event("test-batch-launch"));
+                } else {
+                    super.postMessage(data, ...rest);
+                }
+            }
         };
     `;
-    const { evaluate, page, tools } = await openBrowser(t, picker, softwareWebGpu);
-    const controls = `
-        window.projectControl = name => document.querySelector('[data-slint-id="' + name + '"]');
-        window.pressProject = async name => {
-            await until(() => projectControl(name) && !projectControl(name).disabled);
-            projectControl(name).click();
-        };
-        window.queueStatuses = () => [...document.querySelectorAll('[data-slint-id^="queue.status."]')]
-            .map(node => node.textContent.trim());
-        window.savedQueue = () => projectControl("queue.save_status")?.textContent.includes("Saved on this device");
+    const { evaluate, page, tools, failures } = await openBrowser(t, setup, softwareWebGpu);
+    const batchControls = controls + `
+        window.selectedProject = () => document.querySelector('[role="tab"][aria-selected="true"]')?.dataset.slintId;
+        window.batchStatus = number => control("batch.status." + number)?.textContent.trim().split(", ").at(-1);
     `;
-    await page("Page.addScriptToEvaluateOnNewDocument", { source: controls });
-    await evaluate(controls);
+    await page("Page.addScriptToEvaluateOnNewDocument", { source: batchControls });
+    await evaluate(batchControls);
     await evaluate(`
         (async () => {
-            await pressProject("file.menu");
-            await pressProject("project.import");
-            await until(() => document.querySelectorAll('[data-slint-id^="project.tab."]').length === 2);
-            await pressProject("queue.open");
-            await pressProject("queue.add_all");
-            await until(() => queueStatuses().length === 2 && savedQueue());
-            await pressProject("project.close.2");
-            await until(() => projectControl("queue.close_warning"));
-            if (projectControl("project.tab.2")?.getAttribute("aria-selected") !== "true") {
-                throw new Error("The warning must belong to the bracket being closed.");
+            window.batchStep = "Importing bracket folders";
+            await activateFile("project.import");
+            await until(() => control("batch.choose.3")?.checked && control("batch.skipped.0"));
+            if (!control("batch.skipped.0").textContent.includes("Incomplete")) throw new Error("Skipped folder was not identified.");
+            if (selectedProject() !== "project.tab.1" || !control("batch.choose.1").checked ||
+                !control("batch.choose.2").checked) throw new Error("Imported projects must start selected in Batch.");
+            window.batchStep = "Choosing two imported brackets";
+            await activate("batch.choose.2");
+            await until(() => control("batch.start")?.getAttribute("aria-label") === "Stack 2 projects");
+            window.batchStep = "Starting Batch";
+            await activate("batch.start");
+            await waitForBatchLaunch();
+            await until(() => batchStatus(1) === "Stacking" && batchStatus(2) === "Waiting");
+            window.batchStep = "Requesting a pause";
+            await activate("batch.pause");
+            await until(() => control("batch.pause")?.getAttribute("aria-label") === "Finishing current…");
+            window.batchStep = "Finishing the first stack";
+            releaseJob();
+            await until(() => control("batch.review.1") && control("batch.resume"));
+            if (batchStatus(2) !== "Waiting" || selectedProject() !== "project.tab.1") {
+                throw new Error("Pause must keep the next bracket waiting and preserve the viewed project.");
             }
-            await pressProject("dialog.cancel");
-            await until(() => queueStatuses().length === 2 &&
-                projectControl("project.tab.1")?.getAttribute("aria-selected") === "true");
+            window.batchStep = "Closing the waiting project’s tab";
+            await activate("project.close.3");
+            await until(() => !control("project.tab.3") && batchStatus(2) === "Waiting");
+            window.batchStep = "Resuming the batch";
+            await activate("batch.resume");
+            await waitForBatchLaunch();
+            await until(() => batchStatus(2) === "Stacking");
+            window.batchStep = "Reviewing the first result";
+            await activate("batch.review.1");
+            await until(() => control("viewer.fit")?.matches(":enabled"));
+            if (selectedProject() !== "project.tab.1") throw new Error("Review took over the wrong tab.");
+            releaseJob();
+            await until(() => control("batch.review.2"));
+            window.batchStep = "Reopening the second result";
+            await activate("batch.review.2");
+            await until(() => selectedProject() === "project.tab.3" && control("viewer.fit")?.matches(":enabled"));
+        })()
+    `).catch(async error => {
+        const report = await evaluate(`({ step: window.batchStep, launched: batchLaunches,
+            elements: [...document.querySelectorAll('[data-slint-id^="batch."], [role="tab"], [data-slint-id="dialog.error"]')]
+                .map(node => [node.dataset.slintId, node.textContent, node.getAttribute("aria-label"), node.disabled]),
+        })`);
+        throw new Error(JSON.stringify(report), { cause: error });
+    });
+    assert.deepEqual(await evaluate("batchLaunches.map(files => [...new Set(files.map(name => name.split('-')[0]))])"),
+        [["Fern"], ["Moss"]]);
+    await evaluate(`
+        (async () => {
+            await activate("batch.choose_open");
+            await until(() => control("batch.choose.2"));
+            await activate("batch.choose.2");
+            await activate("batch.stage");
+            await until(() => control("batch.save_status")?.textContent === "Saved for later");
+            if (releaseJob || batchStatus(3) !== "Waiting") throw new Error("Staging unexpectedly started computation.");
         })()
     `);
-    const reload = async () => {
-        const loaded = tools.event("Page.loadEventFired");
-        const acceptReload = message => {
-            if (message?.method === "Page.javascriptDialogOpening" && message.params.type === "beforeunload") {
-                void page("Page.handleJavaScriptDialog", { accept: true });
+    await reloadBatchPage(page, tools);
+    await evaluate(`
+        (async () => {
+            await activate("batch.open");
+            await until(() => batchStatus(3) === "Waiting");
+            if (releaseJob) throw new Error("Staged work started on its own after reopening.");
+            await activate("batch.review.1");
+            await until(() => selectedProject() === "project.tab.1" && control("viewer.fit")?.matches(":enabled"));
+            await activate("batch.resume");
+            await waitForBatchLaunch();
+            await until(() => batchStatus(3) === "Stacking");
+        })()
+    `);
+    await reloadBatchPage(page, tools);
+    await evaluate(`
+        (async () => {
+            await activate("batch.open");
+            await until(() => batchStatus(3) === "Interrupted");
+            if (!control("batch.detail.3")?.textContent.includes("Starts again")) {
+                throw new Error("Interrupted work needs a recovery explanation.");
             }
-        };
-        tools.listeners.add(acceptReload);
-        try {
-            await page("Page.reload");
-            await loaded;
-        } finally {
-            tools.listeners.delete(acceptReload);
-        }
-        await evaluate('until(() => !id("workspace").inert)');
-    };
-    await reload();
-    assert.deepEqual(await evaluate(`
-        (async () => {
-            await pressProject("queue.open");
-            await until(() => queueStatuses().length === 2);
-            const before = queueStatuses();
-            await pressProject("queue.run");
-            await until(() => queueStatuses().every(status => status === "Ready to review") && savedQueue());
-            return [before, queueStatuses()];
         })()
-    `), [["Waiting", "Waiting"], ["Ready to review", "Ready to review"]]);
-    await reload();
-    assert.equal(await evaluate(`
+    `);
+    await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 780, deviceScaleFactor: 1, mobile: true });
+    const compact = await evaluate(`
         (async () => {
-            await pressProject("project.tab.1");
-            await until(() => Boolean(projectControl("viewer.fit") && !projectControl("viewer.fit").disabled));
-            return document.querySelectorAll('[data-slint-id^="project.tab."]').length;
+            const bounds = name => control(name)?.getBoundingClientRect();
+            await until(() => id("canvas").getBoundingClientRect().width === 390 &&
+                bounds("viewer")?.width <= 390 && bounds("batch.resume"));
+            return [bounds("viewer").bottom, bounds("batch.open").top, bounds("batch.resume").bottom];
         })()
-    `), 2);
+    `);
+    assert.ok(compact[0] <= compact[1] && compact[2] <= 780, JSON.stringify(compact));
+    assert.deepEqual(failures, []);
 });
+
+async function reloadBatchPage(page, tools) {
+    const loaded = tools.event("Page.loadEventFired");
+    const acceptReload = message => {
+        if (message?.method === "Page.javascriptDialogOpening" && message.params.type === "beforeunload") {
+            void page("Page.handleJavaScriptDialog", { accept: true });
+        }
+    };
+    tools.listeners.add(acceptReload);
+    try {
+        await page("Page.reload");
+        await loaded;
+    } finally {
+        tools.listeners.delete(acceptReload);
+    }
+}
 
 class DevTools {
     constructor(browser) {

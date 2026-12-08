@@ -81,8 +81,8 @@ fn queue_recovers_interrupted_work_and_continues_after_failure() -> Result<(), S
     };
     let first = batch.open(example("First"))?;
     let second = batch.open(example("Second"))?;
-    batch.enqueue(first)?;
-    batch.enqueue(second)?;
+    let first_job = batch.enqueue(first)?;
+    let second_job = batch.enqueue(second)?;
     batch.project_mut(first)?.recipe.settings.kernel_size = 17;
     let work = batch.start_next()?.ok_or("missing queued work")?;
     if work.project != first || work.recipe.settings.kernel_size != 3 {
@@ -93,17 +93,103 @@ fn queue_recovers_interrupted_work_and_continues_after_failure() -> Result<(), S
     if resumed.project != first {
         return Err("Restart skipped the interrupted bracket.".into());
     }
-    recovered.finish(first, Phase::Failed("The original was moved.".into()))?;
+    recovered.finish(first_job, Phase::Failed("The original was moved.".into()))?;
     let remaining = recovered
         .start_next()?
         .ok_or("failure blocked the next bracket")?;
     if remaining.project != second {
         return Err("Queue ran the wrong bracket after failure.".into());
     }
-    recovered.finish(second, Phase::Complete)?;
-    recovered.retry(first)?;
+    recovered.finish(second_job, Phase::Complete)?;
+    recovered.retry(first_job)?;
     if recovered.start_next()?.map(|job| job.project) != Some(first) {
         return Err("Retry did not reschedule the failed bracket.".into());
+    }
+    Ok(())
+}
+
+/// Closing a tab preserves the submitted stack and its captured settings on restart.
+/// # Errors
+/// Returns a lost submission or incorrect project selection.
+#[test]
+fn a_submitted_bracket_outlives_its_tab() -> Result<(), String> {
+    let mut batch = Batch::default();
+    let recipe = Recipe::new(
+        ["near.png", "far.png"].map(PathBuf::from),
+        JobSettings::default(),
+    );
+    let project = batch.open(Project::new("Fern", recipe.clone()))?;
+    let job = batch.enqueue(project)?;
+    batch.close(project)?;
+    let mut restored = Batch::decode(&batch.encode()?)?;
+    let running = restored
+        .start_next()?
+        .ok_or("Closing the tab lost its submitted job.")?;
+    if !restored.tabs().is_empty()
+        || running.id != job
+        || running.project != project
+        || running.recipe != recipe
+    {
+        return Err("The background job changed its project or its frozen recipe.".into());
+    }
+    Ok(())
+}
+
+/// Distinguish earlier completed renders from later submissions of the same bracket.
+/// # Errors
+/// Returns a lost, misidentified or unrecoverable submission.
+#[test]
+fn batch_results_and_interruption_follow_job_identity() -> Result<(), String> {
+    let mut batch = Batch::default();
+    let recipe = Recipe::new(
+        ["near.png", "far.png"].map(PathBuf::from),
+        JobSettings::default(),
+    );
+    let project = batch.open(Project::new("Fern", recipe.clone()))?;
+    let first = batch.enqueue(project)?;
+    let _started = batch.start_next()?.ok_or("Missing first batch job.")?;
+    batch
+        .project_mut(project)?
+        .add_variant("First".into(), recipe, None)?;
+    batch.complete(first, 0, Some("fern-first.tif".into()))?;
+    let second = batch.enqueue(project)?;
+    let _started = batch.start_next()?.ok_or("Missing second batch job.")?;
+    batch.close(project)?;
+    let mut restored = Batch::decode(&batch.encode()?)?;
+    if restored.job(first)?.result != Some(0)
+        || restored.job(second)?.phase != Phase::Waiting
+        || !restored.job(second)?.interrupted
+        || first == second
+    {
+        return Err("Restoring a batch changed its result or interrupted job.".into());
+    }
+    restored.reopen(project)?;
+    restored.remove_job(first)?;
+    if restored.active() != Some(project) || restored.job(second)?.project != project {
+        return Err("Removing one job changed another job or its project tab.".into());
+    }
+    Ok(())
+}
+
+/// Migrate existing saved queues while preserving their IDs and pending work.
+/// # Errors
+/// Returns an unreadable legacy manifest or changed job identity.
+#[test]
+fn legacy_batch_manifest_keeps_its_jobs() -> Result<(), String> {
+    let recipe = Recipe::new(
+        ["near.png", "far.png"].map(PathBuf::from),
+        JobSettings::default(),
+    );
+    let manifest = serde_json::json!({
+        "format": "pancake-stack-session/1",
+        "next": 8_u32,
+        "tabs": [{ "id": 8_u32, "document": Project::new("Fern", recipe.clone()), "location": null }],
+        "active": 8_u32,
+        "jobs": [{ "project": 8_u32, "recipe": recipe, "phase": "running" }],
+    });
+    let restored = Batch::decode(manifest.to_string().as_bytes())?;
+    if restored.job(8)?.phase != Phase::Waiting || !restored.job(8)?.interrupted {
+        return Err("Migration lost the saved running job's identity or status.".into());
     }
     Ok(())
 }

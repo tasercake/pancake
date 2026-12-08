@@ -1,7 +1,7 @@
 //! Shared project-tab, queue, and stack recipe presentation.
 
 use pancake::config::{AlignmentReference, JobSettings};
-use pancake::project::{Batch, Phase};
+use pancake::project::Batch;
 use slint::{ModelRc, SharedString, VecModel};
 use slint_interpreter::{ComponentInstance, Struct, Value};
 
@@ -10,10 +10,13 @@ use crate::{
     presentation::{UiResult, settings, text, value},
 };
 
+mod batch;
+pub use batch::BatchView;
+
 /// Draw the selected project and the persistent state of each batch submission.
 /// # Errors
 /// Returns an invalid stored entry or failed Slint binding.
-pub fn show(window: &ComponentInstance, batch: &Batch, running: bool) -> UiResult {
+pub fn show(window: &ComponentInstance, batch: &Batch, inspector: &BatchView) -> UiResult {
     let tabs = batch
         .tabs()
         .iter()
@@ -25,29 +28,6 @@ pub fn show(window: &ComponentInstance, batch: &Batch, running: bool) -> UiResul
                     SharedString::from(tab.document.name.as_str()).into(),
                 ),
                 ("selected", (batch.active() == Some(tab.id)).into()),
-            ]))
-        })
-        .collect::<UiResult<Vec<_>>>()?;
-    let jobs = batch
-        .jobs()
-        .iter()
-        .map(|job| {
-            let tab = batch.tab(job.project)?;
-            let status = match &job.phase {
-                Phase::Waiting => "Waiting",
-                Phase::Running => "Stacking",
-                Phase::Complete => "Ready to review",
-                Phase::Failed(message) => message,
-            };
-            Ok(row([
-                ("id", i32::try_from(job.project)?.into()),
-                (
-                    "title",
-                    SharedString::from(tab.document.name.as_str()).into(),
-                ),
-                ("status", SharedString::from(status).into()),
-                ("retry", matches!(job.phase, Phase::Failed(_)).into()),
-                ("removable", (job.phase != Phase::Running).into()),
             ]))
         })
         .collect::<UiResult<Vec<_>>>()?;
@@ -70,22 +50,14 @@ pub fn show(window: &ComponentInstance, batch: &Batch, running: bool) -> UiResul
         .flat_map(|tab| tab.document.variants.iter())
         .map(|variant| SharedString::from(variant.name.as_str()))
         .collect::<Vec<_>>();
-    let waiting = batch
-        .jobs()
-        .iter()
-        .filter(|job| job.phase == Phase::Waiting)
-        .count();
     window.set_property("project-tabs", ModelRc::new(VecModel::from(tabs)).into())?;
     window.set_property("selected-project-tab", selected.into())?;
-    window.set_property("queue-jobs", ModelRc::new(VecModel::from(jobs)).into())?;
     window.set_property(
         "project-variants",
         ModelRc::new(VecModel::from(variants)).into(),
     )?;
-    window.set_property("queue-waiting", i32::try_from(waiting)?.into())?;
-    window.set_property("queue-running", running.into())?;
     window.set_property("projects-enabled", true.into())?;
-    Ok(())
+    inspector.show(window, batch)
 }
 
 /// Take editable controls from the inspector while retaining advanced parameters
@@ -151,14 +123,6 @@ pub fn restore(window: &ComponentInstance, recipe: JobSettings) -> UiResult {
             format!("{left},{top},{right},{bottom}")
         });
     text(window, "alignment-region", &region)
-}
-
-/// Whether closing this tab would remove an unfinished submission.
-#[must_use]
-pub fn is_queued(batch: &Batch, id: u32) -> bool {
-    batch.jobs().iter().any(|entry| {
-        entry.project == id && matches!(entry.phase, Phase::Waiting | Phase::Failed(_))
-    })
 }
 
 /// Interpret an active project control without dropping its stable identity.

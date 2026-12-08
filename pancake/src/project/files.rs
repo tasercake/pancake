@@ -1,15 +1,29 @@
 //! Native adapters for bounded discovery and atomic recipe publication.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use super::{MAX_DOCUMENT_BYTES, Project, check_length, group_brackets};
+use super::{BracketImport, MAX_DOCUMENT_BYTES, Project, Recipe, check_length, review_brackets};
 
 /// Discover images in each containing folder without following directory links.
 /// # Errors
 /// Returns a filesystem problem or a selection too large to admit.
 pub fn discover_brackets(root: &Path) -> Result<Vec<Project>, String> {
+    let report = discover_bracket_report(root)?;
+    if report.projects.is_empty() {
+        return Err(
+            "Choose a folder containing at least one bracket of two or more photos.".into(),
+        );
+    }
+    Ok(report.projects)
+}
+
+/// Discover an import with explanations for skipped leaf or undersized folders.
+/// # Errors
+/// Returns a filesystem problem or an over-budget folder selection.
+pub fn discover_bracket_report(root: &Path) -> Result<BracketImport, String> {
     #[derive(serde::Deserialize)]
     /// Import policy shared with the graphical workspace.
     struct Sources {
@@ -21,9 +35,11 @@ pub fn discover_brackets(root: &Path) -> Result<Vec<Project>, String> {
     let sources: Sources = serde_json::from_str(include_str!("../../workspace.json"))
         .map_err(|error| error.to_string())?;
     let mut paths = Vec::new();
-    let mut folders = vec![root.to_path_buf()];
+    let mut leaves = Vec::new();
+    let mut folders = vec![root.canonicalize().map_err(|error| message(root, &error))?];
     let mut entries = std::iter::repeat_n((), sources.import_limit);
     while let Some(directory) = folders.pop() {
+        let mut has_children = false;
         for entry in fs::read_dir(&directory).map_err(|error| message(&directory, &error))? {
             entries
                 .next()
@@ -35,6 +51,7 @@ pub fn discover_brackets(root: &Path) -> Result<Vec<Project>, String> {
             let path = entry.path();
             let kind = entry.file_type().map_err(|error| message(&path, &error))?;
             if kind.is_dir() {
+                has_children = true;
                 folders.push(path);
             } else if !kind.is_symlink()
                 && entry
@@ -57,14 +74,37 @@ pub fn discover_brackets(root: &Path) -> Result<Vec<Project>, String> {
                 );
             }
         }
+        if !has_children {
+            leaves.push(directory);
+        }
     }
-    let projects = group_brackets(paths);
-    if projects.is_empty() {
-        return Err(
-            "Choose a folder containing at least one bracket of two or more photos.".into(),
-        );
-    }
-    Ok(projects)
+    Ok(review_brackets(paths, leaves))
+}
+
+/// Match missing included originals by filename in the selected bracket folder.
+/// # Errors
+/// Returns an unavailable or unsuitable replacement file.
+pub fn missing_replacements(
+    recipe: &Recipe,
+    folder: &Path,
+) -> Result<BTreeMap<PathBuf, PathBuf>, String> {
+    recipe
+        .included_paths()
+        .filter(|path| !path.is_file())
+        .map(|path| {
+            let name = path
+                .file_name()
+                .ok_or("A source lacks its original name.")?;
+            let candidate = folder
+                .join(name)
+                .canonicalize()
+                .map_err(|error| format!("{}: {error}", name.to_string_lossy()))?;
+            if !candidate.is_file() {
+                return Err(format!("{} is not an image file.", name.to_string_lossy()));
+            }
+            Ok((path.to_path_buf(), candidate))
+        })
+        .collect()
 }
 
 /// Read a recipe or queue file with an upper bound before deserialization.

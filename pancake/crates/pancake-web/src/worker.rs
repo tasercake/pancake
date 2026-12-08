@@ -87,6 +87,7 @@ impl BrowserStacker {
         settings_json: &str,
         on_progress: Function,
         on_preview: Option<Function>,
+        observe_state: Option<bool>,
     ) -> Result<StackTask, JsValue> {
         let files = files
             .iter()
@@ -98,7 +99,8 @@ impl BrowserStacker {
             .collect::<Result<Vec<_>, _>>()?;
         let settings = WebSettings::parse(settings_json).map_err(js_error)?;
         let generation = Generation::from_counter(1);
-        let control = if on_preview.is_some() {
+        let observe = on_preview.is_some() || observe_state.unwrap_or(false);
+        let control = if observe {
             let notify = on_progress.clone();
             JobControl::observed(
                 generation,
@@ -111,7 +113,7 @@ impl BrowserStacker {
             JobControl::new(generation, files.len())
         }
         .map_err(js_error)?;
-        if on_preview.is_some() {
+        if observe {
             notify_update(&on_progress, control.snapshot().map_err(js_error)?);
         }
         let job_control = control.clone();
@@ -143,7 +145,9 @@ impl BrowserStacker {
                     &job_control,
                     load,
                     |snapshot| {
-                        notify_progress(&on_progress, snapshot);
+                        if !observe {
+                            notify_progress(&on_progress, snapshot);
+                        }
                     },
                 )
                 .await

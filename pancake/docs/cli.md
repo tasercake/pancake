@@ -84,9 +84,15 @@ pancake-cli project queue --file stack-queue.json run --output-directory results
 pancake-cli project queue --file stack-queue.json list
 ```
 
-Successful queue entries deliver a TIFF named for the project and its queue
-ID. If a bracket fails, the others continue. Use `retry ID` or `remove ID` on
-the queue file to act on one entry. Interrupted entries return to waiting.
+Import reports skipped folders on standard error. Pass
+`--output-directory results` to `queue add` to submit and start in one command.
+Use `queue run --one --output-directory results` to process one waiting stack.
+
+Each TIFF is named for the project and its job ID. Use `queue result ID` to
+look up its exact saved path. For moved originals, use `queue relink ID FOLDER`,
+then `queue retry ID` and resume with `queue run`. An interrupted job returns
+to waiting with its interrupted status recorded. `queue remove ID` removes
+the submission from the queue.
 
 ## Render a retouch project
 
