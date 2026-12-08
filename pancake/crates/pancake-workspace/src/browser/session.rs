@@ -256,10 +256,6 @@ impl Session {
         ("import-files", |s, w, _| s.open(w, "open-files", None)),
         ("import-folder", |s, w, _| s.open(w, "open-folder", None)),
         ("import-samples", |s, w, _| s.open(w, "open-samples", None)),
-        ("file-menu", |_, w, _| {
-            w.set_property("file-open", (!value::<bool>(w, "file-open")?).into())?;
-            Ok(())
-        }),
         ("new-request", |s, w, _| {
             s.request_transition(w, Transition::New)
         }),

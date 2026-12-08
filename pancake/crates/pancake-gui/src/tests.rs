@@ -713,6 +713,66 @@ fn toolbar_click_keeps_the_stack_inspector_visible() -> Result<(), Box<dyn Error
     })
 }
 
+/// The desktop File popup dismisses without moving the workspace, and Enter chooses New.
+/// # Errors
+/// Returns a window, input dispatch, command or layout regression.
+#[test]
+fn file_menu_dismisses_and_dispatches_new() -> Result<(), Box<dyn Error>> {
+    run_offscreen_test(|| {
+        exercise_viewer(|workspace, adapter| {
+            let new_requests = Rc::new(Cell::new(0_u8));
+            let observed = Rc::clone(&new_requests);
+            workspace.set_callback("new-request", move |_| {
+                observed.set(observed.get().saturating_add(1));
+                Value::Void
+            })?;
+            let initial = render(adapter)?;
+            let sample = 100 * WIDTH + 230;
+            let before = super::preview::viewport(workspace)?;
+            let file = LogicalPosition::new(30.0, 22.0);
+            let outside = LogicalPosition::new(560.0, 250.0);
+            let window = workspace.window();
+            for (position, opened) in [
+                (file, true),
+                (file, false),
+                (file, true),
+                (outside, false),
+                (file, true),
+            ] {
+                let button = PointerEventButton::Left;
+                let _move =
+                    window.dispatch_event_with_result(WindowEvent::PointerMoved { position })?;
+                let _press = window
+                    .dispatch_event_with_result(WindowEvent::PointerPressed { position, button })?;
+                let _release = window.dispatch_event_with_result(WindowEvent::PointerReleased {
+                    position,
+                    button,
+                })?;
+                slint::platform::update_timers_and_animations();
+                window.request_redraw();
+                let drawn = render(adapter)?;
+                let overlay = drawn.get(sample) != initial.get(sample);
+                let after = super::preview::viewport(workspace)?;
+                if overlay != opened || after != before {
+                    return Err(format!(
+                        "Expected File menu open={opened} after {position:?}, with viewer {before:?}. Got menu overlay={overlay} and viewer {after:?}."
+                    ).into());
+                }
+            }
+            for key in [Key::Escape, Key::Return, Key::Return] {
+                let _press = window
+                    .dispatch_event_with_result(WindowEvent::KeyPressed { text: key.into() })?;
+                let _release = window
+                    .dispatch_event_with_result(WindowEvent::KeyReleased { text: key.into() })?;
+            }
+            if new_requests.get() != 1 {
+                return Err("Escape did not return to File or Enter did not choose New.".into());
+            }
+            Ok(())
+        })
+    })
+}
+
 /// Observe the real fit command without letting button decoration schedule more frames.
 /// # Errors
 /// Returns a window, input, or rendered-image regression.

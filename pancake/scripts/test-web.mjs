@@ -246,18 +246,22 @@ test("Chromium exposes the Slint controls to assistive technology", { timeout: 4
 
 test("Slint keeps the import, stack, and export commands inside a narrow browser", { timeout: 40_000 }, async (t) => {
     const { page, evaluate, failures } = await openBrowser(t);
-    await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 780, deviceScaleFactor: 2, mobile: true });
-    await evaluate(`until(() => id("canvas").getBoundingClientRect().width === 390)`);
+    await page("Emulation.setDeviceMetricsOverride", { width: 350, height: 780, deviceScaleFactor: 2, mobile: true });
+    await evaluate(`until(() => id("canvas").getBoundingClientRect().width === 350)`);
     const commands = await evaluate(`
-        ["import.files", "stack.start", "export.start", "settings.open"].map(id => {
+        ["import.files", "toolbar.import.folder", "stack.start", "export.start", "settings.open"].map(id => {
             const button = document.querySelector('[data-slint-id="' + id + '"]');
             const { x, y, right, bottom } = button.getBoundingClientRect();
             return { id, x, y, right, bottom };
         })
     `);
     for (const { id, x, y, right, bottom } of commands) {
-        assert.ok(x >= 0 && y >= 0 && right <= 390 && bottom <= 780, `${id} is outside the compact workspace`);
+        assert.ok(x >= 0 && y >= 0 && right <= 350 && bottom <= 780, `${id} is outside the compact workspace`);
     }
+    await evaluate(controls);
+    await evaluate('activateFile("recent.open")');
+    await evaluate('until(() => control("recent.empty"))');
+    assert.equal(await evaluate('Boolean(control("workspace.new"))'), false);
     assert.deepEqual(failures, []);
 });
 
@@ -490,9 +494,12 @@ const controls = `
     window.details = name => JSON.parse(control(name)?.dataset.slintDetails || "{}");
     window.names = selector => [...document.querySelectorAll(selector)].map(node => node.getAttribute("aria-label"));
     window.statusIs = value => until(() => control("stack.status")?.textContent === value);
-    window.loadSamples = async () => {
+    window.activateFile = async name => {
         await activate("file.menu");
-        await activate("import.samples");
+        await activate(name);
+    };
+    window.loadSamples = async () => {
+        await activateFile("import.samples");
         await until(() => control("frames.count")?.textContent === "2 frames");
     };
     window.dropFiles = files => {
@@ -708,6 +715,62 @@ async function pressKey(page, key, code, windowsVirtualKeyCode, modifiers = 0) {
     await page("Input.dispatchKeyEvent", { type: "keyDown", ...event });
     await page("Input.dispatchKeyEvent", { type: "keyUp", ...event });
 }
+
+test("File opens an anchored menu that closes with File, an outside click, or Escape", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, failures } = await openFixture(t);
+    const bounds = name => evaluate(`control(${JSON.stringify(name)})?.getBoundingClientRect().toJSON()`);
+    const click = async (x, y) => {
+        for (const type of ["mousePressed", "mouseReleased"]) {
+            await page("Input.dispatchMouseEvent", { type, button: "left", clickCount: 1, x, y });
+        }
+    };
+    const closed = () => evaluate('until(() => control("viewer") && !control("workspace.new"))');
+    await evaluate('until(() => control("viewer")?.getBoundingClientRect().width > 800)');
+    const [file, files, folder, viewer] = await evaluate(`
+        ["file.menu", "import.files", "toolbar.import.folder", "viewer"].map(
+            name => control(name).getBoundingClientRect().toJSON()
+        )
+    `);
+    assert.equal(await evaluate('Boolean(control("workspace.new"))'), false);
+    assert.equal(await evaluate('Boolean(control("retouch.open"))'), false);
+    assert.ok(folder.left >= files.right && Math.abs(folder.top - files.top) < 1,
+        `Open folder must sit next to Open files: ${JSON.stringify({ files, folder })}`);
+    const clickFile = () => click(file.left + file.width / 2, file.top + file.height / 2);
+    const open = async () => {
+        await clickFile();
+        await evaluate('until(() => control("workspace.new"))');
+    };
+
+    await open();
+    const first = await bounds("workspace.new");
+    assert.ok(first.left >= file.left && first.left < file.right);
+    assert.ok(first.top >= file.bottom && first.top - file.bottom < 12);
+    assert.ok(first.bottom <= (await bounds("file.import.files")).top);
+    assert.ok(await evaluate('control("retouch.open") && control("retouch.save").disabled'));
+    assert.equal(await evaluate('Boolean(control("recent.empty"))'), false);
+    const recent = await bounds("recent.open");
+    await page("Input.dispatchMouseEvent", { type: "mouseMoved", x: recent.left + recent.width / 2, y: recent.top + recent.height / 2 });
+    await evaluate('until(() => control("recent.empty")?.disabled)');
+    assert.ok((await bounds("recent.empty")).left >= recent.right);
+    await pressKey(page, "Escape", "Escape", 27);
+    await closed();
+
+    await open();
+    await clickFile();
+    await closed();
+    await open();
+    await click(viewer.left + viewer.width / 2, viewer.top + viewer.height / 2);
+    await closed();
+    assert.deepEqual(await bounds("viewer"), viewer);
+
+    await open();
+    for (let i = 0; i < 4; i++) await pressKey(page, "ArrowDown", "ArrowDown", 40);
+    await pressKey(page, "ArrowRight", "ArrowRight", 39);
+    await evaluate('until(() => control("recent.empty")?.disabled)');
+    await pressKey(page, "Escape", "Escape", 27);
+    await closed();
+    assert.deepEqual(failures, []);
+});
 
 test("Question mark jumps to keyboard shortcuts and Escape restores the previous screen", { timeout: 40_000 }, async (t) => {
     const { evaluate, page, failures } = await openFixture(t);
@@ -1306,7 +1369,7 @@ test("export and continue resumes the original New action after every retained r
             await complete(first);
             const second = await stack();
             await complete(second);
-            await activate("workspace.new");
+            await activateFile("workspace.new");
             await activate("export.before-transition");
             await until(() => control("export.queue")?.textContent === "Result 1 of 2");
             await activate("export.confirm");
@@ -1345,7 +1408,7 @@ test("replacing an earlier file removes its receipt and keeps New waiting for th
             await complete(first);
             const second = await stack();
             await complete(second);
-            await activate("workspace.new");
+            await activateFile("workspace.new");
             await activate("export.before-transition");
             const write = async result => {
                 await activate("export.confirm");
@@ -1402,11 +1465,10 @@ test("export before replacement obtains the exact recent folder before the async
     `);
     assert.deepEqual(await evaluate(`
         (async () => {
-            await activate("file.menu");
-            await activate("import.folder");
+            await activateFile("import.folder");
             await until(() => control("frames.count")?.textContent === "2 frames");
             await complete(await stack());
-            await activate("file.menu");
+            await activateFile("recent.open");
             await activate("recent.folder.0");
             await activate("export.before-transition");
             await until(() => control("export.confirm"));
@@ -1420,7 +1482,7 @@ test("export before replacement obtains the exact recent folder before the async
     assert.deepEqual(failures, []);
 });
 
-test("Retouch opens to a comparison with a tool bar and project controls in the main sidebar", { timeout: 40_000 }, async (t) => {
+test("Retouch opens to a comparison and keeps its project commands in File", { timeout: 40_000 }, async (t) => {
     const { evaluate, failures } = await openFixture(t);
     assert.deepEqual(await evaluate(`
         (async () => {
@@ -1439,7 +1501,7 @@ test("Retouch opens to a comparison with a tool bar and project controls in the 
             await until(() => control("retouch.view")?.getAttribute("aria-valuetext") === "Changes only");
             reply(fixture);
             await until(() => control("retouch.view")?.getAttribute("aria-valuetext") === "Edited image");
-            return [
+            const workspace = [
                 projectBeforeRetouch, Boolean(control("retouch.original")),
                 Boolean(control("retouch.tool.clone")), Boolean(control("retouch.view")),
                 Boolean(control("retouch.save")), Boolean(control("retouch.donor")),
@@ -1447,8 +1509,11 @@ test("Retouch opens to a comparison with a tool bar and project controls in the 
                 Boolean(control("retouch.rebuild")), Boolean(control("retouch.frame_range")),
                 Boolean(control("frames.count")),
             ];
+            await activate("file.menu");
+            await until(() => control("retouch.save"));
+            return [...workspace, !control("retouch.save").disabled, !control("retouch.portable").disabled];
         })()
-    `), [true, true, true, true, true, false, false, false, true, false, false]);
+    `), [false, true, true, true, false, false, false, false, true, false, false, true, true]);
     assert.deepEqual(failures, []);
 });
 
@@ -1546,26 +1611,37 @@ test("Retouch keeps the chosen tool settings in its toolbar on a narrow browser"
     assert.deepEqual(failures, []);
 });
 
-test("opening a workfile from the main sidebar enters Retouch after it is verified", { timeout: 40_000 }, async (t) => {
+test("File opens a verified workfile and relinks the chosen original", { timeout: 40_000 }, async (t) => {
     const { evaluate, failures } = await openFixture(t, `
         const clickInput = HTMLInputElement.prototype.click;
         HTMLInputElement.prototype.click = function () {
-            if (this.accept !== ".pancake") return clickInput.call(this);
-            Object.defineProperty(this, "files", { value: [new File([new Uint8Array([1])], "repair.pancake")] });
+            const name = this.accept === ".pancake" ? "repair.pancake"
+                : this.accept.startsWith("image/") ? "original-b.png" : null;
+            if (name === null) return clickInput.call(this);
+            Object.defineProperty(this, "files", { value: [new File([new Uint8Array([1])], name)] });
             this.dispatchEvent(new Event("change"));
         };
     `);
     assert.deepEqual(await evaluate(`
         (async () => {
-            await activate("retouch.open");
+            await activateFile("retouch.open");
             await until(() => last("retouch-project")?.operation === "open");
             const request = last("retouch-project");
             const stayedInWorkspace = !control("retouch.toolbar");
-            reply({ ...await retouchState(request.document, 0, [0, 1], false), opening: true });
+            const fixture = await retouchState(request.document, 0, [0, 1], false);
+            fixture.state.captures = ["original-a.png", "original-b.png"];
+            reply({ ...fixture, opening: true });
             await until(() => control("retouch.toolbar") && control("retouch.original"));
-            return [request.file.name, stayedInWorkspace, Boolean(control("retouch.save"))];
+            await activate("file.menu");
+            await until(() => control("retouch.save"));
+            const canSave = !control("retouch.save").disabled;
+            await activate("retouch.relink");
+            await activate("retouch.capture.1");
+            await until(() => last("retouch-project")?.operation === "relink");
+            const linked = last("retouch-project");
+            return [request.file.name, stayedInWorkspace, canSave, linked.frame, linked.file.name];
         })()
-    `), ["repair.pancake", true, true]);
+    `), ["repair.pancake", true, true, 1, "original-b.png"]);
     assert.deepEqual(failures, []);
 });
 
@@ -1587,7 +1663,7 @@ test("leaving a workspace saves the exact Retouch project revision before its fu
             await activate("mode.retouch");
             const retouch = await retouchState(generation, 4, [4, 1], true);
             reply(retouch);
-            await activate("workspace.new");
+            await activateFile("workspace.new");
             await activate("export.before-transition");
             await activate("export.confirm");
             await until(() => last("retouch-export")?.artifact?.kind === "project");
@@ -1629,7 +1705,7 @@ test("replacing a confirmed workfile keeps the other Retouch project in the leav
             await activate("mode.retouch");
             reply(await retouchState(first, 4, [4, 1], true));
             reply(await retouchState(second, 5, [5, 1], true));
-            await activate("workspace.new");
+            await activateFile("workspace.new");
             await activate("export.before-transition");
             const write = async (generation, revision) => {
                 await activate("export.confirm");
@@ -1672,7 +1748,7 @@ test("acknowledging an ordinary project download leaves newer edits protected", 
             const standalone = 0xffffffff;
             reply({ ...await retouchState(standalone, 4, [4, 1], true),
                 opening: true, projectName: "Specimen study.pancake" });
-            await activate("retouch.save");
+            await activateFile("retouch.save");
             await until(() => control("export.result")?.textContent === "Specimen study.pancake · Retouch revision 4");
             await activate("export.confirm");
             await until(() => last("retouch-export")?.artifact.kind === "project");
@@ -1699,7 +1775,7 @@ test("a transition waits for explicit acknowledgement of an unconfirmed download
         (async () => {
             await loadSamples();
             await complete(await stack());
-            await activate("workspace.new");
+            await activateFile("workspace.new");
             await activate("export.before-transition");
             await activate("export.confirm");
             await until(() => last("export"));
@@ -1750,8 +1826,7 @@ test("sponsor prompts count retained successes and honor an opt-out across reloa
             await activate("sponsor.notice");
             await activate("sponsor.opt_out");
             await activate("sponsor.later");
-            await until(() => control("workspace.new"));
-            await activate("workspace.new");
+            await activateFile("workspace.new");
             await activate("dialog.discard");
             await until(() => control("frames.count")?.textContent === "0 frames");
         })()
@@ -1780,17 +1855,23 @@ test("a Chromium recent-folder replacement can be cancelled without mutating his
             for (const [index, name] of ["first", "second"].entries()) {
                 window.selectedFolder = await root.getDirectoryHandle(name, { create: true });
                 await selectedFolder.getFileHandle(name + ".png", { create: true });
-                await activate("file.menu");
-                await activate("import.folder");
+                if (index === 0) await activate("toolbar.import.folder");
+                else await activateFile("import.folder");
                 await until(() => control("frames.count")?.textContent === (index === 0 ? "1 frame" : "2 frames"));
             }
-            await activate("file.menu");
+            await activateFile("recent.open");
             await until(() => control("recent.folder.1"));
             await activate("recent.folder.1");
             await activate("dialog.cancel");
-            await activate("file.menu");
+            await activateFile("recent.open");
             await until(() => control("recent.folder.1"));
-            return [...names('[data-slint-id^="recent.folder."]'), control("frames.count").textContent];
+            const folders = names('[data-slint-id^="recent.folder."]');
+            await activate("recent.clear");
+            await until(() => control("frames.count"));
+            const sources = control("frames.count").textContent;
+            await activateFile("recent.open");
+            await until(() => control("recent.empty"));
+            return [...folders, sources];
         })()
     `);
     assert.deepEqual(observed, ["second", "first", "2 frames"]);
