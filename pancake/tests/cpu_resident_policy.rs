@@ -167,7 +167,7 @@ fn observe(root: &Path, inputs: &[PathBuf], slab_size: u32) -> Result<Witness, S
 #[test]
 fn configured_slabs_do_not_hold_the_registration_rgb() -> Result<(), String> {
     let root = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let image = RgbImage::new(
+    let mut image = RgbImage::new(
         WIDTH,
         HEIGHT,
         (0..253_u8)
@@ -176,6 +176,13 @@ fn configured_slabs_do_not_hold_the_registration_rgb() -> Result<(), String> {
             .map(|value| f32::from(value) / 256.0)
             .collect(),
     )?;
+    // Generate the fixture's ICC profile once. Implicit sRGB profiles are
+    // timestamped by the encoder and could differ between the two stacks.
+    image.set_icc_profile(Some(
+        moxcms::ColorProfile::new_srgb()
+            .encode()
+            .map_err(|error| error.to_string())?,
+    ));
     let inputs = [
         root.path().join("first.tif"),
         root.path().join("second.tif"),

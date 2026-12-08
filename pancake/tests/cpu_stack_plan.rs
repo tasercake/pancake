@@ -439,17 +439,20 @@ fn registered_margins_preserve_the_only_covering_source() -> Result<(), String> 
 #[test]
 fn exposure_coverage_budget_preserves_nonblocking_alignment() -> Result<(), String> {
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let reference = textured(63, 49, 0)?;
-    let source = textured(63, 49, 3)?;
+    let reference = textured(448, 352, 0)?;
+    let source = textured(448, 352, 7)?;
     let paths = create_sources(directory.path(), [&reference, &source])?;
     let options = Options {
-        working_bytes: 455_000,
+        // The reduced proxy fits its share. The exposure accumulator fits
+        // with full coverage, but its extra per-pixel staging would not.
+        working_bytes: 24_000_000,
         ..Options::default()
     };
     let base = JobSettings {
         method: Method::ExposureFusion,
         device: DevicePreference::Cpu,
         pyramid_levels: 3,
+        max_precision: true,
         ..JobSettings::default()
     };
     let compute = |alignment| {
@@ -459,20 +462,20 @@ fn exposure_coverage_budget_preserves_nonblocking_alignment() -> Result<(), Stri
     };
     let expected = compute(AlignmentMode::Off)?;
     let result = compute(AlignmentMode::Translation)?;
+    let issue = result
+        .frame_review()
+        .frames
+        .get(1)
+        .and_then(pancake::job::FrameReview::fallback_issue);
     require(
-        result
-            .frame_review()
-            .frames
-            .get(1)
-            .and_then(pancake::job::FrameReview::fallback_issue)
-            == Some(pancake::registration::AlignmentIssue::CoverageUnavailable)
+        issue == Some(pancake::registration::AlignmentIssue::CoverageUnavailable)
             && result.source_transform(1) == Some(Affine::IDENTITY)
             && close_samples(
                 result.image().samples(),
                 expected.image().samples(),
                 f32::EPSILON,
             ),
-        "insufficient coverage working memory must preserve original placement and finish fusion",
+        &format!("expected original placement after the coverage budget fallback, got {issue:?}"),
     )
 }
 

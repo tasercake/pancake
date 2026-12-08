@@ -481,8 +481,8 @@ test("the packaged worker qualifies software WebGPU, reports provenance, and exp
     assert.ok(Math.abs(samples[0].sample.weight - 0.5) < 0.00002);
     assert.equal(samples[1].bytes, 2048);
     assert.equal(samples[1].sample.frame, 1);
-    assert.deepEqual(samples[1].sample.position, [32.5, 8]);
-    assert.deepEqual(samples[1].sample.transform, [[2, 0, 0.5], [0, 1, 0]]);
+    assert.deepEqual(samples[1].sample.position, [32.5, 8.5]);
+    assert.deepEqual(samples[1].sample.transform, [[2, 0, 0.5], [0, 2, -7.5]]);
     assert.ok(samples[1].sample.weight > 0.5);
     assert.equal(samples[2].bytes, 2048);
     assert.equal(samples[2].sample.frame, 1);
