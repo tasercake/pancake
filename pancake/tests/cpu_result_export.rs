@@ -212,7 +212,7 @@ fn stack(directory: &Path, preview_depth: bool) -> Result<StackResult, String> {
                 let sharp = (x < width / 2) == (index == 0);
                 let sample = if !sharp {
                     0.5
-                } else if (x + y) % 2 == 0 {
+                } else if x.saturating_add(y).is_multiple_of(2) {
                     0.2
                 } else {
                     0.8
