@@ -158,6 +158,24 @@ impl RgbImage {
         &self.samples
     }
 
+    /// Replace the raster while retaining the original sample encoding and metadata.
+    ///
+    /// # Errors
+    /// Rejects invalid dimensions, sample counts, or nonfinite samples.
+    pub(crate) fn resampled(
+        self,
+        [width, height]: [usize; 2],
+        samples: Vec<f32>,
+    ) -> Result<Self, String> {
+        validate_samples(width, height, &samples)?;
+        Ok(Self {
+            width,
+            height,
+            samples,
+            ..self
+        })
+    }
+
     /// Transfer ownership of the interleaved RGB samples.
     #[must_use]
     pub fn into_samples(self) -> Vec<f32> {

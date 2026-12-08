@@ -305,4 +305,5 @@ pub mod preview;
 pub mod registration;
 pub mod result_export;
 pub mod result_view;
+pub mod retouch;
 pub mod runtime;

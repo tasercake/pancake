@@ -564,6 +564,36 @@ impl Jobs {
         Ok(())
     }
 
+    /// Worker identity of the selected finished stack.
+    ///
+    /// # Errors
+    /// Returns an invalid workspace selection.
+    pub(super) fn retained_id(&self, window: &ComponentInstance) -> UiResult<Option<u32>> {
+        Ok(Self::selection(window, "selected-result")?
+            .and_then(|index| self.results.get(index))
+            .map(|result| result.generation.id))
+    }
+
+    /// Worker-owned identity of a retained result in the workspace list.
+    pub(super) fn retained_id_at(&self, index: usize) -> Option<u32> {
+        self.results.get(index).map(|result| result.generation.id)
+    }
+
+    /// File handles to protect when publishing a retouched result.
+    pub(super) fn original_ids(&self, id: u32) -> Vec<u32> {
+        self.results
+            .iter()
+            .find(|record| record.generation.id == id)
+            .map_or_else(Vec::new, |record| {
+                record
+                    .generation
+                    .originals
+                    .iter()
+                    .map(|source| source.id)
+                    .collect()
+            })
+    }
+
     /// Get the active inspector's worker-owned result.
     /// # Errors
     /// Returns invalid mode or selected result bindings.

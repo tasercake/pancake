@@ -177,6 +177,8 @@ def acquire(client, target, item, reserve, retries, *, progress=None):
                 response = client.get(url, headers={"Accept-Encoding": "identity"}, stream=True, timeout=(20, 120))
             with response:
                 response.raise_for_status()
+                if item.get("etag") and response.headers.get("ETag") != item["etag"]:
+                    raise RuntimeError(f"Publisher ETag changed for {item['path']}")
                 if "text/html" in response.headers.get("Content-Type", "") and Path(item["path"]).suffix.lower() not in {".html", ".htm", ".md", ".txt"}:
                     raise RuntimeError("Provider returned an HTML access/error page instead of dataset bytes")
                 if offset and response.status_code == 206:
@@ -220,7 +222,7 @@ def acquire(client, target, item, reserve, retries, *, progress=None):
             if progress:
                 progress("retrying", part.stat().st_size if part.is_file() else 0, item.get("size"))
             error = exc
-            if "disk space" in str(exc) or "Range" in str(exc) or "checksum" in str(exc).lower():
+            if "disk space" in str(exc) or "Range" in str(exc) or "checksum" in str(exc).lower() or "ETag changed" in str(exc):
                 break
             if attempt + 1 < retries:
                 time.sleep(min(attempt + 1, 3))

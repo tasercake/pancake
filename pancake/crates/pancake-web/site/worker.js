@@ -1,8 +1,17 @@
-import init, { BrowserStacker, app_version, preview_file, source_order } from "./engine.js";
+import init, { BrowserRetouch, BrowserStacker, app_version, preview_file, source_order } from "./engine.js";
 
 // Leave room for the shared stack working set, preview conversion and exports.
 const maxRetainedBytes = 512 * 1024 * 1024;
+const maxSingleResultBytes = 768 * 1024 * 1024;
 const retained = new Map();
+const retainedFiles = new Map();
+const captureIds = new Map();
+const cancelledRestacks = new Set();
+const retouch = new Map();
+const journals = new Map();
+const pendingCheckpoints = new Map();
+let writingCheckpoint = false;
+let retouchTail = Promise.resolve();
 let retainedBytes = 0;
 let active = null;
 let previewing = null;
@@ -115,10 +124,38 @@ self.addEventListener("message", ({ data }) => {
         case "clear-result-effect":
             releaseEffect();
             break;
+        case "retouch-start":
+        case "retouch-input":
+        case "retouch-samples":
+        case "retouch-frame":
+        case "retouch-view":
+        case "retouch-project":
+        case "retouch-recover":
+        case "retouch-export":
+        case "retouch-saved":
+        case "retouch-restack":
+        case "retouch-alternate":
+            retouchTail = retouchTail.then(() => edit(data)).catch(error => {
+                postMessage({ type: "retouch-error", document: data.document, message: diagnostic(error) });
+            });
+            break;
+        case "retouch-cancel":
+            cancelledRestacks.add(data.document);
+            break;
         case "clear":
-            for (const image of retained.values()) image.free();
-            retained.clear();
-            retainedBytes = 0;
+            retouchTail = retouchTail.then(() => {
+                for (const editor of retouch.values()) editor.free();
+                retouch.clear();
+                for (const snapshot of pendingCheckpoints.values()) snapshot.free();
+                pendingCheckpoints.clear();
+                journals.clear();
+                retainedFiles.clear();
+                captureIds.clear();
+                cancelledRestacks.clear();
+                for (const image of retained.values()) image.free();
+                retained.clear();
+                retainedBytes = 0;
+            });
             thumbnails.clear();
             previews.clear();
             sourceInspector?.terminate();
@@ -209,7 +246,7 @@ async function control(action, request) {
     }
 }
 
-async function stack({ id, files, settings }) {
+async function stack({ id, files, settings, sourceIds = [] }) {
     const request = { id, task: null, cancelled: false, previewInFlight: false, latestPreview: null };
     active = request;
     try {
@@ -231,6 +268,8 @@ async function stack({ id, files, settings }) {
             checkRetention(size);
             sendRaster({ type: "result", id, geometry, viewport, total: files.length }, image.preview_raster(...viewport));
             retained.set(id, image);
+            retainedFiles.set(id, files);
+            captureIds.set(id, sourceIds);
             retainedBytes += size;
         } catch (error) {
             image.free();
@@ -251,8 +290,9 @@ async function stack({ id, files, settings }) {
 }
 
 function checkRetention(additional) {
-    if (retainedBytes + additional > maxRetainedBytes) {
-        throw new Error("The workspace can retain up to 512 MiB of results. Export any results you need, then start a new workspace.");
+    const budget = retained.size ? maxRetainedBytes : maxSingleResultBytes;
+    if (retainedBytes + additional > budget) {
+        throw new Error("The result exceeds the workspace's retention budget. Export any results you need, then start a new workspace.");
     }
 }
 
@@ -344,5 +384,289 @@ function deliver({ type, id, result, extension, depth, viewport: size = viewport
             type: type === "result-preview" ? "result-preview-error" : "operation-error",
             id, message: diagnostic(error),
         });
+    }
+}
+
+
+async function edit(command) {
+    await wasm;
+    const { type, document, file, result, viewport: size = viewport } = command;
+    let editor = retouch.get(document);
+    if (type === "retouch-start" && !editor) {
+        const stack = retained.get(result);
+        if (!stack) throw new Error("Select a completed stack.");
+        editor = stack.retouch();
+        retouch.set(document, editor);
+    }
+    if (type === "retouch-project" && command.operation === "open") {
+        if (editor?.dirty()) throw new Error("Save the open Retouch project before opening another workspace.");
+        const opened = await BrowserRetouch.open(file);
+        releaseCheckpoint(document);
+        editor?.free();
+        retouch.set(document, opened);
+        editor = opened;
+    }
+    if (type === "retouch-recover") {
+        if (editor?.dirty()) throw new Error("Save the open project before recovering another workspace.");
+        const recovered = await recoverEdits();
+        releaseCheckpoint(document);
+        editor?.free();
+        retouch.set(document, recovered);
+        editor = recovered;
+    }
+    if (!editor) throw new Error("Finish a stack or open a Retouch project.");
+    const before = editor.save_point();
+    let image = true;
+    switch (type) {
+        case "retouch-input": {
+            if (command.input.action === "assist" && command.input.text === "pick") {
+                const [x, y] = command.input.numbers.map(Math.round);
+                const base = retained.get(result);
+                const sample = base && x >= 0 && y >= 0 ? JSON.parse(base.source_at(x, y)) : null;
+                const source = sample && retainedFiles.get(result)?.[sample.frame];
+                if (source) {
+                    const donor = await editor.select_frame(base, await engine, sample.frame, source, scratchBacking);
+                    editor.contribution(donor, sample.weight ?? undefined);
+                    break;
+                }
+            }
+            image = editor.input(JSON.stringify(command.input));
+            if (!image && ["down", "move"].includes(command.input.action)) return;
+            break;
+        }
+        case "retouch-samples":
+            for (const input of command.samples) editor.input(JSON.stringify(input));
+            break;
+        case "retouch-frame": {
+            const source = retainedFiles.get(result)?.[command.frame];
+            if (!source) throw new Error("Original capture is unavailable.");
+            await editor.select_frame(retained.get(result), await engine, command.frame, source, scratchBacking);
+            break;
+        }
+        case "retouch-alternate": {
+            const base = captureIds.get(result);
+            const donor = captureIds.get(command.alternate);
+            if (!base?.length || !donor || base.length !== donor.length || !base.every((id, index) => id === donor[index])) {
+                throw new Error("Choose a result with the same original captures and order.");
+            }
+            editor.alternate(retained.get(result), retained.get(command.alternate), base.length);
+            break;
+        }
+        case "retouch-restack": {
+            cancelledRestacks.delete(document);
+            const inputs = retainedFiles.get(result);
+            const source = retained.get(result);
+            const frames = captureRange(command.frames, inputs?.length ?? editor.capture_count());
+            if (inputs && source) {
+                for (const frame of frames) {
+                    if (cancelledRestacks.has(document)) throw new Error("Restack cancelled.");
+                    await editor.select_frame(source, await engine, frame, inputs[frame], scratchBacking);
+                }
+            }
+            await editor.restack(await engine, Uint32Array.from(frames), command.method, command.apply,
+                () => cancelledRestacks.has(document));
+            break;
+        }
+        case "retouch-project":
+            if (command.operation === "donor") await editor.import_donor(file, scratchBacking);
+            if (command.operation === "import-mask") await editor.import_mask(file);
+            if (command.operation === "relink") {
+                await editor.relink(await engine, command.frame, file, scratchBacking);
+            }
+            break;
+        case "retouch-export":
+            if (["save", "portable"].includes(command.operation)) {
+                const stack = retained.get(result);
+                const files = retainedFiles.get(result);
+                if (stack && files) await linkCaptures(editor, stack, files, command.operation === "portable");
+                if (command.operation === "portable") editor.check_portable();
+            }
+            sendBytes({ type: "retouch-file", document, id: command.id, revision: editor.revision(), savePoint: editor.save_point() },
+                editor.export(command.operation, command.extension ?? "", command.depth ?? "16"));
+            return;
+        case "retouch-saved":
+            editor.saved(command.savePoint);
+            image = false;
+            break;
+    }
+    const event = { type: "retouch-state", document, state: JSON.parse(editor.state()),
+        opening: type === "retouch-recover" || (type === "retouch-project" && command.operation === "open"),
+        dirty: editor.dirty(), bounds: command.detail || [...editor.bounds()], detailed: Boolean(command.detail) };
+    if (image) {
+        const detail = Uint32Array.from(command.detail || []);
+        sendRaster(event, editor.preview(...size, detail, false));
+        if (command.compare) {
+            sendRaster({ type: "retouch-comparison", document, detailed: event.detailed },
+                editor.preview(...size, detail, true));
+        }
+    } else {
+        postMessage(event);
+    }
+    if (editor.dirty() && editor.save_point().some((value, index) => before[index] !== value)) {
+        queueCheckpoint(document, editor.checkpoint());
+    }
+}
+
+async function linkCaptures(editor, stack, files, portable) {
+    const donor = editor.selected_donor();
+    const links = [];
+    for (const [index, file] of files.entries()) {
+        if (portable) await editor.select_frame(stack, await engine, index, file, scratchBacking);
+        let digest = editor.known_fingerprint(index);
+        if (!digest.length) {
+            try {
+                digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()));
+            } catch {
+                // Already admitted layers remain saveable when an untouched source is unavailable.
+            }
+        }
+        links.push([file.name, digest.length ? [...digest] : null]);
+    }
+    if (portable) editor.choose_donor(donor);
+    editor.catalog(stack, JSON.stringify(links));
+}
+
+function captureRange(text, count) {
+    const indices = new Set();
+    for (const field of text.split(",")) {
+        const range = /^(\d+)\s*(?:-\s*(\d+))?$/.exec(field.trim());
+        if (!range) throw new Error("Enter a list or range such as 1-3,5.");
+        const first = Number(range[1]);
+        const last = Number(range[2] ?? range[1]);
+        if (first < 1 || first > last || last > count) throw new Error("A frame range is outside the stack.");
+        for (let frame = first; frame <= last; frame++) indices.add(frame - 1);
+    }
+    return [...indices].sort((a, b) => a - b);
+}
+
+
+async function scratchBacking() {
+    if (!navigator.storage?.getDirectory) return null;
+    const root = await navigator.storage.getDirectory();
+    const directory = await root.getDirectoryHandle("pancake-retouch-scratch", { create: true });
+    const name = crypto.randomUUID();
+    const file = await directory.getFileHandle(name, { create: true });
+    if (!file.createSyncAccessHandle) {
+        await directory.removeEntry(name);
+        return null;
+    }
+    const handle = await file.createSyncAccessHandle();
+    let end = 0;
+    return {
+        append(bytes) {
+            if (handle.write(bytes, { at: end }) !== bytes.length) throw new Error("Donor scratch storage is full.");
+            end += bytes.length;
+        },
+        read(offset, count) {
+            const bytes = new Uint8Array(count);
+            if (handle.read(bytes, { at: offset }) !== count) throw new Error("Donor scratch storage is incomplete.");
+            return bytes;
+        },
+        dispose() {
+            handle.close();
+            void directory.removeEntry(name).catch(() => {});
+        },
+    };
+}
+
+
+let recoveryDatabase;
+function recoveryDb() {
+    recoveryDatabase ??= new Promise((resolve, reject) => {
+        const request = indexedDB.open("pancake-retouch-recovery", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("checkpoints");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+    });
+    return recoveryDatabase;
+}
+
+function releaseCheckpoint(document) {
+    pendingCheckpoints.get(document)?.free();
+    pendingCheckpoints.delete(document);
+    journals.delete(document);
+}
+
+function queueCheckpoint(document, snapshot) {
+    pendingCheckpoints.get(document)?.free();
+    pendingCheckpoints.set(document, snapshot);
+    if (!writingCheckpoint) void writeCheckpoints();
+}
+
+async function writeCheckpoints() {
+    writingCheckpoint = true;
+    while (pendingCheckpoints.size) {
+        const [document, snapshot] = pendingCheckpoints.entries().next().value;
+        pendingCheckpoints.delete(document);
+        try {
+            if (navigator.storage?.getDirectory) await writeCheckpoint(document, snapshot);
+        } catch (error) {
+            postMessage({ type: "retouch-error", document, message: "Recovery could not be saved. " + diagnostic(error) });
+        } finally {
+            snapshot.free();
+        }
+    }
+    writingCheckpoint = false;
+}
+
+async function writeCheckpoint(document, snapshot) {
+    let journal = journals.get(document);
+    if (!journal) {
+        journal = { name: crypto.randomUUID(), assets: 0 };
+        journals.set(document, journal);
+    }
+    const root = await navigator.storage.getDirectory();
+    const parent = await root.getDirectoryHandle("pancake-retouch-recovery", { create: true });
+    const directory = await parent.getDirectoryHandle(journal.name, { create: true });
+    for (let index = journal.assets; index < snapshot.asset_count(); index++) {
+        const file = await directory.getFileHandle("asset-" + index, { create: true });
+        const handle = await file.createSyncAccessHandle();
+        try {
+            let offset = 0;
+            handle.truncate(0);
+            snapshot.write_asset(index, (bytes) => {
+                if (handle.write(bytes, { at: offset }) !== bytes.length) throw new Error("Recovery storage is full.");
+                offset += bytes.length;
+            });
+            handle.flush();
+        } finally {
+            handle.close();
+        }
+        journal.assets = index + 1;
+    }
+    const store = await recoveryDb();
+    await new Promise((resolve, reject) => {
+        const transaction = store.transaction("checkpoints", "readwrite");
+        transaction.oncomplete = resolve;
+        transaction.onabort = () => reject(transaction.error);
+        transaction.objectStore("checkpoints").put({
+            name: journal.name, count: snapshot.asset_count(), header: snapshot.header(),
+        }, "latest");
+    });
+}
+
+async function recoverEdits() {
+    const store = await recoveryDb();
+    const entry = await new Promise((resolve, reject) => {
+        const request = store.transaction("checkpoints").objectStore("checkpoints").get("latest");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+    });
+    if (!entry) throw new Error("No retouch recovery is available.");
+    const root = await navigator.storage.getDirectory();
+    const parent = await root.getDirectoryHandle("pancake-retouch-recovery");
+    const directory = await parent.getDirectoryHandle(entry.name);
+    const handles = [];
+    try {
+        for (let index = 0; index < entry.count; index++) {
+            const file = await directory.getFileHandle("asset-" + index);
+            handles.push(await file.createSyncAccessHandle());
+        }
+        return BrowserRetouch.recover(entry.header, handles.map(handle => (offset, count) => {
+            const data = new Uint8Array(count);
+            return data.subarray(0, handle.read(data, { at: offset }));
+        }));
+    } finally {
+        for (const handle of handles) handle.close();
     }
 }

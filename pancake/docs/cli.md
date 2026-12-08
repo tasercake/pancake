@@ -25,3 +25,17 @@ For an entire series, you can pass a quoted glob such as `"frames/*.tif"`. The o
 - Add `--alignment-mode breathing` to account for changes in scale as focus moves.
 - Use `--method exposure_fusion` for one exposure bracket shot at the same focus distance.
 - Run `pancake-cli --help` for the full list of methods, alignment modes, device choices, and output options.
+
+
+## Render a retouch project
+
+Use the same renderer as the editor to check an editable project or export one
+of its saved versions.
+
+```sh
+pancake-cli retouch validate portrait.pancake
+pancake-cli retouch render portrait.pancake --revision "Finished" --output portrait.tif
+```
+
+Leave out `--revision` to export the project's current edit. TIFF and PNG
+default to 16-bit channel precision for retouch exports.

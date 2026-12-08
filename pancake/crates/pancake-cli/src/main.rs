@@ -1,5 +1,7 @@
 //! Headless Pancake argument parsing and job execution.
 
+mod retouch;
+
 use std::fmt;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -16,7 +18,7 @@ use pancake::job::{Options, run};
 #[command(
     version,
     name = "pancake-cli",
-    after_help = "To stack two images, run\n  pancake-cli --input near.tif far.tif --output stacked.tif"
+    after_help = "To stack two images, run\n  pancake-cli --input near.tif far.tif --output stacked.tif\nFor saved stacks, see pancake-cli retouch --help."
 )]
 #[expect(
     clippy::struct_excessive_bools,
@@ -171,6 +173,12 @@ fn report(stream: &mut impl Write, args: fmt::Arguments<'_>, status: ExitCode) -
 
 /// Parse public arguments and execute the shared complete stack.
 fn main() -> ExitCode {
+    let mut argv = std::env::args_os();
+    if let Some(program) = argv.next()
+        && argv.next().is_some_and(|argument| argument == "retouch")
+    {
+        return retouch::run(program, argv);
+    }
     let bad_arguments = ExitCode::from(2);
     let arguments = match Arguments::try_parse() {
         Ok(arguments) => arguments,

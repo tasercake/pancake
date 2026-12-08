@@ -1,0 +1,863 @@
+//! Browser bindings for the same Retouch controller used by the desktop worker.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use js_sys::{Function, Promise, Reflect, Uint8Array};
+
+use pancake::config::{AlignmentMode, BitDepth, JobSettings};
+use pancake::image_io::{ExportFormat, MAX_ENCODED_BYTES, RgbImage, decode_bytes, encode_bytes};
+use pancake::registration::Affine;
+use pancake::retouch::{
+    CaptureCatalog, DONOR_RESIDENT_LIMIT, Document, Editor, Encoding, Input, MAX_PROJECT_BYTES,
+    OriginalCapture, RasterBacking, Update, fingerprint, resize_original,
+};
+use wasm_bindgen::{JsCast as _, prelude::*};
+use wasm_bindgen_futures::JsFuture;
+use web_sys::File;
+
+use super::{BrowserImage, BrowserPreview, BrowserStacker, js_error, read_file};
+
+/// Retouch data owned by the dedicated compute worker.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct BrowserRetouch {
+    /// Shared editor and revision graph.
+    editor: Editor,
+    /// Stored revision in a project or the original unedited state.
+    saved: [usize; 4],
+    /// Source IDs resolved once in capture order.
+    frames: BTreeMap<usize, usize>,
+    /// Capture fingerprints from files already decoded by this worker.
+    fingerprints: BTreeMap<usize, [u8; 32]>,
+    /// Numerical settings of the active result, when retained.
+    settings: JobSettings,
+}
+
+#[wasm_bindgen]
+impl BrowserImage {
+    /// Enter Retouch over this immutable computed stack.
+    ///
+    /// # Errors
+    /// Returns invalid result bounds or image geometry.
+    pub fn retouch(&self) -> Result<BrowserRetouch, JsValue> {
+        let encoding = if self.result.encoded_color() {
+            Encoding::Encoded
+        } else {
+            Encoding::Linear
+        };
+        let mut document =
+            Document::with_encoding(self.result.shared_image(), self.result.crop(), encoding)
+                .map_err(js_error)?;
+        document
+            .set_automatic_depth(self.result.shared_depth())
+            .map_err(js_error)?;
+        let mut editor = BrowserRetouch::new(document);
+        editor.settings = *self.result.settings();
+        Ok(editor)
+    }
+}
+
+#[wasm_bindgen]
+impl BrowserRetouch {
+    /// Load a durable Pancake project from a user-selected handle.
+    ///
+    /// # Errors
+    /// Rejects an oversized, invalid, inaccessible or unsupported workfile.
+    #[expect(
+        clippy::future_not_send,
+        reason = "The browser file and project are worker-local"
+    )]
+    pub async fn open(file: File) -> Result<Self, JsValue> {
+        let bytes = file_bytes(&file, MAX_PROJECT_BYTES).await?;
+        Ok(Self::new(Document::open(&bytes).map_err(js_error)?))
+    }
+
+    /// Open a completed local recovery manifest and its immutable image chunks.
+    ///
+    /// # Errors
+    /// Returns failure if a manifest, chunk, or checksum is unavailable.
+    pub fn recover(header: &[u8], readers: &js_sys::Array) -> Result<Self, JsValue> {
+        let document = Document::read_checkpoint(header, |index| {
+            let index = u32::try_from(index).map_err(|error| error.to_string())?;
+            let read = readers
+                .get(index)
+                .dyn_into::<Function>()
+                .map_err(|_| "Recovery is missing an image chunk.")?;
+            Ok(RecoveryReader { read, offset: 0 })
+        })
+        .map_err(js_error)?;
+        let mut editor = Self::new(document);
+        editor.saved = [usize::MAX; 4];
+        Ok(editor)
+    }
+
+    /// Freeze metadata and asset references while the editor can keep painting.
+    #[must_use]
+    pub fn checkpoint(&self) -> BrowserCheckpoint {
+        BrowserCheckpoint(self.editor.document().clone())
+    }
+
+    /// State of the controls projected by the shared Slint presenter.
+    #[must_use]
+    pub fn state(&self) -> String {
+        self.editor.state()
+    }
+
+    /// Bounds of the editing surface in first-frame coordinates.
+    #[must_use]
+    pub fn bounds(&self) -> Vec<usize> {
+        let crop = self.editor.document().crop();
+        vec![crop.x(), crop.y(), crop.width(), crop.height()]
+    }
+
+    /// Revision to associate with persistence and export responses.
+    #[must_use]
+    #[expect(
+        clippy::missing_const_for_fn,
+        reason = "wasm-bindgen exports ordinary methods"
+    )]
+    pub fn revision(&self) -> usize {
+        self.editor.document().revision()
+    }
+
+    /// Whether this workfile has unsaved layer changes.
+    #[must_use]
+    pub fn dirty(&self) -> bool {
+        self.saved != self.editor.document().save_point()
+    }
+
+    /// Identify the exported history head and all durable branch metadata.
+    #[must_use]
+    pub fn save_point(&self) -> Vec<usize> {
+        self.editor.document().save_point().to_vec()
+    }
+
+    /// Acknowledge publication of a previously requested history state.
+    ///
+    /// # Errors
+    /// Returns an invalid save token.
+    pub fn saved(&mut self, point: Vec<usize>) -> Result<(), JsValue> {
+        self.saved = point
+            .try_into()
+            .map_err(|_| js_error("Invalid save point."))?;
+        Ok(())
+    }
+
+    /// Apply a serialized command from the shared workspace.
+    ///
+    /// # Errors
+    /// Returns invalid event data or an unavailable operation.
+    pub fn input(&mut self, json: &str) -> Result<bool, JsValue> {
+        let input: Input = serde_json::from_str(json).map_err(js_error)?;
+        Ok(self.editor.input(&input).map_err(js_error)? == Update::Image)
+    }
+
+    /// Select an original using its exact stored registration and capture identity.
+    ///
+    /// # Errors
+    /// Returns invalid index, profile, file contents or size.
+    #[expect(
+        clippy::future_not_send,
+        reason = "The source file and editor belong to this worker"
+    )]
+    pub async fn select_frame(
+        &mut self,
+        result: &BrowserImage,
+        runtime: &BrowserStacker,
+        index: usize,
+        file: File,
+        storage: Option<Function>,
+    ) -> Result<usize, JsValue> {
+        if let Some(&id) = self.frames.get(&index) {
+            self.editor.choose(id).map_err(js_error)?;
+            return Ok(id);
+        }
+        let map = result
+            .result
+            .source_transform(index)
+            .ok_or_else(|| js_error("Original registration is unavailable."))?;
+        let bytes =
+            file_bytes(&file, usize::try_from(MAX_ENCODED_BYTES).map_err(js_error)?).await?;
+        let digest = fingerprint(&bytes);
+        if let Some(previous) = self
+            .editor
+            .document()
+            .capture_catalog()
+            .and_then(|c| c.originals.get(index))
+            .and_then(|f| f.fingerprint)
+            && previous != digest
+        {
+            return Err(js_error(
+                "The file differs from the original stored in the project.",
+            ));
+        }
+        let image = decode_bytes(&file.name(), bytes).map_err(js_error)?;
+        let (image, map) = if result.result.resizes_source(&image) {
+            let resized = resize_original(
+                runtime.runtime.device(),
+                image,
+                result.result.canvas(),
+                MAX_PROJECT_BYTES,
+            )
+            .await
+            .map_err(js_error)?;
+            (resized, Affine::IDENTITY)
+        } else {
+            (image, map)
+        };
+        let image = Arc::new(image);
+        let id = self.admit(&file.name(), image, map, storage).await?;
+        let _prior = self.frames.insert(index, id);
+        let _old = self.fingerprints.insert(index, digest);
+        Ok(id)
+    }
+
+    /// Resolve already-recorded bytes before reading a capture from local storage.
+    #[must_use]
+    pub fn known_fingerprint(&self, index: usize) -> Vec<u8> {
+        self.fingerprints
+            .get(&index)
+            .copied()
+            .or_else(|| {
+                self.editor
+                    .document()
+                    .capture_catalog()
+                    .and_then(|catalog| catalog.originals.get(index))
+                    .and_then(|capture| capture.fingerprint)
+            })
+            .map_or_else(Vec::new, |hash| hash.to_vec())
+    }
+
+    /// Preserve the frame selection when admitting additional portable assets.
+    #[must_use]
+    #[expect(
+        clippy::missing_const_for_fn,
+        reason = "wasm-bindgen exports ordinary methods"
+    )]
+    pub fn selected_donor(&self) -> usize {
+        self.editor.selected_donor()
+    }
+
+    /// Restore the donor after adding files to the catalog.
+    ///
+    /// # Errors
+    /// Returns an unknown donor.
+    pub fn choose_donor(&mut self, donor: usize) -> Result<(), JsValue> {
+        self.editor.choose(donor).map_err(js_error)
+    }
+
+    /// Record the encoded source fingerprints and exact reference-space transforms.
+    ///
+    /// # Errors
+    /// Returns an invalid catalog, fingerprint, or capture transform.
+    pub fn catalog(
+        &mut self,
+        result: &BrowserImage,
+        names_and_hashes: &str,
+    ) -> Result<(), JsValue> {
+        let facts: Vec<(String, Option<[u8; 32]>)> =
+            serde_json::from_str(names_and_hashes).map_err(js_error)?;
+        let canvas = result.result.canvas();
+        let originals = facts
+            .into_iter()
+            .enumerate()
+            .map(|(index, (name, fingerprint))| {
+                let transform = result
+                    .result
+                    .source_transform(index)
+                    .ok_or_else(|| js_error("Original registration is unavailable."))?
+                    .matrix();
+                Ok::<OriginalCapture, JsValue>(OriginalCapture {
+                    name,
+                    fingerprint,
+                    transform,
+                    embedded: self.frames.get(&index).copied(),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        self.editor
+            .set_capture_catalog(CaptureCatalog {
+                canvas: [canvas.x(), canvas.y(), canvas.width(), canvas.height()],
+                resize_unregistered: result.result.settings().alignment == AlignmentMode::Off,
+                originals,
+            })
+            .map_err(js_error)
+    }
+
+    /// Count the originals in a saved workfile.
+    #[must_use]
+    pub fn capture_count(&self) -> usize {
+        self.editor
+            .document()
+            .capture_catalog()
+            .map_or(0, |catalog| catalog.originals.len())
+    }
+
+    /// Check that all source files have been admitted before a portable publication.
+    ///
+    /// # Errors
+    /// Reports unavailable capture assets.
+    pub fn check_portable(&self) -> Result<(), JsValue> {
+        if self
+            .editor
+            .document()
+            .capture_catalog()
+            .is_some_and(|catalog| {
+                catalog
+                    .originals
+                    .iter()
+                    .any(|capture| capture.embedded.is_none())
+            })
+        {
+            return Err(js_error(
+                "Relink all original captures before saving a portable project.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Check a relocated original and apply the recorded normalization to its immutable pixels.
+    ///
+    /// # Errors
+    /// Returns a missing original, mismatched content, or decoding or storage failure.
+    #[expect(
+        clippy::future_not_send,
+        reason = "The file and browser scratch handle are worker-local"
+    )]
+    pub async fn relink(
+        &mut self,
+        runtime: &BrowserStacker,
+        index: usize,
+        file: File,
+        storage: Option<Function>,
+    ) -> Result<(), JsValue> {
+        let mut catalog = self
+            .editor
+            .document()
+            .capture_catalog()
+            .cloned()
+            .ok_or_else(|| js_error("Save the project before relinking its originals."))?;
+        let bytes =
+            file_bytes(&file, usize::try_from(MAX_ENCODED_BYTES).map_err(js_error)?).await?;
+        let capture = catalog.match_original(index, &bytes).map_err(js_error)?;
+        if let Some(donor) = capture.embedded {
+            return self.editor.choose(donor).map_err(js_error);
+        }
+        let image = decode_bytes(&capture.name, bytes).map_err(js_error)?;
+        let canvas = catalog.canvas_bounds().map_err(js_error)?;
+        let (image, transform) = if catalog.resize_unregistered
+            && [image.width(), image.height()] != [canvas.width(), canvas.height()]
+        {
+            (
+                resize_original(runtime.runtime.device(), image, canvas, MAX_PROJECT_BYTES)
+                    .await
+                    .map_err(js_error)?,
+                Affine::IDENTITY,
+            )
+        } else {
+            (
+                image,
+                Affine::from_matrix(capture.transform).map_err(js_error)?,
+            )
+        };
+        let donor = self
+            .admit(&capture.name, Arc::new(image), transform, storage)
+            .await?;
+        catalog
+            .originals
+            .get_mut(index)
+            .ok_or_else(|| js_error("Choose a captured frame."))?
+            .embedded = Some(donor);
+        self.editor.set_capture_catalog(catalog).map_err(js_error)
+    }
+
+    /// Import a donor already on the selected retained crop grid.
+    ///
+    /// # Errors
+    /// Returns an incompatible image size, encoding, or file failure.
+    #[expect(
+        clippy::future_not_send,
+        reason = "The imported file and image are worker-owned"
+    )]
+    pub async fn import_donor(
+        &mut self,
+        file: File,
+        storage: Option<Function>,
+    ) -> Result<(), JsValue> {
+        let image = Arc::new(read_file(&file).await.map_err(js_error)?);
+        let crop = self.editor.document().crop();
+        let x = f32::from(u16::try_from(crop.x()).map_err(js_error)?);
+        let y = f32::from(u16::try_from(crop.y()).map_err(js_error)?);
+        let map = Affine::from_matrix([[1.0, 0.0, -x], [0.0, 1.0, -y]]).map_err(js_error)?;
+        let _id = self.admit(&file.name(), image, map, storage).await?;
+        Ok(())
+    }
+
+    /// Show an attribution supplied by the original stack's winner map.
+    ///
+    /// # Errors
+    /// Rejects missing donors.
+    pub fn contribution(&mut self, donor: usize, weight: Option<f32>) -> Result<(), JsValue> {
+        self.editor.contribution(donor, weight).map_err(js_error)
+    }
+
+    /// Attach a sibling result after the host checked the captured source identities.
+    ///
+    /// # Errors
+    /// Returns a canvas or registration mismatch, or a donor storage error.
+    pub fn alternate(
+        &mut self,
+        base: &BrowserImage,
+        other: &BrowserImage,
+        count: usize,
+    ) -> Result<(), JsValue> {
+        let base = &base.result;
+        let other = &other.result;
+        if base.canvas() != other.canvas()
+            || (0..count).any(|index| base.source_transform(index) != other.source_transform(index))
+        {
+            return Err(js_error(
+                "The alternate uses a different reference canvas or registration.",
+            ));
+        }
+        let crop = other.crop();
+        let x = f32::from(u16::try_from(crop.x()).map_err(js_error)?);
+        let y = f32::from(u16::try_from(crop.y()).map_err(js_error)?);
+        let map = Affine::from_matrix([[1.0, 0.0, -x], [0.0, 1.0, -y]]).map_err(js_error)?;
+        let name = format!("{:?} result", other.settings().method);
+        let encoding = if other.encoded_color() {
+            Encoding::Encoded
+        } else {
+            Encoding::Linear
+        };
+        let _id = self
+            .editor
+            .add_donor(&name, other.shared_image(), map, encoding)
+            .map_err(js_error)?;
+        Ok(())
+    }
+
+    /// Import a grayscale selection mask at its validated first-frame placement.
+    ///
+    /// # Errors
+    /// Returns a storage, dimensions, format, or placement error.
+    #[expect(
+        clippy::future_not_send,
+        reason = "The selection file is read by the editing worker"
+    )]
+    pub async fn import_mask(&mut self, file: File) -> Result<(), JsValue> {
+        let bytes = file_bytes(&file, 128 * 1024 * 1024).await?;
+        self.editor.import_mask(&bytes).map_err(js_error)
+    }
+
+    /// Reuse the browser runtime to fuse selected registered capture IDs.
+    ///
+    /// # Errors
+    /// Returns unavailable sources, invalid settings, or resource errors.
+    #[expect(
+        clippy::future_not_send,
+        reason = "The browser worker owns the variant renderer"
+    )]
+    pub async fn restack(
+        &mut self,
+        runtime: &BrowserStacker,
+        frames: Vec<u32>,
+        method: &str,
+        apply: bool,
+        cancel: Function,
+    ) -> Result<(), JsValue> {
+        let method = method.parse().map_err(js_error)?;
+        let settings = JobSettings {
+            method,
+            ..self.settings
+        };
+        let donors = frames
+            .into_iter()
+            .map(|frame| {
+                let frame = usize::try_from(frame).map_err(js_error)?;
+                self.frames
+                    .get(&frame)
+                    .copied()
+                    .or_else(|| {
+                        self.editor
+                            .document()
+                            .capture_catalog()
+                            .and_then(|catalog| catalog.originals.get(frame))
+                            .and_then(|capture| capture.embedded)
+                    })
+                    .ok_or_else(|| js_error("Relink the selected original before restacking it."))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let _id = self
+            .editor
+            .restack(&runtime.runtime, &settings, &donors, apply, |_, _| {
+                if cancel
+                    .call0(&JsValue::UNDEFINED)
+                    .ok()
+                    .and_then(|value| value.as_bool())
+                    == Some(true)
+                {
+                    Err("Restack cancelled.".into())
+                } else {
+                    Ok(())
+                }
+            })
+            .await
+            .map_err(js_error)?;
+        Ok(())
+    }
+
+    /// Produce the viewport-size byte raster consumed by Slint.
+    ///
+    /// # Errors
+    /// Returns invalid or unavailable display pixels.
+    pub fn preview(
+        &self,
+        width: u32,
+        height: u32,
+        detail: &[usize],
+        original: bool,
+    ) -> Result<BrowserPreview, JsValue> {
+        let bounds = if let [x, y, w, h] = detail {
+            Some(pancake::registration::Bounds::new(*x, *y, *w, *h).map_err(js_error)?)
+        } else {
+            None
+        };
+        let (bounds, raster) = if original {
+            self.editor.original_preview([width, height], bounds)
+        } else {
+            self.editor.preview([width, height], bounds)
+        }
+        .map_err(js_error)?;
+        Ok(BrowserPreview {
+            bytes: raster.pixels.into_flattened(),
+            width: bounds.width(),
+            height: bounds.height(),
+            sample_size: raster.size,
+        })
+    }
+
+    /// Encode the exact current revision or selection in the chosen format.
+    ///
+    /// # Errors
+    /// Returns unavailable masks, invalid formats or encoding failures.
+    pub fn export(&self, kind: &str, extension: &str, depth: &str) -> Result<Vec<u8>, JsValue> {
+        match kind {
+            "save" | "portable" => self.editor.document().save().map_err(js_error),
+            "export-mask" => {
+                let mut bytes = Vec::new();
+                self.editor.export_mask(&mut bytes).map_err(js_error)?;
+                Ok(bytes)
+            }
+            "bundle" => {
+                let mut bytes = Vec::new();
+                self.editor
+                    .document()
+                    .write_patch_bundle(&mut bytes)
+                    .map_err(js_error)?;
+                Ok(bytes)
+            }
+            "layered" => {
+                let mut bytes = std::io::Cursor::new(Vec::new());
+                self.editor
+                    .document()
+                    .write_layered_tiff(&mut bytes)
+                    .map_err(js_error)?;
+                Ok(bytes.into_inner())
+            }
+            "flattened" => {
+                let format = match extension {
+                    "tiff" => ExportFormat::Tiff,
+                    "png" => ExportFormat::Png,
+                    "jpg" => ExportFormat::Jpeg,
+                    "exr" => ExportFormat::Exr,
+                    _ => return Err(js_error("Unsupported retouch export format.")),
+                };
+                let depth = depth.parse::<BitDepth>().map_err(js_error)?;
+                let image = self.editor.document().render().map_err(js_error)?;
+                encode_bytes(&image, format, depth, 95).map_err(js_error)
+            }
+            _ => Err(js_error("Unsupported retouch output.")),
+        }
+    }
+}
+
+impl BrowserRetouch {
+    /// Stream a large source into browser-local scratch before admitting it.
+    ///
+    /// # Errors
+    /// Returns unavailable storage, invalid image geometry, or quota errors.
+    #[expect(
+        clippy::future_not_send,
+        reason = "The JavaScript scratch handle remains on its owning worker"
+    )]
+    async fn admit(
+        &mut self,
+        name: &str,
+        image: Arc<RgbImage>,
+        map: Affine,
+        storage: Option<Function>,
+    ) -> Result<usize, JsValue> {
+        let encoding = Encoding::for_image(&image);
+        if let Some(factory) = storage
+            && size_of_val(image.samples()) > DONOR_RESIDENT_LIMIT
+        {
+            let created = factory.call0(&JsValue::UNDEFINED)?;
+            let created = JsFuture::from(Promise::resolve(&created)).await?;
+            if !created.is_null() && !created.is_undefined() {
+                let backing = BrowserBacking::new(created)?;
+                backing.write(image.samples())?;
+                return self
+                    .editor
+                    .add_backed(
+                        name,
+                        map,
+                        encoding,
+                        [image.width(), image.height()],
+                        image.icc_profile().map(<[u8]>::to_vec),
+                        Box::new(backing),
+                    )
+                    .map_err(js_error);
+            }
+        }
+        self.editor
+            .add_donor(name, image, map, encoding)
+            .map_err(js_error)
+    }
+
+    /// Initialize durable status from the document's current revision.
+    fn new(document: Document) -> Self {
+        let saved = document.save_point();
+        Self {
+            editor: Editor::new(document),
+            saved,
+            frames: BTreeMap::new(),
+            fingerprints: BTreeMap::new(),
+            settings: JobSettings::default(),
+        }
+    }
+}
+
+/// Read a browser file within the same encoded budget used by native callers.
+///
+/// # Errors
+/// Rejects oversized files or a failed browser read.
+#[expect(
+    clippy::future_not_send,
+    reason = "The browser file promise belongs to the calling worker"
+)]
+async fn file_bytes(file: &File, limit: usize) -> Result<Vec<u8>, JsValue> {
+    let limit = f64::from(u32::try_from(limit).map_err(js_error)?);
+    if file.size() > limit {
+        return Err(js_error("Retouch input exceeds the encoded size budget."));
+    }
+    let buffer = JsFuture::from(file.array_buffer()).await?;
+    Ok(Uint8Array::new(&buffer).to_vec())
+}
+
+thread_local! {
+    /// JavaScript storage handles only live on the worker that opened them.
+    static BACKINGS: RefCell<BTreeMap<u32, JsValue>> = const { RefCell::new(BTreeMap::new()) };
+    /// Worker-local identity for each OPFS scratch file.
+    static NEXT_BACKING: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Send-safe locator for a storage handle in this browser worker's event loop.
+#[derive(Debug)]
+struct BrowserBacking(u32);
+
+impl BrowserBacking {
+    /// Remember the callback object without sharing browser values across threads.
+    ///
+    /// # Errors
+    /// Rejects worker ID exhaustion.
+    fn new(handle: JsValue) -> Result<Self, JsValue> {
+        let id = NEXT_BACKING.with(|next| {
+            let id = next
+                .get()
+                .checked_add(1)
+                .ok_or_else(|| js_error("Too many Retouch storage handles."))?;
+            next.set(id);
+            Ok::<u32, JsValue>(id)
+        })?;
+        BACKINGS.with_borrow_mut(|handles| {
+            let _previous = handles.insert(id, handle);
+        });
+        Ok(Self(id))
+    }
+
+    /// Stream the decoded f32 source to an OPFS file in small byte chunks.
+    ///
+    /// # Errors
+    /// Returns an unavailable write adapter or quota failure.
+    fn write(&self, samples: &[f32]) -> Result<(), JsValue> {
+        let mut bytes = Vec::with_capacity(32_768);
+        for chunk in samples.chunks(8192) {
+            bytes.clear();
+            bytes.extend(chunk.iter().flat_map(|sample| sample.to_le_bytes()));
+            let _written = self.call(
+                "append",
+                &Uint8Array::from(bytes.as_slice()),
+                &JsValue::UNDEFINED,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Invoke a same-worker scratch operation that never fetches remote data.
+    ///
+    /// # Errors
+    /// Returns an expired storage handle or a platform file failure.
+    fn call(&self, name: &str, first: &JsValue, second: &JsValue) -> Result<JsValue, JsValue> {
+        BACKINGS.with_borrow(|handles| {
+            let handle = handles
+                .get(&self.0)
+                .ok_or_else(|| js_error("Donor storage has been released."))?;
+            let callback =
+                Reflect::get(handle, &JsValue::from_str(name))?.dyn_into::<Function>()?;
+            callback.call2(handle, first, second)
+        })
+    }
+}
+
+impl RasterBacking for BrowserBacking {
+    /// Read one verified range without allocating the source frame again.
+    fn read(&self, first: usize, pixels: &mut [[f32; 3]]) -> Result<(), String> {
+        let offset = first
+            .checked_mul(12)
+            .and_then(|value| u32::try_from(value).ok())
+            .ok_or("Donor offset exceeds browser storage.")?;
+        let count = pixels
+            .len()
+            .checked_mul(12)
+            .and_then(|value| u32::try_from(value).ok())
+            .ok_or("Donor read length exceeds browser storage.")?;
+        let data = self
+            .call("read", &offset.into(), &count.into())
+            .map_err(|error| browser_storage_error(&error))?;
+        let bytes = Uint8Array::new(&data).to_vec();
+        if bytes.len() != usize::try_from(count).map_err(|error| error.to_string())? {
+            return Err("Donor scratch storage returned an incomplete page.".into());
+        }
+        for (pixel, &[a, b, c, d, e, f, g, h, i, j, k, l]) in
+            pixels.iter_mut().zip(bytes.as_chunks::<12>().0)
+        {
+            *pixel = [
+                f32::from_le_bytes([a, b, c, d]),
+                f32::from_le_bytes([e, f, g, h]),
+                f32::from_le_bytes([i, j, k, l]),
+            ];
+        }
+        Ok(())
+    }
+}
+
+impl Drop for BrowserBacking {
+    /// Release and remove the temporary OPFS file when its last owner disappears.
+    fn drop(&mut self) {
+        let _closed = self.call("dispose", &JsValue::UNDEFINED, &JsValue::UNDEFINED);
+        BACKINGS.with_borrow_mut(|handles| {
+            let _removed = handles.remove(&self.0);
+        });
+    }
+}
+
+/// Keep storage diagnostics actionable at the user-controlled frame boundary.
+fn browser_storage_error(value: &JsValue) -> String {
+    Reflect::get(value, &JsValue::from_str("message"))
+        .ok()
+        .and_then(|message| message.as_string())
+        .unwrap_or_else(|| "Browser storage could not read this donor.".into())
+}
+
+/// Immutable snapshot for browser-local transactional recovery.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct BrowserCheckpoint(Document);
+
+#[wasm_bindgen]
+impl BrowserCheckpoint {
+    /// Number of durable assets the manifest references.
+    #[must_use]
+    #[expect(
+        clippy::missing_const_for_fn,
+        reason = "wasm-bindgen exports ordinary methods"
+    )]
+    pub fn asset_count(&self) -> usize {
+        self.0.asset_count()
+    }
+
+    /// Project manifest small enough to publish in one database transaction.
+    ///
+    /// # Errors
+    /// Returns serialization or history size errors.
+    pub fn header(&self) -> Result<Vec<u8>, JsValue> {
+        let mut header = Vec::new();
+        self.0.write_checkpoint(&mut header).map_err(js_error)?;
+        Ok(header)
+    }
+
+    /// Send one immutable donor to an OPFS writer in bounded chunks.
+    ///
+    /// # Errors
+    /// Returns a failed scratch write or unavailable image chunk.
+    pub fn write_asset(&self, index: usize, append: Function) -> Result<(), JsValue> {
+        let mut output = std::io::BufWriter::new(RecoveryWriter(append));
+        self.0.write_asset(index, &mut output).map_err(js_error)?;
+        std::io::Write::flush(&mut output).map_err(js_error)
+    }
+}
+
+/// JavaScript sink for a single image chunk.
+#[derive(Debug)]
+struct RecoveryWriter(Function);
+
+impl std::io::Write for RecoveryWriter {
+    /// Deliver a complete checked byte buffer, with the offset tracked by the host.
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        let bytes = Uint8Array::from(buffer);
+        let _result = self
+            .0
+            .call1(&JsValue::UNDEFINED, &bytes)
+            .map_err(|error| std::io::Error::other(browser_storage_error(&error)))?;
+        Ok(buffer.len())
+    }
+
+    /// The host syncs and closes its file once the Rust encoder returns.
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Reader limited to one JavaScript recovery chunk.
+#[derive(Debug)]
+struct RecoveryReader {
+    /// Seekable slice API supplied by the dedicated browser worker.
+    read: Function,
+    /// Count of bytes already returned to the project parser.
+    offset: u32,
+}
+
+impl std::io::Read for RecoveryReader {
+    /// Read a bounded subrange, surfacing a short read during project validation.
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let request = u32::try_from(buffer.len()).map_err(std::io::Error::other)?;
+        let read = self
+            .read
+            .call2(&JsValue::UNDEFINED, &self.offset.into(), &request.into())
+            .map_err(|error| std::io::Error::other(browser_storage_error(&error)))?;
+        let bytes = Uint8Array::new(&read);
+        let length = usize::try_from(bytes.length()).map_err(std::io::Error::other)?;
+        let target = buffer
+            .get_mut(..length)
+            .ok_or_else(|| std::io::Error::other("Invalid recovery read length."))?;
+        bytes.copy_to(target);
+        self.offset = self
+            .offset
+            .checked_add(bytes.length())
+            .ok_or_else(|| std::io::Error::other("Recovery offset overflow."))?;
+        Ok(length)
+    }
+}

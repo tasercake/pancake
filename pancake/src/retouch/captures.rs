@@ -1,0 +1,118 @@
+//! Verified references to the ordered original captures of a saved result.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::registration::{Affine, Bounds};
+
+use super::{Donor, MAX_ASSETS, check_label, rect_from};
+
+/// Reading a portable asset and reopening its original are separate operations.
+///
+/// Used donors can be replayed directly from their lossless project assets. The
+/// fingerprint of the captured file permits new edits after the source is moved.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OriginalCapture {
+    /// Original display name without a filesystem path.
+    pub name: String,
+    /// SHA-256 of the captured file, if it could be read before saving.
+    pub fingerprint: Option<[u8; 32]>,
+    /// Reference-to-original map, before any repair-specific offset.
+    pub transform: [[f32; 3]; 2],
+    /// Decoded project asset, when already available for painting.
+    pub embedded: Option<Donor>,
+}
+
+/// Capture order and normalization recipe of a project's automatic result.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureCatalog {
+    /// Untrimmed first-frame origin and dimensions.
+    pub canvas: [usize; 4],
+    /// Alignment was off and unequal inputs were resampled to the first frame.
+    pub resize_unregistered: bool,
+    /// Bracket entries in capture order, including repetitions.
+    pub originals: Vec<OriginalCapture>,
+}
+
+impl CaptureCatalog {
+    /// Validate a reselected file before decoding it as a registered capture.
+    ///
+    /// # Errors
+    /// Returns an invalid capture ordinal or a fingerprint mismatch.
+    pub fn match_original(&self, index: usize, bytes: &[u8]) -> Result<&OriginalCapture, String> {
+        let original = self
+            .originals
+            .get(index)
+            .ok_or("Choose a captured frame.")?;
+        let recorded = original.fingerprint.ok_or(
+            "This original had no readable file to verify. Import it as an aligned donor.",
+        )?;
+        if fingerprint(bytes) != recorded {
+            return Err(format!(
+                "The selected file differs from original frame {} · {}.",
+                index.saturating_add(1),
+                original.name
+            ));
+        }
+        Ok(original)
+    }
+
+    /// Recreate the shared registration geometry from its checked descriptor.
+    ///
+    /// # Errors
+    /// Returns an invalid coordinate extent.
+    pub fn canvas_bounds(&self) -> Result<Bounds, String> {
+        rect_from(self.canvas)
+    }
+
+    /// Reject incompatible catalogs before opening referenced image assets.
+    ///
+    /// # Errors
+    /// Returns invalid canvas placement, a donor reference, or capture metadata.
+    pub(super) fn validate(&self, crop: Bounds, assets: usize) -> Result<(), String> {
+        let canvas = self.canvas_bounds()?;
+        if super::intersection(crop, canvas) != Some(crop)
+            || self.originals.is_empty()
+            || self.originals.len() >= MAX_ASSETS
+        {
+            return Err("Invalid original capture geometry or count.".into());
+        }
+        for original in &self.originals {
+            check_label(&original.name)?;
+            if original.name.contains(['/', '\\']) || matches!(original.name.as_str(), "." | "..") {
+                return Err("Invalid path in the original capture catalog.".into());
+            }
+            if original.embedded.is_some_and(|id| id == 0 || id >= assets) {
+                return Err("The original capture references a missing donor.".into());
+            }
+            let _inverse = Affine::from_matrix(original.transform)?.inverse()?;
+        }
+        Ok(())
+    }
+}
+
+/// Identify the exact encoded capture, including its orientation and profile.
+#[must_use]
+pub fn fingerprint(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+/// Hash a captured file without allocating its full encoded stream.
+///
+/// # Errors
+/// Returns file access or read errors.
+#[cfg(not(target_family = "wasm"))]
+pub fn fingerprint_file(path: &std::path::Path) -> Result<[u8; 32], String> {
+    if !std::fs::metadata(path)
+        .map_err(|error| error.to_string())?
+        .is_file()
+    {
+        return Err("Expected a regular capture file.".into());
+    }
+    let mut input = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut fingerprint = Sha256::new();
+    let _read = std::io::copy(&mut input, &mut fingerprint).map_err(|error| error.to_string())?;
+    Ok(fingerprint.finalize().into())
+}

@@ -56,12 +56,18 @@ Each seed builds one scene and renders its planned exposures and independent ref
 
 | Subject | Geometry and capture |
 | --- | --- |
-| Botany | Field flowers with separate anthers and filaments, and veined leaves with branched trichomes and refracting dew |
-| Fungi | Wood-dwelling gilled clusters or bracket fungi with blind pore tubes, a grooved host log, measured bark material, and seeded wetness |
-| Mounted insects | Metric *Musca domestica* and *Chorthippus biguttulus* specimens with pin mounts |
-| Extreme macro | Micro-CT fruit-fly head with separate corneal lenslets, pigment and setae, or butterfly wing with attached laminae, ridges, crossribs and trabeculae |
+| Botany | Imported plants and authored field flora with thin petals, separate reproductive structures, and veined foliage |
+| Fungi | Varied fruiting body forms on a grooved, moss-covered host log with scanned bark and seeded wetness |
+| Arthropods | Flies, wasps, beetles, spiders, and other scans staged on shaped leaves, weathered wood, or specimen boards |
+| Extreme macro | Micro-CT fruit-fly head with separate corneal lenslets and setae, or a patterned butterfly wing with overlapping laminae, ridges, crossribs, and trabeculae |
 
-The other scene types cover outdoor scenes, interiors, tabletop, studio products, workshops, textiles, electronics, jewelry, feathers, and still-life macro. A shared `--asset-cache` retains pinned ingredients and the Poly Haven catalog snapshots used by those types. The pinned inputs supply geometry and material maps for the renderer. [Poly Haven technical standards](https://docs.polyhaven.com/technical-standards/textures)
+The other scene types cover outdoor scenes, interiors, tabletop, studio products, workshops, textiles, electronics, jewelry, feathers, and still-life macro. Their catalog snapshots also live under the shared `--asset-cache`. [Poly Haven technical standards](https://docs.polyhaven.com/technical-standards/textures)
+
+### Asset packs and the cache
+
+The macro scene types use the [procedural asset manifests](../src/bokehforge/data/asset_packs/). These record each source and license, its scene roles, and its file pins or authored geometry parameters. A generation request installs only its selected source files and runs the declared preparation when needed. The published request records the selected pack identity, source hashes, and cache-relative paths for its packed assets.
+
+Point `--asset-cache` at the same directory across data roots and worktrees to share originals and prepared results. Some 4K material sets take tens of megabytes on first use. Smaller renders can use pinned 2K sets where provided. Prepared products, including inferred albedo from the optional Swin2SR preparation recipe, are reused by later stacks. Texture and scene lineage remain recorded when authored or inferred information augments a scan. [Swin2SR weights](https://huggingface.co/caidas/swin2SR-classical-sr-x2-64)
 
 ### Capture and reference
 
@@ -75,6 +81,8 @@ The float32 `depth.npy` sidecar records first-hit camera-axis depth in metres an
 
 ### Procedural asset credits
 
+- The expanded arthropod pool uses DiNArDa and DISC3D scans, selected CC0 and CC BY specimens, and scans from Taylor and Reader's NERC EIDC collection. Contains data supplied by UK Centre for Ecology & Hydrology. The packed records carry the individual source and credits. [DISC3D](https://data.disc3d.org/), [Taylor and Reader's insect photogrammetry](https://catalogue.ceh.ac.uk/documents/05169766-7355-4c3c-8ade-091db0583f9d)
+- The macro habitat pool includes Poly Haven color, normal, roughness, and relief maps under CC0. The forest-floor albedo refinement uses a pinned CC0 source and a recorded Swin2SR recipe. [Poly Haven license](https://polyhaven.com/license)
 - The two mounted insect scans are from DiNArDa and DISC3D under CC0. BokehForge restores metric scale and removes a detached scan fragment from the housefly. [Housefly](https://sketchfab.com/models/157900941156422fbd9dcdfc38a3be19), [Grasshopper](https://sketchfab.com/models/c6477f41cdea42e89acd2b9352562c42)
 - The fruit-fly geometry is from the NeuroMechFly project under Apache-2.0. The generator applies the upstream body-part transforms and adds optical surfaces. [NeuroMechFly meshes and license](https://github.com/NeLy-EPFL/NeuroMechFly/tree/6fdc6212bcf5b71fcd47bca119876c92092c2cd6)
 - The host log uses ambientCG Bark 015 under CC0. [Measured bark material](https://ambientcg.com/a/Bark015), [ambientCG license](https://docs.ambientcg.com/license/)

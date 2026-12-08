@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 use web_sys::File;
+mod retouch;
 
 /// Read the bundled application's version without attaching a compute device.
 #[wasm_bindgen]
