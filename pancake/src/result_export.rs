@@ -190,9 +190,9 @@ fn encode_memory(
     progress: impl FnMut(u32, u32) -> bool,
 ) -> Result<Vec<u8>, String> {
     artifact.validate()?;
-    let mut output = EncodedBytes::default();
+    let mut output = EncodedBytes::new(MAX_ENCODED_BYTES);
     encode_into(&mut output, result, artifact, source_labels, progress)?;
-    Ok(output.bytes.into_inner())
+    Ok(output.into_inner())
 }
 
 /// Stage the exact chosen artifact next to its native destination.
@@ -384,30 +384,46 @@ fn codec_error(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-/// Seekable, fallibly grown in-memory sink shared by all browser codecs.
-#[derive(Debug, Default)]
-struct EncodedBytes {
+/// Seekable, fallibly grown in-memory sink for browser exports.
+#[derive(Debug)]
+pub(crate) struct EncodedBytes {
     /// Cursor supports TIFF directory updates without a second copy.
     bytes: Cursor<Vec<u8>>,
+    /// Maximum byte count before publication.
+    limit: usize,
+}
+
+impl EncodedBytes {
+    /// Set the byte limit before allocating output.
+    pub(crate) const fn new(limit: usize) -> Self {
+        Self {
+            bytes: Cursor::new(Vec::new()),
+            limit,
+        }
+    }
+
+    /// Move the encoded bytes to the delivery adapter without copying them.
+    pub(crate) fn into_inner(self) -> Vec<u8> {
+        self.bytes.into_inner()
+    }
 }
 
 impl Write for EncodedBytes {
     /// Reserve bounded capacity before allowing the cursor to grow.
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let limit = self.limit;
         let end = usize::try_from(self.bytes.position())
             .ok()
             .and_then(|position| position.checked_add(bytes.len()))
-            .filter(|&end| end <= MAX_ENCODED_BYTES)
+            .filter(|&end| end <= limit)
             .ok_or_else(|| {
-                io::Error::other("Encoded export exceeds the 512 MiB in-memory limit.")
+                io::Error::other(format!(
+                    "Encoded export exceeds the in-memory limit of {limit} bytes."
+                ))
             })?;
         let buffer = self.bytes.get_mut();
         if end > buffer.capacity() {
-            let capacity = buffer
-                .capacity()
-                .saturating_mul(2)
-                .max(end)
-                .min(MAX_ENCODED_BYTES);
+            let capacity = buffer.capacity().saturating_mul(2).max(end).min(limit);
             buffer
                 .try_reserve_exact(capacity.saturating_sub(buffer.len()))
                 .map_err(io::Error::other)?;
@@ -460,7 +476,7 @@ mod tests {
     #[test]
     fn encoded_bytes_checks_write_offsets_before_growing() -> Result<(), Box<dyn std::error::Error>>
     {
-        let mut encoded = EncodedBytes::default();
+        let mut encoded = EncodedBytes::new(MAX_ENCODED_BYTES);
         encoded.write_all(b"header")?;
         let limit = u64::try_from(MAX_ENCODED_BYTES)?;
         let _position = encoded.seek(SeekFrom::Start(limit))?;
@@ -471,6 +487,21 @@ mod tests {
         encoded.write_all(b"HEADER")?;
         if encoded.bytes.get_ref() != b"HEADER" {
             return Err("An in-limit header rewrite should succeed.".into());
+        }
+        Ok(())
+    }
+
+    /// A separate export budget permits its exact boundary and rejects any further growth.
+    /// # Errors
+    /// Returns an IO error or a mismatch at the configured boundary.
+    #[test]
+    fn encoded_bytes_uses_the_requested_limit() -> Result<(), Box<dyn std::error::Error>> {
+        let mut encoded = EncodedBytes::new(5);
+        encoded.write_all(b"12345")?;
+        if encoded.write_all(b"6").is_ok() || encoded.into_inner() != b"12345" {
+            return Err(
+                "The encoded buffer must preserve writes within the supplied limit.".into(),
+            );
         }
         Ok(())
     }
