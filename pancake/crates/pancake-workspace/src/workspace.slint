@@ -2478,9 +2478,9 @@ export component Workspace inherits Window {
     if delivery-popup.is-open: Rectangle { background: #0005; }
 
     delivery-popup := PopupWindow {
-        width: min(460px, root.width - 24px);
+        width: min(440px, root.width - 24px);
         height: min(root.height - 24px, delivery-frame.preferred-height);
-        x: (root.width - self.width) / 2;
+        x: root.width - self.width - 12px;
         y: (root.height - self.height) / 2;
         close-policy: no-auto-close;
         forward-focus: delivery-keys;
