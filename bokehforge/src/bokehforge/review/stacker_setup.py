@@ -206,7 +206,7 @@ class StackerSetup:
     def available(self, tool):
         if tool.id == "zerene":
             try:
-                return _zerene.launch_command(_zerene.preferences_directory())[0]
+                return _zerene.prepare()
             except (OSError, ValueError):
                 return None
         if configured := executable(*tool.candidates):
@@ -308,7 +308,7 @@ class StackerSetup:
 
     def prepare(self, tool, log, stop, tell):
         if tool.id == "zerene":
-            return _zerene.launch_command(_zerene.preferences_directory())[0]
+            return _zerene.prepare()
         if found := self.available(tool):
             if not self._should_check_managed_parfait(tool):
                 return found

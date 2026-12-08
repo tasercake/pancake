@@ -128,6 +128,10 @@ def _render(tool, frames, work, log, stop, measure):
         method = options.pop("method")
         _zerene.write_batch(batch, destination, (method,), **options)
         command = _zerene.batch_command(_zerene.launch_command(preferences), batch, (work / frame for frame in frames))
+        if runner := _zerene.virtual_display():
+            # Keep authentication files in the temporary work directory so cancellation removes them.
+            authority = destination.relative_to(work) / "Xauthority"
+            command = [runner, "-a", "-f", str(authority), *command]
         with _zerene.batch_lock(preferences):
             run_logged(command, work, log, stop, tool.label, timeout=3600)
         return _zerene.batch_output(destination, method)

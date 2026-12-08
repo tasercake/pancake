@@ -1101,13 +1101,24 @@ def test_linux_lists_stackers_and_rejects_invalid_settings(tmp_path, monkeypatch
     assert app.runs.list() == []
 
 
-@pytest.mark.parametrize("system", ["Darwin", "Linux", "Windows"])
-def test_zerene_uses_a_local_batch_and_normalizes_the_output(tmp_path, monkeypatch, system):
+@pytest.mark.parametrize(
+    ("system", "display"),
+    [("Darwin", None), ("Linux", ":0"), ("Linux", None), ("Windows", None)],
+    ids=["macos", "linux-desktop", "linux-headless", "windows"],
+)
+def test_zerene_uses_a_local_batch_and_normalizes_the_output(tmp_path, monkeypatch, system, display):
     home = tmp_path / "User Home"
     appdata = tmp_path / "AppData"
     monkeypatch.setattr(_zerene.platform, "system", lambda: system)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(_zerene, "which", lambda program: None)
     monkeypatch.setenv("APPDATA", str(appdata))
+    if display is None:
+        monkeypatch.delenv("DISPLAY", raising=False)
+    else:
+        monkeypatch.setenv("DISPLAY", display)
+    headless = system == "Linux" and display is None
+    xvfb_runner = str(tmp_path / "xvfb-run")
     preferences = {
         "Darwin": home / "Library/Preferences/ZereneStacker",
         "Linux": home / ".ZereneStacker",
@@ -1128,6 +1139,9 @@ def test_zerene_uses_a_local_batch_and_normalizes_the_output(tmp_path, monkeypat
         monkeypatch.setattr(_zerene, "_windows_argv", windows_argv)
 
     def local_java(command, work, log, stop, label, *, timeout):
+        if headless:
+            assert command[:4] == [xvfb_runner, "-a", "-f", str(Path("zerene/Xauthority"))]
+            command = command[4:]
         assert command[:3] == [str(java), "-classpath", "Local Zerene Jar"]
         assert ("-Dapple.awt.BackgroundOnly=true" in command) == (system == "Darwin")
         assert "-ignored" not in command and timeout == 3600
@@ -1151,6 +1165,11 @@ def test_zerene_uses_a_local_batch_and_normalizes_the_output(tmp_path, monkeypat
     root, store = tmp_path / "data", tmp_path / "review"
     write_scene(root, 0.25)
     app = open_review(root, store)
+    if headless:
+        missing = next(tool for tool in app.catalog_data()["stackers"] if tool["id"] == "zerene")
+        assert not missing["available"] and "Xvfb" in missing["setup_hint"]
+        programs = {"xvfb-run": xvfb_runner, "Xvfb": "/usr/bin/Xvfb", "xauth": "/usr/bin/xauth"}
+        monkeypatch.setattr(_zerene, "which", programs.get)
     tool = next(tool for tool in app.catalog_data()["stackers"] if tool["id"] == "zerene")
     assert tool["available"] and tool["options"]["method"]["default"] == "pmax"
     scene = app.scenes[0]["id"]

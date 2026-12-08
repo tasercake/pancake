@@ -60,6 +60,8 @@ Use `--pancake`, `--lapstack`, or `--openfocus` to use an existing executable. S
 
 On Linux, macOS, and Windows, **Zerene Stacker** uses the licensed or trial installation on the computer running Stackroom. Sign in to the desktop on that computer, open Zerene once to record its launch settings, then quit the interactive app before starting an evaluation. On Linux, Stackroom reads `~/.ZereneStacker/zerenstk.launchcmd`. Stackroom runs the local Java batch process and saves the result alongside the other stackers. See the [Zerene Batch API](https://zerenesystems.com/cms/stacker/docs/batchapi).
 
+If the Linux Stackroom server starts without `DISPLAY`, it gives each Zerene batch a private X11 display. Install `xvfb` and `xauth` on Debian or Ubuntu, or provide `xvfb-run`, `Xvfb`, and `xauth` on the server's `PATH`.
+
 ## Configure an evaluation
 
 Use **New evaluation** to start a separate evaluation. To add outputs to the selected evaluation, choose **Run stackers** beside the evaluation selector. Stackroom opens with the stackers and settings from that evaluation's latest batch. Choose the current scene, selected scenes, the current dataset, selected datasets, or all indexed datasets. Open a stacker's **Settings** to adjust its processing options.
