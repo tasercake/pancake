@@ -111,7 +111,7 @@ fn diagnostic_destination_preflight_protects_existing_files()
     ] {
         let outcome = cmd(directory.path()).args(args).output()?;
         let diagnostic = String::from_utf8(outcome.stderr)?;
-        if outcome.status.code() != Some(2)
+        if outcome.status.code() != Some(2_i32)
             || !outcome.stdout.is_empty()
             || !diagnostic.contains(expected)
         {

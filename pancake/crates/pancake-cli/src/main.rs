@@ -12,7 +12,7 @@ use pancake::config::{
 use pancake::job::{Options, run};
 use pancake::result_export::Artifact;
 
-mod delivery;
+pub mod delivery;
 use delivery::DiagnosticOutput;
 
 /// Stack a series of photos or fuse an exposure bracket.

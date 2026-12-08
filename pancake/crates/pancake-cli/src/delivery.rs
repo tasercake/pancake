@@ -10,7 +10,7 @@ use pancake::result_export::{self, Artifact};
 
 /// One diagnostic file with its resolved location and replacement permission.
 #[derive(Debug)]
-pub(super) struct DiagnosticOutput {
+pub struct DiagnosticOutput {
     /// The physical parent and exact filename supplied by the caller.
     path: PathBuf,
     /// The typed encoder and its settings.
@@ -23,7 +23,7 @@ impl DiagnosticOutput {
     /// Encode one result and return the path only after successful publication.
     /// # Errors
     /// Returns an encoding, file system, or source safety error.
-    pub(super) fn publish(self, result: &StackResult) -> Result<PathBuf, String> {
+    pub fn publish(self, result: &StackResult) -> Result<PathBuf, String> {
         let file = result_export::prepare(result, self.artifact, &self.path, |_, _| true)?;
         if self.replace {
             file.publish()?;
@@ -37,7 +37,7 @@ impl DiagnosticOutput {
 /// Check diagnostic settings, aliases, and names before the numerical job.
 /// # Errors
 /// Returns a path, format, parameter, or collision error.
-pub(super) fn preflight(
+pub fn preflight(
     config: &JobConfig,
     artifacts: [(Option<PathBuf>, Artifact); 2],
     allow_replace: bool,
