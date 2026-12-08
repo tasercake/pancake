@@ -35,6 +35,15 @@ Pancake Stacker and Stackroom.
 - Use the same code for UI and functionality across native and browser wherever possible. Aim for identical appearance and behavior, with native as the reference.
 - Confine unavoidable platform-specific code to the smallest possible adapters and verify changes in both builds.
 
+## Pancake exports
+
+When adding a Pancake output, register it in the shared export workflow and
+specify its eligible results, name, formats, precision, metadata, and safe
+resource limits. Bind export to the exact result and use the same validation
+and encoders on desktop and browser. Test matching names and bytes, collision
+handling, cancellation, and confirmed versus requested delivery. See the
+[Pancake export feature plan](pancake/docs/export-plan.md).
+
 ## Real-time data and events
 
 - Do not use polling or polling-like implementations for real-time data transfer,
