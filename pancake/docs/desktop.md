@@ -62,6 +62,42 @@ light theme or enter an accent as a six-digit color such as `#dabb91`. Pancake S
 adjusts the displayed shade for contrast and saves your original choice. The
 default accent is white.
 
+## Retouch a finished stack
+
+Select a stack result and click **Retouch**. Click a source thumbnail to bring that
+registered frame into the donor view. You can also choose another retained result
+made from the same registered captures, import an aligned donor, or generate a
+donor from a range such as `2-8,10`.
+
+Choose **Pixels** to replace a region directly or **Detail** to transfer texture.
+**Seamless** matches the donor near the repair. For clone and heal, choose
+**Set clone anchor**, click the sample, and then paint the destination. Use
+**Restore** to bring back the original stack in a painted area. Each completed
+stroke can be undone. Open the layer list to revisit a repair's mask, settings,
+and opacity.
+
+Hold Space to pan, S to peek at the donor, or B to peek at the original.
+Use the bracket keys to change brush size, F to pick a donor at the cursor, and
+Escape to cancel a stroke. Shift-drag also pans. The selection appears as an overlay after you draw it. Refine a selection before filling it,
+estimating a background repair, or restacking selected frames.
+
+Use **Save project** to keep the editable workfile, or **Recover edits** to open
+the most recent local recovery checkpoint. Choose **Export** for a flattened
+photo or **Export layered TIFF** to hand off named raster layers and masks.
+Saved projects record the original bracket in capture order and verify relocated
+files by their content. Select the frame, choose **Relink original**, and select
+the capture at its new location. **Save portable project** embeds all decoded
+original donors so you can choose any captured frame after moving the project.
+Ordinary project saves embed the donors you have already loaded.
+
+**Compare with original** opens synchronized panes at the same zoom and position.
+**Export patches and masks** creates a TAR archive with floating-point TIFF patches,
+16-bit PNG masks, and a manifest with first-frame placement. For a rendered
+handoff, composite the visible patches bottom to top where their masks are nonzero.
+The patch colors already account for mask coverage and opacity.
+
+Retouch is available in the browser build with the same editing tools.
+
 ## Adjust a stack
 
 **Parfait** combines whole source pixels using focus evidence from nearby detail.

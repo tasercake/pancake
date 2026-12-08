@@ -1,0 +1,1278 @@
+//! Event-driven native ownership of Retouch projects and image I/O.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use num_traits::ToPrimitive as _;
+use std::sync::mpsc::{Receiver, Sender};
+use std::thread;
+
+use pancake::config::{AlignmentMode, BitDepth, DevicePreference, JobSettings, Method};
+use pancake::image_io::{MAX_ENCODED_BYTES, PreparedExport, decode, decode_bytes, export};
+use pancake::job::StackResult;
+use pancake::preview::Raster;
+use pancake::registration::Affine;
+use pancake::retouch::{
+    CaptureCatalog, Document, Editor, Encoding, Input, OriginalCapture, Update, fingerprint,
+    fingerprint_file, resize_original_native,
+};
+use pancake::runtime::select_runtime;
+use pancake_workspace::presentation::{UiResult, ordinal, text, value, viewport};
+use pancake_workspace::retouch as view;
+use slint::ComponentHandle as _;
+use slint_interpreter::{ComponentInstance, Value};
+
+use super::{FileRequest, Picker, Session};
+
+mod recovery;
+
+/// Identity reserved for a standalone project.
+const PROJECT: usize = usize::MAX;
+
+/// Bound concurrent allocations made by a regional resample or fusion.
+const COMPUTE_BYTES: usize = 2 * 1024 * 1024 * 1024;
+
+/// Requests for the native editor's backing thread.
+#[derive(Debug)]
+enum Work {
+    /// Prepare a finished result without copying the automatic raster.
+    Start(Arc<StackResult>),
+    /// Edit, view, or navigate one committed document.
+    Input(Input),
+    /// Ordered coalesced pointer samples, rendered only once when caught up.
+    Samples(Vec<Input>),
+    /// Use another completed result on compatible capture geometry.
+    Alternate(Arc<StackResult>),
+    /// Load a registered original or choose its already decoded entry.
+    Frame(usize),
+    /// Create a variant from selected captures.
+    Restack {
+        /// Sorted frame indices in the original stack.
+        frames: Vec<usize>,
+        /// Configuration used to select the same job kernels.
+        settings: JobSettings,
+        /// Apply as a layer at the selected region.
+        apply: bool,
+        /// Cancellation remains writable by the window while fusing.
+        stop: Arc<AtomicBool>,
+    },
+    /// Import or publish an explicitly chosen file.
+    File(Operation, PathBuf),
+    /// Export the selected revision with the ordinary encoder.
+    Export(PathBuf, BitDepth),
+    /// Restore the last published workspace checkpoint.
+    Recover,
+    /// Rerender for the current viewport.
+    View,
+    /// Release every document and retained source reference.
+    Clear,
+}
+
+/// File picker actions reflected on the native and browser workspaces.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Operation {
+    /// Read a Pancake project.
+    Open,
+    /// Save a durable Pancake project.
+    Save,
+    /// Include all original donors in the durable project.
+    Portable,
+    /// Validate a relocated original at the selected capture ordinal.
+    Relink(usize),
+    /// Read a donor already in the reference coordinate space.
+    Donor,
+    /// Import 8- or 16-bit grayscale PNG coverage.
+    MaskIn,
+    /// Export the selected mask in native coordinates.
+    MaskOut,
+    /// Export the visible revision as a layered 16-bit TIFF.
+    Layered,
+    /// Export float raster patches and 16-bit selections with placement.
+    Bundle,
+}
+
+/// A tagged command sent to the thread that owns all full-resolution data.
+#[derive(Debug)]
+struct Request {
+    /// Document the photographer was interacting with.
+    document: usize,
+    /// Coherent viewport requested by the workspace.
+    viewport: [u32; 2],
+    /// Exact visible region at 1:1 or higher magnification.
+    detail: Option<[usize; 4]>,
+    /// Request a second raster for the synchronized original.
+    compare: bool,
+    /// Action to perform in order.
+    work: Work,
+}
+
+/// Displayed pixels and their first-frame placement.
+#[derive(Debug)]
+struct Display {
+    /// Visible edit or diagnostic.
+    raster: Raster,
+    /// Automatic view on the same crop and sampling grid.
+    comparison: Option<Raster>,
+    /// Location and dimensions in document pixels.
+    bounds: [usize; 4],
+    /// Whether this is the exact-resolved viewport rather than the Fit image.
+    detail: bool,
+}
+
+/// A state transition and optional image ready for the visible window.
+#[derive(Debug)]
+struct Patch {
+    /// Metadata and availability derived from the same revision.
+    state: String,
+    /// The view raster and crop placement.
+    picture: Option<Display>,
+    /// Nonfatal crash recovery failure after an actual committed edit.
+    recovery_error: Option<String>,
+    /// Confirmation from an atomic output publication.
+    publication: Option<String>,
+    /// Last edit is durable or equal to the original.
+    dirty: bool,
+}
+
+/// Association between a worker result and the opening gesture that requested it.
+#[derive(Debug)]
+struct Reply {
+    /// Editing target.
+    document: usize,
+    /// Successful outcomes swap in a newly opened workfile.
+    opening: bool,
+    /// State to present, or a diagnostic which keeps the previous work active.
+    outcome: Result<Patch, String>,
+}
+
+/// One thread-owned project with source provenance from a retained result.
+#[derive(Debug)]
+struct Project {
+    /// Finished result that identifies the imported paths and registration.
+    base: Option<Arc<StackResult>>,
+    /// Shared command controller and edit history.
+    editor: Editor,
+    /// Original capture index to admitted donor ID.
+    linked: BTreeMap<usize, usize>,
+    /// Content fingerprints of decoded files, captured before admitting their pixels.
+    fingerprints: BTreeMap<usize, [u8; 32]>,
+    /// Project directory for locating siblings safely by basename.
+    folder: Option<PathBuf>,
+    /// Paths protected against aliasing by an export destination.
+    original_paths: Vec<PathBuf>,
+    /// Latest logical crash checkpoint.
+    journal: Option<recovery::Journal>,
+    /// Last saved revision, when there is one.
+    saved: [usize; 4],
+}
+
+impl Project {
+    /// Initialize editor ownership and the saved-state baseline.
+    fn new(document: Document, base: Option<Arc<StackResult>>) -> Self {
+        let original_paths = base
+            .as_ref()
+            .map_or_else(Vec::new, |base| base.sources().to_vec());
+        Self {
+            original_paths,
+            base,
+            saved: document.save_point(),
+            editor: Editor::new(document),
+            linked: BTreeMap::new(),
+            fingerprints: BTreeMap::new(),
+            folder: None,
+            journal: None,
+        }
+    }
+
+    /// Enter a retained result without copying its original pixels or depth.
+    ///
+    /// # Errors
+    /// Returns incompatible result placement or dimensions.
+    fn from_stack(base: Arc<StackResult>) -> Result<Self, String> {
+        let encoding = if base.encoded_color() {
+            Encoding::Encoded
+        } else {
+            Encoding::Linear
+        };
+        let mut document = Document::with_encoding(base.shared_image(), base.crop(), encoding)?;
+        document.set_automatic_depth(base.shared_depth())?;
+        Ok(Self::new(document, Some(base)))
+    }
+
+    /// Load and verify a standalone project without disturbing the current editor.
+    ///
+    /// # Errors
+    /// Returns unreadable or invalid workfile data.
+    fn open(path: &Path) -> Result<Self, String> {
+        let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+        let document = Document::read_project(file)?;
+        let mut project = Self::new(document, None);
+        if let Some(folder) = path.parent() {
+            project.folder = Some(folder.to_path_buf());
+            project.original_paths = project
+                .editor
+                .document()
+                .capture_catalog()
+                .into_iter()
+                .flat_map(|catalog| catalog.originals.iter())
+                .map(|capture| folder.join(&capture.name))
+                .collect();
+        }
+        Ok(project)
+    }
+
+    /// Resolve a registered original, admitting its samples only when needed.
+    ///
+    /// # Errors
+    /// Returns an unavailable source, failed decode or donor admission error.
+    fn frame(&mut self, index: usize) -> Result<usize, String> {
+        if let Some(&id) = self.linked.get(&index) {
+            return Ok(id);
+        }
+        let Some(stack) = &self.base else {
+            let original = self
+                .editor
+                .document()
+                .capture_catalog()
+                .and_then(|catalog| catalog.originals.get(index))
+                .ok_or("Choose an original capture.")?;
+            if let Some(id) = original.embedded {
+                return Ok(id);
+            }
+            let path = self
+                .folder
+                .as_ref()
+                .map(|folder| folder.join(&original.name))
+                .filter(|path| path.is_file())
+                .ok_or("Relink this original before using it as a donor.")?;
+            self.relink(index, &path)?;
+            return self
+                .linked
+                .get(&index)
+                .copied()
+                .ok_or_else(|| "The original donor is unavailable.".into());
+        };
+        let path = stack
+            .sources()
+            .get(index)
+            .ok_or("Original frame is unavailable.")?;
+        let map = stack
+            .source_transform(index)
+            .ok_or("Original registration is unavailable.")?;
+        let bytes = bounded_read(path, u64::from(MAX_ENCODED_BYTES))?;
+        let digest = fingerprint(&bytes);
+        if let Some(previous) = self
+            .editor
+            .document()
+            .capture_catalog()
+            .and_then(|c| c.originals.get(index))
+            .and_then(|f| f.fingerprint)
+            && previous != digest
+        {
+            return Err("This file differs from the recorded original. Use Relink original to choose a matching file.".into());
+        }
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        let image = decode_bytes(&name, bytes)?;
+        let (image, map) = if stack.resizes_source(&image) {
+            let runtime = select_runtime(DevicePreference::Cpu, None, COMPUTE_BYTES, None)?;
+            let resized =
+                resize_original_native(runtime.device(), image, stack.canvas(), COMPUTE_BYTES)?;
+            (resized, Affine::IDENTITY)
+        } else {
+            (image, map)
+        };
+        let image = Arc::new(image);
+        let source =
+            self.editor
+                .add_donor(&name, Arc::clone(&image), map, Encoding::for_image(&image))?;
+        let _prior = self.linked.insert(index, source);
+        let _old = self.fingerprints.insert(index, digest);
+        Ok(source)
+    }
+
+    /// Collect original links and optionally materialize every registered donor.
+    ///
+    /// # Errors
+    /// Returns failed registration, portable admission or invalid capture data.
+    fn save_captures(&mut self, portable: bool) -> Result<(), String> {
+        let Some(stack) = self.base.clone() else {
+            if portable
+                && self
+                    .editor
+                    .document()
+                    .capture_catalog()
+                    .is_some_and(|catalog| {
+                        catalog
+                            .originals
+                            .iter()
+                            .any(|capture| capture.embedded.is_none())
+                    })
+            {
+                return Err(
+                    "Relink all original captures before saving a portable project.".into(),
+                );
+            }
+            return Ok(());
+        };
+        if portable {
+            let previous = self.editor.selected_donor();
+            for index in 0..stack.sources().len() {
+                let _donor = self.frame(index)?;
+            }
+            self.editor.choose(previous)?;
+        }
+        let canvas = stack.canvas();
+        let previous = self.editor.document().capture_catalog();
+        let originals = stack
+            .sources()
+            .iter()
+            .enumerate()
+            .map(|(index, path)| {
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned();
+                let transform = stack
+                    .source_transform(index)
+                    .ok_or("Original registration is unavailable.")?
+                    .matrix();
+                let fingerprint = self
+                    .fingerprints
+                    .get(&index)
+                    .copied()
+                    .or_else(|| {
+                        previous
+                            .and_then(|catalog| catalog.originals.get(index))
+                            .and_then(|capture| capture.fingerprint)
+                    })
+                    .or_else(|| fingerprint_file(path).ok());
+                Ok::<_, String>(OriginalCapture {
+                    name,
+                    fingerprint,
+                    transform,
+                    embedded: self.linked.get(&index).copied(),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        self.editor.set_capture_catalog(CaptureCatalog {
+            canvas: [canvas.x(), canvas.y(), canvas.width(), canvas.height()],
+            resize_unregistered: stack.settings().alignment == AlignmentMode::Off,
+            originals,
+        })
+    }
+
+    /// Verify and decode a relocated original using the saved registration recipe.
+    ///
+    /// # Errors
+    /// Returns a changed, inaccessible, incompatible, or oversized original.
+    fn relink(&mut self, index: usize, path: &Path) -> Result<(), String> {
+        let mut catalog = self
+            .editor
+            .document()
+            .capture_catalog()
+            .cloned()
+            .ok_or("Save the project before relinking its originals.")?;
+        let bytes = bounded_read(path, u64::from(MAX_ENCODED_BYTES))?;
+        let capture = catalog.match_original(index, &bytes)?;
+        if let Some(id) = capture.embedded {
+            self.editor.choose(id)?;
+        } else {
+            let image = decode_bytes(&capture.name, bytes)?;
+            let canvas = catalog.canvas_bounds()?;
+            let (image, transform) = if catalog.resize_unregistered
+                && [image.width(), image.height()] != [canvas.width(), canvas.height()]
+            {
+                let runtime = select_runtime(DevicePreference::Cpu, None, COMPUTE_BYTES, None)?;
+                (
+                    resize_original_native(runtime.device(), image, canvas, COMPUTE_BYTES)?,
+                    Affine::IDENTITY,
+                )
+            } else {
+                (image, Affine::from_matrix(capture.transform)?)
+            };
+            let encoding = Encoding::for_image(&image);
+            let id = self
+                .editor
+                .add_donor(&capture.name, Arc::new(image), transform, encoding)?;
+            catalog
+                .originals
+                .get_mut(index)
+                .ok_or("Choose an original frame.")?
+                .embedded = Some(id);
+            let _prior = self.linked.insert(index, id);
+            self.editor.set_capture_catalog(catalog)?;
+        }
+        self.original_paths.push(path.to_path_buf());
+        Ok(())
+    }
+
+    /// Process one authenticated workspace action.
+    ///
+    /// # Errors
+    /// Returns a rejected editing command, unavailable asset or failed file operation.
+    fn command(&mut self, work: Work) -> Result<bool, String> {
+        match work {
+            Work::Input(input) => self.edit(&input),
+            Work::Alternate(alternate) => {
+                self.alternate(&alternate)?;
+                Ok(true)
+            }
+            Work::Samples(samples) => {
+                for input in samples {
+                    let _change = self.editor.input(&input)?;
+                }
+                Ok(true)
+            }
+            Work::Frame(frame) => {
+                let id = self.frame(frame)?;
+                self.editor.choose(id)?;
+                Ok(true)
+            }
+            Work::File(kind, path) => self.file(kind, &path),
+            Work::Export(path, bit_depth) => {
+                let image = self.editor.document().render()?;
+                export(&path, &image, bit_depth, 95, &self.original_paths)?;
+                Ok(false)
+            }
+            Work::Restack {
+                frames,
+                settings,
+                apply,
+                stop,
+            } => {
+                let check = || {
+                    if stop.load(Ordering::Acquire) {
+                        Err("Restack cancelled.".into())
+                    } else {
+                        Ok(())
+                    }
+                };
+                let donors = frames
+                    .into_iter()
+                    .map(|frame| {
+                        check()?;
+                        self.frame(frame)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let runtime = select_runtime(DevicePreference::Cpu, None, COMPUTE_BYTES, None)?;
+                let _source =
+                    self.editor
+                        .restack_native(&runtime, &settings, &donors, apply, |_, _| check())?;
+                Ok(true)
+            }
+            Work::View => Ok(true),
+            Work::Start(_) | Work::Clear | Work::Recover => {
+                Err("Invalid editor command order.".into())
+            }
+        }
+    }
+
+    /// Prefer recorded stack attribution over estimates for a hovered patch.
+    ///
+    /// # Errors
+    /// Returns an unreadable source or invalid editing command.
+    fn edit(&mut self, input: &Input) -> Result<bool, String> {
+        if input.action == "capture" {
+            let index = input.numbers[0]
+                .to_usize()
+                .ok_or("Choose an original capture.")?;
+            let id = self.frame(index)?;
+            self.editor.choose(id)?;
+            return Ok(true);
+        }
+        if input.action == "assist" && input.text == "pick" {
+            let [x, y, _] = input.numbers;
+            if let (Some(x), Some(y)) = (x.round().to_usize(), y.round().to_usize())
+                && let Some(sample) = self.base.as_ref().and_then(|base| base.source_at([x, y]))
+            {
+                let donor = self.frame(sample.frame)?;
+                self.editor.contribution(donor, sample.weight)?;
+                return Ok(true);
+            }
+        }
+        Ok(self.editor.input(input)? == Update::Image)
+    }
+
+    /// Reuse a sibling when every original and reference transform agrees.
+    ///
+    /// # Errors
+    /// Rejects unknown canvas ancestry or donor storage errors.
+    fn alternate(&mut self, alternate: &StackResult) -> Result<(), String> {
+        let base = self
+            .base
+            .as_ref()
+            .ok_or("Import the alternate as an aligned image for this project.")?;
+        if base.canvas() != alternate.canvas()
+            || base.sources() != alternate.sources()
+            || (0..base.sources().len())
+                .any(|index| base.source_transform(index) != alternate.source_transform(index))
+        {
+            return Err("The selected result uses different alignment or captures. Import it as an aligned donor.".into());
+        }
+        let crop = alternate.crop();
+        let map = placed_map(crop)?;
+        let label = format!("{:?} result", alternate.settings().method);
+        let encoding = if alternate.encoded_color() {
+            Encoding::Encoded
+        } else {
+            Encoding::Linear
+        };
+        let _id = self
+            .editor
+            .add_donor(&label, alternate.shared_image(), map, encoding)?;
+        Ok(())
+    }
+
+    /// Read or publish the selected document through the shared image and project encoders.
+    ///
+    /// # Errors
+    /// Returns invalid inputs, original capture aliases or I/O failures.
+    fn file(&mut self, operation: Operation, path: &Path) -> Result<bool, String> {
+        match operation {
+            Operation::Open => Err("Open the workfile as a separate project.".into()),
+            Operation::Save | Operation::Portable => {
+                self.save_captures(matches!(operation, Operation::Portable))?;
+                PreparedExport::stage(path, &self.original_paths, None, |output| {
+                    self.editor.document().write_project(output)
+                })?
+                .publish()?;
+                self.saved = self.editor.document().save_point();
+                Ok(false)
+            }
+            Operation::Relink(index) => {
+                self.relink(index, path)?;
+                Ok(true)
+            }
+            Operation::Donor => {
+                let crop = self.editor.document().crop();
+                let image = Arc::new(decode(path)?);
+                let map = placed_map(crop)?;
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy();
+                let encoding = Encoding::for_image(&image);
+                let _id = self.editor.add_donor(&name, image, map, encoding)?;
+                Ok(true)
+            }
+            Operation::MaskIn => {
+                let bytes = bounded_read(path, 128 * 1024 * 1024)?;
+                self.editor.import_mask(&bytes)?;
+                Ok(true)
+            }
+            Operation::MaskOut => {
+                PreparedExport::stage(path, &self.original_paths, None, |output| {
+                    self.editor.export_mask(output)
+                })?
+                .publish()?;
+                Ok(false)
+            }
+            Operation::Layered => {
+                PreparedExport::stage(path, &self.original_paths, None, |output| {
+                    self.editor.document().write_layered_tiff(output)
+                })?
+                .publish()?;
+                Ok(false)
+            }
+            Operation::Bundle => {
+                PreparedExport::stage(path, &self.original_paths, None, |output| {
+                    self.editor.document().write_patch_bundle(output)
+                })?
+                .publish()?;
+                Ok(false)
+            }
+        }
+    }
+}
+
+/// Native editor bridge. The Slint event thread owns only command routing and thumbnails.
+#[derive(Debug)]
+pub(super) struct Jobs {
+    /// Calls into the pixel and file owner.
+    send: Sender<Request>,
+    /// Completed actions released after their wake-up callback.
+    patches: Receiver<Reply>,
+    /// Active project ordinal, or closed editor.
+    active: Option<usize>,
+    /// Standalone workfile available after leaving Retouch.
+    standalone: bool,
+    /// Original ordinal most recently selected as donor.
+    frame: usize,
+    /// Active assisted operation cancellation, when applicable.
+    stop: Option<Arc<AtomicBool>>,
+    /// Opened documents whose latest work has not been saved.
+    dirty: BTreeSet<usize>,
+}
+
+impl Jobs {
+    /// Start a worker whose notifications run through Slint's existing event loop.
+    ///
+    /// # Errors
+    /// Returns an error if the retouch worker cannot start.
+    pub(super) fn new(window: &ComponentInstance, profile: &Path) -> Result<Self, String> {
+        let (send, input) = std::sync::mpsc::channel();
+        let (output, patches) = std::sync::mpsc::channel();
+        let weak = window.as_weak();
+        let directory = profile.join("retouch-recovery");
+        let _owner = thread::Builder::new()
+            .name("pancake-retouch".into())
+            .spawn(move || {
+                run(&input, &directory, |patch| {
+                    output.send(patch).map_err(|error| error.to_string())?;
+                    weak.upgrade_in_event_loop(|window| {
+                        let _result = window.invoke("retouch-updated", &[]);
+                    })
+                    .map_err(|error| error.to_string())
+                });
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            send,
+            patches,
+            active: None,
+            standalone: false,
+            frame: 0,
+            stop: None,
+            dirty: BTreeSet::new(),
+        })
+    }
+
+    /// Whether to route the filmstrip and export through Retouch.
+    pub(super) const fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// Current editor identifier, for capturing modal file commands.
+    pub(super) const fn document(&self) -> Option<usize> {
+        self.active
+    }
+
+    /// Include unfinished retouching in the workspace's discard confirmation.
+    pub(super) fn dirty(&self) -> bool {
+        !self.dirty.is_empty()
+    }
+
+    /// Clear the explicit Retouch mode, retaining its current revision state.
+    ///
+    /// # Errors
+    /// Returns a window or worker communication error.
+    pub(super) fn close(&mut self, window: &ComponentInstance) -> UiResult {
+        self.cancel();
+        if self.active.is_some() {
+            self.request(
+                window,
+                Work::Input(Input {
+                    action: "cancel".into(),
+                    text: String::new(),
+                    numbers: [0.0; 3],
+                }),
+            )?;
+        }
+        self.active = None;
+        window.set_property("retouch-active", false.into())?;
+        window.set_property("retouch-busy", false.into())?;
+        Ok(())
+    }
+
+    /// Release full-resolution projects at the same transition as stack results.
+    ///
+    /// # Errors
+    /// Returns a window or worker communication error.
+    pub(super) fn clear(&mut self, window: &ComponentInstance) -> UiResult {
+        self.close(window)?;
+        self.dirty.clear();
+        self.standalone = false;
+        self.send.send(Request {
+            document: PROJECT,
+            viewport: [1, 1],
+            detail: None,
+            compare: false,
+            work: Work::Clear,
+        })?;
+        Ok(())
+    }
+
+    /// Begin working on a specific retained automatic stack.
+    ///
+    /// # Errors
+    /// Returns invalid viewport state or worker communication errors.
+    pub(super) fn start(
+        &mut self,
+        window: &ComponentInstance,
+        index: usize,
+        stack: Arc<StackResult>,
+    ) -> UiResult {
+        self.active = Some(index);
+        self.standalone = false;
+        self.frame = 0;
+        window.set_property("retouch-active", true.into())?;
+        window.set_property("retouch-ready", false.into())?;
+        window.set_property("inspecting-source", false.into())?;
+        self.request(window, Work::Start(stack))
+    }
+
+    /// Use the stack's published frame identifier.
+    ///
+    /// # Errors
+    /// Returns a window or worker communication error.
+    pub(super) fn select_frame(&mut self, window: &ComponentInstance, frame: usize) -> UiResult {
+        self.frame = frame;
+        window.set_property("retouch-busy", true.into())?;
+        text(
+            window,
+            "retouch-status",
+            &format!("Loading frame {}…", frame.saturating_add(1)),
+        )?;
+        self.request(window, Work::Frame(frame))
+    }
+
+    /// Request a display refresh only in response to changing viewport state.
+    ///
+    /// # Errors
+    /// Returns invalid viewport state or worker communication errors.
+    pub(super) fn resize(&self, window: &ComponentInstance) -> UiResult {
+        if self.is_active() {
+            self.request(window, Work::View)?;
+        }
+        Ok(())
+    }
+
+    /// Send a confirmed path to the file and pixel owner.
+    ///
+    /// # Errors
+    /// Returns an unavailable editor or failure to send the file command.
+    pub(super) fn file(
+        &self,
+        window: &ComponentInstance,
+        operation: Operation,
+        document: Option<usize>,
+        path: &Path,
+    ) -> UiResult {
+        let document = if matches!(operation, Operation::Open) {
+            if self.dirty.contains(&PROJECT) {
+                return Err("Save the open Retouch project before replacing it.".into());
+            }
+            window.set_property("retouch-busy", true.into())?;
+            text(window, "retouch-status", "Opening project…")?;
+            PROJECT
+        } else {
+            document.ok_or("Open a retouch document first.")?
+        };
+        self.send.send(Request {
+            document,
+            viewport: viewport(window)?,
+            detail: if matches!(operation, Operation::Open) {
+                None
+            } else {
+                view::detail(window)?
+            },
+            compare: value(window, "retouch-split")?,
+            work: Work::File(operation, path.to_path_buf()),
+        })?;
+        Ok(())
+    }
+
+    /// Publish the edited revision at the selected format and precision.
+    ///
+    /// # Errors
+    /// Returns invalid viewport state or worker communication errors.
+    pub(super) fn export(
+        &self,
+        window: &ComponentInstance,
+        document: usize,
+        depth: BitDepth,
+        path: &Path,
+    ) -> UiResult {
+        self.send.send(Request {
+            document,
+            viewport: viewport(window)?,
+            detail: view::detail(window)?,
+            compare: value(window, "retouch-split")?,
+            work: Work::Export(path.to_path_buf(), depth),
+        })?;
+        Ok(())
+    }
+
+    /// Stop a region fusion at its next validated work boundary.
+    fn cancel(&self) {
+        if let Some(stop) = &self.stop {
+            stop.store(true, Ordering::Release);
+        }
+    }
+
+    /// Send exactly one command for the current document.
+    ///
+    /// # Errors
+    /// Returns an unavailable editor, invalid viewport or send error.
+    fn request(&self, window: &ComponentInstance, work: Work) -> UiResult {
+        let document = self.active.ok_or("Finish a stack or open a project.")?;
+        self.send.send(Request {
+            document,
+            viewport: viewport(window)?,
+            detail: view::detail(window)?,
+            compare: value(window, "retouch-split")?,
+            work,
+        })?;
+        Ok(())
+    }
+}
+
+/// Keep worker events sequential and deliver stable project snapshots.
+fn run(
+    input: &Receiver<Request>,
+    directory: &Path,
+    mut send: impl FnMut(Reply) -> Result<(), String>,
+) {
+    let mut projects = BTreeMap::new();
+    let mut pending = None;
+    while let Some(mut request) = pending.take().or_else(|| input.recv().ok()) {
+        if matches!(request.work, Work::Clear) {
+            projects.clear();
+            continue;
+        }
+        if matches!(&request.work, Work::Input(event) if event.action == "move") {
+            let Work::Input(first) = request.work else {
+                return;
+            };
+            let mut samples = vec![first];
+            while samples.len() < 128 {
+                let Ok(next) = input.try_recv() else { break };
+                let same_view = next.document == request.document
+                    && next.viewport == request.viewport
+                    && next.detail == request.detail
+                    && next.compare == request.compare;
+                match next.work {
+                    Work::Input(point) if same_view && point.action == "move" => {
+                        samples.push(point);
+                    }
+                    other => {
+                        pending = Some(Request {
+                            work: other,
+                            ..next
+                        });
+                        break;
+                    }
+                }
+            }
+            request.work = Work::Samples(samples);
+        }
+        let document = request.document;
+        let opening = matches!(request.work, Work::File(Operation::Open, _) | Work::Recover);
+        let outcome = apply(&mut projects, request, directory);
+        if send(Reply {
+            document,
+            opening,
+            outcome,
+        })
+        .is_err()
+        {
+            return;
+        }
+    }
+}
+
+/// Construct or update the addressed project, then prepare display pixels.
+///
+/// # Errors
+/// Returns invalid project data, edit commands or rendering failures.
+fn apply(
+    projects: &mut BTreeMap<usize, Project>,
+    request: Request,
+    directory: &Path,
+) -> Result<Patch, String> {
+    let mut render = true;
+    let mut recovery_error = None;
+    let publication = match &request.work {
+        Work::File(
+            Operation::Save
+            | Operation::Portable
+            | Operation::MaskOut
+            | Operation::Layered
+            | Operation::Bundle,
+            path,
+        )
+        | Work::Export(path, _) => path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned()),
+        _ => None,
+    };
+    match request.work {
+        Work::Start(base) => {
+            if let std::collections::btree_map::Entry::Vacant(slot) =
+                projects.entry(request.document)
+            {
+                let _new = slot.insert(Project::from_stack(base)?);
+            }
+        }
+        Work::File(Operation::Open, path) => {
+            let _prior = projects.insert(request.document, Project::open(&path)?);
+        }
+        Work::Recover => {
+            let document = recovery::open(directory)?;
+            let mut project = Project::new(document, None);
+            project.saved = [usize::MAX; 4];
+            let _prior = projects.insert(request.document, project);
+        }
+        command => {
+            let project = projects
+                .get_mut(&request.document)
+                .ok_or("Open a retouch project first.")?;
+            let before = project.editor.document().save_point();
+            render = project.command(command)?;
+            let after = project.editor.document().save_point();
+            if after != before && after != project.saved {
+                recovery_error = journal(project, directory).err();
+            }
+        }
+    }
+    let project = projects
+        .get(&request.document)
+        .ok_or("The editor is unavailable.")?;
+    let picture = if render {
+        let detail = request
+            .detail
+            .and_then(|[x, y, w, h]| pancake::registration::Bounds::new(x, y, w, h).ok());
+        let (bounds, raster) = project.editor.preview(request.viewport, detail)?;
+        let comparison = if request.compare {
+            Some(project.editor.original_preview(request.viewport, detail)?.1)
+        } else {
+            None
+        };
+        Some(Display {
+            raster,
+            comparison,
+            bounds: [bounds.x(), bounds.y(), bounds.width(), bounds.height()],
+            detail: detail.is_some(),
+        })
+    } else {
+        None
+    };
+    Ok(Patch {
+        state: project.editor.state(),
+        picture,
+        dirty: project.editor.document().save_point() != project.saved,
+        recovery_error,
+        publication: publication.map(|name| {
+            format!(
+                "Published revision {} · {name}",
+                project.editor.document().revision()
+            )
+        }),
+    })
+}
+
+/// Save the committed revision without disturbing the visible editor or original assets.
+///
+/// # Errors
+/// Returns profile or recovery storage errors.
+fn journal(project: &mut Project, directory: &Path) -> Result<(), String> {
+    if project.journal.is_none() {
+        project.journal = Some(recovery::Journal::new(directory)?);
+    }
+    project
+        .journal
+        .as_mut()
+        .ok_or("Recovery is unavailable.")?
+        .write(project.editor.document())
+}
+
+/// Present notifications that arrived from the current document.
+///
+/// # Errors
+/// Returns a window update or preview transfer error.
+pub(super) fn receive(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
+    while let Ok(Reply {
+        document: key,
+        opening,
+        outcome,
+    }) = session.retouch.patches.try_recv()
+    {
+        let show_open = opening && value::<bool>(window, "retouch-active")?;
+        match outcome {
+            Ok(patch) => {
+                if patch.dirty {
+                    let _new = session.retouch.dirty.insert(key);
+                } else {
+                    let _previous = session.retouch.dirty.remove(&key);
+                }
+                if opening {
+                    session.retouch.standalone = true;
+                }
+                if show_open {
+                    session.retouch.active = Some(key);
+                    window.set_property("retouch-detail", slint::Image::default().into())?;
+                    window.set_property("retouch-ready", false.into())?;
+                }
+                if session.retouch.active == Some(key) {
+                    window.set_property("retouch-busy", false.into())?;
+                    view::state(window, &patch.state)?;
+                    if let Some(publication) = patch.publication {
+                        text(window, "retouch-status", &publication)?;
+                    }
+                    if let Some(error) = patch.recovery_error {
+                        text(
+                            window,
+                            "retouch-status",
+                            &format!("Could not write recovery. {error}"),
+                        )?;
+                    }
+                    if let Some(display) = patch.picture {
+                        use super::super::preview::effect_image;
+                        let image = effect_image(display.raster.size, &display.raster.pixels)?;
+                        view::picture(window, image, display.bounds, display.detail)?;
+                        if let Some(original) = display.comparison {
+                            let image = effect_image(original.size, &original.pixels)?;
+                            view::comparison(window, image, display.detail)?;
+                        }
+                    }
+                }
+            }
+            Err(error) if show_open || session.retouch.active == Some(key) => {
+                window.set_property("retouch-busy", false.into())?;
+                text(window, "retouch-status", &error)?;
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Close an existing editor or start from the visible stack.
+///
+/// # Errors
+/// Returns invalid window state or a worker communication error.
+pub(super) fn toggle(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
+    if value::<bool>(window, "retouch-active")? {
+        return session.retouch.close(window);
+    }
+    if session.retouch.standalone {
+        session.retouch.active = Some(PROJECT);
+        window.set_property("retouch-active", true.into())?;
+        return session.retouch.request(window, Work::View);
+    }
+    if let Some((index, stack)) = session.selected.and_then(|index| {
+        session
+            .results
+            .get(index)
+            .map(|result| (index, Arc::clone(&result.stack)))
+    }) {
+        session.retouch.start(window, index, stack)
+    } else {
+        window.set_property("retouch-active", true.into())?;
+        window.set_property("retouch-ready", false.into())?;
+        text(
+            window,
+            "retouch-status",
+            "Finish a stack or open a project.",
+        )
+    }
+}
+
+/// Translate workspace gestures and frame navigation into document commands.
+///
+/// # Errors
+/// Returns an invalid command, unavailable stack or worker error.
+pub(super) fn input(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
+    let input = view::input(args)?;
+    let current = session
+        .retouch
+        .active
+        .and_then(|index| session.results.get(index));
+    match input.action.as_str() {
+        "frame-step" => {
+            let total = current.map_or(0, |result| result.stack.sources().len());
+            if total > 0 {
+                let frame = if input.numbers[0] < 0.0 {
+                    session.retouch.frame.saturating_sub(1)
+                } else {
+                    session
+                        .retouch
+                        .frame
+                        .saturating_add(1)
+                        .min(total.saturating_sub(1))
+                };
+                session.retouch.select_frame(window, frame)?;
+            }
+            Ok(())
+        }
+        "cancel-restack" => {
+            session.retouch.cancel();
+            text(window, "retouch-status", "Cancelling region fusion…")
+        }
+        "alternate" => {
+            let index = ordinal(Some(&Value::from(input.numbers[0])))?;
+            let result = session
+                .results
+                .get(index)
+                .ok_or("Choose a retained result.")?;
+            session
+                .retouch
+                .request(window, Work::Alternate(Arc::clone(&result.stack)))
+        }
+        "restack" => {
+            let total = if let Some(result) = current {
+                result.stack.sources().len()
+            } else {
+                usize::try_from(value::<i32>(window, "retouch-capture-count")?)?
+            };
+            let frames = parse_frames(&input.text, total)?;
+            let mut settings =
+                current.map_or_else(JobSettings::default, |result| *result.stack.settings());
+            settings.method = method(input.numbers[0])?;
+            session.retouch.cancel();
+            let stop = Arc::new(AtomicBool::new(false));
+            session.retouch.stop = Some(Arc::clone(&stop));
+            window.set_property("retouch-busy", true.into())?;
+            text(
+                window,
+                "retouch-status",
+                "Fusing selected registered frames…",
+            )?;
+            session.retouch.request(
+                window,
+                Work::Restack {
+                    frames,
+                    settings,
+                    apply: input.numbers[1] > 0.0,
+                    stop,
+                },
+            )
+        }
+        _ => session.retouch.request(window, Work::Input(input)),
+    }
+}
+
+/// Open the host dialog appropriate to the explicit file action.
+///
+/// # Errors
+/// Returns an unsupported file action, unavailable project or window error.
+pub(super) fn file(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
+    let name = args
+        .first()
+        .and_then(|arg| slint::SharedString::try_from(arg.clone()).ok())
+        .ok_or("Invalid file action.")?;
+    if name == "recover" {
+        if session.retouch.dirty.contains(&PROJECT) {
+            return Err("Save the open project before recovering another workspace.".into());
+        }
+        window.set_property("retouch-busy", true.into())?;
+        text(window, "retouch-status", "Opening recovery…")?;
+        session.retouch.send.send(Request {
+            document: PROJECT,
+            viewport: viewport(window)?,
+            detail: None,
+            compare: value(window, "retouch-split")?,
+            work: Work::Recover,
+        })?;
+        return Ok(());
+    }
+    let (op, picker) = match name.as_str() {
+        "open" => (Operation::Open, Picker::Files),
+        "save" => (Operation::Save, Picker::Save("retouch.pancake".into())),
+        "portable" => (
+            Operation::Portable,
+            Picker::Save("retouch-portable.pancake".into()),
+        ),
+        "relink" => {
+            let index = usize::try_from(value::<i32>(window, "retouch-capture")?)?;
+            (Operation::Relink(index), Picker::Files)
+        }
+        "donor" => (Operation::Donor, Picker::Files),
+        "import-mask" => (Operation::MaskIn, Picker::Files),
+        "export-mask" => (Operation::MaskOut, Picker::Save("selection.png".into())),
+        "bundle" => (
+            Operation::Bundle,
+            Picker::Save("retouched-patches.tar".into()),
+        ),
+        "layered" => (
+            Operation::Layered,
+            Picker::Save("retouched-layers.tif".into()),
+        ),
+        _ => return Err("Unsupported retouch file action.".into()),
+    };
+    session.open_file_panel(
+        window,
+        picker,
+        FileRequest::Retouch {
+            operation: op,
+            document: session.retouch.document(),
+        },
+    )
+}
+
+/// Align the donor's top-left pixel to the chosen canvas rectangle.
+///
+/// # Errors
+/// Returns a placement outside the reference coordinate range.
+fn placed_map(crop: pancake::registration::Bounds) -> Result<Affine, String> {
+    let x = f32::from(u16::try_from(crop.x()).map_err(|error| error.to_string())?);
+    let y = f32::from(u16::try_from(crop.y()).map_err(|error| error.to_string())?);
+    Affine::from_matrix([[1.0, 0.0, -x], [0.0, 1.0, -y]])
+}
+
+/// Read an external mask within its encoded size budget.
+///
+/// # Errors
+/// Returns a read failure or encoded input exceeding the limit.
+fn bounded_read(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let input = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    let _bytes = input
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if u64::try_from(bytes.len()).map_or(true, |length| length > limit) {
+        return Err("Retouch input exceeds the encoded size budget.".into());
+    }
+    Ok(bytes)
+}
+
+/// Decode explicit capture-order ranges while rejecting omissions and overflow.
+///
+/// # Errors
+/// Returns an invalid range or capture ordinal.
+fn parse_frames(query: &str, total: usize) -> Result<Vec<usize>, String> {
+    let mut frames = BTreeSet::new();
+    let number = |value: &str| {
+        let value = value
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| "Enter frame numbers like 1-3,5.")?;
+        if value == 0 || value > total {
+            return Err("A requested frame is outside the stack.");
+        }
+        Ok(value.saturating_sub(1))
+    };
+    for piece in query.split(',') {
+        let (start, end) = piece.split_once('-').unwrap_or((piece, piece));
+        let start = number(start)?;
+        let end = number(end)?;
+        if start > end {
+            return Err("Use increasing frame ranges.".into());
+        }
+        frames.extend(start..=end);
+    }
+    Ok(frames.into_iter().collect())
+}
+
+/// Resolve a numerical selection against the existing workspace method catalog.
+///
+/// # Errors
+/// Returns an invalid index or a missing or invalid method catalog.
+fn method(index: f32) -> Result<Method, Box<dyn std::error::Error>> {
+    let contract = super::contract::load()?;
+    let index = ordinal(Some(&Value::from(index)))?;
+    let id = &contract
+        .methods
+        .get(index)
+        .ok_or("Invalid restack method.")?
+        .id;
+    Ok(id.parse()?)
+}

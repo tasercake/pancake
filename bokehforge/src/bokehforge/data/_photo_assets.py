@@ -9,6 +9,7 @@ from zipfile import ZipFile
 
 import requests
 
+from ._asset_packs import load_packs, prepare_pack_assets
 from ._files import safe_path
 from .download import acquire, save_json, session
 from ._procedural_models import NATURE_TYPES, SPECIMENS as MEASURED_SPECIMENS, specimen_names
@@ -216,15 +217,30 @@ def _prepare_measured(client, cache, record):
     return resolved
 
 
+def restore_pack_assets(cache, records, expected):
+    """Resolve the same sources again when resuming an unfinished render."""
+    return prepare_pack_assets(cache, records, _client, expected=expected)
+
+
 def prepare_assets(cache, scenes, width, out):
     photo_specs = {scene: spec for scene, spec in scenes.items() if spec["scenario"] not in NATURE_TYPES}
     catalogs = _catalogs(cache) if photo_specs else {}
     styles = {scene: _select(spec, catalogs) for scene, spec in photo_specs.items()}
-    measured = {}
+    measured, packed = {}, {}
     for scene, spec in scenes.items():
         if spec["scenario"] in NATURE_TYPES:
             names = specimen_names(spec["scenario"], spec["seed"])
             styles[scene] = {"specimens": names}
+            selection = spec.get("asset_pack")
+            if selection is None:
+                selection = load_packs().select(spec["scenario"], spec["seed"], width)
+            if selection:
+                ingredients = selection["ingredients"]
+                if (spec["scenario"] == "insects" and "mounted-insect" in ingredients
+                        or spec["scenario"] == "fungi" and "woodland-bark" in ingredients):
+                    names = ()
+                styles[scene] = {"specimens": names, "ingredients": ingredients}
+                packed.update(selection["assets"])
             for name in names:
                 measured[name] = MEASURED_SPECIMENS[name]
     work = set()
@@ -236,8 +252,8 @@ def prepare_assets(cache, scenes, width, out):
         work.add(("light", style["light"]))
 
     quality = "4k" if width >= 1920 else "2k"
-    if work or measured:
-        print(f"Preparing {len(work) + len(measured)} models, materials, and lights", file=out, flush=True)
+    if work or measured or packed:
+        print(f"Preparing {len(work) + len(measured) + len(packed)} models, materials, and lights", file=out, flush=True)
 
     def prepare(kind, name):
         asset_quality = quality
@@ -260,7 +276,7 @@ def prepare_assets(cache, scenes, width, out):
                 files["tile_m"] = [mm / 1000 for mm in dimensions]
         return name, files
 
-    paths = {}
+    paths = prepare_pack_assets(cache, packed, _client) if packed else {}
     if measured:
         with _client() as client:
             for name, record in measured.items():

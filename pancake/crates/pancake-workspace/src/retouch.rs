@@ -1,0 +1,196 @@
+//! View bindings shared by the native and browser retouch workers.
+
+use pancake::retouch::Input;
+use serde::Deserialize;
+use slint::{Image, ModelRc, SharedString, VecModel};
+use slint_interpreter::{ComponentInstance, Struct, Value};
+
+use crate::presentation::{UiResult, names, text};
+
+/// Metadata published with a completed display and command availability.
+#[derive(Debug, Deserialize)]
+struct State {
+    /// Current source catalog labels.
+    donors: Vec<String>,
+    /// Known descriptions of original captures after a project save or reopen.
+    captures: Vec<String>,
+    /// Selected source ordinal.
+    donor: i32,
+    /// Layer display names and visibility.
+    layers: Vec<Layer>,
+    /// Selected layer ordinal.
+    layer: Option<i32>,
+    /// Saved history branch labels.
+    versions: std::collections::BTreeMap<String, i32>,
+    /// Brush geometry for the viewer's on-canvas outline.
+    brush: Brush,
+    /// Whether there is a prior edit state.
+    undo: bool,
+    /// Whether there is a state after the current one.
+    redo: bool,
+    /// Ready status, action outcome, or provenance.
+    status: String,
+    /// Automatic result depth can be inspected and saved with the project.
+    automatic_depth: bool,
+}
+
+/// Single selectable layer label.
+#[derive(Debug, Deserialize)]
+struct Layer {
+    /// User-editable title.
+    name: String,
+    /// Whether the layer is visible.
+    visible: bool,
+}
+
+/// Brush footprint parameters consumed directly by Slint.
+#[derive(Debug, Deserialize)]
+struct Brush {
+    /// Diameter in full-resolution pixels.
+    diameter: f32,
+}
+
+/// Decode the shared viewer callback without mixing native and web event policy.
+///
+/// # Errors
+/// Rejects malformed argument types or invalid coordinates.
+pub fn input(args: &[Value]) -> UiResult<Input> {
+    let [action, content, a, b, c] = args else {
+        return Err("Invalid Retouch input.".into());
+    };
+    let action = SharedString::try_from(action.clone()).map_err(|_| "Invalid Retouch action.")?;
+    let content = SharedString::try_from(content.clone()).map_err(|_| "Invalid Retouch value.")?;
+    let number =
+        |value: &Value| f32::try_from(value.clone()).map_err(|_| "Invalid Retouch coordinate.");
+    Ok(Input {
+        action: action.as_str().into(),
+        numbers: [number(a)?, number(b)?, number(c)?],
+        text: content.as_str().into(),
+    })
+}
+
+/// Project one coherent state into the existing workspace.
+///
+/// # Errors
+/// Returns malformed state or a missing Slint view binding.
+pub fn state(window: &ComponentInstance, serialized: &str) -> UiResult {
+    let state: State = serde_json::from_str(serialized)?;
+    names(
+        window,
+        "retouch-donors",
+        state.donors.into_iter().map(SharedString::from).collect(),
+    )?;
+    names(
+        window,
+        "retouch-captures",
+        state.captures.into_iter().map(SharedString::from).collect(),
+    )?;
+    let layers = state
+        .layers
+        .into_iter()
+        .map(|layer| {
+            if layer.visible {
+                layer.name.into()
+            } else {
+                format!("{} · hidden", layer.name).into()
+            }
+        })
+        .collect();
+    names(window, "retouch-layers", layers)?;
+    let (versions, indices): (Vec<SharedString>, Vec<i32>) = state
+        .versions
+        .into_iter()
+        .map(|(name, id)| (name.into(), id))
+        .unzip();
+    names(window, "retouch-versions", versions)?;
+    window.set_property(
+        "retouch-version-ids",
+        ModelRc::new(VecModel::from(indices)).into(),
+    )?;
+    window.set_property("retouch-layer", state.layer.unwrap_or(-1_i32).into())?;
+    window.set_property("retouch-donor", state.donor.into())?;
+    window.set_property("retouch-undo", state.undo.into())?;
+    window.set_property("retouch-automatic-depth", state.automatic_depth.into())?;
+    window.set_property("retouch-redo", state.redo.into())?;
+    window.set_property("retouch-brush-size", state.brush.diameter.into())?;
+    text(window, "retouch-status", state.status.as_str())
+}
+
+/// Display the revision's pixels at the retained crop's first-frame position.
+///
+/// # Errors
+/// Returns out-of-range placement or a missing Slint view binding.
+pub fn picture(
+    window: &ComponentInstance,
+    image: Image,
+    bounds: [usize; 4],
+    detail: bool,
+) -> UiResult {
+    if detail {
+        let placement = ["x", "y", "width", "height"]
+            .into_iter()
+            .zip(bounds)
+            .map(|(name, value)| Ok((name.into(), Value::from(i32::try_from(value)?))))
+            .collect::<Result<Vec<(String, Value)>, std::num::TryFromIntError>>()?;
+        window.set_property("retouch-detail", image.into())?;
+        window.set_property(
+            "retouch-detail-placement",
+            Struct::from_iter(placement).into(),
+        )?;
+        return Ok(());
+    }
+    window.set_property(
+        "retouch-detail-placement",
+        Struct::from_iter([
+            ("x".into(), 0_i32.into()),
+            ("y".into(), 0_i32.into()),
+            ("width".into(), 0_i32.into()),
+            ("height".into(), 0_i32.into()),
+        ])
+        .into(),
+    )?;
+    let [x, y, w, h] = bounds;
+    window.set_property("retouch-picture", image.into())?;
+    window.set_property("retouch-x", i32::try_from(x)?.into())?;
+    window.set_property("retouch-y", i32::try_from(y)?.into())?;
+    window.set_property("retouch-width", i32::try_from(w)?.into())?;
+    window.set_property("retouch-height", i32::try_from(h)?.into())?;
+    window.set_property("retouch-ready", true.into())?;
+    Ok(())
+}
+
+/// Transfer the automatic comparison raster on the edit's sample grid.
+///
+/// # Errors
+/// Returns a missing Slint view binding.
+pub fn comparison(window: &ComponentInstance, image: Image, detail: bool) -> UiResult {
+    let slot = if detail {
+        "retouch-compare-detail"
+    } else {
+        "retouch-compare-picture"
+    };
+    window.set_property(slot, image.into())?;
+    Ok(())
+}
+
+/// Visible full-resolution capture area reported directly by the Slint viewer.
+///
+/// # Errors
+/// Returns malformed viewport coordinates or a missing view binding.
+pub fn detail(window: &ComponentInstance) -> UiResult<Option<[usize; 4]>> {
+    let request = Struct::try_from(window.get_property("retouch-detail-request")?)
+        .map_err(|_| "Invalid retouch viewport.")?;
+    let axis = |field| -> UiResult<usize> {
+        let value = request
+            .get_field(field)
+            .ok_or("Incomplete retouch viewport.")?;
+        let number = i32::try_from(value.clone()).map_err(|_| "Invalid viewport coordinate.")?;
+        Ok(usize::try_from(number)?)
+    };
+    let width = axis("width")?;
+    let height = axis("height")?;
+    if width == 0 || height == 0 {
+        return Ok(None);
+    }
+    Ok(Some([axis("x")?, axis("y")?, width, height]))
+}

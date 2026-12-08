@@ -1,0 +1,811 @@
+{
+  "version": 1,
+  "assets": [
+    {
+      "id": "birds-nest-peridioles",
+      "title": "Bird’s-nest fungus with attached lens-shaped peridioles",
+      "kind": "recipe",
+      "roles": [
+        "fungus-form"
+      ],
+      "source": "https://www.mushroomexpert.com/cyathus_striatus.html",
+      "license": "GPL-3.0-or-later",
+      "credit": "BokehForge contributors",
+      "lineage": "bokehforge:cup:birds-nest-peridioles",
+      "recipe": {
+        "form": "cup",
+        "spread_m": 0.014,
+        "height_m": 0.011,
+        "color": [
+          0.32,
+          0.23,
+          0.14
+        ],
+        "eggs": true
+      },
+      "view": [
+        -0.37,
+        -0.69,
+        1.14
+      ],
+      "aim_fraction": 0.59
+    },
+    {
+      "id": "bonnet-with-gill-edges",
+      "title": "Small bonnet with shallow central stipe and thin gills",
+      "kind": "recipe",
+      "roles": [
+        "fungus-form"
+      ],
+      "source": "https://www.mushroomexpert.com/mycena.html",
+      "license": "GPL-3.0-or-later",
+      "credit": "BokehForge contributors",
+      "lineage": "bokehforge:gilled:bonnet-with-gill-edges",
+      "recipe": {
+        "form": "gilled",
+        "spread_m": 0.025,
+        "height_m": 0.022,
+        "color": [
+          0.51,
+          0.38,
+          0.26
+        ],
+        "profile": "bonnet",
+        "tissue": [
+          0.74,
+          0.63,
+          0.51
+        ]
+      },
+      "view": [
+        -0.3,
+        -0.95,
+        0.3
+      ],
+      "aim_fraction": 0.63
+    },
+    {
+      "id": "brown-gilled-scan",
+      "title": "Woodland mushroom with weathered gills",
+      "kind": "mesh",
+      "roles": [
+        "fungus-hero"
+      ],
+      "source": "https://sketchfab.com/3d-models/mushroom-ade09b61de8b4a7d9e850b710d3eb151",
+      "license": "CC-BY-4.0",
+      "credit": "Evan",
+      "lineage": "sketchfab:ade09b61de8b4a7d9e850b710d3eb151",
+      "format": "glb",
+      "files": {
+        "asset": {
+          "path": "brown-gilled-scan.glb",
+          "sha256": "6efbee0671965b1f2693b06477830b40e41fbc6cc617225a6be6961d5ad5cbe5",
+          "size": 3135816,
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-090/ade09b61de8b4a7d9e850b710d3eb151.glb"
+        }
+      },
+      "extent_m": 0.068,
+      "view": [
+        -0.3,
+        -0.95,
+        0.3
+      ],
+      "aim_fraction": 0.56,
+      "rotation_deg": [
+        0,
+        0,
+        0
+      ],
+      "scan_variant": "woodland_mushroom_scan"
+    },
+    {
+      "id": "cellular-morel",
+      "title": "Tapered morel cap with recessed irregular cells",
+      "kind": "recipe",
+      "roles": [
+        "fungus-form"
+      ],
+      "source": "https://www.mushroomexpert.com/morchella.html",
+      "license": "GPL-3.0-or-later",
+      "credit": "BokehForge contributors",
+      "lineage": "bokehforge:morel:cellular-morel",
+      "recipe": {
+        "form": "morel",
+        "spread_m": 0.027,
+        "height_m": 0.043,
+        "color": [
+          0.52,
+          0.32,
+          0.12
+        ]
+      },
+      "view": [
+        -0.3,
+        -0.95,
+        0.3
+      ],
+      "aim_fraction": 0.63
+    },
+    {
+      "id": "club-stromata",
+      "title": "Cluster of ribbed club-shaped stromata",
+      "kind": "recipe",
+      "roles": [
+        "fungus-form"
+      ],
+      "source": "https://www.mushroomexpert.com/xylaria_polymorpha.html",
+      "license": "GPL-3.0-or-later",
+      "credit": "BokehForge contributors",
+      "lineage": "bokehforge:clubs:club-stromata",
+      "recipe": {
+        "form": "clubs",
+        "spread_m": 0.041,
+        "height_m": 0.038,
+        "color": [
+          0.19,
+          0.13,
+          0.086
+        ],
+        "clubs": 8
+      },
+      "view": [
+        -0.3,
+        -0.95,
+        0.3
+      ],
+      "aim_fraction": 0.58
+    },
+    {
+      "id": "conjoined-polypore-tiers",
+      "title": "Overlapping tiered polypores with open pore mouths",
+      "kind": "recipe",
+      "roles": [
+        "fungus-form"
+      ],
+      "source": "https://www.mushroomexpert.com/trametes_versicolor.html",
+      "license": "GPL-3.0-or-later",
+      "credit": "BokehForge contributors",
+      "lineage": "bokehforge:shelf:conjoined-polypore-tiers",
+      "recipe": {
+        "form": "shelf",
+        "spread_m": 0.023,
+        "height_m": 0.014,
+        "color": [
+          0.35,
+          0.18,
+          0.083
+        ],
+        "tiers": 3,
+        "pitch_m": 0.00064
+      },
+      "view": [
+        -0.3,
+        -0.95,
+        0.3
+      ],
+      "aim_fraction": 0.53,
+      "attachment": "shelf"
+    },
+    {
+      "id": "ct-lentinula",
+      "title": "Lentinula with CT-reconstructed cap and gills",
+      "kind": "mesh",
+      "roles": [
+        "fungus-hero"
+      ],
+      "source": "https://www.ebi.ac.uk/biostudies/studies/S-BSST121",
+      "license": "CC-BY-4.0",
+      "credit": "Takashi Ijiri, Hideki Todo, Akira Hirabayashi, Kenji Kohiyama and Yoshinori Dobashi",
+      "lineage": "biostudies:S-BSST121:hLentinula",
+      "format": "obj",
+      "files": {
+        "asset": {
+          "url": "https://www.ebi.ac.uk/biostudies/files/S-BSST121/hLentinula.zip",
+          "path": "hLentinula.zip",
+          "size": 184901689,
+          "sha256": "ae9643a58204f5dd8b49756d25ea22cfd27bd0bae452560193774e70e01bfbed"
+        }
+      },
+      "extent_m": 0.076,
+      "view": [
+        -0.3,
+        -0.95,
+        0.3
+      ],
+      "aim_fraction": 0.54,
+      "rotation_deg": [
+        90,
+        0,
+        0
+      ],
+      "preparation": {
+        "archive_members": {
+          "asset": {
+            "path": "hLentinula/hLentinula.obj",
+            "size": 3445173
+          },
+          "color": {
+            "path": "hLentinula/hLentinula_noFill.bmp",
+            "size": 75000054
+          }
+        }
+      },
+      "surface_rgb": [
+        0.51,
+        0.35,
+        0.193
+      ]
+    },
+    {
+      "id": "fly-agaric-scan",
+      "title": "Scanned fly agaric with contrasting veil remnants",
+      "kind": "mesh",
+      "roles": [
+        "fungus-hero"
+      ],
+      "source": "https://sketchfab.com/3d-models/fly-agaric-photogrammetry-scan-46a74e2eddb64b0ea5283c09c8704178",
+      "license": "CC-BY-4.0",
+      "credit": "luke_gibbs",
+      "lineage": "sketchfab:46a74e2eddb64b0ea5283c09c8704178",
+      "format": "glb",
+      "files": {
+        "asset": {
+          "path": "fly-agaric-scan.glb",
+          "sha256": "b5532cc67dcc8e973519027780f1c653e158f19ff876b7c81d8c20fc84d8c608",
+          "size": 4602028,
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-157/46a74e2eddb64b0ea5283c09c8704178.glb"
+        }
+      },
+      "extent_m": 0.093,
+      "view": [
+        -0.3,
+        -0.95,
+        0.3
+      ],
+      "aim_fraction": 0.62,
+      "rotation_deg": [
+        0,
+        0,
+        0
+      ],
+      "scan_variant": "fly_agaric_scan"
+    },
+    {
+      "id": "folded-chanterelle",
+      "title": "Undulating chanterelle with branching underside folds",
+      "kind": "recipe",
+      "roles": [
+        "fungus-form"
+      ],
+      "source": "https://www.mushroomexpert.com/cantharellus.html",
+      "license": "GPL-3.0-or-later",
+      "credit": "BokehForge contributors",
+      "lineage": "bokehforge:funnel:folded-chanterelle",
+      "recipe": {
+        "form": "funnel",
+        "spread_m": 0.04,
+        "height_m": 0.03,
+        "color": [
+          0.77,
+          0.42,
+          0.061
+        ]
+      },
+      "view": [
+        -0.3,
+        -0.95,
+        0.3
+      ],
+      "aim_fraction": 0.58
+    },
+    {
+      "id": "foliose-lichen-disks",
+      "title": "Foliose lichen with layered lobes and raised apothecia",
+      "kind": "recipe",
+      "roles": [
+        "fungus-form"
+      ],
+      "source": "https://research.fs.usda.gov/feis/species-reviews/pelaph",
+      "license": "GPL-3.0-or-later",
+      "credit": "BokehForge contributors",
+      "lineage": "bokehforge:lichen:foliose-lichen-disks",
+      "recipe": {
+        "form": "lichen",
+        "spread_m": 0.038,
+        "height_m": 0.008,
+        "color": [
+          0.39,
+          0.43,
+          0.24
+        ]
+      },
+      "view": [
+        -0.37,
+        -0.69,
+        1.14
+      ],
+      "aim_fraction": 0.48
+    },
+    {
+      "id": "forked-coral-fungus",
+      "title": "Upright coral fungus with branching rounded tips",
+      "kind": "recipe",
+      "roles": [
+        "fungus-form"
+      ],
+      "source": "https://www.mushroomexpert.com/ramaria.html",
+      "license": "GPL-3.0-or-later",
+      "credit": "BokehForge contributors",
+      "lineage": "bokehforge:branching:forked-coral-fungus",
+      "recipe": {
+        "form": "branching",
+        "spread_m": 0.038,
+        "height_m": 0.034,
+        "color": [
+          0.78,
+          0.56,
+          0.2
+        ],
+        "branchiness": 6,
+        "slenderness": 0.055
+      },
+      "view": [
+        -0.3,
+        -0.95,
+        0.3
+      ],
+      "aim_fraction": 0.54
+    },
+    {
+      "id": "gemmed-puffball",
+      "title": "Pear-shaped puffball with spines and open apex",
+      "kind": "recipe",
+      "roles": [
+        "fungus-form"
+      ],
+      "source": "https://www.mushroomexpert.com/lycoperdon_perlatum.html",
+      "license": "GPL-3.0-or-later",
+      "credit": "BokehForge contributors",
+      "lineage": "bokehforge:puffball:gemmed-puffball",
+      "recipe": {
+        "form": "puffball",
+        "spread_m": 0.029,
+        "height_m": 0.037,
+        "color": [
+          0.58,
+          0.49,
+          0.33
+        ]
+      },
+      "view": [
+        -0.31,
+        -0.81,
+        0.68
+      ],
+      "aim_fraction": 0.62
+    },
+    {
+      "id": "morel-scan-camerer",
+      "title": "Scanned stalked morel cap",
+      "kind": "mesh",
+      "roles": [
+        "fungus-hero"
+      ],
+      "source": "https://sketchfab.com/3d-models/morel-mushroom-dfcd406d60ca4b6fa698bf1cf6e82040",
+      "license": "CC-BY-4.0",
+      "credit": "acamerer",
+      "lineage": "sketchfab:dfcd406d60ca4b6fa698bf1cf6e82040",
+      "format": "glb",
+      "files": {
+        "asset": {
+          "path": "morel-scan-camerer.glb",
+          "sha256": "2ab69f08879a20ec7a07fa719fa516843e427840d121eeea524ff9c0e0fa3411",
+          "size": 1856548,
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-032/dfcd406d60ca4b6fa698bf1cf6e82040.glb"
+        }
+      },
+      "extent_m": 0.067,
+      "view": [
+        -0.3,
+        -0.95,
+        0.3
+      ],
+      "aim_fraction": 0.64,
+      "rotation_deg": [
+        0,
+        0,
+        0
+      ],
+      "scan_variant": null
+    },
+    {
+      "id": "oyster-fan",
+      "title": "Lateral oyster fan with decurrent lamellae",
+      "kind": "recipe",
+      "roles": [
+        "fungus-form"
+      ],
+      "source": "https://www.mushroomexpert.com/pleurotus_ostreatus.html",
+      "license": "GPL-3.0-or-later",
+      "credit": "BokehForge contributors",
+      "lineage": "bokehforge:oyster:oyster-fan",
+      "recipe": {
+        "form": "oyster",
+        "spread_m": 0.045,
+        "height_m": 0.016,
+        "color": [
+          0.58,
+          0.48,
+          0.33
+        ]
+      },
+      "view": [
+        -0.15,
+        -1,
+        0.18
+      ],
+      "aim_fraction": 0.56,
+      "attachment": "shelf"
+    },
+    {
+      "id": "parasol-with-annulus",
+      "title": "Parasol with wide umbrella cap and hanging ring",
+      "kind": "recipe",
+      "roles": [
+        "fungus-form"
+      ],
+      "source": "https://www.mushroomexpert.com/macrolepiota_procera.html",
+      "license": "GPL-3.0-or-later",
+      "credit": "BokehForge contributors",
+      "lineage": "bokehforge:gilled:parasol-with-annulus",
+      "recipe": {
+        "form": "gilled",
+        "spread_m": 0.064,
+        "height_m": 0.047,
+        "color": [
+          0.33,
+          0.17,
+          0.061
+        ],
+        "profile": "umbrella",
+        "veil": [
+          0.67,
+          0.53,
+          0.35
+        ],
+        "patches": [
+          0.2,
+          0.093,
+          0.024
+        ]
+      },
+      "view": [
+        -0.3,
+        -0.95,
+        0.3
+      ],
+      "aim_fraction": 0.67
+    },
+    {
+      "id": "peeling-earthstar",
+      "title": "Earthstar with curled radial rays and central spore sac",
+      "kind": "recipe",
+      "roles": [
+        "fungus-form"
+      ],
+      "source": "https://www.mushroomexpert.com/geastrum.html",
+      "license": "GPL-3.0-or-later",
+      "credit": "BokehForge contributors",
+      "lineage": "bokehforge:puffball:peeling-earthstar",
+      "recipe": {
+        "form": "puffball",
+        "spread_m": 0.018,
+        "height_m": 0.011,
+        "color": [
+          0.47,
+          0.39,
+          0.28
+        ],
+        "earthstar": true
+      },
+      "view": [
+        -0.37,
+        -0.69,
+        1.14
+      ],
+      "aim_fraction": 0.43
+    },
+    {
+      "id": "porcini-scan",
+      "title": "Scanned porcini with sponge-like underside",
+      "kind": "mesh",
+      "roles": [
+        "fungus-hero"
+      ],
+      "source": "https://sketchfab.com/3d-models/mushroom-boletus-edulis-158cfa9cb5064e2886ebc6270c5c1528",
+      "license": "CC-BY-4.0",
+      "credit": "DxDen1004",
+      "lineage": "sketchfab:158cfa9cb5064e2886ebc6270c5c1528",
+      "format": "glb",
+      "files": {
+        "asset": {
+          "path": "porcini-scan.glb",
+          "sha256": "d9a9eb1a55aa360342a84f2baab35d947b3545c65f125aebec48251b1f46ed3c",
+          "size": 2256104,
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-056/158cfa9cb5064e2886ebc6270c5c1528.glb"
+        }
+      },
+      "extent_m": 0.083,
+      "view": [
+        -0.3,
+        -0.95,
+        0.3
+      ],
+      "aim_fraction": 0.61,
+      "rotation_deg": [
+        0,
+        0,
+        0
+      ],
+      "scan_variant": "porcini_scan"
+    },
+    {
+      "id": "reindeer-lichen-branchlets",
+      "title": "Low branched fruticose lichen",
+      "kind": "recipe",
+      "roles": [
+        "fungus-form"
+      ],
+      "source": "https://research.fs.usda.gov/feis/species-reviews/claspp",
+      "license": "GPL-3.0-or-later",
+      "credit": "BokehForge contributors",
+      "lineage": "bokehforge:branching:reindeer-lichen-branchlets",
+      "recipe": {
+        "form": "branching",
+        "spread_m": 0.042,
+        "height_m": 0.014,
+        "color": [
+          0.49,
+          0.5,
+          0.35
+        ],
+        "branchiness": 14,
+        "twigs": 4,
+        "slenderness": 0.012
+      },
+      "view": [
+        -0.37,
+        -0.69,
+        1.14
+      ],
+      "aim_fraction": 0.49
+    },
+    {
+      "id": "sanforge-mushroom-scan",
+      "title": "Small woodland mushroom with intact stipe",
+      "kind": "mesh",
+      "roles": [
+        "fungus-hero"
+      ],
+      "source": "https://sketchfab.com/3d-models/realistic-mushroom-01-aededce1ec0f48f8b0f50cc1762a3f86",
+      "license": "CC-BY-4.0",
+      "credit": "SanForge Studio",
+      "lineage": "sketchfab:aededce1ec0f48f8b0f50cc1762a3f86",
+      "format": "glb",
+      "files": {
+        "asset": {
+          "path": "sanforge-mushroom-scan.glb",
+          "sha256": "9a19aff2643c87ce9f4c135004ddfde37a2adf867be5a497a03c2f03f5687e70",
+          "size": 2886388,
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-054/aededce1ec0f48f8b0f50cc1762a3f86.glb"
+        }
+      },
+      "extent_m": 0.059,
+      "view": [
+        -0.3,
+        -0.95,
+        0.3
+      ],
+      "aim_fraction": 0.54,
+      "rotation_deg": [
+        0,
+        0,
+        0
+      ],
+      "scan_variant": null
+    },
+    {
+      "id": "scarlet-elf-cup",
+      "title": "Scarlet elf cup with concave fertile surface",
+      "kind": "recipe",
+      "roles": [
+        "fungus-form"
+      ],
+      "source": "https://www.mushroomexpert.com/sarcoscypha.html",
+      "license": "GPL-3.0-or-later",
+      "credit": "BokehForge contributors",
+      "lineage": "bokehforge:cup:scarlet-elf-cup",
+      "recipe": {
+        "form": "cup",
+        "spread_m": 0.031,
+        "height_m": 0.013,
+        "color": [
+          0.72,
+          0.076,
+          0.035
+        ]
+      },
+      "view": [
+        -0.37,
+        -0.69,
+        1.14
+      ],
+      "aim_fraction": 0.61
+    },
+    {
+      "id": "shaggy-inkcap",
+      "title": "Elongated inkcap with torn veil scales",
+      "kind": "recipe",
+      "roles": [
+        "fungus-form"
+      ],
+      "source": "https://www.mushroomexpert.com/coprinus_comatus.html",
+      "license": "GPL-3.0-or-later",
+      "credit": "BokehForge contributors",
+      "lineage": "bokehforge:gilled:shaggy-inkcap",
+      "recipe": {
+        "form": "gilled",
+        "spread_m": 0.034,
+        "height_m": 0.038,
+        "color": [
+          0.44,
+          0.36,
+          0.24
+        ],
+        "profile": "oval",
+        "veil": [
+          0.65,
+          0.56,
+          0.35
+        ],
+        "patches": [
+          0.74,
+          0.64,
+          0.46
+        ],
+        "tissue": [
+          0.081,
+          0.056,
+          0.043
+        ]
+      },
+      "view": [
+        -0.3,
+        -0.95,
+        0.3
+      ],
+      "aim_fraction": 0.68
+    },
+    {
+      "id": "shelf-mushroom-risd",
+      "title": "Natural shelf fungus on a fragment of wood",
+      "kind": "mesh",
+      "roles": [
+        "fungus-hero"
+      ],
+      "source": "https://sketchfab.com/3d-models/shelf-mushroom-f6647237295643eeb83b923f84d877db",
+      "license": "CC-BY-4.0",
+      "credit": "RISD Nature Lab",
+      "lineage": "sketchfab:f6647237295643eeb83b923f84d877db",
+      "format": "glb",
+      "files": {
+        "asset": {
+          "path": "shelf-mushroom-risd.glb",
+          "sha256": "2e0015820bd9f0e767ce15bf2ec68a005c2b5e3b9e5d6488c7bbc910805bb863",
+          "size": 31253276,
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-140/f6647237295643eeb83b923f84d877db.glb"
+        }
+      },
+      "extent_m": 0.085,
+      "view": [
+        -0.3,
+        -0.95,
+        0.3
+      ],
+      "aim_fraction": 0.59,
+      "rotation_deg": [
+        0,
+        0,
+        0
+      ],
+      "scan_variant": null
+    },
+    {
+      "id": "single-pore-shelf",
+      "title": "Compact bracket with open blind pore tubes",
+      "kind": "recipe",
+      "roles": [
+        "fungus-form"
+      ],
+      "source": "https://www.mushroomexpert.com/polypores.html",
+      "license": "GPL-3.0-or-later",
+      "credit": "BokehForge contributors",
+      "lineage": "bokehforge:shelf:single-pore-shelf",
+      "recipe": {
+        "form": "shelf",
+        "spread_m": 0.02,
+        "height_m": 0.011,
+        "color": [
+          0.34,
+          0.13,
+          0.038
+        ],
+        "pitch_m": 0.00035
+      },
+      "view": [
+        -0.34,
+        -1,
+        0.16
+      ],
+      "aim_fraction": 0.38,
+      "attachment": "shelf"
+    },
+    {
+      "id": "toothed-lions-mane",
+      "title": "Lion’s mane tuft with descending fertile teeth",
+      "kind": "recipe",
+      "roles": [
+        "fungus-form"
+      ],
+      "source": "https://www.mushroomexpert.com/hericium_erinaceus.html",
+      "license": "GPL-3.0-or-later",
+      "credit": "BokehForge contributors",
+      "lineage": "bokehforge:spines:toothed-lions-mane",
+      "recipe": {
+        "form": "spines",
+        "spread_m": 0.036,
+        "height_m": 0.026,
+        "color": [
+          0.76,
+          0.68,
+          0.49
+        ]
+      },
+      "view": [
+        -0.3,
+        -0.95,
+        0.3
+      ],
+      "aim_fraction": 0.59,
+      "attachment": "shelf"
+    },
+    {
+      "id": "translucent-jelly-ear",
+      "title": "Folded gelatinous ear fungus on wood",
+      "kind": "recipe",
+      "roles": [
+        "fungus-form"
+      ],
+      "source": "https://www.mushroomexpert.com/auricularia.html",
+      "license": "GPL-3.0-or-later",
+      "credit": "BokehForge contributors",
+      "lineage": "bokehforge:jelly:translucent-jelly-ear",
+      "recipe": {
+        "form": "jelly",
+        "spread_m": 0.028,
+        "height_m": 0.024,
+        "color": [
+          0.39,
+          0.14,
+          0.058
+        ]
+      },
+      "view": [
+        -0.3,
+        -0.95,
+        0.3
+      ],
+      "aim_fraction": 0.56
+    }
+  ]
+}
