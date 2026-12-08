@@ -11,7 +11,7 @@ use pancake::config::BitDepth;
 use pancake::job::StackResult;
 use pancake::result_export::{self, Artifact};
 use pancake_workspace::delivery::{self, Draft};
-use pancake_workspace::presentation::{self as view, UiResult, text, value};
+use pancake_workspace::presentation::{self as view, UiResult, text};
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle as _, SharedString};
 use slint_interpreter::{ComponentInstance, Value};
@@ -531,7 +531,10 @@ pub(super) fn choose_folder(
     window: &ComponentInstance,
     _: &[Value],
 ) -> UiResult {
-    if session.delivery.writing() || session.delivery.queue.is_none() {
+    if session.delivery.writing()
+        || session.delivery.queue.is_none()
+        || session.file_panel.is_some()
+    {
         return Ok(());
     }
     session.open_file_panel(
@@ -767,10 +770,10 @@ fn write_artifact(
         }
         !cancelled.load(Ordering::Acquire)
     })?;
+    staged.protect_sources(sources)?;
     if cancelled.load(Ordering::Acquire) {
         return Err(CANCELLED.into());
     }
-    staged.protect_sources(sources)?;
     send(Update::Publishing);
     if replace {
         let actual = staged.destination().to_path_buf();
@@ -790,6 +793,15 @@ pub(super) fn advance(session: &mut Session, window: &ComponentInstance) -> UiRe
         .work
         .as_ref()
         .and_then(|work| work.events.lock().ok()?.take());
+    if session
+        .delivery
+        .work
+        .as_ref()
+        .is_some_and(|work| work.cancelled.load(Ordering::Acquire))
+        && matches!(update, Some(Update::Encoding(_) | Update::Publishing))
+    {
+        return Ok(());
+    }
     match update {
         Some(Update::Encoding(percent)) => {
             text(window, "delivery-status", &format!("Encoding… {percent}%"))
@@ -850,6 +862,9 @@ fn complete(
         .as_mut()
         .ok_or("The export sequence is unavailable.")?;
     if queue.total == 1 && !queue.continues_transition() {
+        if let Some(name) = written.path.file_name() {
+            text(window, "delivery-name", &name.to_string_lossy())?;
+        }
         window.set_property("delivery-revealable", true.into())?;
         return Ok(());
     }

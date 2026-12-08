@@ -385,7 +385,8 @@ fn exercise_previews() -> Result<(), Box<dyn Error>> {
     workspace.hide()?;
     drop(workspace);
     exercise_stable_filmstrip_target(&adapter, &receive)?;
-    exercise_cpu_retry(&adapter, &receive)
+    exercise_cpu_retry(&adapter, &receive)?;
+    exercise_delivery(&adapter, &receive)
 }
 
 /// Step twice while the decoder's event deliveries are held.
@@ -679,32 +680,19 @@ fn check_view(
     Ok(())
 }
 
-/// Deliver two real stacks through one retained workspace transition.
-/// # Errors
-/// Returns a stack, export, or result presentation error.
-#[test]
-fn native_delivery_keeps_files_and_finishes_the_original_transition() -> Result<(), Box<dyn Error>>
-{
-    run_offscreen_test(exercise_delivery)
-}
-
 /// Exercise collision, format validation, frozen identity, and leave continuation.
 /// # Errors
 /// Returns a callback, write, or observable export contract error.
-fn exercise_delivery() -> Result<(), Box<dyn Error>> {
-    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    let time = Rc::new(Cell::new(Duration::ZERO));
-    let (send, receive) = mpsc::channel();
-    slint::platform::set_platform(Box::new(PreviewPlatform(
-        Offscreen(Rc::downgrade(&adapter), Some(time)),
-        Proxy(send),
-    )))?;
+fn exercise_delivery(
+    adapter: &MinimalSoftwareWindow,
+    receive: &Receiver<Event>,
+) -> Result<(), Box<dyn Error>> {
     let profile = tempfile::tempdir()?;
-    let workspace = open(&adapter, profile.path())?;
+    let workspace = open(adapter, profile.path())?;
     workspace.set_property("device-index", 1_i32.into())?;
     for _iteration in 0..2_i32 {
         drop(workspace.invoke("stack", &[])?);
-        until(&receive, || {
+        until(receive, || {
             Ok(workspace.get_property("stack-status")? == Value::String("Stack complete".into()))
         })?;
     }
@@ -728,7 +716,7 @@ fn exercise_delivery() -> Result<(), Box<dyn Error>> {
         return Err("An occupied name was not presented as a collision.".into());
     }
     drop(workspace.invoke("delivery-collision", &[false.into()])?);
-    until(&receive, || {
+    until(receive, || {
         Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
     })?;
     let sibling = profile.path().join("result (2).tif");
@@ -743,7 +731,7 @@ fn exercise_delivery() -> Result<(), Box<dyn Error>> {
         );
     }
     write_photo(&workspace, "second")?;
-    until(&receive, || {
+    until(receive, || {
         Ok(workspace.get_property("delivery-visible")? == Value::Bool(false))
     })?;
     let Value::Model(results) = workspace.get_property("results")? else {
@@ -760,7 +748,7 @@ fn exercise_delivery() -> Result<(), Box<dyn Error>> {
 /// # Errors
 /// Returns an invalid workspace callback binding.
 fn write_photo(workspace: &ComponentInstance, stem: &str) -> Result<(), Box<dyn Error>> {
-    let tint = crate::contract::load()?
+    let tiff = crate::contract::load()?
         .formats
         .iter()
         .position(|format| format.id == "tiff")
@@ -769,7 +757,7 @@ fn write_photo(workspace: &ComponentInstance, stem: &str) -> Result<(), Box<dyn 
         "delivery-save",
         &[
             0_i32.into(),
-            i32::try_from(tint)?.into(),
+            i32::try_from(tiff)?.into(),
             1_i32.into(),
             95_i32.into(),
             Value::String(stem.into()),
