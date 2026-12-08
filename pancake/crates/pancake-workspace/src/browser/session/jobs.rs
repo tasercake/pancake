@@ -215,6 +215,7 @@ impl Jobs {
                     "method": method.id, "alignment": alignment.id, "auto_crop": settings.auto_crop,
                     "kernel_size": settings.kernel_size, "pyramid_levels": settings.pyramid_levels,
                     "scale_factor": settings.scale_factor,
+                    "slab_size": settings.slab_size, "slab_overlap": settings.slab_overlap,
                 },
             }),
         )?;

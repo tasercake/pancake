@@ -259,11 +259,13 @@ test("Slint keeps the import, stack, and export commands inside a narrow browser
     assert.deepEqual(failures, []);
 });
 
+const softwareWebGpu = [
+    "--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader",
+    "--enable-unsafe-swiftshader", "--use-angle=swiftshader",
+];
+
 test("the packaged worker qualifies software WebGPU and reports source provenance", { timeout: 40_000 }, async (t) => {
-    const { evaluate } = await openBrowser(t, undefined, [
-        "--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader",
-        "--enable-unsafe-swiftshader", "--use-angle=swiftshader",
-    ]);
+    const { evaluate } = await openBrowser(t, undefined, softwareWebGpu);
     const result = await evaluate(`
         (async () => {
             const adapter = await navigator.gpu?.requestAdapter();
@@ -706,6 +708,62 @@ test("workspace shortcuts open photos, start an eligible stack, and open export 
     await exportOptions();
     await evaluate('until(() => control("export.confirm"))');
     assert.equal(await evaluate('!!last("export")'), false, "export still requires confirmation");
+    assert.deepEqual(failures, []);
+});
+
+test("advanced slabbing settings reach the browser worker only when enabled", { timeout: 60_000 }, async (t) => {
+    const { evaluate, failures } = await openBrowser(t, `
+        window.stackSettings = [];
+        window.slabSteps = new Set();
+        window.Worker = class extends Worker {
+            constructor(...args) {
+                super(...args);
+                this.addEventListener("message", ({ data }) => {
+                    if (data.type === "job-state" && data.snapshot.slab) {
+                        slabSteps.add(data.snapshot.slab.join("/"));
+                    }
+                });
+            }
+            postMessage(data, ...args) {
+                if (data.type === "stack") stackSettings.push([data.settings.slab_size, data.settings.slab_overlap]);
+                super.postMessage(data, ...args);
+            }
+        };
+    `, softwareWebGpu);
+    await evaluate(controls);
+    await evaluate(`
+        (async () => {
+            const image = await fetch("./examples/focus-far.png").then(response => response.blob());
+            dropFiles(["near.png", "middle.png", "far.png"].map(name => new File([image], name, { type: "image/png" })));
+            await until(() => control("frames.count")?.textContent === "3 frames");
+        })()
+    `);
+    assert.equal(await evaluate('!!control("slab-enabled")'), false);
+    await evaluate('activate("advanced")');
+    await evaluate('until(() => control("slab-enabled"))');
+    assert.equal(await evaluate('control("slab-enabled").checked'), false);
+    assert.equal(await evaluate('!!control("slab-size") || !!control("slab-overlap")'), false);
+    await evaluate('activate("stack.start").then(() => statusIs("Stack complete"))');
+    assert.deepEqual(await evaluate("stackSettings"), [[0, 0]]);
+    assert.equal(await evaluate("slabSteps.size"), 0);
+
+    await evaluate(`
+        (async () => {
+            await activate("slab-enabled");
+            await until(() => control("slab-size") && control("slab-overlap"));
+            for (const [name, value] of [["slab-size", "2"], ["slab-overlap", "1"]]) {
+                const input = control(name);
+                input.value = value;
+                input.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+            await activate("advanced");
+            await until(() => !control("slab-size"));
+            await activate("stack.start");
+            await until(() => control("results.count")?.textContent === "2");
+        })()
+    `);
+    assert.deepEqual(await evaluate("stackSettings"), [[0, 0], [2, 1]]);
+    assert.deepEqual(await evaluate("[...slabSteps]"), ["1/2", "2/2"]);
     assert.deepEqual(failures, []);
 });
 

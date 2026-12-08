@@ -108,6 +108,62 @@ const SOURCE: Rgb8Pixel = Rgb8Pixel {
     b: 91,
 };
 
+/// The native stack entry point captures enabled slab settings and rejects invalid values.
+/// # Errors
+/// Returns an offscreen renderer or stack settings failure.
+#[test]
+fn stack_settings_capture_slabs_only_when_applicable() -> Result<(), Box<dyn Error>> {
+    run_offscreen_test(exercise_slab_settings)
+}
+
+/// Read the real Slint settings with and without slabbing, including Exposure Fusion.
+/// # Errors
+/// Returns an invalid binding or a mismatch with the expected job settings.
+fn exercise_slab_settings() -> Result<(), Box<dyn Error>> {
+    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(Rc::downgrade(&adapter), None)))?;
+    let workspace = super::create_workspace()?;
+    workspace.set_property("device-index", 1_i32.into())?;
+    let settings = || super::session::settings(&workspace);
+    let slabs = || settings().map(|job| (job.slab_size, job.slab_overlap));
+    if slabs()? != (0, 0) {
+        return Err("The desktop must start with slabbing off.".into());
+    }
+
+    workspace.set_property("slab-enabled", true.into())?;
+    workspace.set_property("slab-size", slint::SharedString::from("3").into())?;
+    workspace.set_property("slab-overlap", slint::SharedString::from("1").into())?;
+    if slabs()? != (3, 1) {
+        return Err("The native job did not capture the configured slab size and overlap.".into());
+    }
+    for (size, overlap) in [("1", "0"), ("3", "3"), ("3", "-1")] {
+        workspace.set_property("slab-size", slint::SharedString::from(size).into())?;
+        workspace.set_property("slab-overlap", slint::SharedString::from(overlap).into())?;
+        if settings().is_ok() {
+            return Err(
+                format!("The desktop accepted slab size {size} with overlap {overlap}.").into(),
+            );
+        }
+    }
+
+    let exposure = pancake_workspace::contract::load()?
+        .methods
+        .iter()
+        .position(|choice| choice.id == "exposure_fusion")
+        .ok_or("Exposure Fusion is missing from the workspace.")?;
+    let focus = workspace.get_property("method-index")?;
+    workspace.set_property("method-index", i32::try_from(exposure)?.into())?;
+    if slabs()? != (0, 0) {
+        return Err("Exposure Fusion must use the complete bracket.".into());
+    }
+    workspace.set_property("method-index", focus)?;
+    workspace.set_property("slab-enabled", false.into())?;
+    if slabs()? != (0, 0) {
+        return Err("Turning off slabbing must ignore the previous slab fields.".into());
+    }
+    Ok(())
+}
+
 /// The real funding popup has an unchecked box and accepts keyboard dismissal.
 /// # Errors
 /// Returns offscreen renderer, binding, or preference failures.

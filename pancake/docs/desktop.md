@@ -68,6 +68,13 @@ It uses both fine and broad neighborhoods to help preserve texture and reduce
 halos. In Advanced settings, **Kernel size** adjusts the size of the focus
 neighborhood. **Hybrid** is available in the method list for earlier workflows.
 
+To split a focus stack into groups, open **Advanced settings** and turn on
+**Use slabs**. Set **Frames per slab** and the number of frames neighboring
+slabs share in **Overlap (frames)**. Overlap must be smaller than the slab
+size. Pancake stacks each group in order and fuses the slabs into one image.
+Pancake starts with slabbing off. **Inspect source** is available on eligible
+single-slab results.
+
 | If you see… | Try… |
 | --- | --- |
 | A small shift between frames | Set **Alignment** to **Translation** and stack again. |

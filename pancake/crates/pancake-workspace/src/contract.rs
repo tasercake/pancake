@@ -317,18 +317,28 @@ mod tests {
         {
             return Err("Workspace and engine default stack choices differ.".into());
         }
-        if workspace.parameters.len() != 3 {
+        if workspace.parameters.len() != 5 {
             return Err("Workspace and engine numeric settings differ.".into());
         }
         for field in &workspace.parameters {
+            let mut initial = defaults;
             let number: fn(&mut JobSettings) -> &mut u32 = match field.id.as_str() {
                 "kernel_size" => |settings| &mut settings.kernel_size,
                 "pyramid_levels" => |settings| &mut settings.pyramid_levels,
                 "scale_factor" => |settings| &mut settings.scale_factor,
+                "slab_size" => {
+                    initial.slab_size = field.default;
+                    |settings| &mut settings.slab_size
+                }
+                "slab_overlap" => {
+                    initial.slab_size = u32::try_from(workspace.source_limit)?;
+                    |settings| &mut settings.slab_overlap
+                }
                 _ => return Err("Unknown stack parameter in workspace.".into()),
             };
-            let mut initial = defaults;
-            if field.default != *number(&mut initial) {
+            if workspace.number(&field.id, &field.default.to_string())? != *number(&mut initial)
+                || initial.validate().is_err()
+            {
                 return Err(format!("{} defaults differ.", field.label).into());
             }
             for value in [
@@ -337,7 +347,7 @@ mod tests {
                 field.max,
                 field.max.saturating_add(1),
             ] {
-                let mut settings = defaults;
+                let mut settings = initial;
                 *number(&mut settings) = value;
                 if workspace.number(&field.id, &value.to_string()).is_ok()
                     != settings.validate().is_ok()

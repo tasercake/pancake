@@ -3,7 +3,7 @@
 use std::error::Error;
 use std::time::Duration;
 
-use pancake::config::{BitDepth, DevicePreference, JobSettings};
+use pancake::config::{BitDepth, DevicePreference, JobSettings, Method};
 use pancake::job::SourcePixel;
 use pancake::registration::Affine;
 use pancake_ui::{Accent, LiveMode};
@@ -57,7 +57,7 @@ pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResul
         .ok_or("Invalid alignment mode.")?
         .id
         .parse()?;
-    Ok(JobSettings {
+    let mut settings = JobSettings {
         method,
         alignment,
         kernel_size: contract.number(
@@ -75,7 +75,19 @@ pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResul
         auto_crop: value(window, "crop-enabled")?,
         device,
         ..JobSettings::default()
-    })
+    };
+    if method != Method::ExposureFusion && value::<bool>(window, "slab-enabled")? {
+        settings.slab_size =
+            contract.number("slab_size", &value::<SharedString>(window, "slab-size")?)?;
+        settings.slab_overlap = contract.number(
+            "slab_overlap",
+            &value::<SharedString>(window, "slab-overlap")?,
+        )?;
+        if settings.slab_overlap >= settings.slab_size {
+            return Err("Slab overlap must be smaller than the number of frames per slab.".into());
+        }
+    }
+    Ok(settings)
 }
 
 /// Read the shared format and precision controls.

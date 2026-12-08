@@ -1,11 +1,11 @@
 {
   "methods": [
-    { "id": "laplacian", "label": "Laplacian", "parameters": ["kernel_size", "pyramid_levels", "scale_factor"] },
-    { "id": "hybrid", "label": "Hybrid", "parameters": ["kernel_size", "pyramid_levels", "scale_factor"] },
-    { "id": "weighted_average", "label": "Weighted average", "parameters": ["kernel_size"] },
-    { "id": "depth_map", "label": "Depth map", "parameters": ["kernel_size"] },
+    { "id": "laplacian", "label": "Laplacian", "parameters": ["kernel_size", "pyramid_levels", "scale_factor", "slab_size", "slab_overlap"] },
+    { "id": "hybrid", "label": "Hybrid", "parameters": ["kernel_size", "pyramid_levels", "scale_factor", "slab_size", "slab_overlap"] },
+    { "id": "weighted_average", "label": "Weighted average", "parameters": ["kernel_size", "slab_size", "slab_overlap"] },
+    { "id": "depth_map", "label": "Depth map", "parameters": ["kernel_size", "slab_size", "slab_overlap"] },
     { "id": "exposure_fusion", "label": "Exposure fusion", "parameters": ["pyramid_levels"] },
-    { "id": "parfait", "label": "Parfait", "parameters": ["kernel_size"] }
+    { "id": "parfait", "label": "Parfait", "parameters": ["kernel_size", "slab_size", "slab_overlap"] }
   ],
   "alignments": [
     { "id": "off", "label": "Off" },
@@ -19,7 +19,9 @@
   "parameters": [
     { "id": "kernel_size", "label": "Kernel size", "default": 3, "min": 1, "max": 63 },
     { "id": "pyramid_levels", "label": "Pyramid levels", "default": 4, "min": 1, "max": 32 },
-    { "id": "scale_factor", "label": "Scale factor", "default": 6, "min": 1, "max": 128 }
+    { "id": "scale_factor", "label": "Scale factor", "default": 6, "min": 1, "max": 128 },
+    { "id": "slab_size", "label": "Frames per slab", "default": 40, "min": 2, "max": 4096 },
+    { "id": "slab_overlap", "label": "Overlap (frames)", "default": 0, "min": 0, "max": 4095 }
   ],
   "formats": [
     { "id": "png", "label": "PNG", "extension": "png", "mime": "image/png", "bit_depth": true },
@@ -42,6 +44,7 @@
     "settings": "Settings",
     "about": "About",
     "start_stack": "Start stack",
+    "use_slabs": "Use slabs",
     "hold_preview": "Hold preview",
     "back_to_live": "Back to live",
     "show_finished_stack": "Show finished stack",

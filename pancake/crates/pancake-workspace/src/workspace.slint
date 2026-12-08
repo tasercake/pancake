@@ -1151,6 +1151,9 @@ export component Workspace inherits Window {
     in-out property <string> kernel-size: SharedUi.default-kernel-size;
     in-out property <string> pyramid-levels: SharedUi.default-pyramid-levels;
     in-out property <string> scale-factor: SharedUi.default-scale-factor;
+    in-out property <bool> slab-enabled: false;
+    in-out property <string> slab-size: SharedUi.default-slab-size;
+    in-out property <string> slab-overlap: SharedUi.default-slab-overlap;
     in-out property <string> error-message;
 
     // These models hold actual files and finished results provided by the host.
@@ -1884,6 +1887,25 @@ export component Workspace inherits Window {
                                     label: SharedUi.label-scale-factor;
                                     identifier: "scale-factor";
                                     value <=> root.scale-factor;
+                                }
+                                if root.advanced-visible && SharedUi.slab-size-methods[root.method-index]: VerticalLayout {
+                                    spacing: 6px;
+                                    DeskCheck {
+                                        text: SharedUi.text-use-slabs;
+                                        accessible-id: "slab-enabled";
+                                        checked <=> root.slab-enabled;
+                                        enabled: root.actions.edit;
+                                    }
+                                    if root.slab-enabled: Parameter {
+                                        label: SharedUi.label-slab-size;
+                                        identifier: "slab-size";
+                                        value <=> root.slab-size;
+                                    }
+                                    if root.slab-enabled && SharedUi.slab-overlap-methods[root.method-index]: Parameter {
+                                        label: SharedUi.label-slab-overlap;
+                                        identifier: "slab-overlap";
+                                        value <=> root.slab-overlap;
+                                    }
                                 }
                                 Rule {}
                                 SectionLabel { text: "Output"; }
