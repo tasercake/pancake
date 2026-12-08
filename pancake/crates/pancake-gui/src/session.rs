@@ -110,8 +110,8 @@ enum Transition {
     New,
     /// Close the application window.
     Close,
-    /// Close only the selected project tab.
-    CloseProject,
+    /// Close the selected tab, then return to a different project if specified.
+    CloseProject(Option<u32>),
     /// Replace the workspace with one actual recent folder.
     Replace(PathBuf),
 }
@@ -1529,8 +1529,12 @@ fn new(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResu
 ///
 /// Returns dynamic binding errors.
 fn cancel_transition(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
-    session.pending = None;
-    set_prompt(window, "")
+    let pending = session.pending.take();
+    set_prompt(window, "")?;
+    if let Some(Transition::CloseProject(Some(previous))) = pending {
+        projects::select(session, window, previous)?;
+    }
+    Ok(())
 }
 
 /// Begin exporting every unsaved fused result while preserving the transition.
@@ -1591,7 +1595,8 @@ fn transition(session: &mut Session, window: &ComponentInstance, action: Transit
         .filter(|result| !result.receipts.has_image())
         .count();
     let dirty = unsaved > 0 || session.retouch.dirty();
-    let queued = matches!(action, Transition::CloseProject) && session.projects.active_is_queued();
+    let queued =
+        matches!(action, Transition::CloseProject(_)) && session.projects.active_is_queued();
     if queued
         || confirmation(
             !session.sources.paths().is_empty(),
@@ -1602,7 +1607,7 @@ fn transition(session: &mut Session, window: &ComponentInstance, action: Transit
         let prompt = match action {
             Transition::New => "new",
             Transition::Close => "close",
-            Transition::CloseProject => "close-project",
+            Transition::CloseProject(_) => "close-project",
             Transition::Replace(_) => "replace",
         };
         session.pending = Some(action);
@@ -1640,8 +1645,8 @@ fn apply_transition(
         slint::quit_event_loop()?;
         return Ok(());
     }
-    if matches!(action, Transition::CloseProject) {
-        return projects::close_tab(session, window);
+    if let Transition::CloseProject(previous) = action {
+        return projects::close_tab(session, window, previous);
     }
     let mut new_sources = Sources::default();
     if let Transition::Replace(folder) = action {

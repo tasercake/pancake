@@ -17,6 +17,66 @@ const contentTypes = {
     ".wasm": "application/wasm", ".png": "image/png", ".ttf": "font/ttf", ".json": "application/json",
 };
 
+test("project tabs put close on each tab and keep the active project when closing another", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, failures } = await openFixture(t);
+    await evaluate('until(() => control("project.tab.1")?.getAttribute("aria-selected") === "true")');
+    await evaluate('activate("project.new")');
+    await evaluate('until(() => control("project.tab.2")?.getAttribute("aria-selected") === "true")');
+    const layout = await evaluate(`
+        (() => {
+            const bounds = name => control(name).getBoundingClientRect();
+            const first = bounds("project.tab.1");
+            const closeFirst = bounds("project.close.1");
+            const second = bounds("project.tab.2");
+            const closeSecond = bounds("project.close.2");
+            const plus = bounds("project.new");
+            return {
+                bounds: [first, closeFirst, second, closeSecond, plus].map(({left, right}) => [left, right]),
+                importInStrip: Boolean(control("project.import_brackets")),
+                closeLabel: control("project.close.1").getAttribute("aria-label"),
+            };
+        })()
+    `);
+    const [first, closeFirst, second, closeSecond, plus] = layout.bounds;
+    assert.ok(first[1] <= closeFirst[0] && closeFirst[1] <= second[0] &&
+        second[1] <= closeSecond[0] && closeSecond[1] <= plus[0], JSON.stringify(layout.bounds));
+    assert.equal(layout.importInStrip, false);
+    assert.equal(layout.closeLabel, "Close Untitled stack");
+
+    assert.equal(await evaluate(`(() => {
+        control("project.close.1").focus();
+        return document.activeElement?.dataset.slintId;
+    })()`), "project.close.1");
+    await pressKey(page, " ", "Space", 32);
+    await evaluate(`until(() => !control("project.tab.1") &&
+        control("project.tab.2")?.getAttribute("aria-selected") === "true")`);
+
+    await evaluate('activate("file.menu")');
+    await evaluate('until(() => control("project.import")?.getAttribute("aria-label") === "Import bracket folders…")');
+    await pressKey(page, "Escape", "Escape", 27);
+    await evaluate('until(() => !control("project.import"))');
+
+    await page("Emulation.setDeviceMetricsOverride", { width: 350, height: 780, deviceScaleFactor: 1, mobile: true });
+    await evaluate('until(() => id("canvas").getBoundingClientRect().width === 350)');
+    await evaluate(`
+        (async () => {
+            for (let tab = 3; tab <= 7; tab++) {
+                await activate("project.new");
+                await until(() => control("project.tab." + tab)?.getAttribute("aria-selected") === "true");
+            }
+        })()
+    `);
+    const last = await evaluate(`
+        ["project.tab.7", "project.close.7", "project.new"].map(name => {
+            const { left, right } = control(name).getBoundingClientRect();
+            return [left, right];
+        })
+    `);
+    assert.ok(last.every(([left, right]) => left >= 0 && right <= 350),
+        `newly selected tab and its controls must fit: ${JSON.stringify(last)}`);
+    assert.deepEqual(failures, []);
+});
+
 test("project queue restores two bracket tabs and their full-resolution renders", { timeout: 60_000 }, async (t) => {
     const picker = `
         window.showDirectoryPicker = async () => {
@@ -43,15 +103,20 @@ test("project queue restores two bracket tabs and their full-resolution renders"
     await evaluate(controls);
     await evaluate(`
         (async () => {
-            await pressProject("project.import_brackets");
+            await pressProject("file.menu");
+            await pressProject("project.import");
             await until(() => document.querySelectorAll('[data-slint-id^="project.tab."]').length === 2);
             await pressProject("queue.open");
             await pressProject("queue.add_all");
             await until(() => queueStatuses().length === 2 && savedQueue());
-            await pressProject("project.close");
+            await pressProject("project.close.2");
             await until(() => projectControl("queue.close_warning"));
+            if (projectControl("project.tab.2")?.getAttribute("aria-selected") !== "true") {
+                throw new Error("The warning must belong to the bracket being closed.");
+            }
             await pressProject("dialog.cancel");
-            await until(() => queueStatuses().length === 2);
+            await until(() => queueStatuses().length === 2 &&
+                projectControl("project.tab.1")?.getAttribute("aria-selected") === "true");
         })()
     `);
     const reload = async () => {

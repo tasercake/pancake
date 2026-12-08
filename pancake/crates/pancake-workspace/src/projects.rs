@@ -52,6 +52,13 @@ pub fn show(window: &ComponentInstance, batch: &Batch, running: bool) -> UiResul
         })
         .collect::<UiResult<Vec<_>>>()?;
     let active = batch.active().and_then(|id| batch.tab(id).ok());
+    let selected = batch
+        .tabs()
+        .iter()
+        .position(|tab| Some(tab.id) == batch.active())
+        .map(i32::try_from)
+        .transpose()?
+        .unwrap_or(-1_i32);
     window.set_property(
         "project-has-recipe",
         active
@@ -69,6 +76,7 @@ pub fn show(window: &ComponentInstance, batch: &Batch, running: bool) -> UiResul
         .filter(|job| job.phase == Phase::Waiting)
         .count();
     window.set_property("project-tabs", ModelRc::new(VecModel::from(tabs)).into())?;
+    window.set_property("selected-project-tab", selected.into())?;
     window.set_property("queue-jobs", ModelRc::new(VecModel::from(jobs)).into())?;
     window.set_property(
         "project-variants",
@@ -145,12 +153,11 @@ pub fn restore(window: &ComponentInstance, recipe: JobSettings) -> UiResult {
     text(window, "alignment-region", &region)
 }
 
-/// Whether closing the active tab would remove an unfinished submission.
+/// Whether closing this tab would remove an unfinished submission.
 #[must_use]
-pub fn active_is_queued(batch: &Batch) -> bool {
+pub fn is_queued(batch: &Batch, id: u32) -> bool {
     batch.jobs().iter().any(|entry| {
-        Some(entry.project) == batch.active()
-            && matches!(entry.phase, Phase::Waiting | Phase::Failed(_))
+        entry.project == id && matches!(entry.phase, Phase::Waiting | Phase::Failed(_))
     })
 }
 

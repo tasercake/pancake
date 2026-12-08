@@ -118,7 +118,9 @@ impl State {
 
     /// Whether closing this tab removes an unfinished stack from the queue.
     pub(super) fn active_is_queued(&self) -> bool {
-        ui::active_is_queued(&self.batch)
+        self.batch
+            .active()
+            .is_some_and(|id| ui::is_queued(&self.batch, id))
     }
 
     /// Check for edits at risk in a tab other than the visible one.
@@ -180,7 +182,7 @@ pub(super) fn command(
             window,
             vec![Project::new(UNTITLED, Recipe::default())],
         ),
-        "close" => transition(session, window, Transition::CloseProject),
+        "close" => request_close(session, window, id),
         "import" => session.open_file_panel(window, Picker::Brackets, FileRequest::ImportBrackets),
         "save" => request_save(session, window),
         "relink" => session.open_file_panel(window, Picker::Folder, FileRequest::RelinkProject),
@@ -367,7 +369,7 @@ fn open_many(
 /// Switch views while keeping other projects and queue entries suspended.
 /// # Errors
 /// Returns a stale identity or failed workspace update.
-fn select(session: &mut Session, window: &ComponentInstance, id: u32) -> UiResult {
+pub(super) fn select(session: &mut Session, window: &ComponentInstance, id: u32) -> UiResult {
     let old = session.projects.active()?;
     if old == id {
         return Ok(());
@@ -458,12 +460,53 @@ fn set_controls(window: &ComponentInstance, settings: JobSettings) -> UiResult {
     Ok(())
 }
 
+/// Close a background tab in place, or show it when a save decision is needed.
+/// # Errors
+/// Returns an invalid project or a failed workspace transition.
+fn request_close(session: &mut Session, window: &ComponentInstance, id: u32) -> UiResult {
+    let current = session.projects.active()?;
+    if current == id {
+        return transition(session, window, Transition::CloseProject(None));
+    }
+    let batch = &session.projects.batch;
+    let tab = batch.tab(id)?;
+    let needs_review = session.projects.inactive.get(&id).map_or_else(
+        || {
+            tab.document
+                .variants
+                .iter()
+                .any(|variant| variant.backing.is_some())
+        },
+        |inactive| {
+            inactive.retouch.dirty()
+                || inactive
+                    .results
+                    .iter()
+                    .any(|result| !result.receipts.has_image())
+        },
+    );
+    if needs_review || ui::is_queued(batch, id) {
+        select(session, window, id)?;
+        return transition(session, window, Transition::CloseProject(Some(current)));
+    }
+    session.projects.batch.close(id)?;
+    let _closed = session.projects.inactive.remove(&id);
+    session.projects.persist(window)
+}
+
 /// Close the current tab after the shared discard or delivery confirmation.
 /// # Errors
 /// Returns an active queue entry or a failed workspace update.
-pub(super) fn close_tab(session: &mut Session, window: &ComponentInstance) -> UiResult {
+pub(super) fn close_tab(
+    session: &mut Session,
+    window: &ComponentInstance,
+    previous: Option<u32>,
+) -> UiResult {
     let id = session.projects.active()?;
     session.projects.batch.close(id)?;
+    if let Some(previous) = previous {
+        session.projects.batch.select(previous)?;
+    }
     let next = if let Some(next) = session.projects.batch.active() {
         next
     } else {

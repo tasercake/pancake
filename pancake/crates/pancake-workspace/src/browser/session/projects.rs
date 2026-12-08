@@ -89,7 +89,10 @@ impl State {
 
     /// Whether closing this tab removes an unfinished stack from the queue.
     pub(super) fn active_is_queued(&self) -> bool {
-        ui::active_is_queued(&self.profile.batch)
+        self.profile
+            .batch
+            .active()
+            .is_some_and(|id| ui::is_queued(&self.profile.batch, id))
     }
 
     /// Files needed after changing the active project.
@@ -147,7 +150,7 @@ pub(super) fn command(
             window,
             vec![(Project::new(UNTITLED, Recipe::default()), Vec::new())],
         ),
-        "close" => session.request_transition(window, super::Transition::CloseProject),
+        "close" => request_close(session, window, id),
         "import" => session.open(window, "open-brackets", None),
         "relink" => session.open(window, "relink-stack", None),
         "save" => save(session, window),
@@ -466,7 +469,7 @@ pub(super) fn acknowledge(session: &Session, window: &ComponentInstance, write: 
 /// Preserve the active document before installing a different one.
 /// # Errors
 /// Returns an invalid tab or a storage or workspace error.
-fn select(session: &mut Session, window: &ComponentInstance, id: u32) -> UiResult {
+pub(super) fn select(session: &mut Session, window: &ComponentInstance, id: u32) -> UiResult {
     let old = session.projects.active()?;
     if old == id {
         return Ok(());
@@ -586,22 +589,58 @@ fn activate(
     Ok(())
 }
 
+/// Close a background tab in place, or show it when a save decision is needed.
+/// # Errors
+/// Returns an invalid project or a failed workspace transition.
+fn request_close(session: &mut Session, window: &ComponentInstance, id: u32) -> UiResult {
+    use super::Transition;
+
+    let current = session.projects.active()?;
+    if current == id {
+        return session.request_transition(window, Transition::CloseProject(None));
+    }
+    let batch = &session.projects.profile.batch;
+    let tab = batch.tab(id)?;
+    let needs_review = session.projects.inactive.get(&id).map_or_else(
+        || {
+            tab.document
+                .variants
+                .iter()
+                .any(|variant| variant.backing.is_some())
+        },
+        |inactive| {
+            inactive.retouch.dirty()
+                || inactive
+                    .results
+                    .iter()
+                    .any(|result| !result.has_fused_copy())
+        },
+    );
+    if needs_review || ui::is_queued(batch, id) {
+        select(session, window, id)?;
+        return session.request_transition(window, Transition::CloseProject(Some(current)));
+    }
+    let closed = session.projects.inactive.remove(&id).unwrap_or_default();
+    remove(session, id, &closed.results, &closed.retouch)?;
+    session.release_files()?;
+    persist(session, window)
+}
+
 /// Close the selected tab through the existing delivery confirmation.
 /// # Errors
 /// Returns a running queue entry or browser dispatch or binding errors.
-pub(super) fn close(session: &mut Session, window: &ComponentInstance) -> UiResult {
+pub(super) fn close(
+    session: &mut Session,
+    window: &ComponentInstance,
+    previous: Option<u32>,
+) -> UiResult {
     let id = session.projects.active()?;
     let results = session.jobs.take_project();
-    send(
-        &session.host,
-        &json!({
-            "type": "drop-results", "ids": Jobs::project_ids(&results).collect::<Vec<_>>(),
-            "documents": session.retouch.document_ids(),
-        }),
-    )?;
-    session.projects.profile.batch.close(id)?;
-    let _forgotten = session.projects.profile.sources.remove(&id);
-    session.projects.images.retain(|(owner, _), _| *owner != id);
+    let editor = std::mem::take(&mut session.retouch);
+    remove(session, id, &results, &editor)?;
+    if let Some(previous) = previous {
+        session.projects.profile.batch.select(previous)?;
+    }
     let next = if let Some(id) = session.projects.profile.batch.active() {
         id
     } else {
@@ -614,6 +653,27 @@ pub(super) fn close(session: &mut Session, window: &ComponentInstance) -> UiResu
     activate(session, window, None, next)?;
     session.release_files()?;
     persist(session, window)
+}
+
+/// Release the closed project's worker resources and its catalog references.
+/// # Errors
+/// Returns a running queue entry error or a failed browser dispatch.
+fn remove(
+    session: &mut Session,
+    id: u32,
+    results: &[Retained],
+    editor: &retouch::Retouch,
+) -> UiResult {
+    session.projects.profile.batch.close(id)?;
+    let _forgotten = session.projects.profile.sources.remove(&id);
+    session.projects.images.retain(|(owner, _), _| *owner != id);
+    send(
+        &session.host,
+        &json!({
+            "type": "drop-results", "ids": Jobs::project_ids(results).collect::<Vec<_>>(),
+            "documents": editor.document_ids(),
+        }),
+    )
 }
 
 /// Clear the contents of the active legacy workspace after confirmation.

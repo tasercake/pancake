@@ -79,8 +79,8 @@ struct InspectedPixel {
 enum Transition {
     /// Start an empty workspace.
     New,
-    /// Close only the visible project tab.
-    CloseProject,
+    /// Close the visible tab, then return to a different project if specified.
+    CloseProject(Option<u32>),
     /// Load an explicit recent folder.
     Recent(usize),
 }
@@ -333,11 +333,7 @@ impl Session {
             }
             Ok(())
         }),
-        ("cancel-transition", |s, w, _| {
-            s.pending = None;
-            s.forget_prepared_folder(w)?;
-            text(w, "prompt", "")
-        }),
+        ("cancel-transition", Self::cancel_transition),
         ("export-before-transition", Self::export_before_transition),
         ("thumbnail-range", |s, w, _| s.thumbnails(w)),
         ("resize-preview", Self::resize),
@@ -1245,7 +1241,8 @@ impl Session {
             return Ok(());
         }
         let replacing = matches!(action, Transition::Recent(_));
-        let queued = matches!(action, Transition::CloseProject) && self.projects.active_is_queued();
+        let queued =
+            matches!(action, Transition::CloseProject(_)) && self.projects.active_is_queued();
         let unsaved = self.jobs.undelivered_count();
         if queued
             || confirmation(
@@ -1262,6 +1259,19 @@ impl Session {
         }
     }
 
+    /// Cancel the pending action and return to the prior tab after a background close.
+    /// # Errors
+    /// Returns a Slint binding or browser operation error.
+    fn cancel_transition(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
+        let pending = self.pending.take();
+        self.forget_prepared_folder(window)?;
+        text(window, "prompt", "")?;
+        if let Some(Transition::CloseProject(Some(previous))) = pending {
+            projects::select(self, window, previous)?;
+        }
+        Ok(())
+    }
+
     /// Display the affected fused images while keeping editable revisions guarded.
     /// # Errors
     /// Returns a missing Slint transition binding.
@@ -1270,14 +1280,15 @@ impl Session {
         window.set_property("prompt-has-unsaved", (unsaved > 0).into())?;
         window.set_property("prompt-unsaved-count", i32::try_from(unsaved)?.into())?;
         window.set_property("prompt-dirty-retouch", self.retouch.dirty().into())?;
-        let queued = matches!(action, Transition::CloseProject) && self.projects.active_is_queued();
+        let queued =
+            matches!(action, Transition::CloseProject(_)) && self.projects.active_is_queued();
         window.set_property("prompt-queued", queued.into())?;
         text(
             window,
             "prompt",
             match action {
                 Transition::Recent(_) => "replace",
-                Transition::CloseProject => "close-project",
+                Transition::CloseProject(_) => "close-project",
                 Transition::New => "new",
             },
         )
@@ -1292,7 +1303,7 @@ impl Session {
                 self.clear(window)?;
                 self.install_sources(window, Vec::new())
             }
-            Transition::CloseProject => projects::close(self, window),
+            Transition::CloseProject(previous) => projects::close(self, window, previous),
             Transition::Recent(index) => self.open(window, "open-folder", Some(index)),
         }
     }

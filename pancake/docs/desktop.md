@@ -14,11 +14,15 @@ If you have no stack handy, save both sample frames ([near focus](../../assets/q
 
 ## Work on several brackets
 
-Use **New tab** to start another stack in the same window. Each tab has one
-bracket, its own settings, and its own results. **Import brackets…** opens
-several projects in one step. Pick a parent folder with one subfolder per focus
-sweep. Pancake groups images by the folder containing them and creates a tab
-for each folder with at least two images.
+Use **+** beside the project tabs to start another stack in the same window.
+Each tab has one bracket, its own settings, and its own results. Use **×**
+on a tab to close that project.
+
+**File → Import bracket folders…** opens several projects in one step. Pick a
+parent folder with one subfolder per focus sweep. Pancake groups images by
+the folder containing them and creates a tab for each folder with at least
+two images. The [CLI's project import](cli.md#work-with-stack-projects-and-queues)
+uses the same grouping.
 
 Click **Add to queue** for the current bracket or **Queue open brackets** in the
 queue. **Run queue** processes them in order. The queue shows when a stack is

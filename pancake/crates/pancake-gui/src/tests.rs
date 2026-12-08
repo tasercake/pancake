@@ -773,6 +773,51 @@ fn file_menu_dismisses_and_dispatches_new() -> Result<(), Box<dyn Error>> {
     })
 }
 
+/// Closing a background project keeps the active tab and its recipe selected.
+/// # Errors
+/// Returns a native workspace, persistence, or tab routing error.
+#[test]
+fn closing_background_project_preserves_active_tab() -> Result<(), Box<dyn Error>> {
+    run_offscreen_test(|| {
+        exercise_viewer(|workspace, _| {
+            use pancake::project::{Batch, read_document};
+
+            let profile = tempfile::tempdir()?;
+            let state = profile.path().join("stack-session.json");
+            super::session::configure(
+                workspace,
+                &[],
+                profile.path(),
+                pancake::job::Options::default(),
+                false,
+            )?;
+            let original = Batch::decode(&read_document(&state)?)?
+                .active()
+                .ok_or("Missing initial project.")?;
+            let _new_tab = workspace.invoke(
+                "project-command",
+                &[slint::SharedString::from("new").into(), 0_i32.into()],
+            )?;
+            let active = Batch::decode(&read_document(&state)?)?
+                .active()
+                .filter(|&id| id != original)
+                .ok_or("The new project was not selected.")?;
+            let _closed = workspace.invoke(
+                "project-command",
+                &[
+                    slint::SharedString::from("close").into(),
+                    i32::try_from(original)?.into(),
+                ],
+            )?;
+            let after = Batch::decode(&read_document(&state)?)?;
+            if after.active() != Some(active) || after.tabs().len() != 1 {
+                return Err("Closing the background tab also changed the active project.".into());
+            }
+            Ok(())
+        })
+    })
+}
+
 /// Observe the real fit command without letting button decoration schedule more frames.
 /// # Errors
 /// Returns a window, input, or rendered-image regression.
