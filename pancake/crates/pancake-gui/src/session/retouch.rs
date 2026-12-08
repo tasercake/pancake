@@ -1,7 +1,9 @@
 //! Event-driven native ownership of Retouch projects and image I/O.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -24,9 +26,25 @@ use pancake_workspace::retouch as view;
 use slint::ComponentHandle as _;
 use slint_interpreter::{ComponentInstance, Value};
 
-use super::{FileRequest, Picker, Session};
+use super::{Action, FileRequest, Picker, Session};
 
 mod recovery;
+
+/// Bind the native editor to the shared workspace controls.
+/// # Errors
+/// Returns an invalid Retouch callback binding.
+pub(super) fn configure(window: &ComponentInstance, session: &Rc<RefCell<Session>>) -> UiResult {
+    let actions: &[(&str, Action)] = &[
+        ("retouch-toggle", toggle),
+        ("retouch-input", input),
+        ("retouch-file", file),
+        ("retouch-updated", receive),
+    ];
+    for &(name, action) in actions {
+        super::register(window, session, name, action)?;
+    }
+    Ok(())
+}
 
 /// Identity reserved for a standalone project.
 const PROJECT: usize = usize::MAX;

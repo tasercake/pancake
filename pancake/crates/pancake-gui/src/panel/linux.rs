@@ -69,6 +69,12 @@ fn build(kind: &Picker) -> Result<(Dialog, FileChooserWidget, Entry), String> {
             "Select Folder",
             FileChooserAction::SelectFolder,
         ),
+        Picker::ExportFolder(_) => (
+            "Choose export folder",
+            "Directory:",
+            "Select Folder",
+            FileChooserAction::SelectFolder,
+        ),
         Picker::Save(_) => (
             "Save image",
             "File name",
@@ -96,8 +102,12 @@ fn build(kind: &Picker) -> Result<(Dialog, FileChooserWidget, Entry), String> {
         .ok_or("The file name entry was not available.")?
         .set_name(label);
     entry.set_activates_default(true);
-    if let Picker::Save(name) = kind {
-        entry.set_text(name);
+    match kind {
+        Picker::Save(name) => entry.set_text(name),
+        Picker::ExportFolder(Some(path)) => {
+            let _moved = chooser.set_current_folder(path);
+        }
+        _ => {}
     }
     let row = gtk::Box::new(Orientation::Horizontal, 8);
     row.pack_start(&Label::new(Some(label)), false, false, 0);
