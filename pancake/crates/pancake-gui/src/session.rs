@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pancake::config::{BitDepth, DevicePreference, JobConfig, JobSettings};
+use pancake::config::{DevicePreference, JobConfig, JobSettings};
 use pancake::job::{
     Generation, JobError, JobSnapshot, JobState, Options, StackResult, StackWorker,
 };
@@ -127,13 +127,6 @@ enum FileRequest {
         operation: retouch::Operation,
         /// Target document at the time of the file command.
         document: Option<usize>,
-    },
-    /// Publish a specific edited document from Retouch.
-    RetouchExport {
-        /// Document selected before opening the panel.
-        document: usize,
-        /// Requested export precision.
-        depth: BitDepth,
     },
     /// Import accepted source images.
     OpenFiles,
@@ -589,9 +582,6 @@ impl Session {
                 operation,
                 document,
             } => self.retouch.file(window, operation, document, first),
-            FileRequest::RetouchExport { document, depth } => {
-                self.retouch.export(window, document, depth, first)
-            }
         }
     }
 }
@@ -1389,12 +1379,7 @@ fn export_before_transition(
         return Ok(());
     }
     if session.retouch.dirty() {
-        cancel_transition(session, window, &[])?;
-        return view::text(
-            window,
-            "stack-status",
-            "Save the edited project from Retouch before continuing.",
-        );
+        return delivery::before_leave_retouch(session, window);
     }
     let indices = session.unsaved_indices();
     if indices.is_empty() {
@@ -1452,6 +1437,7 @@ fn transition(session: &mut Session, window: &ComponentInstance, action: Transit
         };
         session.pending = Some(action);
         window.set_property("prompt-has-unsaved", dirty.into())?;
+        window.set_property("prompt-dirty-retouch", session.retouch.dirty().into())?;
         window.set_property("prompt-unsaved-count", i32::try_from(unsaved)?.into())?;
         set_prompt(window, prompt)
     } else {
@@ -1497,9 +1483,10 @@ fn apply_transition(
     session.sources = new_sources;
     session.selected = None;
     session.results.clear();
-    session.delivery.recent_result = None;
+    session.delivery.clear_documents();
     session.retouch.clear(window)?;
     session.clear_live_view(window)?;
+    view::text(window, "stack-status", "")?;
     session.previews.clear();
     session.retained_bytes = 0;
     session.clear_effect();

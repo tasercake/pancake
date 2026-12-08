@@ -696,7 +696,7 @@ fn exercise_delivery(
             Ok(workspace.get_property("stack-status")? == Value::String("Stack complete".into()))
         })?;
     }
-    exercise_retouch_export_routes(&workspace, receive)?;
+    exercise_retouch_export_routes(&workspace, receive, profile.path())?;
     click(&workspace, 1, &[])?;
     exercise_specialist_delivery(&workspace, receive, profile.path())?;
     drop(workspace.invoke("new-request", &[])?);
@@ -704,6 +704,19 @@ fn exercise_delivery(
         return Err("Two unexported results must be reflected in the leave prompt.".into());
     }
     drop(workspace.invoke("export-before-transition", &[])?);
+    if workspace.get_property("delivery-scope")? != Value::String("project".into()) {
+        return Err("A dirty Retouch project must be saved before the image sequence.".into());
+    }
+    write_retouch_output(&workspace, 7_i32, "edited")?;
+    until(receive, || {
+        Ok(
+            workspace.get_property("delivery-queue-label")?
+                == Value::String("Result 1 of 2".into()),
+        )
+    })?;
+    if !profile.path().join("edited.pancake").is_file() {
+        return Err("The image sequence opened before the edited project was written.".into());
+    }
     if workspace.get_property("delivery-queue-label")? != Value::String("Result 1 of 2".into()) {
         return Err("The leave action did not preserve its sequence.".into());
     }
@@ -755,7 +768,10 @@ fn exercise_delivery(
     let Value::Model(results) = workspace.get_property("results")? else {
         return Err("Missing result collection.".into());
     };
-    if results.row_count() != 0 || !profile.path().join("second.tif").is_file() {
+    if results.row_count() != 0
+        || !profile.path().join("second.tif").is_file()
+        || workspace.get_property("stack-status")? != Value::String("".into())
+    {
         return Err("New must complete only after the last confirmed export.".into());
     }
     workspace.hide()?;
@@ -768,16 +784,79 @@ fn exercise_delivery(
 fn exercise_retouch_export_routes(
     workspace: &ComponentInstance,
     receive: &Receiver<Event>,
+    folder: &Path,
 ) -> Result<(), Box<dyn Error>> {
     drop(workspace.invoke("retouch-toggle", &[])?);
     until(receive, || {
         Ok(workspace.get_property("retouch-ready")? == Value::Bool(true))
     })?;
-    drop(workspace.invoke("delivery-open", &[(-1_i32).into()])?);
-    if workspace.get_property("page")? != Value::String("export".into()) {
-        return Err("Current export should preserve the active Retouch workflow.".into());
+    check_portable_project(workspace, receive, folder)?;
+    drop(workspace.invoke("select-source", &[1_i32.into(), false.into(), false.into()])?);
+    until(receive, || {
+        Ok(workspace.get_property("retouch-busy")? == Value::Bool(false))
+    })?;
+    for action in ["down", "up"] {
+        drop(workspace.invoke(
+            "retouch-input",
+            &[
+                Value::String(action.into()),
+                Value::String("".into()),
+                64.0_f32.into(),
+                64.0_f32.into(),
+                1.0_f32.into(),
+            ],
+        )?);
     }
-    workspace.set_property("page", Value::String("workspace".into()))?;
+    until(receive, || {
+        Ok(workspace.get_property("retouch-undo")? == Value::Bool(true))
+    })?;
+    drop(workspace.invoke("delivery-open", &[(-1_i32).into()])?);
+    if workspace.get_property("delivery-scope")? != Value::String("retouch".into()) {
+        return Err("Current export should address the active edited revision.".into());
+    }
+    if workspace.get_property("delivery-title")?
+        != Value::String("Parfait · 02 · Revision 1".into())
+    {
+        return Err(
+            "The edited export needs its original stack identity and exact revision.".into(),
+        );
+    }
+    write_photo(workspace, "retouched")?;
+    until(receive, || {
+        Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
+    })?;
+    let photo = pancake::image_io::decode(&folder.join("retouched.tif"))?;
+    let pixels = photo.samples().as_chunks::<3>().0;
+    let edited = 64_usize
+        .saturating_mul(photo.width())
+        .saturating_add(64_usize);
+    if photo.sample_encoding() != pancake::image_io::SampleEncoding::U16
+        || pixels.get(edited) == pixels.first()
+        || workspace.get_property("delivery-revealable")? != Value::Bool(true)
+    {
+        return Err(
+            "The Retouch TIFF should contain the edited pixels at the selected precision.".into(),
+        );
+    }
+    drop(workspace.invoke("delivery-dismiss", &[])?);
+    for (kind, stem, name) in [
+        (4_i32, "layers", "layers.tif"),
+        (5_i32, "patches", "patches.tar"),
+        (6_i32, "selection", "selection.png"),
+    ] {
+        drop(workspace.invoke("delivery-open-retouch", &[kind.into()])?);
+        if workspace.get_property("delivery-revealable")? != Value::Bool(false) {
+            return Err("A fresh sheet should not offer to reveal a hidden receipt.".into());
+        }
+        write_retouch_output(workspace, kind, stem)?;
+        until(receive, || {
+            Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
+        })?;
+        if !folder.join(name).is_file() {
+            return Err(format!("The Retouch artifact {name} did not publish.").into());
+        }
+        drop(workspace.invoke("delivery-dismiss", &[])?);
+    }
     drop(workspace.invoke("delivery-open", &[0_i32.into()])?);
     if workspace.get_property("delivery-title")? != Value::String("Parfait · 01".into()) {
         return Err("An explicit result export should address its original stack.".into());
@@ -787,7 +866,48 @@ fn exercise_retouch_export_routes(
     Ok(())
 }
 
-/// Deliver two specialist files from a named result while the viewer shows a source.
+/// Save a copy independently of the normal project used in a leave sequence.
+/// # Errors
+/// Returns a callback, project encoding or publication failure.
+fn check_portable_project(
+    workspace: &ComponentInstance,
+    receive: &Receiver<Event>,
+    folder: &Path,
+) -> Result<(), Box<dyn Error>> {
+    drop(workspace.invoke("delivery-open-retouch", &[8_i32.into()])?);
+    write_retouch_output(workspace, 8_i32, "portable")?;
+    until(receive, || {
+        Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
+    })?;
+    if !folder.join("portable.pancake").is_file() {
+        return Err("A portable Retouch project should publish from the project sheet.".into());
+    }
+    drop(workspace.invoke("delivery-dismiss", &[])?);
+    Ok(())
+}
+
+/// Save a Retouch artifact whose encoder has no photo format options.
+/// # Errors
+/// Returns an invalid workspace callback binding.
+fn write_retouch_output(
+    workspace: &ComponentInstance,
+    kind: i32,
+    stem: &str,
+) -> Result<(), Box<dyn Error>> {
+    drop(workspace.invoke(
+        "delivery-save",
+        &[
+            kind.into(),
+            0_i32.into(),
+            0_i32.into(),
+            95_i32.into(),
+            Value::String(stem.into()),
+        ],
+    )?);
+    Ok(())
+}
+
+/// Deliver specialist files from a named result while the viewer shows a source.
 /// # Errors
 /// Returns a shifted result, incorrect diagnostic encoding, or an overwritten draft.
 fn exercise_specialist_delivery(
@@ -807,7 +927,11 @@ fn exercise_specialist_delivery(
     workspace.set_property("delivery-speed", 1.25_f32.into())?;
     workspace.set_property("delivery-magnitude", 5.0_f32.into())?;
     workspace.set_property("delivery-pivot", 40.0_f32.into())?;
-    for (kind, name) in [(1_i32, "detail-depth"), (2_i32, "detail-wiggle.aPng")] {
+    for (kind, name) in [
+        (1_i32, "detail-depth"),
+        (2_i32, "detail-wiggle.aPng"),
+        (3_i32, "detail-sources"),
+    ] {
         let draft = Value::String(name.into());
         workspace.set_property("delivery-kind", kind.into())?;
         workspace.set_property("delivery-name", draft.clone())?;
@@ -839,11 +963,17 @@ fn exercise_specialist_delivery(
         .map_err(|error| format!("Could not decode the retained depth export: {error}"))?;
     let wiggle = std::fs::read(folder.join("detail-wiggle.aPng"))
         .map_err(|error| format!("Could not read the retained Wiggle export: {error}"))?;
+    let attribution = pancake::image_io::decode(&folder.join("detail-sources.png"))
+        .map_err(|error| format!("Could not decode the retained source attribution: {error}"))?;
     if std::fs::read(previous)? != b"prior depth"
         || depth.sample_encoding() != pancake::image_io::SampleEncoding::U16
         || !wiggle.windows(b"acTL".len()).any(|chunk| chunk == b"acTL")
+        || attribution.sample_encoding() != pancake::image_io::SampleEncoding::U16
+        || [attribution.width(), attribution.height()] != [depth.width(), depth.height()]
     {
-        return Err("The specialist files should contain 16-bit depth and PNG animation.".into());
+        return Err(
+            "Expected 16-bit depth and attribution at the crop size, and a PNG animation.".into(),
+        );
     }
     drop(workspace.invoke("delivery-dismiss", &[])?);
     Ok(())

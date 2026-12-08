@@ -30,7 +30,6 @@ pub(super) fn open(
 ) -> Result<(), String> {
     let (dialog, chooser, entry) = build(kind)?;
     set_native_owner(&dialog, owner);
-    let saving = matches!(kind, Picker::Save(_));
     let pending = Rc::new(RefCell::new(Some(completion)));
     let response = Rc::clone(&pending);
     let _response = dialog.connect_response(move |dialog, choice| {
@@ -38,7 +37,7 @@ pub(super) fn open(
             return;
         };
         let outcome = if choice == ResponseType::Accept {
-            selected(saving, &chooser, &entry)
+            selected(&chooser, &entry)
         } else {
             Ok(Vec::new())
         };
@@ -75,12 +74,6 @@ fn build(kind: &Picker) -> Result<(Dialog, FileChooserWidget, Entry), String> {
             "Select Folder",
             FileChooserAction::SelectFolder,
         ),
-        Picker::Save(_) => (
-            "Save image",
-            "File name",
-            "Save",
-            FileChooserAction::SelectFolder,
-        ),
     };
     let dialog = Dialog::builder()
         .title(title)
@@ -102,12 +95,8 @@ fn build(kind: &Picker) -> Result<(Dialog, FileChooserWidget, Entry), String> {
         .ok_or("The file name entry was not available.")?
         .set_name(label);
     entry.set_activates_default(true);
-    match kind {
-        Picker::Save(name) => entry.set_text(name),
-        Picker::ExportFolder(Some(path)) => {
-            let _moved = chooser.set_current_folder(path);
-        }
-        _ => {}
+    if let Picker::ExportFolder(Some(path)) = kind {
+        let _moved = chooser.set_current_folder(path);
     }
     let row = gtk::Box::new(Orientation::Horizontal, 8);
     row.pack_start(&Label::new(Some(label)), false, false, 0);
@@ -151,11 +140,7 @@ fn close(dialog: &Dialog, deleting: bool) {
 /// # Errors
 ///
 /// Returns an error if no base directory is available for a relative path.
-fn selected(
-    saving: bool,
-    chooser: &FileChooserWidget,
-    entry: &Entry,
-) -> Result<Vec<PathBuf>, String> {
+fn selected(chooser: &FileChooserWidget, entry: &Entry) -> Result<Vec<PathBuf>, String> {
     let typed = entry.text();
     if typed.is_empty() {
         return Ok(chooser.filenames());
@@ -164,11 +149,7 @@ fn selected(
     if path.is_absolute() {
         return Ok(vec![path]);
     }
-    let directory = if saving {
-        chooser.filename().or_else(|| chooser.current_folder())
-    } else {
-        chooser.current_folder()
-    };
+    let directory = chooser.current_folder();
     let directory = directory.ok_or("Select a folder before entering a relative path.")?;
     Ok(vec![directory.join(path)])
 }

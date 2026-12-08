@@ -121,3 +121,34 @@ fn replacing_an_image_receipt_does_not_remove_a_depth_receipt() -> io::Result<()
         "the depth file remains independently available",
     )
 }
+
+/// Invalidate a receipt whose alias now resolves to the replacement's bytes.
+/// # Errors
+/// Returns a temporary-file or identity comparison failure.
+#[cfg(unix)]
+#[test]
+fn replacement_invalidates_aliases_once_the_new_file_exists() -> io::Result<()> {
+    use super::replaced_receipts;
+
+    let folder = tempfile::tempdir()?;
+    let destination = folder.path().join("stack.tif");
+    let alias = folder.path().join("alias.tif");
+    let hardlink = folder.path().join("previous-bytes.tif");
+    fs::write(&destination, b"previous")?;
+    std::os::unix::fs::symlink(&destination, &alias)?;
+    fs::hard_link(&destination, &hardlink)?;
+
+    let replacement = folder.path().join("ready.tif");
+    fs::write(&replacement, b"replacement")?;
+    fs::rename(replacement, &destination)?;
+    let displaced = replaced_receipts(
+        [destination.clone(), alias.clone(), hardlink.clone()],
+        &destination,
+    );
+    check(
+        displaced.contains(&destination)
+            && displaced.contains(&alias)
+            && !displaced.contains(&hardlink),
+        "only receipts pointing at the new content should be invalidated",
+    )
+}
