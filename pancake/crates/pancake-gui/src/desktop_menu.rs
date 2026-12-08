@@ -113,6 +113,10 @@ mod linux {
         OpenRecent(PathBuf),
         /// Clear the active profile's recent folders.
         ClearRecent,
+        /// Open the shared export sheet for the preferred finished result.
+        Export,
+        /// Open a sequence for all finished result images.
+        ExportAll,
         /// Request workspace close through its normal close workflow.
         Close,
     }
@@ -142,10 +146,11 @@ mod linux {
     /// Returns an unavailable GTK desktop or pointer.
     pub fn open_file(
         recent: &[PathBuf],
+        result_count: usize,
         completion: impl FnOnce(Option<FileAction>) + 'static,
     ) -> Result<(), String> {
-        let initial = build_file_popup(None)?;
-        let expanded = build_file_popup(Some(recent))?;
+        let initial = build_file_popup(None, result_count)?;
+        let expanded = build_file_popup(Some(recent), result_count)?;
         let anchor = Anchor::pointer()?;
         initial.present(&anchor, {
             let anchor = anchor.clone();
@@ -174,7 +179,10 @@ mod linux {
     /// # Errors
     ///
     /// Returns a GTK initialization error.
-    fn build_file_popup(recent: Option<&[PathBuf]>) -> Result<Popup<FileChoice>, String> {
+    fn build_file_popup(
+        recent: Option<&[PathBuf]>,
+        result_count: usize,
+    ) -> Result<Popup<FileChoice>, String> {
         let popup = Popup::new()?;
         popup.action(
             "Open Images…",
@@ -211,6 +219,20 @@ mod linux {
             popup.action("Open Recent", "recent.open", FileChoice::ShowRecent);
         }
         popup.menu.append(&SeparatorMenuItem::new());
+        if result_count > 0 {
+            popup.action(
+                "Export…",
+                "export.start",
+                FileChoice::Dispatch(FileAction::Export),
+            );
+        }
+        if result_count > 1 {
+            popup.action(
+                "Export all results…",
+                "export.all",
+                FileChoice::Dispatch(FileAction::ExportAll),
+            );
+        }
         popup.action(
             "Close Window",
             "window.close",

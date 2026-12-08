@@ -678,3 +678,102 @@ fn check_view(
     check_pixel(&render(adapter)?, 400, 300, expected, "Filmstrip viewer")?;
     Ok(())
 }
+
+/// Deliver two real stacks through one retained workspace transition.
+/// # Errors
+/// Returns a stack, export, or result presentation error.
+#[test]
+fn native_delivery_keeps_files_and_finishes_the_original_transition() -> Result<(), Box<dyn Error>>
+{
+    run_offscreen_test(exercise_delivery)
+}
+
+/// Exercise collision, format validation, frozen identity, and leave continuation.
+/// # Errors
+/// Returns a callback, write, or observable export contract error.
+fn exercise_delivery() -> Result<(), Box<dyn Error>> {
+    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let time = Rc::new(Cell::new(Duration::ZERO));
+    let (send, receive) = mpsc::channel();
+    slint::platform::set_platform(Box::new(PreviewPlatform(
+        Offscreen(Rc::downgrade(&adapter), Some(time)),
+        Proxy(send),
+    )))?;
+    let profile = tempfile::tempdir()?;
+    let workspace = open(&adapter, profile.path())?;
+    workspace.set_property("device-index", 1_i32.into())?;
+    for _iteration in 0..2_i32 {
+        drop(workspace.invoke("stack", &[])?);
+        until(&receive, || {
+            Ok(workspace.get_property("stack-status")? == Value::String("Stack complete".into()))
+        })?;
+    }
+    drop(workspace.invoke("new-request", &[])?);
+    if workspace.get_property("prompt-unsaved-count")? != 2_i32.into() {
+        return Err("Two unexported results must be reflected in the leave prompt.".into());
+    }
+    drop(workspace.invoke("export-before-transition", &[])?);
+    if workspace.get_property("delivery-queue-label")? != Value::String("Result 1 of 2".into()) {
+        return Err("The leave action did not preserve its sequence.".into());
+    }
+    let wrong = profile.path().join("wrong.jpg");
+    write_photo(&workspace, "wrong.jpg")?;
+    if wrong.exists() || workspace.get_property("delivery-error")? == Value::String("".into()) {
+        return Err("A TIFF request may not accept a JPEG filename.".into());
+    }
+    let existing = profile.path().join("result.tif");
+    std::fs::write(&existing, b"prior result")?;
+    write_photo(&workspace, "result")?;
+    if workspace.get_property("delivery-conflict")? != Value::Bool(true) {
+        return Err("An occupied name was not presented as a collision.".into());
+    }
+    drop(workspace.invoke("delivery-collision", &[false.into()])?);
+    until(&receive, || {
+        Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
+    })?;
+    let sibling = profile.path().join("result (2).tif");
+    let first = pancake::image_io::decode(&sibling)?;
+    if std::fs::read(existing)? != b"prior result"
+        || first.sample_encoding() != pancake::image_io::SampleEncoding::U16
+        || workspace.get_property("delivery-queue-label")? != Value::String("Result 2 of 2".into())
+    {
+        return Err(
+            "Keep both must write a 16-bit TIFF and advance without replacing the first file."
+                .into(),
+        );
+    }
+    write_photo(&workspace, "second")?;
+    until(&receive, || {
+        Ok(workspace.get_property("delivery-visible")? == Value::Bool(false))
+    })?;
+    let Value::Model(results) = workspace.get_property("results")? else {
+        return Err("Missing result collection.".into());
+    };
+    if results.row_count() != 0 || !profile.path().join("second.tif").is_file() {
+        return Err("New must complete only after the last confirmed export.".into());
+    }
+    workspace.hide()?;
+    Ok(())
+}
+
+/// Confirm one TIFF through the same callback as the shared Slint sheet.
+/// # Errors
+/// Returns an invalid workspace callback binding.
+fn write_photo(workspace: &ComponentInstance, stem: &str) -> Result<(), Box<dyn Error>> {
+    let tint = crate::contract::load()?
+        .formats
+        .iter()
+        .position(|format| format.id == "tiff")
+        .ok_or("No TIFF format.")?;
+    drop(workspace.invoke(
+        "delivery-save",
+        &[
+            0_i32.into(),
+            i32::try_from(tint)?.into(),
+            1_i32.into(),
+            95_i32.into(),
+            Value::String(stem.into()),
+        ],
+    )?);
+    Ok(())
+}
