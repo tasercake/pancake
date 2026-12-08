@@ -13,7 +13,7 @@ from ._config import DEFAULT_CONFIG, data_root, read_config
 from ._files import digest, safe_path
 from ._focus_sweep import MIN_SWEEP_FRAMES
 from ._photo_assets import prepare_assets, restore_pack_assets
-from ._procedural_models import REVISION, seed_type
+from ._procedural_models import PHOTO_CAPTURE_REVISION, REVISION, seed_type
 from .datasets import DATASET_PROCEDURAL
 from .download import save_json
 from .layout import METADATA, data_run, exclusive
@@ -106,7 +106,7 @@ def generate_dataset(root, *, seed, count, width, height, samples, max_frames, b
             scenario = seed_type(scene_seed)
             family = f"v{REVISION}/{scenario}/{scene_seed}"
             pack = load_packs().select(scenario, scene_seed, width) if scenario in SCENE_ROLES else {}
-            version = f"/p{pack['identity'][:24]}" if pack else ""
+            version = f"/p{pack['identity'][:24]}" if pack else f"/c{PHOTO_CAPTURE_REVISION}"
             cap = "" if max_frames is None else f"-n{max_frames}"
             scene_id = f"{family}{version}/w{width}h{height}-s{samples}{cap}-{device}"
             if scene_id in previous.get("scenes", {}):

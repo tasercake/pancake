@@ -20,7 +20,7 @@ def _asset(name, kind, role):
     }
     if kind == "recipe":
         return {**asset, "recipe": "test-form"}
-    file_role = "asset" if kind == "mesh" else "color"
+    file_role = "asset" if kind in {"mesh", "environment"} else "color"
     relative = f"nested/{name}.bin"
     return {**asset, "files": {file_role: {
         "path": relative, "url": f"https://example.test/assets/{relative}", "size": len(CONTENT),
@@ -101,6 +101,30 @@ def test_support_draws_have_disjoint_modes_and_stable_mounted_subjects(tmp_path)
     assert insect_modes == {(), ("woodland-bark",), ("studio-surface",)}
     assert extreme_modes == {("rock-surface",), ("studio-surface",)}
     assert legacy.select("insects", 10) == {}
+
+
+def test_hdris_follow_the_habitat_and_close_surfaces_keep_native_detail(tmp_path):
+    insect = _asset("insect", "mesh", "mounted-insect")
+    board = _asset("board", "surface", "studio-surface")
+    bark = _asset("bark", "surface", "woodland-bark")
+    environments = [_asset(f"{habitat}-sky", "environment", f"{habitat}-hdri")
+                    for habitat in ("studio", "meadow", "woodland")]
+    pin = board["files"]["color"]
+    board["variants"] = {variant: {"color": {**pin, "path": f"board-{variant}.jpg"}} for variant in ("2k", "8k")}
+    packs = _pack(tmp_path, [insect, board, bark, *environments])
+    for seed in range(80):
+        selection = packs.select("insects", seed, 640)
+        roles = selection["ingredients"]
+        habitat = ("woodland" if "woodland-bark" in roles else
+                   "studio" if "studio-surface" in roles else "meadow")
+        assert [role for role in roles if role.endswith("-hdri")] == [f"{habitat}-hdri"]
+        assert roles[f"{habitat}-hdri"] == f"{habitat}-sky"
+    low = packs.select("extreme-macro", 42, 640)
+    high = packs.select("extreme-macro", 42, 3840)
+    assert low["ingredients"] == high["ingredients"] == {"studio-surface": "board", "studio-hdri": "studio-sky"}
+    assert low["assets"]["board"]["files"]["color"] == pin
+    assert high["assets"]["board"]["files"]["color"]["path"] == "board-8k.jpg"
+    assert low["identity"] != high["identity"]
 
 
 def test_shipped_pack_ingredients_are_reachable_by_seed():

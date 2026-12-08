@@ -13,7 +13,9 @@ from mathutils import Euler, Matrix, Vector
 from mathutils.noise import fractal
 import numpy as np
 
+from _macro_camera import configure_camera, feature_target, framed_depths
 from _macro_models import build, finish
+from _procedural_models import PHOTO_MACRO_TYPES
 from _scan_detail import DETAILS, add_scan_relief
 
 
@@ -24,7 +26,6 @@ class CameraProfile:
     apertures: tuple
     pitches_deg: tuple
     fill: tuple
-    close_focus: bool = False
 
 
 CAMERAS = {
@@ -37,8 +38,8 @@ CAMERAS = {
     "crop-tele": CameraProfile(23.5, (50, 60, 70), (4, 5.6, 8), (14, 34), (0.43, 0.69)),
     "macro": CameraProfile(36, (70, 90, 105), (5.6, 8, 11), (15, 42), (0.54, 0.76)),
     "crop-macro": CameraProfile(23.5, (40, 55, 65), (5.6, 8, 11), (25, 58), (0.55, 0.81)),
-    "close-focus": CameraProfile(36, (75, 90, 100), (8, 11, 13), (22, 55), (0.61, 0.82), close_focus=True),
-    "close-focus-crop": CameraProfile(17.3, (45, 60, 65), (6.3, 8, 11), (20, 49), (0.62, 0.80), close_focus=True),
+    "close-focus": CameraProfile(36, (75, 90, 100), (8, 11, 13), (22, 55), (0.61, 0.82)),
+    "close-focus-crop": CameraProfile(17.3, (45, 60, 65), (6.3, 8, 11), (20, 49), (0.62, 0.80)),
 }
 VARIANT_MODELS = {
     "anthurium_botany_01", "bark_debris_01", "calathea_orbifolia_01", "celandine_01", "dandelion_01",
@@ -74,6 +75,7 @@ class Model:
     meshes: frozenset
     contacts: tuple = ()
     detail_feature: tuple[Vector, float] | None = None
+    surfaces: tuple = ()
 
     @property
     def dimensions(self):
@@ -367,7 +369,9 @@ class Assets:
                     center = transform @ Vector(anchor) - collection.instance_offset
                     feature = center, min((upper - lower).xy)
                     break
-        return Model(collection, lower, upper, str(index), meshes, tuple(contacts), feature)
+        center = Matrix.Translation(-collection.instance_offset)
+        surfaces = tuple((obj, center @ transform) for obj, transform in transforms)
+        return Model(collection, lower, upper, str(index), meshes, tuple(contacts), feature, surfaces)
 
     def tile(self, name, fallback=(.1, .1)):
         return self.paths[name].get("tile_m", fallback)
@@ -461,19 +465,28 @@ class Assets:
             self.relief_maps[name] = rgba.reshape(height, width, 4)[::max(1,height//512), ::max(1,width//512), 0].copy()
         return self.relief_maps[name]
 
-    def environment(self, name):
-        if name not in self.environments:
+    def environment(self, name, *, macro=False):
+        key = name, macro
+        if key not in self.environments:
             image = bpy.data.images.load(self.paths[name]["asset"], check_existing=True)
             width, height = image.size
-            rgba = np.empty(width * height * 4, dtype=np.float32)
-            image.pixels.foreach_get(rgba)
-            # Sample the light probe at uniform angular spacing. Limit the
-            # influence of tiny emitting pixels when estimating exposure.
-            pixels = rgba.reshape(height, width, 4)[::8, ::8, :3]
-            light = pixels @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
-            mean = float(np.minimum(light, np.quantile(light, 0.99)).mean())
-            self.environments[name] = image, min(8.0, 0.45 / max(0.025, mean))
-        return self.environments[name]
+            rgba = np.empty((height, width, 4), dtype=np.float32)
+            image.pixels.foreach_get(rgba.ravel())
+            luminance = rgba[..., :3] @ np.array([.2126, .7152, .0722], dtype=np.float32)
+            # An equirectangular pixel covers less solid angle at the poles.
+            # Include the entire sun or light fixture in the irradiance meter.
+            latitudes = np.sin(pi * (np.arange(height) + .5) / height)
+            spherical_mean = float(np.average(luminance.mean(axis=1), weights=latitudes))
+            # Meter the photographed scene separately so a tiny emitter
+            # does not push the visible environment into black.
+            thumbnail = luminance[::8, ::8]
+            midtones = np.minimum(thumbnail, np.quantile(thumbnail, .99))
+            photographed_mean = float(np.average(midtones.mean(axis=1), weights=latitudes[::8]))
+            background = min(8., .36 / max(.025, photographed_mean))
+            lighting = min(background, .38 / max(.025, spherical_mean))
+            visible = distant_background(name, rgba) if macro else image
+            self.environments[key] = image, visible, background, lighting
+        return self.environments[key]
 
 
 class Layout:
@@ -696,34 +709,6 @@ def studio_table(layout, material, yaw):
     thickness.thickness = min(.055, max(.022, .09*size))
     bevel = top.modifiers.new("Rounded tabletop edge", "BEVEL")
     bevel.width, bevel.segments = .18 * thickness.thickness, 4
-    return -max(.49, .81*size)
-
-
-def build_backdrop(layout, yaw, wall, studio_floor=None):
-    size = max(layout.scale, .14)
-    half = size * 13
-    distance = size * 2.65
-    if layout.space == "table" and wall:
-        plaster = layout.assets.material(wall)
-        obj = surface(layout.scene, "Wall behind table", [(-half, distance, 0), (half, distance, 0),
-                      (half, distance, size*8), (-half, distance, size*8)], [(0, 1, 2, 3)],
-                      plaster, layout.assets.tile(wall, (1, 1)), (0, 2))
-    elif layout.space == "studio" and not layout.stage:
-        palettes = ((.18,.19,.20), (.32,.27,.22), (.21,.24,.22), (.45,.43,.40))
-        seamless = finish("Studio backdrop", palettes[int(abs(layout.variation)) % len(palettes)], .84)
-        r = .82*size
-        base = .002*size if studio_floor is None else studio_floor
-        curve = [(distance + r*sin(t*pi/32), base + r*(1-cos(t*pi/32))) for t in range(17)]
-        if studio_floor is not None:
-            curve.insert(0, (-32*size, base))
-        curve.append((distance+r, size*8))
-        vertices = [(x, y, z) for y,z in curve for x in (-half,half)]
-        faces = [(i, i+1, i+3, i+2) for i in range(0, len(vertices)-2, 2)]
-        obj = surface(layout.scene, "Seamless background sweep", vertices, faces, seamless, 1)
-        obj.data.polygons.foreach_set("use_smooth", np.ones(len(faces), dtype=np.bool_))
-    else:
-        return
-    obj.rotation_euler.z = yaw
 
 
 def landscape_backdrop(layout, names, yaw, right, front, coastal):
@@ -923,8 +908,25 @@ def furnish_shelves(layout, shelf, names):
             layout.place(name, where.x, where.y, scale, shelf.rotation + .09*sin(index), support=where.z)
 
 
-def illumination(scene, assets, name, layout, target, right, front, rng):
-    image, exposure = assets.environment(name)
+def distant_background(name, rgba):
+    """Prefilter the photographed far field seen by a narrow macro lens."""
+    # Blur in angular image space, wrapping at the panorama seam. This
+    # avoids projecting individual sensor pixels behind the subject when
+    # the macro field covers just a few degrees of a 360-degree photograph.
+    height, width = (length // 4 for length in rgba.shape[:2])
+    pixels = rgba[:4*height, :4*width].reshape(height, 4, width, 4, 4).mean(axis=(1, 3))
+    for _ in range(3):
+        pixels = .50*pixels + .25*(np.roll(pixels, 1, axis=1) + np.roll(pixels, -1, axis=1))
+        softened = pixels.copy()
+        softened[1:-1] = .50*pixels[1:-1] + .25*(pixels[:-2] + pixels[2:])
+        pixels = softened
+    image = bpy.data.images.new(f"{name} · distant background", width, height, alpha=False, float_buffer=True)
+    image.pixels.foreach_set(pixels.ravel())
+    image.update()
+    return image
+
+
+def configure_environment(scene, image, visible_image, angle, background_strength, lighting_strength):
     world = bpy.data.worlds.new("Photographed environment")
     world.use_nodes = True
     scene.world = world
@@ -932,7 +934,6 @@ def illumination(scene, assets, name, layout, target, right, front, rng):
     coordinates = graph.nodes.new("ShaderNodeTexCoord")
     rotation = graph.nodes.new("ShaderNodeVectorRotate")
     rotation.rotation_type = "Z_AXIS"
-    angle = rng.uniform(-3.14, 3.14)
     rotation.inputs["Angle"].default_value = angle
     graph.links.new(coordinates.outputs["Generated"], rotation.inputs["Vector"])
     environment = graph.nodes.new("ShaderNodeTexEnvironment")
@@ -940,7 +941,30 @@ def illumination(scene, assets, name, layout, target, right, front, rng):
     graph.links.new(rotation.outputs["Vector"], environment.inputs["Vector"])
     background = graph.nodes.get("Background")
     graph.links.new(environment.outputs["Color"], background.inputs["Color"])
-    background.inputs["Strength"].default_value = exposure * rng.uniform(0.82, 1.12)
+    background.inputs["Strength"].default_value = lighting_strength
+    visible = graph.nodes.new("ShaderNodeBackground")
+    visible.inputs["Strength"].default_value = background_strength
+    if visible_image != image:
+        camera_texture = graph.nodes.new("ShaderNodeTexEnvironment")
+        camera_texture.interpolation = "Cubic"
+        camera_texture.image = visible_image
+        graph.links.new(rotation.outputs["Vector"], camera_texture.inputs["Vector"])
+    else:
+        camera_texture = environment
+    graph.links.new(camera_texture.outputs["Color"], visible.inputs["Color"])
+    camera_ray = graph.nodes.new("ShaderNodeLightPath").outputs["Is Camera Ray"]
+    mix = graph.nodes.new("ShaderNodeMixShader")
+    graph.links.new(camera_ray, mix.inputs[0])
+    graph.links.new(background.outputs["Background"], mix.inputs[1])
+    graph.links.new(visible.outputs["Background"], mix.inputs[2])
+    graph.links.new(mix.outputs["Shader"], graph.nodes.get("World Output").inputs["Surface"])
+
+
+def illumination(scene, assets, name, layout, target, right, front, rng):
+    image, visible, background, lighting = assets.environment(name, macro=layout.theme in PHOTO_MACRO_TYPES)
+    angle = rng.uniform(-3.14, 3.14)
+    gain = rng.uniform(.82, 1.12)
+    configure_environment(scene, image, visible, angle, background*gain, lighting*gain)
     width = layout.scale
     if layout.space in {"table", "studio"}:
         key = target - front * width * rng.uniform(0.9, 1.9) + right * width * rng.choice((-1.4, 1.8))
@@ -1026,12 +1050,10 @@ def compose(scene, assets, style, rng, width, height):
     if space != "room":
         terrain = (assets.terrain_material(material, style["foreground"], layout.scale)
                    if style["foreground"] else assets.material(material))
-        if style["theme"] == "studio-product":
-            floor = studio_table(layout, terrain, yaw)
-            build_backdrop(layout, yaw, style["wall"], studio_floor=floor)
+        if space in {"table", "studio"}:
+            studio_table(layout, terrain, yaw)
         else:
             ground(layout, terrain, layout.tile)
-            build_backdrop(layout, yaw, style["wall"])
     prepare_stage(layout)
     props = style["props"]
     angle = rng.uniform(-.61, .61)
@@ -1063,6 +1085,7 @@ def compose(scene, assets, style, rng, width, height):
 
     camera_name = rng.choice(style["cameras"])
     profile = CAMERAS[camera_name]
+    macro_capture = style["theme"] in PHOTO_MACRO_TYPES
     focal, aperture = rng.choice(profile.lenses_mm), rng.choice(profile.apertures)
     pitch = rng.uniform(*profile.pitches_deg)
     if layout.stage in {"textile", "display", "natural-history", "workbench"}:
@@ -1081,50 +1104,40 @@ def compose(scene, assets, style, rng, width, height):
     aspect = width / height
     extent = projected_extent(hero, right, up, aspect)
     distance = max(.05, extent * focal / (profile.sensor_mm * fill))
-    if layout.stage == "textile" and model.detail_feature is not None:
-        center, _ = model.detail_feature
-        aim = hero.position + Matrix.Rotation(hero.rotation, 3, "Z") @ center * hero.scale
-        distance *= rng.uniform(.64,.82)
-    elif layout.stage == "natural-history":
-        distance *= rng.uniform(.56,.79)
-    elif layout.stage == "display":
-        distance *= rng.uniform(.76,.91)
-    elif space == "ground" and not layout.stage:
+    if space == "ground" and not layout.stage:
         distance *= rng.uniform(.65,.83)
     elif space == "room" or style["theme"] in {"workshop", "studio-product"} or subject == "vintage_electric_kettle":
         distance *= .83
-    if profile.close_focus or (layout.stage == "workbench" and subject != "vintage_video_camera"):
-        working = focal / (1000 * rng.uniform(.36, .65))
-        if layout.stage == "textile" and model.detail_feature is not None:
-            _, span = model.detail_feature
-            working = max(working, .63 * span * hero.scale * focal / profile.sensor_mm)
-        if layout.stage == "workbench" and subject in {"classic_laptop", "circuit_board"}:
-            # Retain a recognizable section of the entire keyboard or PCB
-            # while letting the lens and sensor vary the tightness of the view.
-            fraction = .74 if subject == "classic_laptop" else .61
-            working = max(working, fraction * max(hero.dimensions.xy) * focal / profile.sensor_mm)
-        if working < distance:
-            if subject == "classic_laptop":
-                aim = hero.position - front * hero.dimensions.y * .16
-                aim.z += hero.dimensions.z * .15
-            else:
-                aim += right * min(hero.dimensions.x*.12, working*.08) * rng.choice((-1,1))
-            distance = min(distance, working + subject_clearance(hero, aim, backward))
-    if style["theme"] == "detail-macro" and subject in ELONGATED_DETAILS and model.detail_feature is not None:
-        center, extent = model.detail_feature
-        aim = hero.position + Matrix.Rotation(hero.rotation, 3, "Z") @ center * hero.scale
-        distance = max(distance, extent * hero.scale * focal / (profile.sensor_mm * .57))
-    whole_subject = (space == "ground" or layout.stage in {"display", "natural-history"}
-                     or subject == "vintage_video_camera")
-    if whole_subject:
-        distance = max(distance, fit_subject(hero, aim, backward, right, focal, profile.sensor_mm, aspect))
-    distance = max(distance, subject_clearance(hero, aim, backward) + .025)
+    whole_subject = space == "ground" and not macro_capture
+    camera_data = bpy.data.cameras.new("Capture camera")
+    camera_data.sensor_fit, camera_data.sensor_width, camera_data.lens = "HORIZONTAL", profile.sensor_mm, focal
+    if macro_capture:
+        pose = (Matrix.Translation(hero.position) @ Matrix.Rotation(hero.rotation, 4, "Z")
+                @ Matrix.Scale(hero.scale, 4))
+        surfaces = [(obj, pose @ matrix) for obj, matrix in model.surfaces if obj.data.polygons]
+        if model.detail_feature is not None:
+            center, _ = model.detail_feature
+            aim = pose @ center
+        elif layout.stage == "workbench":
+            aim += right * rng.uniform(-.20,.20) * hero.dimensions.x
+            aim += front * rng.uniform(-.18,.18) * hero.dimensions.y
+        aim = feature_target(surfaces, aim, backward)
+        magnification = rng.uniform(1.04, 1.50)
+        # Larger apparatus can put the selected feature behind a nearby
+        # protrusion. Choose a longer lens at the same object field width.
+        clearance = subject_clearance(hero, aim, backward) + .017
+        focal = max(focal, 1000 * clearance / (1 + 1/magnification))
+        nominal = rng.choice((4.5, 5.6, 6.3, 8.0))
+        distance = configure_camera(camera_data, focal, profile.sensor_mm, magnification, nominal)
+        aperture = camera_data.dof.aperture_fstop
+    else:
+        if whole_subject:
+            distance = max(distance, fit_subject(hero, aim, backward, right, focal, profile.sensor_mm, aspect))
+        distance = max(distance, subject_clearance(hero, aim, backward) + .025)
     position = aim + distance * backward
     if space == "room":
         position.z = min(1.85, max(.49, position.z))
-    camera_data = bpy.data.cameras.new("Capture camera")
     rotation = (aim - position).to_track_quat("-Z", "Y")
-    camera_data.sensor_fit, camera_data.sensor_width, camera_data.lens = "HORIZONTAL", profile.sensor_mm, focal
     camera_data.clip_end = 1500
     camera_data.dof.aperture_blades = rng.choice((0, 7, 9))
     camera_data.dof.aperture_ratio = rng.choice((1.0, 1.0, 1.12, 1.2))
@@ -1151,11 +1164,20 @@ def compose(scene, assets, style, rng, width, height):
                           sorted({item.name for item in layout.placed}
                                  | {material, light, style["foreground"], style["fabric"], style["wall"]} - {None})
                           if name in assets.paths},
-        "surface": material, "lighting": light, "lighting_yaw_rad": light_angle, "camera_profile": camera_name,
+        "surface": material, "lighting": light, "background_hdri": light,
+        "lighting_yaw_rad": light_angle, "camera_profile": camera_name,
         "sensor_width_mm": profile.sensor_mm, "focal_length_mm": focal,
         "framing": "whole subject" if whole_subject else "detail or environmental",
         "camera_location_m": list(position), "camera_target_m": list(aim),
     }
+    if macro_capture:
+        bpy.context.view_layer.update()
+        near, far = framed_depths(scene, camera, surfaces)
+        if near <= far:
+            capture["target_depth_m"] = [near, far]
+        capture.update(magnification=magnification, physical_focal_length_mm=focal, nominal_f_number=nominal,
+                       object_field_width_m=profile.sensor_mm / (1000*magnification),
+                       framing="macro feature")
     if style["foreground"] is not None:
         capture["foreground_surface"] = style["foreground"]
     return camera, profile, aperture, capture

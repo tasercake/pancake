@@ -1,6 +1,6 @@
 """Place pinned plant/fungus meshes and build metric botanical forms in Blender."""
 
-from math import cos, pi, radians, sin, sqrt, tau
+from math import cos, exp, pi, radians, sin, sqrt, tau
 from pathlib import Path
 
 import bpy
@@ -10,6 +10,94 @@ from _fungal_models import build_fungus
 from _macro_models import finish, mesh, strands
 from _nature_geometry import ellipsoid, grid, instance, leaf_patch, link, organic, shell
 from _photo_scene import lit_scan_shader, refine_scan, world_transform
+
+
+GRADIENT_BLADES = {"camassia-quamash", "festuca-idahoensis"}
+
+
+def _epidermal_relief(graph, shader, spacing_m, height_m):
+    coordinates = graph.nodes.new("ShaderNodeNewGeometry")
+    cells = graph.nodes.new("ShaderNodeTexVoronoi")
+    cells.label = "Plant epidermal cell spacing"
+    cells.feature = "DISTANCE_TO_EDGE"
+    cells.inputs["Scale"].default_value = 1 / spacing_m
+    graph.links.new(coordinates.outputs["Position"], cells.inputs["Vector"])
+    profile = graph.nodes.new("ShaderNodeMapRange")
+    profile.interpolation_type = "SMOOTHSTEP"
+    profile.inputs["From Max"].default_value = .21
+    graph.links.new(cells.outputs["Distance"], profile.inputs["Value"])
+    bump = graph.nodes.new("ShaderNodeBump")
+    bump.label = "Micrometre-scale plant cuticle"
+    bump.inputs["Strength"].default_value = .44
+    bump.inputs["Distance"].default_value = height_m
+    graph.links.new(profile.outputs["Result"], bump.inputs["Height"])
+    normal = shader.inputs["Normal"]
+    if normal.is_linked:
+        graph.links.new(normal.links[0].from_socket, bump.inputs["Normal"])
+    graph.links.new(bump.outputs["Normal"], normal)
+    return profile.outputs["Result"]
+
+
+def _plant_cuticle(items, asset):
+    materials = {item for obj in items for item in obj.data.materials if item is not None}
+    for material in materials:
+        name = material.name.split(".", 1)[0].lower()
+        blade = asset in GRADIENT_BLADES and name.endswith("blade")
+        cactus_skin = asset == "echinocereus-engelmannii" and name == "wood"
+        if not (blade or cactus_skin) or not material.use_nodes:
+            continue
+        graph = material.node_tree
+        shader = next((node for node in graph.nodes if node.type == "BSDF_PRINCIPLED"), None)
+        if shader is None:
+            continue
+        dry = name.startswith("thatch")
+        # These low-resolution images encode gradients for each leaf organ.
+        # Preserve their color and use a metric cell field for surface slopes.
+        _epidermal_relief(graph, shader, 65e-6 if cactus_skin else 44e-6, 2.8e-6 if dry else 1.5e-6)
+        if not dry:
+            shader.inputs["Coat Weight"].default_value = .12
+            shader.inputs["Coat Roughness"].default_value = .32
+            shader.inputs["Coat IOR"].default_value = 1.45
+
+
+def _morel_surface(items, transforms, lower, upper):
+    # The authored source mesh has neutral gray reflectance and no atlas.
+    # Use its actual height and curvature to distinguish stipe, ridges and pits.
+    for obj, transform in zip(items, transforms, strict=True):
+        heights = obj.data.attributes.new("morel_height", "FLOAT", "POINT")
+        heights.data.foreach_set("value", [((transform @ vertex.co).z - lower.z) / (upper.z - lower.z)
+                                            for vertex in obj.data.vertices])
+    material = organic("Morel cap and stipe tissue", ((.08, .041, .020), (.37, .22, .105)),
+                       .69, .0012, relief_m=11e-6, scattering_m=.00014)
+    graph = material.node_tree
+    shader = graph.nodes.get("Principled BSDF")
+    curvature = graph.nodes.new("ShaderNodeNewGeometry")
+    cap = graph.nodes.new("ShaderNodeValToRGB")
+    cap.label = "Ochre ridges and brown pits"
+    cap.color_ramp.elements[0].position = .43
+    cap.color_ramp.elements[0].color = (.077, .038, .016, 1)
+    cap.color_ramp.elements[1].position = .57
+    cap.color_ramp.elements[1].color = (.39, .251, .115, 1)
+    graph.links.new(curvature.outputs["Pointiness"], cap.inputs["Fac"])
+    height = graph.nodes.new("ShaderNodeAttribute")
+    height.attribute_name = "morel_height"
+    cap_mask = graph.nodes.new("ShaderNodeMapRange")
+    cap_mask.interpolation_type = "SMOOTHSTEP"
+    cap_mask.inputs["From Min"].default_value = .27
+    cap_mask.inputs["From Max"].default_value = .36
+    graph.links.new(height.outputs["Fac"], cap_mask.inputs["Value"])
+    pigment = graph.nodes.new("ShaderNodeMixRGB")
+    pigment.inputs[1].default_value = (.54, .43, .29, 1)
+    graph.links.new(cap_mask.outputs["Result"], pigment.inputs[0])
+    graph.links.new(cap.outputs["Color"], pigment.inputs[2])
+    color = shader.inputs["Base Color"]
+    variation = graph.nodes.new("ShaderNodeMixRGB")
+    variation.blend_type = "MULTIPLY"
+    variation.inputs[0].default_value = .12
+    graph.links.new(pigment.outputs[0], variation.inputs[1])
+    graph.links.new(color.links[0].from_socket, variation.inputs[2])
+    graph.links.new(variation.outputs[0], color)
+    return material
 
 
 def _library_objects(record):
@@ -99,6 +187,10 @@ def _import_subject(scene, record, rng):
         for original_material in {item for obj in items for item in obj.data.materials if item is not None}:
             if original_material.use_nodes:
                 lit_scan_shader(original_material.node_tree)
+    if record["id"] in GRADIENT_BLADES or record["id"] == "echinocereus-engelmannii":
+        _plant_cuticle(items, record["id"])
+    if record["id"] == "morel-scan-camerer":
+        material = _morel_surface(items, transforms, lower, upper)
     objects = []
     for source, transform in zip(items, transforms, strict=True):
         data = source.data
@@ -379,12 +471,53 @@ def _milkweed(scene, shape, rng):
     return objects
 
 
+def _floret_material():
+    material = organic("Thin cream florets", ((.59, .50, .39), (.85, .79, .69)), .47, .00078,
+                       scattering_m=.00012, transmission=.095)
+    graph = material.node_tree
+    shader = graph.nodes.get("Principled BSDF")
+    cells = _epidermal_relief(graph, shader, 31e-6, 1.55e-6)
+    age = graph.nodes.new("ShaderNodeAttribute")
+    age.attribute_name = "floret_age"
+    roughness = graph.nodes.new("ShaderNodeMath")
+    roughness.operation = "MULTIPLY_ADD"
+    roughness.inputs[1].default_value = .145
+    roughness.inputs[2].default_value = .435
+    graph.links.new(age.outputs["Fac"], roughness.inputs[0])
+    gloss = graph.nodes.new("ShaderNodeMath")
+    gloss.operation = "MULTIPLY_ADD"
+    gloss.inputs[1].default_value = .078
+    graph.links.new(cells, gloss.inputs[0])
+    graph.links.new(roughness.outputs[0], gloss.inputs[2])
+    graph.links.new(gloss.outputs[0], shader.inputs["Roughness"])
+    transmission = graph.nodes.new("ShaderNodeMath")
+    transmission.operation = "MULTIPLY_ADD"
+    transmission.inputs[1].default_value = -.07
+    transmission.inputs[2].default_value = .095
+    graph.links.new(age.outputs["Fac"], transmission.inputs[0])
+    graph.links.new(transmission.outputs[0], shader.inputs["Transmission Weight"])
+    pigment = shader.inputs["Base Color"]
+    veins = graph.nodes.new("ShaderNodeAttribute")
+    veins.attribute_name = "floret_veins"
+    strength = graph.nodes.new("ShaderNodeMath")
+    strength.operation = "MULTIPLY"
+    strength.inputs[1].default_value = .29
+    graph.links.new(veins.outputs["Fac"], strength.inputs[0])
+    mix = graph.nodes.new("ShaderNodeMixRGB")
+    graph.links.new(strength.outputs[0], mix.inputs[0])
+    graph.links.new(pigment.links[0].from_socket, mix.inputs[1])
+    mix.inputs[2].default_value = (.57, .46, .33, 1)
+    faded = graph.nodes.new("ShaderNodeMixRGB")
+    graph.links.new(age.outputs["Fac"], faded.inputs[0])
+    graph.links.new(mix.outputs[0], faded.inputs[1])
+    faded.inputs[2].default_value = (.27, .156, .070, 1)
+    graph.links.new(faded.outputs[0], pigment)
+    return material
+
+
 def _flower_cluster(scene, shape, rng):
     width, height = shape["spread_m"], shape["height_m"]
-    cream = organic("Thin cream florets", ((.46,.37,.25),(.91,.87,.72)), .45, .00078,
-                    relief_m=.000005, scattering_m=.00008)
-    fade = organic("Senescent floret edges", ((.087,.034,.009),(.47,.31,.16)), .65, .00090,
-                   relief_m=.000011)
+    cream = _floret_material()
     ochre = organic("Lobed anther tissue", ((.20,.11,.024),(.72,.49,.18)), .49, .00017,
                     relief_m=.000008)
     stem = _green("Bracts and corymb branches")
@@ -392,7 +525,8 @@ def _flower_cluster(scene, shape, rng):
     tip = ellipsoid("Lobed pollen-bearing tip", ochre, rings=6, sides=9)
     receptacle = ellipsoid("Domed floret receptacle over the calyx", stem, rings=9, sides=16)
     stalks, stamens = [], []
-    vertices, faces, zones = [], [], []
+    vertices, faces, ages, veins = [], [], [], []
+    rows, columns = 21, 17
     count = rng.randrange(28, 43)
     theta0 = rng.random()*tau
     for i in range(count):
@@ -414,18 +548,30 @@ def _flower_cluster(scene, shape, rng):
             bend = reach*rng.uniform(-.16,.23)
             aged = rng.random() < .13
             start = len(vertices)
-            for row in range(12):
-                s = row/11
-                for col in range(9):
-                    t = (col-4)/4
-                    half = spread * max(.011, sin(pi*s)**.62) * .59
-                    p = crown + outward*(reach*(.13+.81*s)) + cross*(t*half)
-                    p.z += .18*reach*sin(pi*s) + s*bend + half*(.13*t*t + .20*sin(9*t+theta)*s*s)
+            for row in range(rows):
+                s = row / (rows - 1)
+                arch = sin(pi*s)
+                for col in range(columns):
+                    t = 2*col / (columns - 1) - 1
+                    contour = 1 + .026*sin(24*s + 4*t + angle)*t*t
+                    half = spread * max(.004, arch**.49) * (.72 + .28*s) * .65 * contour
+                    # Five narrow vascular ridges fan out from the base.
+                    # The same mask drives their small pigment difference.
+                    ridge = max(exp(-((t - branch*(.36 + .64*s)
+                                       + .027*sin(8*s + angle + 3*branch)*s)/.11)**2)
+                                for branch in (-.65, -.33, 0, .33, .65))
+                    vein = ridge * arch**.72 * (1 - .45*s)
+                    p = crown + outward*(reach*(.13 + .81*s - .036*t*t*s*s)) + cross*(t*half)
+                    p.z += (.18*reach*arch + s*bend
+                            + half*(.13*t*t + .16*sin(9*t + theta)*s*s) + .013*reach*vein)
                     vertices.append(p)
+                    veins.append(vein)
+                    edge = min(1, max(0, (s - .64 + .058*sin(9*t + angle)) / .31))
+                    edge *= min(1, max(0, (abs(t) - .14) / .76))
+                    ages.append(.74 * edge * edge * (3 - 2*edge) if aged else 0)
                     if row and col:
-                        idx = start + row*9 + col
-                        faces.append((idx-10,idx-1,idx,idx-9))
-                        zones.append(int(aged and s>.72 and abs(t)>.19))
+                        idx = start + row*columns + col
+                        faces.append((idx - columns - 1, idx - 1, idx, idx - columns))
         for j in range(5):
             a = theta + j*tau/5
             radial = Vector((cos(a),sin(a),0))
@@ -435,8 +581,9 @@ def _flower_cluster(scene, shape, rng):
             objects.append(instance(scene, tip, apex + radial*.00012, (.00020,.00013,.00030), (.49,-.38,a)))
             objects.append(instance(scene, tip, apex - radial*.00011, (.00017,.00011,.00027), (-.53,.30,a)))
     petals = link(scene, shell(mesh("Curved petals of the clustered florets", vertices, faces, cream, smooth=True), .000067))
-    petals.data.materials.append(fade)
-    petals.data.polygons.foreach_set("material_index", zones)
+    for attribute, values in (("floret_veins", veins), ("floret_age", ages)):
+        field = petals.data.attributes.new(attribute, "FLOAT", "POINT")
+        field.data.foreach_set("value", values)
     return [*objects, petals, link(scene, strands("Stem branches into the inflorescence", stalks, stem, sides=8)),
             link(scene, strands("Bent staminal filaments", stamens, cream, sides=6))]
 

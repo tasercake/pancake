@@ -24,6 +24,7 @@ LICENSE = "https://polyhaven.com/license"
 HEADERS = {"User-Agent": "BokehForge material pack refresh (https://github.com/tasercake/pancake)"}
 OUTPUT = Path(__file__).resolve().parents[1] / "src/bokehforge/data/asset_packs/materials.json"
 STUDIO = (
+    "Concrete/Cast Walls & Floors/Exposed Aggregate",
     "Stone/Slabs & Tiles/Granite",
     "Stone/Slabs & Tiles/Polished Stone",
     "Stone/Slabs & Tiles/Slate",
@@ -56,6 +57,8 @@ CHANNELS = (
     ("normal", "nor_gl", ("exr", "png", "jpg")),
     ("height", "Displacement", ("exr", "png")),
 )
+MACRO_SUPPORT_MAX_M = .60
+MACRO_BARK_MAX_M = 1.60
 
 
 def request(path, **params):
@@ -73,6 +76,7 @@ def select(name, entry):
             or "aerial" in (entry.get("categories") or ())):
         return None
     category = entry.get("category") or ""
+    tile = [round(mm / 1000, 6) for mm in dimensions]
 
     def in_category(*categories):
         return any(category == prefix or category.startswith(prefix + "/") for prefix in categories)
@@ -80,21 +84,26 @@ def select(name, entry):
     open_ground = in_category(*OPEN_GROUND) and name not in GROUND_EXCEPTIONS
     natural_rock = (in_category("Stone/Rock & Cliffs")
                     and (entry.get("attributes") or {}).get("origin") == "natural")
+    studio = in_category(*STUDIO)
+    close_wood = studio and in_category("Wood") and max(tile) <= MACRO_SUPPORT_MAX_M
+    aggregate = in_category("Concrete/Cast Walls & Floors/Exposed Aggregate")
     roles = [role for role, belongs in (
         ("woodland-bark", in_category("Wood/Bark")),
         ("woodland-ground", in_category("Ground & Terrain/Forest Floor") or open_ground),
         ("meadow-ground", in_category("Ground & Terrain/Grass & Vegetation") or open_ground),
         ("rock-surface", natural_rock),
-        ("studio-surface", in_category(*STUDIO)),
+        ("studio-surface", studio),
+        ("macro-wood-support", close_wood),
+        ("aggregate-surface", aggregate),
     ) if belongs]
     if not roles:
         return None
-    return roles, [round(mm / 1000, 6) for mm in dimensions]
+    return roles, tile
 
 
-def map_files(exports, resolution):
+def map_files(exports, resolution, channels=CHANNELS):
     files = {}
-    for role, channel, formats in CHANNELS:
+    for role, channel, formats in channels:
         if role == "color" and channel not in exports:
             channel = next((key for key in sorted(exports) if key.startswith("col_")), channel)
         versions = exports.get(channel, {}).get(resolution, {})
@@ -110,6 +119,26 @@ def map_files(exports, resolution):
     return files
 
 
+def surface_family(category):
+    if category.startswith("Wood/Bark"):
+        return "bark"
+    if category.startswith(("Wood/Boards & Planks/Finished & Varnished", "Wood/Veneer")):
+        return "finished-wood"
+    if category.startswith("Wood/"):
+        return "wood"
+    if category.startswith("Ground & Terrain/Forest Floor"):
+        return "litter"
+    if category.startswith("Ground & Terrain/"):
+        return "soil"
+    if category.startswith("Concrete/"):
+        return "aggregate"
+    if category.startswith("Stone/"):
+        return "stone"
+    if category.startswith("Textiles & Leather/Leather"):
+        return "leather"
+    return "fabric"
+
+
 def material(candidate):
     name, entry, roles, tile = candidate
     exports = request(f"/files/{name}")
@@ -118,14 +147,27 @@ def material(candidate):
         return None
     small = map_files(exports, "2k")
     authors = ", ".join(sorted(entry.get("authors") or {}))
+    variants = {}
+    if files.keys() <= small.keys():
+        variants["2k"] = {role: small[role] for role in files}
+    # Photo albedo benefits most from a larger native atlas. Native 4K
+    # normals/roughness and the metric shading detail cover the smaller scale.
+    if set(roles) & {"woodland-bark", "studio-surface", "rock-surface"}:
+        large = map_files(exports, "8k", channels=CHANNELS[:1])
+        if large:
+            variants["8k"] = {**files, **large}
+            if "woodland-bark" in roles and max(tile) <= MACRO_BARK_MAX_M:
+                roles = [*roles, "macro-bark-support"]
     record = {
         "id": f"polyhaven-{name}", "kind": "surface", "roles": roles,
         "source": f"https://polyhaven.com/a/{name}", "license": "CC0-1.0", "license_url": LICENSE,
         "credit": f"{authors} / Poly Haven" if authors else "Poly Haven",
+        "category": entry["category"], "surface_family": surface_family(entry["category"]),
+        "source_resolution_px": entry["max_resolution"],
         "lineage": f"polyhaven:texture/{name}", "tile_m": tile, "files": files,
     }
-    if files.keys() <= small.keys():
-        record["variants"] = {"2k": {role: small[role] for role in files}}
+    if variants:
+        record["variants"] = variants
     return record
 
 

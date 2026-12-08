@@ -20,14 +20,17 @@ DIRECTORY = Path(__file__).with_name("asset_packs")
 VERSION = 1
 SCENE_ROLES = {
     "field-macro": (("field-plant",), ("meadow-ground",)),
-    "fungi": (("woodland-bark",), ("woodland-ground",), ("fungus-hero", "fungus-form")),
+    "fungi": (("woodland-ground",), ("fungus-hero", "fungus-form")),
     "insects": (("mounted-insect",),),
     "extreme-macro": (),
 }
 SUPPORT_ROLES = {
-    "insects": ((None, 40), ("woodland-bark", 38), ("studio-surface", 22)),
-    "extreme-macro": (("studio-surface", 75), ("rock-surface", 25)),
+    "fungi": (("macro-bark-support", 88), ("woodland-bark", 12)),
+    "insects": ((None, 40), ("woodland-bark", 26), ("macro-wood-support", 12), ("studio-surface", 22)),
+    "extreme-macro": (("studio-surface", 67), ("aggregate-surface", 20), ("rock-surface", 13)),
 }
+NEAR_SURFACES = {"macro-bark-support", "woodland-bark", "macro-wood-support",
+                 "studio-surface", "aggregate-surface", "rock-surface"}
 CHECKSUMS = {"sha256": 64, "md5": 32}
 
 
@@ -53,7 +56,9 @@ class AssetPacks:
                 name = rng.choice(choices)
                 role = next(role for role in options if role in self.records[name]["roles"])
                 ingredients[role] = name
-        supports = [] if scenario == "insects" and "mounted-insect" not in ingredients else SUPPORT_ROLES.get(scenario, ())
+        supports = SUPPORT_ROLES.get(scenario, ())
+        if scenario == "insects" and "mounted-insect" not in ingredients:
+            supports = ()
         available = [(role, weight) for role, weight in supports if role is None or role in self.roles]
         if available:
             roles, weights = zip(*available)
@@ -62,9 +67,22 @@ class AssetPacks:
             if role is not None:
                 rng = Random(f"BokehForge asset packs {VERSION} {scenario} {role} {seed}")
                 ingredients[role] = rng.choice(self.roles[role])
+        habitat = {
+            "field-macro": "meadow",
+            "fungi": "woodland",
+            "extreme-macro": "studio",
+            "insects": ("woodland" if {"woodland-bark", "macro-wood-support"} & ingredients.keys() else
+                        "meadow" if "mounted-insect" in ingredients and "studio-surface" not in ingredients else
+                        "studio"),
+        }.get(scenario)
+        environment_role = f"{habitat}-hdri"
+        if environment_role in self.roles:
+            rng = Random(f"BokehForge asset packs {VERSION} {scenario} {environment_role} {seed}")
+            ingredients[environment_role] = rng.choice(self.roles[environment_role])
         if not ingredients:
             return {}
-        records = {name: _variant(self.records[name], width) for name in sorted(set(ingredients.values()))}
+        records = {name: _variant(self.records[name], width, role)
+                   for role, name in sorted(ingredients.items(), key=lambda item: (item[0] in NEAR_SURFACES, item[0]))}
         selection = {"version": VERSION, "ingredients": ingredients, "assets": records}
         if any(record.get("preparation") for record in records.values()):
             from ._asset_refinement import REFINEMENT_REVISION
@@ -73,11 +91,18 @@ class AssetPacks:
         return {**selection, "identity": _identity(selection)}
 
 
-def _variant(record, width):
+def _variant(record, width, role):
     default = {key: value for key, value in record.items() if key != "variants"}
-    small = record.get("variants", {}).get("2k")
-    if width < 1920 and small:
-        return {**default, **_variant_fields(small), "variant": "2k"}
+    variants = record.get("variants", {})
+    if record["kind"] == "surface" and role in NEAR_SURFACES:
+        if width >= 1920 and "8k" in variants:
+            default = {**default, **_variant_fields(variants["8k"]), "variant": "8k"}
+    elif width < 1920 and "2k" in variants:
+        default = {**default, **_variant_fields(variants["2k"]), "variant": "2k"}
+    if record["kind"] == "surface":
+        files = default["files"]
+        if "normal" in files and "height" in files and not default.get("preparation"):
+            default["files"] = {name: pin for name, pin in files.items() if name != "height"}
     return default
 
 
@@ -96,8 +121,8 @@ def _validate_files(record):
     files = record.get("files", {})
     if not isinstance(files, dict):
         raise ValueError("files must map roles to source pins")
-    if record["kind"] == "mesh" and "asset" not in files:
-        raise ValueError("mesh assets require an asset file")
+    if record["kind"] in {"mesh", "environment"} and "asset" not in files:
+        raise ValueError(f"{record['kind']} assets require an asset file")
     if record["kind"] == "surface" and "color" not in files:
         raise ValueError("surface assets require a color file")
     paths = set()
@@ -129,8 +154,8 @@ def _validate(record):
     name = record.get("id", "")
     if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]*", name):
         raise ValueError(f"invalid asset ID {name!r}")
-    if record.get("kind") not in {"mesh", "surface", "recipe"}:
-        raise ValueError("kind must be mesh, surface or recipe")
+    if record.get("kind") not in {"mesh", "surface", "recipe", "environment"}:
+        raise ValueError("kind must be mesh, surface, recipe or environment")
     if not _http_url(record.get("source")):
         raise ValueError("source must be an HTTPS URL")
     for field in ("license", "credit", "lineage"):
@@ -146,7 +171,7 @@ def _validate(record):
     _validate_files(record)
     for name, options in record.get("variants", {}).items():
         fields = _variant_fields(options)
-        if name != "2k" or set(fields) - {"files", "preparation"}:
+        if name not in {"2k", "8k"} or set(fields) - {"files", "preparation"}:
             raise ValueError(f"unsupported asset variant {name}")
         _validate_files({**record, **fields})
 

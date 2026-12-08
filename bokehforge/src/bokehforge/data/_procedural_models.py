@@ -4,11 +4,13 @@ from pathlib import Path
 from random import Random
 
 REVISION = 3
+PHOTO_CAPTURE_REVISION = 2
 SCENE_TYPES = (
     "detail-macro", "electronics", "extreme-macro", "feathers", "field-macro", "fungi",
     "insects", "interior", "jewelry", "landscape", "studio-product", "tabletop", "textiles", "workshop",
 )
 NATURE_TYPES = frozenset({"extreme-macro", "field-macro", "fungi", "insects"})
+PHOTO_MACRO_TYPES = frozenset({"detail-macro", "electronics", "feathers", "jewelry", "textiles"})
 
 NEUROMECHFLY = (
     "https://raw.githubusercontent.com/NeLy-EPFL/NeuroMechFly/"

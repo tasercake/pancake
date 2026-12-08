@@ -1,0 +1,176 @@
+{
+  "assets": [
+    {
+      "credit": "Sergej Majboroda / Poly Haven",
+      "files": {
+        "asset": {
+          "md5": "2d45cbe6041342db21cce4414d4e122f",
+          "path": "abandoned_workshop_4k.exr",
+          "size": 25180459,
+          "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/exr/4k/abandoned_workshop_4k.exr"
+        }
+      },
+      "id": "polyhaven-hdri-abandoned_workshop",
+      "kind": "environment",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:abandoned_workshop",
+      "roles": [
+        "studio-hdri"
+      ],
+      "source": "https://polyhaven.com/a/abandoned_workshop"
+    },
+    {
+      "credit": "Andreas Mischok / Poly Haven",
+      "files": {
+        "asset": {
+          "md5": "085591a6567998d4a4357cb3f462d2cd",
+          "path": "autumn_forest_03_4k.exr",
+          "size": 15655434,
+          "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/exr/4k/autumn_forest_03_4k.exr"
+        }
+      },
+      "id": "polyhaven-hdri-autumn_forest_03",
+      "kind": "environment",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:autumn_forest_03",
+      "roles": [
+        "woodland-hdri"
+      ],
+      "source": "https://polyhaven.com/a/autumn_forest_03"
+    },
+    {
+      "credit": "Sergej Majboroda / Poly Haven",
+      "files": {
+        "asset": {
+          "md5": "7360927d2a08ab80c9d73abcad6bdeb3",
+          "path": "hilly_terrain_01_4k.exr",
+          "size": 20739379,
+          "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/exr/4k/hilly_terrain_01_4k.exr"
+        }
+      },
+      "id": "polyhaven-hdri-hilly_terrain_01",
+      "kind": "environment",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:hilly_terrain_01",
+      "roles": [
+        "meadow-hdri"
+      ],
+      "source": "https://polyhaven.com/a/hilly_terrain_01"
+    },
+    {
+      "credit": "Greg Zaal / Poly Haven",
+      "files": {
+        "asset": {
+          "md5": "3575458b4d64d7f22e8d3abd57861f14",
+          "path": "kiara_4_mid-morning_4k.exr",
+          "size": 20786764,
+          "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/exr/4k/kiara_4_mid-morning_4k.exr"
+        }
+      },
+      "id": "polyhaven-hdri-kiara_4_mid-morning",
+      "kind": "environment",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:kiara_4_mid-morning",
+      "roles": [
+        "meadow-hdri"
+      ],
+      "source": "https://polyhaven.com/a/kiara_4_mid-morning"
+    },
+    {
+      "credit": "Sergej Majboroda / Poly Haven",
+      "files": {
+        "asset": {
+          "md5": "2a41c271f4db62a45a7c0d7c0d2d91f3",
+          "path": "meadow_2_4k.exr",
+          "size": 23499145,
+          "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/exr/4k/meadow_2_4k.exr"
+        }
+      },
+      "id": "polyhaven-hdri-meadow_2",
+      "kind": "environment",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:meadow_2",
+      "roles": [
+        "meadow-hdri"
+      ],
+      "source": "https://polyhaven.com/a/meadow_2"
+    },
+    {
+      "credit": "Greg Zaal / Poly Haven",
+      "files": {
+        "asset": {
+          "md5": "44e0afd80666fad4f9817221c63e14da",
+          "path": "mossy_forest_4k.exr",
+          "size": 30994971,
+          "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/exr/4k/mossy_forest_4k.exr"
+        }
+      },
+      "id": "polyhaven-hdri-mossy_forest",
+      "kind": "environment",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:mossy_forest",
+      "roles": [
+        "woodland-hdri"
+      ],
+      "source": "https://polyhaven.com/a/mossy_forest"
+    },
+    {
+      "credit": "Sergej Majboroda / Poly Haven",
+      "files": {
+        "asset": {
+          "md5": "eed7057bb3a7b0983891e7aed5974a0d",
+          "path": "photo_studio_01_4k.exr",
+          "size": 18286758,
+          "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/exr/4k/photo_studio_01_4k.exr"
+        }
+      },
+      "id": "polyhaven-hdri-photo_studio_01",
+      "kind": "environment",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:photo_studio_01",
+      "roles": [
+        "studio-hdri"
+      ],
+      "source": "https://polyhaven.com/a/photo_studio_01"
+    },
+    {
+      "credit": "Adrian Kubasa / Poly Haven",
+      "files": {
+        "asset": {
+          "md5": "e15ebb04fb35901d6b3474eea6c53d4f",
+          "path": "schachen_forest_4k.exr",
+          "size": 28973147,
+          "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/exr/4k/schachen_forest_4k.exr"
+        }
+      },
+      "id": "polyhaven-hdri-schachen_forest",
+      "kind": "environment",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:schachen_forest",
+      "roles": [
+        "woodland-hdri"
+      ],
+      "source": "https://polyhaven.com/a/schachen_forest"
+    },
+    {
+      "credit": "Sergej Majboroda / Poly Haven",
+      "files": {
+        "asset": {
+          "md5": "0e5684ac996f76f32a5658afb0d2e13a",
+          "path": "studio_small_09_4k.exr",
+          "size": 18542321,
+          "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/exr/4k/studio_small_09_4k.exr"
+        }
+      },
+      "id": "polyhaven-hdri-studio_small_09",
+      "kind": "environment",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:studio_small_09",
+      "roles": [
+        "studio-hdri"
+      ],
+      "source": "https://polyhaven.com/a/studio_small_09"
+    }
+  ],
+  "version": 1
+}

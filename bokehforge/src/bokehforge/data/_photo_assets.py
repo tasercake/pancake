@@ -12,7 +12,7 @@ import requests
 from ._asset_packs import load_packs, prepare_pack_assets
 from ._files import safe_path
 from .download import acquire, save_json, session
-from ._procedural_models import NATURE_TYPES, SPECIMENS as MEASURED_SPECIMENS, specimen_names
+from ._procedural_models import NATURE_TYPES, PHOTO_MACRO_TYPES, SPECIMENS as MEASURED_SPECIMENS, specimen_names
 
 DIRECTORY = Path(__file__).parent
 CONTEXTS = json.loads((DIRECTORY / "photographic_assets.json").read_text(encoding="utf-8"))
@@ -102,7 +102,7 @@ def _select(spec, catalogs):
     return {
         **selected, "subject": subject, "surface": surface, "light": light,
         "foreground": rng.choice(foregrounds) if foregrounds else None,
-        "wall": rng.choice(style["walls"]) if style.get("walls") else None,
+        "wall": rng.choice(style["walls"]) if style["space"] == "room" else None,
         "fabric": rng.choice(_candidates(style, "fabrics", materials)) if "fabrics" in style else None,
         "space": style["space"], "cameras": style["cameras"], "stage": style.get("stage"),
         "cluster": style.get("cluster", False),
@@ -128,7 +128,7 @@ def _exports(metadata, kind, name, quality):
         filename = Path(export["url"]).name
         return {"asset": filename}, {filename: export, **export.get("include", {})}
     if kind == "light":
-        formats = _resolution(metadata["hdri"], "4k" if name.endswith("_puresky") else "2k")
+        formats = _resolution(metadata["hdri"], quality)
         export = formats["exr"]
         filename = Path(export["url"]).name
         return {"asset": filename}, {filename: export}
@@ -237,19 +237,23 @@ def prepare_assets(cache, scenes, width, out):
             if selection:
                 ingredients = selection["ingredients"]
                 if (spec["scenario"] == "insects" and "mounted-insect" in ingredients
-                        or spec["scenario"] == "fungi" and "woodland-bark" in ingredients):
+                        or spec["scenario"] == "fungi" and {"macro-bark-support", "woodland-bark"} & ingredients.keys()):
                     names = ()
                 styles[scene] = {"specimens": names, "ingredients": ingredients}
                 packed.update(selection["assets"])
             for name in names:
                 measured[name] = MEASURED_SPECIMENS[name]
-    work = set()
-    for scene in photo_specs:
+    work, close_surfaces, close_models = set(), set(), set()
+    for scene, spec in photo_specs.items():
         style = styles[scene]
         models = [style["subject"], *(name for field in MODEL_FIELDS for name in style[field])]
+        materials = {style[key] for key in ("surface", "foreground", "wall", "fabric")} - {None}
         work.update(("model", name) for name in models if not name.startswith("procedural:"))
-        work.update(("surface", style[key]) for key in ("surface", "foreground", "wall", "fabric") if style[key] is not None)
+        work.update(("surface", name) for name in materials)
         work.add(("light", style["light"]))
+        if spec["scenario"] in PHOTO_MACRO_TYPES:
+            close_surfaces.update(materials)
+            close_models.add(style["subject"])
 
     quality = "4k" if width >= 1920 else "2k"
     if work or measured or packed:
@@ -257,7 +261,13 @@ def prepare_assets(cache, scenes, width, out):
 
     def prepare(kind, name):
         asset_quality = quality
-        if kind == "model" and name in BACKDROP_TREES:
+        if kind == "light":
+            asset_quality = "4k"
+        elif kind == "surface" and name in close_surfaces:
+            asset_quality = "8k" if width >= 1920 else "4k"
+        elif kind == "model" and name in close_models:
+            asset_quality = "8k" if width >= 1920 and name in DETAILED_EXPORTS["model"] else "4k"
+        elif kind == "model" and name in BACKDROP_TREES:
             asset_quality = "2k"
         elif width >= 3840 and name in DETAILED_EXPORTS.get(kind, ()):
             asset_quality = "8k"

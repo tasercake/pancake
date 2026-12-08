@@ -8,6 +8,7 @@ from mathutils import Matrix, Vector
 import numpy as np
 
 from _macro_models import finish, mesh, strands
+from _surface_detail import detail_normal
 
 
 def link(scene, obj):
@@ -79,16 +80,20 @@ def scanned_surface(record, wetness=0):
     shader.inputs["Coat Roughness"].default_value = .24
     shader.inputs["Coat IOR"].default_value = 1.333
     # A provider's normal and height frequently encode the same relief.
+    normal = None
     if "normal" in textures:
-        normal = graph.nodes.new("ShaderNodeNormalMap")
-        normal.inputs["Strength"].default_value = .83
-        graph.links.new(textures["normal"], normal.inputs["Color"])
-        graph.links.new(normal.outputs["Normal"], shader.inputs["Normal"])
+        conversion = graph.nodes.new("ShaderNodeNormalMap")
+        conversion.inputs["Strength"].default_value = .83
+        graph.links.new(textures["normal"], conversion.inputs["Color"])
+        normal = conversion.outputs["Normal"]
     elif "height" in textures:
         bump = graph.nodes.new("ShaderNodeBump")
         bump.inputs["Distance"].default_value = record.get("relief_m", .0011)
         graph.links.new(textures["height"], bump.inputs["Height"])
-        graph.links.new(bump.outputs["Normal"], shader.inputs["Normal"])
+        normal = bump.outputs["Normal"]
+    normal = detail_normal(graph, uv, record, normal, wetness=wetness)
+    if normal is not None:
+        graph.links.new(normal, shader.inputs["Normal"])
     return material
 
 
@@ -320,7 +325,8 @@ def bracket_pores(scene, center, width, depth, pitch, rng, tissue, cap_material)
     # Each pore occupies a shared cell boundary and narrows into a closed tube.
     # The tube itself casts shadows and occludes objects behind the rim.
     center = Vector(center)
-    vertices, faces = [], []
+    vertices, faces, inner_wall = [], [], []
+    boundary_vertices = {}
     columns, rows = max(3, round(width / pitch)), max(3, round(depth / pitch))
     dx, dy = width / columns, depth / rows
     corners = ((-1, 0), (-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1))
@@ -330,46 +336,78 @@ def bracket_pores(scene, center, width, depth, pitch, rng, tissue, cap_material)
         # Round the perimeter while retaining a shared underlying pore grid.
         u, v = 2*x/width, 2*y/depth
         interior = max(0, (1-u*u)*(1-v*v))
-        x += .16*dx*interior*sin(1.9*y/dy + .54*x/dx + phase)
-        y += .14*dy*interior*sin(1.3*x/dx - .39*y/dy)
+        x += dx*interior*(.26*sin(1.9*y/dy + .54*x/dx + phase) + .10*cos(3.8*y/dy + x/dx))
+        y += dy*interior*(.23*sin(1.3*x/dx - .39*y/dy) + .085*sin(3.6*x/dx - 2.2*y/dy))
         return (x*sqrt(max(0, 1 - .48*v*v)), y*sqrt(max(0, 1 - .41*u*u)))
 
     def underside(x, y):
         z = -.057 * width * (x / width) ** 2 + .041 * depth * sin(pi * y / depth)
-        return z + .00019 * sin(33*x/width + 21*y/depth + phase)
+        return z + .000086*cos(32*x/width + 15*y/depth + phase) + .00016*sin(13*x/width - 8*y/depth)
 
     def wall_height(x, y):
         u, v = 2*x/width, 2*y/depth
         center = max(0, (1-u*u)*(1-v*v))
-        return .00145 + .0036 * center**.55 + .00017*sin(17*u + 8*v + phase)
+        return .00086 + .0033 * center**.62 + .00013*sin(17*u + 8*v + phase)
 
     for j in range(rows):
         for i in range(columns):
             x, y = (i + .5) * dx - width / 2, (j + .5) * dy - depth / 2
-            mouth_x, mouth_y = x + rng.uniform(-.081,.081) * dx, y + rng.uniform(-.081,.081) * dy
-            radius = min(dx, dy) * rng.uniform(.22, .39)
+            mouth_x, mouth_y = x + rng.uniform(-.12,.12) * dx, y + rng.uniform(-.12,.12) * dy
+            radius = min(dx, dy) * rng.uniform(.20, .42)
+            asymmetry = rng.uniform(0,tau)
+            aspect = rng.uniform(.72,1.14)
+            tilt_x, tilt_y = rng.uniform(-.19,.19)*dx, rng.uniform(-.20,.20)*dy
+            erosion = [rng.uniform(.85,1.14) for _ in range(8)]
             fraction = rng.uniform(.51, .73)
-            start = len(vertices)
+            # Match the outer corners and midpoints of adjacent pore cells.
+            # The measured-looking variation belongs inside that shared rim.
+            radius = min(radius, (.465*dx-abs(mouth_x-x))/1.25, (.465*dy-abs(mouth_y-y))/(1.25*aspect))
+            boundary = []
             for u, v in corners:
-                a, b = x + .5 * u * dx, y + .5 * v * dy
-                vertices.append(center + Vector((*curve(a,b), underside(a, b))))
+                key = 2*i + 1 + u, 2*j + 1 + v
+                if key not in boundary_vertices:
+                    a, b = .5*key[0]*dx - width/2, .5*key[1]*dy - depth/2
+                    boundary_vertices[key] = len(vertices)
+                    vertices.append(center + Vector((*curve(a,b), underside(a, b))))
+                boundary.append(boundary_vertices[key])
+            rings = [boundary]
             for step, factor in ((0, 1), (.17, .86), (1, .68)):
+                rings.append(list(range(len(vertices), len(vertices) + 8)))
                 for k in range(8):
                     angle = pi + tau * k / 8
-                    a = mouth_x + factor * radius * cos(angle)
-                    b = mouth_y + factor * radius * sin(angle)
+                    outline = factor*radius*erosion[k]*(1 + .095*sin(3*angle + asymmetry))
+                    a = mouth_x + outline*cos(angle) + tilt_x*step
+                    b = mouth_y + outline*aspect*sin(angle) + tilt_y*step
                     z = underside(a, b) + step*fraction*wall_height(a,b)
                     vertices.append(center + Vector((*curve(a,b), z)))
-            for ring in range(3):
+            for ring in range(len(rings) - 1):
+                outer, inner = rings[ring:ring+2]
                 for k in range(8):
-                    a = start + ring * 8 + k
-                    b = start + ring * 8 + (k + 1) % 8
-                    faces.append((b, a, a + 8, b + 8))
-            faces.append(tuple(start + 24 + k for k in reversed(range(8))))
+                    following = (k + 1) % 8
+                    faces.append((outer[following], outer[k], inner[k], inner[following]))
+                    inner_wall.append(int(ring >= 2))
+            faces.append(tuple(reversed(rings[-1])))
+            inner_wall.append(1)
     pores = link(scene, mesh("Pore mouths and blind tubes", vertices, faces, tissue, smooth=True))
+    throat = tissue.copy()
+    throat.name = "Older compacted tissue in the pore tubes"
+    graph = throat.node_tree
+    shader = graph.nodes.get("Principled BSDF")
+    shader.inputs["Subsurface Weight"].default_value *= .29
+    shader.inputs["Subsurface Scale"].default_value *= .38
+    color = shader.inputs["Base Color"]
+    gain = graph.nodes.new("ShaderNodeVectorMath")
+    gain.operation = "SCALE"
+    gain.inputs["Scale"].default_value = .73
+    graph.links.new(color.links[0].from_socket, gain.inputs[0])
+    graph.links.new(gain.outputs["Vector"], color)
+    pores.data.materials.append(throat)
+    pores.data.polygons.foreach_set("material_index", inner_wall)
 
     def roof(x, y):
-        return underside(x,y) + wall_height(x,y)
+        radial = sqrt((1.03*x/width)**2 + ((y -.51*depth)/depth)**2)
+        texture = .000064*sin(176*radial + .37*sin(10*x/width + phase))
+        return underside(x,y) + wall_height(x,y) + texture
 
     top = grid("Rounded shelf cap", lambda s, t: center + Vector(
         (*curve(-t*width/2, (s-.5)*depth), roof(-t*width/2, (s-.5)*depth))),
@@ -391,7 +429,7 @@ def bracket_pores(scene, center, width, depth, pitch, rng, tissue, cap_material)
             u, v = curve(x,y)
             for t in levels:
                 bulge = 1 + .024*sin(pi*t)
-                vertices.append(center + Vector((u*bulge, v*bulge, underside(x,y) + t*wall_height(x,y))))
+                vertices.append(center + Vector((u*bulge, v*bulge, (1-t)*underside(x,y) + t*roof(x,y))))
             if i:
                 a = start + n*i
                 for row in range(n-1):
@@ -401,103 +439,3 @@ def bracket_pores(scene, center, width, depth, pitch, rng, tissue, cap_material)
     skin.data.materials.append(cap_material)
     skin.data.polygons.foreach_set("material_index", layers)
     return [pores, link(scene, top), link(scene, skin)]
-
-
-def wing_scales(scene, width, length, rng):
-    ridges = finish("Scale ribs", (.084, .037, .014), .39, ior=1.546)
-    membrane = finish("Wing membrane", (.085, .037, .013), .42, transmission=.36, ior=1.546)
-
-    def span_at(y):
-        t = 2*y/length
-        return max(.16, 1 - .54*t*t + .048*sin(41*t) + .055*t)
-
-    def point(x, y):
-        return .112 * length * sin(pi * y / length) + .055 * width * sin(pi * x / width) ** 2
-
-    def wing(s, t):
-        y = length * (s - .5)
-        x = width * t * .5 * span_at(y)
-        return Vector((x, y, point(x, y)))
-
-    objects = [link(scene, shell(grid("Curved wing membrane", wing, 97, 21, membrane), .0000034))]
-    palettes = (
-        ((.27, .128, .049), (.32, .16, .053), .45),
-        ((.055, .017, .007), (.066, .022, .009), .51),
-        ((.57, .40, .20), (.46, .294, .128), .43),
-    )
-    templates = {kind: [] for kind in range(4)}
-    lamina_nm = rng.uniform(148, 181)
-    for i in range(12):
-        kind = i % 4
-        elongated = i >= 4
-        reach = rng.uniform(104, 143) * 1e-6 if elongated else rng.uniform(79, 112) * 1e-6
-        span = rng.uniform(33, 48) * 1e-6 if elongated else rng.uniform(44, 61) * 1e-6
-        arch = rng.uniform(4.0, 7.4) * 1e-6
-        notch = rng.uniform(1.0, 4.4) * 1e-6 if elongated else .6e-6
-        if kind == 3:
-            lamina = finish("Air / chitin film / air", (1, 1, 1), .16, transmission=1, ior=1)
-            shader = lamina.node_tree.nodes.get("Principled BSDF")
-            shader.inputs["Thin Film Thickness"].default_value = lamina_nm + rng.uniform(-7, 7)
-            shader.inputs["Thin Film IOR"].default_value = 1.546
-            rib_material = ridges
-        else:
-            lamina_color, rib_color, roughness = palettes[kind]
-            lamina = finish("Pigmented wing lamina", lamina_color, roughness, ior=1.546)
-            rib_material = finish("Pigmented ridge cuticle", rib_color, roughness, ior=1.546)
-
-        def scale(s, t):
-            envelope = .16 + .84 * max(.001, sin(pi * (s * .94 + .038)))**(.27 if elongated else .51)
-            dentation = notch * s**7 * (.5 + .5*cos((3 + i % 2)*pi*t))
-            return Vector((span * .5 * t * envelope, reach*s - dentation, arch*(s*s + .26*t*t)))
-
-        lower = grid("Lower scale lamina", lambda s, t: scale(s, -t), 9, 9, lamina)
-        ribs = []
-        for k in range(13):
-            t = 2 * (k / 12) - 1
-            points = [scale(.09 + j * .101, t) + Vector((0, 0, .79e-6)) for j in range(10)]
-            ribs.append((points, [.23e-6] * 10))
-        for k in range(13):
-            s = .13 + k * .066
-            points = [scale(s, 2 * j / 10 - 1) + Vector((0, 0, .50e-6)) for j in range(11)]
-            ribs.append((points, [.16e-6] * 11))
-        for k in range(7):
-            for j in range(7):
-                base = scale(.13 + k*.132, (j - 3) / 3)
-                ribs.append(([base, base + Vector((0,0,.79e-6))], [.19e-6, .16e-6]))
-        upper = strands("Ridges, crossribs, and supporting trabeculae", ribs, rib_material, sides=5)
-        templates[kind].append((lower, upper))
-    dx, dy = 44e-6, 77e-6
-    columns, rows = int(width / dx) - 1, int(length / dy) - 1
-    stalks = []
-    bands = rng.uniform(.25, .41), rng.uniform(.65, .77)
-    spots = [(rng.uniform(-.32, .32), rng.uniform(.20, .80), rng.uniform(.045, .1)) for _ in range(4)]
-    phase = rng.uniform(0, tau)
-    for j in range(rows):
-        for i in range(columns):
-            y = (j - (rows - 1) / 2 + rng.uniform(-.23,.23)) * dy
-            x = (i - (columns - 1) / 2 + (j % 2) * .26 + rng.uniform(-.20, .20)) * dx * span_at(y)
-            local_height = (4.95 + .38*sin(13*y/length + phase) + rng.uniform(-.24, .24))*1e-6
-            origin = (x, y, point(x,y) + local_height)
-            angle = rng.uniform(-.12, .12) + .39 * x / width
-            dx_z = .055 * pi * sin(2*pi*x/width)
-            dy_z = .112 * pi * cos(pi*y/length)
-            tangent = Vector((-sin(angle), cos(angle), -dx_z*sin(angle) + dy_z*cos(angle))).normalized()
-            normal = Vector((-dx_z, -dy_z, 1)).normalized()
-            rotation = Matrix((tangent.cross(normal), tangent, normal)).transposed().to_euler()
-            stalks.append(([(x,y,point(x,y)-.4e-6),
-                            (x,y-1.9e-6,point(x,y)+2e-6), origin], [1.35e-6,1.05e-6,.9e-6]))
-            u, v = x / width, .5 + y / length
-            wave = v + .11*u + .082 * cos(8*u + phase) + .014 * sin(39*v)
-            # Broad pigment marks cross scale boundaries. Only scattered
-            # scales at the boundaries have exposed interference laminae.
-            dark = min(abs(wave - band) for band in bands)
-            spot = any((u - cx)**2 + .6*(v - cy)**2 < radius**2 for cx, cy, radius in spots)
-            kind = 1 if dark < .046 or spot else 2 if dark < .105 else 0
-            if .037 < dark < .074 and rng.random() < .16:
-                kind = 3
-            size = rng.uniform(.91, 1.10)
-            for proto in rng.choice(templates[kind]):
-                objects.append(instance(scene, proto, origin, (size, size, 1), rotation))
-    objects.append(link(scene, strands("Scale pedicels into the wing membrane", stalks, ridges,
-                                       sides=7, capped=True)))
-    return objects

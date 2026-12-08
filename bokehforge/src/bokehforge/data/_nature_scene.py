@@ -10,13 +10,15 @@ import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
+from _macro_camera import configure_camera, feature_target, framed_depths
 from _macro_models import finish, mesh, strands
 from _nature_geometry import (
     bracket_pores, compound_lens, corolla, ellipsoid, gilled_cap, grid, instance, leaf_patch, link,
-    organic, scanned_surface, shell, stl_mesh, wing_scales,
+    organic, scanned_surface, shell, stl_mesh,
 )
-from _photo_scene import area, surface
+from _photo_scene import area, configure_environment, surface
 from _procedural_models import extreme_subject
+from _wing_models import wing_scales
 
 
 @dataclass(frozen=True)
@@ -30,15 +32,7 @@ class Subject:
     habitat: str
     key_lift: float = .61
     focus_min_z: float | None = None
-
-
-def world(scene, color, energy):
-    environment = bpy.data.worlds.new("Diffuse natural environment")
-    environment.use_nodes = True
-    background = environment.node_tree.nodes.get("Background")
-    background.inputs["Color"].default_value = (*color, 1)
-    background.inputs["Strength"].default_value = energy
-    scene.world = environment
+    resolve_feature: bool = False
 
 
 def plane(scene, name, z, extent, material, tile=None):
@@ -101,7 +95,7 @@ def plants(scene, rng, *, foliage_only=False):
     radius = rng.uniform(.011,.017)
     flowers = corolla(scene, head, radius, rng, petal, pollen, disk)
     return Subject("radial flower with visible anthers", flowers, tuple(head), (-.33,-.77,.85),
-                   min(1.13, .72 * .036 / (2 * radius)), 36, "meadow")
+                   rng.uniform(1.22, 1.65), 23.5, "meadow", resolve_feature=True)
 
 
 def wooded(scene, rng, bark_record):
@@ -181,7 +175,7 @@ def fungi(scene, rng, bark_record):
         # The rear upper margin grows into the face of the log.
         aim = (0, center[1] - .25*depth, center[2])
         return Subject("bracket fungus with open pore tubes", plates, aim, (-.34,-1,-.42),
-                       .73 * .0235 / width, 23.5, "woodland", key_lift=-.21)
+                       rng.uniform(1.48, 2.10), 23.5, "woodland", key_lift=-.21)
 
     color = rng.choice([((.12,.048,.022),(.55,.27,.10)), ((.26,.10,.079),(.70,.37,.24)),
                         ((.30,.23,.17),(.76,.64,.45))])
@@ -201,9 +195,9 @@ def fungi(scene, rng, bark_record):
         z = contact(x, y)
         instance(scene, socket, (x,y,z), (.0024,.0020,.0011))
         gilled_cap(scene, (x,y,z), radius * rng.uniform(.45,.63), height * rng.uniform(.40,.71), rng, cap, tissue)
-    aim = (0, .008, base + height * .71)
-    return Subject("gilled mushroom cluster on wood", objects, aim, (-.28,-1,-.12),
-                   .70 * .036 / (2 * radius), 36, "woodland")
+    aim = (rng.uniform(-.27, .27)*radius, .008 - .62*radius, base + height*.91)
+    return Subject("gilled mushroom cluster on wood", objects, aim, (-.28,-1,-.24),
+                   rng.uniform(1.40, 1.90), 23.5, "woodland", resolve_feature=True)
 
 
 def mounted_insect(scene, record, name, rng, support=None):
@@ -330,9 +324,25 @@ def packed_insect(scene, record, rng, board, bark):
         leaf_perch(scene, lower, upper, rng)
         habitat, support = "meadow", "a veined leaf"
     lens_sensor = 23.5
-    direction = (.73, rng.choice((-1, 1)), rng.uniform(.24, .52))
-    m = min(4.7, max(.45, rng.uniform(.64, .88)*lens_sensor/(1000*max(long_side, span.z))))
-    return Subject(f"{label} on {support}", list(objects), tuple(aim), direction, m, lens_sensor, habitat)
+    mount = record.get("mount", {})
+    side = rng.choice((-1, 1))
+    if eye := mount.get("eye_finish"):
+        left, right = map(Vector, eye["bounds_m"])
+        aim = left.lerp(right, .50)
+        aim.y = (left.y if side < 0 else right.y)
+    elif "forward_axis" in mount:
+        # Known head direction in the mounted mesh. The center of mass is a
+        # better landmark for unannotated scans with outstretched antennae.
+        aim.x += rng.uniform(.10, .18) * span.x
+        aim.z += .09 * span.z
+    else:
+        aim.x += rng.uniform(-.11, .11) * span.x
+        aim.z += .13 * span.z
+    direction = (.73, side, rng.uniform(.33, .66))
+    feature_m = rng.uniform(2.32, 2.83) if eye else rng.uniform(1.35, 2.1)
+    m = min(3.5, max(feature_m, .98*lens_sensor/(1000*max(long_side, span.z))))
+    return Subject(f"{label} on {support}", objects, tuple(aim), direction, m, lens_sensor, habitat,
+                   resolve_feature=True)
 
 
 def packed_flora(scene, record, rng, *, bark=None, ground=None):
@@ -343,13 +353,14 @@ def packed_flora(scene, record, rng, *, bark=None, ground=None):
     span = upper - lower
     label = record.get("title", record.get("name", record["id"]))
     recipe = record.get("recipe") or {}
+    fungus_form = recipe.get("form")
     shelf = record.get("attachment", recipe.get("attachment")) == "shelf"
     if bark is None:
         habitat = "meadow"
         camera_view = (-.30, -.89, .67)
         view = record.get("view", recipe.get("view", camera_view))
         if view[2] >= 0:
-            stage(scene, "Soil supporting the plant", lower.z + .00006, max(.14, span.length), ground)
+            stage(scene, "Soil supporting the plant", lower.z + .00006, max(.022, .72*max(span.x, span.y)), ground)
     else:
         habitat = "woodland"
         contact = wooded(scene, rng, bark)
@@ -364,7 +375,7 @@ def packed_flora(scene, record, rng, *, bark=None, ground=None):
         for obj in objects:
             if obj.parent not in objects:
                 obj.location += position
-        if recipe.get("form") == "clubs":
+        if fungus_form == "clubs":
             # Each stroma is a separate rooted form. Fit its own attachment
             # to the curved host surface instead of using a shared plane.
             bpy.context.view_layer.update()
@@ -377,15 +388,30 @@ def packed_flora(scene, record, rng, *, bark=None, ground=None):
     fraction = record.get("aim_fraction", recipe.get("aim_fraction", .66 if bark is None else .52))
     aim = lower.lerp(upper, .5)
     aim.z = lower.z + fraction*span.z
+    if shelf:
+        aim.y = lower.y + .30 * span.y
+    fertile = [obj for obj in objects if obj.name.startswith(("Pore mouths", "Oyster lamellae", "Lamellae"))]
+    underside = bark is not None and (fungus_form in {"shelf", "oyster"} or
+                                      fungus_form == "gilled" and rng.random() < .55)
+    if underside and fertile:
+        # Frame the first outward tier from below. Aim into its fertile
+        # face to see between lamellae or into the actual open pore mouths.
+        near, far = bounds(fertile[:1])
+        aim = near.lerp(far, .5)
+        aim.x += rng.uniform(-.13, .13)*(far.x - near.x)
+        aim.y = near.y + .27*(far.y - near.y)
+        aim.z = near.z + .16*(far.z - near.z)
+        view = (view[0], view[1], rng.uniform(-1.48, -1.12))
     portrait = record.get("portrait", recipe.get("portrait", False))
     crop = record.get("crop_fraction", recipe.get("crop_fraction", .49 if portrait else 1))
     z_fraction = record.get("focus_z_fraction", recipe.get("focus_z_fraction", .54 if portrait else None))
     focus_min_z = lower.z + span.z*z_fraction if z_fraction is not None else None
     field = crop * max(span.x, span.y, .89*span.z)
     sensor = 23.5
-    m = min(2.5, max(.14, rng.uniform(.62, .84)*sensor/(1000*field)))
+    m = min(3.4, max(rng.uniform(2.18, 3.00) if underside else rng.uniform(1.18, 1.75),
+                     rng.uniform(.80, 1.06)*sensor/(1000*field)))
     return Subject(label, objects, tuple(aim), tuple(view), m, sensor, habitat,
-                   key_lift=-.21 if shelf else .61, focus_min_z=focus_min_z)
+                   key_lift=-.21 if shelf else .61, focus_min_z=focus_min_z, resolve_feature=True)
 
 
 FLY_MOUNTS_MM = {
@@ -445,11 +471,11 @@ def fly_head(scene, assets, rng, support=None):
 
 
 def wing_subject(scene, rng, support=None):
-    magnification = rng.uniform(3.8, 4.8)
-    objects = wing_scales(scene, .0031, .0023, rng)
-    stage(scene, "Support beneath the mounted wing", -.00018, .04, support)
-    return Subject("layered butterfly wing scales on membrane", objects, (0,0,.000013),
-                   (.14,-.16,1), magnification, 13.2, "studio")
+    magnification = rng.uniform(5.1, 6.4)
+    objects, target = wing_scales(scene, .0046, .0037, rng)
+    stage(scene, "Support beneath the mounted wing", -.0011, .04, support)
+    return Subject("overlapping butterfly wing scales along a vein", objects, target,
+                   (rng.uniform(.23,.47), rng.uniform(-.47,-.24), 1), magnification, 13.2, "studio")
 
 
 def backdrop(scene, kind, rng, floor_record=None, *, low_view=False):
@@ -457,29 +483,18 @@ def backdrop(scene, kind, rng, floor_record=None, *, low_view=False):
     floor = (scanned_surface(floor_record, rng.uniform(.05, .40)) if floor_record else
              organic("Background soil and cover", ((.033,.021,.009),(.14,.103,.041)), .78, .068))
     tile = floor_record.get("tile_m", (.3, .3)) if floor_record else (.3, .3)
-    base = -.10 if kind == "meadow" else -.034
-    if kind == "meadow" and not low_view:
-        plane(scene, "Background ground", base, 4, floor, tile)
-    else:
-        bank_ground = [(-4, .035, base), (4, .035, base), (4, 4, base), (-4, 4, base)]
-        surface(scene, "Ground behind the subject", bank_ground, [(0, 1, 2, 3)], floor, tile)
-    # Build a partly shaded rising bank behind the subject. This puts
-    # separable, illuminated foliage into the defocused field above ground.
-    bank_vertices = []
-    for y, z in ((.12,base),(.34,base+.05),(.56,base+.16),(.91,base+.36),(1.45,base+.61),(2.2,base+1.3)):
-        for i in range(13):
-            x = i*.31 - 1.86
-            bank_vertices.append((x,y,z + .046*sin(i*.71+y*8)*min(y*2,1)))
-    bank_faces = [(a,a+1,a+14,a+13) for j in range(5) for i in range(12) for a in (13*j+i,)]
-    bank = surface(scene, "Rising understory bank", bank_vertices, bank_faces, floor, tile)
-    for face in bank.data.polygons:
-        face.use_smooth = True
-    for i in range(33):
-        y = rng.uniform(.21,1.22)
-        x = rng.uniform(-1.1,1.1)
-        z = base + (.32*y) + rng.uniform(.02,.27)
+    base = -.15 if kind == "meadow" else -.095
+    if not low_view:
+        patch = [(-.26, -.025, base), (.22, -.035, base), (.28, .26, base), (-.24, .29, base)]
+        surface(scene, "Local ground under the understory", patch, [(0, 1, 2, 3)], floor, tile)
+    # Nearby leaves contribute real defocus and parallax against the
+    # photographed canopy. Leave space for that environment between them.
+    for _ in range(19):
+        y = rng.uniform(.16,.76)
+        x = rng.uniform(-.52,.52)
+        z = base + rng.uniform(.02,.23)
         leaf_patch(scene, (x,y,z), rng.uniform(0,tau),
-                   rng.uniform(.057,.26), rng.uniform(.031,.13), rng.uniform(-.052,.14), rng, leaf)
+                   rng.uniform(.044,.14), rng.uniform(.027,.083), rng.uniform(-.035,.08), rng, leaf)
 
 
 def axial_extent(objects, origin, forward, focus_min_z=None):
@@ -509,7 +524,7 @@ def axial_extent(objects, origin, forward, focus_min_z=None):
     return near, far
 
 
-def nature_lighting(scene, camera, subject, target, direction, distance, field, rng):
+def nature_lighting(scene, camera, subject, target, direction, distance, field, rng, assets, environment):
     studio = subject.habitat == "studio"
     profile = rng.choice(("diffused frontal flash", "oblique canopy lighting", "reflected sidelighting"))
     right = camera.rotation_quaternion @ Vector((1, 0, 0))
@@ -526,8 +541,11 @@ def nature_lighting(scene, camera, subject, target, direction, distance, field, 
     key_color = rng.choice(((1, .94, .86), (1, .99, .95), (.89, .94, 1)))
     area(scene, "Primary macro diffuser", key_position, target, light_distance**2 * intensity,
          light_distance * size, key_color, rectangle=True)
-    ambient = rng.uniform(.045, .083) if studio else rng.uniform(.075, .17)
-    world(scene, (.76, .83, 1) if studio else (.68, .79, .92), ambient)
+    image, visible, background, lighting = assets.environment(environment, macro=True)
+    angle = rng.uniform(-tau/2, tau/2)
+    fill = rng.uniform(.47, .67) if studio else rng.uniform(.40, .64)
+    ambient = lighting * fill
+    configure_environment(scene, image, visible, angle, background * rng.uniform(.62, .89), ambient)
     rim = target + light_distance * (-.74*direction - .78*side*right + .42*up)
     rim_power = rng.uniform(.8, 3.4) if studio else rng.uniform(1.3, 5.7)
     area(scene, "Subtle reflected edge light", rim, target, light_distance**2 * rim_power,
@@ -539,7 +557,8 @@ def nature_lighting(scene, camera, subject, target, direction, distance, field, 
         area(scene, "Light through a gap in the canopy", foliage + Vector((.16, .09, .37)), foliage,
              rng.uniform(.75, 3.8), rng.uniform(.34, .63), (.85, .92, .72))
     return {"lighting_profile": profile, "key_position_m": list(key_position),
-            "key_radiant_power_w": light_distance**2 * intensity, "ambient_strength": ambient}
+            "key_radiant_power_w": light_distance**2 * intensity, "ambient_strength": ambient,
+            "background_hdri": environment, "lighting_yaw_rad": angle}
 
 
 def compose_nature(scene, assets, style, spec):
@@ -552,8 +571,8 @@ def compose_nature(scene, assets, style, spec):
         return assets.paths[name] if name else None
 
     ground = selected("meadow-ground") or selected("woodland-ground")
-    bark = selected("woodland-bark")
-    board = selected("studio-surface") or selected("rock-surface")
+    bark = selected("macro-bark-support") or selected("woodland-bark") or selected("macro-wood-support")
+    board = selected("studio-surface") or selected("aggregate-surface") or selected("rock-surface")
     if scenario == "field-macro":
         record = selected("field-plant")
         subject = (packed_flora(scene, record, rng, ground=ground) if record else
@@ -580,6 +599,10 @@ def compose_nature(scene, assets, style, spec):
     target = Vector(subject.aim)
     direction = Vector(subject.direction).normalized()
     direction.rotate(Matrix.Rotation(capture_rng.uniform(-.16,.16), 3, "Z"))
+    bpy.context.view_layer.update()
+    surfaces = [(obj, obj.matrix_world) for obj in subject.objects if obj.type == "MESH" and obj.data.polygons]
+    if subject.resolve_feature:
+        target = feature_target(surfaces, target, direction)
     camera_data = bpy.data.cameras.new("Physical capture camera")
     camera = link(scene, bpy.data.objects.new("Physical capture camera", camera_data))
     camera.rotation_mode = "QUATERNION"
@@ -591,16 +614,13 @@ def compose_nature(scene, assets, style, spec):
         nominal = capture_rng.choice((3.5,4.0,5.6))
     else:
         nominal = capture_rng.choice((5.6,7.1,8.0))
-    distance = focal * (1 + 1 / m) / 1000
-    camera_data.lens = focal * (1+m)
-    camera_data.dof.aperture_fstop = nominal * (1+m)
+    distance = configure_camera(camera_data, focal, sensor, m, nominal)
     camera_data.dof.aperture_blades = capture_rng.choice((0, 7, 9))
     projection = {"physical_focal_length_mm": focal, "nominal_f_number": nominal,
                   "capture_mode": "axial rail" if m >= 2 else "fixed camera"}
     if m >= 2:
         projection["travel_at_m"] = distance
         projection["rail_runout_slope"] = [capture_rng.uniform(-.0016, .0016) for _ in range(2)]
-    camera_data.sensor_fit, camera_data.sensor_width = "HORIZONTAL", sensor
     camera_data.shift_x = capture_rng.uniform(-.041, .041)
     camera_data.shift_y = capture_rng.uniform(-.029, .032)
     camera_data.clip_start = .002
@@ -608,9 +628,12 @@ def compose_nature(scene, assets, style, spec):
     camera.location = target + direction * distance
     scene.camera = camera
     bpy.context.view_layer.update()
-    near, far = axial_extent(subject.objects, camera.location, -direction, subject.focus_min_z)
+    near, far = framed_depths(scene, camera, surfaces, minimum_z=subject.focus_min_z)
+    if near > far:
+        near, far = axial_extent(subject.objects, camera.location, -direction)
     depth_range = [max(camera_data.clip_start, near), far]
-    lighting = nature_lighting(scene, camera, subject, target, direction, distance, field, capture_rng)
+    lighting = nature_lighting(scene, camera, subject, target, direction, distance, field, capture_rng, assets,
+                               ingredients[f"{subject.habitat}-hdri"])
     records = dict.fromkeys((*style.get("specimens", ()), *ingredients.values()))
     provenance = ("id", "source", "license", "credit", "lineage", "revision", "units_m",
                   "extent_m", "kind", "format", "recipe")
