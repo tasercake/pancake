@@ -88,26 +88,31 @@ impl StackRecipe {
         Ok(bytes)
     }
 
-    /// Match the originals already granted to a graphical workspace.
-    ///
+    /// Find the recorded inputs among the originals already granted to a workspace.
     /// # Errors
-    /// Returns a mismatched input count or order.
-    pub fn matches_inputs<'a>(
+    /// Returns a missing, ambiguous, or reused original.
+    pub fn input_order<'a>(
         &self,
-        inputs: impl ExactSizeIterator<Item = &'a Path>,
-    ) -> Result<(), String> {
-        if self.inputs.len() != inputs.len()
-            || self
-                .inputs
-                .iter()
-                .zip(inputs)
-                .any(|(expected, actual)| !actual.ends_with(expected))
-        {
-            return Err(
-                "Open the recipe's original frames in capture order before loading it.".into(),
-            );
-        }
-        Ok(())
+        paths: impl Iterator<Item = &'a Path>,
+    ) -> Result<Vec<usize>, String> {
+        let paths: Vec<_> = paths.collect();
+        let mut used = BTreeSet::new();
+        self.inputs
+            .iter()
+            .map(|name| {
+                let mut matches = paths
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, path)| path.ends_with(name));
+                let (index, _) = matches
+                    .next()
+                    .ok_or_else(|| format!("Open {name} before loading this stack recipe."))?;
+                if matches.next().is_some() || !used.insert(index) {
+                    return Err(format!("More than one original matches {name}."));
+                }
+                Ok(index)
+            })
+            .collect()
     }
 
     /// Read a native recipe with a bound before allocating its payload.

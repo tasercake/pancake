@@ -75,14 +75,16 @@ For a software-only CI display, set `PANCAKE_CHROME_FLAGS` to
 `["--enable-unsafe-swiftshader", "--use-angle=swiftshader"]`. For full hardware
 verification, use a visible Chromium window if the headless GPU compositor
 fails to deliver canvas redraws.
-The desktop CI job runs `cargo test --locked --release -p pancake-gui` with
-Slint's software renderer.
+Desktop CI runs the same keyboard, workspace, and CLI tests on macOS,
+Windows, and Linux. The Windows and Linux lanes also launch the native app
+and check roles, names, and focus through UI Automation and AT-SPI.
 
 The desktop and browser instantiate
 [the same Slint workspace](crates/pancake-workspace/src/workspace.slint)
 with the same fonts, presenter and live-view state. Use
-[workspace.json](workspace.json) for settings choices, labels, formats and
-the palette, and [pancake-ui](crates/pancake-ui/) for shared interface rules.
+[shared option definitions](src/config/options.rs) for processing choices,
+ranges, and defaults. Use [workspace.json](workspace.json) for the palette
+and layout data, and [pancake-ui](crates/pancake-ui/) for interface rules.
 Use desktop behavior as the reference for changes.
 
 The browser runs the workspace on the main thread and exchanges events with the
@@ -91,6 +93,28 @@ profile storage. The accessibility adapter projects visible roles, labels, state
 and actions from the Slint runtime into Chromium's accessibility tree. Define
 new control semantics in Slint. When changing the Slint pin, verify keyboard
 activation and the Chromium accessibility tree alongside the desktop GUI tests.
+
+### CLI documentation and accessibility checks
+
+After changing the command tree, regenerate the checked-in reference from
+the same definitions used by `--help`. The CLI integration test checks for
+drift.
+
+```sh
+cargo run --locked --quiet -p pancake-cli -- reference > docs/cli-reference.md
+cargo run --locked --quiet -p pancake-cli -- reference --check docs/cli-reference.md
+```
+
+Verify the full workflow in an interactive desktop session with VoiceOver
+on macOS, Narrator or NVDA on Windows, and Orca on Linux. Repeat it in
+Chromium with the platform's screen reader. Load the two quickstart frames
+with the keyboard, select a stacking method, check frames, and start a
+stack. Check that focus stays visible and that progress, completion, and an
+invalid setting are announced. Inspect a pixel by coordinates, open
+Retouch, enter a rectangle, and use **Export** to choose a result and
+destination. Confirm the saved path is announced and Escape restores focus
+to the invoking control. Verify that excluded frames and hidden layers
+have distinguishable names or states.
 
 GitHub Actions caches compiled dependencies by the dispatched source's Cargo
 graph and native toolchain. An exact candidate build-input match also reuses

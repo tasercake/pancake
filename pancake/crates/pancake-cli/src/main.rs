@@ -35,6 +35,10 @@ use reporting::OutputMode;
     args_conflicts_with_subcommands = true,
     after_help = "To stack two images, run\n  pancake-cli --input near.tif far.tif --output stacked.tif",
     group(ArgGroup::new("machine_output").args(["json", "events"])),
+    group(ArgGroup::new("fused_destination").args(["output", "recipe"]).multiple(true)),
+    group(ArgGroup::new("additional_destination")
+        .args(["recipe", "depth_output", "wiggle_output", "source_attribution_output", "project_output"])
+        .multiple(true)),
     group(ArgGroup::new("diagnostic_outputs")
         .args(["depth_output", "wiggle_output", "source_attribution_output", "project_output"])
         .multiple(true))
@@ -73,7 +77,7 @@ struct Arguments {
     )]
     output: Option<PathBuf>,
     /// Permit replacing an existing fused image.
-    #[arg(long, requires = "output", help_heading = "Output")]
+    #[arg(long, requires = "fused_destination", help_heading = "Output")]
     replace_output: bool,
     /// Check the bracket and print per-frame evidence as JSON without fusing.
     #[arg(long, conflicts_with_all = ["output", "diagnostic_outputs"], help_heading = "Sources")]
@@ -118,7 +122,7 @@ struct Arguments {
     )]
     wiggle_pivot: Option<f32>,
     /// Permit replacing existing diagnostic files.
-    #[arg(long, requires = "diagnostic_outputs", help_heading = "Output")]
+    #[arg(long, requires = "additional_destination", help_heading = "Output")]
     replace_diagnostics: bool,
     /// Combine with parfait (default) or `exposure_fusion`.
     #[arg(long, value_name = "METHOD", help_heading = "Stack", value_parser = PossibleValuesParser::new(options::ids(&Method::CHOICES)).try_map(|id| id.parse::<Method>()))]
@@ -364,7 +368,7 @@ impl Arguments {
                     Artifact::SourceAttribution,
                 ),
             ],
-            self.replace_diagnostics,
+            |_| (self.replace_diagnostics, "--replace-diagnostics"),
             Artifact::validate_path,
         )?;
         self.finish_request(config, diagnostics, self.project_output.clone())
@@ -430,7 +434,13 @@ impl Arguments {
             None,
             config.inputs(),
             outputs,
-            self.replace_diagnostics,
+            |artifact| {
+                if matches!(artifact, Artifact::Image { .. }) {
+                    (self.replace_output, "--replace-output")
+                } else {
+                    (self.replace_diagnostics, "--replace-diagnostics")
+                }
+            },
             Artifact::validate_path,
         )?;
         self.finish_request(config, diagnostics, project)
@@ -451,7 +461,7 @@ impl Arguments {
             None,
             config.inputs(),
             [(project, RetouchArtifact::Project { portable: false })],
-            self.replace_diagnostics,
+            |_| (self.replace_diagnostics, "--replace-diagnostics"),
             RetouchArtifact::validate_path,
         )?
         .into_iter()

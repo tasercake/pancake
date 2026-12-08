@@ -327,6 +327,8 @@ impl Session {
     ///
     /// Returns a retained-data limit or arithmetic error.
     fn retain(&mut self, result: StackResult) -> UiResult<usize> {
+        /// Preserve result identity across workspace transitions and windows.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let bytes = size_of_val(result.image().samples())
             .checked_add(result.depth().map_or(0, DepthMap::retained_bytes))
             .and_then(|bytes| bytes.checked_add(result.source_inspection_bytes()))
@@ -339,8 +341,6 @@ impl Session {
             return Err("Retained result storage exceeds the workspace's 2 GiB limit.".into());
         }
         let index = self.results.len();
-        /// Preserve result identity across workspace transitions and windows.
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let id = NEXT
             .try_update(
                 std::sync::atomic::Ordering::Relaxed,
@@ -656,11 +656,11 @@ impl Session {
             FileRequest::ExportFolder => Ok(()),
             FileRequest::OpenRecipe => {
                 let recipe = pancake::config::recipe::StackRecipe::read_file(first)?;
-                view::apply_stack_recipe(
-                    window,
-                    &recipe,
-                    self.sources.paths().iter().map(PathBuf::as_path),
-                )
+                self.sources.apply_recipe(&recipe)?;
+                self.refresh_lists(window)?;
+                view::source_membership(window, self.sources.membership())?;
+                self.show_first_source(window)?;
+                view::apply_stack_recipe(window, &recipe)
             }
             FileRequest::SaveRecipe => {
                 let sources = self.sources.paths();
@@ -670,7 +670,9 @@ impl Session {
                     .ok_or("Choose a stack recipe folder.")?;
                 let inputs = sources
                     .iter()
-                    .map(|source| {
+                    .zip(self.sources.membership())
+                    .filter(|(_, included)| *included)
+                    .map(|(source, _)| {
                         let relative = source.strip_prefix(folder).map_err(|_| {
                             format!(
                                 "Save the stack recipe in a folder containing {}.",
@@ -784,6 +786,36 @@ pub fn configure(
     }
 
     let session = Rc::new(RefCell::new(session));
+    register_workspace_actions(window, &session)?;
+    delivery::configure(window, &session)?;
+    retouch::configure(window, &session)?;
+    register_stack_updates(window, &session)?;
+    register_filmstrip_events(window, &session)?;
+    let wiggle_session = Rc::clone(&session);
+    let wiggle_window = window.as_weak();
+    window.set_callback("render-wiggle", move |_| {
+        if let Some(window) = wiggle_window.upgrade()
+            && let Ok(mut active) = wiggle_session.try_borrow_mut()
+            && let Err(error) = render_wiggle(&mut active, &window)
+        {
+            if let Some(index) = active.selected {
+                let _restored = active.show_result(&window, index);
+            }
+            show_error(&window, &error.to_string());
+        }
+        Value::Void
+    })?;
+    register_window_close(window, &session);
+    Ok(())
+}
+
+/// Register the commands declared by the shared workspace.
+/// # Errors
+/// Returns an invalid workspace binding.
+fn register_workspace_actions(
+    window: &ComponentInstance,
+    session: &Rc<RefCell<Session>>,
+) -> UiResult {
     let actions: &[(&str, Action)] = &[
         ("select-source", select_source),
         ("select-result", select_result),
@@ -826,27 +858,8 @@ pub fn configure(
         ("reveal-source", reveal_source),
     ];
     for &(name, action) in actions {
-        register(window, &session, name, action)?;
+        register(window, session, name, action)?;
     }
-    delivery::configure(window, &session)?;
-    retouch::configure(window, &session)?;
-    register_stack_updates(window, &session)?;
-    register_filmstrip_events(window, &session)?;
-    let wiggle_session = Rc::clone(&session);
-    let wiggle_window = window.as_weak();
-    window.set_callback("render-wiggle", move |_| {
-        if let Some(window) = wiggle_window.upgrade()
-            && let Ok(mut active) = wiggle_session.try_borrow_mut()
-            && let Err(error) = render_wiggle(&mut active, &window)
-        {
-            if let Some(index) = active.selected {
-                let _restored = active.show_result(&window, index);
-            }
-            show_error(&window, &error.to_string());
-        }
-        Value::Void
-    })?;
-    register_window_close(window, &session);
     Ok(())
 }
 

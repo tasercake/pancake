@@ -48,6 +48,13 @@ fn help_and_reference_include_subcommands() -> Result<(), Box<dyn Error>> {
     if !reference.contains("pancake-cli retouch render") {
         return Err("The reference must describe nested commands.".into());
     }
+    let checked_in = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/cli-reference.md");
+    let _verified = success(
+        cli()
+            .args(["reference", "--check"])
+            .arg(checked_in)
+            .output()?,
+    )?;
     Ok(())
 }
 
@@ -157,6 +164,13 @@ fn recipe_round_trips_as_project_relative_paths() -> Result<(), Box<dyn Error>> 
     if collision.status.success() {
         return Err("A portable recipe must protect existing outputs.".into());
     }
+    let _replaced = success(
+        cli()
+            .arg("--recipe")
+            .arg(moved.join("stack.json"))
+            .args(["--replace-output", "--json"])
+            .output()?,
+    )?;
     Ok(())
 }
 

@@ -130,9 +130,13 @@ jobs:
           if-no-files-found: error
 
   desktop:
-    name: Pancake desktop workspace
-    runs-on: ubuntu-24.04
+    name: Pancake desktop workspace (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -142,6 +146,16 @@ jobs:
         with:
           sha: ${{ inputs.candidate_sha }}
       - name: Provision Linux native build dependencies
+        if: runner.os == 'Linux'
         run: bash scripts/ci-linux-native-deps.sh
-      - name: Verify the desktop workspace with Slint's software renderer
-        run: cargo test --locked --release -p pancake-gui
+      - name: Verify the desktop keyboard workflow and CLI
+        run: cargo test --locked --release -p pancake-gui -p pancake-cli -p pancake-workspace
+      - name: Verify Linux keyboard actions and platform accessibility
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install --yes --no-install-recommends xvfb xauth xdotool at-spi2-core gir1.2-atspi-2.0 python3-gi dbus-x11
+          xvfb-run -a dbus-run-session -- /usr/bin/python3 scripts/test-linux-accessibility.py target/release/pancake-gui
+      - name: Verify Windows keyboard actions and platform accessibility
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: scripts/test-windows-accessibility.ps1 -Binary target/release/pancake-gui.exe

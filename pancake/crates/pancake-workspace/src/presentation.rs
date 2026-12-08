@@ -121,15 +121,9 @@ pub fn review_frame(included: &[bool], chosen: i32) -> Option<u32> {
 }
 
 /// Open the same recipe against the originals already loaded by the workspace.
-///
 /// # Errors
-/// Returns a malformed recipe, mismatched inputs, or invalid binding.
-pub fn apply_stack_recipe<'a>(
-    window: &ComponentInstance,
-    recipe: &StackRecipe,
-    paths: impl ExactSizeIterator<Item = &'a std::path::Path>,
-) -> UiResult {
-    recipe.matches_inputs(paths)?;
+/// Returns a malformed recipe or invalid view binding.
+pub fn apply_stack_recipe(window: &ComponentInstance, recipe: &StackRecipe) -> UiResult {
     let contract = contract::load()?;
     let settings = recipe.settings;
     let method = contract
@@ -145,6 +139,17 @@ pub fn apply_stack_recipe<'a>(
     let encoded = String::from_utf8(recipe.bytes()?)?;
     window.set_property("method-index", i32::try_from(method)?.into())?;
     window.set_property("alignment-index", i32::try_from(alignment)?.into())?;
+    text(
+        window,
+        "alignment-reference",
+        &settings.alignment_reference.to_string(),
+    )?;
+    let region = settings
+        .alignment_region
+        .map_or_else(String::new, |[left, top, right, bottom]| {
+            format!("{left},{top},{right},{bottom}")
+        });
+    text(window, "alignment-region", &region)?;
     window.set_property("crop-enabled", settings.auto_crop.into())?;
     window.set_property("slab-enabled", (settings.slab_size > 0).into())?;
     let slab = if settings.slab_size == 0 {
@@ -176,12 +181,30 @@ pub fn capture_stack_recipe(
     device: DevicePreference,
 ) -> UiResult<StackRecipe> {
     let recipe = value::<SharedString>(window, "stack-recipe")?;
-    let outputs = if recipe.is_empty() {
-        Vec::new()
+    let (outputs, project) = if recipe.is_empty() {
+        (Vec::new(), None)
     } else {
-        StackRecipe::read(recipe.as_bytes())?.outputs
+        let previous = StackRecipe::read(recipe.as_bytes())?;
+        (previous.outputs, previous.project)
     };
-    Ok(StackRecipe::new(paths, settings(window, device)?, outputs)?)
+    let mut recipe = StackRecipe::new(paths, settings(window, device)?, outputs)?;
+    recipe.project = project;
+    Ok(recipe)
+}
+
+/// Put the recipe's originals first and retain unlisted originals as excluded.
+#[must_use]
+pub fn ordered_membership(count: usize, order: Vec<usize>) -> Vec<(usize, bool)> {
+    let included: std::collections::BTreeSet<_> = order.iter().copied().collect();
+    order
+        .into_iter()
+        .map(|index| (index, true))
+        .chain(
+            (0..count)
+                .filter(|index| !included.contains(index))
+                .map(|index| (index, false)),
+        )
+        .collect()
 }
 
 /// Drop a loaded recipe when the original set changes.

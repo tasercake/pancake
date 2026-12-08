@@ -483,7 +483,7 @@ test("the Wiggle worker renders the native-sized crop independently of WebGPU", 
 // Drive the same accessible actions exposed by the shared Slint tree.
 const controls = `
     window.control = name => {
-        const dynamic = /^(frame|source-list|result)\.(\d+)(\..+)?$/.exec(name);
+        const dynamic = /^(frame|source-list|result)[.]([0-9]+)([.].+)?$/.exec(name);
         if (!dynamic) return document.querySelector('[data-slint-id="' + name + '"]');
         const [, group, position, suffix] = dynamic;
         const row = [...document.querySelectorAll('[data-slint-id^="' + group + '."]')]
@@ -500,6 +500,8 @@ const controls = `
     };
     window.details = name => JSON.parse(control(name)?.dataset.slintDetails || "{}");
     window.names = selector => [...document.querySelectorAll(selector)].map(node => node.getAttribute("aria-label"));
+    window.frameNamed = name => [...document.querySelectorAll('[data-slint-id^="frame."]')]
+        .find(node => node.getAttribute("aria-label") === name);
     window.statusIs = value => until(() => control("stack.status")?.textContent === value);
     window.activateFile = async name => {
         await activate("file.menu");
@@ -592,7 +594,7 @@ const longFilmstrip = `
         dropFiles(Array.from({ length: 40 }, (_, i) => new File([source], "frame-" + i + ".png")));
         await until(() => control("frames.count")?.textContent === "40 frames");
     };
-    window.tileLeft = index => control("frame." + index)?.getBoundingClientRect().left;
+    window.tileLeft = index => frameNamed("frame-" + index + ".png")?.getBoundingClientRect().left;
 `;
 
 test("a scrolled source rail keeps its position through Retouch and About", { timeout: 40_000 }, async (t) => {
@@ -601,7 +603,7 @@ test("a scrolled source rail keeps its position through Retouch and About", { ti
     const [left, x, y] = await evaluate(`
         (async () => {
             await loadLongFilmstrip();
-            const { left, top } = control("frame.0").getBoundingClientRect();
+            const { left, top } = frameNamed("frame-0.png").getBoundingClientRect();
             return [tileLeft(10), left + 40, top + 30];
         })()
     `);
@@ -1205,6 +1207,32 @@ test("source inspection coordinates can be entered and invoked from the keyboard
     const tree = await page("Accessibility.getFullAXTree");
     assert.ok(tree.nodes.some(node => node.role?.value === "textbox" && node.name?.value === "Pixel column"));
     assert.ok(tree.nodes.some(node => node.role?.value === "button" && node.name?.value === "Inspect pixel"));
+    assert.deepEqual(failures, []);
+});
+
+test("a stack recipe restores processing order and keeps frame identities", { timeout: 40_000 }, async (t) => {
+    const { page, evaluate, failures } = await openFixture(t);
+    const files = await mkdtemp(join(tmpdir(), "pancake-recipe-"));
+    t.after(() => rm(files, { recursive: true, force: true }));
+    const recipe = join(files, "stack.json");
+    await writeFile(recipe, JSON.stringify({
+        version: 1,
+        inputs: ["focus-near.png", "focus-far.png"],
+        settings: { alignment: "translation", alignment_reference: "2", kernel_size: 5 },
+    }));
+    await evaluate('loadSamples()');
+    const near = await evaluate('frameNamed("focus-near.png").dataset.slintId');
+    await page("Page.setInterceptFileChooserDialog", { enabled: true });
+    await evaluate('activateFile("recipe.open")');
+    const { root: { nodeId } } = await page("DOM.getDocument");
+    const input = await page("DOM.querySelector", { nodeId, selector: 'input[type="file"][accept*="application/json"]' });
+    await page("DOM.setFileInputFiles", { nodeId: input.nodeId, files: [recipe] });
+    await evaluate('until(() => control("recipe.status")?.textContent === "Stack recipe loaded.")');
+    assert.equal(await evaluate('frameNamed("focus-near.png").dataset.slintId'), near);
+    await evaluate("stack()");
+    assert.deepEqual(await evaluate('last("stack").files.map(file => file.name)'), ["focus-near.png", "focus-far.png"]);
+    assert.equal(await evaluate('last("stack").settings.alignment_reference'), "2");
+    assert.equal(await evaluate('last("stack").settings.kernel_size'), 5);
     assert.deepEqual(failures, []);
 });
 
@@ -2171,18 +2199,18 @@ test("browser hover keeps the confirmed raster until the next detailed preview a
             await until(() => details("viewer").has_image);
         })()
     `);
-    const hover = async (index, name) => {
+    const hover = async name => {
         const [x, y] = await evaluate(`(() => {
-            const box = control("frame.${index}").getBoundingClientRect();
+            const box = frameNamed(${JSON.stringify(name)}).getBoundingClientRect();
             return [box.x + box.width / 2, box.y + box.height / 2];
         })()`);
         await page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
         await evaluate(`until(() => last("preview").target === "hover" && last("preview").file.name === ${JSON.stringify(name)})`);
     };
-    await hover(1, "frame-b.png");
+    await hover("frame-b.png");
     await evaluate(`renderOriginal(last("preview")).then(() =>
         until(() => control("viewer.live-caption")?.textContent === "Hover preview · frame-b.png"))`);
-    await hover(2, "frame-c.png");
+    await hover("frame-c.png");
     assert.equal(await evaluate('control("viewer.live-caption").textContent'), "Hover preview · frame-b.png");
     await evaluate(`renderOriginal(last("preview")).then(() =>
         until(() => control("viewer.live-caption")?.textContent === "Hover preview · frame-c.png"))`);

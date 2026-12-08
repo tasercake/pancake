@@ -231,7 +231,7 @@ impl Render {
                     Artifact::Project { portable: false },
                 ),
             ],
-            self.replace_diagnostics,
+            |_| (self.replace_diagnostics, "--replace-diagnostics"),
             Artifact::validate_path,
         )?;
         let editor = Editor::new(revision(

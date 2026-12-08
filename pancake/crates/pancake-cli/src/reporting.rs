@@ -24,6 +24,7 @@ pub enum OutputMode {
 
 impl OutputMode {
     /// Resolve mutually exclusive parser options.
+    #[must_use]
     pub const fn new(json: bool, events: bool) -> Self {
         if json {
             Self::Json
@@ -82,6 +83,7 @@ pub fn progress(
 }
 
 /// Return actual channel precision, including formats with fixed encoding.
+#[must_use]
 pub const fn precision(format: ExportFormat, depth: BitDepth) -> u8 {
     match (format, depth) {
         (ExportFormat::Exr, _) => 32,
@@ -108,6 +110,7 @@ pub fn frame_review(
 }
 
 /// Describe a file after publication.
+#[must_use]
 pub fn receipt(kind: &str, path: &Path, format: &str, depth: u8) -> Value {
     json!({
         "status": "saved", "artifact": kind, "path": path.display().to_string(),
@@ -116,6 +119,7 @@ pub fn receipt(kind: &str, path: &Path, format: &str, depth: u8) -> Value {
 }
 
 /// Describe one saved stack diagnostic.
+#[must_use]
 pub fn diagnostic_receipt(artifact: Artifact, path: &Path) -> Value {
     let (kind, format, depth) = match artifact {
         Artifact::Image { format, depth, .. } => {
@@ -129,6 +133,7 @@ pub fn diagnostic_receipt(artifact: Artifact, path: &Path) -> Value {
 }
 
 /// Summarize the numerical result and all successful deliveries.
+#[must_use]
 pub fn completion(
     result: &StackResult,
     receipts: &[Value],
@@ -154,6 +159,7 @@ pub fn completion(
 }
 
 /// Use the same reference-space geometry and attribution as the source inspector.
+#[must_use]
 pub fn point(result: &StackResult, point: [usize; 2]) -> Value {
     let source = result.source_at(point).map(|sample| {
         json!({
@@ -167,11 +173,13 @@ pub fn point(result: &StackResult, point: [usize; 2]) -> Value {
 }
 
 /// Confirm the location of the editable project copy.
+#[must_use]
 pub fn project_receipt(path: &Path) -> Value {
     json!({ "status": "saved", "artifact": "project", "path": path.display().to_string(), "format": "pancake" })
 }
 
 /// Keep previously committed receipts when an operation fails.
+#[must_use]
 pub fn failure(code: &str, message: &str, receipts: &[Value]) -> Value {
     let status = if code == "cancelled" {
         "cancelled"
@@ -219,11 +227,11 @@ fn section(
     command: &mut clap::Command,
     invocation: &str,
 ) -> std::fmt::Result {
-    writeln!(
-        reference,
-        "\n## `{invocation}`\n\n```text\n{}```",
-        command.render_long_help()
-    )?;
+    writeln!(reference, "\n## `{invocation}`\n\n```text")?;
+    for line in command.render_long_help().to_string().lines() {
+        writeln!(reference, "{}", line.trim_end())?;
+    }
+    writeln!(reference, "```")?;
     for child in command
         .get_subcommands_mut()
         .filter(|child| child.get_name() != "help")

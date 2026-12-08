@@ -471,12 +471,7 @@ impl Session {
             }
             Event::StackRecipeRead { recipe } => {
                 self.finish_picker(window)?;
-                let recipe = pancake::config::recipe::StackRecipe::read(recipe.as_bytes())?;
-                view::apply_stack_recipe(
-                    window,
-                    &recipe,
-                    self.sources.iter().map(|file| file.path.as_path()),
-                )?;
+                self.load_stack_recipe(window, recipe.as_bytes())?;
             }
             Event::StackRecipeStatus { message } => {
                 self.finish_picker(window)?;
@@ -666,6 +661,7 @@ impl Session {
         let inputs = self
             .sources
             .iter()
+            .filter(|file| !file.excluded)
             .map(|file| pancake::config::recipe::portable_name(&file.path))
             .collect::<Result<Vec<_>, _>>()?;
         let recipe =
@@ -677,6 +673,29 @@ impl Session {
         )?;
         window.set_property("host-busy", true.into())?;
         Ok(())
+    }
+
+    /// Restore a portable bracket using file handles the browser already has.
+    /// # Errors
+    /// Returns an invalid recipe, ungranted original, or failed view binding.
+    fn load_stack_recipe(&mut self, window: &ComponentInstance, bytes: &[u8]) -> UiResult {
+        let recipe = pancake::config::recipe::StackRecipe::read(bytes)?;
+        let order = recipe.input_order(self.sources.iter().map(|file| file.path.as_path()))?;
+        let sources = view::ordered_membership(self.sources.len(), order)
+            .into_iter()
+            .map(|(index, included)| {
+                let mut source = self
+                    .sources
+                    .get(index)
+                    .ok_or("The original list changed.")?
+                    .clone();
+                source.excluded = !included;
+                Ok(source)
+            })
+            .collect::<Result<_, String>>()?;
+        self.manual_order = true;
+        self.install_sources(window, sources)?;
+        view::apply_stack_recipe(window, &recipe)
     }
 
     /// Validate the entire import before publishing capture order or clearing results.
