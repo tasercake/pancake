@@ -1334,7 +1334,8 @@ export component Workspace inherits Window {
 
     private property <bool> delivery-available: root.results.length > 0
         && !root.delivery-visible && !root.host-busy && root.prompt == "";
-    private property <bool> delivery-editable: !root.delivery-busy && !root.delivery-conflict;
+    private property <bool> delivery-editable: !root.delivery-busy && !root.delivery-conflict
+        && !root.delivery-can-acknowledge;
     private property <string> delivery-edited-name: root.delivery-name.to-lowercase();
     private property <bool> delivery-explicit-suffix: root.delivery-edited-name.ends-with(".png")
         || root.delivery-edited-name.ends-with(".tif") || root.delivery-edited-name.ends-with(".tiff")
@@ -1351,8 +1352,7 @@ export component Workspace inherits Window {
         : SharedUi.output-fixed-precision[root.delivery-format];
     private property <bool> delivery-jpeg: root.delivery-kind == 0
         && SharedUi.output-extensions[root.delivery-format] == "jpg";
-    private property <bool> delivery-can-save: root.delivery-editable && !root.delivery-can-acknowledge
-        && root.delivery-name != "";
+    private property <bool> delivery-can-save: root.delivery-editable && root.delivery-name != "";
 
     property <[string]> themes: ["Light", "Dark"];
     property <[string]> devices: root.browser-host ? ["WebGPU"] : ["Automatic", "CPU", "GPU"];
@@ -2479,7 +2479,8 @@ export component Workspace inherits Window {
 
     delivery-popup := PopupWindow {
         width: min(440px, root.width - 24px);
-        height: min(root.height - 24px, delivery-frame.preferred-height);
+        // Keep the popup geometry stable while options and feedback change.
+        height: min(464px, root.height - 24px);
         x: root.width - self.width - 12px;
         y: (root.height - self.height) / 2;
         close-policy: no-auto-close;
@@ -2504,7 +2505,7 @@ export component Workspace inherits Window {
                 accessible-label: "Export result";
                 accessible-id: "export.sheet";
 
-                delivery-frame := VerticalLayout {
+                VerticalLayout {
                     padding: 16px;
                     spacing: 10px;
 
@@ -2653,33 +2654,49 @@ export component Workspace inherits Window {
                                     color: Desk.secondary;
                                 }
                             }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                DeskText { text: "Destination"; width: 90px; }
+                            VerticalLayout {
+                                spacing: 2px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    DeskText { text: "Destination"; horizontal-stretch: 1; }
+                                    if root.delivery-can-choose-folder: ViewCommand {
+                                        text: "Choose folder…";
+                                        flat: true;
+                                        enabled: root.delivery-editable;
+                                        accessible-id: "export.folder";
+                                        clicked => { root.delivery-choose-folder(); }
+                                    }
+                                }
                                 DeskText {
                                     text: root.delivery-destination != "" ? root.delivery-destination : "Choose where to save";
                                     color: Desk.secondary;
-                                    horizontal-stretch: 1;
-                                    overflow: elide;
+                                    wrap: char-wrap;
                                     accessible-id: "export.destination";
                                 }
-                                if root.delivery-can-choose-folder: ViewCommand {
-                                    text: "Choose folder…";
-                                    flat: true;
-                                    enabled: root.delivery-editable;
-                                    accessible-id: "export.folder";
-                                    clicked => { root.delivery-choose-folder(); }
-                                }
                             }
+                        }
+                    }
+
+                    if root.delivery-status != "" || root.delivery-error != ""
+                        || (root.delivery-revealable && !root.delivery-busy): ScrollView {
+                        preferred-height: min(104px, delivery-feedback.preferred-height);
+                        max-height: 104px;
+                        vertical-stretch: 0;
+                        horizontal-scrollbar-policy: always-off;
+                        content-width: self.visible-width;
+
+                        delivery-feedback := VerticalLayout {
+                            alignment: start;
+                            spacing: 4px;
                             if root.delivery-status != "": DeskText {
                                 text: root.delivery-status;
                                 color: Desk.secondary;
-                                wrap: word-wrap;
+                                wrap: char-wrap;
                                 accessible-id: "export.status";
                             }
                             if root.delivery-error != "": DeskText {
                                 text: root.delivery-error;
-                                wrap: word-wrap;
+                                wrap: char-wrap;
                                 accessible-id: "export.error";
                             }
                             if root.delivery-revealable && !root.delivery-busy: ViewCommand {
