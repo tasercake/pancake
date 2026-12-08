@@ -288,7 +288,12 @@ impl Contract {
             .ok_or("The default output format is missing from the workspace.")?;
         write_property(source, "[string]", "output-formats", &formats)?;
         write_property(source, "[string]", "output-extensions", &extensions)?;
-        write_property(source, "[string]", "output-fixed-precision", &fixed_precision)?;
+        write_property(
+            source,
+            "[string]",
+            "output-fixed-precision",
+            &fixed_precision,
+        )?;
         write_property(source, "[bool]", "format-bit-depth", &depths)?;
         write_property(source, "int", "default-format", &selected)?;
         write_property(

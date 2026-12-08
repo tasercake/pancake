@@ -1336,13 +1336,15 @@ export component Workspace inherits Window {
         && !root.delivery-visible && !root.host-busy && root.prompt == "";
     private property <bool> delivery-editable: !root.delivery-busy && !root.delivery-conflict
         && !root.delivery-can-acknowledge;
+    private property <string> delivery-photo-stem;
+    private property <string> delivery-suggested-stem;
     private property <string> delivery-edited-name: root.delivery-name.to-lowercase();
     private property <bool> delivery-explicit-suffix: root.delivery-edited-name.ends-with(".png")
         || root.delivery-edited-name.ends-with(".tif") || root.delivery-edited-name.ends-with(".tiff")
         || root.delivery-edited-name.ends-with(".jpg") || root.delivery-edited-name.ends-with(".jpeg")
         || root.delivery-edited-name.ends-with(".exr") || root.delivery-edited-name.ends-with(".apng");
     private property <string> delivery-suffix: root.delivery-explicit-suffix ? ""
-        : root.delivery-kind == 1 ? "-depth.png" : root.delivery-kind == 2 ? "-wiggle.png"
+        : root.delivery-kind != 0 ? ".png"
         : ".\{SharedUi.output-extensions[root.delivery-format]}";
     private property <bool> delivery-integer-depth: root.delivery-kind == 0
         && SharedUi.format-bit-depth[root.delivery-format];
@@ -1388,11 +1390,21 @@ export component Workspace inherits Window {
 
     changed delivery-visible => {
         if root.delivery-enabled && root.delivery-visible {
+            root.delivery-photo-stem = root.delivery-name;
+            root.delivery-suggested-stem = root.delivery-name;
             root.delivery-magnitude = root.wiggle-magnitude;
             root.delivery-speed = root.wiggle-speed;
             root.delivery-pivot = root.wiggle-pivot;
             delivery-popup.show();
         } else { delivery-popup.close(); }
+    }
+
+    changed delivery-kind => {
+        if root.delivery-visible && root.delivery-name == root.delivery-suggested-stem {
+            root.delivery-suggested-stem = root.delivery-kind == 1 ? "\{root.delivery-photo-stem}-depth"
+                : root.delivery-kind == 2 ? "\{root.delivery-photo-stem}-wiggle" : root.delivery-photo-stem;
+            root.delivery-name = root.delivery-suggested-stem;
+        }
     }
 
     function update-theme() {
