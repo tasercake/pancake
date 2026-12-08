@@ -168,7 +168,8 @@ impl StackResult {
     /// Inspect the winner at a pixel on the untrimmed first-frame canvas.
     ///
     /// Parfait returns the largest contribution, and Depth map returns its selected
-    /// original. Ties keep the earlier frame. Other stacks may have no attribution.
+    /// original. Parfait breaks ties by original order. Each Depth map pass
+    /// breaks ties by its input order.
     #[must_use]
     pub fn source_at(&self, [x, y]: [usize; 2]) -> Option<SourcePixel> {
         let codes = self.source_codes.as_ref()?;

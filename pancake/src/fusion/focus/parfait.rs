@@ -3,8 +3,9 @@
 use cubecl::{prelude::*, std::tensor::TensorHandle};
 
 use filter::context_coefficients;
+use kernel::composite;
 
-use super::{FocusState, ImageShape, elementwise, reflect, upload};
+use super::{FocusState, ImageShape, Submission, elementwise, reflect, upload};
 
 mod filter;
 
@@ -43,8 +44,7 @@ impl Context {
         shape: ImageShape,
         frame: &TensorHandle,
         local_radius: usize,
-        first: bool,
-        source_index: u32,
+        submission: Submission,
     ) {
         let client = &state.client;
         let (groups, dim) = elementwise(client, shape.area);
@@ -103,12 +103,17 @@ impl Context {
             state.scores.clone().into_arg(),
             state.image.clone().into_arg(),
             sources.into(),
-            source_index,
+            submission.source,
             shape.width,
             shape.height,
             self.radius / 2,
-            u32::from(first),
+            u32::from(submission.first),
             local_radius,
+            state
+                .inspection
+                .as_ref()
+                .is_some_and(|inspect| inspect.records_sources),
+            submission.capture_weights,
         );
     }
 }
@@ -340,86 +345,111 @@ fn between(previous: f32, current: f32, fraction: f32) -> f32 {
     }
 }
 
-/// Maintain a convex RGB mean with a fallback that favors smooth source regions.
-#[cube(launch, expand_only)]
-fn composite(
-    source: &Tensor<f32>,
-    local: &Tensor<f32>,
-    coefficients: &Tensor<f32>,
-    context: &Tensor<f32>,
-    totals: &mut Tensor<f32>,
-    output: &mut Tensor<f32>,
-    sources: ComptimeOption<Box<[u32]>>,
-    source_index: u32,
-    width: usize,
-    height: usize,
-    distance: usize,
-    first: u32,
-    radius: usize,
-) {
-    let pixel = ABSOLUTE_POS;
-    if pixel >= local.len() {
-        terminate!();
-    }
-    let fine = filter::direct_sum(
-        local,
-        coefficients,
-        pixel,
-        width,
-        height,
-        radius,
-        false,
-        false,
-    );
-    let strength = fine * fine * fine + 4.0 * context[pixel];
-    // Use a five-code contrast reference for weak evidence so low-contrast
-    // repeated detail can still outweigh the fallback.
-    let contrast = 5.0_f32 / 255.0_f32;
-    let energy_floor = contrast * contrast;
-    let floor = energy_floor * energy_floor * energy_floor;
-    // Favor clean backgrounds while keeping a contribution from every frame.
-    // This avoids choosing one flat tone across a weakly textured surface.
-    let coarse_contrast = 6.0_f32 / 255.0_f32;
-    let adjustment = floor * floor;
-    // Keep this bound's square separate from the weight expression below so
-    // the latter can use the backend's original multiply-add contraction.
-    let magnitude = strength.abs();
-    let base = magnitude * magnitude;
-    // The fallback factor is at most one. A probe is unnecessary when even
-    // its largest adjustment rounds away with either form of the multiply-add.
-    let weight = if base.abs() + adjustment == base && fma(strength, strength, adjustment) == base {
-        base
-    } else {
-        let variation = coarse_variation(source, pixel, width, height, distance);
-        let falloff = 1.0 + variation / (coarse_contrast * coarse_contrast);
-        let quiet = 0.08 + 0.92 / (falloff * falloff);
-        strength * strength + floor * floor * quiet
-    };
-    let offset = pixel * 3;
-    #[comptime]
-    if let ComptimeOption::Some(mut records) = sources {
-        let best = pixel + local.len();
-        let mut replaces = true;
-        if first == 0 {
-            replaces = weight > f32::reinterpret(records[best]);
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::missing_docs_in_private_items,
+        reason = "CubeCL generates undocumented launch fields for the compile-time attribution flags"
+    )
+)]
+mod kernel {
+    use cubecl::prelude::*;
+
+    use super::{between, coarse_variation, filter};
+
+    /// Maintain a convex RGB mean with a fallback that favors smooth source regions.
+    #[cube(launch, expand_only)]
+    pub(super) fn composite(
+        source: &Tensor<f32>,
+        local: &Tensor<f32>,
+        coefficients: &Tensor<f32>,
+        context: &Tensor<f32>,
+        totals: &mut Tensor<f32>,
+        output: &mut Tensor<f32>,
+        sources: ComptimeOption<Box<[u32]>>,
+        source_index: u32,
+        width: usize,
+        height: usize,
+        distance: usize,
+        first: u32,
+        radius: usize,
+        #[comptime] record_source: bool,
+        #[comptime] capture_weights: bool,
+    ) {
+        let pixel = ABSOLUTE_POS;
+        if pixel >= local.len() {
+            terminate!();
         }
-        if replaces {
-            records[pixel] = source_index;
-            records[best] = u32::reinterpret(weight);
+        let fine = filter::direct_sum(
+            local,
+            coefficients,
+            pixel,
+            width,
+            height,
+            radius,
+            false,
+            false,
+        );
+        let strength = fine * fine * fine + 4.0 * context[pixel];
+        // Use a five-code contrast reference for weak evidence so low-contrast
+        // repeated detail can still outweigh the fallback.
+        let contrast = 5.0_f32 / 255.0_f32;
+        let energy_floor = contrast * contrast;
+        let floor = energy_floor * energy_floor * energy_floor;
+        // Favor clean backgrounds while keeping a contribution from every frame.
+        // This avoids choosing one flat tone across a weakly textured surface.
+        let coarse_contrast = 6.0_f32 / 255.0_f32;
+        let adjustment = floor * floor;
+        // Keep this bound's square separate from the weight expression below so
+        // the latter can use the backend's original multiply-add contraction.
+        let magnitude = strength.abs();
+        let base = magnitude * magnitude;
+        // The fallback factor is at most one. A probe is unnecessary when even
+        // its largest adjustment rounds away with either form of the multiply-add.
+        let weight =
+            if base.abs() + adjustment == base && fma(strength, strength, adjustment) == base {
+                base
+            } else {
+                let variation = coarse_variation(source, pixel, width, height, distance);
+                let falloff = 1.0 + variation / (coarse_contrast * coarse_contrast);
+                let quiet = 0.08 + 0.92 / (falloff * falloff);
+                strength * strength + floor * floor * quiet
+            };
+        let offset = pixel * 3;
+        #[comptime]
+        if let ComptimeOption::Some(mut records) = sources {
+            if record_source {
+                let best = pixel + local.len();
+                let mut replaces = true;
+                if first == 0 {
+                    replaces = weight > f32::reinterpret(records[best]);
+                }
+                if replaces {
+                    records[pixel] = source_index;
+                    records[best] = u32::reinterpret(weight);
+                }
+            }
+            if capture_weights {
+                if record_source {
+                    records[2 * local.len() + pixel] = u32::reinterpret(weight);
+                } else {
+                    records[pixel] = u32::reinterpret(weight);
+                }
+            }
         }
-    }
-    if first != 0 {
-        totals[pixel] = weight;
-        for channel in 0..3 {
-            output[offset + channel] = source[offset + channel];
-        }
-    } else {
-        let total = totals[pixel] + weight;
-        let fraction = weight / total;
-        totals[pixel] = total;
-        for channel in 0..3 {
-            let address = offset + channel;
-            output[address] = between(output[address], source[address], fraction);
+        if first != 0 {
+            totals[pixel] = weight;
+            for channel in 0..3 {
+                output[offset + channel] = source[offset + channel];
+            }
+        } else {
+            let total = totals[pixel] + weight;
+            let fraction = weight / total;
+            totals[pixel] = total;
+            for channel in 0..3 {
+                let address = offset + channel;
+                output[address] = between(output[address], source[address], fraction);
+            }
         }
     }
 }

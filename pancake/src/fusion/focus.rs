@@ -7,7 +7,9 @@ use cubecl::{prelude::*, std::tensor::TensorHandle};
 use crate::image_io::PackedRgb16;
 use crate::registration::ResidentRgb;
 
+use super::FocusTracking;
 use super::buffers::{ImageShape, elementwise, empty, read_image, upload, upload_owned};
+use super::tensor::read_f32;
 
 use convolution::{aggregate, gaussian_coefficients, reflect};
 use inspection::Inspection;
@@ -28,6 +30,42 @@ pub enum FocusMethod {
     DepthMap,
 }
 
+impl FocusMethod {
+    /// Check the existing fusion footprint plus the device and readback planes for tracking.
+    ///
+    /// # Errors
+    /// Returns an unaddressable layout or a working-data limit error.
+    pub(crate) fn check_budget(
+        self,
+        area: usize,
+        kernel_size: u16,
+        bytes: usize,
+        tracking: FocusTracking,
+    ) -> Result<(), String> {
+        let window = kernel_size | 1;
+        let (bytes_per_pixel, coefficients) = if self == Self::Parfait {
+            (
+                72_usize,
+                window.saturating_add(parfait::Context::width(window)),
+            )
+        } else {
+            (68_usize, window)
+        };
+        let overhead = usize::from(coefficients).saturating_mul(8);
+        let additional = match (tracking, self) {
+            (FocusTracking::Source | FocusTracking::SlabMerge, Self::DepthMap) => 8,
+            (FocusTracking::Source | FocusTracking::SlabMerge, Self::Parfait) => 12,
+            (FocusTracking::SlabSources, Self::Parfait) => 20,
+            _ => 0,
+        };
+        crate::validate_working_budget(
+            area,
+            bytes_per_pixel.saturating_add(additional),
+            bytes.saturating_sub(overhead),
+        )
+    }
+}
+
 /// GPU/CPU state for one focus stack. Scratch lives across frames; each
 /// submission completes before accepting a subsequent application operation.
 #[derive(Debug)]
@@ -46,6 +84,8 @@ pub struct FocusAccumulator {
     compact: Option<compact::Staging>,
     /// Next original ordinal when per-pixel source information is requested.
     source_index: Option<u32>,
+    /// Which source data the owner will consume from this pass.
+    tracking: FocusTracking,
 }
 
 /// Validated host or resident samples entering the focus compute stream.
@@ -56,6 +96,17 @@ enum FocusInput<'a> {
     Resident(ResidentRgb),
     /// Original RGB16 samples which will be expanded after transfer.
     Packed(PackedRgb16),
+}
+
+/// Properties of one submitted input shared by the focus kernels.
+#[derive(Clone, Copy)]
+struct Submission {
+    /// Initialize the accumulator on the first input.
+    first: bool,
+    /// Ordinal in this pass.
+    source: u32,
+    /// Save the full weight plane for this particular input.
+    capture_weights: bool,
 }
 
 /// Allocations reused in every frame. A successful add commits a frame to the
@@ -117,7 +168,7 @@ impl FocusAccumulator {
             method,
             kernel_size,
             max_working_bytes,
-            false,
+            FocusTracking::Off,
         )
     }
 
@@ -130,38 +181,28 @@ impl FocusAccumulator {
         method: FocusMethod,
         kernel_size: u32,
         max_working_bytes: usize,
-        inspect_source: bool,
+        tracking: FocusTracking,
     ) -> Result<Self, String> {
         let shape = ImageShape::new(dimensions)?;
         if !(1..=63).contains(&kernel_size) {
             return Err(format!("focus kernel size {kernel_size} is outside 1–63"));
         }
         let kernel_size = u16::try_from(kernel_size).map_err(|error| error.to_string())?;
-        let window = kernel_size | 1;
-        let (bytes_per_pixel, coefficients) = if method == FocusMethod::Parfait {
-            (
-                72_usize,
-                window.saturating_add(parfait::Context::width(window)),
-            )
+        method.check_budget(
+            shape.area,
+            kernel_size,
+            max_working_bytes,
+            FocusTracking::Off,
+        )?;
+        let tracking = if method == FocusMethod::WeightedAverage
+            || method
+                .check_budget(shape.area, kernel_size, max_working_bytes, tracking)
+                .is_err()
+        {
+            FocusTracking::Off
         } else {
-            (68_usize, window)
+            tracking
         };
-        let overhead = usize::from(coefficients).saturating_mul(8);
-        let remaining = max_working_bytes.saturating_sub(overhead);
-        crate::validate_working_budget(shape.area, bytes_per_pixel, remaining)?;
-        let additional = if method == FocusMethod::Parfait {
-            12
-        } else {
-            8
-        };
-        let inspect_source = inspect_source
-            && method != FocusMethod::WeightedAverage
-            && crate::validate_working_budget(
-                shape.area,
-                bytes_per_pixel.saturating_add(additional),
-                remaining,
-            )
-            .is_ok();
         Ok(Self {
             device: device.clone(),
             shape,
@@ -169,7 +210,8 @@ impl FocusAccumulator {
             kernel_size,
             state: Ok(None),
             compact: None,
-            source_index: inspect_source.then_some(0),
+            source_index: tracking.tracks_sources().then_some(0),
+            tracking,
         })
     }
 
@@ -184,7 +226,7 @@ impl FocusAccumulator {
     /// submission invalidates the accumulator.
     pub fn add_frame(&mut self, samples: &[f32]) -> Result<(), String> {
         self.shape.validate(samples)?;
-        cubecl::future::block_on(self.add_normalized_frame(Cow::Borrowed(samples), None))
+        cubecl::future::block_on(self.add_normalized_frame(Cow::Borrowed(samples), None, false))
     }
 
     /// Use validated host samples or the current frame's existing registration input.
@@ -201,6 +243,7 @@ impl FocusAccumulator {
         &mut self,
         samples: Cow<'_, [f32]>,
         resident: Option<ResidentRgb>,
+        capture_weights: bool,
     ) -> Result<(), String> {
         let input = if let Some(resident) = resident {
             FocusInput::Resident(resident)
@@ -208,7 +251,7 @@ impl FocusAccumulator {
             self.shape.validate_count(samples.len())?;
             FocusInput::Rgb(samples)
         };
-        self.add_input(input).await
+        self.add_input(input, capture_weights).await
     }
 
     /// Transfer RGB16 codes before expanding them to their normalized working samples.
@@ -218,9 +261,14 @@ impl FocusAccumulator {
         clippy::future_not_send,
         reason = "Compact expansion and focus fusion share the owning stream"
     )]
-    pub(crate) async fn add_packed_rgb16(&mut self, image: PackedRgb16) -> Result<(), String> {
+    pub(crate) async fn add_packed_rgb16(
+        &mut self,
+        image: PackedRgb16,
+        capture_weights: bool,
+    ) -> Result<(), String> {
         self.shape.validate_count(image.count())?;
-        self.add_input(FocusInput::Packed(image)).await
+        self.add_input(FocusInput::Packed(image), capture_weights)
+            .await
     }
 
     /// Submit one validated source and consume the updated result boundary.
@@ -230,7 +278,14 @@ impl FocusAccumulator {
         clippy::future_not_send,
         reason = "The source tensor belongs to the accumulator's stream"
     )]
-    async fn add_input(&mut self, input: FocusInput<'_>) -> Result<(), String> {
+    async fn add_input(
+        &mut self,
+        input: FocusInput<'_>,
+        capture_weights: bool,
+    ) -> Result<(), String> {
+        if capture_weights && !self.tracking.captures_weights() {
+            return Err("Frame weight capture is unavailable for this focus pass.".to_owned());
+        }
         let previous = self.state.as_mut().map_err(|error| error.clone())?;
         let first = previous.is_none();
         // Reject incompatible input before allocating the state that marks the first frame.
@@ -258,18 +313,21 @@ impl FocusAccumulator {
                 self.shape,
                 self.kernel_size | 1,
                 self.method,
-                self.source_index.is_some(),
+                self.tracking,
             )
         });
-        let source_index = self.source_index.unwrap_or_default();
+        let submission = Submission {
+            first,
+            source: self.source_index.unwrap_or_default(),
+            capture_weights,
+        };
         if let Err(error) = state
             .process(
                 self.shape,
                 &frame,
                 self.method,
                 self.kernel_size,
-                first,
-                source_index,
+                submission,
             )
             .await
         {
@@ -295,7 +353,9 @@ impl FocusAccumulator {
     /// Returns an empty-stack or invalid readback error.
     pub(crate) async fn finish_async(self) -> Result<(Vec<f32>, Option<Vec<u32>>), String> {
         let state = self.state?.ok_or("focus accumulator has no frames")?;
-        let inspection = if let Some(inspection) = state.inspection {
+        let inspection = if self.tracking == FocusTracking::Source
+            && let Some(inspection) = state.inspection
+        {
             Some(
                 inspection
                     .finish(&state.client, &state.scores, self.shape.area)
@@ -308,17 +368,68 @@ impl FocusAccumulator {
         Ok((samples, inspection))
     }
 
+    /// Read Parfait's unquantized winner indices and weights for the current slab.
+    ///
+    /// # Errors
+    /// Returns missing inspection state or a device readback error.
+    pub(crate) async fn slab_winners(&self) -> Result<Vec<u32>, String> {
+        let state = self.readback_state()?;
+        state
+            .inspection
+            .as_ref()
+            .ok_or("Missing slab source records.")?
+            .read(&state.client, self.shape.area, 0, 2)
+            .await
+    }
+
+    /// Read the actual focus score or Parfait weight of the last submitted input.
+    ///
+    /// # Errors
+    /// Returns missing state or an invalid device readback.
+    pub(crate) async fn frame_weights(&self) -> Result<Vec<f32>, String> {
+        let state = self.readback_state()?;
+        if self.method == FocusMethod::DepthMap {
+            return read_f32(&state.client, state.weights.clone(), self.shape.area).await;
+        }
+        let inspection = state.inspection.as_ref().ok_or("Missing frame weights.")?;
+        let plane = if self.tracking.tracks_sources() { 2 } else { 0 };
+        let words = inspection
+            .read(&state.client, self.shape.area, plane, 1)
+            .await?;
+        let weights: Vec<_> = words.into_iter().map(f32::from_bits).collect();
+        if weights.iter().any(|weight| !weight.is_finite()) {
+            return Err("The device returned a nonfinite Parfait weight.".to_owned());
+        }
+        Ok(weights)
+    }
+
+    /// Read the normalization denominator used in this Parfait pass.
+    ///
+    /// # Errors
+    /// Returns missing state or an invalid device readback.
+    pub(crate) async fn total_weights(&self) -> Result<Vec<f32>, String> {
+        let state = self.readback_state()?;
+        read_image(&state.client, state.scores.clone(), self.shape.area).await
+    }
+
+    /// Borrow the live device state after at least one successful submission.
+    ///
+    /// # Errors
+    /// Returns an empty accumulator or a failed runtime submission.
+    fn readback_state(&self) -> Result<&FocusState, String> {
+        self.state
+            .as_ref()
+            .map_err(Clone::clone)?
+            .as_ref()
+            .ok_or_else(|| "focus accumulator has no frames".to_owned())
+    }
+
     /// Sample the last successfully blended image at a drained frame boundary.
     ///
     /// # Errors
     /// Returns an empty accumulator or a failed device readback.
     pub(crate) async fn preview(&self) -> Result<super::preview::PreviewRaster, String> {
-        let state = self
-            .state
-            .as_ref()
-            .map_err(Clone::clone)?
-            .as_ref()
-            .ok_or("focus accumulator has no frames")?;
+        let state = self.readback_state()?;
         super::preview::capture(&state.client, &state.image, self.shape, 1).await
     }
 }
@@ -330,13 +441,23 @@ impl FocusState {
         shape: ImageShape,
         window: u16,
         method: FocusMethod,
-        inspect_source: bool,
+        tracking: FocusTracking,
     ) -> Self {
         let coefficients = upload(&client, &gaussian_coefficients(window));
         let context =
             (method == FocusMethod::Parfait).then(|| parfait::Context::new(&client, window));
-        let inspection =
-            inspect_source.then(|| Inspection::new(&client, shape.area, context.is_some()));
+        let records_sources = tracking.tracks_sources();
+        let weighted = context.is_some();
+        let capture_weights = weighted && tracking.captures_weights();
+        let inspection = (records_sources || capture_weights).then(|| {
+            Inspection::new(
+                &client,
+                shape.area,
+                weighted,
+                records_sources,
+                capture_weights,
+            )
+        });
         Self {
             coefficients,
             context,
@@ -359,20 +480,12 @@ impl FocusState {
         frame: &TensorHandle,
         method: FocusMethod,
         kernel_size: u16,
-        first: bool,
-        source_index: u32,
+        submission: Submission,
     ) -> Result<(), String> {
         if let Some(context) = &self.context {
-            context.submit(
-                self,
-                shape,
-                frame,
-                usize::from(kernel_size) / 2,
-                first,
-                source_index,
-            );
+            context.submit(self, shape, frame, usize::from(kernel_size) / 2, submission);
         } else {
-            self.submit_focus(shape, frame, method, kernel_size, first, source_index);
+            self.submit_focus(shape, frame, method, kernel_size, submission);
         }
         let inspection = self
             .inspection
@@ -395,8 +508,7 @@ impl FocusState {
         frame: &TensorHandle,
         method: FocusMethod,
         kernel_size: u16,
-        first: bool,
-        source_index: u32,
+        submission: Submission,
     ) {
         let client = &self.client;
         let depth = method == FocusMethod::DepthMap;
@@ -423,9 +535,9 @@ impl FocusState {
                 .as_ref()
                 .map(|inspect| inspect.records.clone().binding().into_buffer_arg())
                 .into(),
-            source_index,
+            submission.source,
             u32::from(depth),
-            u32::from(first),
+            u32::from(submission.first),
         );
     }
 

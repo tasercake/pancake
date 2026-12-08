@@ -228,6 +228,225 @@ fn source_inspection_tracks_parfait_weights_and_depth_winners() -> Result<(), St
     Ok(())
 }
 
+/// Parfait attributes the final blend to originals, including repeated contributions.
+///
+/// # Errors
+///
+/// Returns a fixture, computation or attribution error.
+#[test]
+fn slabbed_parfait_reports_combined_frame_weights() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let mut paths = Vec::new();
+    for (index, rgb) in [
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = directory.path().join(format!("frame-{index}.png"));
+        export(
+            &path,
+            &RgbImage::new(32, 16, vec![rgb; 512].into_flattened())?,
+            BitDepth::Sixteen,
+            95,
+            &[],
+        )?;
+        paths.push(path);
+    }
+    // Flat colors give uniform weights at each stage. The corresponding RGB
+    // channel independently measures the expected original's final weight.
+    for (count, size, overlap, frame, expected) in [
+        (3, 2, 0, 2, 0.5_f32),
+        (3, 2, 1, 1, 0.5),
+        (4, 2, 1, 1, 1.0 / 3.0),
+        (5, 3, 2, 2, 1.0 / 3.0),
+    ] {
+        let paths = paths.get(..count).ok_or("Missing slab fixture frames.")?;
+        let settings = JobSettings {
+            method: Method::Parfait,
+            device: DevicePreference::Cpu,
+            slab_size: size,
+            slab_overlap: overlap,
+            ..JobSettings::default()
+        };
+        let execute = |options: &Options| {
+            run(JobConfig::new(paths, None, settings)?, options, |_| {})
+                .map_err(|error| error.to_string())
+        };
+        let reference = execute(&Options::default())?;
+        let options = Options {
+            inspect_source: true,
+            ..Options::default()
+        };
+        let stack = execute(&options)?;
+        let sample = stack
+            .source_at([16, 8])
+            .ok_or("Slabbed Parfait is missing source inspection.")?;
+        let channel = stack.image().samples().get((8 * 32 + 16) * 3 + frame);
+        require(
+            sample.frame == frame
+                && sample
+                    .weight
+                    .is_some_and(|value| (value - expected).abs() < 0.000_02)
+                && channel.is_some_and(|value| (*value - expected).abs() < 0.000_02)
+                && reference
+                    .image()
+                    .samples()
+                    .iter()
+                    .map(|value| value.to_bits())
+                    .eq(stack.image().samples().iter().map(|value| value.to_bits())),
+            "Slabbed Parfait changed output bits or lost an original's effective weight.",
+        )?;
+        let bounded = execute(&Options {
+            working_bytes: 104_000,
+            ..options
+        })?;
+        require(
+            bounded.source_inspection_bytes() == 0
+                && bounded.image().samples() == reference.image().samples(),
+            "A small budget must keep the completed slabbed blend available.",
+        )?;
+    }
+    Ok(())
+}
+
+/// A winning pixel in a later slab traces back to a global original and its coordinates.
+///
+/// # Errors
+///
+/// Returns a fixture, computation or attribution error.
+#[test]
+fn slabbed_depth_map_reports_the_selected_original_pixel() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let mut paths = Vec::new();
+    for index in 0..4_u8 {
+        let path = directory.path().join(format!("frame-{index}.png"));
+        let width = if index == 3 { 64 } else { 32 };
+        let samples = (0..16_usize)
+            .flat_map(|_| {
+                (0..width).map(move |x| [f32::from(u8::from(index == 3 && x % 4 < 2)); 3])
+            })
+            .collect::<Vec<_>>()
+            .into_flattened();
+        export(
+            &path,
+            &RgbImage::new(width, 16, samples)?,
+            BitDepth::Sixteen,
+            95,
+            &[],
+        )?;
+        paths.push(path);
+    }
+    for slab_overlap in [0, 1] {
+        let settings = JobSettings {
+            method: Method::DepthMap,
+            device: DevicePreference::Cpu,
+            slab_size: 2,
+            slab_overlap,
+            ..JobSettings::default()
+        };
+        let execute = |inspect_source| {
+            run(
+                JobConfig::new(&paths, None, settings)?,
+                &Options {
+                    inspect_source,
+                    ..Options::default()
+                },
+                |_| {},
+            )
+            .map_err(|error| error.to_string())
+        };
+        let reference = execute(false)?;
+        let stack = execute(true)?;
+        let sample = stack
+            .source_at([16, 8])
+            .ok_or("Slabbed Depth map is missing source inspection.")?;
+        require(
+            sample.frame == 3
+                && sample.position.map(f32::to_bits) == [32.5_f32.to_bits(), 8.0_f32.to_bits()]
+                && sample.weight.is_none()
+                && reference.image().samples() == stack.image().samples(),
+            "Slabbed Depth map returned the wrong source or changed the finished pixel.",
+        )?;
+    }
+    Ok(())
+}
+
+/// Extremely bright signed inputs can overflow a focus score while RGB stays finite.
+///
+/// # Errors
+///
+/// Returns a fixture, computation or source attribution error.
+#[test]
+fn slabbed_depth_map_tracks_raw_scores_for_extended_rgb() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let mut paths = Vec::new();
+    for phase in 0..3_usize {
+        let path = directory.path().join(format!("frame-{phase}.exr"));
+        let raster = (0..16_usize)
+            .flat_map(|_| {
+                (0..32_usize).map(|x| {
+                    [if x % 2 == phase % 2 {
+                        1.0e38_f32
+                    } else {
+                        -1.0e38
+                    }; 3]
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_flattened();
+        export(
+            &path,
+            &RgbImage::new(32, 16, raster)?,
+            BitDepth::Sixteen,
+            95,
+            &[],
+        )?;
+        paths.push(path);
+    }
+    let settings = JobSettings {
+        method: Method::DepthMap,
+        device: DevicePreference::Cpu,
+        slab_size: 2,
+        slab_overlap: 1,
+        ..JobSettings::default()
+    };
+    let execute = |inspect_source| {
+        run(
+            JobConfig::new(&paths, None, settings)?,
+            &Options {
+                inspect_source,
+                ..Options::default()
+            },
+            |_| {},
+        )
+        .map_err(|error| error.to_string())
+    };
+    let reference = execute(false)?;
+    let inspected = execute(true)?;
+    let source = inspected
+        .source_at([16, 8])
+        .ok_or("Missing extended RGB source.")?;
+    require(
+        source.frame == 0
+            && inspected
+                .image()
+                .samples()
+                .iter()
+                .map(|value| value.to_bits())
+                .eq(reference
+                    .image()
+                    .samples()
+                    .iter()
+                    .map(|value| value.to_bits())),
+        "Inspect source must follow the same Depth map tie and keep finite RGB intact.",
+    )
+}
+
 /// A completed weighted stack preserves identity, publishes and then logs.
 ///
 /// # Errors

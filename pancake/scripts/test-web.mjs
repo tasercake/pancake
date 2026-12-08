@@ -292,10 +292,16 @@ test("the packaged worker qualifies software WebGPU and reports source provenanc
                 const first = await frame("first.png", false);
                 const point = [16, 8];
                 const samples = [];
-                for (const [id, method] of [[1, "parfait"], [2, "depth_map"]]) {
+                for (const [id, method, slabbed] of [
+                    [1, "parfait", false], [2, "depth_map", false],
+                    [3, "parfait", true], [4, "depth_map", true],
+                ]) {
+                    const files = [first];
+                    if (slabbed) files.push(await frame("middle.png", false));
+                    files.push(await frame("last.png", method === "depth_map"));
+                    const settings = slabbed ? { method, slab_size: 2, slab_overlap: 1 } : { method };
                     const result = wait("result", "stack-error");
-                    worker.postMessage({ type: "stack", id, settings: { method },
-                        files: [first, await frame("second.png", method === "depth_map")] });
+                    worker.postMessage({ type: "stack", id, settings, files });
                     const computed = await result;
                     if (computed.type !== "result") throw new Error(computed.message);
                     const inspected = wait("inspected-pixel");
@@ -316,6 +322,13 @@ test("the packaged worker qualifies software WebGPU and reports source provenanc
     assert.deepEqual(result[1], {
         bytes: 2048,
         sample: { frame: 1, position: [32.5, 8], weight: null, transform: [[2, 0, 0.5], [0, 1, 0]] },
+    });
+    assert.equal(result[2].bytes, 2048);
+    assert.equal(result[2].sample.frame, 1);
+    assert.ok(Math.abs(result[2].sample.weight - 0.5) < 0.00002);
+    assert.deepEqual(result[3], {
+        bytes: 2048,
+        sample: { frame: 2, position: [32.5, 8], weight: null, transform: [[2, 0, 0.5], [0, 1, 0]] },
     });
 });
 
@@ -764,6 +777,8 @@ test("advanced slabbing settings reach the browser worker only when enabled", { 
     `);
     assert.deepEqual(await evaluate("stackSettings"), [[0, 0], [2, 1]]);
     assert.deepEqual(await evaluate("[...slabSteps]"), ["1/2", "2/2"]);
+    assert.ok(await evaluate('control("mode.inspect-source")?.matches(":enabled")'),
+        "the finished multi-slab result has original-frame attribution");
     assert.deepEqual(failures, []);
 });
 

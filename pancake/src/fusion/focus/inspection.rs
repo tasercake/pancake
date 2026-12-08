@@ -4,24 +4,31 @@ use cubecl::{prelude::*, std::tensor::TensorHandle};
 
 use super::elementwise;
 
-/// The original frame index and, for Parfait, the largest observed weight.
+/// Winner indices, maximum weights, and an optional current weight plane.
 pub(super) struct Inspection {
-    /// Original indices followed by the float bits of Parfait's maximum weights.
-    /// Both planes share a binding so the kernel fits WebGPU's storage limit.
+    /// All requested planes share one storage binding on WebGPU.
     pub(super) records: TensorHandle,
-    /// A second plane is present only for Parfait.
+    /// Whether the first plane contains winner indices.
+    pub(super) records_sources: bool,
+    /// Whether the winner record includes a normalized weight at publication.
     weighted: bool,
 }
 
 impl Inspection {
     /// Allocate only the planes used by this method.
-    pub(super) fn new(client: &Client, area: usize, weighted: bool) -> Self {
+    pub(super) fn new(
+        client: &Client,
+        area: usize,
+        weighted: bool,
+        records_sources: bool,
+        capture_weights: bool,
+    ) -> Self {
+        let planes = usize::from(records_sources)
+            .saturating_add(usize::from(records_sources && weighted))
+            .saturating_add(usize::from(capture_weights));
         Self {
-            records: TensorHandle::empty(
-                client,
-                [area.saturating_mul(if weighted { 2 } else { 1 })],
-                u32::cube_type(),
-            ),
+            records: TensorHandle::empty(client, [area.saturating_mul(planes)], u32::cube_type()),
+            records_sources,
             weighted,
         }
     }
@@ -45,20 +52,50 @@ impl Inspection {
                 totals.clone().into_arg(),
             );
         }
-        let packed_bytes = u64::try_from(area)
-            .map_err(|error| error.to_string())?
-            .saturating_mul(4);
+        self.read(client, area, 0, 1).await
+    }
+
+    /// Read a contiguous subset of the packed planes without copying the others.
+    ///
+    /// # Errors
+    /// Returns an invalid slice, incorrect device readback or runtime error.
+    pub(super) async fn read(
+        &self,
+        client: &Client,
+        area: usize,
+        first: usize,
+        planes: usize,
+    ) -> Result<Vec<u32>, String> {
+        let count = area
+            .checked_mul(planes)
+            .ok_or("Inspection plane size overflow.")?;
+        let byte_count = |elements: usize| {
+            u64::try_from(
+                elements
+                    .checked_mul(size_of::<u32>())
+                    .ok_or("Inspection size overflow.")?,
+            )
+            .map_err(|_| "Inspection size is unaddressable.")
+        };
+        let offset = byte_count(
+            area.checked_mul(first)
+                .ok_or("Inspection offset overflow.")?,
+        )?;
+        let length = byte_count(count)?;
         let trailing = self
             .records
             .handle
             .size_in_used()
-            .checked_sub(packed_bytes)
+            .checked_sub(offset)
+            .and_then(|remaining| remaining.checked_sub(length))
             .ok_or("source inspection buffer is shorter than the stack canvas")?;
-        let packed = self.records.handle.offset_end(trailing).copy_descriptor(
-            [area].into(),
-            [1_usize].into(),
-            size_of::<u32>(),
-        );
+        let packed = self
+            .records
+            .handle
+            .clone()
+            .offset_start(offset)
+            .offset_end(trailing)
+            .copy_descriptor([count].into(), [1_usize].into(), size_of::<u32>());
         let buffers = client
             .read_tensor_async(vec![packed])
             .await
@@ -67,7 +104,7 @@ impl Inspection {
             return Err("device returned the wrong number of source inspection buffers".into());
         };
         let (words, remainder) = bytes.as_chunks::<4>();
-        if !remainder.is_empty() || words.len() != area {
+        if !remainder.is_empty() || words.len() != count {
             return Err("source inspection readback did not match the stack canvas".into());
         }
         Ok(words.iter().map(|word| u32::from_ne_bytes(*word)).collect())

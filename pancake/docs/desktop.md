@@ -39,9 +39,10 @@ For a selected **Parfait** or **Depth map** stack, click **Inspect source**
 in the toolbar. Hover over the stack on the left to see the original
 frame and corresponding point on the right. Parfait shows the frame with
 the largest blend weight and its percentage. Depth map shows the exact
-frame selected by fusion. Zoom in on the stack and drag to pan both views
-together. The inspector is available when the full-size frame map fits in
-the stack's working memory budget.
+frame selected by fusion. When you stack in slabs, Parfait adds the
+contributions of an original that appears in more than one slab.
+Zoom in on the stack and drag to pan both views together. The inspector
+is available when its source-tracking data fits in the working memory budget.
 
 ## Browse sources and adjust the workspace
 
@@ -72,8 +73,7 @@ To split a focus stack into groups, open **Advanced settings** and turn on
 **Use slabs**. Set **Frames per slab** and the number of frames neighboring
 slabs share in **Overlap (frames)**. Overlap must be smaller than the slab
 size. Pancake stacks each group in order and fuses the slabs into one image.
-Pancake starts with slabbing off. **Inspect source** is available on eligible
-single-slab results.
+Pancake starts with slabbing off.
 
 | If you see… | Try… |
 | --- | --- |
