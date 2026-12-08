@@ -663,6 +663,7 @@ def main(argv=None, *, reload_worker=None):
     stackers.add_argument("--pancake", help="Path to pancake-cli")
     stackers.add_argument("--lapstack", help="Path to the Lapstack CLI")
     stackers.add_argument("--openfocus", help="Path to openfocus")
+    stackers.add_argument("--helicon", help="Path to the Helicon Focus executable or macOS app bundle")
     args = parser.parse_args(argv)
     if args.reload and reload_worker is None:
         from .reload import supervise

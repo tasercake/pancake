@@ -60,7 +60,11 @@ Use `--pancake`, `--lapstack`, or `--openfocus` to use an existing executable. S
 
 On Linux, macOS, and Windows, **Zerene Stacker** uses the licensed or trial installation on the computer running Stackroom. Sign in to the desktop on that computer, open Zerene once to record its launch settings, then quit the interactive app before starting an evaluation. On Linux, Stackroom reads `~/.ZereneStacker/zerenstk.launchcmd`. Stackroom runs the local Java batch process and saves the result alongside the other stackers. See the [Zerene Batch API](https://zerenesystems.com/cms/stacker/docs/batchapi).
 
-If the Linux Stackroom server starts without `DISPLAY`, it gives each Zerene batch a private X11 display. Install `xvfb` and `xauth` on Debian or Ubuntu, or provide `xvfb-run`, `Xvfb`, and `xauth` on the server's `PATH`.
+**Helicon Focus** uses an active trial or license on the computer running Stackroom. Stackroom finds the app in Applications on macOS and in Program Files on Windows. Use `--helicon` to point to a custom executable or macOS `.app` bundle. [Helicon Focus downloads](https://www.heliconsoft.com/software-downloads/)
+
+On Linux, install the Windows build in Wine. Stackroom uses `WINEPREFIX` when set, or searches `~/.local/share/wineprefixes/helicon-focus` (under `XDG_DATA_HOME` when set) and `~/.wine`. Set `WINELOADER` to select a Wine executable. Wine 11 was used to verify Linux rendering.
+
+If the Linux Stackroom server starts without `DISPLAY`, it gives each Zerene or Helicon Focus run a private X11 display. Install `xvfb` and `xauth` on Debian or Ubuntu, or provide `xvfb-run`, `Xvfb`, and `xauth` on the server's `PATH`.
 
 ## Configure an evaluation
 
@@ -72,6 +76,9 @@ Use **New evaluation** to start a separate evaluation. To add outputs to the sel
 | Lapstack | Laplacian pyramid fusion with alignment, cropping, and automatic device selection | Alignment, cropping, CPU or automatic GPU with CPU fallback |
 | OpenFocus | StackMFF V3 with soft blending and exposure matching, alignment off, automatic device | Fusion method, alignment, exposure matching, V3 blend mode, CPU or automatic acceleration for supported methods |
 | Zerene Stacker | Aligned PMax fusion | PMax or DMap, alignment, DMap contrast percentile and filtering radii |
+| Helicon Focus | Aligned Method B (depth map), radius 8, smoothing 4 | Methods A, B, and C, alignment, radius for A and B, and smoothing |
+
+With **Align frames** selected, Helicon Focus uses its local alignment limits. Stackroom sends the source frames in focus order and saves the resulting TIFF alongside the other stackers. [Helicon Focus command-line guide](https://www.heliconsoft.com/focus/help/english/HeliconFocus.html#HF_COM_LINE)
 
 Stackroom skips saved outputs when the evaluation, scene, stacker, installed build, and settings match and the source images and saved TIFF are still available. Different builds or settings appear as separate outputs with their own ratings. Legacy outputs, including those from retired stackers, remain reviewable. Stacking the same scene again records a versioned output alongside the legacy one.
 

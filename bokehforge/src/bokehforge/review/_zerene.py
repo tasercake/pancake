@@ -6,16 +6,11 @@ import os
 from pathlib import Path
 import platform
 import shlex
-from shutil import which
 import xml.etree.ElementTree as ET
 
 MAIN_CLASS = "com.zerenesystems.stacker.gui.MainFrame"
 TASK_CODES = {"pmax": "1", "dmap": "2"}
-HEADLESS_HINT = "On Linux without DISPLAY, install Xvfb with xvfb-run and xauth."
-INSTALL_HINT = (
-    "Install Zerene Stacker on this computer, open it once with an active trial or license, then quit it. "
-    + HEADLESS_HINT
-)
+INSTALL_HINT = "Install Zerene Stacker on this computer, open it once with an active trial or license, then quit it."
 
 
 def supported():
@@ -80,21 +75,6 @@ def launch_command(preferences):
         raise ValueError(f"Could not find Zerene's local Java runtime. {INSTALL_HINT}")
     # The recorded launch can include unrelated temporary inputs and flags.
     return [str(java), *command[1:command.index(MAIN_CLASS) + 1]]
-
-
-def virtual_display():
-    if platform.system() != "Linux" or os.environ.get("DISPLAY"):
-        return None
-    runner = which("xvfb-run")
-    if not runner or not which("Xvfb") or not which("xauth"):
-        raise ValueError(HEADLESS_HINT)
-    return runner
-
-
-def prepare():
-    java = launch_command(preferences_directory())
-    virtual_display()
-    return java[0]
 
 
 def make_batch(source, output, methods, *, align, dmap_percentile,

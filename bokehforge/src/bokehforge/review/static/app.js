@@ -110,7 +110,7 @@ function configureAppearance() {
 
 function stackerLabel(id) {
   const name = id?.split("@", 1)[0];
-  return tools.get(name)?.label ?? ({ zerene: "Zerene Stacker", pancake: "Pancake Stacker",
+  return tools.get(name)?.label ?? ({ zerene: "Zerene Stacker", helicon: "Helicon Focus", pancake: "Pancake Stacker",
     openfocus: "OpenFocus", shinestacker: "ShineStacker" })[name] ?? name;
 }
 
@@ -119,7 +119,7 @@ function outputDescription(output) {
   const changed = Object.entries(output.options ?? {}).flatMap(([name, value]) => {
     const setting = settings[name];
     if (name === "method" || !setting || value === setting.default ||
-        (setting.when && output.options[setting.when[0]] !== setting.when[1])) return [];
+        (setting.when && ![].concat(setting.when[1]).includes(output.options[setting.when[0]]))) return [];
     const label = setting.choices?.[value] ?? (typeof value === "boolean" ? (value ? "On" : "Off") : value);
     return [`${setting.label} ${label}`];
   });
@@ -1732,7 +1732,7 @@ function toolOption(tool, prepared, previous) {
   grid.append(...Array.from(settings.values(), ({ label }) => label));
   const update = () => {
     for (const { label, control, when } of settings.values()) {
-      const hidden = Boolean(when && settings.get(when[0]).control.value !== when[1]);
+      const hidden = Boolean(when && ![].concat(when[1]).includes(settings.get(when[0]).control.value));
       label.hidden = hidden;
       control.disabled = hidden;
     }

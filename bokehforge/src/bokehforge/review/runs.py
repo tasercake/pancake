@@ -14,7 +14,7 @@ from time import monotonic
 from uuid import uuid4
 
 from ..bench import has_benchmark_reference
-from . import _zerene
+from . import _helicon, _x11, _zerene
 from .images import normalize_output, stage_frame
 from .stacker_setup import RunSignal, RunStopped, StackerSetup, run_logged
 from .timing import measure_seconds
@@ -128,14 +128,19 @@ def _render(tool, frames, work, log, stop, measure):
         method = options.pop("method")
         _zerene.write_batch(batch, destination, (method,), **options)
         command = _zerene.batch_command(_zerene.launch_command(preferences), batch, (work / frame for frame in frames))
-        if runner := _zerene.virtual_display():
-            # Keep authentication files in the temporary work directory so cancellation removes them.
-            authority = destination.relative_to(work) / "Xauthority"
-            command = [runner, "-a", "-f", str(authority), *command]
+        command = _x11.with_display(command, Path("zerene/Xauthority"))
         with _zerene.batch_lock(preferences):
             run_logged(command, work, log, stop, tool.label, timeout=3600)
         return _zerene.batch_output(destination, method)
     delivery = f"{tool.id}.tif"
+    if tool.id == "helicon":
+        command, env = _helicon.launch(tool.command(frames, delivery))
+        command = _x11.with_display(command, "helicon-Xauthority")
+        run_logged(command, work, log, stop, tool.label, timeout=3600, env=env)
+        output = work / delivery
+        if not output.is_file() or output.stat().st_size == 0:
+            raise ValueError("Helicon Focus did not save a TIFF. See the stacker log.")
+        return output
 
     def pancake_progress(line):
         if match := re.fullmatch(rb"progress (\d{1,12})/(\d{1,12})\s*", line):
@@ -170,7 +175,7 @@ class Runs:
         return [{"id": tool.id, "label": tool.label, "method": tool.method,
                  "available": self.setup.available(tool) is not None,
                  "options": tool.describe_options(),
-                 **({"setup_hint": _zerene.INSTALL_HINT} if tool.id == "zerene" else {})}
+                 **({"setup_hint": tool.setup_hint} if tool.setup_hint else {})}
                 for tool in self.stackers.values()]
 
     def list(self):

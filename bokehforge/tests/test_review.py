@@ -28,10 +28,11 @@ from wsproto.events import AcceptConnection, Request, TextMessage
 from bokehforge.bench import main as bench
 from bokehforge.data import lazy
 from bokehforge.data._canonical import INFINIGEN_DISTANCES
-from bokehforge.review import _zerene, catalog, images, runs, scores
+from bokehforge.review import _helicon, _x11, _zerene, catalog, images, runs, scores
 from bokehforge.scoring import SCORE_VERSION
 from bokehforge.review import server as review_server
 from bokehforge.review.server import Review, ReviewServer
+from bokehforge.review.stackers import Stacker
 
 
 def write_scene(root, level, dataset="Demo"):
@@ -1078,12 +1079,14 @@ def test_review_serves_bundled_fonts_and_notices():
 def test_linux_lists_stackers_and_rejects_invalid_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(_zerene.platform, "system", lambda: "Linux")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setenv("WINEPREFIX", str(tmp_path / "empty-prefix"))
     root, store = tmp_path / "data", tmp_path / "review"
     write_scene(root, 0.25)
     app = open_review(root, store)
     tools = {tool["id"]: tool for tool in app.catalog_data()["stackers"]}
-    assert set(tools) == {"pancake", "lapstack", "openfocus", "zerene"}
+    assert set(tools) == {"pancake", "lapstack", "openfocus", "zerene", "helicon"}
     assert not tools["zerene"]["available"]
+    assert not tools["helicon"]["available"] and "Wine" in tools["helicon"]["setup_hint"]
     for stacker in ("pancake", "lapstack", "openfocus"):
         assert tools[stacker]["options"]["device"]["default"] == "auto"
 
@@ -1106,12 +1109,120 @@ def test_linux_lists_stackers_and_rejects_invalid_settings(tmp_path, monkeypatch
     [("Darwin", None), ("Linux", ":0"), ("Linux", None), ("Windows", None)],
     ids=["macos", "linux-desktop", "linux-headless", "windows"],
 )
+def test_helicon_uses_the_local_installation_and_saves_a_reviewable_stack(tmp_path, monkeypatch, system, display):
+    home = tmp_path / "User Home"
+    programs = tmp_path / "Program Files"
+    data_home = home / ".local/share"
+    prefix = data_home / "wineprefixes/helicon-focus"
+    monkeypatch.setattr(_helicon.platform, "system", lambda: system)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setenv("ProgramFiles", str(programs))
+    monkeypatch.delenv("ProgramW6432", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+    monkeypatch.delenv("WINEPREFIX", raising=False)
+    monkeypatch.delenv("WINELOADER", raising=False)
+    monkeypatch.setattr(_x11, "which", lambda program: None)
+    if display is None:
+        monkeypatch.delenv("DISPLAY", raising=False)
+    else:
+        monkeypatch.setenv("DISPLAY", display)
+    headless = system == "Linux" and display is None
+    installed = {
+        "Darwin": home / "Applications/HeliconFocus.app/Contents/MacOS/HeliconFocus",
+        "Linux": prefix / "drive_c/Program Files/Helicon Software/Helicon Focus 8/HeliconFocus.exe",
+        "Windows": programs / "Helicon Software/Helicon Focus 8/HeliconFocus.exe",
+    }[system]
+    installed.parent.mkdir(parents=True)
+    installed.write_bytes(b"Helicon test binary")
+    installed.chmod(0o644 if system == "Linux" else 0o755)
+    command_prefix = [str(installed)]
+    if system == "Linux":
+        wine = prefix / "runtime/bin/wine"
+        wine.parent.mkdir(parents=True)
+        for executable in (wine, wine.with_name("wineserver")):
+            executable.touch()
+            executable.chmod(0o755)
+        monkeypatch.setattr(_helicon, "which", lambda program: str(wine) if program == str(wine) else None)
+        command_prefix.insert(0, str(wine))
+
+    def local_helicon(command, work, log, stop, label, *, timeout, env):
+        assert command == [*command_prefix, "-silent", "-noprogress", "frames", "-save:helicon.tif",
+                           "-mp:1", "-sp:5", "-sort:asc", "-rp:12", "-va:0", "-ha:0", "-ra:0", "-ma:0"]
+        assert timeout == 3600 and label == "Helicon Focus"
+        if system == "Linux":
+            assert env["WINEPREFIX"] == str(prefix)
+            assert env["WINELOADER"] == str(wine)
+            assert env["WINESERVER"] == str(wine.with_name("wineserver"))
+        else:
+            assert env is None
+        first, second = sorted((work / "frames").iterdir())
+        assert [first.name, second.name] == ["000000.tif", "000001.tif"]
+        assert tifffile.imread(first).dtype == np.uint16
+        copyfile(first, work / "helicon.tif")
+        log.parent.mkdir(parents=True)
+        log.write_text("Helicon test log")
+
+    monkeypatch.setattr(runs, "run_logged", local_helicon)
+    root, store = tmp_path / "data", tmp_path / "Review Store"
+    write_scene(root, 0.25)
+    app = open_review(root, store)
+    if headless:
+        missing = next(tool for tool in app.catalog_data()["stackers"] if tool["id"] == "helicon")
+        assert not missing["available"] and "Xvfb" in missing["setup_hint"]
+        xvfb_runner = str(tmp_path / "xvfb-run")
+        programs = {"xvfb-run": xvfb_runner, "Xvfb": "/usr/bin/Xvfb", "xauth": "/usr/bin/xauth"}
+        monkeypatch.setattr(_x11, "which", programs.get)
+        command_prefix[:0] = [xvfb_runner, "-a", "-f", "helicon-Xauthority"]
+    tool = next(tool for tool in app.catalog_data()["stackers"] if tool["id"] == "helicon")
+    assert tool["available"] and tool["options"]["method"]["default"] == "b"
+    scene = app.scenes[0]["id"]
+    options = {"method": "b", "align": False, "radius": 12, "smoothing": 5}
+    job = app.start({"scope": "scene", "scene": scene, "stackers": ["helicon"], "options": {"helicon": options}})
+    app.runs.worker.join(timeout=5)
+    assert not app.runs.worker.is_alive()
+    summary, = app.runs.list()
+    assert summary["status"] == "completed" and summary["ready"] == 1, summary
+    assert summary["options"]["helicon"] == options
+    choice = {"run": job, "scene": scene, "stacker": "helicon"}
+    pixels = tifffile.imread(app.artifact(choice, "image"))
+    assert pixels.dtype == np.float32 and np.allclose(pixels, 0.25, atol=2e-5)
+    app.rate({**choice, "grade": 4})
+    result, = app.scene_details(scene, job)["outputs"]
+    assert result["rating"]["grade"] == 4
+
+
+def test_helicon_pyramid_ignores_radius_and_reports_a_missing_tiff(tmp_path, monkeypatch):
+    monkeypatch.setattr(_helicon.platform, "system", lambda: "Darwin")
+    bundle = tmp_path / "Custom Helicon.app"
+    installed = bundle / "Contents/MacOS/HeliconFocus"
+    installed.parent.mkdir(parents=True)
+    installed.touch()
+    installed.chmod(0o755)
+    assert _helicon.available(_helicon.candidates(str(bundle))) == str(installed)
+
+    tool = Stacker("helicon", "Helicon Focus", "Method B", (), executable=str(installed))
+    method_c = tool.with_options({"method": "c", "radius": 10})
+    assert method_c.options == tool.with_options({"method": "c", "radius": 30}).options
+
+    def no_delivery(command, *_args, **_kwargs):
+        assert "-mp:2" in command and not any(arg.startswith("-rp:") for arg in command)
+
+    monkeypatch.setattr(runs, "run_logged", no_delivery)
+    with pytest.raises(ValueError, match="did not save a TIFF"):
+        runs._render(method_c, [], tmp_path, tmp_path / "helicon.log", None, None)
+
+
+@pytest.mark.parametrize(
+    ("system", "display"),
+    [("Darwin", None), ("Linux", ":0"), ("Linux", None), ("Windows", None)],
+    ids=["macos", "linux-desktop", "linux-headless", "windows"],
+)
 def test_zerene_uses_a_local_batch_and_normalizes_the_output(tmp_path, monkeypatch, system, display):
     home = tmp_path / "User Home"
     appdata = tmp_path / "AppData"
     monkeypatch.setattr(_zerene.platform, "system", lambda: system)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    monkeypatch.setattr(_zerene, "which", lambda program: None)
+    monkeypatch.setattr(_x11, "which", lambda program: None)
     monkeypatch.setenv("APPDATA", str(appdata))
     if display is None:
         monkeypatch.delenv("DISPLAY", raising=False)
@@ -1169,7 +1280,7 @@ def test_zerene_uses_a_local_batch_and_normalizes_the_output(tmp_path, monkeypat
         missing = next(tool for tool in app.catalog_data()["stackers"] if tool["id"] == "zerene")
         assert not missing["available"] and "Xvfb" in missing["setup_hint"]
         programs = {"xvfb-run": xvfb_runner, "Xvfb": "/usr/bin/Xvfb", "xauth": "/usr/bin/xauth"}
-        monkeypatch.setattr(_zerene, "which", programs.get)
+        monkeypatch.setattr(_x11, "which", programs.get)
     tool = next(tool for tool in app.catalog_data()["stackers"] if tool["id"] == "zerene")
     assert tool["available"] and tool["options"]["method"]["default"] == "pmax"
     scene = app.scenes[0]["id"]

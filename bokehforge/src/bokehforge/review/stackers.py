@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass, replace
 from math import isfinite
 from pathlib import Path
 
-from . import _zerene
+from . import _helicon, _x11, _zerene
 from .stacker_setup import BIN_DIR, EXE, REPO
 
 
@@ -15,7 +15,7 @@ class Setting:
     choices: dict[str, str] | None = None
     minimum: int | float | None = None
     maximum: int | float | None = None
-    when: tuple[str, str] | None = None
+    when: tuple[str, str | tuple[str, ...]] | None = None
 
     def validate(self, value):
         if self.choices is not None:
@@ -35,6 +35,7 @@ class Setting:
 
 
 AUTO_CPU = {"auto": "Automatic (prefer GPU)", "cpu": "CPU"}
+HELICON_METHODS = {"a": "Method A (weighted average)", "b": "Method B (depth map)", "c": "Method C (pyramid)"}
 SETTINGS = {
     "pancake": {
         "device": Setting("Processing device", "auto", {**AUTO_CPU, "gpu": "GPU only"}),
@@ -77,6 +78,12 @@ SETTINGS = {
         "dmap_smoothing_radius": Setting("DMap smoothing radius (pixels)", 5, minimum=0, maximum=100,
                                          when=("method", "dmap")),
     },
+    "helicon": {
+        "method": Setting("Fusion method", "b", HELICON_METHODS),
+        "align": Setting("Align frames", True),
+        "radius": Setting("Radius (pixels)", 8, minimum=1, maximum=50, when=("method", ("a", "b"))),
+        "smoothing": Setting("Smoothing", 4, minimum=0, maximum=10),
+    },
 }
 
 
@@ -88,6 +95,7 @@ class Stacker:
     candidates: tuple[str | Path, ...]
     executable: str | None = None
     options: dict | None = None
+    setup_hint: str | None = None
 
     def describe_options(self):
         return {
@@ -105,6 +113,8 @@ class Stacker:
                 options[name] = setting.validate(supplied.get(name, setting.default))
             except ValueError as exc:
                 raise ValueError(f"{self.label} · {setting.label}: {exc}") from exc
+        if self.id == "helicon" and options["method"] == "c":
+            options.pop("radius")
         method = settings["method"].choices[options["method"]] if "method" in settings else self.method
         return replace(self, method=method, options=options)
 
@@ -136,6 +146,15 @@ class Stacker:
             if options["method"] == "stackmffv3":
                 command.extend(("--ai-mode", options["ai_mode"]))
             return command
+        if self.id == "helicon":
+            method = _helicon.METHOD_CODES[options["method"]]
+            command = [self.executable, "-silent", "-noprogress", "frames", f"-save:{output}",
+                       f"-mp:{method}", f"-sp:{options['smoothing']}", "-sort:asc"]
+            if options["method"] != "c":
+                command.append(f"-rp:{options['radius']}")
+            if not options["align"]:
+                command.extend(("-va:0", "-ha:0", "-ra:0", "-ma:0"))
+            return command
         raise ValueError(f"No CLI command for {self.label}")
 
 
@@ -153,5 +172,9 @@ def configured_stackers(args):
                 (args.openfocus,) if args.openfocus else (modules / "OpenFocus/.venv" / BIN_DIR / openfocus, openfocus)),
     ]
     if _zerene.supported():
-        tools.append(Stacker("zerene", "Zerene Stacker", "PMax", ()))
+        tools.append(Stacker("zerene", "Zerene Stacker", "PMax", (),
+                             setup_hint=f"{_zerene.INSTALL_HINT} {_x11.HEADLESS_HINT}"))
+    if _helicon.supported():
+        tools.append(Stacker("helicon", "Helicon Focus", HELICON_METHODS["b"],
+                             _helicon.candidates(getattr(args, "helicon", None)), setup_hint=_helicon.install_hint()))
     return {tool.id: tool for tool in tools}

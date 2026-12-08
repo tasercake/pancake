@@ -12,7 +12,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from threading import Condition, Event, Thread
 
-from . import _zerene
+from . import _helicon, _x11, _zerene
 
 REPO = Path(__file__).resolve().parents[4]
 BIN_DIR = "Scripts" if os.name == "nt" else "bin"
@@ -61,6 +61,15 @@ def _require(name, hint):
     if found := executable(name):
         return found
     raise RuntimeError(f"{name} is required for automatic setup. {hint}")
+
+
+def _installed_program(tool):
+    if tool.id == "zerene":
+        program = _zerene.launch_command(_zerene.preferences_directory())[0]
+    elif not (program := _helicon.available(tool.candidates)):
+        raise ValueError(_helicon.install_hint())
+    _x11.xvfb_runner()
+    return program
 
 
 def _terminate(process, exited):
@@ -204,9 +213,9 @@ class StackerSetup:
         return self.root / stacker / pin if pin else None
 
     def available(self, tool):
-        if tool.id == "zerene":
+        if tool.id in {"zerene", "helicon"}:
             try:
-                return _zerene.prepare()
+                return _installed_program(tool)
             except (OSError, ValueError):
                 return None
         if configured := executable(*tool.candidates):
@@ -307,8 +316,8 @@ class StackerSetup:
         return tool.candidates == (managed, name) and (self.repo / "pancake/Cargo.toml").is_file()
 
     def prepare(self, tool, log, stop, tell):
-        if tool.id == "zerene":
-            return _zerene.prepare()
+        if tool.id in {"zerene", "helicon"}:
+            return _installed_program(tool)
         if found := self.available(tool):
             if not self._should_check_managed_parfait(tool):
                 return found
