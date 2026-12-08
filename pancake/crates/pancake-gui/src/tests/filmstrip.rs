@@ -787,7 +787,7 @@ fn exercise_retouch_export_routes(
     Ok(())
 }
 
-/// Deliver two specialist files from a named result while the viewer shows a source.
+/// Deliver specialist files from a named result while the viewer shows a source.
 /// # Errors
 /// Returns a shifted result, incorrect diagnostic encoding, or an overwritten draft.
 fn exercise_specialist_delivery(
@@ -807,7 +807,11 @@ fn exercise_specialist_delivery(
     workspace.set_property("delivery-speed", 1.25_f32.into())?;
     workspace.set_property("delivery-magnitude", 5.0_f32.into())?;
     workspace.set_property("delivery-pivot", 40.0_f32.into())?;
-    for (kind, name) in [(1_i32, "detail-depth"), (2_i32, "detail-wiggle.aPng")] {
+    for (kind, name) in [
+        (1_i32, "detail-depth"),
+        (2_i32, "detail-wiggle.aPng"),
+        (3_i32, "detail-sources"),
+    ] {
         let draft = Value::String(name.into());
         workspace.set_property("delivery-kind", kind.into())?;
         workspace.set_property("delivery-name", draft.clone())?;
@@ -839,11 +843,17 @@ fn exercise_specialist_delivery(
         .map_err(|error| format!("Could not decode the retained depth export: {error}"))?;
     let wiggle = std::fs::read(folder.join("detail-wiggle.aPng"))
         .map_err(|error| format!("Could not read the retained Wiggle export: {error}"))?;
+    let attribution = pancake::image_io::decode(&folder.join("detail-sources.png"))
+        .map_err(|error| format!("Could not decode the retained source attribution: {error}"))?;
     if std::fs::read(previous)? != b"prior depth"
         || depth.sample_encoding() != pancake::image_io::SampleEncoding::U16
         || !wiggle.windows(b"acTL".len()).any(|chunk| chunk == b"acTL")
+        || attribution.sample_encoding() != pancake::image_io::SampleEncoding::U16
+        || [attribution.width(), attribution.height()] != [depth.width(), depth.height()]
     {
-        return Err("The specialist files should contain 16-bit depth and PNG animation.".into());
+        return Err(
+            "Expected 16-bit depth and attribution at the crop size, and a PNG animation.".into(),
+        );
     }
     drop(workspace.invoke("delivery-dismiss", &[])?);
     Ok(())

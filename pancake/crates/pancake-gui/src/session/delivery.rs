@@ -406,6 +406,10 @@ fn present(session: &Session, window: &ComponentInstance) -> UiResult {
         (entry.stack.depth().is_some() && !queue.requires_image()).into(),
     )?;
     window.set_property(
+        "delivery-has-attribution",
+        (entry.stack.source_inspection_bytes() > 0 && !queue.requires_image()).into(),
+    )?;
+    window.set_property(
         "delivery-has-profile",
         entry.stack.image().icc_profile().is_some().into(),
     )?;
