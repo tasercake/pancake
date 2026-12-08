@@ -314,18 +314,28 @@ fn execute(
         }
     })
     .map_err(|error| error.to_string())?;
-    progress.map_err(|error| error.to_string())?;
-    if let Some(sharpness) = result.sharpness() {
-        writeln!(output, "sharpness {sharpness:.9}").map_err(|error| error.to_string())?;
-    }
-    for message in result.warnings() {
-        writeln!(diagnostics, "warning: {message}").map_err(|error| error.to_string())?;
-    }
+    let progress_and_quality = progress.and_then(|()| {
+        result.sharpness().map_or(Ok(()), |sharpness| {
+            writeln!(output, "sharpness {sharpness:.9}")
+        })
+    });
+    let mut diagnostic_writes = if progress_and_quality.is_ok() {
+        result
+            .warnings()
+            .iter()
+            .try_for_each(|message| writeln!(diagnostics, "warning: {message}"))
+    } else {
+        Ok(())
+    };
+    // Publish requested files even if a reporting pipe closed during the stack.
     for delivery in outputs {
         let path = delivery.publish(&result)?;
-        writeln!(diagnostics, "exported {}", path.display()).map_err(|error| error.to_string())?;
+        diagnostic_writes =
+            diagnostic_writes.and_then(|()| writeln!(diagnostics, "exported {}", path.display()));
     }
-    Ok(())
+    progress_and_quality
+        .and(diagnostic_writes)
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

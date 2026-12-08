@@ -9,7 +9,7 @@
     "Cargo.toml": "cec2c462cc9333b26213a97735e499b514c012d836d2a4fc7453266155eaa94e",
     "crates/pancake-cli/Cargo.toml": "b161e3bf5f8a1bd2f8ef41cc0e447665c9ac521034230f2771d15fb766a8dffd",
     "crates/pancake-cli/src/delivery.rs": "a0654111064ff2574d4df1a5eff6929aa5051890736c257dfe998f2707942a5f",
-    "crates/pancake-cli/src/main.rs": "1e1f6c5a8e6965ff75e384b1700a0fc8e3c275a57755dd6a11b500c785869a13",
+    "crates/pancake-cli/src/main.rs": "dab94845be0ad09e73e7616ab45ef9fbca26b753c9bccb65010900413218821a",
     "crates/pancake-cli/src/tests.rs": "37b25f433f5e714aaded19e5cf0e858aa91c2d9c63b649c606e0892b96e0c395",
     "crates/pancake-gui/Cargo.toml": "e25c9c9f74065470b001b31501855e2eb989b05db8786bec134f854d66cd632d",
     "crates/pancake-gui/src/desktop_menu.rs": "56c5d564cd437603b3c4e4773c3cb884378c485df9a3305301cbef645f63a1e8",

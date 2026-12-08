@@ -401,7 +401,7 @@ fn missing_vulkan_device_falls_back_only_when_unforced() -> Result<(), String> {
 }
 
 /// An absent progress reader must cause a CLI delivery failure
-/// while retaining the already completed stack and its truthful observation.
+/// while retaining each requested file and the truthful stack observation.
 ///
 /// # Errors
 /// Returns a pipe, fixture, process, observer or publication error.
@@ -417,7 +417,14 @@ fn closed_progress_stream_leaves_a_completed_export() -> Result<(), Box<dyn std:
     let outcome = cmd(root)
         .env("CONFORMANCE_EVENTS_PATH", &events)
         .stdout(writer)
-        .args(["--output", "result.png", "--bit-depth", "16"])
+        .args([
+            "--output",
+            "result.png",
+            "--bit-depth",
+            "16",
+            "--depth-output",
+            "depth.png",
+        ])
         .output()?;
     let diagnostic = String::from_utf8(outcome.stderr)?;
     if outcome.status.code() != Some(1_i32)
@@ -435,11 +442,14 @@ fn closed_progress_stream_leaves_a_completed_export() -> Result<(), Box<dyn std:
     {
         return Err("progress delivery failure changed the completed CPU stack".into());
     }
+    if !root.join("depth.png").is_file() || !diagnostic.contains("depth.png") {
+        return Err("closed progress stream lost or misrepresented the depth export".into());
+    }
     Ok(())
 }
 
 /// Closing the diagnostic reader makes the genuine JPEG precision warning
-/// undeliverable. The process reports that failure after publication.
+/// undeliverable. The process reports that failure after each file commits.
 ///
 /// # Errors
 /// Returns a pipe, fixture, process or JPEG verification error.
@@ -452,7 +462,16 @@ fn closed_warning_stream_leaves_a_completed_export() -> Result<(), Box<dyn std::
     drop(reader);
     let outcome = cmd(root)
         .stderr(writer)
-        .args(["--output", "result.jpg", "--bit-depth", "16"])
+        .args([
+            "--output",
+            "result.jpg",
+            "--bit-depth",
+            "16",
+            "--depth-output",
+            "depth.png",
+            "--wiggle-output",
+            "wiggle.apng",
+        ])
         .output()?;
     let progress = String::from_utf8(outcome.stdout)?;
     let published = decode(&root.join("result.jpg"))?;
@@ -466,6 +485,9 @@ fn closed_warning_stream_leaves_a_completed_export() -> Result<(), Box<dyn std::
         ) != (13, 11, SampleEncoding::U8)
     {
         return Err("closed warning stream lost or misrepresented the published JPEG".into());
+    }
+    if !root.join("depth.png").is_file() || !root.join("wiggle.apng").is_file() {
+        return Err("closed warning stream prevented one or more diagnostic exports".into());
     }
     Ok(())
 }
