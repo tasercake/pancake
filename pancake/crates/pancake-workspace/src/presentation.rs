@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use pancake::config::{AlignmentReference, BitDepth, DevicePreference, JobSettings, Method};
-use pancake::job::SourcePixel;
+use pancake::job::{SourcePixel, StackReview};
 use pancake::registration::Affine;
 use pancake_ui::{Accent, LiveMode, follow_start, thumbnail_band};
 use serde::Deserialize;
@@ -73,6 +73,7 @@ pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResul
             let input: SharedString = value(window, "alignment-region")?;
             pancake::config::parse_alignment_region(&input)?
         },
+        max_precision: value(window, "alignment-precision")?,
         kernel_size: contract.number(
             "kernel_size",
             &value::<SharedString>(window, "kernel-size")?,
@@ -182,7 +183,7 @@ pub fn source_membership(window: &ComponentInstance, included: Vec<bool>) -> UiR
 /// Returns an invalid Slint property binding.
 pub fn frame_review(
     window: &ComponentInstance,
-    review: &pancake::job::StackReview,
+    review: &StackReview,
     indices: &[usize],
 ) -> UiResult {
     use pancake::job::RegistrationStatus;
@@ -211,9 +212,6 @@ pub fn frame_review(
         };
     }
     let warnings = review.warnings().len();
-    if warnings > 0 {
-        window.set_property("sidebar-visible", true.into())?;
-    }
     text(
         window,
         "review-status",
@@ -231,7 +229,7 @@ pub fn frame_review(
 /// Returns invalid geometry or Slint property bindings.
 pub fn alignment_preview(
     window: &ComponentInstance,
-    review: &pancake::job::StackReview,
+    review: &StackReview,
     before: Image,
     aligned: Image,
     caption: &str,
@@ -253,6 +251,83 @@ pub fn alignment_preview(
     text(window, "review-caption", caption)?;
     window.set_property("review-open", true.into())?;
     Ok(())
+}
+
+/// Publish only the affected frames of the selected immutable result.
+///
+/// # Errors
+/// Returns an invalid ordinal or workspace model binding.
+pub fn alignment(
+    window: &ComponentInstance,
+    review: Option<&StackReview>,
+    name: impl Fn(usize) -> Option<String>,
+) -> UiResult {
+    let mut rows = Vec::<Value>::new();
+    let mut hint = String::new();
+    let crop_limited = review.is_some_and(|review| review.crop_limited);
+    for (index, frame) in review
+        .into_iter()
+        .flat_map(|review| review.frames.iter().enumerate())
+    {
+        let Some(issue) = frame.fallback_issue() else {
+            continue;
+        };
+        let title = frame_label(&name, index);
+        let message = format!(
+            "{} Used at its original position in the stack.",
+            issue.description()
+        );
+        if rows.is_empty() {
+            hint = format!("{title}. {message}");
+        }
+        let reference_text = frame.reference.map_or_else(String::new, |index| {
+            format!("Reference · {}.", frame_label(&name, index))
+        });
+        let fields = [
+            ("frame", i32::try_from(index)?.into()),
+            (
+                "reference",
+                frame.reference.map_or(Ok(-1_i32), i32::try_from)?.into(),
+            ),
+            ("title", SharedString::from(title).into()),
+            ("message", SharedString::from(message).into()),
+            ("reference-text", SharedString::from(reference_text).into()),
+            ("advice", SharedString::from(issue.advice()).into()),
+        ];
+        rows.push(Struct::from_iter(fields.map(|(key, value)| (key.to_owned(), value))).into());
+    }
+    let label = match rows.len() {
+        0 if crop_limited => {
+            hint.push_str(
+                "Pancake kept the full frame because a usable common crop could not be found.",
+            );
+            "Crop limited".to_owned()
+        }
+        0 => String::new(),
+        1 => "1 frame unaligned".to_owned(),
+        count => format!("{count} frames unaligned"),
+    };
+    if rows.len() > 1 {
+        use std::fmt::Write as _;
+        write!(hint, " {} more.", rows.len().saturating_sub(1))?;
+    }
+    text(window, "alignment-warning-label", &label)?;
+    text(window, "alignment-warning-hint", &hint)?;
+    window.set_property("alignment-crop-limited", crop_limited.into())?;
+    window.set_property(
+        "alignment-warning-rows",
+        ModelRc::new(VecModel::from(rows)).into(),
+    )?;
+    Ok(())
+}
+
+/// Identify a source within the stack even when two source basenames agree.
+fn frame_label(name: &impl Fn(usize) -> Option<String>, frame: usize) -> String {
+    let number = frame.saturating_add(1);
+    name(frame).map_or_else(
+        || format!("Frame {number}"),
+        |name| format!("Frame {number} · {name}"),
+    )
 }
 
 /// Expose the renderer's viewport in physical pixels.

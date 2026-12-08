@@ -220,3 +220,122 @@ fn cpu_registration_preserves_partial_final_tile() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A real small displacement survives high identity correlation and HDR input.
+///
+/// # Errors
+/// Returns a device, proxy, or motion accuracy error.
+#[test]
+fn cpu_smooth_subpixel_motion_survives_high_identity_correlation() -> Result<(), String> {
+    let device = cubecl::Device::cpu().map_err(|error| error.to_string())?;
+    let width = 360_u16;
+    let height = 270_u16;
+    for offset in [0.0_f32, 1.5] {
+        let render = |dx: f32, dy: f32| {
+            (0..height)
+                .map(f32::from)
+                .flat_map(move |y| {
+                    (0..width)
+                        .map(f32::from)
+                        .flat_map(move |x| [smooth_target(x - dx, y - dy) + offset; 3])
+                })
+                .collect::<Vec<_>>()
+        };
+        let reference = render(0.0, 0.0);
+        let source = render(1.25, -0.75);
+        let [width, height] = [usize::from(width), usize::from(height)];
+        let prepare = |pixels| {
+            thumbnail(
+                &device,
+                Frame::new(width, height, pixels)?,
+                width,
+                height,
+                16_777_216,
+            )
+        };
+        let fit = estimate_pair(
+            &device,
+            &prepare(&reference)?,
+            &prepare(&source)?,
+            Model::Translation,
+            0.05,
+            true,
+        )?;
+        let [[_, _, x], [_, _, y]] = fit.transform.matrix();
+        if (x - 1.25).abs() > 0.18 || (y + 0.75).abs() > 0.18 {
+            return Err(format!(
+                "small motion at input offset {offset} was lost: {fit:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Use a continuous low-frequency target with a unique two-dimensional match.
+fn smooth_target(x: f32, y: f32) -> f32 {
+    let mut sample = 0.5_f32;
+    for [cx, cy, sigma, contrast] in [
+        [83.0_f32, 103.0, 15.0, 0.23],
+        [122.0, 182.0, 19.5, -0.27],
+        [246.0, 144.0, 18.0, 0.26],
+        [217.0, 79.0, 15.0, -0.17],
+        [279.0, 228.0, 19.0, 0.12],
+    ] {
+        let ux = (x - cx) / sigma;
+        let uy = (y - cy) / sigma;
+        sample = contrast.mul_add((-0.5_f32 * ux.mul_add(ux, uy * uy)).exp(), sample);
+    }
+    sample
+}
+
+/// An integer reduction still sees texture between the old thumbnail sample sites.
+///
+/// # Errors
+/// Returns a device, resampling, or alignment error.
+#[test]
+fn cpu_registration_averages_the_full_decimation_footprint() -> Result<(), String> {
+    use pancake::registration::thumbnail_with_scale;
+
+    let device = cubecl::Device::cpu().map_err(|error| error.to_string())?;
+    let render = |dx: u16, dy: u16| {
+        (0_u16..1024)
+            .flat_map(move |y| {
+                (0_u16..1536).flat_map(move |x| {
+                    let x = x.saturating_sub(dx);
+                    let y = y.saturating_sub(dy);
+                    let sample = if x % 4 == 0 {
+                        smooth_target(f32::from(x) * 0.25, f32::from(y) * 0.25)
+                    } else {
+                        0.5
+                    };
+                    [sample; 3]
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let prepare = |samples| {
+        thumbnail_with_scale(
+            &device,
+            Frame::new(1536, 1024, samples)?,
+            1536,
+            1024,
+            4,
+            67_108_864,
+        )
+    };
+    let fit = estimate_pair(
+        &device,
+        &prepare(&render(0, 0))?,
+        &prepare(&render(24, 12))?,
+        Model::Translation,
+        0.05,
+        true,
+    )?;
+    let [[_, _, x], [_, _, y]] = fit.transform.matrix();
+    if (x - 24.0).abs() > 0.8 || (y - 12.0).abs() > 0.8 {
+        return Err(format!(
+            "the proxy lost texture at reduction factor four: {fit:?}"
+        ));
+    }
+    Ok(())
+}

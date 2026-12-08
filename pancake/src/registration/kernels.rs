@@ -155,18 +155,43 @@ pub(super) async fn make_luma(
     let cubes = cubecl::calculate_cube_count_elemwise(&client, count, dim);
     let scale_x = f32::from(frame.extent.width) / f32::from(dimensions.width);
     let scale_y = f32::from(frame.extent.height) / f32::from(dimensions.height);
-    smooth_luma::launch(
-        &client,
-        cubes,
-        dim,
-        input.into_arg(),
-        output.clone().into_arg(),
-        usize::from(frame.extent.width),
-        usize::from(frame.extent.height),
-        usize::from(dimensions.width),
-        scale_x,
-        scale_y,
-    );
+    if scale_x >= 1.0_f32 && scale_y >= 1.0_f32 && frame.extent != dimensions {
+        let reduced = TensorHandle::empty(&client, [count], f32::cube_type());
+        area_luma::launch(
+            &client,
+            cubes.clone(),
+            dim,
+            input.into_arg(),
+            reduced.clone().into_arg(),
+            usize::from(frame.extent.width),
+            usize::from(frame.extent.height),
+            usize::from(dimensions.width),
+            scale_x,
+            scale_y,
+        );
+        smooth_plane::launch(
+            &client,
+            cubes,
+            dim,
+            reduced.into_arg(),
+            output.clone().into_arg(),
+            usize::from(dimensions.width),
+            usize::from(dimensions.height),
+        );
+    } else {
+        smooth_luma::launch(
+            &client,
+            cubes,
+            dim,
+            input.into_arg(),
+            output.clone().into_arg(),
+            usize::from(frame.extent.width),
+            usize::from(frame.extent.height),
+            usize::from(dimensions.width),
+            scale_x,
+            scale_y,
+        );
+    }
     let pixels = read(&client, output, count).await?;
     Ok((pixels, resident))
 }
@@ -398,6 +423,67 @@ fn binomial(index: usize) -> f32 {
     }
 }
 
+/// Compute luminance without losing scene-linear highlights.
+#[cube(expand_only)]
+fn luminance(r: f32, g: f32, b: f32) -> f32 {
+    // Bound extreme finite input so the squared correlation moments stay finite.
+    0.299 * r.clamp(-1e12_f32, 1e12_f32)
+        + 0.587 * g.clamp(-1e12_f32, 1e12_f32)
+        + 0.114 * b.clamp(-1e12_f32, 1e12_f32)
+}
+
+/// Integrate every source pixel in each reduced pixel's continuous footprint.
+#[cube(launch, expand_only)]
+fn area_luma(
+    input: &Tensor<f32>,
+    output: &mut Tensor<f32>,
+    width: usize,
+    height: usize,
+    out_width: usize,
+    scale_x: f32,
+    scale_y: f32,
+) {
+    if ABSOLUTE_POS >= output.len() {
+        terminate!();
+    }
+    let x0 = f32::cast_from(ABSOLUTE_POS % out_width) * scale_x;
+    let y0 = f32::cast_from(ABSOLUTE_POS / out_width) * scale_y;
+    let x1 = (x0 + scale_x).min(f32::cast_from(width));
+    let y1 = (y0 + scale_y).min(f32::cast_from(height));
+    let mut total = 0.0_f32;
+    for row in usize::cast_from(y0)..usize::cast_from(y1.ceil()).min(height) {
+        let top = f32::cast_from(row);
+        let wy = (top + 1.0).min(y1) - top.max(y0);
+        for col in usize::cast_from(x0)..usize::cast_from(x1.ceil()).min(width) {
+            let left = f32::cast_from(col);
+            let wx = (left + 1.0).min(x1) - left.max(x0);
+            let idx = (row * width + col) * 3;
+            total += wx * wy * luminance(input[idx], input[idx + 1], input[idx + 2]);
+        }
+    }
+    output[ABSOLUTE_POS] = total / ((x1 - x0) * (y1 - y0));
+}
+
+/// Match the low-pass response on the already antialiased thumbnail.
+#[cube(launch, expand_only)]
+fn smooth_plane(input: &Tensor<f32>, output: &mut Tensor<f32>, width: usize, height: usize) {
+    if ABSOLUTE_POS >= output.len() {
+        terminate!();
+    }
+    let center_x = ABSOLUTE_POS % width;
+    let center_y = ABSOLUTE_POS / width;
+    let mut value = 0.0_f32;
+    for row in 0..5 {
+        let sy = (center_y + row).max(2) - 2;
+        for col in 0..5 {
+            let sx = (center_x + col).max(2) - 2;
+            let offset = sy.min(height - 1) * width + sx.min(width - 1);
+            value += binomial(col) * binomial(row) * input[offset];
+        }
+    }
+    output[ABSOLUTE_POS] = value / 256.0;
+}
+
 /// Generate a low-pass luminance thumbnail directly from packed source RGB.
 #[cube(launch, expand_only)]
 fn smooth_luma(
@@ -416,11 +502,10 @@ fn smooth_luma(
         let sy = (center_y + f32::cast_from(row) - 2.0) * scale_y - 0.5;
         for col in 0..5 {
             let sx = (center_x + f32::cast_from(col) - 2.0) * scale_x - 0.5;
-            let r = bilinear(input, sx, sy, width, height, 0, 3).clamp(0.0, 1.0);
-            let g = bilinear(input, sx, sy, width, height, 1, 3).clamp(0.0, 1.0);
-            let b = bilinear(input, sx, sy, width, height, 2, 3).clamp(0.0, 1.0);
-            let gray = 0.299 * r + 0.587 * g + 0.114 * b;
-            value += binomial(col) * binomial(row) * gray;
+            let r = bilinear(input, sx, sy, width, height, 0, 3);
+            let g = bilinear(input, sx, sy, width, height, 1, 3);
+            let b = bilinear(input, sx, sy, width, height, 2, 3);
+            value += binomial(col) * binomial(row) * luminance(r, g, b);
         }
     }
     output[ABSOLUTE_POS] = value / 256.0;

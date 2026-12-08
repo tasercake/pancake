@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use js_sys::Function;
 use pancake::config::DevicePreference;
+use pancake::job::StackReview;
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use slint::{Image, SharedString};
@@ -47,6 +48,8 @@ struct Retained {
     geometry: Geometry,
     /// Whether the retained source color space has an embedded profile.
     embedded_profile: bool,
+    /// Registration evidence of this retained result.
+    review: Option<StackReview>,
     /// Confirmed destinations and the latest unconfirmed request for each artifact.
     receipts: BTreeMap<Kind, Vec<Receipt>>,
 }
@@ -113,14 +116,14 @@ enum Reply {
         embedded_profile: bool,
         /// Registration of the exact result, if reported by the worker.
         #[serde(default)]
-        review: Option<pancake::job::StackReview>,
+        review: Option<StackReview>,
     },
     /// Preflight completed without retaining a fused image.
     FrameReview {
         /// Identity of the reviewing generation.
         id: u32,
         /// Registration findings in processing order.
-        review: pancake::job::StackReview,
+        review: StackReview,
         /// Reviewed source ordinal and dimensions of each raster.
         preview: Option<[u32; 3]>,
     },
@@ -243,6 +246,7 @@ impl Jobs {
                 "type": "stack", "id": id, "files": files,
                 "settings": {
                     "method": method.id, "alignment": alignment.id, "auto_crop": settings.auto_crop,
+                    "max_precision": settings.max_precision,
                     "kernel_size": settings.kernel_size, "pyramid_levels": settings.pyramid_levels,
                     "slab_size": settings.slab_size, "slab_overlap": settings.slab_overlap,
                     "alignment_region": settings.alignment_region,
@@ -333,7 +337,14 @@ impl Jobs {
                 let outcome = Picture::decode(bytes, sample);
                 match outcome {
                     Ok(picture) => {
-                        self.complete(window, host, sample.geometry, embedded_profile, picture)?;
+                        self.complete(
+                            window,
+                            host,
+                            sample.geometry,
+                            embedded_profile,
+                            picture,
+                            review,
+                        )?;
                     }
                     Err(error) => return self.stack_failed(window, &error.to_string()),
                 }
@@ -398,7 +409,7 @@ impl Jobs {
     fn show_frame_review(
         &mut self,
         window: &ComponentInstance,
-        review: &pancake::job::StackReview,
+        review: &StackReview,
         preview: Option<[u32; 3]>,
         bytes: &[u8],
     ) -> UiResult<Option<PreviousView>> {
@@ -436,6 +447,7 @@ impl Jobs {
         geometry: Geometry,
         embedded_profile: bool,
         picture: Picture,
+        review: Option<StackReview>,
     ) -> UiResult {
         let Some(generation) = self.active.take() else {
             return Ok(());
@@ -446,6 +458,7 @@ impl Jobs {
             generation,
             geometry,
             embedded_profile,
+            review,
             receipts: BTreeMap::new(),
         });
         self.display = Some((index, picture));
@@ -564,6 +577,13 @@ impl Jobs {
     ) -> UiResult {
         let result = self.results.get(index).ok_or("Result no longer exists.")?;
         view::result(window, index, &result.generation.method, result.geometry)?;
+        view::alignment(window, result.review.as_ref(), |frame| {
+            result
+                .generation
+                .originals
+                .get(frame)
+                .map(|source| source.name.clone())
+        })?;
         self.preferred_result = Some(index);
         self.clear_effect(host)?;
         if let Some((_, picture)) = self.display.as_ref().filter(|(shown, _)| *shown == index) {
@@ -643,6 +663,22 @@ impl Jobs {
             }
         }
         Ok(())
+    }
+
+    /// Find the exact source that owns a frame ordinal in the visible result.
+    /// # Errors
+    /// Returns a missing result or original frame.
+    pub(super) fn alignment_source(
+        &self,
+        window: &ComponentInstance,
+        frame: usize,
+    ) -> UiResult<u32> {
+        let id = Self::selection(window, "selected-result")?
+            .and_then(|index| self.results.get(index))
+            .and_then(|result| result.generation.originals.get(frame))
+            .map(|source| source.id)
+            .ok_or("The original is no longer available.")?;
+        Ok(id)
     }
 
     /// Worker identity of the selected finished stack.

@@ -1099,6 +1099,75 @@ test("Slint announces acknowledged pause and resume, holds live frames, and rest
     assert.deepEqual(failures, []);
 });
 
+test("Completed stacks keep actionable alignment warnings with the affected result", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t);
+    const warning = await evaluate(`
+        (async () => {
+            await loadSamples();
+            const id = await stack();
+            reply({ type: "result", id, ...await samplePixels(), geometry,
+                review: { canvas: [192, 128], crop: [0, 0, 192, 128], frames: [
+                    { size: [192, 128], status: "reference", confidence: 0, transform: [[1, 0, 0], [0, 1, 0]], error: null },
+                    { size: [192, 128], status: "uncertain", confidence: 0, transform: [[1, 0, 0], [0, 1, 0]], error: null,
+                        reference: 0, issue: "low-detail" },
+                ] } });
+            await statusIs("Stack complete");
+            return {
+                warnings: names('[data-slint-id^="alignment."]'),
+                expanded: Boolean(control("alignment.details")),
+                caption: control("viewer.live-caption")?.textContent,
+            };
+        })()
+    `);
+    assert.equal(warning.expanded, false);
+    assert.ok(warning.warnings.some(name => name.includes("1 frame unaligned")), JSON.stringify(warning));
+    await evaluate('activate("alignment.warning").then(() => until(() => control("alignment.details")))');
+    const expanded = await evaluate(`
+        [Boolean(control("alignment.details")), names('[data-slint-id^="alignment.frame."]')]
+    `);
+    assert.ok(expanded[0], JSON.stringify(expanded));
+    assert.ok(expanded[1].some(name => name.includes("Used at its original position")), JSON.stringify(expanded));
+    await evaluate('activate("alignment.source.1")');
+    await evaluate(`
+        until(() => last("preview")?.target === "source"
+            && last("preview").file.name === last("stack").files[1].name)
+    `);
+    await evaluate('activate("result.0").then(() => until(() => control("alignment.warning")))');
+    await evaluate(`
+        stack().then(id => {
+            if (last("stack").files.length !== 2) throw new Error("Showing the warning source changed stack membership.");
+            return complete(id);
+        })
+    `);
+    await evaluate('until(() => !control("alignment.warning"))');
+    await evaluate('activate("result.0").then(() => until(() => control("alignment.warning")))');
+    assert.deepEqual(failures, []);
+});
+
+test("Advanced alignment controls reach the shared stack request", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t);
+    const settings = await evaluate(`
+        (async () => {
+            await loadSamples();
+            await activate("alignment");
+            await until(() => document.querySelector('[role="radio"][aria-label="Translation"]'));
+            document.querySelector('[role="radio"][aria-label="Translation"]').click();
+            await activate("advanced");
+            await until(() => control("alignment.reference"));
+            const reference = control("alignment.reference");
+            reference.value = "previous";
+            reference.dispatchEvent(new Event("input", { bubbles: true }));
+            await activate("alignment.precision");
+            await stack();
+            return last("stack").settings;
+        })()
+    `);
+    assert.equal(settings.alignment, "translation");
+    assert.equal(settings.alignment_reference, "previous");
+    assert.equal(settings.max_precision, true);
+    assert.deepEqual(failures, []);
+});
+
 test("Inspect source follows the latest hover and previews the original behind the retained result", { timeout: 40_000 }, async (t) => {
     const { page, evaluate, failures } = await openFixture(t);
     const [x, y, modes] = await evaluate(`

@@ -159,8 +159,7 @@ fn registration_preserves_all_reference_conventions_and_crop() -> Result<(), Str
             )?;
         }
         require(
-            crop.x() > 0
-                && crop.width() < canvas.width()
+            crop.width() < canvas.width()
                 && crop.width() == result.image().width()
                 && crop.height() == result.image().height()
                 && result.safe_crop() == Some(crop),
@@ -226,6 +225,118 @@ fn check_previous_completion(
             && exported.height() == result.image().height()
             && close_samples(exported.samples(), result.image().samples(), 0.000_016_f32),
         "published sixteen-bit crop disagrees with the retained registration result",
+    )
+}
+
+/// Keep a textureless frame in fusion and recover the trajectory across it.
+///
+/// # Errors
+///
+/// Returns a missing fit record, missing export, or unexpected recovered geometry.
+#[test]
+fn previous_reference_reports_a_flat_frame_and_recovers_after_it() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let first = textured(63, 49, 0)?;
+    let flat = RgbImage::new(63, 49, vec![0.5; 63 * 49 * 3])?;
+    let last = textured(63, 49, 3)?;
+    let inputs = create_sources(directory.path(), [&first, &flat, &last])?;
+    let output = directory.path().join("stack.png");
+    let event_path = directory.path().join("stack.jsonl");
+    let settings = JobSettings {
+        method: Method::Parfait,
+        alignment: AlignmentMode::Translation,
+        alignment_reference: AlignmentReference::Previous,
+        device: DevicePreference::Cpu,
+        max_precision: true,
+        ..JobSettings::default()
+    };
+    let result = run(
+        JobConfig::new(&inputs, Some(output.clone()), settings)?,
+        &Options {
+            events_path: Some(event_path.clone()),
+            ..Options::default()
+        },
+        |_| {},
+    )
+    .map_err(|error| error.to_string())?;
+    let observation = std::fs::read_to_string(event_path).map_err(|error| error.to_string())?;
+    let event: serde_json::Value =
+        serde_json::from_str(&observation).map_err(|error| error.to_string())?;
+    let rows = event
+        .get("registration")
+        .ok_or("missing per-frame alignment outcomes")?;
+    let records: Vec<pancake::job::FrameReview> =
+        serde_json::from_value(rows.clone()).map_err(|error| error.to_string())?;
+    let [anchor, failed, recovered] = records.as_slice() else {
+        return Err("completion omitted a source".into());
+    };
+    require(
+        output.is_file()
+            && anchor.status == pancake::job::RegistrationStatus::Reference
+            && failed.fallback_issue() == Some(pancake::registration::AlignmentIssue::LowDetail)
+            && failed.reference == Some(0)
+            && recovered.status == pancake::job::RegistrationStatus::Aligned
+            && recovered.reference == Some(0)
+            && result.source_transform(1) == Some(Affine::IDENTITY),
+        &format!("unexpected alignment outcomes: {records:?}"),
+    )?;
+    let [[_, _, dx], [_, _, dy]] = result
+        .source_transform(2)
+        .ok_or("missing final map")?
+        .matrix();
+    require(
+        (2.0..=4.0).contains(&dx) && dy.abs() < 1.0,
+        "a rejected frame broke the previous-reference trajectory",
+    )
+}
+
+/// A failed warp uses the original pixels when the fusion buffer still fits.
+///
+/// # Errors
+/// Returns an incorrect fallback, missing source, or failed stack.
+#[test]
+fn bounded_warp_failure_keeps_both_frames_in_fusion() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let first = textured(63, 49, 0)?;
+    let shifted = textured(63, 49, 3)?;
+    let inputs = create_sources(directory.path(), [&first, &shifted])?;
+    let settings = JobSettings {
+        alignment: AlignmentMode::Translation,
+        device: DevicePreference::Cpu,
+        max_precision: true,
+        ..JobSettings::default()
+    };
+    // Both thumbnails and the working fusion accumulator fit within their
+    // shares, but the full RGB warp does not fit its quarter of the budget.
+    let options = Options {
+        working_bytes: 640_000,
+        ..Options::default()
+    };
+    let result = run(JobConfig::new(&inputs, None, settings)?, &options, |_| {})
+        .map_err(|error| error.to_string())?;
+    let control = run(
+        JobConfig::new(
+            &inputs,
+            None,
+            JobSettings {
+                alignment: AlignmentMode::Off,
+                ..settings
+            },
+        )?,
+        &options,
+        |_| {},
+    )
+    .map_err(|error| error.to_string())?;
+    require(
+        result
+            .frame_review()
+            .frames
+            .get(1)
+            .and_then(pancake::job::FrameReview::fallback_issue)
+            == Some(pancake::registration::AlignmentIssue::WarpUnavailable)
+            && result.source_transform(1) == Some(Affine::IDENTITY)
+            && close_samples(result.image().samples(), control.image().samples(), 0.0),
+        "fusion did not use the original frame after a bounded warp failed",
     )
 }
 

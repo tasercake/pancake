@@ -18,8 +18,10 @@ const MIN_SIDE: u16 = 12;
 const SEARCH_STRIDE: u16 = 4;
 /// Conservative minimum aligned correlation for structure to agree.
 const MIN_CORRELATION: f32 = 0.75;
-/// Minimum absolute correlation advantage for a distinct motion hypothesis.
-const MIN_CORRELATION_ADVANTAGE: f32 = 0.006;
+/// Limit the advantage required over an unaligned repeat on rough textures.
+const MAX_REPEAT_ADVANTAGE: f32 = 0.006;
+/// Smallest improvement distinguishable from reduction noise.
+const MIN_MEASURABLE_GAIN: f32 = 0.000_02;
 /// Fraction of unregistered detail error that the fit must remove.
 const MIN_ERROR_REDUCTION: f32 = 0.35;
 
@@ -59,6 +61,92 @@ pub struct Thumbnail {
     canvas: Extent,
     /// Row-major luma samples produced by the shared device kernel.
     pixels: Vec<f32>,
+}
+
+/// Why the job used original placement for a source.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AlignmentIssue {
+    /// The pair has too little measurable image texture.
+    LowDetail,
+    /// Multiple positions fit the available image structure.
+    Ambiguous,
+    /// The proposed map did not explain enough of the image difference.
+    WeakMatch,
+    /// The proposed transform exceeds the supported motion bounds.
+    MotionLimit,
+    /// The chosen crop contains too few proxy pixels.
+    RegionTooSmall,
+    /// The reference proxy could not be prepared.
+    ReferenceUnavailable,
+    /// The alignment calculation could not be completed.
+    FitUnavailable,
+    /// The source could not be resampled with the fitted map.
+    WarpUnavailable,
+}
+
+impl AlignmentIssue {
+    /// Explain what led to original placement using the available evidence.
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::LowDetail => "Too little visible detail to establish a match.",
+            Self::Ambiguous => "More than one position fits the visible detail.",
+            Self::WeakMatch => "The proposed motion did not match enough of the reference.",
+            Self::MotionLimit => "The proposed motion exceeded the alignment limits.",
+            Self::RegionTooSmall => "The alignment region was too small to match.",
+            Self::ReferenceUnavailable => "Pancake could not prepare the alignment reference.",
+            Self::FitUnavailable => "Pancake could not finish calculating the alignment.",
+            Self::WarpUnavailable => "Pancake could not apply the fitted alignment to this image.",
+        }
+    }
+
+    /// Give the photographer a next step tied to this specific outcome.
+    #[must_use]
+    pub const fn advice(self) -> &'static str {
+        match self {
+            Self::LowDetail => "Check both frames for a region that is sharp in common.",
+            Self::Ambiguous => "Check for a distinct landmark shared with a nearby frame.",
+            Self::WeakMatch => "Compare framing and focus with the reference before retrying.",
+            Self::MotionLimit => "Check the shift, rotation, or size change against the reference.",
+            Self::RegionTooSmall => "Choose a larger alignment region and try again.",
+            Self::ReferenceUnavailable => {
+                "Inspect the reference file and try a different reference if available."
+            }
+            Self::FitUnavailable => "Try stacking on another device or with smaller input images.",
+            Self::WarpUnavailable => {
+                "Try smaller input images or a device that can process the full frame."
+            }
+        }
+    }
+}
+
+/// Evidence retained by the job while preserving the matrix-only public API.
+#[derive(Clone, Copy, Debug)]
+pub struct PairFit {
+    /// Accepted motion, or identity for an unchanged or rejected pair.
+    pub estimate: Estimate,
+    /// Rejection reason when the available evidence could not verify a fit.
+    pub issue: Option<AlignmentIssue>,
+}
+
+impl PairFit {
+    /// Identity supported by the sampled structure.
+    const UNCHANGED: Self = Self {
+        estimate: Estimate {
+            stationary: true,
+            ..Estimate::UNCERTAIN
+        },
+        issue: None,
+    };
+
+    /// Preserve the cause of a fit that could not be used.
+    const fn rejected(issue: AlignmentIssue) -> Self {
+        Self {
+            estimate: Estimate::UNCERTAIN,
+            issue: Some(issue),
+        }
+    }
 }
 
 /// A common-canvas map and evidence for accepting its motion.
@@ -227,6 +315,30 @@ pub async fn estimate_pair_async(
     max_scale_step: f32,
     max_precision: bool,
 ) -> Result<Estimate, String> {
+    fit_pair(
+        device,
+        reference,
+        source,
+        model,
+        max_scale_step,
+        max_precision,
+    )
+    .await
+    .map(|fit| fit.estimate)
+}
+
+/// Estimate motion and retain any reason for abstaining.
+///
+/// # Errors
+/// Returns invalid geometry, parameters, or device readback errors.
+pub async fn fit_pair(
+    device: &cubecl::Device,
+    reference: &Thumbnail,
+    source: &Thumbnail,
+    model: Model,
+    max_scale_step: f32,
+    max_precision: bool,
+) -> Result<PairFit, String> {
     if reference.extent != source.extent || reference.canvas != source.canvas {
         return Err("registration thumbnails must share the same canvas".to_owned());
     }
@@ -234,56 +346,52 @@ pub async fn estimate_pair_async(
         return Err("max scale step must be finite and between zero and one".to_owned());
     }
     let extent = reference.extent;
-    if extent.width.min(extent.height) < MIN_SIDE {
-        return Ok(Estimate::UNCERTAIN);
+    if extent.width.min(extent.height) < MIN_SIDE
+        || !has_detail(&reference.pixels)
+        || !has_detail(&source.pixels)
+    {
+        return Ok(PairFit::rejected(AlignmentIssue::LowDetail));
     }
     let pair = Pair::new(device, &reference.pixels, &source.pixels, extent);
     let stride = if max_precision { 1 } else { 2 };
     let baseline = one(&pair.correlation(&[Affine::IDENTITY], stride).await?)?;
-    if baseline >= 0.9998 {
-        return Ok(Estimate {
-            stationary: true,
-            ..Estimate::UNCERTAIN
-        });
+    if baseline >= 0.9998 && reference.pixels == source.pixels {
+        return Ok(PairFit::UNCHANGED);
     }
     let coordinates = Coordinates::new(extent);
     let (translation, ambiguous_peak) = seed(&pair, coordinates).await?;
     if ambiguous_peak {
-        return Ok(Estimate::UNCERTAIN);
+        return Ok(PairFit::rejected(AlignmentIssue::Ambiguous));
     }
     let search = Refiner {
         pair: &pair,
         coordinates,
         model,
         stride,
+        scale_limit: (model == Model::Breathing).then_some(max_scale_step * coordinates.span),
     };
     let (parameters, score) = search.run(translation, baseline, max_precision).await?;
     let improvement = score - baseline;
-    let removed = improvement / (1.0 - baseline);
-    if score < MIN_CORRELATION
-        || improvement < MIN_CORRELATION_ADVANTAGE
-        || removed < MIN_ERROR_REDUCTION
+    let removed = improvement / (1.0 - baseline).max(MIN_MEASURABLE_GAIN);
+    if score < MIN_CORRELATION || improvement < MIN_MEASURABLE_GAIN || removed < MIN_ERROR_REDUCTION
     {
-        return Ok(Estimate::UNCERTAIN);
+        return Ok(if baseline >= 0.9998 {
+            PairFit::UNCHANGED
+        } else {
+            PairFit::rejected(AlignmentIssue::WeakMatch)
+        });
     }
-    let map = coordinates.convert(model, parameters)?;
-    if !is_plausible(map, coordinates.span) {
-        return Ok(Estimate::UNCERTAIN);
+    let chosen = coordinates.convert(model, parameters)?;
+    if !is_plausible(chosen, coordinates.span) {
+        return Ok(PairFit::rejected(AlignmentIssue::MotionLimit));
     }
-    let Parameters([dx, dy, gain, next, fifth, sixth]) = parameters;
-    let chosen = if model == Model::Breathing {
-        let limit = max_scale_step * coordinates.span;
-        coordinates.convert(
-            model,
-            Parameters([dx, dy, gain.clamp(-limit, limit), next, fifth, sixth]),
-        )?
-    } else {
-        map
-    };
+    let Parameters([dx, dy, ..]) = parameters;
     if dx.abs().max(dy.abs()) >= f32::from(stride) {
         let repeated = one(&pair.reference_correlation(&[chosen], stride).await?)?;
-        if score <= repeated + MIN_CORRELATION_ADVANTAGE {
-            return Ok(Estimate::UNCERTAIN);
+        let advantage = ((1.0 - repeated) * MIN_ERROR_REDUCTION)
+            .clamp(MIN_MEASURABLE_GAIN, MAX_REPEAT_ADVANTAGE);
+        if score <= repeated + advantage {
+            return Ok(PairFit::rejected(AlignmentIssue::Ambiguous));
         }
     }
     let full = [
@@ -293,11 +401,25 @@ pub async fn estimate_pair_async(
     let small = [usize::from(extent.width), usize::from(extent.height)];
     let down = Affine::IDENTITY.rescale_source(full, small)?;
     let up = Affine::IDENTITY.rescale_source(small, full)?;
-    Ok(Estimate {
-        transform: up.compose(chosen)?.compose(down)?,
-        confidence: score * removed,
-        stationary: false,
+    Ok(PairFit {
+        estimate: Estimate {
+            transform: up.compose(chosen)?.compose(down)?,
+            confidence: score * removed,
+            stationary: false,
+        },
+        issue: None,
     })
+}
+
+/// Reject a range too narrow to reach the correlation variance floor.
+fn has_detail(pixels: &[f32]) -> bool {
+    let (min, max) = pixels
+        .iter()
+        .copied()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), sample| {
+            (lo.min(sample), hi.max(sample))
+        });
+    max - min > 0.000_632
 }
 
 /// Estimate on a photographer-selected rectangle, then lift it to the full canvas.
@@ -307,7 +429,7 @@ pub async fn estimate_pair_async(
     clippy::redundant_pub_crate,
     reason = "The shared job uses regional alignment without exposing it as a public API"
 )]
-pub(crate) async fn estimate_region(
+pub(crate) async fn fit_region(
     device: &cubecl::Device,
     reference: &Thumbnail,
     source: &Thumbnail,
@@ -315,7 +437,7 @@ pub(crate) async fn estimate_region(
     max_scale_step: f32,
     max_precision: bool,
     region: [u8; 4],
-) -> Result<Estimate, String> {
+) -> Result<PairFit, String> {
     let [left, top, right, bottom] = region;
     let width = usize::from(reference.extent.width);
     let height = usize::from(reference.extent.height);
@@ -325,7 +447,7 @@ pub(crate) async fn estimate_region(
     let w = edge(right, width).saturating_sub(x);
     let h = edge(bottom, height).saturating_sub(y);
     if w < usize::from(MIN_SIDE) || h < usize::from(MIN_SIDE) {
-        return Err("The alignment region is too small on the registration preview.".into());
+        return Ok(PairFit::rejected(AlignmentIssue::RegionTooSmall));
     }
     let extent = Extent::new(w, h)?;
     let crop = |image: &Thumbnail| -> Result<Thumbnail, String> {
@@ -342,7 +464,7 @@ pub(crate) async fn estimate_region(
             pixels,
         })
     };
-    let mut estimate = estimate_pair_async(
+    let mut fit = fit_pair(
         device,
         &crop(reference)?,
         &crop(source)?,
@@ -351,7 +473,7 @@ pub(crate) async fn estimate_region(
         max_precision,
     )
     .await?;
-    if estimate.transform != Affine::IDENTITY {
+    if fit.estimate.transform != Affine::IDENTITY {
         let x = f32::from(u16::try_from(x).map_err(|error| error.to_string())?);
         let y = f32::from(u16::try_from(y).map_err(|error| error.to_string())?);
         let to_proxy = Affine::IDENTITY.rescale_source(
@@ -362,12 +484,12 @@ pub(crate) async fn estimate_region(
             [width, height],
         )?;
         let origin = Affine::from_matrix([[1.0, 0.0, -x], [0.0, 1.0, -y]])?.compose(to_proxy)?;
-        estimate.transform = origin
+        fit.estimate.transform = origin
             .inverse()?
-            .compose(estimate.transform)?
+            .compose(fit.estimate.transform)?
             .compose(origin)?;
     }
-    Ok(estimate)
+    Ok(fit)
 }
 
 /// Parameters express center displacement and edge movement in pixels.
@@ -476,9 +598,26 @@ struct Refiner<'a> {
     model: Model,
     /// Pixel sampling rate used for subpixel refinement.
     stride: u16,
+    /// Maximum edge displacement caused by breathing scale.
+    scale_limit: Option<f32>,
 }
 
 impl Refiner<'_> {
+    /// Constrain scale before evaluating the map and before retaining the candidate.
+    fn bounded(&self, parameters: Parameters) -> Parameters {
+        let Parameters([dx, dy, scale, rotation, shear, vertical]) = parameters;
+        self.scale_limit.map_or(parameters, |limit| {
+            Parameters([
+                dx,
+                dy,
+                scale.clamp(-limit, limit),
+                rotation,
+                shear,
+                vertical,
+            ])
+        })
+    }
+
     /// Map and evaluate a batch of refinement candidates.
     ///
     /// # Errors
@@ -543,7 +682,7 @@ impl Refiner<'_> {
                     .get_mut(axis)
                     .ok_or("registration model parameter is missing")?;
                 *value = direction.mul_add(step, *value);
-                probes.push(trial);
+                probes.push(self.bounded(trial));
             }
         }
         let neighbors = self.scores(&probes).await?;
@@ -569,7 +708,7 @@ impl Refiner<'_> {
             *full = step.mul_add(displacement, *full);
             *damped = (0.5 * step).mul_add(displacement, *damped);
         }
-        let refinement = [combined, half];
+        let refinement = [self.bounded(combined), self.bounded(half)];
         let refined_scores = self.scores(&refinement).await?;
         Ok(probes
             .into_iter()
