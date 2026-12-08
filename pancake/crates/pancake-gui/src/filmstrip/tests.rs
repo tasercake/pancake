@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
-use super::{Mailbox, view_band};
+use pancake_ui::thumbnail_band as view_band;
+
+use super::Mailbox;
 
 /// Long stacks keep only an active band, and an empty strip has no request.
 /// # Errors

@@ -10,7 +10,7 @@ use js_sys::Function;
 use pancake::config::order_sources;
 use pancake::job::SourcePixel;
 use pancake::registration::Affine;
-use pancake_ui::{Accent, confirmation, neighboring_sources, thumbnail_band};
+use pancake_ui::{Accent, confirmation, neighboring_sources};
 use serde::Deserialize;
 use serde_json::json;
 use slint::{ComponentHandle as _, Image, Model as _, ModelRc, SharedString, VecModel};
@@ -222,8 +222,8 @@ pub(super) struct Session {
     sources: Vec<Source>,
     /// Indexed thumbnail placeholders and decoded samples.
     thumbnails: Rc<VecModel<Value>>,
-    /// Current decode band, bounded by the common filmstrip rule.
-    band: Range<usize>,
+    /// Current viewport and the prewarmed band following the stack.
+    bands: [Range<usize>; 2],
     /// Source membership and modifier gestures shared with desktop.
     selection: Selection,
     /// Independent selected and hovered viewer requests.
@@ -287,9 +287,7 @@ impl Session {
             text(w, "prompt", "")
         }),
         ("export-before-transition", Self::export_before_transition),
-        ("thumbnail-range", |s, _, args| {
-            s.thumbnails(ordinal(args.first())?, ordinal(args.get(1))?)
-        }),
+        ("thumbnail-range", |s, w, _| s.thumbnails(w)),
         ("resize-preview", Self::resize),
         ("retouch-toggle", retouch::toggle),
         ("retouch-input", retouch::input),
@@ -367,7 +365,7 @@ impl Session {
             host,
             sources: Vec::new(),
             thumbnails,
-            band: 0..0,
+            bands: [0..0, 0..0],
             selection: Selection::new(window)?,
             previews: Previews::default(),
             inspect_latest: None,
@@ -574,13 +572,11 @@ impl Session {
         text(window, "error-message", "")
     }
 
-    /// Update a filmstrip cell only if it remains in the currently decoded band.
+    /// Update a filmstrip cell only if it remains in one of the requested bands.
     /// # Errors
     /// Returns invalid thumbnail pixels or an unsupported source ordinal.
     fn receive_thumbnail(&self, id: u32, raster: Option<(&[u8], Sample)>) -> UiResult {
-        if let Some(index) = self
-            .band
-            .clone()
+        if let Some(index) = view::thumbnail_rows(&self.bands)
             .find(|&row| self.sources.get(row).is_some_and(|source| source.id == id))
         {
             let ordinal = i32::try_from(index)?;
@@ -677,9 +673,7 @@ impl Session {
         mut sources: Vec<Source>,
     ) -> UiResult {
         order_sources(&mut sources, |source| &source.path);
-        let dropped: Vec<_> = self
-            .band
-            .clone()
+        let dropped: Vec<_> = view::thumbnail_rows(&self.bands)
             .filter_map(|row| self.sources.get(row).map(|file| file.id))
             .collect();
         send(
@@ -688,7 +682,7 @@ impl Session {
         )?;
         self.previews.clear();
         self.sources = sources;
-        self.band = 0..0;
+        self.bands = [0..0, 0..0];
         window.set_property("selected-source", (-1_i32).into())?;
         self.clear_hover(window)?;
         self.thumbnails
@@ -704,11 +698,12 @@ impl Session {
         )?;
         self.release_files()?;
         if self.sources.is_empty() {
-            view::clear_image(window)
+            view::clear_image(window)?;
         } else {
             self.select_source(window, 0, false, false)?;
-            self.thumbnails(0, 0)
+            let _revealed = window.invoke("reveal-selected-source", &[])?;
         }
+        self.thumbnails(window)
     }
 
     /// Keep file handles needed by the session's catalog or immutable retained results.
@@ -744,16 +739,18 @@ impl Session {
         self.install_sources(window, retained)
     }
 
-    /// Request only the common bounded filmstrip band.
+    /// Request both bounded bands, retaining thumbnails useful to either.
     /// # Errors
     /// Returns a Slint binding or browser operation error.
-    fn thumbnails(&mut self, first: usize, visible: usize) -> UiResult {
-        let next = thumbnail_band(first, self.sources.len(), visible);
-        if next == self.band {
+    fn thumbnails(&mut self, window: &ComponentInstance) -> UiResult {
+        let next = view::thumbnail_bands(window, self.sources.len())?;
+        if next == self.bands {
             return Ok(());
         }
         let mut dropped = Vec::new();
-        for row in self.band.clone().filter(|row| !next.contains(row)) {
+        for row in view::thumbnail_rows(&self.bands)
+            .filter(|row| !next.iter().any(|band| band.contains(row)))
+        {
             if let Some(file) = self.sources.get(row) {
                 dropped.push(file.id);
                 self.thumbnails.set_row_data(row, empty_photo());
@@ -765,7 +762,9 @@ impl Session {
                 &json!({ "type": "drop-thumbnails", "ids": dropped }),
             )?;
         }
-        for row in next.clone().filter(|row| !self.band.contains(row)) {
+        for row in view::thumbnail_rows(&next)
+            .filter(|row| !self.bands.iter().any(|band| band.contains(row)))
+        {
             if let Some(source) = self.sources.get(row) {
                 send(
                     &self.host,
@@ -773,7 +772,7 @@ impl Session {
                 )?;
             }
         }
-        self.band = next;
+        self.bands = next;
         Ok(())
     }
 
@@ -1076,7 +1075,11 @@ impl Session {
     /// Returns a Slint binding or browser operation error.
     fn restore(&mut self, window: &ComponentInstance, previous: PreviousView) -> UiResult {
         match previous {
-            PreviousView::Source(index) => self.select_source(window, index, false, false),
+            PreviousView::Source(index) => {
+                self.select_source(window, index, false, false)?;
+                let _revealed = window.invoke("reveal-selected-source", &[])?;
+                Ok(())
+            }
             PreviousView::Result(index) => self.jobs.show_result(window, &self.host, index),
             PreviousView::Empty => view::clear_image(window),
         }

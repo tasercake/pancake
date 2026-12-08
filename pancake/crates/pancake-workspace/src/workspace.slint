@@ -762,7 +762,6 @@ component SourceStrip inherits Rectangle {
     in property <[bool]> selected-frames;
     in property <int> working-index: -1;
     in property <bool> follow-working;
-    in property <bool> reveal-request;
     in property <bool> list-open;
     private property <length> tile-width: SharedUi.filmstrip-tile-width * 1px;
     private property <length> half-gap: SharedUi.filmstrip-half-gap * 1px;
@@ -782,23 +781,16 @@ component SourceStrip inherits Rectangle {
     callback frame-menu(int);
     callback move-selection(int, bool, bool);
     callback toggle-list();
-    callback range-changed(int, int);
 
     background: Desk.film;
-    height: 124px;
+    height: root.visible ? 124px : 0px;
     forward-focus: strip-keys;
     accessible-id: "frames";
     accessible-role: groupbox;
     accessible-label: "Source frames";
 
-    changed first-visible => { root.range-changed(root.first-visible, root.visible-count); }
-    changed visible-count => {
-        if root.follow-working { root.reveal-working(); }
-        else { root.reveal(root.selected-index); }
-        root.range-changed(root.first-visible, root.visible-count);
-    }
+    changed visible-count => { root.reveal-working(); }
     changed selected-index => { root.reveal(root.selected-index); }
-    changed reveal-request => { root.reveal(root.selected-index); }
     changed working-index => { root.reveal-working(); }
     changed follow-working => { root.reveal-working(); }
     changed working-thumbnails-ready => { root.reveal-working(); }
@@ -814,7 +806,7 @@ component SourceStrip inherits Rectangle {
     }
 
     public function reveal(index: int) {
-        if index >= 0 && strip.visible-width >= root.stride {
+        if index >= 0 && index < root.frames.length && strip.visible-width >= root.stride {
             let start = index * root.stride;
             let end = start + root.stride;
             if start < -strip.content-x {
@@ -871,6 +863,7 @@ component SourceStrip inherits Rectangle {
         Rectangle { width: 1px; background: Desk.divider; }
         strip-keys := FocusScope {
             horizontal-stretch: 1;
+            enabled: root.visible;
             key-pressed(event) => {
                 if event.text == Key.LeftArrow || event.text == Key.RightArrow {
                     root.move-selection(event.text == Key.LeftArrow ? -1 : 1,
@@ -2071,10 +2064,15 @@ export component Workspace inherits Window {
 
     callback save-preferences(string, string);
     callback save-accent(string);
-    callback thumbnail-range(int, int);
-    private property <bool> reveal-source-request;
+    out property <{ first: int, count: int, working: int }> thumbnail-viewport: {
+        first: source-strip.first-visible,
+        count: source-strip.visible-count,
+        working: root.working-frame,
+    };
+    callback thumbnail-range();
+    changed thumbnail-viewport => { root.thumbnail-range(); }
     callback reveal-selected-source();
-    reveal-selected-source => { root.reveal-source-request = !root.reveal-source-request; }
+    reveal-selected-source => { source-strip.reveal(root.selected-source); }
     callback resize-preview();
     callback select-source(int, bool, bool);
     callback hover-source(int);
@@ -2220,6 +2218,7 @@ export component Workspace inherits Window {
     property <[string]> methods: SharedUi.method-labels;
     property <[string]> method-ids: SharedUi.method-ids;
     in-out property <string> page: "workspace";
+    private property <bool> show-source-strip: root.page == "workspace" && !root.retouch-active;
     in property <[ShortcutHelp]> workspace-shortcut-help;
     in property <[ShortcutHelp]> viewer-shortcut-help;
     out property <bool> workspace-shortcuts-active: root.page == "workspace" && root.prompt == ""
@@ -2385,8 +2384,8 @@ export component Workspace inherits Window {
         }
     }
 
-    changed page => {
-        if root.page != "workspace" && root.hovered-source >= 0 {
+    changed show-source-strip => {
+        if !root.show-source-strip && root.hovered-source >= 0 {
             hover-restore.running = false;
             root.hover-source(-1);
         }
@@ -3293,22 +3292,22 @@ export component Workspace inherits Window {
                     }
                 }
             }
-            if !root.retouch-active: SourceStrip {
-                frames: root.frames;
-                thumbnails: root.thumbnails;
-                selected-index: root.selected-source;
-                selected-frames: root.selected-frames;
-                working-index: root.working-frame;
-                follow-working: root.live-mode == "follow";
-                reveal-request: root.reveal-source-request;
-                list-open: root.sidebar-visible;
-                select-frame(index, shift, toggle) => { root.select-source(index, shift, toggle); }
-                preview-frame(index, inside) => { root.preview-frame(index, inside); }
-                frame-menu(index) => { root.source-menu(index); }
-                move-selection(step, shift, toggle) => { root.change-source(step, shift, toggle); }
-                toggle-list => { root.sidebar-visible = !root.sidebar-visible; }
-                range-changed(first, count) => { root.thumbnail-range(first, count); }
-            }
+        }
+        // Keep the scroll position when Retouch or another page hides the rail.
+        source-strip := SourceStrip {
+            visible: root.show-source-strip;
+            frames: root.frames;
+            thumbnails: root.thumbnails;
+            selected-index: root.selected-source;
+            selected-frames: root.selected-frames;
+            working-index: root.working-frame;
+            follow-working: root.live-mode == "follow";
+            list-open: root.sidebar-visible;
+            select-frame(index, shift, toggle) => { root.select-source(index, shift, toggle); }
+            preview-frame(index, inside) => { root.preview-frame(index, inside); }
+            frame-menu(index) => { root.source-menu(index); }
+            move-selection(step, shift, toggle) => { root.change-source(step, shift, toggle); }
+            toggle-list => { root.sidebar-visible = !root.sidebar-visible; }
         }
         if root.page == "export": VerticalLayout {
             padding: 20px;
