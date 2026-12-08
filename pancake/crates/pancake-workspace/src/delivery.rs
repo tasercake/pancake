@@ -5,23 +5,30 @@ use std::path::Path;
 use pancake::config::BitDepth;
 use pancake::image_io::ExportFormat;
 use pancake::result_export::Artifact;
+use pancake::retouch::delivery::Artifact as RetouchArtifact;
 use slint::SharedString;
 use slint_interpreter::{ComponentInstance, Value};
 
 use crate::contract;
 use crate::presentation::{UiResult, ordinal, value};
 
+mod catalog;
+pub(crate) use catalog::connect;
+
 /// Leave room for the field's fixed suffix and filesystem collision suffixes.
 const MAX_STEM_BYTES: usize = 220;
 
 /// One validated file choice captured from the shared export sheet.
 #[derive(Clone, Debug)]
-pub struct Draft {
-    /// The typed output to encode from the retained result.
-    pub artifact: Artifact,
+pub struct Draft<Output = Artifact> {
+    /// The typed output to encode from the result or revision captured by the host.
+    pub artifact: Output,
     /// Portable filename, including the canonical encoder suffix.
     pub file_name: String,
 }
+
+/// One validated delivery choice from the Retouch or project sheet.
+pub type RetouchDraft = Draft<RetouchArtifact>;
 
 /// Validate the artifact, applicable format options, and editable filename.
 /// # Errors
@@ -30,26 +37,86 @@ pub fn request(window: &ComponentInstance, args: &[Value]) -> UiResult<Draft> {
     let [kind, format, depth, quality, stem] = args else {
         return Err("Export options are incomplete.".into());
     };
-    let kind = ordinal(Some(kind))?;
-    let has_depth = value::<bool>(window, "delivery-has-depth")?;
-    let artifact = match kind {
-        0 => photo_artifact(format, depth, quality)?,
-        1 if has_depth => Artifact::Depth,
-        2 if has_depth => Artifact::Wiggle {
+    let artifact = match output_kind(window, kind, &["result"])? {
+        0 => {
+            let (format, depth, quality) = photo_options(format, depth, quality)?;
+            Artifact::Image {
+                format,
+                depth,
+                quality,
+            }
+        }
+        1 => Artifact::Depth,
+        2 => Artifact::Wiggle {
             magnitude: value::<f32>(window, "delivery-magnitude")? / 100.0,
             speed: value(window, "delivery-speed")?,
             pivot: value::<f32>(window, "delivery-pivot")? / 100.0,
         },
+        3 => Artifact::SourceAttribution,
         _ => return Err("This result does not support the selected output.".into()),
     };
-    let stem = SharedString::try_from(stem.clone()).map_err(|_| "Invalid filename.")?;
-    build_draft(artifact, &stem)
+    build_draft(artifact, &edited_stem(stem)?)
+}
+
+/// Capture one file requested from the active Retouch revision or editable project.
+/// # Errors
+/// Returns an unavailable artifact, an invalid encoder option, or an unusable filename.
+pub fn request_retouch(window: &ComponentInstance, args: &[Value]) -> UiResult<RetouchDraft> {
+    let [kind, format, depth, quality, stem] = args else {
+        return Err("Export options are incomplete.".into());
+    };
+    let artifact = match output_kind(window, kind, &["retouch", "project"])? {
+        0 => {
+            let (format, depth, quality) = photo_options(format, depth, quality)?;
+            RetouchArtifact::Image {
+                format,
+                depth,
+                quality,
+            }
+        }
+        4 => RetouchArtifact::LayeredTiff,
+        5 => RetouchArtifact::PatchBundle,
+        6 => RetouchArtifact::SelectionMask,
+        7 => RetouchArtifact::Project { portable: false },
+        8 => RetouchArtifact::Project { portable: true },
+        _ => return Err("This Retouch revision does not support the selected output.".into()),
+    };
+    build_retouch_draft(artifact, &edited_stem(stem)?)
+}
+
+/// Apply the catalog's eligibility to a request before looking up its encoder.
+/// # Errors
+/// Rejects a selection outside the host's active export scope or available artifacts.
+fn output_kind(window: &ComponentInstance, kind: &Value, scopes: &[&str]) -> UiResult<usize> {
+    let kind = ordinal(Some(kind))?;
+    let scope = value::<SharedString>(window, "delivery-scope")?;
+    let available = catalog::Availability {
+        scope: &scope,
+        depth: value(window, "delivery-has-depth")?,
+        attribution: value(window, "delivery-has-attribution")?,
+        selection: value(window, "delivery-has-selection")?,
+    };
+    if !scopes.contains(&available.scope) || !available.includes(kind) {
+        return Err("This output is unavailable for the selected result or revision.".into());
+    }
+    Ok(kind)
+}
+
+/// Read the filename from the shared form's commit callback.
+/// # Errors
+/// Reports a non-text filename.
+fn edited_stem(stem: &Value) -> UiResult<SharedString> {
+    SharedString::try_from(stem.clone()).map_err(|_| "Invalid filename.".into())
 }
 
 /// Resolve the encoder and capture only the options that apply to it.
 /// # Errors
 /// Returns an unknown format, depth or quality.
-fn photo_artifact(format: &Value, depth: &Value, quality: &Value) -> UiResult<Artifact> {
+fn photo_options(
+    format: &Value,
+    depth: &Value,
+    quality: &Value,
+) -> UiResult<(ExportFormat, BitDepth, u8)> {
     let format = contract::load()?
         .formats
         .get(ordinal(Some(format))?)
@@ -73,17 +140,37 @@ fn photo_artifact(format: &Value, depth: &Value, quality: &Value) -> UiResult<Ar
     } else {
         95
     };
-    Ok(Artifact::Image {
-        format,
-        depth,
-        quality,
+    Ok((format, depth, quality))
+}
+
+/// Validate the stack export and capture its final filename.
+/// # Errors
+/// Reports invalid encoder options or a filename that cannot hold this artifact.
+fn build_draft(artifact: Artifact, stem: &str) -> UiResult<Draft> {
+    let file_name = file_name(stem, artifact.suffix())?;
+    artifact.validate_path(Path::new(&file_name))?;
+    Ok(Draft {
+        artifact,
+        file_name,
     })
 }
 
-/// Complete the displayed stem with the exact encoder suffix.
+/// Validate the Retouch delivery and capture its final filename.
 /// # Errors
-/// Rejects nonportable names and a conflicting encoder extension.
-fn build_draft(artifact: Artifact, stem: &str) -> UiResult<Draft> {
+/// Reports invalid encoder options or a filename that cannot hold this artifact.
+fn build_retouch_draft(artifact: RetouchArtifact, stem: &str) -> UiResult<RetouchDraft> {
+    let file_name = file_name(stem, artifact.suffix())?;
+    artifact.validate_path(Path::new(&file_name))?;
+    Ok(Draft {
+        artifact,
+        file_name,
+    })
+}
+
+/// Complete the displayed stem with the exact encoder suffix unless an explicit type was entered.
+/// # Errors
+/// Rejects nonportable names.
+fn file_name(stem: &str, suffix: &str) -> UiResult<String> {
     if stem.is_empty()
         || stem.trim() != stem
         || stem.starts_with('.')
@@ -105,18 +192,15 @@ fn build_draft(artifact: Artifact, stem: &str) -> UiResult<Draft> {
     }
     let path = Path::new(stem);
     let explicit_suffix = ExportFormat::from_path(path).is_ok()
-        || path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("apng"));
-    let file_name = if explicit_suffix {
+        || path.extension().is_some_and(|extension| {
+            ["apng", "tar", "pancake"]
+                .iter()
+                .any(|suffix| extension.eq_ignore_ascii_case(suffix))
+        });
+    Ok(if explicit_suffix {
         stem.to_owned()
     } else {
-        format!("{stem}.{}", artifact.suffix())
-    };
-    artifact.validate_path(Path::new(&file_name))?;
-    Ok(Draft {
-        artifact,
-        file_name,
+        format!("{stem}.{suffix}")
     })
 }
 
@@ -190,9 +274,12 @@ mod tests {
     use pancake::config::BitDepth;
     use pancake::image_io::ExportFormat;
     use pancake::result_export::Artifact;
+    use pancake::retouch::delivery::Artifact as RetouchArtifact;
     use slint_interpreter::Value;
 
-    use super::{UiResult, build_draft, photo_artifact, result_label, suggest_stem};
+    use super::{
+        UiResult, build_draft, build_retouch_draft, photo_options, result_label, suggest_stem,
+    };
 
     /// A second stack from the same source still has a separate result identity.
     /// # Errors
@@ -205,6 +292,33 @@ mod tests {
             || suggest_stem(source, "Parfait", 1) != "My-specimen-007-parfait-02"
         {
             return Err("A repeated result lost its distinct capture and run label.".into());
+        }
+        Ok(())
+    }
+
+    /// Workfiles and diagnostic archives honor their own extensions and photo aliases.
+    /// # Errors
+    /// Returns a repaired mismatch or changed explicit file spelling.
+    #[test]
+    fn retouch_names_preserve_the_requested_archive_or_workfile_type() -> UiResult {
+        for (artifact, stem, expected) in [
+            (RetouchArtifact::LayeredTiff, "edit.TIFF", "edit.TIFF"),
+            (RetouchArtifact::PatchBundle, "edit", "edit.tar"),
+            (RetouchArtifact::SelectionMask, "edit", "edit.png"),
+            (
+                RetouchArtifact::Project { portable: true },
+                "work.PANCAKE",
+                "work.PANCAKE",
+            ),
+        ] {
+            if build_retouch_draft(artifact, stem)?.file_name != expected {
+                return Err(format!("Expected {expected} for {artifact:?}.").into());
+            }
+        }
+        if build_retouch_draft(RetouchArtifact::PatchBundle, "edit.png").is_ok()
+            || build_retouch_draft(RetouchArtifact::Project { portable: false }, "edit.tar").is_ok()
+        {
+            return Err("Accepted a Retouch artifact under a different output type.".into());
         }
         Ok(())
     }
@@ -228,6 +342,8 @@ mod tests {
             "CON",
             "LPT9.notes",
             "subject.jpg",
+            "subject.tar",
+            "subject.pancake",
         ] {
             if build_draft(image, stem).is_ok() {
                 return Err(format!("Accepted an invalid filename stem {stem:?}.").into());
@@ -285,22 +401,16 @@ mod tests {
             Ok(i32::try_from(index)?.into())
         };
         let jpeg = ordinal("jpg")?;
-        if photo_artifact(&jpeg, &1_i32.into(), &101_i32.into()).is_ok() {
+        if photo_options(&jpeg, &1_i32.into(), &101_i32.into()).is_ok() {
             return Err("Accepted JPEG quality above 100.".into());
         }
-        let image = photo_artifact(&jpeg, &1_i32.into(), &84_i32.into())?;
-        if !matches!(
-            image,
-            Artifact::Image {
-                format: ExportFormat::Jpeg,
-                depth: BitDepth::Eight,
-                quality: 84
-            }
-        ) {
+        if photo_options(&jpeg, &1_i32.into(), &84_i32.into())?
+            != (ExportFormat::Jpeg, BitDepth::Eight, 84)
+        {
             return Err("JPEG inherited a previously selected integer depth.".into());
         }
         let tiff = ordinal("tiff")?;
-        if photo_artifact(&tiff, &2_i32.into(), &95_i32.into()).is_ok() {
+        if photo_options(&tiff, &2_i32.into(), &95_i32.into()).is_ok() {
             return Err("Accepted an unknown TIFF depth option.".into());
         }
         Ok(())

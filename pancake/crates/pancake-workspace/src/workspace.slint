@@ -286,6 +286,7 @@ component DeskChoice inherits Rectangle {
     out property <string> current-value: root.model[root.current-index];
     private property <bool> menu-focused;
     callback selected(string);
+    callback choose-index(int) -> bool;
 
     height: 32px;
     min-width: 100px;
@@ -304,7 +305,7 @@ component DeskChoice inherits Rectangle {
 
     function choose(index: int) {
         if index >= 0 && index < root.model.length {
-            root.current-index = index;
+            if !root.choose-index(index) { root.current-index = index; }
             root.selected(root.model[index]);
         }
     }
@@ -525,6 +526,22 @@ export global WorkspacePolicy {
     pure callback covers-raster(int, int, int, int, int, int) -> bool;
     pure callback fit(float, float, float, float, float, float) -> float;
     pure callback source-step(int, int, int) -> int;
+}
+
+struct DeliveryOutputs {
+    labels: [string],
+    ids: [string],
+    kinds: [int],
+    selected: int,
+    stem-affix: string,
+    suffix: string,
+    format: string,
+    precision: string,
+    caption: string,
+}
+
+export global DeliveryPolicy {
+    pure callback outputs(string, bool, bool, bool, int) -> DeliveryOutputs;
 }
 
 struct ShortcutHelp {
@@ -1475,7 +1492,7 @@ component RetouchInspector inherits Rectangle {
                 HorizontalLayout {
                     spacing: 6px;
                     ViewCommand { text: "Import mask"; clicked => { root.file("import-mask"); } }
-                    ViewCommand { text: "Export mask"; clicked => { root.file("export-mask"); } }
+                    ViewCommand { text: "Export mask"; accessible-id: "retouch.mask.export"; clicked => { root.file("export-mask"); } }
                 }
                 for tone in [
                     { title: "Exposure", id: "exposure", limit: 400 },
@@ -1595,6 +1612,7 @@ export component Workspace inherits Window {
     in property <string> prompt;
     in property <bool> prompt-has-unsaved;
     in property <int> prompt-unsaved-count;
+    in property <bool> prompt-dirty-retouch;
     in property <bool> sponsor-available;
     in property <bool> sponsor-open;
     in-out property <bool> sponsor-opt-out;
@@ -1724,15 +1742,17 @@ export component Workspace inherits Window {
 
     // The host retains the exact result and publishes changes to this sheet.
     in-out property <bool> delivery-enabled;
+    in property <bool> delivery-retouch-enabled;
+    in property <string> delivery-scope: "result";
     in-out property <bool> delivery-visible;
     in-out property <string> delivery-name;
     in-out property <int> delivery-kind;
     in-out property <int> delivery-format: SharedUi.default-format;
     in-out property <int> delivery-depth: SharedUi.default-depth;
     in-out property <int> delivery-quality: 95;
-    in-out property <float> delivery-magnitude;
-    in-out property <float> delivery-speed;
-    in-out property <float> delivery-pivot;
+    in-out property <float> delivery-magnitude: SharedUi.wiggle-magnitude;
+    in-out property <float> delivery-speed: SharedUi.wiggle-speed;
+    in-out property <float> delivery-pivot: SharedUi.wiggle-pivot;
     in property <string> delivery-title;
     in property <string> delivery-summary;
     in property <string> delivery-destination;
@@ -1740,6 +1760,8 @@ export component Workspace inherits Window {
     in property <string> delivery-error;
     in property <string> delivery-queue-label;
     in property <bool> delivery-has-depth;
+    in property <bool> delivery-has-attribution;
+    in property <bool> delivery-has-selection;
     in property <bool> delivery-has-profile;
     in property <bool> delivery-busy;
     in property <bool> delivery-revealable;
@@ -1748,6 +1770,7 @@ export component Workspace inherits Window {
     in property <bool> delivery-can-choose-folder;
     in property <[string]> delivery-receipts;
     callback delivery-open(int);
+    callback delivery-open-retouch(int);
     callback delivery-save(int, int, int, int, string);
     callback delivery-dismiss();
     callback delivery-collision(bool);
@@ -1757,27 +1780,32 @@ export component Workspace inherits Window {
 
     private property <bool> delivery-available: root.results.length > 0
         && !root.delivery-visible && !root.host-busy && root.prompt == "";
+    private property <bool> retouch-delivery-available: root.retouch-ready && !root.retouch-busy
+        && !root.delivery-visible && !root.host-busy && root.prompt == "";
     private property <bool> delivery-editable: !root.delivery-busy && !root.delivery-conflict
         && !root.delivery-can-acknowledge;
-    private property <string> delivery-photo-stem;
+    private property <DeliveryOutputs> delivery-output: DeliveryPolicy.outputs(root.delivery-scope,
+        root.delivery-has-depth, root.delivery-has-attribution, root.delivery-has-selection, root.delivery-kind);
+    private property <string> delivery-base-stem;
     private property <string> delivery-suggested-stem;
     private property <string> delivery-edited-name: root.delivery-name.to-lowercase();
     private property <bool> delivery-explicit-suffix: root.delivery-edited-name.ends-with(".png")
         || root.delivery-edited-name.ends-with(".tif") || root.delivery-edited-name.ends-with(".tiff")
         || root.delivery-edited-name.ends-with(".jpg") || root.delivery-edited-name.ends-with(".jpeg")
-        || root.delivery-edited-name.ends-with(".exr") || root.delivery-edited-name.ends-with(".apng");
+        || root.delivery-edited-name.ends-with(".exr") || root.delivery-edited-name.ends-with(".apng")
+        || root.delivery-edited-name.ends-with(".tar") || root.delivery-edited-name.ends-with(".pancake");
     private property <string> delivery-suffix: root.delivery-explicit-suffix ? ""
-        : root.delivery-kind != 0 ? ".png"
+        : root.delivery-kind != 0 ? ".\{root.delivery-output.suffix}"
         : ".\{SharedUi.output-extensions[root.delivery-format]}";
     private property <bool> delivery-integer-depth: root.delivery-kind == 0
         && SharedUi.format-bit-depth[root.delivery-format];
-    private property <string> delivery-precision: root.delivery-kind == 1 ? "16-bit grayscale"
-        : root.delivery-kind == 2 ? "8-bit RGBA"
+    private property <string> delivery-precision: root.delivery-kind != 0 ? root.delivery-output.precision
         : root.delivery-integer-depth ? (root.delivery-depth == 0 ? "8-bit" : "16-bit")
         : SharedUi.output-fixed-precision[root.delivery-format];
     private property <bool> delivery-jpeg: root.delivery-kind == 0
         && SharedUi.output-extensions[root.delivery-format] == "jpg";
     private property <bool> delivery-can-save: root.delivery-editable && root.delivery-name != "";
+    private property <bool> delivery-project: root.delivery-scope == "project";
 
     in property <bool> retouch-active;
     in property <bool> retouch-ready;
@@ -1849,9 +1877,9 @@ export component Workspace inherits Window {
     }
 
     changed delivery-visible => {
-        if root.delivery-enabled && root.delivery-visible {
-            root.delivery-photo-stem = root.delivery-name;
-            root.delivery-suggested-stem = root.delivery-name;
+        if root.delivery-visible && (root.delivery-enabled || root.delivery-retouch-enabled) {
+            root.delivery-base-stem = root.delivery-name;
+            root.suggest-delivery-name();
             root.delivery-magnitude = root.wiggle-magnitude;
             root.delivery-speed = root.wiggle-speed;
             root.delivery-pivot = root.wiggle-pivot;
@@ -1861,10 +1889,13 @@ export component Workspace inherits Window {
 
     changed delivery-kind => {
         if root.delivery-visible && root.delivery-name == root.delivery-suggested-stem {
-            root.delivery-suggested-stem = root.delivery-kind == 1 ? "\{root.delivery-photo-stem}-depth"
-                : root.delivery-kind == 2 ? "\{root.delivery-photo-stem}-wiggle" : root.delivery-photo-stem;
-            root.delivery-name = root.delivery-suggested-stem;
+            root.suggest-delivery-name();
         }
+    }
+
+    function suggest-delivery-name() {
+        root.delivery-suggested-stem = "\{root.delivery-base-stem}\{root.delivery-output.stem-affix}";
+        root.delivery-name = root.delivery-suggested-stem;
     }
 
     function update-theme() {
@@ -1899,9 +1930,20 @@ export component Workspace inherits Window {
     }
 
     public function open-export-options() {
-        if root.retouch-active || !root.delivery-enabled {
+        if root.retouch-active && root.delivery-retouch-enabled {
+            if root.retouch-delivery-available { root.delivery-open-retouch(0); }
+        } else if root.retouch-active || !root.delivery-enabled {
             if root.legacy-export-available { root.page = "export"; }
         } else if root.delivery-available { root.delivery-open(-1); }
+    }
+
+    function open-retouch-file(operation: string) {
+        let kind = operation == "layered" ? 4 : operation == "bundle" ? 5
+            : operation == "export-mask" ? 6 : operation == "save" ? 7
+            : operation == "portable" ? 8 : -1;
+        if root.delivery-retouch-enabled && kind >= 0 {
+            if root.retouch-delivery-available { root.delivery-open-retouch(kind); }
+        } else { root.retouch-file(operation); }
     }
 
     function save-delivery() {
@@ -2054,7 +2096,8 @@ export component Workspace inherits Window {
                         glyph: Glyph.export;
                         accessible-id: "export.start";
                         accessible-description: ShortcutBindings.description("open-export-options");
-                        enabled: root.retouch-active || !root.delivery-enabled
+                        enabled: root.retouch-active && root.delivery-retouch-enabled ? root.retouch-delivery-available
+                            : root.retouch-active || !root.delivery-enabled
                             ? root.legacy-export-available : root.delivery-available;
                         clicked => { root.open-export-options(); }
                     }
@@ -2134,6 +2177,11 @@ export component Workspace inherits Window {
                         color: Desk.secondary;
                         accessible-id: "export.before-transition.count";
                     }
+                    if root.prompt-dirty-retouch: DeskText {
+                        text: "This Retouch project has unsaved edits.";
+                        color: Desk.secondary;
+                        accessible-id: "export.before-transition.retouch";
+                    }
                     HorizontalLayout {
                         alignment: start;
                         spacing: 8px;
@@ -2142,16 +2190,20 @@ export component Workspace inherits Window {
                             accessible-id: "dialog.cancel";
                             clicked => { root.cancel-transition(); }
                         }
-                        if root.prompt-has-unsaved && (!root.running || root.delivery-enabled): ViewCommand {
-                            text: root.delivery-enabled && root.width >= 490px ? "Export and continue" : SharedUi.text-export-before;
+                        if (root.prompt-has-unsaved || root.prompt-dirty-retouch)
+                            && (!root.running || root.delivery-enabled || root.prompt-dirty-retouch): ViewCommand {
+                            text: root.prompt-dirty-retouch ? (root.width >= 490px ? "Save Retouch project…" : "Save project…")
+                                : root.delivery-enabled && root.width >= 490px ? "Export and continue" : SharedUi.text-export-before;
                             primary: true;
                             accessible-id: "export.before-transition";
-                            accessible-label: root.delivery-enabled ? "Export and continue" : self.text;
+                            accessible-label: root.prompt-dirty-retouch ? "Save Retouch project"
+                                : root.delivery-enabled ? "Export and continue" : self.text;
                             clicked => { root.export-before-transition(); }
                         }
                         ViewCommand {
                             text: root.prompt == "replace" ? SharedUi.text-replace : SharedUi.text-discard;
-                            primary: !root.prompt-has-unsaved || (root.running && !root.delivery-enabled);
+                            primary: !root.prompt-dirty-retouch
+                                && (!root.prompt-has-unsaved || (root.running && !root.delivery-enabled));
                             accessible-id: root.prompt == "replace"
                                 ? "dialog.replace"
                                 : root.prompt == "close" ? "dialog.discard_close" : "dialog.discard";
@@ -2493,7 +2545,7 @@ export component Workspace inherits Window {
                         redo: root.retouch-redo;
                         status: root.retouch-status;
                         dispatch(action, data, a, b, c) => { root.retouch-input(action, data, a, b, c); }
-                        file(operation) => { root.retouch-file(operation); }
+                        file(operation) => { root.open-retouch-file(operation); }
                     }
                     if !root.retouch-active: VerticalLayout {
                         ScrollView {
@@ -3056,7 +3108,7 @@ export component Workspace inherits Window {
     delivery-popup := PopupWindow {
         width: min(440px, root.width - 24px);
         // Keep the popup geometry stable while options and feedback change.
-        height: min(464px, root.height - 24px);
+        height: min(488px, root.height - 24px);
         x: root.width - self.width - 12px;
         y: (root.height - self.height) / 2;
         close-policy: no-auto-close;
@@ -3078,7 +3130,8 @@ export component Workspace inherits Window {
                 border-radius: 4px;
                 background: Desk.pane;
                 accessible-role: groupbox;
-                accessible-label: "Export result";
+                accessible-label: root.delivery-project ? "Save Retouch project"
+                    : root.delivery-scope == "retouch" ? "Export Retouch revision" : "Export result";
                 accessible-id: "export.sheet";
 
                 VerticalLayout {
@@ -3086,7 +3139,9 @@ export component Workspace inherits Window {
                     spacing: 10px;
 
                     SectionLabel {
-                        text: root.delivery-title != "" ? root.delivery-title : "Export result";
+                        text: root.delivery-title != "" ? root.delivery-title
+                            : root.delivery-project ? "Save Retouch project"
+                            : root.delivery-scope == "retouch" ? "Export Retouch revision" : "Export result";
                         font-family: Desk.action-face;
                         overflow: elide;
                         accessible-id: "export.result";
@@ -3115,15 +3170,59 @@ export component Workspace inherits Window {
                             }
                             HorizontalLayout {
                                 spacing: 8px;
-                                DeskText { text: "Output"; width: 90px; }
-                                if root.delivery-has-depth: DeskChoice {
-                                    model: ["Fused image", "Relative depth map", "Wiggle animation"];
-                                    current-index <=> root.delivery-kind;
+                                DeskText { text: root.delivery-project ? "Project" : "Output"; width: 90px; }
+                                if root.delivery-output.labels.length > 1: DeskChoice {
+                                    model: root.delivery-output.labels;
+                                    choice-ids: root.delivery-output.ids;
+                                    current-index: root.delivery-output.selected;
                                     enabled: root.delivery-editable;
                                     accessible-id: "export.artifact";
-                                    accessible-label: "Output artifact";
+                                    accessible-label: root.delivery-project ? "Project type" : "Output artifact";
+                                    choose-index(index) => {
+                                        root.delivery-kind = root.delivery-output.kinds[index];
+                                        return true;
+                                    }
                                 }
-                                if !root.delivery-has-depth: DeskText { text: "Fused image"; color: Desk.secondary; }
+                                if root.delivery-output.labels.length <= 1: DeskText {
+                                    text: root.delivery-output.labels[0];
+                                    color: Desk.secondary;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                DeskText { text: "Filename"; width: 90px; }
+                                delivery-stem := DeskInput {
+                                    text <=> root.delivery-name;
+                                    horizontal-stretch: 1;
+                                    enabled: root.delivery-editable;
+                                    accessible-id: "export.name";
+                                    accessible-label: root.delivery-project ? "Project filename" : "Export filename";
+                                    accepted => { root.save-delivery(); }
+                                }
+                                if root.delivery-suffix != "": DeskText {
+                                    text: root.delivery-suffix;
+                                    color: Desk.secondary;
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 2px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    DeskText { text: "Destination"; horizontal-stretch: 1; }
+                                    if root.delivery-can-choose-folder: ViewCommand {
+                                        text: "Choose folder…";
+                                        flat: true;
+                                        enabled: root.delivery-editable;
+                                        accessible-id: "export.folder";
+                                        clicked => { root.delivery-choose-folder(); }
+                                    }
+                                }
+                                DeskText {
+                                    text: root.delivery-destination != "" ? root.delivery-destination : "Choose where to save";
+                                    color: Desk.secondary;
+                                    wrap: char-wrap;
+                                    accessible-id: "export.destination";
+                                }
                             }
                             HorizontalLayout {
                                 spacing: 8px;
@@ -3136,13 +3235,13 @@ export component Workspace inherits Window {
                                     accessible-label: "Export format";
                                 }
                                 if root.delivery-kind != 0: DeskText {
-                                    text: root.delivery-kind == 1 ? "PNG · relative focus depth" : "Animated PNG · one looping turn";
+                                    text: root.delivery-output.format;
                                     color: Desk.secondary;
                                     wrap: word-wrap;
                                     accessible-id: "export.format";
                                 }
                             }
-                            HorizontalLayout {
+                            if root.delivery-precision != "": HorizontalLayout {
                                 spacing: 8px;
                                 DeskText { text: "Precision"; width: 90px; }
                                 if root.delivery-integer-depth: DeskChoice {
@@ -3180,10 +3279,11 @@ export component Workspace inherits Window {
                                 }
                                 DeskText { text: "\{root.delivery-quality}%"; width: 40px; color: Desk.secondary; }
                             }
-                            if root.delivery-kind == 1: DeskText {
-                                text: "White represents the first focus plane.";
+                            if root.delivery-output.caption != "": DeskText {
+                                text: root.delivery-output.caption;
                                 color: Desk.secondary;
                                 wrap: word-wrap;
+                                accessible-id: "export.caption";
                             }
                             if root.delivery-kind == 2: VerticalLayout {
                                 spacing: 4px;
@@ -3214,49 +3314,12 @@ export component Workspace inherits Window {
                                     display: "\{round(root.delivery-pivot)}%";
                                 }
                             }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                DeskText { text: "Filename"; width: 90px; }
-                                delivery-stem := DeskInput {
-                                    text <=> root.delivery-name;
-                                    horizontal-stretch: 1;
-                                    enabled: root.delivery-editable;
-                                    accessible-id: "export.name";
-                                    accessible-label: "Export filename";
-                                    accepted => { root.save-delivery(); }
-                                }
-                                if root.delivery-suffix != "": DeskText {
-                                    text: root.delivery-suffix;
-                                    color: Desk.secondary;
-                                }
-                            }
-                            VerticalLayout {
-                                spacing: 2px;
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    DeskText { text: "Destination"; horizontal-stretch: 1; }
-                                    if root.delivery-can-choose-folder: ViewCommand {
-                                        text: "Choose folder…";
-                                        flat: true;
-                                        enabled: root.delivery-editable;
-                                        accessible-id: "export.folder";
-                                        clicked => { root.delivery-choose-folder(); }
-                                    }
-                                }
-                                DeskText {
-                                    text: root.delivery-destination != "" ? root.delivery-destination : "Choose where to save";
-                                    color: Desk.secondary;
-                                    wrap: char-wrap;
-                                    accessible-id: "export.destination";
-                                }
-                            }
                         }
                     }
 
-                    if root.delivery-status != "" || root.delivery-error != ""
-                        || (root.delivery-revealable && !root.delivery-busy): ScrollView {
-                        preferred-height: min(104px, delivery-feedback.preferred-height);
-                        max-height: 104px;
+                    if root.delivery-status != "" || root.delivery-error != "": ScrollView {
+                        preferred-height: min(76px, delivery-feedback.preferred-height);
+                        max-height: 76px;
                         vertical-stretch: 0;
                         horizontal-scrollbar-policy: always-off;
                         content-width: self.visible-width;
@@ -3275,12 +3338,16 @@ export component Workspace inherits Window {
                                 wrap: char-wrap;
                                 accessible-id: "export.error";
                             }
-                            if root.delivery-revealable && !root.delivery-busy: ViewCommand {
-                                text: "Show in folder";
-                                flat: true;
-                                accessible-id: "export.reveal";
-                                clicked => { root.delivery-reveal(); }
-                            }
+                        }
+                    }
+
+                    if root.delivery-revealable && !root.delivery-busy: HorizontalLayout {
+                        alignment: start;
+                        ViewCommand {
+                            text: "Show in folder";
+                            flat: true;
+                            accessible-id: "export.reveal";
+                            clicked => { root.delivery-reveal(); }
                         }
                     }
 
@@ -3289,7 +3356,8 @@ export component Workspace inherits Window {
                         alignment: end;
                         spacing: 8px;
                         ViewCommand {
-                            text: root.delivery-busy ? "Cancel export" : root.delivery-conflict ? "Back" : "Close";
+                            text: root.delivery-busy ? (root.delivery-project ? "Cancel save" : "Cancel export")
+                                : root.delivery-conflict ? "Back" : "Close";
                             accessible-id: "export.cancel";
                             clicked => { root.delivery-dismiss(); }
                         }
@@ -3311,7 +3379,7 @@ export component Workspace inherits Window {
                             clicked => { root.delivery-acknowledge(); }
                         }
                         if !root.delivery-conflict && !root.delivery-busy && !root.delivery-can-acknowledge: ViewCommand {
-                            text: "Export";
+                            text: root.delivery-project ? "Save project" : "Export";
                             primary: true;
                             enabled: root.delivery-can-save;
                             accessible-id: "export.confirm";
