@@ -83,8 +83,12 @@ class Desktop:
         return result
 
     def entry(self, identity, role, name):
-        node = self.wait(lambda: self.control(identity), name)
-        if node.get_role() != role or node.get_name() != name:
+        def named():
+            node = self.control(identity)
+            return node if node is not None and node.get_name() == name else None
+
+        node = self.wait(named, name)
+        if node.get_role() != role:
             raise RuntimeError(f"{identity} exposes {node.get_role_name()} {node.get_name()!r}")
         return node
 
@@ -103,7 +107,7 @@ def verify(pid):
     window = subprocess.check_output(["xdotool", "search", "--pid", str(pid), "--name",
                                      "^Pancake Stacker$"], text=True).splitlines()[0]
     subprocess.run(["xdotool", "windowfocus", "--sync", window], check=True)
-    desktop.entry("stack.start", role.PUSH_BUTTON, "Start stack")
+    start = desktop.entry("stack.start", role.PUSH_BUTTON, "Start stack")
     method = desktop.entry("stack.method", role.COMBO_BOX, "Stack method")
     if not method.get_state_set().contains(Atspi.StateType.ENABLED):
         raise RuntimeError("Stack method should be available")
@@ -119,7 +123,20 @@ def verify(pid):
     desktop.key("Escape")
     desktop.wait(lambda: not desktop.control("recipe.open") and desktop.focused("file.menu"),
                  "Escape to dismiss File and restore its focus")
-    print("AT-SPI roles, names, keyboard navigation, and focus restoration passed.")
+    if not start.grab_focus():
+        raise RuntimeError("Start stack should accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("stack.start"), "focus on Start stack")
+    desktop.key("Return")
+    desktop.entry("stack.status", role.LABEL, "Stack complete")
+    inspect = desktop.entry("mode.inspect-source", role.TOGGLE_BUTTON, "Inspect source")
+    if not inspect.grab_focus():
+        raise RuntimeError("Inspect source should accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("mode.inspect-source"), "focus on Inspect source")
+    desktop.key("Return")
+    desktop.entry("inspect.column", role.ENTRY, "Pixel column")
+    desktop.entry("inspect.row", role.ENTRY, "Pixel row")
+    desktop.entry("inspect.commit", role.PUSH_BUTTON, "Inspect pixel")
+    print("AT-SPI roles, names, keyboard navigation, stack completion, and focus restoration passed.")
 
 
 def main():
@@ -138,6 +155,7 @@ def main():
         fixtures = Path(__file__).resolve().parents[2] / "assets" / "quickstart"
         app = subprocess.Popen([binary, fixtures / "focus-near.png", fixtures / "focus-far.png"],
                                env=os.environ | {"PANCAKE_STATE_DIR": profile,
+                                                 "PANCAKE_DEFAULT_DEVICE": "cpu",
                                                  "SLINT_BACKEND": "winit-software",
                                                  "GDK_BACKEND": "x11"})
         try:

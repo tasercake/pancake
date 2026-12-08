@@ -98,6 +98,13 @@ part of the reference canvas. Use `retouch edit --help` to discover operations
 like relinking, applying a coverage mask, naming revisions, and rebuilding a
 region. Each edit writes a new workfile.
 
+```sh
+pancake-cli retouch edit portrait.pancake --output paint.pancake stroke "120 80, 125 84" --donor 1
+```
+
+Use the stable layer ID from `retouch inspect --json` with `retouch edit … layer`
+to change a layer's name, visibility, or opacity.
+
 To deliver separate editing files from the same revision, choose any of these destinations.
 
 ```sh

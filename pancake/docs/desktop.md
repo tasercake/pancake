@@ -21,8 +21,10 @@ The desktop and browser share the same workspace controls and accessible names.
 
 In **Inspect source**, enter a pixel column and row and activate **Inspect
 pixel**. In **Retouch**, choose **Rectangle**, enter the column, row, width,
-and height, then activate **Select rectangle**. Coordinates use the
-zero-based reference canvas.
+and height, then activate **Set area**. For brush, lasso, or sample tools,
+enter the points as column and row pairs, with a comma between points.
+Activate **Apply points**, or **Set sample** for Clone and Heal. Coordinates
+use the zero-based reference canvas.
 
 Use **File → Save stack recipe…** to record the ordered originals and stack
 settings. Use **File → Open stack recipe…** to reuse them. Keep the recipe

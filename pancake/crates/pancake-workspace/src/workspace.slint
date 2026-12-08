@@ -1324,7 +1324,6 @@ component ViewCanvas inherits Rectangle {
     private property <string> lasso-path;
     private property <int> lasso-points;
     in property <bool> cropped;
-    in property <string> result-method: "";
     callback next-source(int);
     callback inspect-pixel(int, int);
 
@@ -1392,13 +1391,12 @@ component ViewCanvas inherits Rectangle {
     accessible-label: !root.has-image ? "Image viewer"
         : root.retouch-ready ? "Edited image"
         : root.selected-source >= 0 ? "Image viewer, source preview" : "Image viewer, stack preview";
-    accessible-description:
-        "{\"has_image\":\{root.has-image ? "true" : "false"},"
-        + "\"zoom\":\{root.zoom},\"center\":[\{root.center-x},\{root.center-y}],"
-        + "\"fit\":\{root.fit-mode ? "true" : "false"},"
-        + "\"source_index\":\{root.selected-source < 0 ? "null" : "\{root.selected-source + 1}"},"
-        + "\"result_method\":\"\{root.result-method}\","
-        + "\"cropped\":\{root.cropped ? "true" : "false"}}";
+    accessible-description: !root.has-image ? "No image displayed."
+        : "Zoom \{round(root.zoom * 100)} percent. "
+            + (root.fit-mode ? "Fit to window."
+                : "Center column \{round(root.center-x)}, row \{round(root.center-y)}.")
+            + (root.selected-source < 0 ? "" : " Source frame \{root.selected-source + 1}.")
+            + (root.cropped ? " Cropped result." : "");
 
     changed retouch-ready => {
         if root.retouch-ready && root.shortcuts-enabled { root.focus-viewer(); }
@@ -3207,7 +3205,6 @@ export component Workspace inherits Window {
                             repair(action, data, a, b, c) => { root.retouch-input(action, data, a, b, c); }
                             cropped: root.result-cropped && !root.showing-hover && !root.showing-live;
                             selected-source: root.showing-source ? root.viewed-source-index : -1;
-                            result-method: root.selected-result-method;
                             next-source(step) => {
                                 if !root.retouch-active { root.change-source(step, false, false); }
                             }
@@ -3381,21 +3378,29 @@ export component Workspace inherits Window {
                         accessible-role: groupbox;
                         accessible-label: "Select a rectangle by coordinates";
                         region-x := DeskInput {
+                            min-width: 38px;
+                            horizontal-stretch: 1;
                             text: "\{root.retouch-x}";
                             accessible-id: "retouch.region.x";
                             accessible-label: "Rectangle column";
                         }
                         region-y := DeskInput {
+                            min-width: 38px;
+                            horizontal-stretch: 1;
                             text: "\{root.retouch-y}";
                             accessible-id: "retouch.region.y";
                             accessible-label: "Rectangle row";
                         }
                         region-width := DeskInput {
+                            min-width: 38px;
+                            horizontal-stretch: 1;
                             text: "\{root.retouch-width}";
                             accessible-id: "retouch.region.width";
                             accessible-label: "Rectangle width";
                         }
                         region-height := DeskInput {
+                            min-width: 38px;
+                            horizontal-stretch: 1;
                             text: "\{root.retouch-height}";
                             accessible-id: "retouch.region.height";
                             accessible-label: "Rectangle height";
@@ -3409,6 +3414,31 @@ export component Workspace inherits Window {
                                 root.retouch-input("select-rectangle",
                                     "\{region-x.text} \{region-y.text} \{region-width.text} \{region-height.text}", 0, 0, 0);
                             }
+                        }
+                    }
+                    if root.retouch-active && root.retouch-ready && root.retouch-tool != "hand"
+                        && root.retouch-tool != "rectangle": HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        height: 36px;
+                        spacing: 4px;
+                        accessible-role: groupbox;
+                        accessible-label: "Edit by coordinates";
+                        DeskText { text: root.retouch-sampling ? "Sample" : "Points"; }
+                        points := DeskInput {
+                            min-width: 60px;
+                            horizontal-stretch: 1;
+                            text: "\{root.retouch-x} \{root.retouch-y}";
+                            accessible-id: "retouch.points";
+                            accessible-label: root.retouch-sampling ? "Sample point" : "Stroke points";
+                            accessible-description: "Enter a column and row for each point. Separate points with commas.";
+                            enabled: !root.retouch-busy;
+                        }
+                        ViewCommand {
+                            text: root.retouch-sampling ? "Set sample" : "Apply points";
+                            accessible-id: "retouch.points.apply";
+                            enabled: !root.retouch-busy;
+                            clicked => { root.retouch-input("coordinate-stroke", points.text, 0, 0, 0); }
                         }
                     }
                     if !root.retouch-active && (root.frames.length > 0 || root.selected-result >= 0): Rectangle {

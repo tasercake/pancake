@@ -9,7 +9,7 @@ use pancake::config::{BitDepth, DevicePreference, JobSettings, Method};
 use pancake::image_io::{ExportFormat, PreparedExport, decode, encode_bytes};
 use pancake::registration::{Affine, Bounds};
 use pancake::retouch::delivery::{self, Artifact};
-use pancake::retouch::{Document, Editor, Mask, Mode, Settings, View};
+use pancake::retouch::{Document, Editor, Input, Mask, Mode, Settings, View};
 use serde_json::{Value, json};
 
 use crate::reporting;
@@ -148,6 +148,22 @@ enum Change {
         #[arg(long, value_parser = repair_mode, default_value = "pixels")]
         mode: Mode,
     },
+    /// Apply a brush stroke using exact reference-canvas points.
+    Stroke(Stroke),
+    /// Change a repair by the layer ID reported by inspect.
+    Layer {
+        /// Stable layer identity in this project.
+        id: u32,
+        /// New layer name.
+        #[arg(long)]
+        name: Option<String>,
+        /// Include the layer in the rendered result.
+        #[arg(long)]
+        visible: Option<bool>,
+        /// Strength on the integer scale from 0 to 65535.
+        #[arg(long)]
+        opacity: Option<u16>,
+    },
     /// Remove the chosen layer in the new revision.
     RemoveLayer {
         /// Zero-based layer index.
@@ -180,6 +196,86 @@ enum Change {
         #[arg(long)]
         device: Option<DevicePreference>,
     },
+}
+
+/// A brush path in reference-canvas coordinates.
+#[derive(Args, Debug)]
+struct Stroke {
+    /// Space-separated column and row for each point, with commas between points.
+    points: String,
+    /// Donor index from retouch inspect.
+    #[arg(long)]
+    donor: Option<u16>,
+    /// Brush diameter in pixels.
+    #[arg(long)]
+    brush_size: Option<u16>,
+    /// Stable layer ID to erase from.
+    #[arg(long)]
+    layer: Option<u32>,
+    /// Use a selected Retouch tool.
+    #[arg(long, default_value = "brush", value_parser = ["brush", "clone", "heal", "erase", "restore", "tone"])]
+    tool: String,
+    /// Pick a sample first for Clone or Heal.
+    #[arg(long)]
+    sample: Option<String>,
+    /// Tone adjustment in hundredths of an exposure stop.
+    #[arg(long, allow_negative_numbers = true, value_parser = clap::value_parser!(i16).range(-1200..=1200))]
+    exposure: Option<i16>,
+}
+
+impl Stroke {
+    /// Use the same tool, donor, and gesture controller as the workspace.
+    /// # Errors
+    /// Returns an invalid tool parameter, sample, or stroke.
+    fn apply(self, document: Document) -> Result<Editor, String> {
+        let chosen = self
+            .layer
+            .map(|id| {
+                let index = document
+                    .layers()
+                    .iter()
+                    .position(|layer| layer.id() == id)
+                    .ok_or("The layer identity is absent from this revision.")?;
+                u16::try_from(index).map_err(|_| "The layer index exceeds the editing limit.")
+            })
+            .transpose()?;
+        if (self.tool == "erase") != chosen.is_some() {
+            return Err("Supply --layer for Erase.".into());
+        }
+        if self.exposure.is_some() && self.tool != "tone" {
+            return Err("Use --exposure with the Tone tool.".into());
+        }
+        let mut editor = Editor::new(document);
+        let mut input = |action: &str, value: String, number: f32| {
+            editor.input(&Input {
+                action: action.into(),
+                text: value,
+                numbers: [number, 0.0, 0.0],
+            })
+        };
+        let requires_sample = matches!(self.tool.as_str(), "clone" | "heal");
+        if requires_sample != self.sample.is_some() {
+            return Err("Supply --sample for Clone or Heal.".into());
+        }
+        let _tool = input("workspace-tool", self.tool, 0.0)?;
+        if let Some(donor) = self.donor {
+            let _pinned = input("pin-donor", String::new(), f32::from(donor))?;
+        }
+        if let Some(diameter) = self.brush_size {
+            let _size = input("brush", "size".into(), f32::from(diameter))?;
+        }
+        if let Some(layer) = chosen {
+            let _selected = input("layer", "select".into(), f32::from(layer))?;
+        }
+        if let Some(exposure) = self.exposure {
+            let _tone = input("tone", "exposure".into(), f32::from(exposure))?;
+        }
+        if let Some(sample) = self.sample {
+            let _sample = input("coordinate-stroke", sample, 0.0)?;
+        }
+        let _painted = input("coordinate-stroke", self.points, 0.0)?;
+        Ok(editor)
+    }
 }
 
 impl Edit {
@@ -223,6 +319,28 @@ impl Edit {
                 let coverage = Mask::read_png(&bytes, document.crop())?;
                 document.apply(&name, donor, mode, Settings::default(), coverage)?;
                 protected.push(mask);
+            }
+            Change::Stroke(stroke) => {
+                let editor = stroke.apply(document)?;
+                return save(&editor, &self.output, &protected, receipts);
+            }
+            Change::Layer {
+                id,
+                name,
+                visible,
+                opacity,
+            } => {
+                let (index, layer) = document
+                    .layers()
+                    .iter()
+                    .enumerate()
+                    .find(|(_, layer)| layer.id() == id)
+                    .ok_or("The layer identity is absent from this revision.")?;
+                let mut layer = layer.clone();
+                layer.name = name.unwrap_or(layer.name);
+                layer.visible = visible.unwrap_or(layer.visible);
+                layer.opacity = opacity.unwrap_or(layer.opacity);
+                document.update_layer(index, layer)?;
             }
             Change::RemoveLayer { layer } => document.remove_layer(layer)?,
             Change::DuplicateLayer { layer } => document.duplicate_layer(layer)?,

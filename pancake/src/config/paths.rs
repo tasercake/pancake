@@ -25,7 +25,7 @@ pub(super) fn resolve(arguments: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
         consume_entry(&mut entries)?;
         match argument.canonicalize() {
             Ok(file) => insert(&mut files, file)?,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
+            Err(error) if needs_expansion(argument, &error) => {
                 expand(argument, &mut files, &mut entries)?;
             }
             Err(error) => return Err(path_error(argument, &error)),
@@ -40,6 +40,18 @@ pub(super) fn resolve(arguments: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     let mut files = files.into_iter().collect::<Vec<_>>();
     order_source_paths(&mut files);
     Ok(files)
+}
+
+/// Recognize a missing literal or a wildcard filename rejected by Win32.
+fn needs_expansion(argument: &Path, error: &std::io::Error) -> bool {
+    /// Win32 reports this error before looking for a path containing * or ?.
+    const ERROR_INVALID_NAME: i32 = 123;
+    error.kind() == ErrorKind::NotFound
+        || (cfg!(windows)
+            && error.raw_os_error() == Some(ERROR_INVALID_NAME)
+            && argument
+                .components()
+                .any(|part| part.as_os_str().to_str().is_some_and(is_pattern)))
 }
 
 /// Resolve literal paths without overriding the caller's capture order.

@@ -561,9 +561,8 @@ impl Project {
             self.editor.pin(donor)?;
             return Ok(true);
         }
-        if input.action == "down" && self.editor.uses_stack_brush() {
-            let [x, y, _] = input.numbers;
-            self.prepare_brush([x, y])?;
+        if let Some(point) = self.editor.stack_brush_start(input)? {
+            self.prepare_brush(point)?;
         }
         Ok(self.editor.input(input)? == Update::Image)
     }

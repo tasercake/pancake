@@ -315,14 +315,16 @@ impl BrowserRetouch {
             .map_or_else(Vec::new, |hash| hash.to_vec())
     }
 
-    /// Check whether the next gesture needs an original from the retained stack.
-    #[must_use]
-    #[expect(
-        clippy::missing_const_for_fn,
-        reason = "wasm-bindgen exposes ordinary methods"
-    )]
-    pub fn uses_stack_brush(&self) -> bool {
-        self.editor.uses_stack_brush()
+    /// Return the start of a stroke that needs an original capture.
+    /// # Errors
+    /// Returns malformed input or an invalid coordinate.
+    pub fn stack_brush_start(&self, json: &str) -> Result<Option<Box<[f32]>>, JsValue> {
+        let input: Input = serde_json::from_str(json).map_err(js_error)?;
+        Ok(self
+            .editor
+            .stack_brush_start(&input)
+            .map_err(js_error)?
+            .map(|point| Box::<[f32]>::from(point)))
     }
 
     /// Choose an automatic source for this stroke.

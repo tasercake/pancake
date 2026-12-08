@@ -79,8 +79,10 @@ jobs:
         run: bash scripts/install-actionlint.sh "$RUNNER_TEMP/pancake-lint-tools"
       - name: Install Fontconfig for the shared Slint workspace
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends libfontconfig-dev
+          if ! pkg-config --exists fontconfig; then
+            sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
+            sudo apt-get install --yes --no-install-recommends libfontconfig-dev
+          fi
       - run: bash scripts/check.sh lint
       - run: bash scripts/check.sh test
       - name: Save compiled headless checks
@@ -147,14 +149,12 @@ jobs:
           sha: ${{ inputs.candidate_sha }}
       - name: Provision Linux native build dependencies
         if: runner.os == 'Linux'
-        run: bash scripts/ci-linux-native-deps.sh
+        run: bash scripts/ci-linux-native-deps.sh xvfb xauth xdotool at-spi2-core gir1.2-atspi-2.0 python3-gi dbus-x11
       - name: Verify the desktop keyboard workflow and CLI
         run: cargo test --locked --release -p pancake-gui -p pancake-cli -p pancake-workspace
       - name: Verify Linux keyboard actions and platform accessibility
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get install --yes --no-install-recommends xvfb xauth xdotool at-spi2-core gir1.2-atspi-2.0 python3-gi dbus-x11
-          xvfb-run -a dbus-run-session -- /usr/bin/python3 scripts/test-linux-accessibility.py target/release/pancake-gui
+        run: xvfb-run -a dbus-run-session -- /usr/bin/python3 scripts/test-linux-accessibility.py target/release/pancake-gui
       - name: Verify Windows keyboard actions and platform accessibility
         if: runner.os == 'Windows'
         shell: powershell

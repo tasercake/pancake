@@ -15,7 +15,9 @@ use super::{
 };
 
 /// File signature and major schema version.
-const MAGIC: [u8; 8] = *b"PCAKE\0\x01\n";
+const MAGIC: [u8; 8] = *b"PCAKE\0\x02\n";
+/// Earlier workfiles serialized layer order without IDs.
+const LEGACY_MAGIC: [u8; 8] = *b"PCAKE\0\x01\n";
 /// Cap data presented to the manifest decoder before parsing.
 const MAX_MANIFEST_BYTES: usize = 192 * 1024 * 1024;
 /// Maximum project raster plus metadata storage.
@@ -424,7 +426,7 @@ impl Document {
 /// Rejects incorrect file signatures, sizes, or checksums.
 fn read_manifest(input: &mut impl Read) -> Result<Manifest, String> {
     let magic = read_array::<8>(input)?;
-    if magic != MAGIC {
+    if magic != MAGIC && magic != LEGACY_MAGIC {
         return Err("Unknown Pancake project format or version.".into());
     }
     let length = usize::try_from(u32::from_le_bytes(read_array::<4>(input)?)).map_err(string)?;

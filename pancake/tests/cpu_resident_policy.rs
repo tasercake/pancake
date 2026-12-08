@@ -186,8 +186,16 @@ fn configured_slabs_do_not_hold_the_registration_rgb() -> Result<(), String> {
     }
     let whole = observe(root.path(), &inputs, 0)?;
     let configured = observe(root.path(), &inputs, 2)?;
-    if whole.completed != configured.completed {
-        return Err("resident handoff changed the output, registration or completion event".into());
+    if whole.completed.samples != configured.completed.samples
+        || whole.completed.file != configured.completed.file
+    {
+        return Err("resident handoff changed the retained or delivered pixels".into());
+    }
+    if whole.completed.event != configured.completed.event {
+        return Err(format!(
+            "resident handoff changed the completion event\nwhole: {}\nslabs: {}",
+            whole.completed.event, configured.completed.event
+        ));
     }
     if configured.allocations.checked_add(1) != Some(whole.allocations)
         || configured.bytes.checked_add(RGB_BYTES) != Some(whole.bytes)

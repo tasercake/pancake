@@ -124,8 +124,8 @@ struct Arguments {
     /// Permit replacing existing diagnostic files.
     #[arg(long, requires = "additional_destination", help_heading = "Output")]
     replace_diagnostics: bool,
-    /// Combine with parfait (default) or `exposure_fusion`.
-    #[arg(long, value_name = "METHOD", help_heading = "Stack", value_parser = PossibleValuesParser::new(options::ids(&Method::CHOICES)).try_map(|id| id.parse::<Method>()))]
+    /// Select the processing method.
+    #[arg(long, value_name = "METHOD", help_heading = "Stack", help = method_help(), value_parser = PossibleValuesParser::new(options::ids(&Method::CHOICES)).try_map(|id| id.parse::<Method>()))]
     method: Option<Method>,
     /// Align inputs with a translation model unless a model is supplied.
     #[arg(long, help_heading = "Alignment")]
@@ -267,6 +267,22 @@ enum Command {
 enum Events {
     /// One complete JSON object per line.
     Jsonl,
+}
+
+/// Describe the same method that initializes the workspace and the job engine.
+fn method_help() -> String {
+    let default = Method::default();
+    let choices = Method::CHOICES
+        .iter()
+        .map(|choice| {
+            if choice.value == default {
+                format!("{} (default)", choice.id)
+            } else {
+                choice.id.to_owned()
+            }
+        })
+        .collect::<Vec<_>>();
+    format!("Combine with {}.", choices.join(", "))
 }
 
 /// A single stack with zero or more validated diagnostic deliveries.

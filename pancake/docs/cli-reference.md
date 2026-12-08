@@ -82,7 +82,7 @@ Output:
 
 Stack:
       --method <METHOD>
-          Combine with parfait (default) or `exposure_fusion`
+          Combine with parfait (default), exposure_fusion.
 
           [possible values: parfait, exposure_fusion]
 
@@ -259,6 +259,8 @@ Commands:
   add-donor        Add an already aligned image to the donor list
   relink           Relink an original capture by fingerprint and saved registration
   apply-mask       Apply a PNG coverage mask as one named repair layer
+  stroke           Apply a brush stroke using exact reference-canvas points
+  layer            Change a repair by the layer ID reported by inspect
   remove-layer     Remove the chosen layer in the new revision
   duplicate-layer  Duplicate a repair layer
   move-layer       Reorder a repair layer
@@ -400,6 +402,76 @@ Options:
           Repair mode such as pixels, lighten, darken, detail, or restore
 
           [default: pixels]
+
+  -h, --help
+          Print help
+```
+
+## `pancake-cli retouch edit stroke`
+
+```text
+Apply a brush stroke using exact reference-canvas points
+
+Usage: pancake-cli retouch edit --output <OUTPUT> <PROJECT> stroke [OPTIONS] <POINTS>
+
+Arguments:
+  <POINTS>
+          Space-separated column and row for each point, with commas between points
+
+Options:
+      --donor <DONOR>
+          Donor index from retouch inspect
+
+      --json
+          Write the result and committed artifact list as JSON
+
+      --brush-size <BRUSH_SIZE>
+          Brush diameter in pixels
+
+      --layer <LAYER>
+          Stable layer ID to erase from
+
+      --tool <TOOL>
+          Use a selected Retouch tool
+
+          [default: brush]
+          [possible values: brush, clone, heal, erase, restore, tone]
+
+      --sample <SAMPLE>
+          Pick a sample first for Clone or Heal
+
+      --exposure <EXPOSURE>
+          Tone adjustment in hundredths of an exposure stop
+
+  -h, --help
+          Print help
+```
+
+## `pancake-cli retouch edit layer`
+
+```text
+Change a repair by the layer ID reported by inspect
+
+Usage: pancake-cli retouch edit --output <OUTPUT> <PROJECT> layer [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+          Stable layer identity in this project
+
+Options:
+      --json
+          Write the result and committed artifact list as JSON
+
+      --name <NAME>
+          New layer name
+
+      --visible <VISIBLE>
+          Include the layer in the rendered result
+
+          [possible values: true, false]
+
+      --opacity <OPACITY>
+          Strength on the integer scale from 0 to 65535
 
   -h, --help
           Print help
