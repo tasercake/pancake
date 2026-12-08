@@ -14,7 +14,7 @@ use tempfile::NamedTempFile;
 use tiff::encoder::{TiffEncoder, TiffValue, colortype};
 use tiff::tags::Tag;
 
-use super::RgbImage;
+use super::{RgbImage, quantize16};
 use crate::config::BitDepth;
 
 /// Format selected by the destination suffix.
@@ -31,27 +31,52 @@ pub enum ExportFormat {
 }
 
 impl ExportFormat {
+    /// Describe the preferred extension, aliases, and media type together.
+    pub(crate) const fn file_type(self) -> (&'static str, &'static [&'static str], &'static str) {
+        match self {
+            Self::Png => ("png", &["png"], "image/png"),
+            Self::Jpeg => ("jpg", &["jpg", "jpeg"], "image/jpeg"),
+            Self::Tiff => ("tif", &["tif", "tiff"], "image/tiff"),
+            Self::Exr => ("exr", &["exr"], "image/x-exr"),
+        }
+    }
+
     /// Resolve the format before creating temporary output.
     ///
     /// # Errors
-    ///
     /// Returns an error if the suffix is absent or unsupported.
     pub fn from_path(path: &Path) -> Result<Self, String> {
         let extension = path.extension().and_then(OsStr::to_str).unwrap_or_default();
-        match extension.to_ascii_lowercase().as_str() {
-            "png" => Ok(Self::Png),
-            "jpg" | "jpeg" => Ok(Self::Jpeg),
-            "tif" | "tiff" => Ok(Self::Tiff),
-            "exr" => Ok(Self::Exr),
-            _ => Err(format!("unsupported export format: {}", path.display())),
+        [Self::Png, Self::Jpeg, Self::Tiff, Self::Exr]
+            .into_iter()
+            .find(|format| {
+                format
+                    .file_type()
+                    .1
+                    .iter()
+                    .any(|suffix| extension.eq_ignore_ascii_case(suffix))
+            })
+            .ok_or_else(|| format!("unsupported export format: {}", path.display()))
+    }
+
+    /// Validate lossy quality before opening an export stream.
+    ///
+    /// # Errors
+    /// Returns an error for JPEG qualities outside the percentage range.
+    pub(crate) fn check_quality(self, quality: u8) -> Result<(), String> {
+        if self == Self::Jpeg && !(1..=100).contains(&quality) {
+            return Err(format!(
+                "JPEG quality must be between 1 and 100; got {quality}"
+            ));
         }
+        Ok(())
     }
 
     /// Write the complete image to a seekable byte stream.
     ///
     /// # Errors
     /// Returns an encoder or write failure for the selected format.
-    fn encode(
+    pub(crate) fn encode(
         self,
         file: &mut (impl Write + Seek),
         frame: &RgbImage,
@@ -103,23 +128,10 @@ pub fn encode_bytes(
     depth: BitDepth,
     jpeg_quality: u8,
 ) -> Result<Vec<u8>, String> {
-    check_quality(format, jpeg_quality)?;
+    format.check_quality(jpeg_quality)?;
     let mut output = Cursor::new(Vec::new());
     format.encode(&mut output, frame, depth, jpeg_quality)?;
     Ok(output.into_inner())
-}
-
-/// Validate lossy quality before opening an export stream.
-///
-/// # Errors
-/// Returns an error for JPEG qualities outside the percentage range.
-fn check_quality(format: ExportFormat, quality: u8) -> Result<(), String> {
-    if format == ExportFormat::Jpeg && !(1..=100).contains(&quality) {
-        return Err(format!(
-            "JPEG quality must be between 1 and 100; got {quality}"
-        ));
-    }
-    Ok(())
 }
 
 /// A complete encoded output which can be committed or discarded.
@@ -136,10 +148,81 @@ pub struct PreparedExport {
 }
 
 impl PreparedExport {
+    /// Resolve a candidate path and reject aliases of inputs before staging.
+    /// # Errors
+    /// Returns a missing directory, invalid path, or alias of a source.
+    pub(crate) fn resolve_destination(path: &Path, sources: &[PathBuf]) -> Result<PathBuf, String> {
+        let destination = absolute_destination(path)?;
+        check_source_alias(&destination, sources)?;
+        Ok(destination)
+    }
+
+    /// Stage any export with the existing destination and rollback contract.
+    /// # Errors
+    /// Returns a destination, source alias, encoding, or flush error.
+    pub(crate) fn stage(
+        path: &Path,
+        sources: &[PathBuf],
+        warning: Option<&'static str>,
+        encode: impl FnOnce(&mut BufWriter<&mut fs::File>) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        let destination = Self::resolve_destination(path, sources)?;
+        let parent = destination
+            .parent()
+            .ok_or_else(|| format!("missing export directory: {}", destination.display()))?;
+        let mut file =
+            NamedTempFile::new_in(parent).map_err(|error| destination_error(path, &error))?;
+        {
+            let mut writer = BufWriter::new(file.as_file_mut());
+            encode(&mut writer)?;
+            writer
+                .flush()
+                .map_err(|error| destination_error(path, &error))?;
+        }
+        file.as_file()
+            .sync_all()
+            .map_err(|error| destination_error(path, &error))?;
+        Ok(Self {
+            file,
+            destination,
+            sources: sources.to_vec(),
+            warning,
+        })
+    }
+
     /// Report a reduction in requested precision independent of publication.
     #[must_use]
     pub const fn warning(&self) -> Option<&'static str> {
         self.warning
+    }
+
+    /// Actual publication path after resolving the destination directory.
+    #[must_use]
+    pub fn destination(&self) -> &Path {
+        &self.destination
+    }
+
+    /// Include other currently loaded originals in the commit-time alias guard.
+    /// # Errors
+    /// Returns an error if the staged destination already aliases an added source.
+    pub fn protect_sources(&mut self, sources: &[PathBuf]) -> Result<(), String> {
+        check_source_alias(&self.destination, sources)?;
+        self.sources.extend_from_slice(sources);
+        Ok(())
+    }
+
+    /// Publish a new file without replacing an existing destination entry.
+    ///
+    /// # Errors
+    /// Returns a collision, source alias, or other publication error. Dropping
+    /// the staged file on error preserves the previous destination.
+    pub fn publish_no_replace(self) -> Result<PathBuf, String> {
+        check_source_alias(&self.destination, &self.sources)?;
+        let _published = self
+            .file
+            .persist_noclobber(&self.destination)
+            .map_err(|error| destination_error(&self.destination, &error.error))?;
+        Ok(self.destination)
     }
 
     /// Atomically install the complete output. Failed installation preserves
@@ -173,34 +256,14 @@ pub fn prepare_export(
     sources: &[PathBuf],
 ) -> Result<PreparedExport, String> {
     let format = ExportFormat::from_path(path)?;
-    check_quality(format, jpeg_quality)?;
-    let destination = absolute_destination(path)?;
-    check_source_alias(&destination, sources)?;
-    let parent = destination
-        .parent()
-        .ok_or_else(|| format!("missing export directory: {}", destination.display()))?;
-    let mut file =
-        NamedTempFile::new_in(parent).map_err(|error| destination_error(path, &error))?;
-    {
-        let mut writer = BufWriter::new(file.as_file_mut());
-        format
-            .encode(&mut writer, frame, depth, jpeg_quality)
-            .map_err(|error| encoding_error_at(path, &error))?;
-        writer
-            .flush()
-            .map_err(|error| destination_error(path, &error))?;
-    }
-    file.as_file()
-        .sync_all()
-        .map_err(|error| destination_error(path, &error))?;
+    format.check_quality(jpeg_quality)?;
     let warning = (format == ExportFormat::Jpeg && depth == BitDepth::Sixteen).then_some(
         "JPEG supports 8-bit samples; the 16-bit request will be exported as 8-bit JPEG.",
     );
-    Ok(PreparedExport {
-        file,
-        destination,
-        sources: sources.to_vec(),
-        warning,
+    PreparedExport::stage(path, sources, warning, |writer| {
+        format
+            .encode(writer, frame, depth, jpeg_quality)
+            .map_err(|error| encoding_error_at(path, &error))
     })
 }
 
@@ -449,23 +512,6 @@ fn require_grayscale_samples(frame: &RgbImage) -> Result<(), String> {
 )]
 fn quantize8(sample: f32) -> u8 {
     (sample.clamp(0.0, 1.0) * f32::from(u8::MAX)).round() as u8
-}
-
-/// Round clamped normalized samples to full sixteen-bit codes.
-#[expect(
-    clippy::as_conversions,
-    reason = "Clamped rounded float converted to its integer code"
-)]
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "Rounded value is in the full u16 range"
-)]
-#[expect(
-    clippy::cast_sign_loss,
-    reason = "Clamping guarantees a nonnegative sample"
-)]
-fn quantize16(sample: f32) -> u16 {
-    (sample.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16
 }
 
 /// Convert write and allocation errors to the shared image boundary type.

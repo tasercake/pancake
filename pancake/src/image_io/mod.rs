@@ -547,3 +547,20 @@ fn normalize_float_codes(samples: &mut [f32]) {
         }
     }
 }
+
+/// Round clamped normalized samples to full sixteen-bit codes.
+#[expect(
+    clippy::as_conversions,
+    reason = "Clamped rounded float converted to its integer code"
+)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "Rounded value is in the full u16 range"
+)]
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "Clamping guarantees a nonnegative sample"
+)]
+pub(crate) fn quantize16(sample: f32) -> u16 {
+    (sample.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16
+}
