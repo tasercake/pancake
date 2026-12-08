@@ -169,6 +169,9 @@ pub struct AlignmentSample {
     pub source: [usize; 2],
     /// Applied map from canvas pixels back to the source.
     pub transform: [[f32; 3]; 2],
+    /// Complete perspective coefficients when the map is not affine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projective_transform: Option<[[f32; 3]; 3]>,
 }
 
 impl AlignmentSample {
@@ -186,7 +189,7 @@ impl AlignmentSample {
             0,
             source,
             canvas,
-            Affine::from_matrix(self.transform)?,
+            Transform::restore(self.transform, self.projective_transform)?,
             color.display_profile(),
         )?;
         Ok([pair.before, pair.aligned])

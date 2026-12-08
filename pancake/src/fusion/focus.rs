@@ -152,6 +152,15 @@ impl ParfaitAccumulator {
             .saturating_add(usize::from(coefficients).saturating_mul(8))
     }
 
+    /// Full source neighborhood for a regional proof using this same stencil.
+    pub(crate) fn context_halo(kernel: u16) -> usize {
+        let window = kernel | 1;
+        let broad = parfait::Context::width(window) / 2;
+        // Two separable axes use the same support. The underlying contrast
+        // derivative can inspect two neighboring sites in a one-pixel strip.
+        usize::from(broad.max(window / 2)).saturating_add(2)
+    }
+
     /// Validate the normal stack first, keeping source inspection within its working budget.
     /// # Errors
     /// Returns an invalid shape, focus window, or insufficient fusion budget.

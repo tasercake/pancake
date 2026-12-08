@@ -285,7 +285,7 @@ pub fn pressed(
         && popup_count == 0
         && !repeat
         && window
-            .invoke("dismiss-alignment-preview", &[])
+            .invoke("dismiss-view-preview", &[])
             .ok()
             .and_then(|value| bool::try_from(value).ok())
             .unwrap_or(false)

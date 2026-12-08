@@ -25,6 +25,7 @@ use crate::selection::Selection;
 
 mod jobs;
 mod projects;
+mod proof;
 mod retouch;
 use jobs::{DeliveryOutcome, Jobs, Next};
 
@@ -92,6 +93,34 @@ enum Transition {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 enum Event {
+    /// A new 1:1 proof or A/B pair transferred by the compute worker.
+    #[serde(rename_all = "camelCase")]
+    ProofReady {
+        /// Proof pane request identity.
+        id: i32,
+        /// Number of original pixels per output row.
+        preview_width: u32,
+        /// Number of original rows.
+        preview_height: u32,
+        /// Whether the payload includes a second matched image.
+        pair: bool,
+    },
+    /// The current regional proof reached another capture boundary.
+    ProofProgress {
+        /// Proof pane request identity.
+        id: i32,
+        /// Confirmed original frames already included.
+        completed: usize,
+        /// Number of original frames in the proof bracket.
+        total: usize,
+    },
+    /// The requested crop or regional stack could not be rendered.
+    ProofError {
+        /// Proof pane request identity.
+        id: i32,
+        /// Diagnostic from the exact requested operation.
+        message: String,
+    },
     /// WebGPU has passed the production runtime qualification.
     Ready,
     /// Release version of the compute package.
@@ -331,6 +360,7 @@ pub(super) struct Session {
 impl Session {
     /// Shared Slint callbacks and the operation each invokes on the browser host.
     const ACTIONS: &'static [(&'static str, Action)] = &[
+        ("proof-command", proof::command),
         ("import-files", |s, w, _| s.open(w, "open-files", None)),
         ("import-folder", |s, w, _| s.open(w, "open-folder", None)),
         ("project-command", projects::command),
@@ -365,6 +395,7 @@ impl Session {
         ("thumbnail-range", |s, w, _| s.thumbnails(w)),
         ("resize-preview", Self::resize),
         ("retouch-toggle", retouch::toggle),
+        ("retouch-quality-area", retouch::quality_area),
         ("retouch-input", retouch::input),
         ("retouch-file", retouch::file),
         ("select-source", Self::activate_source),
@@ -394,6 +425,21 @@ impl Session {
         ("compare-result-alignment", |s, w, args| {
             s.jobs
                 .compare_result(w, &s.host, &s.sources, ordinal(args.first())?)
+        }),
+        ("preview-alignment-correction", |s, w, _| {
+            s.jobs.preview_correction(w, &s.host)
+        }),
+        ("apply-alignment-correction", |s, w, _| {
+            match s.jobs.confirmed_alignment(w, &s.sources)? {
+                jobs::ShiftAction::Next(correction) => {
+                    text(w, "alignment-correction", &correction.to_string())?;
+                    w.set_property("review-open", false.into())?;
+                    projects::sync(s, w)
+                }
+                jobs::ShiftAction::Render { id, report } => {
+                    projects::retry_alignment(s, w, id, *report)
+                }
+            }
         }),
         ("retry-result-alignment", |s, w, _| {
             projects::retry_result(s, w)
@@ -509,6 +555,28 @@ impl Session {
         pixels: &[u8],
     ) -> UiResult<bool> {
         match serde_json::from_str(serialized)? {
+            Event::ProofReady {
+                id,
+                preview_width,
+                preview_height,
+                pair,
+            } => {
+                crate::proof::show_bytes(
+                    window,
+                    id,
+                    [preview_width, preview_height],
+                    pair,
+                    pixels,
+                )?;
+            }
+            Event::ProofProgress {
+                id,
+                completed,
+                total,
+            } => {
+                crate::proof::progress(window, id, completed, total)?;
+            }
+            Event::ProofError { id, message } => crate::proof::fail(window, id, &message)?,
             Event::Ready => {
                 window.set_property("compute-ready", true.into())?;
                 window.set_property("retry-device-available", false.into())?;
@@ -565,23 +633,9 @@ impl Session {
                     self.paint(window, target, picture)?;
                 }
             }
-            Event::PreviewError { id, message } => match self.previews.failed(id) {
-                Some(Target::Selected) => {
-                    window.set_property("source-preview-failed", true.into())?;
-                    text(window, "error-message", &message)?;
-                }
-                Some(Target::Inspect(file))
-                    if self.inspect_file == Some(file)
-                        && value::<bool>(window, "inspecting-source")? =>
-                {
-                    let frame = value(window, "inspect-frame")?;
-                    window.set_property(
-                        "inspect-preview",
-                        photo(Image::default(), 0, 0, frame, true),
-                    )?;
-                }
-                _ => {}
-            },
+            Event::PreviewError { id, message } => {
+                self.receive_preview_error(window, id, &message)?;
+            }
             Event::InspectedPixel { request, sample } => {
                 self.receive_inspection(window, request, sample)?;
             }
@@ -593,6 +647,35 @@ impl Session {
             Event::Job => self.receive_worker(window, serialized, pixels)?,
         }
         Ok(true)
+    }
+
+    /// Mark a failed preview while leaving any newer selection in place.
+    /// # Errors
+    /// Returns an invalid workspace binding.
+    fn receive_preview_error(
+        &mut self,
+        window: &ComponentInstance,
+        id: u32,
+        message: &str,
+    ) -> UiResult {
+        match self.previews.failed(id) {
+            Some(Target::Selected) => {
+                window.set_property("source-preview-failed", true.into())?;
+                text(window, "error-message", message)?;
+            }
+            Some(Target::Inspect(file))
+                if self.inspect_file == Some(file)
+                    && value::<bool>(window, "inspecting-source")? =>
+            {
+                let frame = value(window, "inspect-frame")?;
+                window.set_property(
+                    "inspect-preview",
+                    photo(Image::default(), 0, 0, frame, true),
+                )?;
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// Route batch, editor, and foreground worker output.
@@ -913,6 +996,7 @@ impl Session {
         )?;
         self.previews.clear();
         view::clear_stack_recipe(window)?;
+        text(window, "desktop-handoff-note", "")?;
         self.sources = sources;
         self.bands = [0..0, 0..0];
         window.set_property("selected-source", (-1_i32).into())?;
@@ -1358,7 +1442,7 @@ impl Session {
         {
             let recipe = projects::edit_recipe(self, result);
             self.retouch
-                .start(window, &self.host, result, recipe.as_ref())?;
+                .start(window, &self.host, result, recipe.as_ref(), None)?;
         }
         Ok(())
     }

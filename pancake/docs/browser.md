@@ -1,5 +1,10 @@
 # Use Pancake Stacker in the browser
 
+The browser includes the same [regional proof and saved render comparison](desktop.md#proof-a-region-and-compare-saved-renders)
+as the desktop workspace. Regional proof uses the included local originals
+and runs on the available WebGPU device. Saved comparisons use the exact
+retained pixels in the current project.
+
 Open a [browser build](../DEVELOPING.md#build-and-verify-the-browser-app) in
 a recent Chromium browser with WebGL 2 and WebGPU available. Browser builds run on your device and
 keep your source photos and results on the computer.
@@ -33,6 +38,9 @@ fewer samples than the original are shown in Fit until the full result is ready.
 With a **Parfait** result selected, **Inspect source** opens
 the same hover-driven source viewer as the desktop app. [Inspect a stack](desktop.md#inspect-result-depth-and-motion).
 
+Use **Quality…** below the viewer to inspect the bracket or result and open
+a flagged area in Retouch. [Review bracket and stack quality](desktop.md#review-bracket-and-stack-quality)
+
 Hover over a thumbnail for a temporary preview, or click to keep that frame
 in the viewer. Each thumbnail's hit area extends to the midpoint of the
 padding beside it. The viewer returns to the previous image 100 ms after you
@@ -59,5 +67,11 @@ you have checked it.
 A working WebGPU adapter is required. A stack's supported resolution depends
 on the adapter's buffer limits, the chosen method, and working memory. The workspace
 can retain up to 512 MiB of full-resolution results. Export results you want to
-keep before choosing **New**. Resize the source frames if a stack exceeds the
-adapter's buffer limit.
+keep before choosing **New**.
+
+Pancake checks supported image headers against the browser's limits before
+it starts blending. If a bracket is too large, choose **Save desktop
+project…** in the Stack inspector. The project keeps the source order,
+exclusions, and processing settings, with CPU selected for desktop rendering.
+Keep the project with the original photos or relink them in Pancake Stacker.
+[Work at capture resolution](desktop.md#work-at-capture-resolution)

@@ -141,18 +141,21 @@ pub fn completion(
     registration: bool,
 ) -> Value {
     let crop = result.crop();
+    let needs_review = result.needs_delivery_review();
     let inputs: Vec<_> = result
         .sources()
         .iter()
         .map(|path| path.display().to_string())
         .collect();
     json!({
-        "version": 1, "event": "finished", "status": "completed", "backend": result.backend().as_str(),
+        "version": 1, "event": "finished",
+        "status": if needs_review { "needs_review" } else { "completed" },
+        "backend": result.backend().as_str(),
         "inputs": inputs, "settings": result.settings(), "warnings": result.warnings(),
         "crop": [crop.x(), crop.y(), crop.width(), crop.height()],
         "sharpness": result.sharpness(), "artifacts": receipts,
         "inspection": inspect.map(|sample| point(result, sample)),
-        "registration": registration.then(|| result.frame_review()),
+        "registration": (registration || needs_review).then(|| result.frame_review()),
     })
 }
 

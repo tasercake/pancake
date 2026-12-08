@@ -94,6 +94,29 @@ and actions from the Slint runtime into Chromium's accessibility tree. Define
 new control semantics in Slint. When changing the Slint pin, verify keyboard
 activation and the Chromium accessibility tree alongside the desktop GUI tests.
 
+### Qualify large capture workflows
+
+Use an optimized native CLI on a machine with sufficient host memory and
+scratch disk space. The qualification generates deterministic 16-bit TIFF
+brackets at 9,504 × 6,336 and 11,648 × 8,736. It checks the known translation,
+saves and reopens a workfile, relinks a full-size original, paints at capture
+coordinates, and checks the dimensions and precision of both TIFF deliverables.
+The 102 MP profile also exercises the disk-backed snapshot path for encoded
+originals over 512 MiB.
+
+```sh
+cargo build --locked --release -p pancake-cli
+python3 scripts/qualify-capture-resolution.py --cli target/release/pancake-cli \
+  --output-directory ../artifacts/capture-resolution
+```
+
+Select a single case with `--profile 61mp` or `--profile 102mp`. Use a fresh
+output directory. The native planner admits large brackets under a checked
+24 GiB logical working budget, including the selected alignment and slab
+configuration. For browser verification, check that an oversized raster
+is reported before blending and that **Save desktop project…** carries the
+same bracket to the desktop CPU.
+
 ### CLI documentation and accessibility checks
 
 After changing the command tree, regenerate the checked-in reference from

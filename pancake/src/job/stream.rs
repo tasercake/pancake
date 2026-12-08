@@ -17,6 +17,7 @@ use crate::registration::{Bounds, Coverage, ResidentRgb, mapped_crop};
 use crate::result_view::{DepthEstimator, DepthMap};
 use crate::runtime::SelectedRuntime;
 
+use super::quality::Quality;
 use super::registration::{Alignment, FrameAdmission, SourceMap};
 use super::{
     Activity, AlignmentPreview, JobControl, JobError, JobSnapshot, JobState, LivePreview, Stage,
@@ -392,6 +393,8 @@ struct Originals<'a, Load> {
     warped: Option<(usize, Vec<f32>)>,
     /// Optional result depth accumulated alongside RGB.
     depth: Option<DepthEstimator>,
+    /// Bounded advisory evidence accumulated alongside the actual blend.
+    quality: Quality,
     /// Whether registration can share the original upload with fusion.
     retain_input: bool,
     /// Reference RGB interpretation shared by every frame fed to fusion.
@@ -522,6 +525,7 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
                     .ok_or("The reusable registered frame is unavailable.")?;
                 let coverage = self.alignment.coverage_for_frame(index)?;
                 self.control.checkpoint_async(Stage::Fuse).await?;
+                // Quality and depth already observed these pixels during the original warp.
                 accumulator
                     .add_frame(Cow::Owned(pixels), None, &coverage, capture)
                     .await?;
@@ -586,6 +590,7 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
                     && self.alignment.record_identity(index, frame.size())?
                 {
                     self.control.checkpoint_async(Stage::Fuse).await?;
+                    self.quality.packed(index, &frame);
                     return parfait
                         .add_packed_rgb16(frame, capture_weights)
                         .await
@@ -611,6 +616,12 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
             .await?;
         let coverage = self.alignment.coverage_for_frame(index)?;
         self.control.checkpoint_async(Stage::Fuse).await?;
+        self.quality.registered(
+            index,
+            &pixels,
+            &coverage,
+            self.alignment.motion_comparable(index),
+        );
         if let Some(estimate) = &mut self.depth {
             estimate.add_frame(index, &pixels, &coverage)?;
         }
@@ -649,6 +660,8 @@ pub(super) struct Product {
     pub(super) transforms: Vec<SourceMap>,
     /// Real focus measurement computed on the completed output if requested.
     pub(super) sharpness: Option<f32>,
+    /// Advisory bracket evidence in the delivered coordinate system.
+    pub(super) quality: Option<super::QualityReport>,
     /// Before and after thumbnails from a review request.
     pub(super) review_preview: Option<AlignmentPreview>,
 }
@@ -753,7 +766,7 @@ impl SlabMerge {
     reason = "Frame loading and registered uploads remain on the job owner"
 )]
 pub(super) async fn process(
-    settings: &JobSettings,
+    (settings, replay): (&JobSettings, Option<&super::StackReview>),
     frames: &mut Frames<impl AsyncFnMut(usize) -> Result<Original, String>>,
     first: RgbImage,
     runtime: &SelectedRuntime,
@@ -781,18 +794,23 @@ pub(super) async fn process(
         .then(|| DepthEstimator::new(plan.canvas, frames.count))
         .transpose()?;
     let retain_input = settings.slab_size == 0;
-    let alignment = Alignment::new(
-        device,
-        settings,
-        frames,
-        plan.canvas,
-        plan.scale_factor,
-        plan.registration_bytes,
-        control,
-    )
-    .await?;
+    let alignment = if let Some(report) = replay {
+        Alignment::restore(settings, plan.canvas, frames.count, report)?
+    } else {
+        Alignment::new(
+            device,
+            settings,
+            frames,
+            plan.canvas,
+            plan.scale_factor,
+            plan.registration_bytes,
+            control,
+        )
+        .await?
+    };
     control.checkpoint_async(Stage::Prepare).await?;
     let mut originals = Originals {
+        quality: Quality::new(plan.canvas, frames.count, settings.method),
         frames,
         plan: &plan,
         control,
@@ -826,6 +844,11 @@ pub(super) async fn process(
         product.image.set_icc_profile(Some(originals.color.tag()?));
     }
     product.image.metadata = metadata;
+    product.quality = Some(
+        originals
+            .quality
+            .finish(product.crop, product.source_codes.as_deref()),
+    );
     Ok(product)
 }
 
@@ -866,6 +889,7 @@ async fn preflight(
         .review_frame
         .and_then(|frame| usize::try_from(frame).ok());
     let mut review_preview = None;
+    let mut quality = Quality::new(canvas, frames.count, settings.method);
     for index in 0..frames.count {
         control
             .checkpoint_at_async(
@@ -889,9 +913,16 @@ async fn preflight(
         alignment
             .check(device, index, image.clone(), budget, control)
             .await?;
+        let map = alignment.last_transform();
+        let sampling = map.map(|map| (map, review_settings.alignment_resampling).into());
+        quality.preflight(
+            index,
+            image.as_ref().ok().copied().zip(sampling),
+            alignment.motion_comparable(index),
+        );
         if Some(index) == selected
             && let Ok(image) = image
-            && let Some(map) = alignment.last_transform()
+            && let Some(map) = map
         {
             review_preview = Some(crate::preview::alignment_pair(
                 index,
@@ -922,6 +953,7 @@ async fn preflight(
         safe_crop,
         transforms,
         sharpness: None,
+        quality: Some(quality.finish(canvas, None)),
         review_preview,
     })
 }
@@ -987,6 +1019,7 @@ async fn finish(
         safe_crop: valid,
         transforms,
         sharpness: quality,
+        quality: None,
         review_preview: None,
     })
 }

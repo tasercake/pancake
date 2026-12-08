@@ -413,12 +413,10 @@ fn relink(document: &mut Document, index: usize, path: &Path) -> Result<(), Stri
         .capture_catalog()
         .cloned()
         .ok_or("The project has no capture catalog.")?;
-    let bytes = read_image(path)?;
-    let original = catalog.match_original(index, &bytes)?;
-    if original.embedded.is_some() {
+    let (original, image) = catalog.open_original(index, path)?;
+    let Some(mut image) = image else {
         return Ok(());
-    }
-    let mut image = pancake::image_io::decode_bytes(&original.name, bytes)?;
+    };
     let mut transform = original.source_sampling()?;
     let canvas = catalog.canvas_bounds()?;
     if catalog.resizes_original(original, [image.width(), image.height()])? {
@@ -436,7 +434,7 @@ fn relink(document: &mut Document, index: usize, path: &Path) -> Result<(), Stri
     document.set_capture_catalog(catalog)
 }
 
-/// Bound the encoded original or mask before handing it to a codec.
+/// Bound the encoded mask before handing it to its codec.
 ///
 /// # Errors
 /// Returns a read error or an image beyond the encoded size budget.

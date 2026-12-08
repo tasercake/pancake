@@ -152,3 +152,114 @@ pub fn write_document(path: &Path, contents: &[u8], replace: bool) -> Result<(),
 fn message(path: &Path, error: &std::io::Error) -> String {
     format!("{}: {error}", path.display())
 }
+
+/// Encode a complete TIFF beside its destination and preserve it across process exits.
+/// # Errors
+/// Returns an unsafe destination, encoder, staging, or checksum error.
+pub fn stage_delivery(
+    stack: &crate::job::StackResult,
+    path: &Path,
+    variant: usize,
+) -> Result<super::PendingDelivery, String> {
+    let settings = stack.settings();
+    let artifact = crate::result_export::Artifact::Image {
+        format: crate::image_io::ExportFormat::Tiff,
+        depth: settings.bit_depth,
+        quality: settings.quality,
+    };
+    let encoded = crate::result_export::prepare(stack, artifact, path, |_, _| true)?;
+    let path = encoded.destination().to_path_buf();
+    let staged = encoded.keep_for_queue()?;
+    match crate::retouch::fingerprint_file(&staged) {
+        Ok(fingerprint) => Ok(super::PendingDelivery {
+            path,
+            staged,
+            fingerprint,
+            variant,
+        }),
+        Err(error) => {
+            let _removed = fs::remove_file(staged);
+            Err(error)
+        }
+    }
+}
+
+/// Publish the frozen queue output or verify an earlier successful publication.
+/// # Errors
+/// Returns a source alias, an unrelated collision, or damaged or unavailable staging.
+pub fn publish_delivery(
+    delivery: &super::PendingDelivery,
+    sources: &[PathBuf],
+) -> Result<PathBuf, String> {
+    let path = crate::result_export::validate_destination(&delivery.path, sources)?;
+    if path != delivery.path || !delivery.has_safe_paths() {
+        return Err("The sealed queue file is outside its recorded destination.".into());
+    }
+    match path.symlink_metadata() {
+        Ok(metadata) => {
+            if !metadata.is_file()
+                || crate::retouch::fingerprint_file(&path)? != delivery.fingerprint
+            {
+                return Err(format!("An unrelated file occupies {}.", path.display()));
+            }
+            // A platform may retain both names when a process stops during publication.
+            if delivery
+                .staged
+                .symlink_metadata()
+                .is_ok_and(|entry| entry.is_file())
+                && crate::retouch::fingerprint_file(&delivery.staged)? == delivery.fingerprint
+            {
+                fs::remove_file(&delivery.staged)
+                    .map_err(|error| message(&delivery.staged, &error))?;
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let metadata = delivery
+                .staged
+                .symlink_metadata()
+                .map_err(|error| message(&delivery.staged, &error))?;
+            if !metadata.is_file()
+                || crate::retouch::fingerprint_file(&delivery.staged)? != delivery.fingerprint
+            {
+                return Err("The sealed queue file differs from its recorded checksum.".into());
+            }
+            let sealed = tempfile::TempPath::try_from_path(&delivery.staged)
+                .map_err(|error| message(&delivery.staged, &error))?;
+            if let Err(error) = sealed.persist_noclobber(&path) {
+                let failure = message(&path, &error.error);
+                let _staged = error
+                    .path
+                    .keep()
+                    .map_err(|error| message(&delivery.staged, &error.error))?;
+                return Err(failure);
+            }
+        }
+        Err(error) => return Err(message(&path, &error)),
+    }
+    Ok(path)
+}
+
+/// Remove the unpublished bytes belonging to a removed queue entry.
+/// # Errors
+/// Returns an unexpected file, wrong checksum, or removal failure.
+pub fn discard_delivery(delivery: &super::PendingDelivery) -> Result<(), String> {
+    let staged = &delivery.staged;
+    if !delivery.has_safe_paths() {
+        return Err("The sealed queue file is outside its recorded destination.".into());
+    }
+    match staged.symlink_metadata() {
+        Ok(metadata) => {
+            if !metadata.is_file()
+                || crate::retouch::fingerprint_file(staged)? != delivery.fingerprint
+            {
+                return Err(format!(
+                    "The queue left unrelated bytes at {}.",
+                    staged.display()
+                ));
+            }
+            fs::remove_file(staged).map_err(|error| message(staged, &error))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(message(staged, &error)),
+    }
+}

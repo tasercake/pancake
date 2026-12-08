@@ -66,6 +66,14 @@ impl DevicePreference {
     ];
 }
 
+impl super::ReviewPolicy {
+    /// Delivery policies shared by the graphical workspace and CLI.
+    pub const CHOICES: [Choice<Self>; 2] = [
+        choice("require-review", "Require review", Self::RequireReview),
+        choice("allow-warnings", "Allow warnings", Self::AllowWarnings),
+    ];
+}
+
 impl BitDepth {
     /// Supported integer precisions.
     pub const CHOICES: [Choice<Self>; 2] = [

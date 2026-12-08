@@ -60,11 +60,7 @@ impl RasterData {
         backing: Box<dyn RasterBacking>,
     ) -> Result<Self, String> {
         let [w, h] = size;
-        if w == 0
-            || h == 0
-            || w > 32_768
-            || h > 32_768
-            || w.saturating_mul(h) > 50_000_000
+        if crate::image_io::checked_pixel_count(w, h).is_err()
             || profile
                 .as_ref()
                 .is_some_and(|bytes| bytes.len() > 4 * 1024 * 1024)

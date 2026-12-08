@@ -123,3 +123,298 @@ fn call(root: &Path, args: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
+
+/// Recover a committed TIFF using its prepared journal record after a restart.
+/// # Errors
+/// Returns a queue, fixture, or reconciliation error.
+#[test]
+fn committed_queue_delivery_is_reconciled_by_fingerprint() -> Result<(), Box<dyn std::error::Error>>
+{
+    let root = tempfile::tempdir()?;
+    let queue = queue_fixture(root.path())?;
+    call(
+        root.path(),
+        &[
+            "project",
+            "queue",
+            "--file",
+            "queue.json",
+            "run",
+            "--output-directory",
+            "output",
+            "--cpu",
+        ],
+    )?;
+    let completed: serde_json::Value = serde_json::from_slice(&std::fs::read(&queue)?)?;
+    let path = Path::new(
+        completed
+            .pointer("/jobs/0/output")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("Missing delivery.")?,
+    );
+    let fingerprint = pancake::retouch::fingerprint_file(path)?;
+    let mut pending = completed.clone();
+    let entry = pending
+        .pointer_mut("/jobs/0")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("Missing queue entry.")?;
+    let variant = entry.remove("result").ok_or("Missing retained variant.")?;
+    let _old_path = entry.remove("output").ok_or("Missing delivery path.")?;
+    let staged = path.with_file_name(".pancake-queue-regression");
+    let _old_phase = entry.insert("phase".into(), "running".into());
+    let _old_delivery = entry.insert(
+        "delivery".into(),
+        serde_json::json!({
+            "path": path, "staged": staged, "fingerprint": fingerprint, "variant": variant
+        }),
+    );
+    std::fs::write(&queue, serde_json::to_vec(&pending)?)?;
+
+    let unrelated = b"An unrelated existing file";
+    let original = std::fs::read(path)?;
+    std::fs::write(path, unrelated)?;
+    let collision = invoke(
+        root.path(),
+        &[
+            "project",
+            "queue",
+            "--file",
+            "queue.json",
+            "run",
+            "--output-directory",
+            "output",
+            "--cpu",
+        ],
+    )?;
+    if collision.status.success() || std::fs::read(path)? != unrelated {
+        return Err("Recovery treated unrelated bytes as the job's exact result.".into());
+    }
+    std::fs::write(path, original)?;
+    std::fs::write(&queue, serde_json::to_vec(&pending)?)?;
+
+    // A resumed publication cannot re-render because the originals are offline.
+    std::fs::remove_file(root.path().join("near.png"))?;
+    call(
+        root.path(),
+        &[
+            "project",
+            "queue",
+            "--file",
+            "queue.json",
+            "run",
+            "--output-directory",
+            "output",
+            "--cpu",
+        ],
+    )?;
+    let recovered: serde_json::Value = serde_json::from_slice(&std::fs::read(queue)?)?;
+    if recovered.pointer("/jobs/0") != completed.pointer("/jobs/0")
+        || pancake::retouch::fingerprint_file(path)? != fingerprint
+    {
+        return Err("Recovery changed the delivered artifact or its queue receipt.".into());
+    }
+    Ok(())
+}
+
+/// A completed named render cannot be replayed through changed source bytes.
+/// # Errors
+/// Returns a queue, fixture, or replay error.
+#[test]
+fn named_render_replay_verifies_original_content() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let queue = queue_fixture(root.path())?;
+    call(
+        root.path(),
+        &[
+            "project",
+            "queue",
+            "--file",
+            "queue.json",
+            "run",
+            "--output-directory",
+            "output",
+            "--cpu",
+        ],
+    )?;
+    let batch = pancake::project::Batch::decode(&std::fs::read(queue)?)?;
+    let job = batch.jobs().first().ok_or("Expected a completed job.")?;
+    let project = &batch.tab(job.project)?.document;
+    let variant = project.variants.first().ok_or("Missing named render.")?;
+    std::fs::write(root.path().join("rendered.pancake"), project.encode()?)?;
+    call(
+        root.path(),
+        &[
+            "project",
+            "run",
+            "rendered.pancake",
+            "--cpu",
+            "--variant",
+            &variant.name,
+            "--output",
+            "verified.tif",
+        ],
+    )?;
+
+    let original = root.path().join("near.png");
+    let source = RgbImage::new(32, 24, [0.83, 0.06, 0.2].repeat(32 * 24))?;
+    export(&original, &source, BitDepth::Eight, 95, &[])?;
+    let changed = invoke(
+        root.path(),
+        &[
+            "project",
+            "run",
+            "rendered.pancake",
+            "--cpu",
+            "--variant",
+            &variant.name,
+            "--output",
+            "changed.tif",
+        ],
+    )?;
+    if changed.status.success()
+        || root.path().join("changed.tif").exists()
+        || !String::from_utf8_lossy(&changed.stderr).contains("near.png")
+    {
+        return Err("A named render accepted a changed source or omitted the source name.".into());
+    }
+    if std::fs::read(root.path().join("verified.tif"))?
+        != std::fs::read(
+            job.output
+                .as_ref()
+                .ok_or("The queued result was not exported.")?,
+        )?
+    {
+        return Err("A verified replay changed the TIFF bytes.".into());
+    }
+    Ok(())
+}
+
+/// Set up a fresh journal for a real two-frame CPU render.
+/// # Errors
+/// Returns a fixture or project command error.
+fn queue_fixture(root: &Path) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    for (file, color) in [("near.png", [0.4, 0.3, 0.2]), ("far.png", [0.4, 0.8, 0.6])] {
+        let source = RgbImage::new(32, 24, color.repeat(32 * 24))?;
+        export(&root.join(file), &source, BitDepth::Eight, 95, &[])?;
+    }
+    call(
+        root,
+        &[
+            "project",
+            "create",
+            "--input",
+            "near.png",
+            "far.png",
+            "--output",
+            "scene.pancake",
+        ],
+    )?;
+    call(
+        root,
+        &[
+            "project",
+            "queue",
+            "--file",
+            "queue.json",
+            "add",
+            "scene.pancake",
+        ],
+    )?;
+    Ok(root.join("queue.json"))
+}
+
+/// Run one command without requiring it to succeed.
+/// # Errors
+/// Returns a process launch error.
+fn invoke(root: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
+    Command::new(env!("CARGO_BIN_EXE_pancake-cli"))
+        .current_dir(root)
+        .args(args)
+        .output()
+}
+
+/// Do not publish a warned batch result until its exact staged bytes are approved.
+/// # Errors
+/// Returns malformed results, an unsafe publication, or an unavailable fixture.
+#[test]
+fn queue_keeps_alignment_fallback_for_explicit_approval() -> Result<(), Box<dyn std::error::Error>>
+{
+    let root = tempfile::tempdir()?;
+    let directory = root.path();
+    let source = RgbImage::new(32, 24, [0.42, 0.52, 0.24].repeat(32 * 24))?;
+    for file in ["near.png", "far.png"] {
+        export(&directory.join(file), &source, BitDepth::Eight, 95, &[])?;
+    }
+    call(
+        directory,
+        &[
+            "project",
+            "create",
+            "--input",
+            "near.png",
+            "far.png",
+            "--output",
+            "scene.pancake",
+            "--alignment-mode",
+            "translation",
+        ],
+    )?;
+    call(
+        directory,
+        &[
+            "project",
+            "queue",
+            "--file",
+            "queue.json",
+            "add",
+            "scene.pancake",
+        ],
+    )?;
+    let run = invoke(
+        directory,
+        &[
+            "project",
+            "queue",
+            "--file",
+            "queue.json",
+            "run",
+            "--output-directory",
+            "output",
+            "--cpu",
+        ],
+    )?;
+    let queue = directory.join("queue.json");
+    let held = pancake::project::Batch::decode(&std::fs::read(&queue)?)?;
+    let job = held.jobs().first().ok_or("Missing held job.")?;
+    let delivery = job.delivery.as_ref().ok_or("Missing sealed review file.")?;
+    if run.status.success()
+        || job.phase != pancake::project::Phase::NeedsReview
+        || job.result.is_none()
+        || job.output.is_some()
+        || delivery.path.exists()
+    {
+        return Err("The warning was marked as a delivered queue result.".into());
+    }
+    std::fs::remove_file(directory.join("far.png"))?;
+    call(
+        directory,
+        &[
+            "project",
+            "queue",
+            "--file",
+            "queue.json",
+            "approve",
+            &job.id.to_string(),
+        ],
+    )?;
+    let completed = pancake::project::Batch::decode(&std::fs::read(queue)?)?;
+    let job = completed.job(job.id)?;
+    if job.phase != pancake::project::Phase::Complete
+        || job.output.as_deref() != Some(delivery.path.as_path())
+        || delivery.staged.exists()
+        || pancake::retouch::fingerprint_file(&delivery.path)? != delivery.fingerprint
+    {
+        return Err("Approval did not publish the exact held output.".into());
+    }
+    Ok(())
+}

@@ -102,6 +102,12 @@ pub(super) fn settings_with_base(
             let input: SharedString = value(window, "alignment-region")?;
             pancake::config::parse_alignment_region(&input)?
         },
+        alignment_correction: {
+            let input: SharedString = value(window, "alignment-correction")?;
+            (!input.trim().is_empty())
+                .then(|| input.parse())
+                .transpose()?
+        },
         max_precision: value(window, "alignment-precision")?,
         kernel_size: contract.number(
             "kernel_size",
@@ -112,6 +118,11 @@ pub(super) fn settings_with_base(
             &value::<SharedString>(window, "pyramid-levels")?,
         )?,
         auto_crop: value(window, "crop-enabled")?,
+        review_policy: if value(window, "require-delivery-review")? {
+            pancake::config::ReviewPolicy::RequireReview
+        } else {
+            pancake::config::ReviewPolicy::AllowWarnings
+        },
         slab_size: 0,
         slab_overlap: 0,
         device: base.device,
@@ -174,8 +185,19 @@ pub fn apply_stack_recipe(window: &ComponentInstance, recipe: &StackRecipe) -> U
             format!("{left},{top},{right},{bottom}")
         });
     text(window, "alignment-region", &region)?;
+    text(
+        window,
+        "alignment-correction",
+        &settings
+            .alignment_correction
+            .map_or_else(String::new, |shift| shift.to_string()),
+    )?;
     window.set_property("alignment-precision", settings.max_precision.into())?;
     window.set_property("crop-enabled", settings.auto_crop.into())?;
+    window.set_property(
+        "require-delivery-review",
+        (settings.review_policy == pancake::config::ReviewPolicy::RequireReview).into(),
+    )?;
     window.set_property("slab-enabled", (settings.slab_size > 0).into())?;
     let slab = if settings.slab_size == 0 {
         pancake::config::options::SLAB_SIZE
@@ -315,6 +337,7 @@ pub fn source_membership(window: &ComponentInstance, included: Vec<bool>) -> UiR
         ModelRc::new(VecModel::from(included)).into(),
     )?;
     window.set_property("review-open", false.into())?;
+    text(window, "alignment-correction", "")?;
     names(window, "review-labels", Vec::new())
 }
 
@@ -385,6 +408,7 @@ pub fn alignment(
     review: Option<&StackReview>,
     name: impl Fn(usize) -> Option<String>,
 ) -> UiResult {
+    crate::quality_review::publish(window, review, false, &name)?;
     let mut rows = Vec::<Value>::new();
     let mut hint = String::new();
     let mut mixed_sizes = false;

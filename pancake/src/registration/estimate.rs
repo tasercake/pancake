@@ -103,6 +103,7 @@ pub enum AlignmentIssue {
     /// The available fusion budget could not represent the fitted footprint.
     CoverageUnavailable,
     /// Independently verified references disagree about this frame's position.
+    #[serde(alias = "inconsistent")]
     ReferenceConflict,
 }
 
@@ -589,10 +590,17 @@ async fn refine_recovered<'a>(
     for (fixed, moving) in levels {
         let guess = change_extent(accepted.estimate.transform, extent, fixed.extent)?;
         let forward = fit_level(device, fixed, moving, options, Some(guess)).await?;
-        if forward.estimate.confidence <= 0.0 {
+        let reverse_guess = guess.inverse()?;
+        if forward.estimate.confidence <= 0.0
+            || !within_lattice(
+                reverse_guess.compose(forward.estimate.transform)?,
+                fixed.extent,
+                2.0,
+            )
+        {
             continue;
         }
-        let reverse = fit_level(device, moving, fixed, options, Some(guess.inverse()?)).await?;
+        let reverse = fit_level(device, moving, fixed, options, Some(reverse_guess)).await?;
         if reverse.estimate.confidence > 0.0
             && consistent_at_corners(
                 forward.estimate.transform,
@@ -715,15 +723,23 @@ impl Thumbnail {
 /// # Errors
 /// Returns a nonfinite composed map.
 fn consistent_at_corners(forward: Affine, reverse: Affine, extent: Extent) -> Result<bool, String> {
-    let cycle = reverse.compose(forward)?;
+    Ok(within_lattice(
+        reverse.compose(forward)?,
+        extent,
+        COARSE_CYCLE_TOLERANCE,
+    ))
+}
+
+/// Verify that a proposed adjustment stays close to the preceding estimate.
+fn within_lattice(cycle: Affine, extent: Extent, tolerance: f32) -> bool {
     let right = f32::from(extent.width.saturating_sub(1));
     let bottom = f32::from(extent.height.saturating_sub(1));
-    Ok([[0.0, 0.0], [right, 0.0], [0.0, bottom], [right, bottom]]
+    [[0.0, 0.0], [right, 0.0], [0.0, bottom], [right, bottom]]
         .into_iter()
         .all(|[x, y]| {
             let [u, v] = cycle.point(x, y);
-            (u - x).abs().max((v - y).abs()) <= COARSE_CYCLE_TOLERANCE
-        }))
+            (u - x).abs().max((v - y).abs()) <= tolerance
+        })
 }
 
 /// Reject a range too narrow to reach the correlation variance floor.

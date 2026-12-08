@@ -3,7 +3,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::config::{AlignmentMode, AlignmentReference, JobSettings};
+use crate::config::{AlignmentCorrection, AlignmentMode, AlignmentReference, JobSettings};
 use crate::image_io::{Original, RgbImage};
 use crate::registration::{
     Affine, AlignmentIssue, Bounds, Coverage, FineDetail, Frame, Model, Resampling, ResidentRgb,
@@ -15,6 +15,8 @@ use super::{
     Activity, FrameFinding, FrameReview, JobControl, JobError, RegistrationStatus, Stage,
     stream::Frames,
 };
+
+mod replay;
 
 /// Registration metadata shared between a candidate and the applied geometry.
 #[derive(Clone, Copy, Debug)]
@@ -191,6 +193,10 @@ pub(super) struct Alignment {
     sampling: Resampling,
     /// Previously applied maps, indexed by monotonic source order.
     transforms: Vec<SourceMap>,
+    /// Maps supplied by a verified saved render, before their sources are admitted.
+    frozen: Option<Vec<SourceMap>>,
+    /// Displacement requested for one original before its fit is recorded.
+    correction: Option<AlignmentCorrection>,
 }
 
 impl Alignment {
@@ -211,16 +217,12 @@ impl Alignment {
         budget: usize,
         control: &JobControl,
     ) -> Result<Self, JobError> {
-        let model = match settings.alignment {
-            AlignmentMode::Off => None,
-            AlignmentMode::Translation => Some(Model::Translation),
-            AlignmentMode::Euclidean => Some(Model::Euclidean),
-            AlignmentMode::Similarity => Some(Model::Similarity),
-            AlignmentMode::Affine | AlignmentMode::Perspective | AlignmentMode::Auto => {
-                Some(Model::Affine)
-            }
-            AlignmentMode::Breathing => Some(Model::Breathing),
-        };
+        let model = model_for(settings.alignment);
+        if settings.alignment_correction.is_some_and(|correction| {
+            usize::try_from(correction.frame()).map_or(true, |frame| frame > frames.count)
+        }) {
+            return Err("The alignment shift refers to a frame outside this bracket.".into());
+        }
         let reference = settings.alignment_reference;
         let automatic = model.is_some()
             && (reference == AlignmentReference::Auto || settings.alignment == AlignmentMode::Auto);
@@ -282,6 +284,8 @@ impl Alignment {
             region: settings.alignment_region,
             sampling: settings.alignment_resampling,
             transforms: Vec::with_capacity(frames.count),
+            frozen: None,
+            correction: settings.alignment_correction,
         })
     }
 
@@ -293,7 +297,10 @@ impl Alignment {
         index: usize,
         size: [usize; 2],
     ) -> Result<bool, JobError> {
-        if self.model.is_some() || size != [self.canvas.width(), self.canvas.height()] {
+        if self.model.is_some()
+            || self.correction_for(index).is_some()
+            || size != [self.canvas.width(), self.canvas.height()]
+        {
             return Ok(false);
         }
         if let Some(map) = self.transforms.get(index) {
@@ -301,6 +308,14 @@ impl Alignment {
         }
         if index != self.transforms.len() {
             return Err("registration inputs were not presented in order".into());
+        }
+        if let Some(map) = self.frozen_source(index, size)? {
+            if map.original != Transform::IDENTITY || map.evidence.status != RegistrationStatus::Off
+            {
+                return Ok(false);
+            }
+            self.transforms.push(map);
+            return Ok(true);
         }
         self.record(
             Candidate::original(RegistrationStatus::Off),
@@ -327,23 +342,32 @@ impl Alignment {
         control: &JobControl,
         admission: FrameAdmission,
     ) -> Result<(Vec<f32>, Option<ResidentRgb>), JobError> {
-        let stage = if self.model.is_some() {
+        let stage = if self.model.is_some()
+            || self.correction_for(index).is_some()
+            || self.frozen.is_some()
+        {
             Stage::Register
         } else {
             Stage::Decode
         };
         control.checkpoint_async(stage).await?;
-        let matching_canvas =
-            [image.width(), image.height()] == [self.canvas.width(), self.canvas.height()];
+        let size = [image.width(), image.height()];
+        let matching_canvas = size == [self.canvas.width(), self.canvas.height()];
         if let Some(previous) = self.transforms.get(index) {
             // Slab overlaps reuse the first pass's geometry and outcome.
-            let pixels = self
-                .render(device, &image, previous.original, admission.budget)
-                .await?;
-            return Ok((pixels.unwrap_or_else(|| image.into_samples()), None));
+            return self
+                .render_recorded(device, image, previous, &admission)
+                .await;
         }
         if index != self.transforms.len() {
             return Err("registration inputs were not presented in order".into());
+        }
+        if let Some(map) = self.frozen_source(index, size)? {
+            let rendered = self
+                .render_recorded(device, image, &map, &admission)
+                .await?;
+            self.transforms.push(map);
+            return Ok(rendered);
         }
         let mut candidate = self
             .estimate(
@@ -355,11 +379,19 @@ impl Alignment {
                 admission.retain_input && matching_canvas,
             )
             .await?;
+        self.apply_correction(index, &mut candidate)?;
         let mut original = self.original_map(candidate.common, &image)?;
+        let corrected = candidate.evidence.status == RegistrationStatus::Corrected;
+        if corrected && Coverage::measure_partial(self.canvas, original, size)? == Some(0) {
+            return Err("The alignment shift moves the frame outside the canvas.".into());
+        }
         if !admission.allow_partial
             && candidate.common != Transform::IDENTITY
-            && !Coverage::fully_covers(self.canvas, original, [image.width(), image.height()])?
+            && !Coverage::fully_covers(self.canvas, original, size)?
         {
+            if corrected {
+                return Err("The working memory budget cannot blend the shifted frame.".into());
+            }
             candidate.fallback(AlignmentIssue::CoverageUnavailable);
             original = self.original_map(candidate.common, &image)?;
         }
@@ -368,22 +400,22 @@ impl Alignment {
         }
         control.checkpoint_async(stage).await?;
         let pixels = match self
-            .render(device, &image, original, admission.budget)
+            .render(device, &image, original, admission.budget, corrected)
             .await
         {
             Ok(pixels) => pixels,
-            Err(error) if candidate.common != Transform::IDENTITY => {
+            Err(error) if !corrected && candidate.common != Transform::IDENTITY => {
                 candidate.fallback(AlignmentIssue::WarpUnavailable);
                 original = self.original_map(candidate.common, &image)?;
                 control.checkpoint_async(stage).await?;
-                self.render(device, &image, original, admission.budget)
+                self.render(device, &image, original, admission.budget, false)
                     .await
                     .map_err(|_| error)?
             }
             Err(error) => return Err(error.into()),
         };
         let resident = candidate.resident.take();
-        self.record(candidate, original, [image.width(), image.height()], None);
+        self.record(candidate, original, size, None);
         Ok((pixels.unwrap_or_else(|| image.into_samples()), resident))
     }
 
@@ -396,13 +428,14 @@ impl Alignment {
         image: &RgbImage,
         original: Transform,
         budget: usize,
+        corrected: bool,
     ) -> Result<Option<Vec<f32>>, String> {
         if original == Transform::IDENTITY
             && [image.width(), image.height()] == [self.canvas.width(), self.canvas.height()]
         {
             return Ok(None);
         }
-        if self.model.is_some() || !matches_canvas_aspect(self.canvas, image) {
+        if self.model.is_some() || corrected || !matches_canvas_aspect(self.canvas, image) {
             warp_with_sampling(
                 device,
                 frame(image)?,
@@ -446,17 +479,28 @@ impl Alignment {
         }
         match image {
             Ok(image) => {
-                let candidate = self
+                let size = [image.width(), image.height()];
+                if let Some(map) = self.frozen_source(index, size)? {
+                    self.transforms.push(map);
+                    return Ok(());
+                }
+                let mut candidate = self
                     .estimate(device, index, image, budget, control, false)
                     .await?;
+                self.apply_correction(index, &mut candidate)?;
                 let original = self.original_map(candidate.common, image)?;
-                let size = [image.width(), image.height()];
                 let covered_pixels = Coverage::measure_partial(self.canvas, original, size)?;
+                if covered_pixels == Some(0)
+                    && candidate.evidence.status == RegistrationStatus::Corrected
+                {
+                    return Err("The alignment shift moves the frame outside the canvas.".into());
+                }
                 self.record(candidate, original, size, None);
                 if let Some(map) = self.transforms.last_mut() {
                     map.covered_pixels = covered_pixels;
                 }
             }
+            Err(error) if self.frozen.is_some() => return Err(error.into()),
             Err(error) => self.record(
                 Candidate::original(RegistrationStatus::Unreadable),
                 Transform::IDENTITY,
@@ -482,6 +526,16 @@ impl Alignment {
             issue: report.fallback_issue(),
             mixed_size: report.size != canvas,
             unreadable: report.error.is_some(),
+        })
+    }
+
+    /// Whether the applied map provides credible coordinates for motion comparison.
+    pub(super) fn motion_comparable(&self, index: usize) -> bool {
+        self.transforms.get(index).is_some_and(|map| {
+            !matches!(
+                map.evidence.status,
+                RegistrationStatus::Uncertain | RegistrationStatus::Unreadable
+            )
         })
     }
 
@@ -890,6 +944,20 @@ impl Alignment {
     /// Release the reference and take the evidence recorded for the result.
     pub(super) fn into_transforms(self) -> Vec<SourceMap> {
         self.transforms
+    }
+}
+
+/// Translate a configured alignment mode into its affine degrees of freedom.
+const fn model_for(mode: AlignmentMode) -> Option<Model> {
+    match mode {
+        AlignmentMode::Off => None,
+        AlignmentMode::Translation => Some(Model::Translation),
+        AlignmentMode::Euclidean => Some(Model::Euclidean),
+        AlignmentMode::Similarity => Some(Model::Similarity),
+        AlignmentMode::Affine | AlignmentMode::Perspective | AlignmentMode::Auto => {
+            Some(Model::Affine)
+        }
+        AlignmentMode::Breathing => Some(Model::Breathing),
     }
 }
 

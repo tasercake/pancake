@@ -40,8 +40,40 @@ pub enum Phase {
     Running,
     /// Completed and retained for review or delivery.
     Complete,
+    /// Computed and retained, with rendered delivery held for explicit approval.
+    NeedsReview,
     /// A human-readable problem that can be retried.
     Failed(String),
+}
+
+/// A sealed TIFF and the exact result it represents before final publication.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingDelivery {
+    /// Absolute final path, resolved before encoding.
+    pub path: PathBuf,
+    /// Queue-owned staging path beside the destination.
+    pub staged: PathBuf,
+    /// SHA-256 of the exact complete encoded file.
+    pub fingerprint: [u8; 32],
+    /// Variant retained before the output can become visible.
+    pub variant: usize,
+}
+
+impl PendingDelivery {
+    /// Whether the sealed file is a queue-owned sibling of the final path.
+    #[must_use]
+    pub fn has_safe_paths(&self) -> bool {
+        self.path.is_absolute()
+            && self.path.file_name().is_some()
+            && self.staged.parent() == self.path.parent()
+            && self.path != self.staged
+            && self
+                .staged
+                .file_name()
+                .and_then(std::ffi::OsStr::to_str)
+                .is_some_and(|name| name.starts_with(super::QUEUE_STAGE_PREFIX))
+    }
 }
 
 /// Immutable scope of a queued operation.
@@ -63,6 +95,9 @@ pub struct Entry {
     /// Confirmed rendered file for headless submissions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<PathBuf>,
+    /// Sealed delivery that can be resumed without the original frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<PendingDelivery>,
     /// The previous process stopped before completing this job.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
@@ -245,6 +280,7 @@ impl Batch {
             phase: Phase::Waiting,
             result: None,
             output: None,
+            delivery: None,
             interrupted: false,
             needs_relink: false,
         });
@@ -404,6 +440,51 @@ impl Batch {
         Ok(())
     }
 
+    /// Journal a complete encoded file before publishing it.
+    /// # Errors
+    /// Returns an invalid pending file or an unowned submission.
+    pub fn prepare_delivery(&mut self, id: u32, delivery: PendingDelivery) -> Result<(), String> {
+        let entry = self.job(id)?;
+        let tab = self.tab(entry.project)?;
+        if entry.phase != Phase::Running
+            || entry.delivery.is_some()
+            || !valid_delivery(&delivery, &tab.document)
+        {
+            return Err("The queue cannot prepare this delivery.".into());
+        }
+        self.job_mut(id)?.delivery = Some(delivery);
+        Ok(())
+    }
+
+    /// Hold a completed result for inspection while retaining its exact variant.
+    /// # Errors
+    /// Returns an unknown result or an unowned submission.
+    pub fn hold_for_review(&mut self, id: u32, result: usize) -> Result<(), String> {
+        let tab = self.tab(self.job(id)?.project)?;
+        if !tab.document.variants.get(result).is_some_and(|variant| {
+            variant.geometry.as_ref().is_some_and(|geometry| {
+                geometry
+                    .review
+                    .blocks_delivery(variant.recipe.settings.review_policy)
+            })
+        }) {
+            return Err("The retained result does not require review.".into());
+        }
+        self.finish(id, Phase::NeedsReview)?;
+        self.job_mut(id)?.result = Some(result);
+        Ok(())
+    }
+
+    /// Read a mutable entry only after taking the queue's operation lock.
+    /// # Errors
+    /// Returns a missing job.
+    fn job_mut(&mut self, id: u32) -> Result<&mut Entry, String> {
+        self.jobs
+            .iter_mut()
+            .find(|entry| entry.id == id)
+            .ok_or_else(|| "This batch job was removed.".into())
+    }
+
     /// Link a successful job to the exact retained variant and optional delivery.
     /// # Errors
     /// Returns missing result metadata or an unowned job.
@@ -417,14 +498,35 @@ impl Batch {
         if self.tab(project)?.document.variants.get(result).is_none() {
             return Err("The completed batch result is missing.".into());
         }
-        self.finish(id, Phase::Complete)?;
-        let job = self
-            .jobs
-            .iter_mut()
-            .find(|entry| entry.id == id)
-            .ok_or("This batch job was removed.")?;
+        if output.is_none()
+            && self
+                .tab(project)?
+                .document
+                .variants
+                .get(result)
+                .is_some_and(|variant| {
+                    variant.geometry.as_ref().is_some_and(|geometry| {
+                        geometry
+                            .review
+                            .blocks_delivery(variant.recipe.settings.review_policy)
+                    })
+                })
+        {
+            return self.hold_for_review(id, result);
+        }
+        if self.job(id)?.phase == Phase::NeedsReview {
+            let job = self.job_mut(id)?;
+            if job.result != Some(result) || job.delivery.is_none() || output.is_none() {
+                return Err("Approve the exact held file before recording delivery.".into());
+            }
+            job.phase = Phase::Complete;
+        } else {
+            self.finish(id, Phase::Complete)?;
+        }
+        let job = self.job_mut(id)?;
         job.result = Some(result);
         job.output = output;
+        job.delivery = None;
         Ok(())
     }
 
@@ -536,7 +638,17 @@ impl Batch {
                 || (matches!(entry.phase, Phase::Running | Phase::Waiting)
                     && !pending.insert(entry.project))
                 || (entry.phase == Phase::Running && std::mem::replace(&mut running, true))
-                || (entry.result.is_some() && entry.phase != Phase::Complete)
+                || (entry.result.is_some()
+                    && !matches!(entry.phase, Phase::Complete | Phase::NeedsReview))
+                || (entry.phase == Phase::NeedsReview
+                    && (entry.result.is_none() || entry.output.is_some()))
+                || entry.delivery.as_ref().is_some_and(|delivery| {
+                    entry.phase == Phase::Complete
+                        || entry
+                            .result
+                            .is_some_and(|variant| variant != delivery.variant)
+                        || !valid_delivery(delivery, &tab.document)
+                })
                 || entry
                     .result
                     .is_some_and(|index| tab.document.variants.get(index).is_none())
@@ -547,4 +659,13 @@ impl Batch {
         }
         Ok(())
     }
+}
+
+/// Admit only a queue-owned sibling file and a verified variant in the same journal.
+fn valid_delivery(delivery: &PendingDelivery, project: &Project) -> bool {
+    delivery.has_safe_paths()
+        && project
+            .variants
+            .get(delivery.variant)
+            .is_some_and(|variant| variant.geometry.is_some())
 }

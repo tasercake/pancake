@@ -159,7 +159,8 @@ pub(super) fn command(
             session.projects.relink_job = None;
             session.open(window, "relink-stack", None)
         }
-        "save" => save(session, window),
+        "save" => save(session, window, false),
+        "save-desktop" => save(session, window, true),
         "variant" => variant(session, window, usize::try_from(id)?),
         action if action.starts_with("batch-") => batch::command(session, window, action, id),
         _ => Err("Unknown stack project command.".into()),
@@ -720,7 +721,7 @@ pub(super) fn reset(session: &mut Session, window: &ComponentInstance) -> UiResu
 /// Persist the current manifest without changing the browser's normal save permissions.
 /// # Errors
 /// Returns an invalid project or browser dispatch error.
-fn save(session: &mut Session, window: &ComponentInstance) -> UiResult {
+fn save(session: &mut Session, window: &ComponentInstance, desktop: bool) -> UiResult {
     sync(session, window)?;
     let project = &session
         .projects
@@ -728,8 +729,21 @@ fn save(session: &mut Session, window: &ComponentInstance) -> UiResult {
         .batch
         .tab(session.projects.active()?)?
         .document;
+    let mut project = project.clone();
+    if desktop {
+        project.recipe.settings.device = DevicePreference::Cpu;
+        project.recipe.settings.gpu_id = None;
+        for variant in &mut project.variants {
+            variant.backing = None;
+        }
+    }
     let serialized = String::from_utf8(project.encode()?)?;
-    let name = format!("{}.pancake", project.name.replace(['/', '\\', ':'], "-"));
+    let stem = project.name.replace(['/', '\\', ':'], "-");
+    let name = if desktop {
+        format!("{stem}-desktop.pancake")
+    } else {
+        format!("{stem}.pancake")
+    };
     send(
         &session.host,
         &json!({ "type": "save-stack-project", "name": name, "state": serialized }),
@@ -788,6 +802,39 @@ pub(super) fn edit_recipe(session: &Session, worker: u32) -> Option<Project> {
     Some(doc)
 }
 
+/// Preserve the reviewed render and launch a new variant from its corrected maps.
+/// # Errors
+/// Returns unavailable originals, a missing project variant or a worker error.
+pub(super) fn retry_alignment(
+    session: &mut Session,
+    window: &ComponentInstance,
+    worker: u32,
+    report: pancake::job::StackReview,
+) -> UiResult {
+    let id = session.projects.active()?;
+    let ordinal = session
+        .projects
+        .images
+        .iter()
+        .find_map(|(&(owner, variant), &image)| (owner == id && image == worker).then_some(variant))
+        .ok_or("The compared result has no saved recipe.")?;
+    let tab = session.projects.profile.batch.tab(id)?;
+    let variant = tab
+        .document
+        .variants
+        .get(ordinal)
+        .ok_or("The compared result has no saved recipe.")?;
+    let known_sources = variant
+        .geometry
+        .as_ref()
+        .and_then(|geometry| geometry.provenance.as_ref())
+        .map(|provenance| provenance.sources.clone());
+    let mut recipe = variant.recipe.clone();
+    recipe.settings.alignment_correction = None;
+    let replay = pancake::project::RenderReplay::corrected(report, known_sources);
+    launch_verified(session, window, recipe, None, Some(&replay))
+}
+
 /// Reopen a named render, or re-run it if the current origin lacks its backing.
 /// # Errors
 /// Returns an invalid variant or unavailable originals.
@@ -800,7 +847,7 @@ fn variant(session: &mut Session, window: &ComponentInstance, variant: usize) ->
     {
         return session.select_result(window, index);
     }
-    let recipe = session
+    let saved = session
         .projects
         .profile
         .batch
@@ -808,10 +855,10 @@ fn variant(session: &mut Session, window: &ComponentInstance, variant: usize) ->
         .document
         .variants
         .get(variant)
-        .ok_or("Choose a saved render.")?
-        .recipe
-        .clone();
-    launch(session, window, recipe, Some(variant))
+        .ok_or("Choose a saved render.")?;
+    let recipe = saved.recipe.clone();
+    let replay = saved.frozen_geometry()?.replay()?;
+    launch_verified(session, window, recipe, Some(variant), Some(&replay))
 }
 
 /// Resolve each frozen source against this origin's saved File identities.
@@ -820,8 +867,21 @@ fn variant(session: &mut Session, window: &ComponentInstance, variant: usize) ->
 fn launch(
     session: &mut Session,
     window: &ComponentInstance,
+    recipe: Recipe,
+    variant: Option<usize>,
+) -> UiResult {
+    launch_verified(session, window, recipe, variant, None)
+}
+
+/// Launch a rebuild with recorded registration, optionally checking the final pixel identity.
+/// # Errors
+/// Returns unavailable original permissions or an invalid replay.
+fn launch_verified(
+    session: &mut Session,
+    window: &ComponentInstance,
     mut recipe: Recipe,
     variant: Option<usize>,
+    replay: Option<&pancake::project::RenderReplay>,
 ) -> UiResult {
     recipe.validate_stack()?;
     let id = session.projects.active()?;
@@ -833,7 +893,7 @@ fn launch(
         &session.host,
         &sources,
         false,
-        Some(recipe.settings),
+        Some((recipe.settings, replay)),
     )?;
     let worker = session
         .jobs
@@ -924,6 +984,11 @@ fn record(
                 review: serde_json::from_value(review.clone())?,
                 depth_bytes: usize::try_from(geometry.depth_bytes)?,
                 attribution_bytes: usize::try_from(geometry.inspection_bytes)?,
+                provenance: event
+                    .get("provenance")
+                    .filter(|value| !value.is_null())
+                    .map(|value| serde_json::from_value(value.clone()))
+                    .transpose()?,
                 embedded_profile: event
                     .get("embeddedProfile")
                     .and_then(Json::as_bool)
@@ -933,11 +998,6 @@ fn record(
         .transpose()?;
     let doc = session.projects.profile.batch.project_mut(id)?;
     let ordinal = if let Some(index) = rerun {
-        let variant = doc
-            .variants
-            .get_mut(index)
-            .ok_or("Saved render was removed.")?;
-        variant.geometry = geometry;
         index
     } else {
         doc.add_variant(

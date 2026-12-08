@@ -2,17 +2,16 @@
 
 use std::{
     collections::BTreeMap,
-    fs,
-    io::{self, Read as _},
+    fs, io,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use pancake::{
-    config::{DevicePreference, JobSettings},
-    job::{Generation, JobState, StackResult, StackUpdate},
+    config::{DevicePreference, JobConfig, JobSettings},
+    job::{Generation, JobState, StackResult, StackReview, StackUpdate},
     project::{
-        Batch, Capture, Geometry, Phase, Project, Recipe, discover_bracket_report,
+        Batch, Capture, Geometry, Phase, Project, Recipe, Variant, discover_bracket_report,
         missing_replacements, read_document, write_document,
     },
 };
@@ -143,8 +142,8 @@ pub(super) fn initialize(
     session.retouch = retouch::Jobs::new(window, &journal_directory(&session.projects, id))?;
     session.sources = Sources::from_recipe(&tab.document.recipe);
     session.results = restored_results(&session.projects, &tab.document)?;
-    set_controls(window, tab.document.recipe.settings)?;
     session.refresh_lists(window)?;
+    set_controls(window, tab.document.recipe.settings)?;
     if let Some(index) = session.results.len().checked_sub(1) {
         session.show_result(window, index)?;
     } else if !session.sources.paths().is_empty() {
@@ -321,7 +320,7 @@ pub(super) fn open_file(
         return select(session, window, tab.id);
     }
     let standalone_edit = retouch_file(path)?;
-    let project = if standalone_edit {
+    let mut project = if standalone_edit {
         let recipe = pancake::retouch::Document::read_stack_project(fs::File::open(path)?)?;
         recipe.map_or_else(
             || {
@@ -336,6 +335,14 @@ pub(super) fn open_file(
     } else {
         Project::decode(&read_document(path)?)?
     };
+    let linked = path.canonicalize()?;
+    let folder = linked
+        .parent()
+        .ok_or("The saved project has no containing directory.")?;
+    project.recipe.resolve_sources_from(folder);
+    for variant in &mut project.variants {
+        variant.recipe.resolve_sources_from(folder);
+    }
     let _opened = open_many(session, window, vec![project])?;
     let id = session.projects.active()?;
     session.projects.batch.locate(id, path.to_path_buf())?;
@@ -438,6 +445,9 @@ fn activate(
     session.selected = None;
     session.results = next.results;
     session.resident_result = None;
+    session.cpu_retry = None;
+    clear_work(session);
+    window.set_property("retry-cpu-available", false.into())?;
     session.sources = Sources::from_recipe(&tab.document.recipe);
     session.clear_live_view(window)?;
     session.clear_effect();
@@ -558,10 +568,67 @@ pub(super) fn start(session: &mut Session, window: &ComponentInstance) -> UiResu
 /// # Errors
 /// Returns a missing original, invalid job, or worker startup failure.
 fn launch_recipe(session: &mut Session, window: &ComponentInstance, recipe: Recipe) -> UiResult {
+    let config = recipe.job(None)?;
+    launch_recipe_config(session, window, recipe, config)
+}
+
+/// Keep the selected result associated with the recipe it was rendered from.
+/// # Errors
+/// Returns a missing result or saved recipe.
+fn selected_variant(session: &Session) -> UiResult<&Variant> {
+    let result = session
+        .selected
+        .and_then(|index| session.results.get(index))
+        .ok_or("Choose a retained result.")?;
+    let tab = session.projects.batch.tab(session.projects.active()?)?;
+    tab.document
+        .variants
+        .get(result.variant)
+        .ok_or_else(|| "The selected result has no saved recipe.".into())
+}
+
+/// Re-estimate alignment as a new render of the selected result's recipe.
+/// # Errors
+/// Returns an unavailable original, saved recipe, or worker.
+pub(super) fn retry_result(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    let recipe = selected_variant(session)?.recipe.clone();
+    launch_recipe(session, window, recipe)
+}
+
+/// Retain a corrected result as a new variant without estimating its source geometry again.
+/// # Errors
+/// Returns a missing saved recipe, source, or worker error.
+pub(super) fn retry_alignment(
+    session: &mut Session,
+    window: &ComponentInstance,
+    report: StackReview,
+) -> UiResult {
+    let variant = selected_variant(session)?;
+    let mut recipe = variant.recipe.clone();
+    recipe.settings.alignment_correction = None;
+    let known_sources = variant
+        .geometry
+        .as_ref()
+        .and_then(|geometry| geometry.provenance.as_ref())
+        .map(|provenance| provenance.sources.clone());
+    let config = recipe
+        .job(None)?
+        .with_applied_registration(report, known_sources);
+    launch_recipe_config(session, window, recipe, config)
+}
+
+/// Launch the exact validated request and freeze the associated recipe for retention.
+/// # Errors
+/// Returns a busy worker or launch error.
+fn launch_recipe_config(
+    session: &mut Session,
+    window: &ComponentInstance,
+    recipe: Recipe,
+    config: JobConfig,
+) -> UiResult {
     if session.projects.background.is_some() {
         return Err("Wait for Batch to finish or pause after the current stack.".into());
     }
-    let config = recipe.job(None)?;
     let indices = config
         .inputs()
         .iter()
@@ -772,12 +839,6 @@ pub(super) fn retain(session: &mut Session, result: StackResult) -> UiResult<usi
     let document = session.projects.batch.project_mut(id)?;
     let rerun = session.projects.rerun.take();
     let variant = if let Some(index) = rerun {
-        let variant = document
-            .variants
-            .get_mut(index)
-            .ok_or("The saved render was removed.")?;
-        variant.geometry = Some(geometry);
-        variant.recipe = recipe;
         index
     } else {
         document.add_variant(
@@ -814,17 +875,19 @@ fn variant(session: &mut Session, window: &ComponentInstance, index: usize) -> U
         return session.show_result(window, ordinal);
     }
     sync(session, window)?;
-    let recipe = session
+    let saved = session
         .projects
         .batch
         .tab(session.projects.active()?)?
         .document
         .variants
         .get(index)
-        .ok_or("Choose a saved render.")?
-        .recipe
-        .clone();
-    launch_recipe(session, window, recipe)?;
+        .ok_or("Choose a saved render.")?;
+    let recipe = saved.recipe.clone();
+    let config = recipe
+        .job(None)?
+        .with_frozen_geometry(saved.frozen_geometry()?)?;
+    launch_recipe_config(session, window, recipe, config)?;
     session.projects.rerun = Some(index);
     Ok(())
 }
@@ -963,10 +1026,18 @@ pub(super) fn publish(session: &Session, window: &ComponentInstance) -> UiResult
     session.projects.persist(window)
 }
 
-/// Release the recipe of a failed ordinary render.
+/// Release the recipe and variant identity of a finished or replaced request.
 pub(super) fn clear_work(session: &mut Session) {
     session.projects.work = None;
     session.projects.rerun = None;
+}
+
+/// Record the device used for a new CPU render without editing the active bracket.
+pub(super) const fn record_cpu_retry(session: &mut Session) {
+    if let Some(recipe) = &mut session.projects.work {
+        recipe.settings.device = DevicePreference::Cpu;
+        recipe.settings.gpu_id = None;
+    }
 }
 
 /// Copy the edited result's exact recipe and related render variants into the editor.
@@ -1012,10 +1083,7 @@ fn journal_directory(state: &State, id: u32) -> PathBuf {
 /// # Errors
 /// Returns a file open or read error.
 fn retouch_file(path: &Path) -> io::Result<bool> {
-    let mut file = fs::File::open(path)?;
-    let mut magic = [0; 8];
-    let count = file.read(&mut magic)?;
-    Ok(count == magic.len() && magic == *b"PCAKE\0\x01\n")
+    pancake::retouch::Document::is_workfile(fs::File::open(path)?)
 }
 
 /// Reopen a previously saved editable tab only when it was selected.

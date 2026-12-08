@@ -7,10 +7,12 @@ use std::rc::Rc;
 use js_sys::{Array, Function, Promise, Uint8Array};
 use pancake::config::{BitDepth, DevicePreference, JobSettings, order_sources};
 use pancake::image_io::{ExportFormat, MAX_ENCODED_BYTES, RgbImage, decode_bytes};
+use pancake::job::region::{ProofRegion, Request as ProofRequest, render as render_proof};
 use pancake::job::{
-    Generation, JobControl, JobSnapshot, LivePreview, StackResult, run_browser, run_browser_live,
+    Generation, JobControl, JobSnapshot, LivePreview, StackResult, run_browser_replay,
 };
 use pancake::preview::{AlignmentSample, Quality, Raster, viewport_size};
+use pancake::project::RenderReplay;
 use pancake::registration::Bounds;
 use pancake::result_export::{self, Artifact};
 use pancake::result_view::{DepthMap, Scene, Wiggle, scene_colors};
@@ -22,6 +24,10 @@ use wasm_bindgen_futures::{JsFuture, future_to_promise};
 mod backing;
 use web_sys::File;
 mod retouch;
+
+/// Bounded logical allowance for inputs and regional working planes on WebGPU.
+const PROOF_WORKING_BYTES: usize = 3 * 1024 * 1024 * 1024;
+mod source_header;
 
 /// Read the bundled application's version without attaching a compute device.
 #[wasm_bindgen]
@@ -60,6 +66,56 @@ pub struct BrowserStacker {
 
 #[wasm_bindgen]
 impl BrowserStacker {
+    /// Start a source-resolution proof and return the normal cancellation ticket.
+    /// # Errors
+    /// Returns an invalid source, region, or job setting.
+    pub fn start_proof(
+        &self,
+        files: &Array,
+        settings_json: &str,
+        coordinates: &str,
+        on_progress: Function,
+    ) -> Result<StackTask, JsValue> {
+        let files = files
+            .iter()
+            .map(|value| {
+                value
+                    .dyn_into::<File>()
+                    .map_err(|_| js_error("Expected a local file."))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let settings: JobSettings = serde_json::from_str(settings_json).map_err(js_error)?;
+        settings.validate().map_err(js_error)?;
+        let region = proof_region(coordinates)?;
+        let frames = files.len();
+        let control = JobControl::observed(
+            Generation::from_counter(1),
+            frames,
+            Rc::new(move |snapshot| notify_update(&on_progress, snapshot)),
+        )
+        .map_err(js_error)?;
+        let job = control.clone();
+        let runtime = self.runtime.clone();
+        let done = future_to_promise(async move {
+            let request = ProofRequest {
+                settings: &settings,
+                region,
+                frames,
+                working_bytes: PROOF_WORKING_BYTES,
+            };
+            let output = render_proof(request, &runtime, &job, async |index| {
+                let file = files.get(index).ok_or("Missing proof frame.")?;
+                read_file(file)
+                    .await
+                    .map_err(|error| pancake::job::input_failure(&file.name(), &error))
+            })
+            .await
+            .map_err(js_error)?;
+            proof_preview(&output).map(JsValue::from)
+        });
+        Ok(StackTask { control, done })
+    }
+
     /// Acquire and qualify a WebGPU device.
     ///
     /// # Errors
@@ -76,6 +132,46 @@ impl BrowserStacker {
         f64::from(u32::try_from(self.runtime.max_allocation_bytes()).unwrap_or(u32::MAX))
     }
 
+    /// Check a capture before handing the bracket to the numerical worker.
+    ///
+    /// An unreadable or unsupported metadata header is deferred to the real
+    /// decoder. The working budget never depends on a guessed resolution.
+    /// # Errors
+    /// Returns invalid stack settings or an unaddressable bracket count.
+    #[expect(
+        clippy::future_not_send,
+        reason = "Header reads stay on their owning browser worker"
+    )]
+    pub async fn capacity_error(
+        &self,
+        file: File,
+        settings_json: &str,
+        count: u32,
+        first: bool,
+    ) -> Result<Option<String>, JsValue> {
+        let name = file.name();
+        if file.size() > f64::from(MAX_ENCODED_BYTES) {
+            return Ok(Some(format!(
+                "{name} exceeds the browser’s {MAX_ENCODED_BYTES}-byte encoded input limit."
+            )));
+        }
+        let Some(size) = source_header::dimensions(&file).await else {
+            return Ok(None);
+        };
+        let settings: JobSettings = serde_json::from_str(settings_json).map_err(js_error)?;
+        settings.validate().map_err(js_error)?;
+        let count = usize::try_from(count).map_err(js_error)?;
+        Ok(pancake::job::browser_capacity(
+            size,
+            count,
+            settings,
+            first,
+            self.runtime.max_allocation_bytes(),
+        )
+        .err()
+        .map(|reason| format!("{name}. {reason}")))
+    }
+
     /// Start a stack and return its cancellation ticket before awaiting files.
     ///
     /// # Errors
@@ -87,7 +183,12 @@ impl BrowserStacker {
         on_progress: Function,
         on_preview: Option<Function>,
         observe_state: Option<bool>,
+        replay_json: Option<String>,
     ) -> Result<StackTask, JsValue> {
+        let replay: Option<RenderReplay> = replay_json
+            .map(|json| serde_json::from_slice(&json.into_bytes()))
+            .transpose()
+            .map_err(js_error)?;
         let files = files
             .iter()
             .map(|value| {
@@ -121,42 +222,51 @@ impl BrowserStacker {
         let job_control = control.clone();
         let runtime = self.runtime.clone();
         let done = future_to_promise(async move {
+            let mut fingerprints = vec![None; files.len()];
             let load = async |index: usize| {
                 let file = files
                     .get(index)
                     .ok_or("source frame index is out of range")?;
-                read_file(file)
-                    .await
-                    .map_err(|detail| pancake::job::input_failure(&file.name(), &detail))
+                read_stack_file(
+                    file,
+                    index,
+                    settings.check_frames,
+                    &mut fingerprints,
+                    replay.as_ref(),
+                )
+                .await
             };
-            let result = if let Some(on_preview) = on_preview {
-                run_browser_live(
-                    &settings,
-                    files.len(),
-                    &runtime,
-                    &job_control,
-                    load,
-                    |preview| {
-                        notify_live_preview(&on_preview, &preview);
-                    },
-                )
-                .await
-            } else {
-                run_browser(
-                    &settings,
-                    files.len(),
-                    &runtime,
-                    &job_control,
-                    load,
-                    |snapshot| {
-                        if !observe {
-                            notify_progress(&on_progress, snapshot);
-                        }
-                    },
-                )
-                .await
-            }
+            let mut publish_preview = |preview| {
+                if let Some(notify) = &on_preview {
+                    notify_live_preview(notify, &preview);
+                }
+            };
+            let mut result = run_browser_replay(
+                (&settings, replay.as_ref().map(|replay| &replay.review)),
+                files.len(),
+                &runtime,
+                &job_control,
+                load,
+                |snapshot| {
+                    if !observe {
+                        notify_progress(&on_progress, snapshot);
+                    }
+                },
+                on_preview
+                    .as_ref()
+                    .map(|_| -> &mut dyn FnMut(LivePreview) { &mut publish_preview }),
+            )
+            .await
             .map_err(js_error)?;
+            if !settings.check_frames {
+                let sources = fingerprints
+                    .into_iter()
+                    .collect::<Option<_>>()
+                    .ok_or_else(|| js_error("The render is missing a capture identity."))?;
+                result
+                    .record_provenance(sources, replay.as_ref())
+                    .map_err(js_error)?;
+            }
             let source_labels = if result.source_inspection_bytes() == 0 {
                 Vec::new()
             } else {
@@ -287,6 +397,17 @@ impl ExportRequest {
 
 #[wasm_bindgen]
 impl BrowserImage {
+    /// Read only display pixels of the requested region from this exact retained image.
+    /// # Errors
+    /// Returns invalid coordinates, placement, or raster allocations.
+    pub fn proof_region(&self, coordinates: &str) -> Result<BrowserPreview, JsValue> {
+        let region = proof_region(coordinates)?;
+        let cropped = region
+            .copy_pixels(self.result.image(), self.result.crop())
+            .map_err(js_error)?;
+        proof_preview(&cropped)
+    }
+
     /// Stream a sealed result to browser-owned storage in bounded blocks.
     /// # Errors
     /// Returns an unavailable writer or invalid result metadata.
@@ -308,6 +429,13 @@ impl BrowserImage {
             result,
             source_labels: names,
         })
+    }
+
+    /// Describe saved original and pixel identities for a named render.
+    /// # Errors
+    /// Returns an error if the report cannot be serialized.
+    pub fn provenance(&self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.result.provenance()).map_err(js_error)
     }
 
     /// Describe the exact alignment applied to the submitted bracket.
@@ -614,6 +742,22 @@ impl BrowserPreview {
     }
 }
 
+/// Parse and check a bounded absolute rectangle sent by the proof pane.
+/// # Errors
+/// Returns malformed or out-of-range coordinates.
+fn proof_region(coordinates: &str) -> Result<ProofRegion, JsValue> {
+    ProofRegion::new(serde_json::from_str(coordinates).map_err(js_error)?).map_err(js_error)
+}
+
+/// Display the entire bounded proof without scaling its capture pixels.
+/// # Errors
+/// Returns an invalid display shape or failed color conversion.
+fn proof_preview(image: &RgbImage) -> Result<BrowserPreview, JsValue> {
+    let width = u32::try_from(image.width()).map_err(js_error)?;
+    let height = u32::try_from(image.height()).map_err(js_error)?;
+    browser_preview(image, Quality::Viewport([width, height]), true).map_err(js_error)
+}
+
 /// Decode one source and return a bounded display preview.
 ///
 /// # Errors
@@ -696,6 +840,54 @@ fn browser_preview(
     reason = "The browser File and promise stay in their creating worker"
 )]
 async fn read_file(file: &File) -> Result<RgbImage, String> {
+    decode_bytes(&file.name(), read_encoded_file(file).await?)
+}
+
+/// Decode the same bytes recorded for a retained render and reject a changed original.
+/// # Errors
+/// Returns unreadable file data, a mismatched capture or a decoder failure.
+#[expect(
+    clippy::future_not_send,
+    reason = "The file and read promise stay on one Web Worker"
+)]
+async fn read_stack_file(
+    file: &File,
+    index: usize,
+    check_frames: bool,
+    fingerprints: &mut [Option<[u8; 32]>],
+    replay: Option<&RenderReplay>,
+) -> Result<RgbImage, String> {
+    let name = file.name();
+    let bytes = read_encoded_file(file)
+        .await
+        .map_err(|detail| pancake::job::input_failure(&name, &detail))?;
+    if !check_frames {
+        let identity = pancake::retouch::fingerprint(&bytes);
+        if let Some(replay) = replay {
+            replay.verify_source(index, identity, &name)?;
+        }
+        let previous = fingerprints
+            .get_mut(index)
+            .ok_or("Missing source identity.")?;
+        if previous
+            .replace(identity)
+            .is_some_and(|before| before != identity)
+        {
+            return Err(format!("{name} changed during the render."));
+        }
+    }
+    decode_bytes(&name, bytes).map_err(|detail| pancake::job::input_failure(&name, &detail))
+}
+
+/// Read a bounded encoded File into an owned Rust byte buffer.
+///
+/// # Errors
+/// Returns unavailable file bytes or insufficient decoder memory.
+#[expect(
+    clippy::future_not_send,
+    reason = "The file and read promise stay on one Web Worker"
+)]
+async fn read_encoded_file(file: &File) -> Result<Vec<u8>, String> {
     let name = file.name();
     if file.size() > f64::from(MAX_ENCODED_BYTES) {
         return Err(format!("{name} exceeds the encoded image size limit"));
@@ -711,7 +903,7 @@ async fn read_file(file: &File) -> Result<RgbImage, String> {
         .map_err(|error| error.to_string())?;
     bytes.resize(length, 0);
     encoded.copy_to(&mut bytes);
-    decode_bytes(&name, bytes)
+    Ok(bytes)
 }
 
 /// Use the default shared grid when a standalone caller has no viewport.

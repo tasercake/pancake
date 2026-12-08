@@ -163,7 +163,13 @@ fn open_project(project: &Path) -> Result<Document, String> {
 pub fn stack_project(stack: &pancake::job::StackResult) -> Result<Editor, String> {
     let mut document = Document::from_stack(stack)?;
     let recipe = pancake::project::Recipe::new(stack.sources().iter().cloned(), *stack.settings());
-    document.set_stack_project(pancake::project::Project::new("Stack", recipe))?;
+    let mut project = pancake::project::Project::new("Stack", recipe.clone());
+    project.add_variant(
+        project.next_render_name(stack.settings().method),
+        recipe,
+        Some(pancake::project::Geometry::from_stack(stack)),
+    )?;
+    document.set_stack_project(project)?;
     let canvas = stack.canvas();
     let originals = stack
         .sources()
@@ -181,7 +187,10 @@ pub fn stack_project(stack: &pancake::job::StackResult) -> Result<Editor, String
                 transform: sample.transform.linear_rows(),
                 projective_transform: sample.transform.perspective_rows(),
                 sampling: sample.filter,
-                fingerprint: pancake::retouch::fingerprint_file(path).ok(),
+                fingerprint: stack
+                    .provenance()
+                    .and_then(|record| record.sources.get(index).copied())
+                    .or_else(|| pancake::retouch::fingerprint_file(path).ok()),
                 embedded: None,
             })
         })

@@ -6,6 +6,9 @@ mod raw;
 mod strips;
 mod tiled;
 
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests;
+
 pub use export::{ExportFormat, PreparedExport, encode_bytes, export, prepare_export};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use strips::CompactImport;
@@ -26,10 +29,19 @@ use crate::photo_metadata as metadata;
 const MAX_AXIS: u32 = 32_768;
 
 /// Maximum full-resolution pixels in one imported frame.
+#[cfg(not(target_family = "wasm"))]
+const MAX_PIXELS: usize = 110_000_000;
+
+/// Wasm import area before the individual adapter's stricter limits.
+#[cfg(target_family = "wasm")]
 const MAX_PIXELS: usize = 50_000_000;
 
 /// Decoder memory bound, independent of job-level frame and working-data budgets.
-const MAX_DECODE_BYTES: u64 = 768 * 1024 * 1024;
+const MAX_DECODE_BYTES: u64 = if cfg!(target_family = "wasm") {
+    768 * 1024 * 1024
+} else {
+    1536 * 1024 * 1024
+};
 
 /// Largest encoded source that the byte-backed reader will accept.
 pub const MAX_ENCODED_BYTES: u32 = 512 * 1024 * 1024;
@@ -291,6 +303,41 @@ pub fn decode_bytes(name: &str, bytes: Vec<u8>) -> Result<RgbImage, String> {
     decode_owned(path, bytes).map_err(|error| format!("could not decode input {name}: {error}"))
 }
 
+/// Read ordinary raster header dimensions without decoding or allocating pixels.
+///
+/// Camera raws, `NumPy` arrays and `OpenEXR` keep their existing codec admission.
+/// The caller can supply a bounded reader and fall back to that admission if
+/// the header is unavailable. Orientation can swap the two axes.
+/// # Errors
+/// Returns a read or header error from the selected decoder.
+pub fn inspect_raster_dimensions(
+    name: &str,
+    stream: impl BufRead + Seek,
+) -> Result<Option<[usize; 2]>, String> {
+    if matches!(
+        extension(Path::new(name)).as_deref(),
+        Some("cr3" | "dng" | "npy")
+    ) {
+        return Ok(None);
+    }
+    let reader = ImageReader::new(stream)
+        .with_guessed_format()
+        .map_err(|error| error.to_string())?;
+    if !matches!(
+        reader.format(),
+        Some(ImageFormat::Bmp | ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::Tiff)
+    ) {
+        return Ok(None);
+    }
+    let (width, height) = reader
+        .into_dimensions()
+        .map_err(|error| error.to_string())?;
+    Ok(Some([
+        usize::try_from(width).map_err(|error| error.to_string())?,
+        usize::try_from(height).map_err(|error| error.to_string())?,
+    ]))
+}
+
 /// Dispatch a byte-backed source to the shared codec or camera developer.
 ///
 /// # Errors
@@ -318,6 +365,25 @@ fn decode_owned(path: &Path, bytes: Vec<u8>) -> Result<RgbImage, String> {
 /// Returns regular-file, filesystem, or format-specific errors.
 fn decode_file(path: &Path, strip_buffer: &mut Vec<u16>) -> Result<Original, String> {
     let input = open_regular(path)?;
+    decode_opened(path, input, strip_buffer)
+}
+
+/// Decode a native snapshot using the same bounded file codecs as an ordinary original.
+/// # Errors
+/// Returns a codec, metadata, or raster failure.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn decode_snapshot(input: File, name: &str) -> Result<RgbImage, String> {
+    decode_opened(Path::new(name), input, &mut Vec::new())?.into_rgb()
+}
+
+/// Select the codec using an already opened regular file and its source format name.
+/// # Errors
+/// Returns a decoder, orientation, or allocation failure.
+fn decode_opened(
+    path: &Path,
+    input: File,
+    strip_buffer: &mut Vec<u16>,
+) -> Result<Original, String> {
     let extension = extension(path);
     if matches!(extension.as_deref(), Some("dng" | "cr3" | "npy")) {
         *strip_buffer = Vec::new();
@@ -373,7 +439,7 @@ pub(crate) fn display_jpeg(path: &Path) -> Result<Option<image::RgbImage>, Strin
 /// Open an image only after rejecting special files.
 /// # Errors
 /// Returns an inaccessible, nonregular, or unreadable file.
-fn open_regular(path: &Path) -> Result<File, String> {
+pub(crate) fn open_regular(path: &Path) -> Result<File, String> {
     if !fs::metadata(path)
         .map_err(|error| error.to_string())?
         .is_file()

@@ -11,6 +11,7 @@ Usage: pancake-cli [OPTIONS]
        pancake-cli <COMMAND>
 
 Commands:
+  proof      Render a 1:1 area of a focus bracket or compare saved render snapshots
   retouch    Inspect, edit or render a Pancake project
   project    Manage saved stack projects and batch queues
   reference  Print the Markdown command reference generated from this executable
@@ -42,6 +43,11 @@ Output:
 
       --replace-output
           Permit replacing an existing fused image
+
+      --delivery-policy <DELIVERY_POLICY>
+          Hold rendered files for review on uncertain alignment or allow warnings
+
+          [possible values: require-review, allow-warnings]
 
       --depth-output <PATH>
           Save relative focus depth as a 16-bit grayscale PNG
@@ -117,6 +123,9 @@ Alignment:
       --alignment-region <PERCENTAGES>
           Restrict alignment to left,top,right,bottom percentages of the first frame
 
+      --alignment-correction <FRAME,DX,DY>
+          Move an included frame right and down by signed pixel offsets
+
       --scale-factor <FACTOR>
           Registration downsampling factor. Range: 1–128. Default: 6.
 
@@ -164,12 +173,95 @@ Reporting:
           Report the dominant source at a reference-canvas pixel for a Parfait stack
 
       --registration-report
-          Include per-frame alignment status and transforms in structured results
+          Include per-frame alignment and advisory quality evidence in structured results
 
 To stack two images, run
   pancake-cli --input near.tif far.tif --output stacked.tif
 For stack recipes and batch jobs, see pancake-cli project --help.
 For saved edits, see pancake-cli retouch --help.
+```
+
+## `pancake-cli proof`
+
+```text
+Render a 1:1 area of a focus bracket or compare saved render snapshots
+
+Usage: pancake-cli proof <COMMAND>
+
+Commands:
+  render   Render a selected area with unslabbed Parfait
+  compare  Compare the automatic renders sealed in two Retouch snapshots
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+```
+
+## `pancake-cli proof render`
+
+```text
+Render a selected area with unslabbed Parfait
+
+Usage: pancake-cli proof render [OPTIONS] --region <COLUMN,ROW,WIDTH,HEIGHT> --output <PATH>
+
+Options:
+      --input <PATH>...
+          Files or quoted globs in the source bracket
+
+      --recipe <PATH>
+          Read an ordered stack recipe and use its processing settings
+
+      --keep-order
+          Use the literal order of explicitly listed inputs
+
+      --cpu
+          Run the proof on the CPU
+
+      --alignment-mode <MODE>
+          Select an alignment model
+
+      --alignment-ref <FRAME>
+          Choose the first, middle, previous, automatic, or numbered reference
+
+      --kernel-size <PIXELS>
+          Focus measurement window diameter in pixels. Range: 1–63. Default: 3.
+
+      --region <COLUMN,ROW,WIDTH,HEIGHT>
+          Absolute rectangle in the untrimmed canvas at original pixel scale
+
+      --output <PATH>
+          Write the proof as a 16-bit TIFF, 16-bit PNG, or floating-point EXR
+
+  -h, --help
+          Print help
+```
+
+## `pancake-cli proof compare`
+
+```text
+Compare the automatic renders sealed in two Retouch snapshots
+
+Usage: pancake-cli proof compare --a <PATH> --b <PATH> --region <COLUMN,ROW,WIDTH,HEIGHT> --output-a <PATH> --output-b <PATH>
+
+Options:
+      --a <PATH>
+          Retouch snapshot containing render A
+
+      --b <PATH>
+          Retouch snapshot containing render B
+
+      --region <COLUMN,ROW,WIDTH,HEIGHT>
+          Absolute rectangle contained in both saved crops
+
+      --output-a <PATH>
+          Save A's pixels as TIFF, PNG, or EXR
+
+      --output-b <PATH>
+          Save B's pixels as TIFF, PNG, or EXR
+
+  -h, --help
+          Print help
 ```
 
 ## `pancake-cli retouch`
@@ -675,6 +767,9 @@ Options:
       --alignment-mode <ALIGNMENT_MODE>
           Registration model, using the ordinary option vocabulary
 
+      --delivery-policy <DELIVERY_POLICY>
+          Choose require-review or allow-warnings for rendered delivery
+
       --settings-from <SETTINGS_FROM>
           Copy numerical and delivery settings from an existing project
 
@@ -735,6 +830,12 @@ Options:
       --variant <VARIANT>
           Name of a saved render recipe
 
+      --alignment-correction <FRAME,DX,DY>
+          Move one included source in the variant's saved geometry
+
+      --delivery-policy <DELIVERY_POLICY>
+          Choose require-review or allow-warnings for this delivery
+
       --cpu
           Use the CPU on this machine
 
@@ -753,14 +854,15 @@ Add, inspect, or process a queue across separate invocations
 Usage: pancake-cli project queue --file <FILE> <COMMAND>
 
 Commands:
-  add     Add one or more saved projects with settings frozen at submission
-  list    Print all entries and their statuses as JSON
-  run     Process waiting entries and write each successful result as a TIFF
-  result  Print the exact rendered file produced by a completed job
-  relink  Relink missing originals in this job's frozen recipe
-  retry   Retry one failed bracket with its frozen settings
-  remove  Remove a submission by identity
-  help    Print this message or the help of the given subcommand(s)
+  add      Add one or more saved projects with settings frozen at submission
+  list     Print all entries and their statuses as JSON
+  run      Process waiting entries and write each successful result as a TIFF
+  result   Print the exact rendered file produced by a completed job
+  approve  Publish the exact sealed result held for review
+  relink   Relink missing originals in this job's frozen recipe
+  retry    Retry one failed bracket with its frozen settings
+  remove   Remove a submission by identity
+  help     Print this message or the help of the given subcommand(s)
 
 Options:
       --file <FILE>
@@ -831,6 +933,22 @@ Options:
 Print the exact rendered file produced by a completed job
 
 Usage: pancake-cli project queue --file <FILE> result <ID>
+
+Arguments:
+  <ID>
+          Job identity reported by list
+
+Options:
+  -h, --help
+          Print help
+```
+
+## `pancake-cli project queue approve`
+
+```text
+Publish the exact sealed result held for review
+
+Usage: pancake-cli project queue --file <FILE> approve <ID>
 
 Arguments:
   <ID>
