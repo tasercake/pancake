@@ -116,19 +116,23 @@ Escape to cancel a stroke. Shift-drag also pans. The selection appears as an ove
 estimating a background repair, or restacking selected frames.
 
 Use **Save project** to keep the editable workfile, or **Recover edits** to open
-the most recent local recovery checkpoint. Choose **Export** for a flattened
-photo or **Export layered TIFF** to hand off named raster layers and masks.
-Saved projects record the original bracket in capture order and verify relocated
-files by their content. Select the frame, choose **Relink original**, and select
-the capture at its new location. **Save portable project** embeds all decoded
-original donors so you can choose any captured frame after moving the project.
-Ordinary project saves embed the donors you have already loaded.
+the most recent local recovery checkpoint. Ordinary project saves embed the
+donors you have already loaded. A portable project embeds every original donor
+so you can keep working after moving the file. Saved projects record the bracket
+in capture order and verify relocated files by their content. Select a capture,
+choose **Relink original**, and select it at its new location if Pancake needs it
+for a portable save.
+
+The **Export** sheet names the current Retouch revision and offers the flattened
+photo, 16-bit layered TIFF, a patch and mask archive, or a selection or layer
+mask when available. Use layered TIFF to hand off named raster layers and masks.
+The TAR archive holds floating-point TIFF patches, 16-bit PNG masks, and a
+manifest with first-frame placement. For a rendered handoff, composite the
+visible patches bottom to top where their masks are nonzero. The patch colors
+already account for mask coverage and opacity. Use **Save project** to preserve
+editable history after exporting any of these files.
 
 **Compare with original** opens synchronized panes at the same zoom and position.
-**Export patches and masks** creates a TAR archive with floating-point TIFF patches,
-16-bit PNG masks, and a manifest with first-frame placement. For a rendered
-handoff, composite the visible patches bottom to top where their masks are nonzero.
-The patch colors already account for mask coverage and opacity.
 
 Retouch is available in the browser build with the same editing tools.
 
