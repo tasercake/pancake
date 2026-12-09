@@ -61,6 +61,68 @@ After publishing a stable GitHub Release, the workflow uses GitHub's built-in `G
 
 Subsequent stable releases update the site automatically. If the branch push fails, use **Re-run failed jobs** on the same Actions run. Check the Pages project's **Deployments** tab for the Cloudflare deployment status.
 
+## Publish browser samples
+
+The browser opens the [sample catalog](https://pancake-demos.penukonda.me/pancake/v1/catalog.json)
+from a dedicated public R2 bucket. The browser entry point names the catalog
+URL and allows its hostname in the content security policy. The bucket and
+hostname are managed in [OpenTofu](../infra/browser-samples/main.tf).
+
+For the infrastructure, use OpenTofu 1.10 or later with Cloudflare credentials
+that can manage the bucket and public R2 domain. Set `TF_VAR_account_id` and
+`TF_VAR_zone_id` to the Cloudflare account and zone. The deployed state lives
+at `~/.local/state/pancake-browser-samples/terraform.tfstate` on the provisioning
+host. Reuse that state for changes and keep a private backup.
+
+```sh
+tofu -chdir=infra/browser-samples init \
+  -backend-config="path=$HOME/.local/state/pancake-browser-samples/terraform.tfstate"
+tofu -chdir=infra/browser-samples plan
+```
+
+To add a bracket, give it an ID and title in
+[`sources.json`](../infra/browser-samples/sources.json). Put the developed
+photos in a directory matching that ID and name them in capture order.
+Prepare the catalog with Python 3.12, Pillow and a release build of `pancake-cli`.
+The script makes 2,048 px sRGB JPEGs, removes camera metadata and renders a
+cover from the same frames. The media directory changes with its content.
+
+```sh
+stage=$(mktemp -d)
+python3 scripts/prepare-browser-samples.py /path/to/sample-sources "$stage" \
+  --stacker target/release/pancake-cli
+```
+
+With Wrangler connected to the bucket's account, publish the media first.
+
+```sh
+(
+  set -euo pipefail
+  cd "$stage"
+  find pancake/v1/stacks -name '*.jpg' -type f -print0 |
+    while IFS= read -r -d '' key
+    do
+      wrangler r2 object put "pancake-browser-samples/$key" --remote --file "$key" \
+        --content-type image/jpeg --cache-control 'public, max-age=31536000, immutable'
+    done
+)
+```
+
+Verify the published images with an `Origin: https://pancake.penukonda.me`
+request. Publish the catalog after the images are reachable, then commit the
+same catalog JSON to the repository.
+
+```sh
+wrangler r2 object put pancake-browser-samples/pancake/v1/catalog.json --remote \
+  --file "$stage/pancake/v1/catalog.json" --content-type application/json \
+  --cache-control 'public, max-age=60'
+cp "$stage/pancake/v1/catalog.json" infra/browser-samples/catalog.json
+```
+
+Keep older media paths for cached catalogs and rollback. A rollback publishes
+the previous catalog at the same URL. Copy the full object tree with the same
+HTTP metadata before moving the hostname to another storage provider.
+
 ## Copilot usage
 
 Copilot runs automatically when the workflow prepares a release candidate on the default branch. The workflow uses the repository owner's Copilot allowance through the built-in Actions token. Set your personal Copilot **Additional usage** budget to **$0** to prevent overage charges. [Copilot account settings](https://github.com/settings/copilot/features) · [Billing and usage](https://github.com/settings/billing)

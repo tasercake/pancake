@@ -1,7 +1,7 @@
 //! Browser persistence and tab selection over the shared stack project model.
 
 use pancake::{
-    config::DevicePreference,
+    config::{DevicePreference, JobSettings},
     project::{Batch, Capture, Geometry, Project, Recipe, review_brackets},
 };
 use serde::{Deserialize, Serialize};
@@ -276,6 +276,29 @@ pub(super) fn import(
     window.set_property("batch-visible", true.into())?;
     session.release_files()?;
     persist(session, window)
+}
+
+/// Open one fully downloaded sample using its published capture order.
+///
+/// # Errors
+/// Returns an invalid bracket, exhausted tab capacity or failed workspace binding.
+pub(super) fn open_sample(
+    session: &mut Session,
+    window: &ComponentInstance,
+    title: String,
+    sources: Vec<Source>,
+) -> UiResult {
+    let recipe = Recipe::new(
+        sources.iter().map(|source| source.link().to_path_buf()),
+        JobSettings::default(),
+    );
+    recipe.validate_stack()?;
+    let _opened = open(
+        session,
+        window,
+        vec![(Project::new(title, recipe), sources)],
+    )?;
+    Ok(())
 }
 
 /// Resolve original links from a deliberately selected folder.

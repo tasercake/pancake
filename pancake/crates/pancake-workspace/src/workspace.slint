@@ -470,6 +470,7 @@ struct FileMenuEntry {
 }
 
 struct ProjectTab { id: int, title: string, selected: bool }
+struct SampleOption { id: string, title: string, detail: string, cover: image }
 struct BatchCandidate { id: int, title: string, detail: string, checked: bool, enabled: bool }
 struct BatchJob { id: int, title: string, status: string, detail: string, running: bool, review: bool, retry: bool, relink: bool }
 
@@ -2891,6 +2892,10 @@ export component Workspace inherits Window {
     callback install-lightroom();
     in property <bool> native-menu-bar: true;
     in property <bool> browser-host;
+    in property <bool> samples-visible;
+    in property <bool> sample-downloading;
+    in property <[SampleOption]> sample-options;
+    in property <string> sample-status;
     private property <bool> compact: root.browser-host && root.width < 850px;
     in property <bool> compute-ready: true;
     in property <bool> retry-device-available;
@@ -3148,6 +3153,8 @@ export component Workspace inherits Window {
     callback render-wiggle();
     callback import-files();
     callback import-samples();
+    callback load-sample(string);
+    callback close-samples();
     callback open-stack-recipe();
     callback save-stack-recipe();
     in property <string> stack-recipe;
@@ -3335,7 +3342,7 @@ export component Workspace inherits Window {
         { label: SharedUi.text-open-files, identifier: "file.import.files", enabled: root.actions.edit },
         { label: SharedUi.text-open-folder, identifier: "import.folder", enabled: root.actions.edit },
         { label: root.import-brackets-label, identifier: "project.import", enabled: root.can-switch-project, hidden: !root.projects-enabled },
-        { label: "Open sample frames", identifier: "import.samples", enabled: root.actions.edit, hidden: !root.browser-host },
+        { label: "Open samples…", identifier: "import.samples", enabled: root.can-switch-project, hidden: !root.browser-host },
         { label: "Recent folders", identifier: "recent.open", enabled: root.actions.edit, section: FileMenuSection.recent },
         { label: "Open stack recipe…", identifier: "recipe.open", enabled: root.actions.edit && root.frames.length >= 2 },
         { label: "Save stack recipe…", identifier: "recipe.save", enabled: root.actions.edit && root.frames.length >= 2 },
@@ -3382,6 +3389,15 @@ export component Workspace inherits Window {
 
     changed accent-surface => { root.update-theme(); }
     changed accent-ink => { root.update-theme(); }
+
+    changed samples-visible => {
+        if root.samples-visible { samples-popup.show(); }
+        else {
+            samples-popup.close();
+            root.focus-return-id = "file.menu";
+            root.focus-return-serial += 1;
+        }
+    }
 
     changed prompt => {
         if root.prompt == "" { transition-popup.close(); }
@@ -3512,6 +3528,7 @@ export component Workspace inherits Window {
 
     public function dismiss-active() -> bool {
         if root.delivery-visible { root.delivery-dismiss(); return true; }
+        if root.samples-visible { root.close-samples(); return true; }
         if root.prompt != "" { root.cancel-transition(); return true; }
         if root.proof-open { root.leave-proof(); return true; }
         if root.quality-region >= 0 && !root.retouch-active { root.quality-region = -1; return true; }
@@ -5461,6 +5478,111 @@ export component Workspace inherits Window {
                     primary: true;
                     accessible-id: "dialog.close";
                     clicked => { root.page = "workspace"; }
+                }
+            }
+        }
+    }
+
+    samples-popup := PopupWindow {
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        forward-focus: sample-keys;
+
+        sample-keys := FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            forward-focus: sample-close;
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.close-samples();
+                    return accept;
+                }
+                return reject;
+            }
+
+            Rectangle {
+                background: #0008;
+                TouchArea { clicked => { root.close-samples(); } }
+            }
+
+            Rectangle {
+                width: min(480px, parent.width - 24px);
+                height: sample-content.preferred-height;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                background: Desk.pane;
+                border-color: Desk.boundary;
+                border-width: 1px;
+                border-radius: 4px;
+                accessible-role: groupbox;
+                accessible-id: "sample.picker";
+                accessible-label: "Open samples";
+
+                TouchArea {}
+                sample-content := VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    SectionLabel { text: "Open samples"; font-family: Desk.action-face; }
+                    if root.sample-options.length > 0: ScrollView {
+                        height: min(272px, sample-gallery.preferred-height);
+                        horizontal-scrollbar-policy: always-off;
+                        content-width: self.visible-width;
+                        sample-gallery := VerticalLayout {
+                            spacing: 8px;
+                            for option in root.sample-options: HorizontalLayout {
+                                min-height: 54px;
+                                spacing: 10px;
+                                Rectangle {
+                                    width: 72px;
+                                    height: 54px;
+                                    background: Desk.matte;
+                                    if option.cover.width > 0: Image {
+                                        source: option.cover;
+                                        image-fit: contain;
+                                        accessible-role: none;
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 3px;
+                                    DeskText { text: option.title; overflow: elide; }
+                                    DeskText { text: option.detail; color: Desk.secondary; wrap: word-wrap; }
+                                }
+                                ViewCommand {
+                                    text: "Open";
+                                    accessible-label: "Open " + option.title;
+                                    accessible-id: "sample.open." + option.id;
+                                    primary: true;
+                                    enabled: !root.sample-downloading;
+                                    clicked => { root.load-sample(option.id); }
+                                }
+                            }
+                        }
+                    }
+                    if root.sample-status != "": DeskText {
+                        text: root.sample-status;
+                        color: Desk.secondary;
+                        wrap: word-wrap;
+                        accessible-id: "sample.status";
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ViewCommand {
+                            text: "Bundled sample";
+                            accessible-label: "Open bundled sample";
+                            accessible-id: "sample.bundled";
+                            enabled: !root.sample-downloading;
+                            clicked => { root.load-sample(""); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        sample-close := ViewCommand {
+                            text: root.sample-downloading ? "Cancel" : "Close";
+                            accessible-id: "sample.close";
+                            clicked => { root.close-samples(); }
+                        }
+                    }
                 }
             }
         }

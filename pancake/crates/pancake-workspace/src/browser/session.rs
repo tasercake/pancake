@@ -27,6 +27,7 @@ mod jobs;
 mod projects;
 mod proof;
 mod retouch;
+mod samples;
 use jobs::{DeliveryOutcome, Jobs, Next};
 
 /// One accepted file. The JS adapter alone owns the browser File and its permission.
@@ -142,10 +143,15 @@ enum Event {
         /// Diagnostic supplied by the adapter.
         message: String,
     },
-    /// Files read from a picker, a drop, or the bundled samples.
+    /// Files read from a local picker or drop.
     Files {
         /// File metadata from the browser picker or drop.
         sources: Vec<Source>,
+    },
+    /// A catalog or download event from the browser sample picker.
+    Sample {
+        /// Picker-specific response for the current request.
+        reply: samples::Reply,
     },
     /// Recipe read from the user-selected file.
     StackRecipeRead {
@@ -364,7 +370,9 @@ impl Session {
         ("import-files", |s, w, _| s.open(w, "open-files", None)),
         ("import-folder", |s, w, _| s.open(w, "open-folder", None)),
         ("project-command", projects::command),
-        ("import-samples", |s, w, _| s.open(w, "open-samples", None)),
+        ("import-samples", samples::open),
+        ("load-sample", samples::load),
+        ("close-samples", samples::close),
         ("open-stack-recipe", |session, window, _| {
             session.open(window, "open-stack-recipe", None)
         }),
@@ -600,6 +608,7 @@ impl Session {
                 self.import(window, sources, replacing)?;
                 projects::sync(self, window)?;
             }
+            Event::Sample { reply } => return samples::receive(self, window, reply, pixels),
             Event::StackRecipeRead { recipe } => {
                 self.finish_picker(window)?;
                 self.load_stack_recipe(window, recipe.as_bytes())?;

@@ -462,6 +462,7 @@ async function openBrowser(t, setupScript, extraFlags = [], startPath = "/") {
         if (method === "Log.entryAdded" && params.entry.level === "error") resourceErrors.push(params.entry.text);
     });
     await page("Network.enable");
+    await page("Network.setBlockedURLs", { urls: ["https://pancake-demos.penukonda.me/*"] });
     await page("Runtime.enable");
     await page("Log.enable");
     await page("Page.enable");
@@ -883,6 +884,7 @@ const controls = `
     };
     window.loadSamples = async () => {
         await activateFile("import.samples");
+        await activate("sample.bundled");
         await until(() => control("frames.count")?.textContent === "2 frames");
     };
     window.dropFiles = files => {
@@ -891,6 +893,59 @@ const controls = `
         id("canvas").dispatchEvent(new DragEvent("drop", { bubbles: true, dataTransfer }));
     };
 `;
+
+test("browser samples open ordered project tabs and preserve the current tab on download failure", { timeout: 50_000 }, async t => {
+    const { evaluate, failures } = await openFixture(t, `
+        const fetchLocal = window.fetch.bind(window);
+        const canvas = new OffscreenCanvas(16, 16);
+        canvas.getContext("2d").fillRect(0, 0, 16, 16);
+        const sampleJpeg = canvas.convertToBlob({ type: "image/jpeg" });
+        window.sampleRequests = [];
+        window.fetch = async (input, options) => {
+            const url = new URL(input, location.href);
+            if (url.hostname !== "pancake-demos.penukonda.me") return fetchLocal(input, options);
+            sampleRequests.push(url.pathname);
+            const picture = await sampleJpeg;
+            if (url.pathname.endsWith("/catalog.json")) {
+                return Response.json({
+                    schemaVersion: 1,
+                    stacks: ["fern", "broken"].map(id => ({
+                        id, title: id === "fern" ? "Fern demo" : "Broken demo",
+                        path: "stacks/" + id + "/r-0123456789abcdef/",
+                        cover: "cover.jpg", width: 16, height: 16, downloadBytes: picture.size * 2,
+                        frames: ["frames/002.jpg", "frames/001.jpg"],
+                    })),
+                });
+            }
+            if (url.pathname.includes("/broken/") && url.pathname.endsWith("/001.jpg")) {
+                return new Response(null, { status: 404 });
+            }
+            return new Response(picture, { headers: { "Content-Type": "image/jpeg" } });
+        };
+    `);
+
+    await evaluate(`(async () => {
+        if (sampleRequests.length) throw new Error("The catalog loaded before the sample picker was opened.");
+        await loadSamples();
+        await activateFile("import.samples");
+        await until(() => control("sample.open.fern") && control("sample.open.broken"));
+        if (sampleRequests.some(path => path.includes("/frames/"))) throw new Error("A bracket downloaded before selection.");
+        await activate("sample.open.broken");
+        await until(() => control("sample.status")?.textContent.includes("Could not download sample frame"));
+        await activate("sample.open.fern");
+        await until(() => control("project.tab.2")?.getAttribute("aria-selected") === "true");
+        await until(() => control("frame.0") && control("frame.1"));
+        if (!control("frame.0").getAttribute("aria-label").includes("002.jpg")
+            || !control("frame.1").getAttribute("aria-label").includes("001.jpg")) {
+            throw new Error("The demo did not preserve the catalog's frame order.");
+        }
+        if (!control("project.tab.1").getAttribute("aria-label").includes("Sample frames")
+            || !control("project.tab.2").getAttribute("aria-label").includes("Fern demo")) {
+            throw new Error("The demo did not open in its own tab.");
+        }
+    })()`);
+    assert.deepEqual(failures, []);
+});
 
 test("regional proof and saved A/B share an accessible stable viewport", { timeout: 75_000 }, async (t) => {
     const setup = `
