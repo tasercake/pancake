@@ -296,9 +296,10 @@ Retouch is available in the browser build with the same editing tools.
 ## Adjust a stack
 
 **Parfait** combines whole source pixels using focus evidence from nearby detail.
-It limits how far strong edges and diffuse color shifts can influence the blend,
-which helps preserve fine texture and smooth backgrounds. In Advanced settings,
-**Kernel size** adjusts the size of the focus neighborhood.
+At overlapping edges, it uses local texture to limit how much neighboring
+focus evidence a defocused area can borrow. It favors cleaner observations
+to reduce colored fringes in the transition. In Advanced settings, **Kernel
+size** adjusts the size of the focus neighborhood.
 
 Choose **Exposure fusion** to blend frames taken at the same focus distance
 with different exposures. **Pyramid levels** adjusts the blend in Advanced settings.

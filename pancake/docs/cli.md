@@ -91,7 +91,7 @@ The CLI writes each completed diagnostic path to standard error so progress outp
 
 ## Choose settings
 
-- Parfait is the default for focus stacks. It uses nearby detail to stabilize the blend and limits how far strong edges and diffuse color shifts can influence it. Use `--kernel-size` to adjust its focus neighborhood.
+- Parfait is the default for focus stacks. It uses nearby detail to stabilize the blend. Around overlapping edges it weighs local detail and the color of smoother observations when deciding how much neighboring focus evidence to use. Use `--kernel-size` to adjust its focus neighborhood.
 - Use `--method exposure_fusion` for an exposure bracket shot at the same focus distance. Use `--pyramid-levels` to set the number of pyramid levels.
 - Add `--align --auto-crop` to align shifts between frames and crop to the
   usable area. In the app, **Crop aligned margins** is under **Alignment details**

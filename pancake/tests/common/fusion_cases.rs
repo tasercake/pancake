@@ -443,3 +443,75 @@ pub fn parfait_smooth_gap_contract(device: &cubecl::Device) -> Result<(), String
     }
     Ok(())
 }
+
+/// Keep diffuse foreground color out of a gap next to sharp background texture.
+/// # Errors
+/// Returns a failed launch, damaged resolved texture, or color spill into the gap.
+pub fn parfait_textured_occlusion_contract(device: &cubecl::Device) -> Result<(), String> {
+    let (width, height) = (223, 13);
+    let backdrop = [0.14_f32, 0.16, 0.19];
+    let mut foreground = Vec::new();
+    let mut textured_background = Vec::new();
+    for row in 0_u16..13 {
+        for column in 0_u16..223 {
+            foreground.extend(if column < 72 {
+                [0.80, 0.61, 0.46]
+            } else {
+                backdrop
+            });
+            let t = f32::from(column.saturating_sub(76).min(52)) / 52.0;
+            if column >= 114 {
+                // Farther into the frame this source resolves real texture.
+                let sample = if (column / 2).saturating_add(row / 3).is_multiple_of(2) {
+                    0.13
+                } else {
+                    0.78
+                };
+                textured_background.extend([sample; 3]);
+            } else {
+                // The foreground covers the gap with a broad colored skirt
+                // while the background is being resolved.
+                let spill = 1.0 - t;
+                textured_background.extend([
+                    spill.mul_add(0.32, backdrop[0]),
+                    spill.mul_add(0.20, backdrop[1]),
+                    spill.mul_add(0.07, backdrop[2]),
+                ]);
+            }
+        }
+    }
+    let mut focus = ParfaitAccumulator::new(device, width, height, 3, 262_144)?;
+    focus.add_frame(&textured_background)?;
+    focus.add_frame(&foreground)?;
+    let output = focus.finish()?;
+    let row = output
+        .as_chunks::<3>()
+        .0
+        .chunks_exact(width)
+        .nth(6)
+        .ok_or("Missing textured-occlusion row.")?;
+    let [near, far] = row.get(71..73).ok_or("Missing resolved foreground edge.")? else {
+        return Err("Expected two pixels at the foreground edge.".into());
+    };
+    let [dark, light] = row
+        .get(151..153)
+        .ok_or("Missing resolved background texture.")?
+    else {
+        return Err("Expected two pixels on the background.".into());
+    };
+    if near[0] - far[0] < 0.50 || (light[0] - dark[0]).abs() < 0.50 {
+        return Err("Parfait softened one of the resolved surfaces.".into());
+    }
+    let residual = row
+        .get(94..105)
+        .ok_or("Missing open gap.")?
+        .iter()
+        .map(|value| (value[0] - backdrop[0]).abs())
+        .fold(0.0_f32, f32::max);
+    if residual > 0.045 {
+        return Err(format!(
+            "Sharp background texture carried a {residual} red skirt into the gap."
+        ));
+    }
+    Ok(())
+}
