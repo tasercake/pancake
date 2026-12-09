@@ -90,6 +90,13 @@ def _reserve_seeds(root, count):
     return first
 
 
+def capture_height(width, pack):
+    """Default to the photographic subject's framing when present."""
+    capture = pack.get("ingredients", {}).get("photographic-scene")
+    frame = pack["assets"][capture]["framing_px"] if capture else (16, 9)
+    return max(16, round(width * frame[1] / frame[0]))
+
+
 def generate_dataset(root, *, seed, count, width, height, samples, max_frames, blender, threads, device, asset_cache,
                      macro_source="auto"):
     source = next(item for item in read_config(DEFAULT_CONFIG)["datasets"] if item["id"] == DATASET_SYNTH)
@@ -110,11 +117,7 @@ def generate_dataset(root, *, seed, count, width, height, samples, max_frames, b
                 pack = load_packs().select(scenario, scene_seed, width, macro_source=macro_source)
             else:
                 pack = {}
-            render_height = height
-            if render_height is None:
-                capture = pack.get("ingredients", {}).get("photographic-scene")
-                frame = pack["assets"][capture]["framing_px"] if capture else (16, 9)
-                render_height = max(16, round(width * frame[1] / frame[0]))
+            render_height = capture_height(width, pack) if height is None else height
             version = f"/p{pack['identity'][:24]}" if pack else f"/c{PHOTO_CAPTURE_REVISION}"
             cap = "" if max_frames is None else f"-n{max_frames}"
             scene_id = f"{family}{version}/w{width}h{render_height}-s{samples}{cap}-{device}"

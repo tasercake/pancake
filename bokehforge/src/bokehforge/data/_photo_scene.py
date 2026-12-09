@@ -142,7 +142,7 @@ def lit_scan_shader(graph):
     return shader
 
 
-def refine_scan(name, meshes):
+def refine_scan(name, meshes, record):
     """Keep the scan's color, while restoring its surface response in close-up."""
     if name in LOW_POLY_FUNGI:
         for obj in meshes:
@@ -186,7 +186,7 @@ def refine_scan(name, meshes):
             graph.links.new(position.outputs["Position"], noise.inputs["Vector"])
             graph.links.new(noise.outputs["Fac"], bump.inputs["Height"])
             graph.links.new(bump.outputs["Normal"], normal)
-        add_scan_relief(name, material, shader)
+        add_scan_relief(name, material, shader, record)
 
 
 class Assets:
@@ -227,7 +227,7 @@ class Assets:
             objects = [obj for obj in bpy.context.visible_objects if obj not in prior]
         meshes = sorted((obj for obj in objects if obj.type == "MESH"), key=lambda obj: obj.name)
         if path.suffix != ".blend":
-            refine_scan(name, meshes)
+            refine_scan(name, meshes, self.paths[name])
         variants = [objects]
         if name in VARIANT_MODELS:
             variants = [(obj,) for obj in meshes]

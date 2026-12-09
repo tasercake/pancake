@@ -50,7 +50,7 @@ The model review stores the two answer logit margins for each pair. The reported
 
 ## Photographic reconstruction panel
 
-[`capture-suite.json`](capture-suite.json) pins the creative source and framing aspect for each fixed benchmark seed. The images paired against the renders come from the original portfolio suite. The `automatic` panel uses the same seeds and portfolio references with the generator's default source and frame selection. The `holdout` panel uses fresh seeds with automatic source selection and previously unused portfolio photographs. It also includes a separate fungi group with the original fungal references. The source photographs used for reconstruction are independent of the portfolio.
+[`capture-suite.json`](capture-suite.json) pins the creative source and framing aspect for each fixed benchmark seed. The images paired against the renders come from the original portfolio suite. The `automatic` panel measures the current generator's source and framing decisions with the same seeds and portfolio references. The `holdout` panel uses fresh seeds with the same automatic selection and previously unused portfolio photographs. Reproduce a historical score using its original generator commit because catalog changes can affect a seed's source selection. It also includes a separate fungi group with the original fungal references. The source photographs used for reconstruction are independent of the portfolio.
 
 ```sh
 uv run --frozen python ../research/experiments/synth-portfolio/capture_suite.py \

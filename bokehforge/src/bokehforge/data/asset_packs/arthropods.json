@@ -886,7 +886,6 @@
     {
       "id": "disc3d-4937",
       "title": "Latrodectus geometricus",
-      "render_substitute": "objaverse-fishing-spider",
       "source_note": "The source mesh has missing distal leg geometry. Preserve its catalog position and render a complete spider specimen.",
       "kind": "mesh",
       "roles": [
@@ -4486,6 +4485,35 @@
           "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-131/71a4bcb183a34dd3a3d032842a0e9b64.glb",
           "size": 9741612,
           "etag": "\"c288d51292b393ab64588a5a0d47ea40a7a42b3d710ed168cdc93e202e7732e0\""
+        }
+      }
+    },
+    {
+      "id": "objaverse-dinarda-grasshopper",
+      "title": "DiNArDa grasshopper",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "format": "glb",
+      "source": "https://sketchfab.com/models/c6477f41cdea42e89acd2b9352562c42",
+      "license": "CC0-1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "credit": "DiNArDa / DISC3D",
+      "lineage": "sketchfab:c6477f41cdea42e89acd2b9352562c42",
+      "extent_m": [
+        0.024,
+        0.04
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "files": {
+        "asset": {
+          "path": "c6477f41cdea42e89acd2b9352562c42.glb",
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-010/c6477f41cdea42e89acd2b9352562c42.glb",
+          "size": 3361220,
+          "sha256": "df60df2f5941c4af9b53daa5a0fbdb8a0b5fc33dce9480a7aeb23f1f0c2cd322"
         }
       }
     }

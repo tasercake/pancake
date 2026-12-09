@@ -1,4 +1,4 @@
-"""Render and review photographic relief scenes from the normal Synth generator."""
+"""Render and review macro scenes from the normal Synth generator."""
 
 import argparse
 from pathlib import Path
@@ -10,7 +10,7 @@ from bokehforge.data._asset_packs import load_packs
 from bokehforge.data._canonical import decode
 from bokehforge.data._config import data_root
 from bokehforge.data._synth_models import seed_type
-from bokehforge.data.generate import generate_dataset
+from bokehforge.data.generate import capture_height, generate_dataset
 from bokehforge.review.images import srgb_samples
 from paired import prepare
 
@@ -20,7 +20,7 @@ CAPTURE_SUITE = Path(__file__).with_name("capture-suite.json")
 
 def render(root, cases, options, panel):
     for case in cases:
-        height = None if panel == "automatic" else case["height"]
+        height = case["height"] if panel == "fixed" else None
         generate_dataset(root, seed=case["seed"], count=1, width=case["width"], height=height,
                          samples=40, max_frames=3, blender=options.blender, threads=options.threads,
                          device=options.device, asset_cache=options.asset_cache,
@@ -36,11 +36,10 @@ def _references(root):
             continue
         capture = manifest["scenes"][item["scene_id"]]
         reference = raw / item["path"]
-        if capture.get("subject_representation") != "photographic depth relief":
-            continue
         request = read_json(raw / Path(item["path"]).parts[0] / "generation-request.json")
-        asset = capture["asset_roles"]["photographic-scene"]
-        key = (capture["seed"], asset, request["width"], request["height"], request["samples"], request["max_frames"])
+        pack = request.get("asset_pack", {})
+        key = (capture["seed"], _source(pack), request["width"], request["height"],
+               request["samples"], request["max_frames"])
         if key in entries:
             raise ValueError(f"Several rendered scenes match {key}. Use a fresh dataset root for this panel.")
         entries[key] = (reference, item["sha256"])
@@ -98,14 +97,18 @@ def make_deck(root, cases, options, panel):
     print(f"Prepared {len(pairs)} pairs", flush=True)
 
 
-def _automatic_cases(fixed):
+def _source(pack):
+    ingredients = pack.get("ingredients", {})
+    return (ingredients.get("photographic-scene") or ingredients.get("captured-fly")
+            or pack.get("assembler", "authored"))
+
+
+def _automatic_cases(cases):
     packs = load_packs()
-    for case in fixed:
+    for case in cases:
         seed, width = case["seed"], case["width"]
         selection = packs.select(seed_type(seed), seed, width, macro_source="auto")
-        source = selection["ingredients"]["photographic-scene"]
-        w, h = selection["assets"][source]["framing_px"]
-        yield {**case, "asset": source, "height": max(16, round(width * h / w))}
+        yield {**case, "asset": _source(selection), "height": capture_height(width, selection)}
 
 
 def main():
@@ -124,7 +127,9 @@ def main():
     deck.add_argument("--controls", type=Path, help="An existing paired deck with known photo controls")
     options = parser.parse_args()
     panel = read_json(CAPTURE_SUITE)
-    cases = list(_automatic_cases(panel["fixed"])) if options.panel == "automatic" else panel[options.panel]
+    cases = panel["holdout"] if options.panel == "holdout" else panel["fixed"]
+    if options.panel != "fixed":
+        cases = list(_automatic_cases(cases))
     root = options.root.resolve()
     if options.action == "render":
         render(root, cases, options, options.panel)

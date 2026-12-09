@@ -182,28 +182,20 @@ def test_photographic_feather_prepares_only_its_pinned_capture(monkeypatch, tmp_
 def test_shipped_pack_ingredients_are_reachable_by_seed():
     packs = _asset_packs.load_packs()
     assert len(packs.records) > 300
-    reached = {role: set() for role in packs.roles}
-    for seed in range(40_000):
+    remaining = {(role, asset) for role, assets in packs.roles.items() for asset in assets}
+    for seed in range(160_000):
         scenario = seed_type(seed)
-        if scenario in _asset_packs.SCENE_ROLES:
-            selected = packs.select(scenario, seed, 320)
-            for role, name in selected.get("ingredients", {}).items():
-                substitution = selected.get("substitutions", {}).get(role)
-                reached[role].add(substitution["source"] if substitution else name)
-            automatic = packs.select(scenario, seed, 320, macro_source="auto")
-            capture = automatic.get("ingredients", {}).get("photographic-scene")
-            if capture:
-                (role,) = packs.records[capture]["roles"]
-                reached[role].add(capture)
-    for name in packs.roles["captured-fly"]:
-        chosen = packs.select("extreme-macro", 560, 320, macro_source=name)
-        reached["captured-fly"].add(chosen["ingredients"]["captured-fly"])
-    for name in packs.roles["photographic-plant"]:
-        if not packs.records[name].get("automatic", True):
-            chosen = packs.select("field-macro", 107, macro_source=name)
-            reached["photographic-plant"].add(chosen["ingredients"]["photographic-scene"])
-    missing = {role: sorted(set(names) - reached[role]) for role, names in packs.roles.items() if set(names) - reached[role]}
-    assert not missing
+        if scenario not in _asset_packs.SCENE_ROLES:
+            continue
+        selection = packs.select(scenario, seed, 320, macro_source="auto")
+        for role, name in selection.get("ingredients", {}).items():
+            if role == "photographic-scene":
+                role, = packs.records[name]["roles"]
+            remaining.discard((role, name))
+        if not remaining:
+            break
+    assert not remaining
+
 
 
 @pytest.mark.parametrize("invalid", ["duplicate", "unsafe", "unpinned"])

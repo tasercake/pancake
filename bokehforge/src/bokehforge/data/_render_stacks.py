@@ -135,7 +135,7 @@ def render(scene, scene_id, spec, style, assets, request, device, output):
     source = style.get("ingredients", {}).get("photographic-scene")
     if source is not None:
         camera, capture = compose_photo_capture(scene, assets.paths[source], spec)
-    elif spec["scenario"] in NATURE_TYPES:
+    elif spec["scenario"] in NATURE_TYPES and style.get("assembler") != "catalog":
         camera, capture = compose_nature(scene, assets, style, spec)
     else:
         camera, _, aperture, capture = compose(scene, assets, style, rng, width, height)

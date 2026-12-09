@@ -22,6 +22,7 @@ VERSION = 1
 NATURE_CAPTURE_REVISION = 2
 ARTHROPOD_CAPTURE_REVISION = 4
 RECONSTRUCTED_CAPTURE_REVISION = 1
+CATALOG_SCENES = frozenset({"field-macro", "fungi", "insects"})
 CAPTURE_ROLES = {
     "field-macro": "photographic-plant",
     "fungi": "photographic-fungus",
@@ -33,10 +34,10 @@ SCENE_ROLES = {
     "fungi": (("woodland-ground",), ("fungus-hero", "fungus-form")),
     "insects": (("mounted-insect",),),
     "extreme-macro": (),
-    "feathers": (("feather-scan",),),
+    "feathers": (("feather-scan", "feather-mesh"),),
 }
 SUPPORT_ROLES = {
-    "fungi": (("macro-bark-support", 88), ("woodland-bark", 12)),
+    "fungi": (("macro-bark-support", 80), ("woodland-bark", 12), (None, 8)),
     "insects": ((None, 40), ("woodland-bark", 26), ("macro-wood-support", 12), ("studio-surface", 22)),
     "extreme-macro": (("studio-surface", 67), ("aggregate-surface", 20), ("rock-surface", 13)),
 }
@@ -66,10 +67,18 @@ class AssetPacks:
         if macro_source not in {"auto", "authored"} and macro_source not in captures and macro_source not in native:
             raise ValueError(f"Macro source {macro_source!r} is unavailable for {scenario}")
         if macro_source == "auto":
-            choices = [name for name in captures if self.records[name].get("automatic", True)]
-            if choices:
-                rng = Random(f"BokehForge photographic scene {VERSION} {scenario} {seed}")
-                macro_source = rng.choice(choices)
+            modes = [(("authored",), 12), (captures, 85), (native, 3)]
+            if scenario in CATALOG_SCENES:
+                modes.append((("catalog",), 3))
+            banks, weights = zip(*((names, weight) for names, weight in modes if names))
+            mode_rng = Random(f"BokehForge macro renderer {VERSION} {scenario} {seed}")
+            bank, = mode_rng.choices(banks, weights)
+            rng = Random(f"BokehForge photographic scene {VERSION} {scenario} {seed}")
+            macro_source = rng.choice(bank)
+        if macro_source == "catalog":
+            selection = {"version": VERSION, "capture_revision": PHOTO_CAPTURE_REVISION,
+                         "assembler": "catalog", "ingredients": {}, "assets": {}}
+            return {**selection, "identity": _identity(selection)}
         if macro_source in captures:
             from ._asset_refinement import REFINEMENT_REVISION
 

@@ -182,7 +182,7 @@ def _import_subject(scene, record, rng):
     place = Matrix.Diagonal((scale, scale, scale, 1)) @ Matrix.Translation(-origin)
     scan_variant = record.get("scan_variant")
     if scan_variant:
-        refine_scan(scan_variant, items)
+        refine_scan(scan_variant, items, record)
     elif record.get("relight"):
         for original_material in {item for obj in items for item in obj.data.materials if item is not None}:
             if original_material.use_nodes:

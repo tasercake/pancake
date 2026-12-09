@@ -56,6 +56,37 @@
                    [407, 365, 387], [440, 369, 385], [465, 374, 383], [482, 379, 382]]
         }
       }
+    },
+    {
+      "id": "flight_feather_mesh",
+      "title": "Flight feather scan",
+      "kind": "mesh",
+      "roles": [
+        "feather-mesh"
+      ],
+      "format": "glb",
+      "source": "https://sketchfab.com/3d-models/feather-90e9f8ae197b4cf5843f6a4b4494e375",
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "credit": "Lucy Greenhill (C44t)",
+      "lineage": "sketchfab:90e9f8ae197b4cf5843f6a4b4494e375",
+      "extent_m": [
+        0.095,
+        0.155
+      ],
+      "rotation_deg": [
+        0,
+        90,
+        0
+      ],
+      "files": {
+        "asset": {
+          "path": "90e9f8ae197b4cf5843f6a4b4494e375.glb",
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-000/90e9f8ae197b4cf5843f6a4b4494e375.glb",
+          "size": 3474248,
+          "sha256": "247a3cbee80c2b941c22e97b220f6c75c2d10621f42da680f1f6d06c35a246a5"
+        }
+      }
     }
   ]
 }
