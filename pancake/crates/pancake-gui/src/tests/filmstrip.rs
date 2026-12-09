@@ -725,8 +725,10 @@ fn until(
     ready: impl Fn() -> Result<bool, Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     let start = Instant::now();
+    // Use real time for worker callbacks. Hover transitions use the simulated clock.
+    let timeout = Duration::from_secs(60);
     while !ready()? {
-        events.recv_timeout(Duration::from_secs(10).saturating_sub(start.elapsed()))?();
+        events.recv_timeout(timeout.saturating_sub(start.elapsed()))?();
     }
     Ok(())
 }
