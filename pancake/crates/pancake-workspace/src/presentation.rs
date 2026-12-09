@@ -360,7 +360,7 @@ pub fn frame_review(
             *label = format!("Unreadable · {error}").into();
             continue;
         }
-        *label = if frame.status == RegistrationStatus::Uncertain {
+        *label = if frame.fallback_issue().is_some() {
             "Alignment uncertain".into()
         } else if frame.size != review.canvas {
             "Different dimensions".into()
@@ -433,17 +433,14 @@ pub fn alignment(
             continue;
         }
         let title = frame_label(&name, index);
-        let mut message = match (issue, coverage) {
-            (Some(issue), Some(note)) => format!(
-                "{} Used at its original position in the stack. {note}",
-                issue.description()
-            ),
-            (Some(issue), None) => format!(
-                "{} Used at its original position in the stack.",
-                issue.description()
-            ),
-            (None, coverage) => coverage.unwrap_or_default(),
-        };
+        let mut message = coverage.unwrap_or_default();
+        if let Some(issue) = issue {
+            message = format!(
+                "{} {} {message}",
+                issue.description(),
+                frame.status.fallback_placement()
+            );
+        }
         if frame.size != canvas {
             use std::fmt::Write as _;
             let [width, height] = frame.size;

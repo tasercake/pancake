@@ -253,3 +253,89 @@ pub fn parfait_transition_contract(device: &cubecl::Device) -> Result<(), String
     }
     Ok(())
 }
+
+/// A wider foreground blur may contribute several times without becoming a second silhouette.
+/// # Errors
+/// Returns a failed launch, lost foreground contrast or excess spill onto the clean backdrop.
+pub fn parfait_occlusion_contract(device: &cubecl::Device) -> Result<(), String> {
+    let mut near = Vec::new();
+    let mut far = Vec::new();
+    for _ in 0_usize..7 {
+        for x in 0_u16..193 {
+            let background = 0.73;
+            let subject = 0.18;
+            near.extend([if x < 79 { subject } else { background }; 3]);
+            // The near edge is resolved in one source and spreads into the
+            // background when focus moves behind it.
+            let t = f32::from(x.saturating_sub(136).min(16)) / 16.0;
+            let transmission = t * t * 2.0_f32.mul_add(-t, 3.0);
+            far.extend([transmission.mul_add(background - subject, subject); 3]);
+        }
+    }
+    for inputs in [[&near, &far, &far, &far], [&far, &far, &far, &near]] {
+        let mut focus = ParfaitAccumulator::new(device, 193, 7, 3, 131_072)?;
+        for source in inputs {
+            focus.add_frame(source)?;
+        }
+        let output = focus.finish()?;
+        let row = output
+            .as_chunks::<3>()
+            .0
+            .get(579..772)
+            .ok_or("Missing silhouette test row.")?;
+        let foreground = row.get(78).ok_or("Missing foreground sample.")?[0];
+        let background = row.get(79).ok_or("Missing edge sample.")?[0];
+        let spill = row
+            .get(138..150)
+            .ok_or("Missing backdrop sample.")?
+            .iter()
+            .map(|sample| (sample[0] - 0.73).abs())
+            .fold(0.0_f32, f32::max);
+        if background - foreground < 0.48 || spill > 0.07 {
+            return Err(format!(
+                "Defocus spilled by {spill} and the true edge goes from {foreground} to {background}."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A slowly varying color cast loses to a clear view of a low-detail backdrop.
+/// # Errors
+/// Returns a failed launch or a background affected by the broader color ramp.
+pub fn parfait_background_contract(device: &cubecl::Device) -> Result<(), String> {
+    let clear = [0.33, 0.45, 0.64];
+    let mut blurred = Vec::new();
+    let mut background = Vec::new();
+    for _ in 0_usize..7 {
+        for x in 0_u16..377 {
+            let spread = f32::from(x) / 376.0;
+            blurred.extend([
+                0.32_f32.mul_add(spread, clear[0]),
+                (-0.05_f32).mul_add(spread, clear[1]),
+                (-0.31_f32).mul_add(spread, clear[2]),
+            ]);
+            background.extend(clear);
+        }
+    }
+    let mut focus = ParfaitAccumulator::new(device, 377, 7, 3, 262_144)?;
+    for frame in [&blurred, &background, &blurred] {
+        focus.add_frame(frame)?;
+    }
+    let output = focus.finish()?;
+    let sample = output
+        .as_chunks::<3>()
+        .0
+        .get(1320)
+        .ok_or("Missing background sample.")?;
+    if sample
+        .iter()
+        .zip(clear)
+        .any(|(sample, clear)| (sample - clear).abs() > 0.025)
+    {
+        return Err(format!(
+            "The background retained diffuse color: {sample:?}."
+        ));
+    }
+    Ok(())
+}

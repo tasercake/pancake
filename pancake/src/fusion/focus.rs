@@ -156,9 +156,9 @@ impl ParfaitAccumulator {
     pub(crate) fn context_halo(kernel: u16) -> usize {
         let window = kernel | 1;
         let broad = parfait::Context::width(window) / 2;
-        // Two separable axes use the same support. The underlying contrast
-        // derivative can inspect two neighboring sites in a one-pixel strip.
-        usize::from(broad.max(window / 2)).saturating_add(2)
+        // Two separable axes use the same support. Each energy sample can
+        // reach a wide probe or two neighboring sites in a one-pixel strip.
+        usize::from(broad.max(window / 2)).saturating_add(usize::from((broad / 2).max(2)))
     }
 
     /// Validate the normal stack first, keeping source inspection within its working budget.

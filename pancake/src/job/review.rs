@@ -33,8 +33,22 @@ pub enum RegistrationStatus {
     Corrected,
     /// The matching evidence was insufficient to choose a reliable transform.
     Uncertain,
+    /// A failed fit used the placement of a recently verified source in Auto.
+    Provisional,
     /// The codec could not read this frame during review.
     Unreadable,
+}
+
+impl RegistrationStatus {
+    /// Describe the geometry used after a rejected alignment fit.
+    #[must_use]
+    pub const fn fallback_placement(self) -> &'static str {
+        if matches!(self, Self::Provisional) {
+            "Used a nearby frame's verified placement."
+        } else {
+            "Used at its original position."
+        }
+    }
 }
 
 /// Registration and source health information in processing order.
@@ -56,7 +70,7 @@ pub struct FrameReview {
     /// Zero-based original used as the reference for this fit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<usize>,
-    /// Observed reason why original placement was used.
+    /// Observed reason why a fallback placement was used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<AlignmentIssue>,
     /// Supported centers when this source covers only part of the full canvas.
@@ -187,8 +201,9 @@ impl StackReview {
                     .coverage_note(self.canvas)
                     .map_or_else(String::new, |note| format!(" {note}"));
                 warnings.push(format!(
-                    "{title}. {} Used at its original position.{reference}{coverage} {}",
+                    "{title}. {} {}{reference}{coverage} {}",
                     issue.description(),
+                    frame.status.fallback_placement(),
                     issue.advice()
                 ));
             } else if frame.covered_pixels == Some(0) {
@@ -258,7 +273,10 @@ impl FrameReview {
     /// A rejected alignment, including evidence written before reason codes existed.
     #[must_use]
     pub const fn fallback_issue(&self) -> Option<AlignmentIssue> {
-        if matches!(self.status, RegistrationStatus::Uncertain) {
+        if matches!(
+            self.status,
+            RegistrationStatus::Uncertain | RegistrationStatus::Provisional
+        ) {
             Some(match self.issue {
                 Some(issue) => issue,
                 None => AlignmentIssue::WeakMatch,

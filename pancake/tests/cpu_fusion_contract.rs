@@ -30,7 +30,10 @@ fn parfait_does_not_spread_a_point_into_flat_background() -> Result<(), String> 
 /// Returns runtime or numerical contract failures.
 #[test]
 fn parfait_does_not_add_a_second_contour() -> Result<(), String> {
-    cases::parfait_transition_contract(&cubecl::Device::Cpu(cubecl::cpu::CpuDevice))
+    let device = cubecl::Device::Cpu(cubecl::cpu::CpuDevice);
+    cases::parfait_transition_contract(&device)?;
+    cases::parfait_occlusion_contract(&device)?;
+    cases::parfait_background_contract(&device)
 }
 
 /// Invalid shape, resource budget and sample count are recoverable errors.

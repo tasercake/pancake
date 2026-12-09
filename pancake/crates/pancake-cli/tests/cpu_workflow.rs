@@ -118,6 +118,58 @@ fn events_confirm_a_written_tiff() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Stack completion follows publication of every requested file.
+///
+/// # Errors
+/// Returns a failed render, malformed event, or incorrectly ordered delivery.
+#[test]
+fn events_follow_all_requested_publications() -> Result<(), Box<dyn Error>> {
+    let folder = tempfile::tempdir()?;
+    let output = success(
+        cli()
+            .args(["--cpu", "--events=jsonl", "--input"])
+            .args(frames())
+            .arg("--output")
+            .arg(folder.path().join("result.tif"))
+            .arg("--depth-output")
+            .arg(folder.path().join("depth.png"))
+            .arg("--source-attribution-output")
+            .arg(folder.path().join("sources.png"))
+            .output()?,
+    )?;
+    let events = String::from_utf8(output)?
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut saved = Vec::new();
+    for event in &events {
+        if event["event"] == "progress" && event["state"] == "completed" && saved.len() != 3 {
+            return Err(
+                format!("Reported completion before both diagnostic files: {event}").into(),
+            );
+        }
+        if event["event"] == "artifact_progress" && event["state"] == "saved" {
+            let path = event["path"].as_str().ok_or("Missing saved path.")?;
+            if std::fs::metadata(path)?.len() == 0 {
+                return Err(format!("Reported an empty export at {path}.").into());
+            }
+            saved.push(
+                event["artifact"]
+                    .as_str()
+                    .ok_or("Missing saved artifact.")?,
+            );
+        }
+    }
+    let final_event = events.last().ok_or("Missing final event.")?;
+    if saved != ["image", "relative_depth", "source_attribution"]
+        || final_event["event"] != "finished"
+        || final_event["status"] != "completed"
+    {
+        return Err(format!("Missing publication events: {saved:?}, {final_event}").into());
+    }
+    Ok(())
+}
+
 /// Keep a committed image, identify a lost delivery race, and report the files left unwritten.
 ///
 /// # Errors

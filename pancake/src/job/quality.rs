@@ -70,8 +70,10 @@ pub struct QualityRegion {
 pub enum QualityIssue {
     /// Textured at a wider scale, with weak fine-scale peaks throughout the sweep.
     WeakFocus,
-    /// Local change inconsistent with the common brightness change between two sources.
+    /// Local change with altered structure or a corresponding gain and loss in flat regions.
     PossibleMotion,
+    /// Local brightness change with the same sampled spatial structure.
+    LocalBrightnessChange,
 }
 
 impl QualityIssue {
@@ -81,6 +83,7 @@ impl QualityIssue {
         match self {
             Self::WeakFocus => "Weak focus",
             Self::PossibleMotion => "Possible motion",
+            Self::LocalBrightnessChange => "Local brightness change",
         }
     }
 }
@@ -89,7 +92,7 @@ impl QualityReport {
     /// Check bounded shape and valid references before using persisted metadata.
     pub(super) fn plausible(&self, count: usize, canvas: Bounds) -> bool {
         self.frames.len() == count
-            && self.regions.len() <= MAX_PER_ISSUE.saturating_mul(2)
+            && self.regions.len() <= MAX_PER_ISSUE.saturating_mul(3)
             && self.regions.iter().all(|region| {
                 let [x, y, width, height] = region.bounds;
                 width > 0
@@ -112,6 +115,39 @@ struct Observation {
     fine: Option<f32>,
     /// Strongest change spanning a complete edge trace.
     broad: f32,
+    /// Luminance at matched sites for comparison after a local gain and offset.
+    probes: [Option<f32>; PROBES * PROBES],
+}
+
+impl Observation {
+    /// Compare the spatial pattern independently of an additive or multiplicative light change.
+    /// Uniform or sparsely covered pairs supply no independent structural evidence.
+    fn same_structure(self, other: Self) -> Option<bool> {
+        let mut count = 0_u16;
+        let (mut x, mut y, mut xx, mut yy, mut xy) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        for (a, b) in self.probes.into_iter().zip(other.probes) {
+            let (Some(a), Some(b)) = (a, b) else { continue };
+            count = count.saturating_add(1);
+            x += a;
+            y += b;
+            xx = a.mul_add(a, xx);
+            yy = b.mul_add(b, yy);
+            xy = a.mul_add(b, xy);
+        }
+        if count < 8 {
+            return None;
+        }
+        let scale = f32::from(count).recip();
+        let a = (x * x).mul_add(-scale, xx).max(0.0);
+        let b = (y * y).mul_add(-scale, yy).max(0.0);
+        let covariance = (x * y).mul_add(-scale, xy);
+        let floor = f32::from(count) * (2.0_f32 / 255.0).powi(2);
+        if a.max(b) < floor {
+            return None;
+        }
+        // Pearson correlation of at least 0.95, without a division on flat input.
+        Some(a.min(b) >= floor && covariance > 0.0 && covariance * covariance >= 0.9025 * a * b)
+    }
 }
 
 /// Strongest useful focus and motion evidence for a fixed reference rectangle.
@@ -125,8 +161,10 @@ struct Cell {
     donor: Option<usize>,
     /// Light and texture of the immediately preceding registered source.
     prior: Observation,
-    /// Strongest local change and its later source index.
-    change: Option<(f32, usize)>,
+    /// Strongest local structural change and its later source index.
+    motion: Option<(f32, usize)>,
+    /// Strongest local illumination change and its later source index.
+    brightness: Option<(f32, usize)>,
 }
 
 impl Cell {
@@ -137,26 +175,35 @@ impl Cell {
             strongest: Observation::default(),
             donor: None,
             prior: Observation::default(),
-            change: None,
+            motion: None,
+            brightness: None,
         }
     }
 
-    /// Compare the current observation with the prior registered source and retain its best detail.
-    fn add(&mut self, current: Observation, index: usize, baseline_delta: Option<f32>) {
-        if let (Some(light), Some(previous), Some(baseline)) =
-            (current.light, self.prior.light, baseline_delta)
-        {
-            let local = ((light - previous) - baseline).abs();
-            let contrast = current
-                .broad
-                .max(self.prior.broad)
-                .max(current.fine.unwrap_or_default())
-                .max(self.prior.fine.unwrap_or_default());
-            if local >= 0.12
-                && contrast >= 0.045
-                && self.change.is_none_or(|(strength, _)| local > strength)
-            {
-                self.change = Some((local, index));
+    /// Isolate a local gain or loss from a common brightness shift in the bracket.
+    fn change(self, current: Observation, baseline_delta: Option<f32>) -> Option<f32> {
+        let local = current.light? - self.prior.light? - baseline_delta?;
+        let contrast = current
+            .broad
+            .max(self.prior.broad)
+            .max(current.fine.unwrap_or_default())
+            .max(self.prior.fine.unwrap_or_default());
+        (local.abs() >= 0.12 && contrast >= 0.045).then_some(local)
+    }
+
+    /// Retain independent findings for geometry, illumination and focus.
+    fn add(&mut self, current: Observation, index: usize, local: Option<f32>, opposed: bool) {
+        if let Some(local) = local {
+            let motion = current
+                .same_structure(self.prior)
+                .map_or(opposed, |same| !same);
+            let strongest = if motion {
+                &mut self.motion
+            } else {
+                &mut self.brightness
+            };
+            if strongest.is_none_or(|(strength, _)| local.abs() > strength) {
+                *strongest = Some((local.abs(), index));
             }
         }
         if let Some(fine) = current.fine {
@@ -189,15 +236,20 @@ impl Cell {
         ))
     }
 
-    /// Return a local change in the actually delivered image.
-    fn motion(self, crop: Bounds) -> Option<(f32, QualityRegion)> {
-        let (strength, later) = self.change?;
+    /// Return a local finding in the actually delivered image.
+    fn local_region(
+        self,
+        crop: Bounds,
+        change: Option<(f32, usize)>,
+        issue: QualityIssue,
+    ) -> Option<(f32, QualityRegion)> {
+        let (strength, later) = change?;
         let earlier = later.checked_sub(1)?;
         Some((
             strength,
             QualityRegion {
                 bounds: visible(self.bounds, crop)?,
-                issue: QualityIssue::PossibleMotion,
+                issue,
                 related_frames: vec![earlier, later],
                 donor: self.donor.unwrap_or(earlier),
             },
@@ -313,8 +365,22 @@ impl Quality {
             .zip(brightness)
             .map(|(before, now)| now - before)
             .filter(|change| verified && self.prior_verified && change.abs() <= 0.075);
+        let (loss, gain) = self.cells.iter().zip(&observations).fold(
+            (0.0_f32, 0.0_f32),
+            |(loss, gain), (cell, &observation)| {
+                let delta = cell.change(observation, baseline_delta).unwrap_or_default();
+                (loss.min(delta), gain.max(delta))
+            },
+        );
         for (cell, &observation) in self.cells.iter_mut().zip(&observations) {
-            cell.add(observation, index, baseline_delta);
+            let local = cell.change(observation, baseline_delta);
+            // A feature larger than a cell may leave only a gain on one cell
+            // and an equivalent loss elsewhere. A one-sided step lacks this evidence.
+            let opposed = local.is_some_and(|delta| {
+                let opposite = if delta > 0.0 { -loss } else { gain };
+                opposite >= 0.75 * delta.abs() && opposite <= 1.33 * delta.abs()
+            });
+            cell.add(observation, index, local, opposed);
         }
         self.prior_verified = verified;
         let peaks = observations.iter().filter_map(|value| value.fine);
@@ -330,7 +396,13 @@ impl Quality {
 
     /// Project the report onto the delivered crop and, when available, its actual source weights.
     pub(super) fn finish(mut self, crop: Bounds, source_codes: Option<&[u32]>) -> QualityReport {
-        let mut regions = ranked(self.cells.iter().filter_map(|cell| cell.motion(crop)));
+        let mut regions =
+            ranked(self.cells.iter().filter_map(|cell| {
+                cell.local_region(crop, cell.motion, QualityIssue::PossibleMotion)
+            }));
+        regions.extend(ranked(self.cells.iter().filter_map(|cell| {
+            cell.local_region(crop, cell.brightness, QualityIssue::LocalBrightnessChange)
+        })));
         if self.focus_stack {
             mark_exposure_outliers(&mut self.frames);
             regions.extend(ranked(
@@ -374,28 +446,29 @@ fn measure(
 ) -> Observation {
     let (mut brightness, mut valid, mut traces) = (0.0_f32, 0_u16, 0_usize);
     let (mut fine, mut broad) = (0.0_f32, 0.0_f32);
-    for row in 0..PROBES {
-        let y = probe(top, height, row);
-        for column in 0..PROBES {
-            let x = probe(left, width, column);
-            let Some(light) = pixel(x, y) else { continue };
-            brightness += light;
-            valid = valid.saturating_add(1);
-            let edges = [
-                trace(x, canvas.width(), |p| pixel(p, y)),
-                trace(y, canvas.height(), |p| pixel(x, p)),
-            ];
-            for [narrow, wide] in edges.into_iter().flatten() {
-                fine = fine.max(narrow);
-                broad = broad.max(wide);
-                traces = traces.saturating_add(1);
-            }
+    let mut probes = [None; PROBES * PROBES];
+    for (site, sample) in probes.iter_mut().enumerate() {
+        let y = probe(top, height, site / PROBES);
+        let x = probe(left, width, site % PROBES);
+        let Some(light) = pixel(x, y) else { continue };
+        *sample = Some(light);
+        brightness += light;
+        valid = valid.saturating_add(1);
+        let edges = [
+            trace(x, canvas.width(), |p| pixel(p, y)),
+            trace(y, canvas.height(), |p| pixel(x, p)),
+        ];
+        for [narrow, wide] in edges.into_iter().flatten() {
+            fine = fine.max(narrow);
+            broad = broad.max(wide);
+            traces = traces.saturating_add(1);
         }
     }
     Observation {
         light: (valid >= 8).then(|| brightness / f32::from(valid)),
         fine: (traces >= 4).then_some(fine),
         broad,
+        probes,
     }
 }
 

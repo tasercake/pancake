@@ -310,8 +310,9 @@ fn frame_note(frame: &FrameReview, canvas: [usize; 2]) -> String {
         .fallback_issue()
         .map(|issue| {
             format!(
-                "{} The preview uses original placement. {}",
+                "{} {} {}",
                 issue.description(),
+                frame.status.fallback_placement(),
                 issue.advice()
             )
         })
