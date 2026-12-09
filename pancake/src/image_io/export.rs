@@ -250,6 +250,29 @@ impl PreparedExport {
         Ok(())
     }
 
+    /// Keep a complete file under a queue-owned name for durable publication.
+    /// # Errors
+    /// Returns an invalid parent, staging, or ownership error.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn keep_for_queue(self) -> Result<PathBuf, String> {
+        let path = &self.destination;
+        let directory = path
+            .parent()
+            .ok_or("The queued destination is missing its directory.")?;
+        let reserved = tempfile::Builder::new()
+            .prefix(crate::project::QUEUE_STAGE_PREFIX)
+            .tempfile_in(directory)
+            .map_err(|error| destination_error(path, &error))?
+            .into_temp_path();
+        let _encoded = self
+            .file
+            .persist(&reserved)
+            .map_err(|error| destination_error(path, &error.error))?;
+        reserved
+            .keep()
+            .map_err(|error| destination_error(path, &error.error))
+    }
+
     /// Publish a new file without replacing an existing destination entry.
     ///
     /// # Errors

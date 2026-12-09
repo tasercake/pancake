@@ -118,6 +118,58 @@ fn events_confirm_a_written_tiff() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Stack completion follows publication of every requested file.
+///
+/// # Errors
+/// Returns a failed render, malformed event, or incorrectly ordered delivery.
+#[test]
+fn events_follow_all_requested_publications() -> Result<(), Box<dyn Error>> {
+    let folder = tempfile::tempdir()?;
+    let output = success(
+        cli()
+            .args(["--cpu", "--events=jsonl", "--input"])
+            .args(frames())
+            .arg("--output")
+            .arg(folder.path().join("result.tif"))
+            .arg("--depth-output")
+            .arg(folder.path().join("depth.png"))
+            .arg("--source-attribution-output")
+            .arg(folder.path().join("sources.png"))
+            .output()?,
+    )?;
+    let events = String::from_utf8(output)?
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut saved = Vec::new();
+    for event in &events {
+        if event["event"] == "progress" && event["state"] == "completed" && saved.len() != 3 {
+            return Err(
+                format!("Reported completion before both diagnostic files: {event}").into(),
+            );
+        }
+        if event["event"] == "artifact_progress" && event["state"] == "saved" {
+            let path = event["path"].as_str().ok_or("Missing saved path.")?;
+            if std::fs::metadata(path)?.len() == 0 {
+                return Err(format!("Reported an empty export at {path}.").into());
+            }
+            saved.push(
+                event["artifact"]
+                    .as_str()
+                    .ok_or("Missing saved artifact.")?,
+            );
+        }
+    }
+    let final_event = events.last().ok_or("Missing final event.")?;
+    if saved != ["image", "relative_depth", "source_attribution"]
+        || final_event["event"] != "finished"
+        || final_event["status"] != "completed"
+    {
+        return Err(format!("Missing publication events: {saved:?}, {final_event}").into());
+    }
+    Ok(())
+}
+
 /// Keep a committed image, identify a lost delivery race, and report the files left unwritten.
 ///
 /// # Errors
@@ -262,6 +314,148 @@ fn stack_delivers_an_editable_base_and_point_diagnostic() -> Result<(), Box<dyn 
         || !record.contains(r#""artifact":"project""#)
     {
         return Err(format!("Missing editable stack or attribution: {record}").into());
+    }
+    Ok(())
+}
+
+/// A newly exported workfile opens through both project and Retouch commands.
+/// # Errors
+/// Returns a failed stack or an inconsistent workfile reader.
+#[test]
+fn new_editable_stack_opens_in_project_commands() -> Result<(), Box<dyn Error>> {
+    let folder = tempfile::tempdir()?;
+    let workfile = folder.path().join("editable.pancake");
+    let _receipt = success(
+        cli()
+            .args(["--cpu", "--input"])
+            .args(frames())
+            .arg("--project-output")
+            .arg(&workfile)
+            .output()?,
+    )?;
+    let _retouch = success(
+        cli()
+            .args(["retouch", "inspect"])
+            .arg(&workfile)
+            .arg("--json")
+            .output()?,
+    )?;
+    let recipe = success(cli().args(["project", "inspect"]).arg(&workfile).output()?)?;
+    let project = pancake::project::Project::decode(&recipe)?;
+    if project.recipe.frames.len() != 2 {
+        return Err("The project opener omitted the workfile's source recipe.".into());
+    }
+    Ok(())
+}
+
+/// A refused fit is retained for inspection and requires explicit delivery approval.
+/// # Errors
+/// Returns a fixture error or an incorrect delivery outcome.
+#[test]
+fn uncertain_alignment_holds_automatic_delivery() -> Result<(), Box<dyn Error>> {
+    let folder = tempfile::tempdir()?;
+    let flat = folder.path().join("flat.png");
+    let flat_image = pancake::image_io::RgbImage::new(192, 128, [0.3_f32; 3].repeat(192 * 128))?;
+    pancake::image_io::export(
+        &flat,
+        &flat_image,
+        pancake::config::BitDepth::Eight,
+        95,
+        &[],
+    )?;
+    let [first, _] = frames();
+    let destination = folder.path().join("stack.tif");
+    let workfile = folder.path().join("review.pancake");
+    let arguments = [
+        "--cpu",
+        "--align",
+        "--keep-order",
+        "--registration-report",
+        "--json",
+        "--input",
+    ];
+    let held = cli()
+        .args(arguments)
+        .args([&first, &flat])
+        .arg("--output")
+        .arg(&destination)
+        .arg("--project-output")
+        .arg(&workfile)
+        .output()?;
+    let report: serde_json::Value = serde_json::from_slice(&held.stdout)?;
+    if held.status.code() != Some(3_i32)
+        || report
+            .pointer("/status")
+            .and_then(serde_json::Value::as_str)
+            != Some("needs_review")
+        || report
+            .pointer("/registration/frames/1/status")
+            .and_then(serde_json::Value::as_str)
+            != Some("uncertain")
+        || destination.exists()
+        || !workfile.is_file()
+    {
+        return Err(format!("Expected a review workfile and no delivered TIFF. {report}").into());
+    }
+
+    let _accepted = success(
+        cli()
+            .args(arguments)
+            .args([first, flat])
+            .arg("--output")
+            .arg(&destination)
+            .args(["--delivery-policy", "allow-warnings"])
+            .output()?,
+    )?;
+    if !destination.is_file() {
+        return Err("Explicit delivery approval did not publish the stack.".into());
+    }
+    Ok(())
+}
+
+/// Reproduce a deliberate shift from its frozen registration, without re-estimating it.
+/// # Errors
+/// Returns an invalid saved variant or changed replay pixels.
+#[test]
+fn verified_replay_uses_the_recorded_registration() -> Result<(), Box<dyn Error>> {
+    let folder = tempfile::tempdir()?;
+    let original = folder.path().join("corrected.tif");
+    let workfile = folder.path().join("edited.pancake");
+    let _rendered = success(
+        cli()
+            .args(["--cpu", "--keep-order", "--auto-crop", "--bit-depth", "16"])
+            .args(["--alignment-correction", "2,3.5,-2"])
+            .arg("--input")
+            .args(frames())
+            .arg("--output")
+            .arg(&original)
+            .arg("--project-output")
+            .arg(&workfile)
+            .output()?,
+    )?;
+    let project = pancake::retouch::Document::read_stack_project(std::fs::File::open(workfile)?)?
+        .ok_or("Missing frozen stack recipe.")?;
+    let mut recipe = (*project).clone();
+    let variant = recipe
+        .variants
+        .first_mut()
+        .ok_or("Missing corrected variant.")?;
+    // Clearing the one-time control leaves the actual applied maps intact.
+    variant.recipe.settings.alignment_correction = None;
+    let name = variant.name.clone();
+    let saved = folder.path().join("recipe.pancake");
+    std::fs::write(&saved, recipe.encode()?)?;
+    let replayed = folder.path().join("replayed.tif");
+    let _verified = success(
+        cli()
+            .args(["project", "run"])
+            .arg(&saved)
+            .args(["--variant", &name, "--cpu", "--output"])
+            .arg(&replayed)
+            .output()?,
+    )?;
+    if std::fs::read(original)? != std::fs::read(replayed)? {
+        return Err("The verified replay did not reproduce the applied shift and crop.".into());
     }
     Ok(())
 }

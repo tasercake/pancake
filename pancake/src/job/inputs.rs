@@ -37,6 +37,7 @@ pub(super) fn reader_count(
     first: &RgbImage,
     input_count: usize,
     options: &Options,
+    working_bytes: usize,
     compact: bool,
 ) -> usize {
     if settings.method != Method::Parfait
@@ -45,7 +46,7 @@ pub(super) fn reader_count(
             && settings.alignment_reference == AlignmentReference::Middle)
         || input_count <= 2
         || first.samples().len() < 512 * 1024
-        || options.working_bytes < JOB_WORKING_BYTES
+        || working_bytes != JOB_WORKING_BYTES
     {
         return 0;
     }
@@ -54,7 +55,7 @@ pub(super) fn reader_count(
         return compact_reader_count(
             first.samples().len(),
             input_count,
-            options.working_bytes,
+            options.renderer_working_bytes(),
             host_threads,
         );
     }
@@ -68,7 +69,7 @@ pub(super) fn reader_count(
     if settings.alignment == AlignmentMode::Off
         && !options.preview_depth
         && first.sample_encoding() == SampleEncoding::U16
-        && buffered_bytes <= options.working_bytes / 4
+        && buffered_bytes <= options.renderer_working_bytes() / 4
         && host_threads >= 4
     {
         2

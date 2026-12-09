@@ -31,8 +31,12 @@ Click **Resume batch** to continue. If you close Pancake during a stack, its
 row shows that it was interrupted and it starts again on resume.
 
 **View result** opens that job’s exact render, including when its project tab
-was closed. Use Retouch or Export from there. Results with frame findings
-show a count beside the bracket. If a file prevents a stack, Batch names it
+was closed. Use Retouch or Export from there. A job with a failed fit or unusable
+common coverage shows **Needs review**. Inspect the alignment warning before
+exporting. The export sheet asks you to confirm that you reviewed the alignment
+and crop for that particular result. Change **Require delivery review**
+in Advanced settings when submitting a bracket that may use fallback geometry.
+Results with frame findings show a count beside the bracket. If a file prevents a stack, Batch names it
 and proceeds to the next bracket. Use **Relink originals…** for missing
 photos, then **Retry** to put the stack back in the batch. Click **Resume
 batch** when it is paused.
@@ -47,7 +51,10 @@ The browser stores the batch and its imported files on the current origin.
 
 Finished images are cached losslessly on this device and loaded at capture
 resolution for review and export. A stack recipe can move to another device
-with its original images. Pancake rebuilds the saved variants there. Use
+with its original images. On a verified rebuild, Pancake checks the original
+file contents, uses the saved alignment, and checks that the resulting pixels
+and crop match. To use edited replacements or different settings, start a new
+render. Older saved variants can still be opened from their retained pixels. Use
 **Save project…** inside Retouch for a workfile containing the editable layers,
 the rendered base, and the stack recipe.
 
@@ -57,6 +64,10 @@ Use Tab and Shift+Tab to move among visible controls. Press Enter or Space
 to activate a button, use arrow keys in choices and the filmstrip, and
 press Escape to close a menu or dialog. Press ? to open the shortcut list.
 The desktop and browser share the same workspace controls and accessible names.
+
+In the desktop app, press **Ctrl+W** (**Cmd+W** on macOS) to close the selected
+project tab. Press **Ctrl+Shift+W** (**Cmd+Shift+W** on macOS) to close the
+window. Both actions ask before discarding unsaved work.
 
 In **Inspect source**, enter a pixel column and row and activate **Inspect
 pixel**. In **Retouch**, choose **Rectangle**, enter the column, row, width,
@@ -76,9 +87,10 @@ The viewer shows the live composite while the filmstrip marks the source being
 processed. **Start stack** checks that included files open, checks their
 dimensions, and records alignment outcomes as they are processed. If a file
 cannot be read, Pancake names it so you can relink or exclude it and retry.
-Pancake uses the original position when an alignment fit is uncertain. Open
-the warning on the finished result to see the affected frames and their
-references. **Preview through frame** tells you which frames the displayed image
+When a fit is uncertain, Pancake shows the placement it used. Auto can use a
+nearby verified frame's placement across a short gap. Open the warning on the
+finished result to see the affected frames and their references.
+**Preview through frame** tells you which frames the displayed image
 includes. Click **Hold preview** to freeze the image or click a thumbnail to pin
 that source. Use **Back to live** to catch up or open the finished result.
 **Pause** pauses processing at the next safe boundary.
@@ -102,6 +114,7 @@ Pancake omits GPS, raw-development instructions, and source XMP/IPTC packets fro
 the new image. Retouch workfiles preserve these supported fields with the base.
 
 A result with depth also offers **Relative depth map** and **Wiggle animation**.
+The depth PNG uses the fused image to guide interpolation near visible edges.
 The depth file is a 16-bit grayscale PNG in the result's crop. White represents
 the first focus plane. A Wiggle animation is a looping PNG that uses the current
 magnitude, speed, and pivot. Wiggle exports support results up to about
@@ -177,20 +190,69 @@ Choose an included photo in the filmstrip or the frame picker. Switch
 between **Original** and **With alignment** at the same zoom and turn on
 **Show shared crop** when the comparison has usable margins. The details also
 show decoded image size and minimum fusion memory for large originals.
-With **Alignment Off**, the comparison previews Translation. To inspect the
-applied alignment of a completed result, open its warning and choose
+With **Alignment Off**, the comparison previews Translation. For a completed result, choose
+**Review alignment** under **Results**, or open its warning and choose
 **Compare applied alignment** on the affected frame.
 
 Under **Alignment details**, enter a one-based reference frame number in the
-included processing order. You can also enter `first`, `middle`, or `previous`.
+included processing order. You can also enter `auto`, `first`, `middle`, or
+`previous`.
 To align on a textured part of the subject, enter the region as four percentages
-in left, top, right, bottom order, such as `20,20,80,80`. Leave either field
-blank to use the first frame or the whole image.
+in left, top, right, bottom order, such as `20,20,80,80`. Leave the region
+blank to use the whole image. A blank reference uses the first frame in
+manual modes and chooses an anchor in **Auto**.
+
+In the alignment comparison, enter horizontal and vertical pixel shifts and
+choose **Preview shift**. Positive values move the photo right and down. Pan or
+zoom in and switch between **Original** and **With alignment** to inspect the
+same detail. **Use shift in next stack** sets a shift for one included frame.
+Clear **Frame shift** under **Alignment details** to remove it. From a
+completed result, **Stack with shift** creates a new variant using that
+result's included originals and applied maps. You can repeat the correction
+on another frame in the new variant.
 
 Pancake Stacker starts in the graphite theme. In **Preferences**, you can choose the
 light theme or enter an accent as a six-digit color such as `#dabb91`. Pancake Stacker
 adjusts the displayed shade for contrast and saves your original choice. The
 default accent is white.
+
+## Review bracket and stack quality
+
+Open **Quality…** below the viewer after **Preview alignment…** or on a
+finished stack. The frame rows show sampled sharpness and isolated brightness
+changes within a focus sweep. For a finished Parfait stack with source
+attribution, they also show each frame's sampled share of the pixels where it
+has the highest blend weight. A frame with a small share can still supply an
+important detail.
+
+**Areas to inspect** lists places with weak fine detail, possible movement, or
+a local brightness change between nearby frames. Select **Inspect** to highlight and
+center an area. The entry names an original worth comparing. From a finished
+result, select **Retouch area** to open the same coordinates as a selection,
+ready for a repair source or **Rebuild selected area**.
+
+The checks sample visible detail in the common canvas. Flat areas can have
+too little evidence to assess, and a flagged area calls for visual review.
+A brightness change is measured against the adjacent frames. Exposure fusion
+brackets can have intentional differences in brightness.
+
+## Proof a region and compare saved renders
+
+Open **Proof** beside the viewer zoom controls. Select **Draw region** and drag
+over the image, or enter the column, row, width, and height in the inspector.
+Coordinates start at zero in the untrimmed capture canvas. **Render** processes
+the selected rectangle from the currently included originals using their
+original pixel spacing. Regional proof uses Parfait with **Slabs** off and
+originals of the same upright size. It keeps the surrounding pixels needed by
+the focus filter and displays the selected rectangle.
+
+To compare two saved renders in the current project, choose **Saved render A**
+and **Saved render B**, then click **Compare**. Use a rectangle inside both
+delivered crops. Leave the four fields empty to center a selection in their
+shared area. **Show A** and **Show B** keep the same zoom and pan. At **1:1**,
+one image pixel occupies one display pixel. Use Fit, zoom, or drag to navigate
+the region. **Close proof** or Escape returns to the normal viewer. The proof
+limit is 1,048,576 requested pixels.
 
 ## Retouch a finished stack
 
@@ -238,9 +300,17 @@ Retouch is available in the browser build with the same editing tools.
 ## Adjust a stack
 
 **Parfait** combines whole source pixels using focus evidence from nearby detail.
-It uses both fine and broad neighborhoods to help preserve texture and reduce
-halos. In Advanced settings, **Kernel size** adjusts the size of the focus
-neighborhood.
+At overlapping edges, it uses local texture to limit how much neighboring
+focus evidence a defocused area can borrow. It favors cleaner observations
+to reduce colored fringes in the transition. Resolved outlines help suppress
+defocused copies in the surrounding background. Nearby texture preserves tone
+in small, smooth areas such as pores. Parfait checks how far color ramps
+extend and gives diffuse edges less weight when there is little resolved
+detail. This reduces bright fringes and dark shadow skirts.
+The blend smooths source weights across gradual ramps to reduce striping.
+The guide limits smoothing across abrupt edges.
+In Advanced settings, **Kernel size**
+adjusts the size of the focus neighborhood.
 
 Choose **Exposure fusion** to blend frames taken at the same focus distance
 with different exposures. **Pyramid levels** adjusts the blend in Advanced settings.
@@ -255,6 +325,8 @@ Pancake starts with slabbing off.
 | --- | --- |
 | A small shift between frames | Set **Alignment** to **Translation** and stack again. |
 | The subject changes size slightly as you refocus | Try **Breathing** alignment. |
+| The viewpoint changes slightly between frames | Try **Perspective** alignment. |
+| A bracket contains different kinds of motion | Try **Auto** alignment to let Pancake select a verified model. Enter **auto** as the reference to let Pancake choose an anchor from the bracket. |
 | Uneven edges after alignment | Open **Advanced settings** and enable **Crop aligned margins** under **Alignment details** before stacking. |
 | Different brightness across a bracket with the same focus | Choose **Exposure fusion** to blend the bracket. |
 | A GPU processing error | Open **Preferences**, set **Processing device** to **CPU**, and try again. |
@@ -265,18 +337,39 @@ covers a pixel, the stack uses that frame's color. Areas with no source
 coverage appear black. Use **Crop aligned margins** under **Alignment details**
 to keep the area shared by every frame.
 
+When two **Auto** alignment references disagree, Pancake checks both fits
+against the same visible detail in the anchor frame.
+
 If a frame cannot be aligned, Pancake keeps it in the stack at its original
 position. Hover over the warning beside the result for a summary, or select it
 to see the affected frames, the references, and what to inspect next. Use
 **Alignment details** under **Advanced settings** to change the reference or
 request higher precision before stacking again. **Partial coverage** shows how
-much of the full canvas each affected frame covers.
+much of the full canvas each affected frame covers. Choose **Retry this bracket**
+to rerun the saved originals and settings after checking the inputs. The prior
+result stays available for comparison and export.
 
 ## File formats
 
 Pancake Stacker opens JPEG, PNG, TIFF, BMP, OpenEXR, NumPy arrays (`.npy`), and supported DNG and Canon CR3 raw files. If your camera files fail to open, export the frames from your raw editor as matching 16-bit TIFFs and use those.
 
 See [Export results](#export-results) for supported deliverables and precision.
+
+### Work at capture resolution
+
+Desktop accepts frames up to 110 megapixels and 32,768 pixels on either
+axis. A bracket still needs enough working memory for its selected method,
+alignment, and slabs. In **Preview alignment**, the dimensions and memory
+estimates can help diagnose a refused job. If your GPU cannot allocate the
+original-size image, set **Processing device** in **Preferences** to **CPU**
+and run the same bracket. Pancake preserves the capture size, subject to the
+alignment crop you choose.
+
+Open a browser handoff with **File → Open project…**. Keep the original
+files beside the project in their original relative folders, or choose
+**Relink stack sources…** to point Pancake to their location. For
+Retouch on large images, save the editable workfile to disk and choose
+**Flattened image → 16-bit TIFF** for a full-resolution rendered copy.
 
 ## Lightroom Classic on macOS
 

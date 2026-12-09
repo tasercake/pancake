@@ -112,6 +112,23 @@ impl PackedRgb16 {
         self.count
     }
 
+    /// Read one RGB pixel for bounded advisory analysis without expanding the raster.
+    pub(crate) fn pixel(&self, index: usize) -> Option<[f32; 3]> {
+        let first = index.checked_mul(3)?;
+        let sample = |channel: usize| {
+            let index = first.checked_add(channel)?;
+            let [a, b, c, d] = self.buffer.words.get(index / 2)?.to_le_bytes();
+            let value = if index.is_multiple_of(2) {
+                [a, b]
+            } else {
+                [c, d]
+            };
+            Some(normalize_code(u16::from_le_bytes(value)))
+        };
+        (first.saturating_add(2) < self.count).then_some(())?;
+        Some([sample(0)?, sample(1)?, sample(2)?])
+    }
+
     /// Preserve the source profile through composition.
     pub(crate) fn icc_profile(&self) -> Option<&[u8]> {
         self.profile.as_deref()

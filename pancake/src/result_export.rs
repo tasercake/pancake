@@ -12,10 +12,10 @@ use std::path::PathBuf;
 use crate::config::BitDepth;
 #[cfg(not(target_family = "wasm"))]
 use crate::image_io::PreparedExport;
-use crate::image_io::{ExportFormat, quantize16};
+use crate::image_io::{ExportFormat, RgbImage, quantize16};
 use crate::job::StackResult;
 use crate::registration::Bounds;
-use crate::result_view::{DepthMap, Wiggle};
+use crate::result_view::{DepthMap, DepthRefinement, Wiggle, scene_color};
 
 /// Maximum size of an encoded result kept in memory for browser publication.
 pub const MAX_ENCODED_BYTES: usize = 512 * 1024 * 1024;
@@ -238,7 +238,7 @@ fn encode_into(
             let map = result
                 .depth()
                 .ok_or("This result has no relative depth map.")?;
-            write_depth(sink, map, result.crop())?;
+            write_depth(sink, map, result.image(), result.crop())?;
             advance(&mut progress, 1, 1)
         }
         Artifact::Image {
@@ -268,12 +268,23 @@ fn advance(
     }
 }
 
-/// Send the grayscale depth directly from the retained grid through one row buffer.
+/// Refine the retained grid against the result color through one PNG row buffer.
 /// # Errors
 /// Returns invalid depth geometry or a PNG write failure.
-fn write_depth(sink: &mut impl Write, depth: &DepthMap, crop: Bounds) -> Result<(), String> {
+fn write_depth(
+    sink: &mut impl Write,
+    depth: &DepthMap,
+    image: &RgbImage,
+    crop: Bounds,
+) -> Result<(), String> {
     let [width, height] = [crop.width(), crop.height()];
-    let mut samples = depth.samples_at(crop, [width, height])?;
+    if [image.width(), image.height()] != [width, height] {
+        return Err("Result image dimensions do not match the depth crop.".into());
+    }
+    let pixels = image.samples().as_chunks::<3>().0;
+    let refinement = DepthRefinement::new(depth, crop, |pixel| {
+        pixels.get(pixel).copied().map(scene_color)
+    })?;
     let row_bytes = width
         .checked_mul(2)
         .ok_or("Depth row exceeds addressable bytes.")?;
@@ -285,10 +296,10 @@ fn write_depth(sink: &mut impl Write, depth: &DepthMap, crop: Bounds) -> Result<
     encoder.set_depth(png::BitDepth::Sixteen);
     let mut writer = encoder.write_header().map_err(codec_error)?;
     let mut stream = writer.stream_writer().map_err(codec_error)?;
-    for _ in 0..height {
+    for (y, colors) in pixels.chunks_exact(width).enumerate() {
         row.clear();
-        for sample in samples.by_ref().take(width) {
-            row.extend_from_slice(&quantize16(1.0 - sample?).to_be_bytes());
+        for sample in refinement.row(y, colors.iter().copied().map(scene_color)) {
+            row.extend_from_slice(&quantize16(1.0 - sample).to_be_bytes());
         }
         stream.write_all(&row).map_err(codec_error)?;
     }
@@ -449,7 +460,9 @@ impl Seek for EncodedBytes {
 mod tests {
     //! Exact depth encoding and limits without allocating oversized fixtures.
 
-    use super::{Bounds, Cursor, DepthMap, EncodedBytes, MAX_ENCODED_BYTES, MAX_WIGGLE_PIXELS};
+    use super::{
+        Bounds, Cursor, DepthMap, EncodedBytes, MAX_ENCODED_BYTES, MAX_WIGGLE_PIXELS, RgbImage,
+    };
     use std::io::{Seek as _, SeekFrom, Write as _};
 
     /// Cropping preserves relative orientation and uses genuine 16-bit samples.
@@ -460,13 +473,87 @@ mod tests {
         let canvas = Bounds::new(0, 0, 3, 1)?;
         let crop = Bounds::new(1, 0, 2, 1)?;
         let map = DepthMap::from_grid(canvas, [3, 1], vec![0.25, 0.0, 0.75])?;
+        let image = RgbImage::new(2, 1, vec![0.4; 6])?;
         let mut encoded = Vec::new();
-        super::write_depth(&mut encoded, &map, crop)?;
+        super::write_depth(&mut encoded, &map, &image, crop)?;
         let mut reader = png::Decoder::new(Cursor::new(encoded)).read_info()?;
         let mut bytes = [0; 4];
         let raster = reader.next_frame(&mut bytes)?;
         if raster.width != 2 || raster.height != 1 || bytes != [255, 255, 64, 0] {
             return Err("Depth crop changed the near-white and far-dark 16-bit codes.".into());
+        }
+        Ok(())
+    }
+
+    /// Upsampling a bounded depth grid across a smooth region should keep a smooth slope.
+    /// # Errors
+    /// Returns a depth fixture, codec, or quantization error.
+    #[test]
+    fn depth_export_does_not_repeat_coarse_cells() -> Result<(), Box<dyn std::error::Error>> {
+        let canvas = Bounds::new(0, 0, 15, 1)?;
+        let crop = Bounds::new(2, 0, 11, 1)?;
+        let map = DepthMap::from_grid(canvas, [2, 1], vec![0.2, 0.8])?;
+        let image = RgbImage::new(11, 1, vec![0.4; 33])?;
+        let mut encoded = Vec::new();
+        super::write_depth(&mut encoded, &map, &image, crop)?;
+        let mut reader = png::Decoder::new(Cursor::new(encoded)).read_info()?;
+        let mut bytes = [0; 22];
+        let _raster = reader.next_frame(&mut bytes)?;
+        let values = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_be_bytes)
+            .collect::<Vec<_>>();
+        let steps = values
+            .windows(2)
+            .filter(|pair| matches!(pair, [a, b] if a > b))
+            .count();
+        if steps < 6 {
+            return Err(
+                format!("Depth PNG repeated coarse cells across the slope: {values:?}.").into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// The depth edge should follow a visible edge inside a coarse cell.
+    /// # Errors
+    /// Returns a depth fixture, codec, or edge-location error.
+    #[test]
+    fn depth_export_follows_the_visible_edge() -> Result<(), Box<dyn std::error::Error>> {
+        let canvas = Bounds::new(0, 0, 15, 1)?;
+        let crop = Bounds::new(2, 0, 11, 1)?;
+        let map = DepthMap::from_grid(canvas, [2, 1], vec![0.2, 0.8])?;
+        let colors = (0_usize..11)
+            .flat_map(|x| {
+                if x < 4 {
+                    [0.91, 0.08, 0.03]
+                } else {
+                    [0.03, 0.08, 0.91]
+                }
+            })
+            .collect();
+        let image = RgbImage::new(11, 1, colors)?;
+        let mut encoded = Vec::new();
+        super::write_depth(&mut encoded, &map, &image, crop)?;
+        let mut reader = png::Decoder::new(Cursor::new(encoded)).read_info()?;
+        let mut bytes = [0; 22];
+        let _raster = reader.next_frame(&mut bytes)?;
+        let cells = bytes.as_chunks::<2>().0;
+        let near = cells
+            .get(3)
+            .copied()
+            .map(u16::from_be_bytes)
+            .ok_or("Missing near pixel.")?;
+        let far = cells
+            .get(4)
+            .copied()
+            .map(u16::from_be_bytes)
+            .ok_or("Missing far pixel.")?;
+        if near < 50_000 || far > 15_500 {
+            return Err(format!("Depth crossed the edge between samples {near} and {far}.").into());
         }
         Ok(())
     }

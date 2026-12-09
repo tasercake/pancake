@@ -30,7 +30,66 @@ fn parfait_does_not_spread_a_point_into_flat_background() -> Result<(), String> 
 /// Returns runtime or numerical contract failures.
 #[test]
 fn parfait_does_not_add_a_second_contour() -> Result<(), String> {
-    cases::parfait_transition_contract(&cubecl::Device::Cpu(cubecl::cpu::CpuDevice))
+    let device = cubecl::Device::Cpu(cubecl::cpu::CpuDevice);
+    cases::parfait_transition_contract(&device)?;
+    cases::parfait_occlusion_contract(&device)?;
+    cases::parfait_background_contract(&device)
+}
+
+/// Preserve the only clear observation beside a bright pin on a dark field.
+/// # Errors
+/// Returns a runtime error or a defocused echo beside the resolved pin.
+#[test]
+fn parfait_does_not_add_a_second_pin() -> Result<(), String> {
+    cases::parfait_diffuse_pin_contract(&cubecl::Device::Cpu(cubecl::cpu::CpuDevice))
+}
+
+/// Keep the tone inside a resolved low-contrast rim.
+/// # Errors
+/// Returns a runtime error or a filled pore interior.
+#[test]
+fn parfait_preserves_a_pore_interior() -> Result<(), String> {
+    cases::parfait_pore_contract(&cubecl::Device::Cpu(cubecl::cpu::CpuDevice))
+}
+
+/// Resolve a dark, thin foreground against a clear shadowed field.
+/// # Errors
+/// Returns a runtime error or shadow spill from the defocused foreground.
+#[test]
+fn parfait_keeps_a_clear_shadow_beside_a_pin() -> Result<(), String> {
+    cases::parfait_shadow_skirt_contract(&cubecl::Device::Cpu(cubecl::cpu::CpuDevice))
+}
+
+/// Preserve the resolved silhouette and suppress its defocused ramp.
+/// # Errors
+/// Returns a runtime error or measurable spill from the defocused ramp.
+#[test]
+fn parfait_rejects_a_diffuse_bright_ramp() -> Result<(), String> {
+    cases::parfait_soft_ramp_contract(&cubecl::Device::Cpu(cubecl::cpu::CpuDevice))
+}
+
+/// Preserve a clear backdrop when most source frames contain a diffuse skirt.
+/// # Errors
+/// Returns a runtime error or a tint outside a resolved edge.
+#[test]
+fn parfait_preserves_clear_backdrop() -> Result<(), String> {
+    cases::parfait_shallow_skirt_contract(&cubecl::Device::Cpu(cubecl::cpu::CpuDevice))
+}
+
+/// Preserve the smooth gap between two separately focused edges.
+/// # Errors
+/// Returns a runtime error or a contour in the gap.
+#[test]
+fn parfait_preserves_smooth_gap() -> Result<(), String> {
+    cases::parfait_smooth_gap_contract(&cubecl::Device::Cpu(cubecl::cpu::CpuDevice))
+}
+
+/// Keep resolved detail on both sides of a defocused foreground skirt.
+/// # Errors
+/// Returns a runtime error or texture borrowed across an occlusion.
+#[test]
+fn parfait_does_not_lend_focus_to_an_occlusion() -> Result<(), String> {
+    cases::parfait_textured_occlusion_contract(&cubecl::Device::Cpu(cubecl::cpu::CpuDevice))
 }
 
 /// Invalid shape, resource budget and sample count are recoverable errors.

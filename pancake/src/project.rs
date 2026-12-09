@@ -9,16 +9,21 @@ use crate::config::{
     AlignmentReference, JobConfig, JobSettings, MAX_INPUT_COUNT, order_source_paths,
 };
 use crate::job::{StackResult, StackReview};
-use crate::registration::{Affine, Bounds};
+use crate::registration::Bounds;
 
 mod batch;
 #[cfg(not(target_family = "wasm"))]
 mod files;
+mod replay;
 
-pub use batch::{Batch, Entry, Phase, Tab};
+pub use batch::{Batch, Entry, PendingDelivery, Phase, Tab};
+pub use replay::{ExpectedRender, Provenance, RenderReplay};
+/// Prefix reserved for sealed queue output stored beside its final destination.
+pub(crate) const QUEUE_STAGE_PREFIX: &str = ".pancake-queue-";
 #[cfg(not(target_family = "wasm"))]
 pub use files::{
-    discover_bracket_report, discover_brackets, missing_replacements, read_document, write_document,
+    discard_delivery, discover_bracket_report, discover_brackets, missing_replacements,
+    publish_delivery, read_document, stage_delivery, write_document,
 };
 
 /// Largest recipe document the app accepts, excluding pixel caches.
@@ -49,6 +54,15 @@ pub struct Recipe {
 }
 
 impl Recipe {
+    /// Interpret relative browser and portable links from the saved workfile's directory.
+    pub fn resolve_sources_from(&mut self, folder: &Path) {
+        for capture in &mut self.frames {
+            if capture.path.is_relative() {
+                capture.path = folder.join(&capture.path);
+            }
+        }
+    }
+
     /// Start with all supplied sources included in the given order.
     #[must_use]
     pub fn new(paths: impl IntoIterator<Item = PathBuf>, mut settings: JobSettings) -> Self {
@@ -102,7 +116,7 @@ impl Recipe {
             .included_paths()
             .map(Path::to_path_buf)
             .collect::<Vec<_>>();
-        JobConfig::ordered(&paths, output, self.settings)
+        JobConfig::ordered(&paths, output, self.settings).map(JobConfig::with_recorded_provenance)
     }
 
     /// Admit a draft, including brackets that have yet to receive their first frame.
@@ -146,6 +160,9 @@ pub struct Geometry {
     /// Whether the rendered color contains an embedded ICC profile.
     #[serde(default)]
     pub embedded_profile: bool,
+    /// Exact content of the originals and fused pixels, when captured by this build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<Provenance>,
 }
 
 impl Geometry {
@@ -161,26 +178,32 @@ impl Geometry {
                 .map_or(0, crate::result_view::DepthMap::retained_bytes),
             attribution_bytes: stack.source_inspection_bytes(),
             embedded_profile: stack.image().icc_profile().is_some(),
+            provenance: stack.provenance().cloned(),
         }
     }
 
     /// Check persisted transforms and their placement.
     /// # Errors
     /// Returns an inconsistent registration grid or invalid affine map.
-    fn validate(&self, frame_count: usize) -> Result<(), String> {
+    pub(crate) fn validate(&self, frame_count: usize) -> Result<(), String> {
         let [width, height] = self.review.canvas;
-        let _canvas = Bounds::new(0, 0, width, height)?;
+        let canvas = Bounds::new(0, 0, width, height)?;
         for [x, y, w, h] in std::iter::once(self.crop).chain(self.review.crop) {
             let _crop = Bounds::new(x, y, w, h)?;
             if x.saturating_add(w) > width || y.saturating_add(h) > height {
                 return Err("The saved crop is outside the canvas.".into());
             }
         }
-        if self.review.frames.len() != frame_count {
+        if self.review.frames.len() != frame_count
+            || self
+                .provenance
+                .as_ref()
+                .is_some_and(|record| record.sources.len() != frame_count)
+        {
             return Err("The project render has the wrong number of registered originals.".into());
         }
         for frame in &self.review.frames {
-            let _inverse = Affine::from_matrix(frame.transform)?.inverse()?;
+            let _inverse = frame.source_mapping()?.validate_canvas(canvas)?.inverse()?;
         }
         Ok(())
     }
@@ -199,6 +222,36 @@ pub struct Variant {
     /// Optional opaque lossless render backing in the local workspace profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backing: Option<String>,
+}
+
+impl Variant {
+    /// Obtain the exact geometry and content required for a verified rebuild.
+    /// # Errors
+    /// Returns an older variant that can only be opened from its saved pixels.
+    pub fn frozen_geometry(&self) -> Result<&Geometry, String> {
+        self.geometry.as_ref().filter(|geometry| geometry.provenance.is_some()).ok_or_else(|| {
+            "This saved render has no verified source identity. Open its retained pixels or start a new render.".into()
+        })
+    }
+}
+
+impl Geometry {
+    /// Construct the immutable replay request shared by native and browser workers.
+    /// # Errors
+    /// Returns an older saved render with no recorded source and pixel identity.
+    pub fn replay(&self) -> Result<RenderReplay, String> {
+        let provenance = self
+            .provenance
+            .clone()
+            .ok_or("The saved render has no verified source identity.")?;
+        Ok(RenderReplay::saved(
+            self.review.clone(),
+            ExpectedRender {
+                crop: self.crop,
+                provenance,
+            },
+        ))
+    }
 }
 
 /// One focus bracket, its editable settings, and recorded render variants.

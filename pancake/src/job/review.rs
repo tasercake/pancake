@@ -1,8 +1,10 @@
-//! Evidence that lets photographers verify registration before or after fusion.
+//! Evidence that lets photographers verify a bracket before or after fusion.
 
 use crate::preview::Raster;
 use crate::registration::AlignmentIssue;
 use serde::{Deserialize, Serialize};
+
+use super::QualityReport;
 
 /// Registered and unregistered display samples on the same canvas.
 #[derive(Debug)]
@@ -27,10 +29,26 @@ pub enum RegistrationStatus {
     Stationary,
     /// Registration measured and applied a non-identity transform.
     Aligned,
+    /// A user chose the frame's final displacement.
+    Corrected,
     /// The matching evidence was insufficient to choose a reliable transform.
     Uncertain,
+    /// A failed fit used the placement of a recently verified source in Auto.
+    Provisional,
     /// The codec could not read this frame during review.
     Unreadable,
+}
+
+impl RegistrationStatus {
+    /// Describe the geometry used after a rejected alignment fit.
+    #[must_use]
+    pub const fn fallback_placement(self) -> &'static str {
+        if matches!(self, Self::Provisional) {
+            "Used a nearby frame's verified placement."
+        } else {
+            "Used at its original position."
+        }
+    }
 }
 
 /// Registration and source health information in processing order.
@@ -44,12 +62,15 @@ pub struct FrameReview {
     pub confidence: f32,
     /// Full-canvas pixel centers mapped to the upright source.
     pub transform: [[f32; 3]; 2],
+    /// Applied homogeneous matrix when the affine compatibility rows are insufficient.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projective_transform: Option<[[f32; 3]; 3]>,
     /// Decoder or profile error, when the input could not be admitted.
     pub error: Option<String>,
     /// Zero-based original used as the reference for this fit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<usize>,
-    /// Observed reason why original placement was used.
+    /// Observed reason why a fallback placement was used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<AlignmentIssue>,
     /// Supported centers when this source covers only part of the full canvas.
@@ -72,6 +93,9 @@ pub struct StackReview {
     /// Size estimates based on the decoded capture geometry and requested method.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<MemoryEstimate>,
+    /// Advisory sharpness, contribution and outlier evidence for this exact bracket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<QualityReport>,
 }
 
 /// Core memory estimates available before the stack is blended.
@@ -81,6 +105,9 @@ pub struct MemoryEstimate {
     pub full_resolution_bytes: usize,
     /// Minimum working bytes for one fusion accumulator without diagnostics.
     pub fusion_bytes: usize,
+    /// Full bracket working budget, including simultaneous fusion and registration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_working_bytes: Option<u64>,
 }
 
 impl MemoryEstimate {
@@ -116,9 +143,18 @@ impl MemoryEstimate {
                 exposure::minimum_bytes(dimensions, levels.map_err(|error| error.to_string())?)?
             }
         };
+        let full_resolution_bytes = area.saturating_mul(size_of::<[f32; 3]>());
         Ok(Self {
-            full_resolution_bytes: area.saturating_mul(size_of::<[f32; 3]>()),
+            full_resolution_bytes,
             fusion_bytes,
+            minimum_working_bytes: Some(super::capacity::minimum_working_bytes(
+                dimensions,
+                count,
+                settings,
+                full_resolution_bytes,
+                fusion_bytes,
+                false,
+            )?),
         })
     }
 }
@@ -165,8 +201,9 @@ impl StackReview {
                     .coverage_note(self.canvas)
                     .map_or_else(String::new, |note| format!(" {note}"));
                 warnings.push(format!(
-                    "{title}. {} Used at its original position.{reference}{coverage} {}",
+                    "{title}. {} {}{reference}{coverage} {}",
                     issue.description(),
+                    frame.status.fallback_placement(),
                     issue.advice()
                 ));
             } else if frame.covered_pixels == Some(0) {
@@ -190,6 +227,13 @@ impl StackReview {
 }
 
 impl FrameReview {
+    /// Restore the exact source map used to sample this frame.
+    /// # Errors
+    /// Returns invalid stored geometry.
+    pub fn source_mapping(&self) -> Result<crate::registration::Transform, String> {
+        crate::registration::Transform::restore(self.transform, self.projective_transform)
+    }
+
     /// Describe partial coverage against the original canvas before any result crop.
     #[must_use]
     pub fn coverage_note(&self, [width, height]: [usize; 2]) -> Option<String> {
@@ -229,7 +273,10 @@ impl FrameReview {
     /// A rejected alignment, including evidence written before reason codes existed.
     #[must_use]
     pub const fn fallback_issue(&self) -> Option<AlignmentIssue> {
-        if matches!(self.status, RegistrationStatus::Uncertain) {
+        if matches!(
+            self.status,
+            RegistrationStatus::Uncertain | RegistrationStatus::Provisional
+        ) {
             Some(match self.issue {
                 Some(issue) => issue,
                 None => AlignmentIssue::WeakMatch,

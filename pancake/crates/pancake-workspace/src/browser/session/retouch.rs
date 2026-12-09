@@ -203,6 +203,7 @@ impl Retouch {
         host: &js_sys::Function,
         result: u32,
         project: Option<&pancake::project::Project>,
+        area: Option<[usize; 4]>,
     ) -> UiResult {
         self.active = Some(result);
         self.standalone = None;
@@ -211,7 +212,7 @@ impl Retouch {
         window.set_property("inspecting-source", false.into())?;
         send(
             host,
-            &json!({ "type": "retouch-start", "document": result, "result": result, "viewport": viewport(window)?, "project": project }),
+            &json!({ "type": "retouch-start", "document": result, "result": result, "viewport": viewport(window)?, "project": project, "area": area }),
         )
     }
 
@@ -450,7 +451,7 @@ pub(super) fn toggle(session: &mut Session, window: &ComponentInstance, _: &[Val
         let recipe = super::projects::edit_recipe(session, result);
         session
             .retouch
-            .start(window, &session.host, result, recipe.as_ref())?;
+            .start(window, &session.host, result, recipe.as_ref(), None)?;
     } else {
         window.set_property("retouch-active", true.into())?;
         window.set_property("retouch-ready", false.into())?;
@@ -461,6 +462,23 @@ pub(super) fn toggle(session: &mut Session, window: &ComponentInstance, _: &[Val
         )?;
     }
     Ok(())
+}
+
+/// Start Retouch with the selected result's quality finding already selected.
+/// # Errors
+/// Returns a stale selection, unavailable report, or dispatch error.
+pub(super) fn quality_area(
+    session: &mut Session,
+    window: &ComponentInstance,
+    args: &[Value],
+) -> UiResult {
+    let index = ordinal(args.first())?;
+    let region = ordinal(args.get(1))?;
+    let (result, area) = session.jobs.quality_area(window, index, region)?;
+    let recipe = super::projects::edit_recipe(session, result);
+    session
+        .retouch
+        .start(window, &session.host, result, recipe.as_ref(), Some(area))
 }
 
 /// Route browser-local brush, view, and stack-subset operations.

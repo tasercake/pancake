@@ -18,6 +18,16 @@ pancake-cli --cpu --input "near.tif" "far.tif" --output "stacked.tif" --bit-dept
 
 For an entire series, you can pass a quoted glob such as `"frames/*.tif"`. The output extension selects the format.
 
+Native CPU processing supports captures up to 110 megapixels when the bracket
+fits the selected method's working memory. Start with **16-bit TIFF** for
+full-resolution interchange. For larger brackets, `--check-frames` reports
+the first frame's decoded byte count and estimated working memory. The estimate
+depends on the method, alignment, and slabs.
+
+The browser's **Save desktop project…** produces a project with CPU selected.
+Keep it with the photos in the original relative folder structure and run
+`pancake-cli project run browser-desktop.pancake --output stacked.tif`.
+
 ## Preview and replay a stack
 
 Keep a recipe beside the source files. Use `--dry-run` to check the inputs,
@@ -37,18 +47,30 @@ replacement flag. Use `--project-output stack.pancake` to keep an editable
 copy of the same result.
 
 `--json` writes one versioned result to standard output. `--events=jsonl`
-streams progress as one JSON object per line and ends with the outcome and
-committed artifacts. Diagnostics go to standard error. An invalid request
+streams one JSON object per line. The `progress` counters count source
+frames. For each additional export, `artifact_progress` records report
+encoder work with `state: "encoding"`, then publication with
+`state: "saved"` and the committed path. The last `finished` event records
+the outcome of the entire request, including every artifact.
+Diagnostics go to standard error. An invalid request
 exits with code 2, and a failed operation exits with code 1. Ctrl+C requests
 cancellation at a processing boundary and exits with code 130 when acknowledged.
-An individual export counts as `saved` after the file commits. If delivery
+A direct stack held for review exits with code 3 and reports `needs_review`.
+Requested rendered files stay unpublished. An editable `--project-output`
+can still be saved for inspection. Use `--delivery-policy allow-warnings`
+to explicitly deliver a fallback, or resolve the alignment findings and render
+again. An individual export counts as `saved` after the file commits. If delivery
 stops partway through, the final record keeps the saved paths, identifies the
 failed or cancelled artifact, and marks later files as `not_attempted`.
 
 `--inspect-pixel X Y` returns the dominant source and original coordinates
 for a Parfait stack. Coordinates are zero-based in the reference canvas.
 `--registration-report` adds each source's alignment status and transform to the
-structured result.
+structured result. `--quality-report` includes measured output sharpness and
+the sampled source quality findings in the structured result. The
+`local_brightness_change` advisory identifies a local luminance step with
+preserved spatial structure. `possible_motion` identifies changes with
+evidence of a changed or relocated pattern.
 If the output already exists, use a new filename or pass `--replace-output`
 to replace it. The same flag applies to flattened images from `retouch render`.
 
@@ -60,7 +82,7 @@ Give each artifact a destination to save several files from one stack.
 pancake-cli --input near.tif far.tif --output stacked.tif --bit-depth 16 --depth-output depth.png --wiggle-output wiggle.apng --source-attribution-output sources.png
 ```
 
-- `--depth-output` writes a 16-bit grayscale PNG at the cropped result size. White represents the first focus plane and black represents the last. The values describe relative focus depth.
+- `--depth-output` writes a 16-bit grayscale PNG at the cropped result size. The fused image guides depth interpolation near visible edges. White represents the first focus plane and black represents the last.
 - `--wiggle-output` writes a looping 8-bit animated PNG at the result size, up to 8,388,608 pixels per frame. Use either `.apng` or `.png` for its filename. Set `--wiggle-magnitude` as a percentage of the long edge, `--wiggle-speed` in turns per second, and `--wiggle-pivot` as a percentage of the depth range. Their defaults are 3, 1, and 50.
 - `--source-attribution-output` writes an RGB16 data PNG. Red is the zero-based frame index. Divide green by 65,535 for the Parfait contribution weight. Blue is 65,535 for a valid record and zero if unavailable. The embedded manifest gives the ordered original filenames, crop, and registration transforms. This output requires Parfait and enough memory to retain the records.
 - Omit `--output` to save only the requested diagnostic files. Use distinct paths in existing folders. Existing diagnostic files are protected by default. Pass `--replace-diagnostics` to opt in to replacement. Each file commits independently, so earlier files remain available if a later write fails.
@@ -69,12 +91,25 @@ The CLI writes each completed diagnostic path to standard error so progress outp
 
 ## Choose settings
 
-- Parfait is the default for focus stacks. Use `--kernel-size` to adjust its focus neighborhood.
+- Parfait is the default for focus stacks. Nearby detail stabilizes the blend, and resolved outlines help suppress defocused copies in the surrounding background. Parfait checks color ramps at two distances to distinguish diffuse edges from fine detail. It uses nearby texture to preserve tone in small, smooth areas such as pores. It smooths source weights through gradual ramps to reduce striping near defocused edges. Use `--kernel-size` to adjust its focus neighborhood.
 - Use `--method exposure_fusion` for an exposure bracket shot at the same focus distance. Use `--pyramid-levels` to set the number of pyramid levels.
 - Add `--align --auto-crop` to align shifts between frames and crop to the
   usable area. In the app, **Crop aligned margins** is under **Alignment details**
   in **Advanced settings**. [Desktop alignment settings](desktop.md#browse-sources-and-adjust-the-workspace)
 - Add `--alignment-mode breathing` to account for changes in scale as focus moves.
+- Choose `--alignment-ref auto` with an alignment mode to select a fixed anchor
+  using shared detail and verify fits against nearby sources. When two
+  independently measured nearby links agree, Auto can resolve a conflict
+  with a distant fit. When the anchor has too little shared detail to choose
+  between fits, Auto checks the same candidates against nearby verified frames.
+  For a short gap with an unresolved fit, Auto can use
+  a nearby verified placement and report `provisional` in the registration
+  report. Provisional frames still require review before automatic delivery.
+- Use `--alignment-correction 2,3.5,-2` to move the second included frame 3.5
+  canvas pixels right and 2 pixels up relative to its estimated placement.
+  The registration report records the applied map and `corrected` status.
+  With `project run --variant NAME`, the same option uses the saved geometry
+  and verifies the originals before rendering the adjusted image to `--output`.
 - Run `--check-frames` for a standalone JSON report of the bracket's source and
   alignment findings and shared crop. Pass the source files and omit the
   output path. With alignment off, this explicit report estimates Translation.
@@ -98,15 +133,24 @@ its original position. The CLI prints the frame, attempted reference, reason, an
 step to standard error. With `--alignment-ref previous`, subsequent frames
 match the last verified reference. Use `--auto-crop` to retain the largest
 rectangle shared by the frames. If there is no usable common area, the CLI
-warns and saves the full canvas.
+keeps the full canvas and holds delivery for review under the default policy.
+The same hold applies when a frame was used at its original position after
+a failed fit, or a frame has zero usable coverage. The registration report in
+a held result shows the recorded fit and crop.
 
 ## Work with stack projects and queues
 
 Use `project create` to save an ordered bracket before rendering. Open these
-files in the graphical app or use `project run` to re-run a saved recipe.
-`project inspect` prints the recorded settings, exclusions, geometry, and
-named variants as JSON. Pass `--variant "Parfait 1"` to run a particular
-variant. `--settings-from` copies the settings from an existing stack project.
+files in [graphical project tabs](desktop.md#work-with-the-keyboard) or use
+`project run` to re-run a saved recipe.
+`project inspect` reads stack recipes and editable workfiles and prints the
+settings, exclusions, geometry, and named variants as JSON. Pass
+`--variant "Parfait 1"` to verify the saved originals, reuse the recorded
+registration, and check the rebuilt pixels and crop before exporting. Relative
+source links resolve beside the workfile. Older variants without source
+identities can still be opened from a retained image. Use the current recipe
+without `--variant` to compute a new render. `--settings-from` copies the
+settings from an existing stack project.
 
 ```sh
 pancake-cli project create --keep-order --input near.tif far.tif --output fern.pancake
@@ -129,9 +173,58 @@ Use `queue run --one --output-directory results` to process one waiting stack.
 
 Each TIFF is named for the project and its job ID. Use `queue result ID` to
 look up its exact saved path. For moved originals, use `queue relink ID FOLDER`,
-then `queue retry ID` and resume with `queue run`. An interrupted job returns
-to waiting with its interrupted status recorded. `queue remove ID` removes
-the submission from the queue.
+then `queue retry ID` and resume with `queue run`. An interrupted render
+returns to waiting. If the queue already sealed its TIFF, it verifies and completes that delivery on resume. If an unrelated
+file occupies the destination, move it and retry the job. The queue preserves
+the previously sealed bytes.
+
+A job with failed registration or unusable common coverage has status
+`needs_review`. Use `queue list` to see its findings and sealed file path.
+After inspecting it, run `queue approve ID` to publish those exact bytes.
+Set `--delivery-policy allow-warnings` at project creation to opt into
+automatic delivery for that bracket. `queue remove ID` removes the submission
+and its unpublished staging file.
+
+## Review source quality
+
+`--check-frames` includes a `quality` object in the bracket report.
+For a finished stack, use `--json --registration-report` to read the same
+object under `registration`. Its `frames` array follows the report's source
+order. `sharpness` is the sampled fine luminance contrast from zero to one.
+`brightness` is the median sampled luminance. `exposure_deviation` is the
+signed fractional brightness change from the adjacent frames when they
+corroborate an isolated change. It is omitted for exposure-fusion jobs.
+
+`dominant_share` is the fraction of sampled, covered result pixels where
+the original has the largest Parfait weight. It is available on finished
+results when attribution fits the working budget.
+
+`regions` identifies `weak_focus` and `possible_motion` candidates with a
+column, row, width, and height in the reference canvas. `related_frames` and
+`donor` refer to zero-based original indices. Measurements are advisory and
+remain attached to that exact bracket or result. Use
+`retouch inspect … --region X Y WIDTH HEIGHT` on a saved Retouch workfile,
+or open the area in the graphical
+[Retouch workspace](desktop.md#review-bracket-and-stack-quality).
+
+## Proof a region and compare saved renders
+
+Use four comma-separated values for the zero-based column, row, width, and
+height in the capture canvas. The proof uses original-scale Parfait with
+Slabs off and equally sized upright originals. Use `--recipe stack.json` to
+reuse a saved stack recipe's source order, Parfait settings, and alignment.
+The selected rectangle can contain up to 1,048,576 pixels.
+
+```sh
+pancake-cli proof render --cpu --input "frames/*.tif" --region 320,160,512,384 --output proof.tif
+pancake-cli proof compare --a first.pancake --b second.pancake --region 320,160,512,384 --output-a a.tif --output-b b.tif
+```
+
+The comparison reads the automatic image sealed in each Retouch snapshot,
+at the same coordinates inside both delivered crops. Use snapshots from the
+same capture canvas. TIFF and PNG proofs use 16-bit channels and the working
+ICC profile. EXR proofs use floating-point linear RGB. Existing files are
+protected. Each accepted output is reported after it commits.
 
 ## Render a retouch project
 

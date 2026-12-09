@@ -495,6 +495,13 @@ impl Jobs {
             .front()
             .ok_or("Select a retained result first.")?;
         let result = self.results.get(index).ok_or("Result no longer exists.")?;
+        shared::show_review(
+            window,
+            result
+                .review
+                .as_ref()
+                .is_some_and(|review| review.blocks_delivery(result.generation.review_policy)),
+        )?;
         let label = result.generation.label.as_str();
         let source = result
             .generation

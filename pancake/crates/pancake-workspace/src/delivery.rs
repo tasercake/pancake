@@ -37,10 +37,24 @@ pub(crate) fn connect(window: &ComponentInstance) -> UiResult {
     Ok(())
 }
 
+/// Bind approval to the exact target shown by the native or browser export sheet.
+/// # Errors
+/// Returns an invalid export binding.
+pub fn show_review(window: &ComponentInstance, needs_review: bool) -> UiResult {
+    window.set_property("delivery-needs-review", needs_review.into())?;
+    window.set_property("delivery-review-approved", false.into())?;
+    Ok(())
+}
+
 /// Validate the artifact, applicable format options, and editable filename.
 /// # Errors
 /// Returns an invalid option, unsupported result artifact, or unusable filename.
 pub fn request(window: &ComponentInstance, args: &[Value]) -> UiResult<Draft> {
+    if value::<bool>(window, "delivery-needs-review")?
+        && !value::<bool>(window, "delivery-review-approved")?
+    {
+        return Err("Review the alignment and crop before exporting this result.".into());
+    }
     let [kind, format, depth, quality, stem] = args else {
         return Err("Export options are incomplete.".into());
     };

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use js_sys::Function;
-use pancake::config::{DevicePreference, JobSettings};
+use pancake::config::{AlignmentCorrection, DevicePreference, JobSettings};
 use pancake::job::StackReview;
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
@@ -25,6 +25,26 @@ mod delivery;
 use delivery::{Delivery, Kind, Receipt};
 pub(super) use delivery::{DeliveryOutcome, Next};
 
+/// Bind a browser raster reply to the exact current alignment request.
+/// # Errors
+/// Returns a workspace binding error while reporting a failed dispatch.
+fn dispatch_alignment(
+    window: &ComponentInstance,
+    host: &Function,
+    request: &alignment_review::Request<'_, u32>,
+) -> UiResult {
+    if let Err(error) = send(
+        host,
+        &json!({
+            "type": "alignment-preview", "id": request.id,
+            "file": request.file, "sample": request.sample,
+        }),
+    ) {
+        alignment_review::deliver(window, request.id, Err(error.to_string()))?;
+    }
+    Ok(())
+}
+
 /// A generation admitted by the shared job engine.
 #[derive(Debug)]
 struct Generation {
@@ -34,10 +54,28 @@ struct Generation {
     label: SharedString,
     /// Immutable original metadata in processing order.
     originals: Vec<Source>,
+    /// Exact settings used by this generation.
+    settings: JobSettings,
     /// Current catalog ordinals for the sources included in this request.
     indices: Vec<usize>,
     /// Describes the actual mode if this generation was an alignment preview.
     review_mode: Option<&'static str>,
+    /// Delivery policy fixed when the render was submitted.
+    review_policy: pancake::config::ReviewPolicy,
+}
+
+/// The exact destination of a confirmed manual shift.
+#[derive(Debug)]
+pub(super) enum ShiftAction {
+    /// Update the visible bracket before making its first render.
+    Next(AlignmentCorrection),
+    /// Reuse another result's applied geometry in a new variant.
+    Render {
+        /// Worker generation of the compared result.
+        id: u32,
+        /// Maps for the new variant.
+        report: Box<StackReview>,
+    },
 }
 
 /// A stack whose linear pixels and source geometry remain in the worker.
@@ -188,6 +226,9 @@ enum Reply {
         id: u32,
         /// Operation status or diagnostic.
         message: String,
+        /// A device or browser input limit can be avoided through desktop CPU processing.
+        #[serde(default, rename = "needsDesktop")]
+        needs_desktop: bool,
     },
     /// An attempted job control failed.
     ControlError {
@@ -224,7 +265,7 @@ impl Jobs {
         host: &Function,
         sources: &[Source],
         check_frames: bool,
-        frozen: Option<JobSettings>,
+        frozen: Option<(JobSettings, Option<&pancake::project::RenderReplay>)>,
     ) -> UiResult {
         if self.active.is_some()
             || value::<bool>(window, "batch-busy")?
@@ -240,9 +281,14 @@ impl Jobs {
         {
             return Ok(());
         }
-        let mut settings =
-            frozen.map_or_else(|| view::settings(window, DevicePreference::Gpu), Ok)?;
+        let (mut settings, replay) = frozen.map_or_else(
+            || view::settings(window, DevicePreference::Gpu).map(|settings| (settings, None)),
+            Ok,
+        )?;
         settings.check_frames = check_frames;
+        if check_frames {
+            settings.alignment_correction = None;
+        }
         settings.validate()?;
         let contract = contract::load()?;
         let method = contract.method(settings.method)?;
@@ -267,13 +313,16 @@ impl Jobs {
         self.clear_effect(host)?;
         self.review = None;
         window.set_property("review-open", false.into())?;
-        Self::dispatch_stack(host, id, &files, settings, false)?;
+        text(window, "desktop-handoff-note", "")?;
+        Self::dispatch_stack(host, id, &files, settings, false, replay)?;
         self.active = Some(Generation {
             id,
             label: method.label.as_str().into(),
             originals,
+            settings,
             indices,
             review_mode: check_frames.then_some(view::review_mode(settings.alignment)),
+            review_policy: settings.review_policy,
         });
         window.set_property("review-running", check_frames.into())?;
         if !check_frames {
@@ -281,12 +330,44 @@ impl Jobs {
         }
         view::job_status(
             window,
-            &json!({"status": "Preparing stack…", "total": sources.len()}),
+            &json!({"status": "Preparing stack…", "total": sources.len(), "can_cancel": true}),
             Duration::ZERO,
         )?;
         text(window, "error-message", "")?;
         window.set_property("running", true.into())?;
         Ok(())
+    }
+
+    /// Rerun a saved result's exact bracket without editing the open source list.
+    /// # Errors
+    /// Returns a missing result, invalid recipe or worker dispatch error.
+    pub(super) fn retry_result(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+        sources: &[Source],
+    ) -> UiResult<(u32, u32)> {
+        let index =
+            Self::selection(window, "selected-result")?.ok_or("Choose the result to retry.")?;
+        let result = self
+            .results
+            .get(index)
+            .ok_or("The selected result is unavailable.")?;
+        let settings = result.generation.settings;
+        let previous = result.generation.id;
+        let originals = result.generation.originals.clone();
+        let indices = originals
+            .iter()
+            .map(|original| sources.iter().position(|source| source.id == original.id))
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default();
+        self.start_with(window, host, &originals, false, Some((settings, None)))?;
+        let active = self
+            .active
+            .as_mut()
+            .ok_or("The browser worker could not start this retry.")?;
+        active.indices = indices;
+        Ok((previous, active.id))
     }
 
     /// Submit one immutable stack, with live viewer pixels only for foreground work.
@@ -298,12 +379,13 @@ impl Jobs {
         files: &[u32],
         settings: JobSettings,
         background: bool,
+        replay: Option<&pancake::project::RenderReplay>,
     ) -> UiResult {
         send(
             host,
             &json!({
                 "type": "stack", "id": id, "files": files, "background": background,
-                "settings": settings,
+                "settings": settings, "replay": replay,
             }),
         )
     }
@@ -393,7 +475,16 @@ impl Jobs {
                 text(window, "stack-status", label)?;
                 return self.abort(window);
             }
-            Reply::StackError { id, message } if self.is_active(id) => {
+            Reply::StackError {
+                id,
+                message,
+                needs_desktop,
+            } if self.is_active(id) => {
+                if needs_desktop {
+                    text(window, "stack-status", "Desktop needed for this stack")?;
+                    text(window, "desktop-handoff-note", &message)?;
+                    return self.abort(window);
+                }
                 return self.stack_failed(window, &message);
             }
             Reply::ControlError { id, message } if self.is_active(id) => {
@@ -499,7 +590,7 @@ impl Jobs {
             review,
             sources,
             generation.review_mode.unwrap_or("Alignment preview"),
-            false,
+            None,
         )?);
         self.compare_frame(window, host, preferred)?;
         text(window, "stack-status", "Alignment preview ready")
@@ -536,17 +627,70 @@ impl Jobs {
         if let Some(review) = &self.review
             && value::<bool>(window, "review-open")?
             && let Some(request) = review.select(window, index)?
-            && let Err(error) = send(
-                host,
-                &json!({
-                    "type": "alignment-preview", "id": request.id,
-                    "file": request.file, "sample": request.sample,
-                }),
-            )
         {
-            alignment_review::deliver(window, request.id, Err(error.to_string()))?;
+            dispatch_alignment(window, host, &request)?;
         }
         Ok(())
+    }
+
+    /// Show a corrected frame without changing the retained result.
+    /// # Errors
+    /// Returns an invalid draft or a preview dispatch error.
+    pub(super) fn preview_correction(
+        &self,
+        window: &ComponentInstance,
+        host: &Function,
+    ) -> UiResult {
+        let review = self
+            .review
+            .as_ref()
+            .ok_or("Open an alignment comparison first.")?;
+        if let Some(request) = review.preview_correction(window)? {
+            dispatch_alignment(window, host, &request)?;
+        }
+        Ok(())
+    }
+
+    /// Confirm a corrected report while the reviewed generation still owns the selection.
+    /// # Errors
+    /// Returns a stale selection, changed source list, or unconfirmed preview error.
+    pub(super) fn confirmed_alignment(
+        &self,
+        window: &ComponentInstance,
+        sources: &[Source],
+    ) -> UiResult<ShiftAction> {
+        let review = self
+            .review
+            .as_ref()
+            .ok_or("Open an alignment comparison first.")?;
+        let correction = review.confirmed_correction(window)?;
+        if let Some(id) = review.result() {
+            let result = Self::selection(window, "selected-result")?
+                .and_then(|index| self.results.get(index))
+                .ok_or("Select the result used for this comparison.")?;
+            if result.generation.id != id {
+                return Err(
+                    "Select the result used for this comparison and preview its shift again."
+                        .into(),
+                );
+            }
+            return Ok(ShiftAction::Render {
+                id,
+                report: Box::new(review.report().with_alignment_correction(correction)?),
+            });
+        }
+        if !review.matches_files(
+            sources
+                .iter()
+                .filter(|source| !source.excluded)
+                .map(|source| &source.id),
+        ) {
+            return Err(
+                "The included frames changed. Preview alignment again before applying a shift."
+                    .into(),
+            );
+        }
+        Ok(ShiftAction::Next(correction))
     }
 
     /// Use the retained result's applied maps and original files for the comparison.
@@ -581,7 +725,7 @@ impl Jobs {
             report,
             sources,
             "Applied alignment",
-            true,
+            Some(result.generation.id),
         )?);
         self.compare_frame(window, host, frame)
     }
@@ -862,6 +1006,33 @@ impl Jobs {
         self.results.get(index).map(|result| result.generation.id)
     }
 
+    /// Resolve one result to its immutable worker image, first capture and geometry.
+    pub(super) fn proof_target(&self, index: usize) -> Option<(u32, u32, Geometry)> {
+        let result = self.results.get(index)?;
+        Some((
+            result.generation.id,
+            result.generation.originals.first()?.id,
+            result.geometry,
+        ))
+    }
+
+    /// Resolve the rectangle and worker identity under the same visible retained result.
+    /// # Errors
+    /// Returns a stale selection or missing report.
+    pub(super) fn quality_area(
+        &self,
+        window: &ComponentInstance,
+        index: usize,
+        region: usize,
+    ) -> UiResult<(u32, [usize; 4])> {
+        if Self::selection(window, "selected-result")? != Some(index) {
+            return Err("The quality report is for a different result.".into());
+        }
+        let result = self.results.get(index).ok_or("Choose a retained result.")?;
+        let area = crate::quality_review::area(result.review.as_ref(), region)?;
+        Ok((result.generation.id, area))
+    }
+
     /// Numerical generation currently attached to the shared browser view.
     pub(super) fn active_id(&self) -> Option<u32> {
         self.active.as_ref().map(|generation| generation.id)
@@ -970,9 +1141,11 @@ impl Jobs {
         Ok(Some(Retained {
             generation: Generation {
                 review_mode: None,
+                review_policy: variant.recipe.settings.review_policy,
                 id,
                 label: method.label.as_str().into(),
                 originals,
+                settings: variant.recipe.settings,
                 indices: Vec::new(),
             },
             geometry,

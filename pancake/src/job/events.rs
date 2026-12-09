@@ -32,13 +32,16 @@ pub(super) fn completion(
         .map(|(input, transform)| {
             input
                 .to_str()
-                .map(|name| (name, transform.original.matrix()))
+                .map(|name| (name, transform.original.linear_rows()))
                 .ok_or("completion requires UTF-8 source paths")
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     let sequential = transforms
         .iter()
-        .map(|map| map.sequential.map(crate::registration::Affine::matrix))
+        .map(|map| {
+            map.sequential
+                .map(crate::registration::Transform::linear_rows)
+        })
         .collect::<Vec<_>>();
     let value = serde_json::json!({
         "event": "stack_complete",

@@ -65,10 +65,86 @@ impl Axis {
     }
 }
 
+/// Bounded color guide shared by depth PNGs and native-resolution motion scenes.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "Result export uses the crate-visible re-export without exposing the sampler as a public API"
+)]
+pub(crate) struct DepthRefinement {
+    /// Compact color and depth cells.
+    guide: Vec<Guide>,
+    /// Horizontal grid coordinates reused over the crop.
+    columns: Vec<Axis>,
+    /// Depth grid dimensions.
+    size: [usize; 2],
+    /// Height of the full reference canvas.
+    canvas_height: usize,
+    /// First crop row in the reference canvas.
+    top: usize,
+}
+
+impl DepthRefinement {
+    /// Pair the retained cells with colors from the exact rendered crop.
+    /// # Errors
+    /// Returns an invalid crop, absent guide pixel or allocation failure.
+    pub(crate) fn new(
+        map: &DepthMap,
+        crop: Bounds,
+        color_at: impl Fn(usize) -> Option<[u8; 4]>,
+    ) -> Result<Self, String> {
+        map.check_crop(crop)?;
+        let [columns, rows] = map.size;
+        let [cw, ch] = [map.canvas.width(), map.canvas.height()];
+        let mut guide = Vec::new();
+        guide
+            .try_reserve_exact(map.values.len())
+            .map_err(|error| error.to_string())?;
+        for y in 0..rows {
+            let source_y = sample_axis(y, rows, ch)
+                .saturating_sub(crop.y())
+                .min(crop.height().saturating_sub(1));
+            for x in 0..columns {
+                let source_x = sample_axis(x, columns, cw)
+                    .saturating_sub(crop.x())
+                    .min(crop.width().saturating_sub(1));
+                let color = color_at(offset(crop.width(), source_x, source_y))
+                    .ok_or("Result is missing a depth guide sample.")?;
+                guide.push(Guide {
+                    color,
+                    depth: map.sample(x, y)?,
+                });
+            }
+        }
+        let mut coordinates = Vec::new();
+        coordinates
+            .try_reserve_exact(crop.width())
+            .map_err(|error| error.to_string())?;
+        coordinates
+            .extend((0..crop.width()).map(|x| Axis::new(crop.x().saturating_add(x), cw, columns)));
+        Ok(Self {
+            guide,
+            columns: coordinates,
+            size: map.size,
+            canvas_height: ch,
+            top: crop.y(),
+        })
+    }
+
+    /// Interpolate a native row at the supplied colors without allocating a raster.
+    pub(crate) fn row(
+        &self,
+        y: usize,
+        colors: impl Iterator<Item = [u8; 4]>,
+    ) -> impl Iterator<Item = f32> {
+        let [columns, rows] = self.size;
+        let vertical = Axis::new(self.top.saturating_add(y), self.canvas_height, rows);
+        colors.zip(&self.columns).map(move |(rgb, &horizontal)| {
+            interpolate(rgb, horizontal, vertical, &self.guide, columns)
+        })
+    }
+}
+
 /// Refine depth once when preparing a scene.
-///
-/// Four spatial taps interpolate gentle slopes, with RGB similarity keeping them on the correct side of a
-/// visible silhouette even when the edge crosses a focus cell.
 /// # Errors
 /// Returns invalid guide dimensions or an allocation failure.
 pub(super) fn native_depth(
@@ -76,44 +152,19 @@ pub(super) fn native_depth(
     crop: Bounds,
     colors: &[[u8; 4]],
 ) -> Result<Vec<u16>, String> {
-    let [columns, rows] = map.size;
     let width = crop.width();
-    let height = crop.height();
-    let [cw, ch] = [map.canvas.width(), map.canvas.height()];
-    let mut guide = Vec::new();
-    guide
-        .try_reserve_exact(map.values.len())
-        .map_err(|error| error.to_string())?;
-    for y in 0..rows {
-        let source_y = sample_axis(y, rows, ch)
-            .saturating_sub(crop.y())
-            .min(height.saturating_sub(1));
-        for x in 0..columns {
-            let source_x = sample_axis(x, columns, cw)
-                .saturating_sub(crop.x())
-                .min(width.saturating_sub(1));
-            let color = *colors
-                .get(offset(width, source_x, source_y))
-                .ok_or("Result is missing a depth guide sample.")?;
-            guide.push(Guide {
-                color,
-                depth: map.sample(x, y)?,
-            });
-        }
-    }
-
-    let x_samples = (0..width)
-        .map(|x| Axis::new(crop.x().saturating_add(x), cw, columns))
-        .collect::<Vec<_>>();
+    let refinement = DepthRefinement::new(map, crop, |pixel| colors.get(pixel).copied())?;
     let mut result = Vec::new();
     result
         .try_reserve_exact(colors.len())
         .map_err(|error| error.to_string())?;
     result.resize(colors.len(), 0_u16);
     let refine_row = |(y, (output, color)): (usize, (&mut [u16], &[[u8; 4]]))| {
-        let row = Axis::new(crop.y().saturating_add(y), ch, rows);
-        for ((pixel, &rgb), &column) in output.iter_mut().zip(color).zip(&x_samples) {
-            *pixel = interpolate(rgb, column, row, &guide, columns);
+        for (pixel, sample) in output
+            .iter_mut()
+            .zip(refinement.row(y, color.iter().copied()))
+        {
+            *pixel = depth_code(sample);
         }
     };
     #[cfg(not(target_family = "wasm"))]
@@ -133,7 +184,7 @@ pub(super) fn native_depth(
     Ok(result)
 }
 
-/// Combine the surrounding focus samples using bilateral color weights.
+/// Store the motion scene's clamped distance as an unsigned depth code.
 #[expect(
     clippy::as_conversions,
     reason = "Quantize relative depth to the scene's unsigned depth code"
@@ -146,6 +197,11 @@ pub(super) fn native_depth(
     clippy::cast_sign_loss,
     reason = "The normalized depth is clamped to a nonnegative interval"
 )]
+fn depth_code(depth: f32) -> u16 {
+    (depth * f32::from(DEPTH_MAX)).round() as u16
+}
+
+/// Combine the surrounding focus samples using bilateral color weights.
 #[expect(
     clippy::suboptimal_flops,
     reason = "The per-pixel filter avoids software fused multiply-add calls on generic CPU targets"
@@ -156,7 +212,7 @@ fn interpolate(
     vertical: Axis,
     guide: &[Guide],
     width: usize,
-) -> u16 {
+) -> f32 {
     let [r, g, b, _] = rgb.map(f32::from);
     let (mut sum, mut weight) = (0.0_f32, 0.0_f32);
     for (row, wy) in vertical.weights() {
@@ -175,5 +231,5 @@ fn interpolate(
         }
     }
     let depth = if weight > 0.0 { sum / weight } else { 0.5 };
-    (depth.clamp(0.0, 1.0) * f32::from(DEPTH_MAX)).round() as u16
+    depth.clamp(0.0, 1.0)
 }

@@ -24,6 +24,64 @@ use super::sponsor::Prompt;
 
 mod filmstrip;
 
+/// Closing the shared proof pane removes its transient render and rejects a delayed pair.
+/// # Errors
+/// Returns an offscreen rendering, proof, or focus binding error.
+#[test]
+fn proof_close_keeps_late_comparison_pixels_out_of_the_view() -> Result<(), Box<dyn Error>> {
+    run_offscreen_test(exercise_proof_close)
+}
+
+/// Present an exact pair on the actual Slint surface, then use its dismissal action.
+/// # Errors
+/// Returns an invalid preview, dismissal, or result identity.
+fn exercise_proof_close() -> Result<(), Box<dyn Error>> {
+    use pancake_workspace::presentation::value as property;
+    use pancake_workspace::proof;
+    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(Rc::downgrade(&adapter), None)))?;
+    adapter.set_size(PhysicalSize::new(
+        u32::try_from(WIDTH)?,
+        u32::try_from(HEIGHT)?,
+    ));
+    super::branding::register_fonts()?;
+    let workspace = super::create_workspace()?;
+    let owner = workspace.as_weak();
+    workspace.set_callback("proof-command", move |args| {
+        if let Some(view) = owner.upgrade()
+            && matches!(proof::action(args), Ok(proof::Action::Close))
+        {
+            let _closed = proof::close(&view);
+        }
+        Value::Void
+    })?;
+    workspace.show()?;
+    workspace.set_property("proof-open", true.into())?;
+    let identity = proof::begin(&workspace, "Reading saved renders")?;
+    let pixels = [5_u8, 160, 4, u8::MAX].repeat(4);
+    proof::show_bytes(&workspace, identity, [2, 1], true, &pixels)?;
+    let _shown = render(&adapter)?;
+    if property::<Image>(&workspace, "proof-b-image")?.size().width != 2 {
+        return Err("The paired proof did not retain both pictures.".into());
+    }
+    if !pancake_workspace::shortcuts::pressed(
+        &workspace,
+        "Escape",
+        pancake_workspace::shortcuts::Modifiers::empty(),
+        false,
+        None,
+    ) {
+        return Err("Escape did not dismiss the focused proof pane.".into());
+    }
+    workspace.set_property("proof-open", true.into())?;
+    proof::show_bytes(&workspace, identity, [2, 1], true, &pixels)?;
+    if property::<Image>(&workspace, "proof-a-image")?.size().width != 0 {
+        return Err("A closed proof request replaced a later open pane.".into());
+    }
+    workspace.hide()?;
+    Ok(())
+}
+
 /// Count successful stacks across launches and preserve each prompt's opt-out independently.
 /// # Errors
 /// Returns a temporary profile or persistence failure.
@@ -818,6 +876,67 @@ fn closing_background_project_preserves_active_tab() -> Result<(), Box<dyn Error
     })
 }
 
+/// The primary W chords close the selected tab and request window closure separately.
+/// # Errors
+/// Returns a shortcut, project persistence, or window routing regression.
+#[test]
+fn close_shortcuts_target_the_active_tab_and_the_window() -> Result<(), Box<dyn Error>> {
+    run_offscreen_test(|| {
+        exercise_viewer(|workspace, _| {
+            use pancake::project::{Batch, read_document};
+            use pancake_workspace::shortcuts::{Modifiers, pressed};
+
+            let profile = tempfile::tempdir()?;
+            let state = profile.path().join("stack-session.json");
+            super::session::configure(
+                workspace,
+                &[],
+                profile.path(),
+                pancake::job::Options::default(),
+                false,
+            )?;
+            let original = Batch::decode(&read_document(&state)?)?
+                .active()
+                .ok_or("Missing initial project.")?;
+            let _new_tab = workspace.invoke(
+                "project-command",
+                &[slint::SharedString::from("new").into(), 0_i32.into()],
+            )?;
+            let window_closes = Rc::new(Cell::new(false));
+            let observed = Rc::clone(&window_closes);
+            workspace.set_callback("close-request", move |_| {
+                observed.set(true);
+                Value::Void
+            })?;
+            let primary = if cfg!(target_os = "macos") {
+                Modifiers::META
+            } else {
+                Modifiers::CONTROL
+            };
+            if !pressed(workspace, "w", primary, false, Some(true))
+                || !pressed(workspace, "w", primary, true, None)
+            {
+                return Err(
+                    "The project close shortcut did not consume the press and repeat.".into(),
+                );
+            }
+            let after = Batch::decode(&read_document(&state)?)?;
+            if window_closes.get() || after.active() != Some(original) || after.tabs().len() != 1 {
+                return Err("The project close shortcut did not close only the active tab.".into());
+            }
+            if !pressed(workspace, "W", primary | Modifiers::SHIFT, false, None)
+                || !window_closes.get()
+                || Batch::decode(&read_document(&state)?)?.active() != Some(original)
+            {
+                return Err(
+                    "The window close shortcut changed the active tab or missed the window.".into(),
+                );
+            }
+            Ok(())
+        })
+    })
+}
+
 /// Observe the real fit command without letting button decoration schedule more frames.
 /// # Errors
 /// Returns a window, input, or rendered-image regression.
@@ -1303,5 +1422,52 @@ fn observe_retouch_stroke(
     if !received.iter().any(|event| event == "up") {
         return Err("Pointer up commits a stroke".into());
     }
+    Ok(())
+}
+
+/// Keep review approval attached to one exact delivery target in the shared workspace.
+/// # Errors
+/// Returns a workspace or delivery-gate failure.
+#[test]
+fn export_review_approval_applies_to_one_result() -> Result<(), Box<dyn Error>> {
+    run_offscreen_test(exercise_export_review)
+}
+
+/// Open two delivery targets and verify the second needs its own approval.
+/// # Errors
+/// Returns mismatched Slint controls or an export accepted without approval.
+fn exercise_export_review() -> Result<(), Box<dyn Error>> {
+    use pancake_workspace::{contract, delivery};
+    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(Rc::downgrade(&adapter), None)))?;
+    super::branding::register_fonts()?;
+    let workspace = super::create_workspace()?;
+    workspace.set_property("delivery-scope", slint::SharedString::from("result").into())?;
+    let format = contract::load()?
+        .formats
+        .iter()
+        .position(|format| format.id == "tiff")
+        .ok_or("TIFF is unavailable.")?;
+    let arguments = [
+        0_i32.into(),
+        i32::try_from(format)?.into(),
+        1_i32.into(),
+        95_i32.into(),
+        slint::SharedString::from("reviewed").into(),
+    ];
+    delivery::show_review(&workspace, true)?;
+    if !delivery::request(&workspace, &arguments)
+        .is_err_and(|error| error.to_string().contains("Review the alignment and crop"))
+    {
+        return Err("The first result did not require review.".into());
+    }
+    workspace.set_property("delivery-review-approved", true.into())?;
+    let _approved = delivery::request(&workspace, &arguments)?;
+    delivery::show_review(&workspace, true)?;
+    if delivery::request(&workspace, &arguments).is_ok() {
+        return Err("Approval leaked to the next result.".into());
+    }
+    delivery::show_review(&workspace, false)?;
+    let _clear = delivery::request(&workspace, &arguments)?;
     Ok(())
 }

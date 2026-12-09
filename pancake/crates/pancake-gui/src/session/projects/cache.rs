@@ -40,6 +40,11 @@ pub(in crate::session) struct Cached {
 }
 
 impl Cached {
+    /// Capture an existing image reference or sealed backing path for a proof worker.
+    pub(in crate::session) fn proof_source(&self) -> (Option<Arc<StackResult>>, PathBuf) {
+        (self.loaded.borrow().upgrade(), self.path.clone())
+    }
+
     /// Stable filename published with the retained render variant.
     pub(in crate::session) fn identity(&self) -> &str {
         self.path

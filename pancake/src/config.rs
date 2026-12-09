@@ -64,6 +64,10 @@ pub enum AlignmentMode {
     Affine,
     /// Register focus breathing between adjacent frames.
     Breathing,
+    /// Register a plane with perspective change when enough features agree.
+    Perspective,
+    /// Select a supported geometric model from independent evidence.
+    Auto,
 }
 
 impl FromStr for AlignmentMode {
@@ -71,7 +75,7 @@ impl FromStr for AlignmentMode {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         options::parse(&Self::CHOICES, value)
-            .ok_or("expected off, translation, euclidean, similarity, affine, or breathing")
+            .ok_or("expected off, translation, euclidean, similarity, affine, breathing, perspective, or auto")
     }
 }
 
@@ -86,6 +90,8 @@ pub enum AlignmentReference {
     Middle,
     /// Register against the previous frame and compose the results.
     Previous,
+    /// Choose an informative anchor and verify nearby alternate references.
+    Auto,
     /// Fixed one-based frame number in the submitted bracket.
     Frame(u32),
 }
@@ -133,7 +139,7 @@ impl FromStr for AlignmentReference {
                     .filter(|frame| *frame > 0)
                     .map(Self::Frame)
             })
-            .ok_or("expected first, middle, previous, or a one-based frame number")
+            .ok_or("expected first, middle, previous, auto, or a one-based frame number")
     }
 }
 
@@ -148,6 +154,82 @@ impl std::fmt::Display for AlignmentReference {
             .map_or(Err(std::fmt::Error), |choice| {
                 formatter.write_str(choice.id)
             })
+    }
+}
+
+/// Deliberate movement of one included source in first-frame canvas pixels.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AlignmentCorrection {
+    /// One-based position in the included frame order.
+    frame: u32,
+    /// Movement right and down, respectively, in the rendered image.
+    shift: [f32; 2],
+}
+
+impl AlignmentCorrection {
+    /// Validate the chosen frame and bounded subpixel displacement.
+    /// # Errors
+    /// Returns an invalid ordinal or nonfinite displacement.
+    pub fn new(frame: u32, shift: [f32; 2]) -> Result<Self, String> {
+        if !(1..=MAX_INPUT_COUNT).contains(&frame) {
+            return Err("Choose a one-based frame number for the alignment shift.".into());
+        }
+        if !shift
+            .into_iter()
+            .all(|value| (-32_768.0..=32_768.0).contains(&value))
+        {
+            return Err("Enter finite pixel shifts from −32,768 to 32,768.".into());
+        }
+        if shift.into_iter().all(|value| value.abs() <= f32::EPSILON) {
+            return Err("Enter a nonzero shift to correct this frame.".into());
+        }
+        Ok(Self { frame, shift })
+    }
+
+    /// Return the one-based position in the included frame order.
+    #[must_use]
+    pub const fn frame(self) -> u32 {
+        self.frame
+    }
+
+    /// Apply the opposite sampling displacement before the original map.
+    /// # Errors
+    /// Returns a nonfinite coordinate transform.
+    pub fn apply(
+        self,
+        transform: crate::registration::Transform,
+    ) -> Result<crate::registration::Transform, String> {
+        let [dx, dy] = Self::new(self.frame, self.shift)?.shift;
+        transform.compose(
+            crate::registration::Affine::from_matrix([[1.0, 0.0, -dx], [0.0, 1.0, -dy]])?.into(),
+        )
+    }
+}
+
+impl FromStr for AlignmentCorrection {
+    type Err = String;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        let mut fields = input.split(',').map(str::trim);
+        let [Some(frame), Some(dx), Some(dy), None] = std::array::from_fn(|_| fields.next()) else {
+            return Err("Enter a frame number and two pixel shifts separated by commas.".into());
+        };
+        let frame = frame
+            .parse()
+            .map_err(|_| "Choose a one-based frame number.")?;
+        let shift = |value: &str| value.parse().map_err(|_| "Enter numeric pixel shifts.");
+        Self::new(frame, [shift(dx)?, shift(dy)?])
+    }
+}
+
+impl std::fmt::Display for AlignmentCorrection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            frame,
+            shift: [dx, dy],
+        } = self;
+        write!(formatter, "{frame},{dx},{dy}")
     }
 }
 
@@ -211,6 +293,12 @@ pub struct JobSettings {
     pub alignment_reference: AlignmentReference,
     /// Left, top, right and bottom of the alignment region in percent of the canvas.
     pub alignment_region: Option<[u8; 4]>,
+    /// Manual transform adjustment for one included source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alignment_correction: Option<AlignmentCorrection>,
+    /// Source reconstruction rule saved with the recipe.
+    #[serde(default)]
+    pub alignment_resampling: crate::registration::Resampling,
     /// Complete a bracket and alignment review without running fusion or publishing an image.
     pub check_frames: bool,
     /// Optional zero-based frame to show in the before and after review.
@@ -243,6 +331,8 @@ pub struct JobSettings {
     pub device: DevicePreference,
     /// Optional identifier of a particular GPU.
     pub gpu_id: Option<usize>,
+    /// Whether to hold rendered files after failed registration or coverage.
+    pub review_policy: ReviewPolicy,
 }
 
 impl Default for JobSettings {
@@ -252,6 +342,8 @@ impl Default for JobSettings {
             alignment: AlignmentMode::default(),
             alignment_reference: AlignmentReference::default(),
             alignment_region: None,
+            alignment_correction: None,
+            alignment_resampling: crate::registration::Resampling::Cubic,
             check_frames: false,
             review_frame: None,
             kernel_size: options::KERNEL_SIZE.default,
@@ -268,6 +360,7 @@ impl Default for JobSettings {
             bit_depth: BitDepth::default(),
             device: DevicePreference::default(),
             gpu_id: None,
+            review_policy: ReviewPolicy::default(),
         }
     }
 }
@@ -279,6 +372,9 @@ impl JobSettings {
     ///
     /// Returns a diagnostic naming the invalid option and its current value.
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(correction) = self.alignment_correction {
+            let _checked = AlignmentCorrection::new(correction.frame, correction.shift)?;
+        }
         if let Some([left, top, right, bottom]) = self.alignment_region
             && (left >= right || top >= bottom || right > 100 || bottom > 100)
         {
@@ -340,8 +436,27 @@ pub fn parse_alignment_region(input: &str) -> Result<Option<[u8; 4]>, String> {
     Ok(Some([left, top, right, bottom]))
 }
 
+/// Choose whether uncertain registration holds rendered delivery.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewPolicy {
+    /// Hold files for explicit approval when alignment or coverage failed.
+    #[default]
+    RequireReview,
+    /// Deliver the computed fallback and report its warnings.
+    AllowWarnings,
+}
+
+impl FromStr for ReviewPolicy {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        options::parse(&Self::CHOICES, value).ok_or("expected require-review or allow-warnings")
+    }
+}
+
 /// Immutable request with validated settings and ordered unique input paths.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct JobConfig {
     /// Canonical paths in processing order.
     inputs: Vec<PathBuf>,
@@ -349,11 +464,23 @@ pub struct JobConfig {
     output: Option<PathBuf>,
     /// Whether atomic publication may replace an existing file.
     replace_output: bool,
+    /// Capture immutable source and pixel identities for a named render.
+    record_provenance: bool,
+    /// Replay the recorded maps rather than estimating new alignment.
+    replay: Option<Box<crate::project::RenderReplay>>,
     /// Validated processing and export settings.
     settings: JobSettings,
 }
 
 impl JobConfig {
+    /// Retry the same request using the CPU, preserving source and result identities.
+    #[must_use]
+    pub const fn on_cpu(mut self) -> Self {
+        self.settings.device = DevicePreference::Cpu;
+        self.settings.gpu_id = None;
+        self
+    }
+
     /// Reopen completed-result metadata even when the originals are offline.
     ///
     /// Only the cache reader uses this to restore an immutable result. Requests
@@ -364,6 +491,8 @@ impl JobConfig {
             inputs,
             output: None,
             replace_output: false,
+            record_provenance: false,
+            replay: None,
             settings,
         }
     }
@@ -407,6 +536,11 @@ impl JobConfig {
         output: Option<PathBuf>,
         settings: JobSettings,
     ) -> Result<Self, String> {
+        if settings.alignment_correction.is_some_and(|correction| {
+            usize::try_from(correction.frame()).map_or(true, |frame| frame > inputs.len())
+        }) {
+            return Err("The alignment shift refers to a frame outside this bracket.".into());
+        }
         if settings.check_frames && output.is_some() {
             return Err("Frame review cannot publish a fused image.".into());
         }
@@ -420,8 +554,63 @@ impl JobConfig {
             inputs,
             output,
             replace_output: true,
+            record_provenance: false,
+            replay: None,
             settings,
         })
+    }
+
+    /// Capture the encoded original identities and exact resulting pixels.
+    #[must_use]
+    pub const fn with_recorded_provenance(mut self) -> Self {
+        self.record_provenance = true;
+        self
+    }
+
+    /// Reuse the maps from a manually corrected result when creating a new variant.
+    #[must_use]
+    pub fn with_applied_registration(
+        mut self,
+        review: crate::job::StackReview,
+        known_sources: Option<Vec<[u8; 32]>>,
+    ) -> Self {
+        self.record_provenance = true;
+        self.replay = Some(Box::new(crate::project::RenderReplay::corrected(
+            review,
+            known_sources,
+        )));
+        self
+    }
+
+    /// Rebuild an archived recipe from verified originals and recorded geometry.
+    /// # Errors
+    /// Returns incompatible geometry or missing source identity.
+    pub fn with_frozen_geometry(
+        mut self,
+        geometry: &crate::project::Geometry,
+    ) -> Result<Self, String> {
+        geometry.validate(self.inputs.len())?;
+        self.record_provenance = true;
+        self.replay = Some(Box::new(geometry.replay()?));
+        Ok(self)
+    }
+
+    /// Whether this result will be saved with source identities.
+    #[must_use]
+    pub const fn records_provenance(&self) -> bool {
+        self.record_provenance
+    }
+
+    /// Read the exact geometry requested for rebuild or correction.
+    #[must_use]
+    pub fn replay(&self) -> Option<&crate::project::RenderReplay> {
+        self.replay.as_deref()
+    }
+
+    /// Release retained replay geometry once the new pixels have been checked.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) const fn take_replay(&mut self) -> Option<Box<crate::project::RenderReplay>> {
+        self.replay.take()
     }
 
     /// Set the replacement policy for an immediate export.

@@ -16,12 +16,12 @@ const SPECTRUM_LIMIT: usize = 128;
 /// # Errors
 ///
 /// Returns a failed device readback or a malformed transform buffer error.
-pub(super) async fn phase_peak(
+pub(super) async fn phase_peaks(
     client: &Client,
     reference: &TensorHandle,
     source: &TensorHandle,
     extent: Extent,
-) -> Result<Option<[f32; 2]>, String> {
+) -> Result<Vec<[f32; 2]>, String> {
     let side = if extent.width.min(extent.height) < 128 {
         64
     } else {
@@ -46,7 +46,7 @@ pub(super) async fn phase_peak(
     );
     let inverse = transform(client, phase, side, complex, &twiddles, true);
     let samples = read(client, inverse, complex).await?;
-    dominant_peak(&samples, side, extent)
+    dominant_peaks(&samples, side, extent)
 }
 
 /// Window a grayscale plane and compute its complete complex Fourier transform.
@@ -125,36 +125,56 @@ fn transform(
     clippy::arithmetic_side_effects,
     reason = "nonzero power-of-two FFT side bounds division and signed wraparound"
 )]
-fn dominant_peak(matrix: &[f32], side: usize, extent: Extent) -> Result<Option<[f32; 2]>, String> {
+fn dominant_peaks(matrix: &[f32], side: usize, extent: Extent) -> Result<Vec<[f32; 2]>, String> {
     let (bins, _) = matrix.as_chunks::<2>();
     let bins = bins.iter().enumerate();
     let Some((index, &[strength, _])) = bins
         .clone()
         .max_by(|(_, [a, _]), (_, [b, _])| a.total_cmp(b))
     else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
-    let (peak_x, peak_y) = (index % side, index / side);
     let radius = |candidate: usize, peak: usize| {
         let distance = candidate.abs_diff(peak);
         distance.min(side.saturating_sub(distance))
     };
-    let ambiguous = bins
-        .filter(|(index, _)| radius(index % side, peak_x).max(radius(index / side, peak_y)) > 2)
-        .any(|(_, &[other, _])| other >= 0.92 * strength);
-    let side = i16::try_from(side).map_err(|error| error.to_string())?;
-    if strength < 0.05 * f32::from(side).powi(2) || ambiguous {
-        return Ok(None);
+    let edge = i16::try_from(side).map_err(|error| error.to_string())?;
+    let minimum = 0.05 * f32::from(edge).powi(2);
+    if strength < minimum {
+        return Ok(Vec::new());
     }
     let displacement = |bin: usize, dimension: u16| -> Result<f32, String> {
         let bin = i16::try_from(bin).map_err(|error| error.to_string())?;
-        let signed = if bin >= side / 2 { bin - side } else { bin };
-        Ok((f32::from(signed) / f32::from(side)) * f32::from(dimension))
+        let signed = if bin >= edge / 2 { bin - edge } else { bin };
+        Ok((f32::from(signed) / f32::from(edge)) * f32::from(dimension))
     };
-    Ok(Some([
-        displacement(peak_x, extent.width)?,
-        displacement(peak_y, extent.height)?,
-    ]))
+    let mut peaks = vec![(index % side, index / side)];
+    for _ in 0_i32..2_i32 {
+        let next = bins
+            .clone()
+            .filter_map(|(index, &[strength, _])| {
+                (strength >= minimum).then_some((index % side, index / side, strength))
+            })
+            .filter(|&(x, y, _)| {
+                peaks
+                    .iter()
+                    .all(|&(u, v)| radius(x, u).max(radius(y, v)) > 2)
+            })
+            .max_by(|a, b| a.2.total_cmp(&b.2));
+        let Some((x, y, _)) = next else {
+            break;
+        };
+        peaks.push((x, y));
+    }
+    peaks
+        .into_iter()
+        .map(|(x, y)| {
+            Ok([
+                displacement(x, extent.width)?,
+                displacement(y, extent.height)?,
+            ])
+        })
+        .collect()
 }
 
 /// Window image gradients to suppress false shifts at the periodic FFT boundary.
@@ -299,7 +319,7 @@ fn cross_phase(
 
 #[cfg(test)]
 mod tests {
-    use super::{Extent, dominant_peak};
+    use super::{Extent, dominant_peaks};
 
     /// A unique weak peak abstains and the supported signed peak is retained.
     /// # Errors
@@ -316,7 +336,8 @@ mod tests {
             *surface
                 .get_mut(REAL_PEAK_SLOT)
                 .ok_or("missing fixture peak slot")? = strength;
-            let observed = dominant_peak(&surface, SIDE, extent)?;
+            let peaks = dominant_peaks(&surface, SIDE, extent)?;
+            let observed = peaks.first().copied();
             if observed.map(|shift| shift.map(f32::to_bits))
                 != expected.map(|shift| shift.map(f32::to_bits))
             {
@@ -324,6 +345,29 @@ mod tests {
                     "spectral peak {strength} returned {observed:?}, expected {expected:?}"
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// Retain a separate plausible correlation basin while rejecting duplicate taps.
+    /// # Errors
+    /// Returns a malformed spectrum or incorrect peak sequence.
+    #[test]
+    fn separated_spectral_peaks_can_seed_independent_fits() -> Result<(), String> {
+        let extent = Extent::new(16, 8)?;
+        let mut coefficients = [0.0; 128];
+        if let Some(peak) = coefficients.get_mut(2) {
+            *peak = 32.0;
+        }
+        if let Some(peak) = coefficients.get_mut(4) {
+            *peak = 31.0;
+        }
+        if let Some(peak) = coefficients.get_mut(66) {
+            *peak = 22.0;
+        }
+        let peaks = dominant_peaks(&coefficients, 8, extent)?;
+        if peaks != [[2.0, 0.0], [2.0, -4.0]] {
+            return Err("The coarser fit lost a distinct correlation basin.".into());
         }
         Ok(())
     }

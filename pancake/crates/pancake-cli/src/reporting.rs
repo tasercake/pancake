@@ -82,6 +82,25 @@ pub fn progress(
     }
 }
 
+/// Describe actual encoder work or the committed artifact.
+/// # Errors
+/// Returns a stream error.
+pub fn artifact_progress(
+    stream: &mut impl Write,
+    receipt: &Value,
+    encoding: Option<[u32; 2]>,
+) -> io::Result<()> {
+    let mut event = json!({
+        "version": 1_u8, "event": "artifact_progress", "artifact": receipt.get("artifact"),
+        "path": receipt.get("path"), "state": if encoding.is_some() { "encoding" } else { "saved" },
+    });
+    if let (Some([completed, total]), Some(fields)) = (encoding, event.as_object_mut()) {
+        let _previous = fields.insert("completed".into(), completed.into());
+        let _previous = fields.insert("total".into(), total.into());
+    }
+    line(stream, &event)
+}
+
 /// Return actual channel precision, including formats with fixed encoding.
 #[must_use]
 pub const fn precision(format: ExportFormat, depth: BitDepth) -> u8 {
@@ -141,18 +160,22 @@ pub fn completion(
     registration: bool,
 ) -> Value {
     let crop = result.crop();
+    let needs_review = result.needs_delivery_review();
     let inputs: Vec<_> = result
         .sources()
         .iter()
         .map(|path| path.display().to_string())
         .collect();
     json!({
-        "version": 1, "event": "finished", "status": "completed", "backend": result.backend().as_str(),
+        "version": 1, "event": "finished",
+        "status": if needs_review { "needs_review" } else { "completed" },
+        "backend": result.backend().as_str(),
         "inputs": inputs, "settings": result.settings(), "warnings": result.warnings(),
         "crop": [crop.x(), crop.y(), crop.width(), crop.height()],
         "sharpness": result.sharpness(), "artifacts": receipts,
         "inspection": inspect.map(|sample| point(result, sample)),
-        "registration": registration.then(|| result.frame_review()),
+        "registration": (registration || result.settings().quality_report || needs_review)
+            .then(|| result.frame_review()),
     })
 }
 

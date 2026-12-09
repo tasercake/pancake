@@ -3,13 +3,18 @@
 #[cfg(target_family = "wasm")]
 mod browser;
 mod cache;
+mod capacity;
 #[cfg(not(target_family = "wasm"))]
 mod events;
 #[cfg(not(target_family = "wasm"))]
 mod inputs;
 mod lifecycle;
 mod live;
+mod quality;
+pub mod region;
 mod registration;
+#[cfg(not(target_family = "wasm"))]
+mod source_identity;
 pub(crate) mod stream;
 #[cfg(not(target_family = "wasm"))]
 mod worker;
@@ -21,7 +26,7 @@ use std::path::PathBuf;
 use crate::config::JobSettings;
 mod review;
 use crate::image_io::RgbImage;
-use crate::registration::{Affine, Bounds};
+use crate::registration::{Affine, Bounds, Transform};
 use crate::runtime::Backend;
 #[cfg(not(target_family = "wasm"))]
 use crate::{
@@ -29,23 +34,31 @@ use crate::{
     image_io::{decode_original, prepare_export},
     runtime::{RuntimeOverride, SelectedRuntime, select_runtime},
 };
+pub use quality::{FrameQuality, QualityIssue, QualityRegion, QualityReport};
 pub use review::{AlignmentPreview, FrameReview, MemoryEstimate, RegistrationStatus, StackReview};
 
 #[cfg(target_family = "wasm")]
-pub use browser::{run_browser, run_browser_live};
+pub use browser::{run_browser, run_browser_live, run_browser_replay};
+#[cfg(target_family = "wasm")]
+pub use capacity::browser_capacity;
 pub use lifecycle::{
-    Activity, Generation, JobControl, JobSnapshot, JobState, SnapshotObserver, Stage, Stop,
+    Activity, FrameFinding, Generation, JobControl, JobSnapshot, JobState, SnapshotObserver, Stage,
+    Stop,
 };
 pub use live::LivePreview;
 #[cfg(not(target_family = "wasm"))]
 pub use worker::{StackUpdate, StackWorker};
 
-/// Default logical working-data cap for one full stack.
+/// Standard logical working-data cap for one full stack.
 ///
 /// A full stack can hold a registration batch and fusion statistics at once;
 /// the smaller primitive budget does not describe those combined resources.
 #[cfg(not(target_family = "wasm"))]
 const JOB_WORKING_BYTES: usize = 4 * 1024 * 1024 * 1024;
+
+/// Maximum logical budget for a large native bracket with alignment or slabs.
+#[cfg(not(target_family = "wasm"))]
+const MAX_NATIVE_WORKING_BYTES: usize = 24 * 1024 * 1024 * 1024;
 
 /// Invocation settings shared by synchronous and background execution.
 #[cfg(not(target_family = "wasm"))]
@@ -70,7 +83,7 @@ impl Default for Options {
     /// Leave normal device policy enabled and observation disabled.
     fn default() -> Self {
         Self {
-            working_bytes: JOB_WORKING_BYTES,
+            working_bytes: MAX_NATIVE_WORKING_BYTES,
             runtime: None,
             prepared_wgpu: None,
             preview_depth: false,
@@ -82,6 +95,12 @@ impl Default for Options {
 
 #[cfg(not(target_family = "wasm"))]
 impl Options {
+    /// Reserve only the standard job capacity when starting the desktop renderer.
+    #[must_use]
+    pub fn renderer_working_bytes(&self) -> usize {
+        self.working_bytes.min(JOB_WORKING_BYTES)
+    }
+
     /// Read application-level runtime and diagnostics environment variables.
     ///
     /// # Errors
@@ -134,10 +153,28 @@ pub struct StackResult {
     backend: Backend,
     /// Optional rendered result sharpness.
     sharpness: Option<f32>,
+    /// Advisory per-source and spatial observations for this immutable result.
+    quality: Option<QualityReport>,
     /// Nonfatal format/observer diagnostics for the caller.
     warnings: Vec<String>,
     /// The requested registered and unregistered review image.
     review_preview: Option<AlignmentPreview>,
+    /// Content identity for reopening a named render.
+    provenance: Option<crate::project::Provenance>,
+}
+
+impl StackReview {
+    /// Hold delivery for an unusable shared crop or an unverified source placement.
+    #[must_use]
+    pub fn blocks_delivery(&self, policy: crate::config::ReviewPolicy) -> bool {
+        policy == crate::config::ReviewPolicy::RequireReview
+            && (self.crop.is_none()
+                || self.frames.iter().any(|frame| {
+                    frame.fallback_issue().is_some()
+                        || frame.error.is_some()
+                        || frame.covered_pixels == Some(0)
+                }))
+    }
 }
 
 /// An original's contribution to one pixel in a completed focus stack.
@@ -217,11 +254,11 @@ impl StackResult {
         let address = y.checked_mul(self.canvas.width())?.checked_add(x)?;
         let [frame, code] = unpack_source_record(*codes.get(address)?);
         let frame = usize::from(frame);
-        let transform = self.source_transform(frame)?;
+        let transform = self.source_mapping(frame)?;
         let [column, row] = [x, y].map(|axis| u16::try_from(axis).map(f32::from).ok());
         Some(SourcePixel {
             frame,
-            position: transform.point(column?, row?),
+            position: transform.point(column?, row?)?,
             weight: f32::from(code) / f32::from(u16::MAX),
         })
     }
@@ -258,10 +295,48 @@ impl StackResult {
                 .iter()
                 .map(registration::SourceMap::report)
                 .collect(),
-            crop_limited: self.settings().auto_crop
-                && self.safe_crop.is_none()
-                && !self.settings().check_frames,
+            crop_limited: self.safe_crop.is_none() && !self.settings().check_frames,
+            quality: self.quality.clone(),
         }
+    }
+
+    /// Exact capture and pixel identity carried by a saved result.
+    #[must_use]
+    pub const fn provenance(&self) -> Option<&crate::project::Provenance> {
+        self.provenance.as_ref()
+    }
+
+    /// Record the result identity and reject a rebuild that changed its pixels or placement.
+    /// # Errors
+    /// Returns an incomplete source catalog or a different archived render.
+    pub fn record_provenance(
+        &mut self,
+        sources: Vec<[u8; 32]>,
+        replay: Option<&crate::project::RenderReplay>,
+    ) -> Result<(), String> {
+        if sources.len() != self.source_count() {
+            return Err("The render is missing recorded capture identities.".into());
+        }
+        let provenance = crate::project::Provenance::new(sources, &self.image);
+        if replay
+            .and_then(|replay| replay.expected.as_ref())
+            .is_some_and(|expected| {
+                let crop = self.crop();
+                expected.crop != [crop.x(), crop.y(), crop.width(), crop.height()]
+                    || expected.provenance != provenance
+            })
+        {
+            return Err("The reconstructed pixels or crop differ from the saved render. Open the retained image or start a new render.".into());
+        }
+        self.provenance = Some(provenance);
+        Ok(())
+    }
+
+    /// Whether the exact result requires explicit approval before delivery.
+    #[must_use]
+    pub fn needs_delivery_review(&self) -> bool {
+        self.frame_review()
+            .blocks_delivery(self.settings().review_policy)
     }
 
     /// Read synchronized alignment samples without copying their payloads.
@@ -284,6 +359,9 @@ impl StackResult {
     pub fn resizes_source(&self, source: &RgbImage) -> bool {
         self.settings().alignment == crate::config::AlignmentMode::Off
             && [source.width(), source.height()] != [self.canvas.width(), self.canvas.height()]
+            && self
+                .canvas
+                .matches_aspect([source.width(), source.height()])
     }
 
     /// Access the uncropped first-frame coordinate system.
@@ -318,14 +396,32 @@ impl StackResult {
             .transpose()
     }
 
-    /// Map a result-canvas pixel to the indexed original source.
+    /// Read an exact affine map, when the original used affine geometry.
     #[must_use]
     pub fn source_transform(&self, index: usize) -> Option<Affine> {
+        self.source_mapping(index)?.as_affine()
+    }
+
+    /// Read the exact affine or perspective map for an indexed original.
+    #[must_use]
+    pub fn source_mapping(&self, index: usize) -> Option<Transform> {
         self.transforms.get(index).map(|map| map.original)
     }
 
+    /// Recover the map and interpolation rule for a donor or a linked preview.
+    #[must_use]
+    pub fn source_sampling(&self, index: usize) -> Option<crate::registration::Sampling> {
+        Some(
+            (
+                self.source_mapping(index)?,
+                self.settings().alignment_resampling,
+            )
+                .into(),
+        )
+    }
+
     /// Walk the original-source transforms in the same order as attribution indices.
-    pub(crate) fn source_transforms(&self) -> impl ExactSizeIterator<Item = Affine> {
+    pub(crate) fn source_transforms(&self) -> impl ExactSizeIterator<Item = Transform> {
         self.transforms.iter().map(|map| map.original)
     }
 
@@ -501,6 +597,19 @@ fn execute(
             slab: None,
         }),
     )?;
+    let identities = config
+        .records_provenance()
+        .then(|| {
+            config
+                .inputs()
+                .iter()
+                .enumerate()
+                .map(|(index, path)| {
+                    source_identity::SourceIdentity::capture(index, path, config.replay(), control)
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
     let initial = config
         .inputs()
         .first()
@@ -513,13 +622,17 @@ fn execute(
     drop(initial_strip);
     control.checkpoint_position(Stage::Prepare, Some(Activity::default()))?;
     let settings = config.settings();
-    let runtime = choose_runtime(settings, options).map_err(|message| {
-        if settings.device == DevicePreference::Cpu {
-            JobError::Failed(message)
-        } else {
-            JobError::Runtime(message)
-        }
-    })?;
+    let dimensions = [first.width(), first.height()];
+    let working_bytes =
+        capacity::native_budget(dimensions, config.inputs().len(), *settings, options)?;
+    let runtime =
+        choose_runtime(settings, options, working_bytes, dimensions).map_err(|message| {
+            if settings.device == DevicePreference::Cpu {
+                JobError::Failed(message)
+            } else {
+                JobError::Runtime(message)
+            }
+        })?;
     let compact = inputs::compact_canvas(
         settings,
         &first,
@@ -531,6 +644,7 @@ fn execute(
         &first,
         config.inputs().len(),
         options,
+        working_bytes,
         compact.is_some(),
     );
     let product = inputs::with_loader(config.inputs(), readers, compact, |sources| {
@@ -546,12 +660,12 @@ fn execute(
             },
         };
         cubecl::future::block_on(stream::process(
-            settings,
+            (settings, config.replay().map(|replay| &replay.review)),
             &mut frames,
             first,
             &runtime,
             stream::Resources {
-                bytes: options.working_bytes,
+                bytes: working_bytes,
                 preview_depth: options.preview_depth,
                 inspect_source: options.inspect_source,
             },
@@ -559,9 +673,23 @@ fn execute(
             stream::Updates::new(progress, preview),
         ))
     })?;
+    finish_native(config, product, &runtime, options, control, identities)
+}
+
+/// Verify the final result and commit requested rendered delivery.
+/// # Errors
+/// Returns a changed original, mismatched replay, cancellation, or publication failure.
+#[cfg(not(target_family = "wasm"))]
+fn finish_native(
+    config: JobConfig,
+    product: stream::Product,
+    runtime: &SelectedRuntime,
+    options: &Options,
+    control: &JobControl,
+    identities: Option<Vec<source_identity::SourceIdentity>>,
+) -> Result<StackResult, JobError> {
     runtime.synchronize().map_err(|error| error.to_string())?;
 
-    let warnings = publish(&config, &product, &runtime, options, control)?;
     let mut result = StackResult {
         image: std::sync::Arc::new(product.image),
         encoded_color: product.encoded_color,
@@ -574,10 +702,29 @@ fn execute(
         transforms: product.transforms,
         backend: runtime.backend(),
         sharpness: product.sharpness,
-        warnings,
+        quality: product.quality,
+        warnings: Vec::new(),
         review_preview: product.review_preview,
+        provenance: None,
     };
-    let alignment_warnings = result.frame_review().named_warnings(|index| {
+    if let Some(identities) = identities {
+        let sources = identities
+            .iter()
+            .zip(result.sources())
+            .map(|(identity, path)| identity.finish(path))
+            .collect::<Result<_, _>>()?;
+        let replay = result.config.take_replay();
+        result.record_provenance(sources, replay.as_deref())?;
+    }
+    let review = result.frame_review();
+    result.warnings = publish(
+        &result,
+        review.blocks_delivery(result.settings().review_policy),
+        runtime,
+        options,
+        control,
+    )?;
+    let alignment_warnings = review.named_warnings(|index| {
         result.sources().get(index).map(|path| {
             path.file_name()
                 .unwrap_or(path.as_os_str())
@@ -594,18 +741,19 @@ fn execute(
 /// Returns cancellation, encoding, or publication failures.
 #[cfg(not(target_family = "wasm"))]
 fn publish(
-    config: &JobConfig,
-    product: &stream::Product,
+    result: &StackResult,
+    needs_review: bool,
     runtime: &SelectedRuntime,
     options: &Options,
     control: &JobControl,
 ) -> Result<Vec<String>, JobError> {
+    let config = &result.config;
     let settings = *config.settings();
-    let staged = if let Some(path) = config.output() {
+    let staged = if let Some(path) = config.output().filter(|_| !needs_review) {
         control.checkpoint(Stage::Encode)?;
         Some(prepare_export(
             path,
-            &product.image,
+            result.image(),
             settings.bit_depth,
             settings.quality,
             config.inputs(),
@@ -627,7 +775,7 @@ fn publish(
     }
     if !settings.check_frames
         && let Some(path) = &options.events_path
-        && let Err(error) = events::completion(path, config, runtime, &product.transforms)
+        && let Err(error) = events::completion(path, config, runtime, &result.transforms)
     {
         warnings.push(error);
     }
@@ -641,7 +789,18 @@ fn publish(
 ///
 /// Returns a runtime setup or selection error.
 #[cfg(not(target_family = "wasm"))]
-fn choose_runtime(settings: &JobSettings, options: &Options) -> Result<SelectedRuntime, String> {
+fn choose_runtime(
+    settings: &JobSettings,
+    options: &Options,
+    working_bytes: usize,
+    dimensions: [usize; 2],
+) -> Result<SelectedRuntime, String> {
+    let packed = u64::try_from(
+        dimensions[0]
+            .saturating_mul(dimensions[1])
+            .saturating_mul(size_of::<[f32; 3]>()),
+    )
+    .map_err(|error| error.to_string())?;
     if settings.device != DevicePreference::Cpu
         && settings.gpu_id.is_none()
         && options
@@ -650,14 +809,29 @@ fn choose_runtime(settings: &JobSettings, options: &Options) -> Result<SelectedR
         && let Some(prepared) = &options.prepared_wgpu
         && prepared.physical_gpu()
         && prepared.wgpu_setup().is_some()
+        && packed <= prepared.max_allocation_bytes()
+        && prepared.check_job_budget(working_bytes).is_ok()
     {
-        prepared.check_job_budget(options.working_bytes)?;
         return Ok(prepared.clone());
     }
-    select_runtime(
+    let runtime = select_runtime(
         settings.device,
         settings.gpu_id,
-        options.working_bytes,
+        working_bytes,
         options.runtime,
-    )
+    )?;
+    if packed <= runtime.max_allocation_bytes() {
+        return Ok(runtime);
+    }
+    if settings.device == DevicePreference::Auto
+        && settings.gpu_id.is_none()
+        && options.runtime.is_none()
+    {
+        return select_runtime(DevicePreference::Cpu, None, working_bytes, None);
+    }
+    let [width, height] = dimensions;
+    Err(format!(
+        "A {width} × {height} capture needs a {packed}-byte buffer. This device supports {} bytes per buffer. Choose CPU to keep full resolution.",
+        runtime.max_allocation_bytes()
+    ))
 }

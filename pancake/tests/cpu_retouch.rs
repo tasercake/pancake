@@ -3,8 +3,87 @@
 use std::sync::Arc;
 
 use pancake::image_io::RgbImage;
-use pancake::registration::{Affine, Bounds};
-use pancake::retouch::{Brush, Dab, Document, Mode};
+use pancake::registration::{Affine, Bounds, Resampling, Transform};
+use pancake::retouch::{Brush, Dab, Document, Encoding, Mode};
+
+/// Retains the exact donor projection and interpolation recipe across reopening.
+/// # Errors
+/// Returns a geometry, storage or reconstruction error.
+#[test]
+fn saved_perspective_donor_uses_its_recorded_sampler() -> Result<(), String> {
+    let crop = Bounds::new(0, 0, 7, 5)?;
+    let base = Arc::new(RgbImage::new(7, 5, vec![0.0; 105])?);
+    let mut project = Document::with_encoding(base, crop, Encoding::Linear)?;
+    let donor = (0_u8..5)
+        .flat_map(|_| (0_u8..7).flat_map(|x| [f32::from(x).powi(2); 3]))
+        .collect();
+    let original = Arc::new(RgbImage::new(7, 5, donor)?);
+    let map = Transform::projective([[1.0, 0.0, 0.5], [0.0, 1.0, 0.0], [0.004, 0.0, 1.0]])?;
+    let id = project.add_donor("Perspective", original, (map, Resampling::Cubic))?;
+    let old = project
+        .donor_sample(id, [2.0, 2.0])?
+        .ok_or("The projected pixel has no support.")?;
+    let expected = (2.5_f32 / 1.008_f32).powi(2);
+    if (old[0] - expected).abs() > 0.000_05 {
+        return Err(format!(
+            "Stored perspective donor lost the cubic reconstruction: {old:?}."
+        ));
+    }
+    let decoded = Document::read_project(std::io::Cursor::new(project.save()?))?;
+    if decoded.donor_sample(id, [2.0, 2.0])? != Some(old) {
+        return Err("Reopening changed the donor's applied map or sampler.".into());
+    }
+    Ok(())
+}
+
+/// Deterministic donor data from a large paged capture.
+#[derive(Debug)]
+struct FullResolutionBacking;
+
+impl pancake::retouch::RasterBacking for FullResolutionBacking {
+    /// Sample values are independent of the size of the backing page.
+    fn read(&self, first: usize, pixels: &mut [[f32; 3]]) -> Result<(), String> {
+        for (offset, pixel) in pixels.iter_mut().enumerate() {
+            let index = first.saturating_add(offset);
+            *pixel = if index.is_multiple_of(2) {
+                [0.75; 3]
+            } else {
+                [0.5; 3]
+            };
+        }
+        Ok(())
+    }
+}
+
+/// A native Retouch donor can contribute from the far edge of a 102 MP capture.
+///
+/// # Errors
+/// Returns a geometry, storage, or rendering mismatch.
+#[test]
+fn native_retouch_samples_paged_medium_format_donor() -> Result<(), String> {
+    let base = Arc::new(RgbImage::new(2, 2, vec![0.0; 12])?);
+    let bounds = Bounds::new(11_646, 8_734, 2, 2)?;
+    let mut document = Document::new(base, bounds)?;
+    let donor = document.add_backed(
+        "Medium-format capture",
+        Affine::IDENTITY,
+        Encoding::Linear,
+        [11_648, 8_736],
+        None,
+        Box::new(FullResolutionBacking),
+    )?;
+    document.paint(
+        "Far edge",
+        donor,
+        Mode::Pixels,
+        Brush::hard(1),
+        &[Dab::at(11_646.0, 8_734.0, 1.0)?],
+    )?;
+    if document.render()?.samples().get(..3) != Some(&[0.75; 3]) {
+        return Err("Retouch did not sample the full-resolution donor at the far edge.".into());
+    }
+    Ok(())
+}
 
 /// A pinned donor stays beside the edited image and supplies the next stroke.
 /// # Errors
@@ -495,6 +574,8 @@ fn original_links_require_exact_file_fingerprints() -> Result<(), String> {
         name: "frame-0001.tif".into(),
         fingerprint: Some(fingerprint(bytes)),
         transform: Affine::IDENTITY.matrix(),
+        projective_transform: None,
+        sampling: Resampling::Bilinear,
         embedded: None,
     };
     document.set_capture_catalog(CaptureCatalog {

@@ -11,6 +11,408 @@ use pancake::job::{Generation, JobControl, Options, StackResult, run, run_contro
 use pancake::registration::Affine;
 use pancake::runtime::Backend;
 
+/// Recover perspective across the full image and report the map used for fusion.
+/// # Errors
+/// Returns a fixture, registration or landmark residual error.
+#[test]
+fn perspective_recovers_a_well_constrained_plane() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let render = |moving| {
+        let pixels = (0_u16..144)
+            .flat_map(|row| {
+                (0_u16..192).flat_map(move |column| {
+                    let (u, v) = (f32::from(column), f32::from(row));
+                    let x = if moving {
+                        (u - 4.0) / 0.000_67_f32.mul_add(-u, 1.0)
+                    } else {
+                        u
+                    };
+                    let y = if moving {
+                        v.mul_add(0.000_67_f32.mul_add(x, 1.0), 2.0)
+                    } else {
+                        v
+                    };
+                    let wave = (0.17_f32.mul_add(x, 0.13 * y) + (0.07 * y).sin()).sin()
+                        + 0.014_f32.mul_add(x, 0.000_8_f32.mul_add(x, 0.53) * y).cos()
+                        + (0.27_f32.mul_add(x, 0.06 * y) + (0.06 * x).cos()).sin();
+                    [0.15_f32.mul_add(wave, 0.5); 3]
+                })
+            })
+            .collect::<Vec<_>>();
+        RgbImage::new(192, 144, pixels)
+    };
+    let files = create_sources(directory.path(), [&render(false)?, &render(true)?])?;
+    let settings = JobSettings {
+        alignment: "perspective".parse()?,
+        device: DevicePreference::Cpu,
+        max_precision: true,
+        ..JobSettings::default()
+    };
+    let result = run(
+        JobConfig::new(&files, None, settings)?,
+        &Options::default(),
+        |_| {},
+    )
+    .map_err(|error| error.to_string())?;
+    let report: serde_json::Value =
+        serde_json::from_str(&result.frame_review().json()?).map_err(|error| error.to_string())?;
+    let frame = report
+        .get("frames")
+        .and_then(|frames| frames.get(1))
+        .ok_or("Missing moving frame evidence.")?;
+    let Some(map) = frame.get("projective_transform") else {
+        return Err(format!(
+            "Perspective fit did not record the applied projective map: {frame}"
+        ));
+    };
+    let [x_row, y_row, w_row]: [[f64; 3]; 3] =
+        serde_json::from_value(map.clone()).map_err(|error| error.to_string())?;
+    let landmarks: [[f64; 2]; 4] = [
+        [20.0_f64, 20.0],
+        [161.0, 24.0],
+        [32.0, 121.0],
+        [164.0, 112.0],
+    ];
+    for [x, y] in landmarks {
+        let at = |[a, b, c]: [f64; 3]| a.mul_add(x, b.mul_add(y, c));
+        let w = at(w_row);
+        let expected = 0.000_67_f64.mul_add(x, 1.0);
+        let error =
+            (at(x_row) / w - (x + 4.0) / expected).hypot(at(y_row) / w - (y - 2.0) / expected);
+        require(
+            error < 0.55_f64,
+            &format!("Perspective residual {error} at ({x}, {y})."),
+        )?;
+    }
+    Ok(())
+}
+
+/// Match the common part of an original with a narrower field of view.
+/// # Errors
+/// Returns source setup or a geometry and fallback mismatch.
+#[test]
+fn mixed_aspect_registration_uses_the_shared_scene() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let reference = textured(192, 144, 0)?;
+    let mut samples = Vec::new();
+    for row in reference.samples().as_chunks::<{ 192 * 3 }>().0 {
+        samples.extend_from_slice(row.get(13 * 3..173 * 3).ok_or("Missing shared scene.")?);
+    }
+    let source = RgbImage::new(160, 144, samples)?;
+    let files = create_sources(directory.path(), [&reference, &source])?;
+    let settings = JobSettings {
+        alignment: AlignmentMode::Translation,
+        device: DevicePreference::Cpu,
+        max_precision: true,
+        ..JobSettings::default()
+    };
+    let result = run(
+        JobConfig::new(&files, None, settings)?,
+        &Options::default(),
+        |_| {},
+    )
+    .map_err(|error| error.to_string())?;
+    let map = result
+        .source_transform(1)
+        .ok_or("No affine map for mixed framing.")?;
+    let [[a, _, tx], [_, d, ty]] = map.matrix();
+    require(
+        (tx + 13.0).abs() < 0.3
+            && ty.abs() < 0.3
+            && (a - 1.0).abs() < f32::EPSILON
+            && (d - 1.0).abs() < f32::EPSILON
+            && result
+                .frame_review()
+                .frames
+                .get(1)
+                .is_some_and(|frame| frame.fallback_issue().is_none()),
+        &format!("Mixed framing lost the shared translation: {map:?}"),
+    )
+}
+
+/// Track the shared scene when a moving foreground object dominates brightness.
+/// # Errors
+/// Returns a fixture, fusion, or independent geometry mismatch.
+#[test]
+fn auto_recovers_from_occlusion_using_independent_patches() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let expected = [5.3_f32, -3.4_f32];
+    let render = |moving| {
+        let pixels = (0_u16..192)
+            .flat_map(|row| {
+                (0_u16..256).flat_map(move |column| {
+                    let [x, y] = if moving {
+                        [
+                            f32::from(column) - expected[0],
+                            f32::from(row) - expected[1],
+                        ]
+                    } else {
+                        [f32::from(column), f32::from(row)]
+                    };
+                    let broad = (0.16_f32.mul_add(x, 0.11 * y) + (0.08 * y).sin()).sin();
+                    let cross = 0.012_f32.mul_add(x, 0.000_9_f32.mul_add(x, 0.23) * y).cos();
+                    let fine = (0.23_f32.mul_add(x, 0.09 * y) + (0.05 * x).cos()).sin();
+                    let detail = 0.7_f32.mul_add(fine, 0.8_f32.mul_add(cross, broad));
+                    let value = if moving && (52..173).contains(&column) && (58..153).contains(&row)
+                    {
+                        0.96
+                    } else {
+                        0.065_f32.mul_add(detail, 0.29)
+                    };
+                    [value; 3]
+                })
+            })
+            .collect::<Vec<_>>();
+        RgbImage::new(256, 192, pixels)
+    };
+    let files = create_sources(directory.path(), [&render(false)?, &render(true)?])?;
+    let settings = JobSettings {
+        alignment: AlignmentMode::Auto,
+        alignment_reference: AlignmentReference::First,
+        device: DevicePreference::Cpu,
+        max_precision: true,
+        ..JobSettings::default()
+    };
+    let result = run(
+        JobConfig::new(&files, None, settings)?,
+        &Options::default(),
+        |_| {},
+    )
+    .map_err(|error| error.to_string())?;
+    let applied = result
+        .source_mapping(1)
+        .ok_or("Missing applied source map.")?;
+    for [x, y] in [[22.0_f32, 32.0_f32], [201.0, 35.0], [218.0, 154.0]] {
+        let [u, v] = applied
+            .point(x, y)
+            .ok_or("The map does not cover the landmark.")?;
+        require(
+            (u - x - expected[0]).hypot(v - y - expected[1]) < 0.4,
+            &format!(
+                "Occluded frame used {applied:?} at ({x}, {y}): {:?}",
+                result.frame_review().frames.get(1)
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+/// Prefer the observable background when a fixed foreground biases a nearby link.
+/// # Errors
+/// Returns a source, fusion, or independently measured geometry mismatch.
+#[test]
+fn auto_resolves_a_conflicting_occlusion_link_on_shared_anchor_detail() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let mut state = 29_u32;
+    let mut random = || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let [_, _, low, high] = state.to_le_bytes();
+        f32::from(u16::from_le_bytes([low, high])) / 65_535.0
+    };
+    let blobs: Vec<_> = (0_u16..145)
+        .map(|_| {
+            (
+                [384.0 * random(), 288.0 * random()],
+                [
+                    22.0_f32.mul_add(random(), 3.0),
+                    23.0_f32.mul_add(random(), 3.0),
+                ],
+                0.26_f32.mul_add(random(), -0.13),
+            )
+        })
+        .collect();
+    let render = |number: u16| {
+        let displacement = f32::from(number);
+        let pixels = (0_u16..288)
+            .flat_map(|row| {
+                let blobs = &blobs;
+                (0_u16..384).flat_map(move |column| {
+                    let x = (-3.25_f32).mul_add(displacement, f32::from(column));
+                    let y = 2.2_f32.mul_add(displacement, f32::from(row));
+                    let value = if number > 0
+                        && (119..264).contains(&column)
+                        && (104..178).contains(&row)
+                    {
+                        0.75
+                    } else if (0.0..=383.0).contains(&x) && (0.0..=287.0).contains(&y) {
+                        let tone =
+                            blobs
+                                .iter()
+                                .fold(0.46_f32, |sum, &([cx, cy], [rx, ry], amplitude)| {
+                                    let dx = (x - cx) / rx;
+                                    let dy = (y - cy) / ry;
+                                    amplitude.mul_add((-0.5 * dx.mul_add(dx, dy * dy)).exp(), sum)
+                                });
+                        let wave = 0.17_f32.mul_add(x, 0.11 * y) + (0.023 * x).cos();
+                        0.04_f32.mul_add(wave.cos(), tone).clamp(0.04, 0.96)
+                    } else {
+                        0.0
+                    };
+                    [value; 3]
+                })
+            })
+            .collect();
+        RgbImage::new(384, 288, pixels)
+    };
+    let inputs = create_sources(directory.path(), [&render(0)?, &render(1)?, &render(2)?])?;
+    let settings = JobSettings {
+        alignment: AlignmentMode::Auto,
+        alignment_reference: AlignmentReference::First,
+        max_precision: true,
+        device: DevicePreference::Cpu,
+        ..JobSettings::default()
+    };
+    let result = run(
+        JobConfig::ordered(&inputs, None, settings)?,
+        &Options::default(),
+        |_| {},
+    )
+    .map_err(|error| error.to_string())?;
+    let map = result
+        .source_mapping(2)
+        .ok_or("Missing applied map for the occluded frame.")?;
+    for [x, y] in [
+        [48.0_f32, 48.0_f32],
+        [291.0, 51.0],
+        [51.0, 222.0],
+        [324.0, 236.0],
+    ] {
+        let [u, v] = map
+            .point(x, y)
+            .ok_or("The landmark maps outside finite coordinates.")?;
+        require(
+            (u - x - 6.5).hypot(v - y + 4.4) <= 0.35,
+            &format!("Shared background fits disagree at ({x}, {y}) with map {map:?}."),
+        )?;
+    }
+    require(
+        result.source_count() == 3,
+        "The review omitted an original capture.",
+    )
+}
+
+/// Auto selects an informative anchor while retaining a flat first capture.
+/// # Errors
+/// Returns a bad source, fusion failure or an unsupported anchor selection.
+#[test]
+fn automatic_reference_uses_the_observable_bracket() -> Result<(), String> {
+    use pancake::job::RegistrationStatus;
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let flat = RgbImage::new(96, 72, vec![0.25; 96 * 72 * 3])?;
+    let images = [
+        textured(96, 72, 0)?,
+        textured(96, 72, 2)?,
+        textured(96, 72, 4)?,
+        textured(96, 72, 6)?,
+    ];
+    let [a, b, c, d] = &images;
+    let paths = create_sources(directory.path(), [&flat, a, b, c, d])?;
+    let settings = JobSettings {
+        alignment: AlignmentMode::Auto,
+        alignment_reference: AlignmentReference::Auto,
+        device: DevicePreference::Cpu,
+        ..JobSettings::default()
+    };
+    let result = run(
+        JobConfig::new(&paths, None, settings)?,
+        &Options::default(),
+        |_| {},
+    )
+    .map_err(|error| error.to_string())?;
+    let report = result.frame_review();
+    let anchor = report
+        .frames
+        .iter()
+        .position(|frame| frame.status == RegistrationStatus::Reference)
+        .ok_or("Auto did not mark its reference.")?;
+    require(
+        anchor != 0 && result.source_count() == 5,
+        "Auto used the flat first frame or omitted it.",
+    )?;
+    require(
+        report
+            .frames
+            .first()
+            .is_some_and(|frame| frame.fallback_issue().is_some())
+            && result.source_transform(0) == Some(Affine::IDENTITY),
+        "Auto failed to keep the flat frame at original placement.",
+    )?;
+    let offset = |index: usize| [0.0_f32, 0.0, 2.0, 4.0, 6.0].get(index).copied();
+    for index in 1..report.frames.len() {
+        let expected = offset(index).ok_or("Missing input shift.")?
+            - offset(anchor).ok_or("Missing anchor shift.")?;
+        let [[_, _, tx], [_, _, ty]] = result
+            .source_transform(index)
+            .ok_or("Missing automatic affine transform.")?
+            .matrix();
+        require(
+            (tx - expected).abs() < 0.35 && ty.abs() < 0.35,
+            &format!(
+                "Auto frame {index} applied ({tx}, {ty}), expected ({expected}, 0) against {anchor}."
+            ),
+        )?;
+    }
+    let fixed = JobSettings {
+        alignment_reference: AlignmentReference::First,
+        ..settings
+    };
+    let fixed = run(
+        JobConfig::new(&paths, None, fixed)?,
+        &Options::default(),
+        |_| {},
+    )
+    .map_err(|error| error.to_string())?;
+    require(
+        fixed
+            .frame_review()
+            .frames
+            .first()
+            .is_some_and(|frame| frame.status == RegistrationStatus::Reference),
+        "Auto replaced the explicitly selected first reference.",
+    )
+}
+
+/// Reuse the registered pixels in a slab overlap after the original has been consumed.
+/// # Errors
+/// Returns an input, fusion or replay mismatch.
+#[test]
+fn slab_reuses_the_warp_of_the_shared_frame() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let a = textured(63, 49, 0)?;
+    let b = textured(63, 49, 3)?;
+    let paths = create_sources(directory.path(), [&a, &b, &a])?;
+    let shared = paths.get(1).ok_or("Missing shared original.")?;
+    let settings = JobSettings {
+        alignment: AlignmentMode::Translation,
+        device: DevicePreference::Cpu,
+        max_precision: true,
+        slab_size: 2,
+        slab_overlap: 1,
+        ..JobSettings::default()
+    };
+    let mut removed = None;
+    let result = run(
+        JobConfig::new(&paths, None, settings)?,
+        &Options::default(),
+        |snapshot| {
+            if snapshot.completed == 2 && removed.is_none() {
+                removed = Some(std::fs::remove_file(shared));
+            }
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    removed
+        .ok_or("The first slab did not finish.")?
+        .map_err(|error| error.to_string())?;
+    require(
+        result.source_count() == 3
+            && result
+                .source_transform(1)
+                .is_some_and(|map| map != Affine::IDENTITY),
+        "The shared registered frame did not enter both slabs.",
+    )
+}
+
 /// Exercise real in-memory results, exposure and focus streams, auto and slabs.
 ///
 /// # Errors
@@ -246,6 +648,7 @@ fn previous_reference_reports_a_flat_frame_and_recovers_after_it() -> Result<(),
         method: Method::Parfait,
         alignment: AlignmentMode::Translation,
         alignment_reference: AlignmentReference::Previous,
+        review_policy: pancake::config::ReviewPolicy::AllowWarnings,
         device: DevicePreference::Cpu,
         max_precision: true,
         ..JobSettings::default()
@@ -288,6 +691,131 @@ fn previous_reference_reports_a_flat_frame_and_recovers_after_it() -> Result<(),
         (2.0..=4.0).contains(&dx) && dy.abs() < 1.0,
         "a rejected frame broke the previous-reference trajectory",
     )
+}
+
+/// Choose an observable anchor and retain the captured order when a reference is flat.
+///
+/// # Errors
+/// Returns an unrecognized reference mode, a failed stack, or incorrect applied maps.
+#[test]
+fn automatic_reference_uses_shared_detail_instead_of_a_flat_first_capture() -> Result<(), String> {
+    use pancake::job::RegistrationStatus;
+
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let original = textured(113, 95, 0)?;
+    let shifted = textured(113, 95, 3)?;
+    let flat = RgbImage::new(113, 95, vec![0.5; 113 * 95 * 3])?;
+    let inputs = create_sources(directory.path(), [&flat, &original, &shifted, &original])?;
+    let settings = JobSettings {
+        alignment: AlignmentMode::Translation,
+        alignment_reference: "auto".parse().map_err(str::to_owned)?,
+        device: DevicePreference::Cpu,
+        ..JobSettings::default()
+    };
+    let result = run(
+        JobConfig::ordered(&inputs, None, settings)?,
+        &Options::default(),
+        |_| {},
+    )
+    .map_err(|error| error.to_string())?;
+    let review = result.frame_review();
+    let [flat, original, shifted, last] = review.frames.as_slice() else {
+        return Err("Automatic reference changed capture order or membership.".into());
+    };
+    let delta = |frame: &pancake::job::FrameReview| [frame.transform[0][2], frame.transform[1][2]];
+    let [ox, oy] = delta(original);
+    let [sx, sy] = delta(shifted);
+    let [lx, ly] = delta(last);
+    require(
+        flat.status == RegistrationStatus::Uncertain
+            && [original, shifted, last]
+                .iter()
+                .any(|frame| frame.status == RegistrationStatus::Reference)
+            && (sx - ox - 3.0).abs() < 0.5
+            && (sy - oy).abs() < 0.5
+            && (ox - lx).abs().max((oy - ly).abs()) < 0.5,
+        &format!("Automatic reference lost three-pixel shared geometry: {review:?}"),
+    )
+}
+
+/// Recover a frame whose visible detail matches a neighbor more strongly than the anchor.
+///
+/// # Errors
+/// Returns an invalid stack or incorrect verified relative motion.
+#[test]
+fn automatic_reference_recovers_a_link_the_fixed_anchor_cannot_support() -> Result<(), String> {
+    use pancake::job::RegistrationStatus;
+
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let anchor = changing_texture(0.0, 0.0)?;
+    let bridge = changing_texture(25.0, 3.0)?;
+    let distant = changing_texture(50.0, 6.0)?;
+    let inputs = create_sources(
+        directory.path(),
+        [&anchor, &anchor, &anchor, &bridge, &distant],
+    )?;
+    let check = |alignment_reference| -> Result<pancake::job::FrameReview, String> {
+        let settings = JobSettings {
+            alignment: AlignmentMode::Translation,
+            alignment_reference,
+            check_frames: true,
+            device: DevicePreference::Cpu,
+            ..JobSettings::default()
+        };
+        let result = run(
+            JobConfig::ordered(&inputs, None, settings)?,
+            &Options::default(),
+            |_| {},
+        )
+        .map_err(|error| error.to_string())?;
+        result
+            .frame_review()
+            .frames
+            .pop()
+            .ok_or_else(|| "Missing late capture outcome.".into())
+    };
+    let direct = check(AlignmentReference::Middle)?;
+    let recovered = check(AlignmentReference::Auto)?;
+    let [[_, _, horizontal], [_, _, vertical]] = recovered.transform;
+    require(
+        direct.status == RegistrationStatus::Uncertain
+            && recovered.status == RegistrationStatus::Aligned
+            && recovered.reference == Some(3)
+            && (horizontal - 6.0).abs().max(vertical.abs()) < 0.5,
+        &format!("Expected an alternate reference near six pixels: {direct:?}, {recovered:?}"),
+    )
+}
+
+/// Blend two independent, nonrepeating texture fields under a known translation.
+/// # Errors
+/// Returns invalid fixture sample bounds.
+fn changing_texture(angle: f32, translation: f32) -> Result<RgbImage, String> {
+    let [width, height] = [187_u16, 149];
+    let (mix_b, mix_a) = angle.to_radians().sin_cos();
+    let mut values = Vec::new();
+    for y in (0..height).map(f32::from) {
+        for x in (0..width).map(f32::from) {
+            let x = x - translation;
+            let texture_a = 0.12_f32
+                .mul_add(x, 0.13_f32.mul_add(y, 0.002 * x * y))
+                .sin();
+            let detail_a = 0.16_f32
+                .mul_add(x, (-0.07_f32).mul_add(y, 0.004 * y * y))
+                .sin();
+            let texture_b = 0.05_f32
+                .mul_add(x, (-0.18_f32).mul_add(y, 0.003 * x * x))
+                .sin();
+            let detail_b = 0.08_f32
+                .mul_add(x, 0.19_f32.mul_add(y, 0.003 * y * y))
+                .sin();
+            let texture_a = 0.72_f32.mul_add(detail_a, texture_a);
+            let texture_b = 0.72_f32.mul_add(detail_b, texture_b);
+            let mixed = mix_a.mul_add(texture_a, mix_b * texture_b);
+            let sample = 40.0_f32.mul_add(mixed, 128.0).round() / 255.0;
+            values.extend([sample; 3]);
+        }
+    }
+    RgbImage::new(usize::from(width), usize::from(height), values)
 }
 
 /// A failed warp uses the original pixels when the fusion buffer still fits.

@@ -9,7 +9,7 @@ use pancake::config::{
     AlignmentMode, AlignmentReference, BitDepth, DevicePreference, JobSettings, Method,
 };
 use pancake::job::{SourcePixel, StackReview};
-use pancake::registration::Affine;
+use pancake::registration::Transform;
 use pancake_ui::{Accent, LiveMode, follow_start, thumbnail_band};
 use serde::Deserialize;
 use slint::{Color, Image, ModelRc, SharedString, VecModel};
@@ -48,6 +48,22 @@ pub fn text(window: &ComponentInstance, name: &str, message: &str) -> UiResult {
 /// # Errors
 /// Returns an invalid choice or stack field.
 pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResult<JobSettings> {
+    settings_with_base(
+        window,
+        JobSettings {
+            device,
+            ..JobSettings::default()
+        },
+    )
+}
+
+/// Apply the shared controls over the current project's or imported recipe's settings.
+/// # Errors
+/// Returns an invalid choice or stack field.
+pub(super) fn settings_with_base(
+    window: &ComponentInstance,
+    base: JobSettings,
+) -> UiResult<JobSettings> {
     let contract = contract::load()?;
     let method = contract
         .methods
@@ -63,7 +79,7 @@ pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResul
         .parse()?;
     let recipe = value::<SharedString>(window, "stack-recipe")?;
     let defaults = if recipe.is_empty() {
-        JobSettings::default()
+        base
     } else {
         StackRecipe::read(recipe.as_bytes())?.settings
     };
@@ -73,7 +89,11 @@ pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResul
         alignment_reference: {
             let reference: SharedString = value(window, "alignment-reference")?;
             if reference.trim().is_empty() {
-                AlignmentReference::First
+                if alignment == AlignmentMode::Auto {
+                    AlignmentReference::Auto
+                } else {
+                    AlignmentReference::First
+                }
             } else {
                 reference.trim().parse()?
             }
@@ -81,6 +101,12 @@ pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResul
         alignment_region: {
             let input: SharedString = value(window, "alignment-region")?;
             pancake::config::parse_alignment_region(&input)?
+        },
+        alignment_correction: {
+            let input: SharedString = value(window, "alignment-correction")?;
+            (!input.trim().is_empty())
+                .then(|| input.parse())
+                .transpose()?
         },
         max_precision: value(window, "alignment-precision")?,
         kernel_size: contract.number(
@@ -92,9 +118,15 @@ pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResul
             &value::<SharedString>(window, "pyramid-levels")?,
         )?,
         auto_crop: value(window, "crop-enabled")?,
+        review_policy: if value(window, "require-delivery-review")? {
+            pancake::config::ReviewPolicy::RequireReview
+        } else {
+            pancake::config::ReviewPolicy::AllowWarnings
+        },
         slab_size: 0,
         slab_overlap: 0,
-        device,
+        device: base.device,
+        gpu_id: base.gpu_id,
         ..defaults
     };
     if method == Method::Parfait && value::<bool>(window, "slab-enabled")? {
@@ -153,7 +185,19 @@ pub fn apply_stack_recipe(window: &ComponentInstance, recipe: &StackRecipe) -> U
             format!("{left},{top},{right},{bottom}")
         });
     text(window, "alignment-region", &region)?;
+    text(
+        window,
+        "alignment-correction",
+        &settings
+            .alignment_correction
+            .map_or_else(String::new, |shift| shift.to_string()),
+    )?;
+    window.set_property("alignment-precision", settings.max_precision.into())?;
     window.set_property("crop-enabled", settings.auto_crop.into())?;
+    window.set_property(
+        "require-delivery-review",
+        (settings.review_policy == pancake::config::ReviewPolicy::RequireReview).into(),
+    )?;
     window.set_property("slab-enabled", (settings.slab_size > 0).into())?;
     let slab = if settings.slab_size == 0 {
         pancake::config::options::SLAB_SIZE
@@ -293,6 +337,7 @@ pub fn source_membership(window: &ComponentInstance, included: Vec<bool>) -> UiR
         ModelRc::new(VecModel::from(included)).into(),
     )?;
     window.set_property("review-open", false.into())?;
+    text(window, "alignment-correction", "")?;
     names(window, "review-labels", Vec::new())
 }
 
@@ -315,7 +360,7 @@ pub fn frame_review(
             *label = format!("Unreadable · {error}").into();
             continue;
         }
-        *label = if frame.status == RegistrationStatus::Uncertain {
+        *label = if frame.fallback_issue().is_some() {
             "Alignment uncertain".into()
         } else if frame.size != review.canvas {
             "Different dimensions".into()
@@ -363,6 +408,7 @@ pub fn alignment(
     review: Option<&StackReview>,
     name: impl Fn(usize) -> Option<String>,
 ) -> UiResult {
+    crate::quality_review::publish(window, review, false, &name)?;
     let mut rows = Vec::<Value>::new();
     let mut hint = String::new();
     let mut mixed_sizes = false;
@@ -387,17 +433,14 @@ pub fn alignment(
             continue;
         }
         let title = frame_label(&name, index);
-        let mut message = match (issue, coverage) {
-            (Some(issue), Some(note)) => format!(
-                "{} Used at its original position in the stack. {note}",
-                issue.description()
-            ),
-            (Some(issue), None) => format!(
-                "{} Used at its original position in the stack.",
-                issue.description()
-            ),
-            (None, coverage) => coverage.unwrap_or_default(),
-        };
+        let mut message = coverage.unwrap_or_default();
+        if let Some(issue) = issue {
+            message = format!(
+                "{} {} {message}",
+                issue.description(),
+                frame.status.fallback_placement()
+            );
+        }
         if frame.size != canvas {
             use std::fmt::Write as _;
             let [width, height] = frame.size;
@@ -452,6 +495,7 @@ pub fn alignment(
     text(window, "alignment-warning-label", &label)?;
     text(window, "alignment-warning-hint", &hint)?;
     window.set_property("alignment-crop-limited", crop_limited.into())?;
+    window.set_property("alignment-retry-available", (failures > 0).into())?;
     window.set_property(
         "alignment-warning-rows",
         ModelRc::new(VecModel::from(rows)).into(),
@@ -588,7 +632,7 @@ pub fn inspect_sample(
     window: &ComponentInstance,
     name: &str,
     sample: SourcePixel,
-    transform: Affine,
+    transform: impl Into<Transform>,
 ) -> UiResult<bool> {
     let index = i32::try_from(sample.frame)?;
     let changed = value::<i32>(window, "inspect-frame")? != index;
@@ -599,14 +643,16 @@ pub fn inspect_sample(
             "inspect-source-label",
             &format!("Frame {number} · {name}"),
         )?;
-        let [[a, b, tx], [c, d, ty]] = transform.matrix();
+        let [[xx, xy, tx], [yx, yy, ty], [wx, wy, _]] = transform.into().rows();
         let fields = [
-            ("a", a),
-            ("b", b),
+            ("a", xx),
+            ("b", xy),
             ("tx", tx),
-            ("c", c),
-            ("d", d),
+            ("c", yx),
+            ("d", yy),
             ("ty", ty),
+            ("p", wx),
+            ("q", wy),
         ];
         let transform =
             Struct::from_iter(fields.map(|(name, value)| (name.to_owned(), value.into())));
@@ -762,6 +808,7 @@ pub fn job_status(
         blend_count: String,
         completed: u32,
         frame_warnings: i32,
+        frame_finding: Option<String>,
         total: u32,
         frame: Option<i32>,
         can_pause: bool,
@@ -775,6 +822,7 @@ pub fn job_status(
                 blend_count: String::new(),
                 completed: 0,
                 frame_warnings: 0,
+                frame_finding: None,
                 total: 0,
                 frame: None,
                 can_pause: false,
@@ -816,6 +864,11 @@ pub fn job_status(
     text(window, "stack-details", &details.to_string())?;
     window.set_property("frames-blended", status.completed.into())?;
     window.set_property("frame-warnings", status.frame_warnings.into())?;
+    text(
+        window,
+        "frame-finding",
+        status.frame_finding.as_deref().unwrap_or_default(),
+    )?;
     window.set_property("frames-total", status.total.into())?;
     window.set_property("working-frame", status.frame.unwrap_or(-1_i32).into())?;
     window.set_property("can-pause", status.can_pause.into())?;

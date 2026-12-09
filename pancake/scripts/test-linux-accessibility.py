@@ -3,9 +3,12 @@
 
 from pathlib import Path
 import os
+import struct
 import subprocess
 import sys
 import tempfile
+from time import perf_counter
+import zlib
 
 import gi
 
@@ -14,7 +17,13 @@ from gi.repository import Atspi, GLib
 
 
 def children(node):
-    return (node.get_child_at_index(index) for index in range(node.get_child_count()))
+    try:
+        for index in range(node.get_child_count()):
+            yield node.get_child_at_index(index)
+    except GLib.GError as error:
+        # A closing popup can disappear between the two AT-SPI calls.
+        if error.domain != "atspi_error" or error.message != "The application no longer exists":
+            raise
 
 
 def descendants(node):
@@ -109,7 +118,10 @@ def verify_close_confirmation(desktop, window):
             raise RuntimeError("File should accept accessibility focus")
         desktop.wait(lambda: desktop.focused("file.menu"), "focus on File")
         desktop.key("Return")
-        desktop.entry("window.close", role.PUSH_BUTTON, "Close window")
+        close_tab = desktop.entry("project.close", role.PUSH_BUTTON, "Close project tab")
+        close_window = desktop.entry("window.close", role.PUSH_BUTTON, "Close window")
+        if (close_tab.get_description(), close_window.get_description()) != ("Ctrl+W", "Ctrl+Shift+W"):
+            raise RuntimeError("File should expose the keyboard shortcuts for closing the tab and window")
         desktop.key("Up", "Return")
         desktop.entry("confirmation.dialog", role.PANEL, "Close this workspace?")
         desktop.entry("dialog.cancel", role.PUSH_BUTTON, "Keep working")
@@ -129,6 +141,78 @@ def verify_close_confirmation(desktop, window):
     subprocess.run(["xdotool", "mousemove", "--window", window, "20", "18", "click", "1"], check=True)
     desktop.wait(dismissed, "a click over the toolbar to dismiss the confirmation without opening File")
     desktop.entry("stack.status", role.LABEL, "Stack complete")
+
+    for shortcut, title in (("ctrl+w", "Close this project tab?"),
+                            ("ctrl+shift+w", "Close this workspace?")):
+        desktop.key(shortcut)
+        desktop.entry("confirmation.dialog", role.PANEL, title)
+        desktop.wait(lambda: desktop.focused("dialog.cancel"), "safe focus on Keep working")
+        desktop.key("Escape")
+        desktop.wait(dismissed, "Escape to cancel the keyboard close and restore focus")
+    desktop.entry("stack.status", role.LABEL, "Stack complete")
+
+
+def verify_quality(desktop):
+    role = Atspi.Role
+    opened = desktop.wait(lambda: desktop.control("quality.open"), "quality report")
+    if opened.get_role() != role.PUSH_BUTTON or not opened.get_name().startswith("Stack quality"):
+        raise RuntimeError("The result should expose a named quality report button")
+    if not opened.grab_focus():
+        raise RuntimeError("The quality report should accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("quality.open"), "focus on the quality report")
+    desktop.key("Return")
+    desktop.entry("quality.details", role.PANEL, "Stack quality")
+    frames = desktop.control("quality.show-frames")
+    if frames is not None:
+        if frames.get_role() != role.TOGGLE_BUTTON or not frames.grab_focus():
+            raise RuntimeError("The quality frames tab should expose a keyboard control")
+        desktop.wait(lambda: desktop.focused("quality.show-frames"), "focus on the quality frames tab")
+        desktop.key("space")
+    frame = desktop.wait(lambda: desktop.control("quality.frame.0"), "first quality row")
+    if "Sharpness" not in frame.get_name():
+        raise RuntimeError("Frame quality should expose measured sharpness")
+    close = desktop.entry("quality.close", role.PUSH_BUTTON, "Close")
+    if not close.grab_focus():
+        raise RuntimeError("Close quality report should accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("quality.close"), "focus inside the quality report")
+    desktop.key("Escape")
+    desktop.wait(lambda: not desktop.control("quality.details") and desktop.focused("quality.open"),
+                 "Escape to dismiss the quality report and restore focus")
+
+
+def verify_alignment_warning(desktop):
+    """Find and act on a real failed registration through the Linux accessibility tree."""
+    role = Atspi.Role
+    model = desktop.entry("alignment", role.COMBO_BOX, "Alignment")
+    if not model.grab_focus():
+        raise RuntimeError("Alignment must accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("alignment"), "focus on Alignment")
+    desktop.key("Down")
+    start = desktop.entry("stack.start", role.PUSH_BUTTON, "Start stack")
+    if not start.grab_focus():
+        raise RuntimeError("Start stack must accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("stack.start"), "focus on Start stack")
+    desktop.key("Return")
+    warning = desktop.wait(lambda: desktop.control("alignment.warning"), "completed alignment warning")
+    if warning.get_role() != role.PUSH_BUTTON or "Show alignment details" not in warning.get_name():
+        raise RuntimeError("The compact warning must expose its role and action")
+    begin = perf_counter()
+    if not warning.grab_focus():
+        raise RuntimeError("Alignment warnings must accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("alignment.warning"), "focus on the alignment warning")
+    desktop.key("Return")
+    frame = desktop.wait(lambda: desktop.control("alignment.frame.2"), "details for the flat original")
+    name = frame.get_name()
+    if any(text not in name for text in ("zz-low-detail.png", "Used at its original position", "Too little visible detail")):
+        raise RuntimeError(f"The warning lost its original, placement, or explanation: {name!r}")
+    # The second finding's actions begin below the scroll viewport.
+    desktop.key(*(["Tab"] * 7))
+    desktop.wait(lambda: desktop.focused("alignment.compare.2"), "Tab to the flat original's comparison")
+    desktop.entry("alignment.compare.2", role.PUSH_BUTTON, "Compare applied alignment")
+    desktop.key("Return")
+    desktop.entry("review.close", role.PUSH_BUTTON, "Close alignment preview")
+    elapsed = perf_counter() - begin
+    print(f"AT-SPI identified the failed original and opened its comparison in {elapsed:.2f} seconds.")
 
 
 def verify(pid):
@@ -168,6 +252,16 @@ def verify(pid):
     desktop.key("Return")
     close_preview = desktop.entry("review.close", role.PUSH_BUTTON, "Close alignment preview")
     desktop.entry("review.frame", role.COMBO_BOX, "Frame to compare")
+    horizontal_shift = desktop.entry("review.shift-x", role.ENTRY, "Move frame horizontally in pixels")
+    desktop.entry("review.shift-y", role.ENTRY, "Move frame vertically in pixels")
+    desktop.entry("review.preview-shift", role.PUSH_BUTTON, "Preview shift")
+    if not horizontal_shift.grab_focus():
+        raise RuntimeError("Horizontal shift should accept keyboard focus")
+    desktop.wait(lambda: desktop.focused("review.shift-x"), "focus on horizontal shift")
+    desktop.key("3", "Return")
+    apply_shift = desktop.entry("review.apply-shift", role.PUSH_BUTTON, "Use shift in next stack")
+    desktop.wait(lambda: apply_shift.get_state_set().contains(Atspi.StateType.SENSITIVE),
+                 "the confirmed comparison enables applying the shift")
     if not close_preview.grab_focus():
         raise RuntimeError("Close alignment preview should accept accessibility focus")
     desktop.wait(lambda: desktop.focused("review.close"), "focus on Close alignment preview")
@@ -180,7 +274,11 @@ def verify(pid):
     desktop.wait(lambda: desktop.focused("stack.start"), "focus on Start stack")
     desktop.key("Return")
     desktop.entry("stack.status", role.LABEL, "Stack complete")
+    verify_quality(desktop)
     verify_close_confirmation(desktop, window)
+    verify_alignment_warning(desktop)
+    desktop.key("Escape")
+    desktop.wait(lambda: not desktop.control("review.close"), "Escape to close the warning comparison")
     inspect = desktop.entry("mode.inspect-source", role.TOGGLE_BUTTON, "Inspect source")
     if not inspect.grab_focus():
         raise RuntimeError("Inspect source should accept accessibility focus")
@@ -190,6 +288,16 @@ def verify(pid):
     desktop.entry("inspect.row", role.ENTRY, "Pixel row")
     desktop.entry("inspect.commit", role.PUSH_BUTTON, "Inspect pixel")
     print("AT-SPI roles, names, keyboard navigation, stack completion, and focus restoration passed.")
+
+
+def flat_original(path):
+    """Create a deterministic grayscale original with the sample bracket's dimensions."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    shape = struct.pack(">IIBBBBB", 192, 128, 8, 0, 0, 0, 0)
+    data = zlib.compress((b"\x00" + b"\x79" * 192) * 128)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", shape) + chunk(b"IDAT", data) + chunk(b"IEND", b""))
 
 
 def main():
@@ -206,7 +314,9 @@ def main():
         )
         Atspi.init()
         fixtures = Path(__file__).resolve().parents[2] / "assets" / "quickstart"
-        app = subprocess.Popen([binary, fixtures / "focus-near.png", fixtures / "focus-far.png"],
+        flat = Path(profile) / "zz-low-detail.png"
+        flat_original(flat)
+        app = subprocess.Popen([binary, fixtures / "focus-near.png", fixtures / "focus-far.png", flat],
                                env=os.environ | {"PANCAKE_STATE_DIR": profile,
                                                  "PANCAKE_DEFAULT_DEVICE": "cpu",
                                                  "SLINT_BACKEND": "winit-software",
