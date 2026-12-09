@@ -74,7 +74,9 @@ Stackroom can prepare compact, progressively streamed views for binary PLYs
 with at least 800,000 Gaussians. With the Spark 2.4.0 encoder installed, it
 prepares them in the background at startup, on library refresh, and as new
 assets finish generating. The viewer opens the PLY directly until its cache
-is ready. Stream caches are saved in `viewer-cache/` under the splat store.
+is ready. Stackroom compresses its browser code and serves streamed pages as
+individually cacheable files so revisiting an asset can reuse those pages.
+Stream caches are saved in `viewer-cache/` under the splat store.
 [Spark streaming format and encoder](https://sparkjs.dev/docs/lod-getting-started/)
 
 Build the pinned encoder from a Spark checkout and point Stackroom to it.

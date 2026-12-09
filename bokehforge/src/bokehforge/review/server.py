@@ -2,7 +2,9 @@
 
 import argparse
 from contextlib import suppress
+from dataclasses import dataclass
 from functools import partial
+from gzip import compress
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address
@@ -61,6 +63,41 @@ ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
           "/fonts/SpaceGrotesk-OFL.txt": ("fonts/SpaceGrotesk-OFL.txt", "text/plain; charset=utf-8")}
 ALL_INTERFACES = "0.0.0.0"
 CLIENT_DISCONNECTS = (BrokenPipeError, ConnectionAbortedError, ConnectionResetError)
+
+
+def accepts_gzip(header):
+    qualities = {}
+    for choice in header.split(","):
+        coding, *parameters = choice.lower().split(";")
+        quality = 1.0
+        for parameter in parameters:
+            name, _, value = parameter.partition("=")
+            if name.strip() == "q":
+                try:
+                    quality = float(value)
+                except ValueError:
+                    quality = 0.0
+        qualities[coding.strip()] = quality
+    return qualities.get("gzip", qualities.get("*", 0.0)) > 0
+
+
+def etag_matches(header, etag):
+    tag = etag.removeprefix("W/")
+    return any(value.strip().removeprefix("W/") in {tag, "*"} for value in header.split(","))
+
+
+@dataclass(frozen=True)
+class StaticAsset:
+    mime: str
+    body: bytes
+    gzipped: bytes | None
+    etag: str
+
+    @classmethod
+    def prepare(cls, mime, body):
+        gzipped = compress(body, compresslevel=6, mtime=0) if len(body) >= 1024 else None
+        return cls(mime, body, gzipped if gzipped and len(gzipped) < len(body) else None,
+                   f'W/"{sha256(body).hexdigest()}"')
 
 
 def file_range(header, size):
@@ -508,9 +545,9 @@ class Handler(BaseHTTPRequestHandler):
             self.json(500, {"error": str(exc)})
 
     def get(self, path, query):
-        if path in self.server.assets:
-            mime, body = self.server.assets[path]
-            self.send(200, mime, body)
+        asset = self.server.assets.get(path)
+        if asset is not None:
+            self.send_static(asset)
             return
         app = self.server.app
         if path == "/api/events":
@@ -559,9 +596,23 @@ class Handler(BaseHTTPRequestHandler):
         else:
             raise KeyError("Page not found")
 
+    def send_static(self, asset):
+        gzipped = asset.gzipped is not None and accepts_gzip(self.headers.get("Accept-Encoding", ""))
+        body = asset.gzipped if gzipped else asset.body
+        unchanged = etag_matches(self.headers.get("If-None-Match", ""), asset.etag)
+        self.send_headers(304 if unchanged else 200, asset.mime, 0 if unchanged else len(body),
+                          cache="private, no-cache", etag=asset.etag,
+                          content_encoding="gzip" if gzipped else None,
+                          vary="Accept-Encoding" if asset.gzipped is not None else None)
+        if not unchanged:
+            self.wfile.write(body)
+
     def send_splat_file(self, app, query):
         part = query.get("part", "ply")
         requested_version = query.get("v")
+        segment = query.get("segment")
+        if segment is not None and (part != "stream" or not re.fullmatch(r"\d{1,20}-\d{1,20}", segment)):
+            raise ValueError("Invalid splat stream segment")
         file = app.splats.file(query["id"], part, requested_version)
         filename = f"{query['id']}{file.suffix.lower()}" if query.get("download") == "1" else None
         mime = "model/gltf-binary" if part == "mesh" else "application/octet-stream"
@@ -581,8 +632,19 @@ class Handler(BaseHTTPRequestHandler):
                 cache = "private, max-age=86400, immutable"
             else:
                 cache = "private, max-age=0, must-revalidate"
-            validators = self.headers.get("If-None-Match", "").split(",")
-            if any(value.strip().removeprefix("W/") in {etag, "*"} for value in validators):
+            if segment is not None:
+                # Each immutable page is a complete HTTP representation. Browsers can
+                # reuse it even when they skip caching partial 206 responses.
+                start, end = file_range(f"bytes={segment}", size)
+                etag = f'"{revision}-{start}-{end}"'
+                if etag_matches(self.headers.get("If-None-Match", ""), etag):
+                    self.send_headers(304, mime, 0, cache=cache, etag=etag)
+                else:
+                    count = end - start + 1
+                    self.send_headers(200, mime, count, cache=cache, etag=etag)
+                    self.connection.sendfile(stream, offset=start, count=count)
+                return
+            if etag_matches(self.headers.get("If-None-Match", ""), etag):
                 self.send_headers(304, mime, 0, cache=cache, etag=etag, accept_ranges=True)
                 return
             byte_range = self.headers.get("Range")
@@ -607,8 +669,7 @@ class Handler(BaseHTTPRequestHandler):
         etag = f'"{key}"'
         cache = ("private, max-age=86400, immutable" if query.get("v") == app.image_version
                  else "private, max-age=0, must-revalidate")
-        validators = self.headers.get("If-None-Match", "").split(",")
-        if any(value.strip().removeprefix("W/") in {etag, "*"} for value in validators):
+        if etag_matches(self.headers.get("If-None-Match", ""), etag):
             self.send(304, preview_mime(variant), b"", cache=cache, etag=etag)
             return
         background = self.headers.get("X-BokehForge-Prefetch") == "1"
@@ -667,12 +728,16 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def send_headers(self, status, mime, size, *, filename=None, cache="no-store", etag=None,
-                     content_range=None, accept_ranges=False):
+                     content_range=None, accept_ranges=False, content_encoding=None, vary=None):
         self.send_response(status)
         if status != 304:
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(size))
+            if content_encoding is not None:
+                self.send_header("Content-Encoding", content_encoding)
         self.send_header("Cache-Control", cache)
+        if vary is not None:
+            self.send_header("Vary", vary)
         if self.close_connection:
             self.send_header("Connection", "close")
         if etag is not None:
@@ -706,22 +771,29 @@ class ReviewServer(ThreadingHTTPServer):
     def __init__(self, address):
         # Serve one asset snapshot for the lifetime of the Python process, even
         # if the checkout is updated while this version is running.
-        self.assets = read_assets()
-        self._reload_source = None
+        self._reload_source = read_assets()
+        self.assets = {url: StaticAsset.prepare(*source) for url, source in self._reload_source.items()}
         self.reload_revision = None
         self.hostname = gethostname().lower()
         self.review_hosts = {self.hostname, address[0].lower()} - {ALL_INTERFACES}
         super().__init__(address, Handler)
 
     def refresh_assets(self):
-        assets = read_assets() if self._reload_source is not None else self.assets
-        if assets == self._reload_source:
+        assets = read_assets()
+        if self.reload_revision is not None and assets == self._reload_source:
             return
         revision = token_hex(8)
         marker = f'<meta name="stackroom-reload" content="{revision}">'.encode()
-        self.assets = {url: (mime, body.replace(b"</head>", marker + b"\n</head>", 1)
-                             if mime.startswith("text/html") else body)
-                       for url, (mime, body) in assets.items()}
+        prepared = {}
+        for url, source in assets.items():
+            mime, body = source
+            if mime.startswith("text/html"):
+                body = body.replace(b"</head>", marker + b"\n</head>", 1)
+            elif source == self._reload_source.get(url):
+                prepared[url] = self.assets[url]
+                continue
+            prepared[url] = StaticAsset.prepare(mime, body)
+        self.assets = prepared
         self._reload_source = assets
         self.reload_revision = revision
         if hasattr(self, "app"):

@@ -1,6 +1,7 @@
 from argparse import Namespace
 from collections import deque
 import csv
+from gzip import decompress
 from hashlib import sha256
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -947,6 +948,8 @@ def test_running_review_keeps_one_version_of_static_assets(tmp_path, monkeypatch
         asset.parent.mkdir(parents=True, exist_ok=True)
         asset.write_text("old " + filename)
     monkeypatch.setattr(review_server, "STATIC", tmp_path)
+    payload = b"const savedAsset = 'saved Gaussian PLY';\n" * 100
+    (tmp_path / "app.js").write_bytes(payload)
 
     with ReviewServer(("127.0.0.1", 0)) as server:
         (tmp_path / "app.js").write_text("new app")
@@ -954,10 +957,23 @@ def test_running_review_keeps_one_version_of_static_assets(tmp_path, monkeypatch
         worker.start()
         client = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
         try:
-            client.request("GET", "/app.js")
+            client.request("GET", "/app.js", headers={"Accept-Encoding": "gzip, deflate"})
             response = client.getresponse()
             assert response.status == 200
-            assert response.read() == b"old app.js"
+            assert response.getheader("Content-Encoding") == "gzip"
+            assert response.getheader("Vary") == "Accept-Encoding"
+            assert decompress(response.read()) == payload
+            etag = response.getheader("ETag")
+            client.request("GET", "/app.js", headers={"If-None-Match": etag})
+            response = client.getresponse()
+            assert response.status == 304
+            assert response.getheader("Vary") == "Accept-Encoding"
+            assert response.read() == b""
+            client.request("GET", "/app.js", headers={"Accept-Encoding": "gzip;q=0, *;q=1"})
+            response = client.getresponse()
+            assert response.status == 200
+            assert response.getheader("Content-Encoding") is None
+            assert response.read() == payload
         finally:
             client.close()
             server.shutdown()

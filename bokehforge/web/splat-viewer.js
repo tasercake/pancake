@@ -28,7 +28,15 @@ async function requestFile(id, part, version, signal) {
 
 async function openPaged(asset, signal) {
   if (signal.aborted) return null;
-  const paged = new PagedSplats({ rootUrl: fileURL(asset.id, "stream", asset.stream.version), fileType: SplatFileType.RAD });
+  const url = fileURL(asset.id, "stream", asset.stream.version);
+  const fetchSource = {
+    async fetchRange(signal, offset, bytes) {
+      const response = await fetch(`${url}&segment=${offset}-${offset + bytes - 1}`, { signal });
+      if (!response.ok) throw new Error("Could not open a splat stream page.");
+      return new Uint8Array(await response.arrayBuffer());
+    },
+  };
+  const paged = new PagedSplats({ fetchSource, fileType: SplatFileType.RAD });
   const abort = () => paged.dispose();
   signal.addEventListener("abort", abort, { once: true });
   try {

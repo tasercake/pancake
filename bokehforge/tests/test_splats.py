@@ -99,10 +99,19 @@ def test_stream_ranges_reuse_a_prepared_asset_and_reject_a_stale_revision(tmp_pa
             assert request(url, **{"If-None-Match": headers["ETag"]})[0] == 304
             assert request(url, Range="bytes=-2")[2] == b"89"
             assert request(url, Range="bytes=14-")[0] == 416
+            page = url + "&segment=4-7"
+            status, headers, body = request(page)
+            assert (status, body) == (200, b"0123")
+            assert "Content-Range" not in headers
+            assert "immutable" in headers["Cache-Control"]
+            assert request(page, **{"If-None-Match": headers["ETag"]})[0] == 304
+            assert request(url + "&segment=8-11", **{"If-None-Match": headers["ETag"]})[2] == b"4567"
+            assert request(url + "&segment=999-1000")[0] == 400
             assert request(f"/api/splats/file?id={asset.id}&download=1")[2] == original
             source.write_bytes(original + b"updated")
             assert app.detail(asset.id)["stream"] is None
             assert request(url)[0] == 404
+            assert request(page)[0] == 404
         finally:
             server.shutdown()
             worker.join()
