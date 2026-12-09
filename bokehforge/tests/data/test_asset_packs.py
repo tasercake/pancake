@@ -114,6 +114,22 @@ def test_support_draws_have_disjoint_modes_and_stable_mounted_subjects(tmp_path)
     assert legacy.select("insects", 10) == {}
 
 
+def test_render_substitute_preserves_the_catalog_draw(tmp_path):
+    incomplete = _asset("incomplete", "mesh", "mounted-insect")
+    complete = _asset("complete", "mesh", "mounted-insect")
+    original = _pack(tmp_path / "original", [incomplete, complete])
+    refined = _pack(tmp_path / "refined", [{**incomplete, "render_substitute": "complete"}, complete])
+    for seed in range(20):
+        source = original.select("insects", seed)["ingredients"]["mounted-insect"]
+        selection = refined.select("insects", seed)
+        assert selection["ingredients"]["mounted-insect"] == "complete"
+        if source == "incomplete":
+            assert selection["substitutions"]["mounted-insect"] == {"source": "incomplete", "rendered": "complete"}
+            assert "incomplete" not in selection["assets"]
+        else:
+            assert "substitutions" not in selection
+
+
 def test_hdris_follow_the_habitat_and_close_surfaces_keep_native_detail(tmp_path):
     insect = _asset("insect", "mesh", "mounted-insect")
     board = _asset("board", "surface", "studio-surface")
@@ -147,7 +163,8 @@ def test_shipped_pack_ingredients_are_reachable_by_seed():
         if scenario in _asset_packs.SCENE_ROLES:
             selected = packs.select(scenario, seed, 320)
             for role, name in selected.get("ingredients", {}).items():
-                reached[role].add(name)
+                substitution = selected.get("substitutions", {}).get(role)
+                reached[role].add(substitution["source"] if substitution else name)
     missing = {role: sorted(set(names) - reached[role]) for role, names in packs.roles.items() if set(names) - reached[role]}
     assert not missing
 

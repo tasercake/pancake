@@ -14,17 +14,19 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from ._files import digest, safe_path
+from ._synth_models import PHOTO_CAPTURE_REVISION, extreme_subject
 from .download import acquire, save_json
 
 DIRECTORY = Path(__file__).with_name("asset_packs")
 VERSION = 1
-NATURE_CAPTURE_REVISION = 1
-ARTHROPOD_CAPTURE_REVISION = 3
+NATURE_CAPTURE_REVISION = 2
+ARTHROPOD_CAPTURE_REVISION = 4
 SCENE_ROLES = {
     "field-macro": (("field-plant",), ("meadow-ground",)),
     "fungi": (("woodland-ground",), ("fungus-hero", "fungus-form")),
     "insects": (("mounted-insect",),),
     "extreme-macro": (),
+    "feathers": (("feather-scan",),),
 }
 SUPPORT_ROLES = {
     "fungi": (("macro-bark-support", 88), ("woodland-bark", 12)),
@@ -48,7 +50,7 @@ class AssetPacks:
 
     def select(self, scenario, seed, width=3840):
         """Draw one ingredient from each available role group."""
-        ingredients = {}
+        ingredients, substitutions = {}, {}
         for options in SCENE_ROLES.get(scenario, ()):
             choices = self.roles.get(options[0], ())
             if len(options) > 1:
@@ -57,7 +59,10 @@ class AssetPacks:
                 rng = Random(f"BokehForge asset packs {VERSION} {scenario} {options[0]} {seed}")
                 name = rng.choice(choices)
                 role = next(role for role in options if role in self.records[name]["roles"])
-                ingredients[role] = name
+                replacement = self.records[name].get("render_substitute", name)
+                ingredients[role] = replacement
+                if replacement != name:
+                    substitutions[role] = {"source": name, "rendered": replacement}
         supports = SUPPORT_ROLES.get(scenario, ())
         if scenario == "insects" and "mounted-insect" not in ingredients:
             supports = ()
@@ -75,6 +80,11 @@ class AssetPacks:
             if petals:
                 rng = Random(f"BokehForge petal atlas {VERSION} {seed}")
                 ingredients["insect-flower-petals"] = rng.choice(petals)
+        if scenario == "extreme-macro" and extreme_subject(seed) == "wing-scales":
+            cuticles = self.roles.get("wing-cuticle", ())
+            if cuticles:
+                rng = Random(f"BokehForge measured wing cuticle {VERSION} {seed}")
+                ingredients["wing-cuticle"] = rng.choice(cuticles)
         habitat = {
             "field-macro": "meadow",
             "fungi": "woodland",
@@ -92,7 +102,10 @@ class AssetPacks:
         records = {name: _variant(self.records[name], width, role)
                    for role, name in sorted(ingredients.items(), key=lambda item: (item[0] in NEAR_SURFACES, item[0]))}
         selection = {"version": VERSION, "ingredients": ingredients, "assets": records}
+        if substitutions:
+            selection["substitutions"] = substitutions
         selection["capture_revision"] = (ARTHROPOD_CAPTURE_REVISION if scenario in {"insects", "extreme-macro"}
+                                         else PHOTO_CAPTURE_REVISION if scenario == "feathers"
                                          else NATURE_CAPTURE_REVISION)
         if any(record.get("preparation") for record in records.values()):
             from ._asset_refinement import REFINEMENT_REVISION
@@ -205,6 +218,12 @@ def load_packs(directory=DIRECTORY):
             records[name] = record
             for role in record["roles"]:
                 roles.setdefault(role, []).append(name)
+    for name, record in records.items():
+        if substitute := record.get("render_substitute"):
+            target = records.get(substitute, {})
+            if (target.get("kind") != record["kind"] or target.get("render_substitute")
+                    or not set(record["roles"]).issubset(target.get("roles", ()))):
+                raise ValueError(f"Invalid render substitute for {name}: {substitute}")
     return AssetPacks(records, {role: tuple(sorted(names)) for role, names in roles.items()})
 
 

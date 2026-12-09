@@ -81,11 +81,11 @@ The [Synth portfolio comparison](../../research/experiments/synth-portfolio/READ
 
 The default resolution is **3840 × 2160**. Use `--width` and `--height` to change it. `--samples` controls the Cycles focal-frame sample ceiling. The default Cycles device selects an available GPU or falls back to CPU. `--device cpu` uses CPU and `--device gpu` requires a Cycles GPU.
 
-Macro captures use at least 1× optical magnification at the framing target. The seed chooses a view and magnification around a feature such as a flower's reproductive structures, a fungus's fertile face, or an insect's eye. The receipt records the magnification, physical focal length, nominal f-number, and width of the object field.
+The seed chooses a view and magnification around a feature such as a flower's reproductive structures, a fungus's fertile face, or an insect's eye. Context views can use lower magnification to show the complete subject or its surroundings. The receipt records the magnification, physical focal length, nominal f-number, and width of the object field.
 
 The sweep spans the subject geometry inside the camera framing, with a margin for defocus and rail motion in macro scenes. Fixed-camera profiles sample in diopters. Macro rails sample in axial distance with the lens held fixed. The rail can introduce a small seeded cross-axis displacement, recorded in the capture metadata. The sampling tolerance uses detector pitch and an aperture-dependent optical resolution scale. Dense subjects may require dozens of exposures or more. `--max-frames` explicitly sparsifies the same bracket and records both the planned and rendered counts. [Cycles camera implementation](https://github.com/blender/blender/blob/main/intern/cycles/kernel/camera/camera.h)
 
-Each focal frame is a half-float linear RGB EXR. The full-float Cycles reference is a direct central-view render with depth of field disabled. The declared subject determines the sweep coverage, while the reference also includes the surrounding scene at that view.
+Each focal frame is a half-float linear RGB EXR. The full-float Cycles reference is a direct central-view render with geometric defocus disabled. Both use the same pixel filter, which accounts for the sensor footprint and approximates the in-focus diffraction core at the working aperture. The declared subject determines the sweep coverage, while the reference also includes the surrounding scene at that view.
 
 The float32 `depth.npy` sidecar records first-hit camera-axis depth in metres and uses infinity where rays miss. It aligns with the reference. The camera and focus metadata are in the Synth dataset manifest and Stackroom catalog. Cycles uses geometric optics with approximate tissue and thin-film materials.
 
@@ -97,6 +97,8 @@ The float32 `depth.npy` sidecar records first-hit camera-axis depth in metres an
 - The fruit-fly geometry is from the NeuroMechFly project under Apache-2.0. The generator applies the upstream body-part transforms and adds optical surfaces. [NeuroMechFly meshes and license](https://github.com/NeLy-EPFL/NeuroMechFly/tree/6fdc6212bcf5b71fcd47bca119876c92092c2cd6)
 - The host log uses ambientCG Bark 015 under CC0. [Measured bark material](https://ambientcg.com/a/Bark015), [ambientCG license](https://docs.ambientcg.com/license/)
 - The authored wing scales and fly facets draw on measured geometry and optics. [Wing-scale structure and spectra](https://doi.org/10.5061/dryad.bnzs7h4js), [Nano-CT of butterfly scales](https://doi.org/10.1038/s41467-025-62010-7), [Fly facet optics](https://doi.org/10.1007/s00359-003-0390-6)
+- Butterfly scales use a deterministically prepared cuticle relief atlas and color derived from reflectance spectra from the CC BY 4.0 nano-CT dataset. [Butterfly scale tomography and spectra](https://doi.org/10.5281/zenodo.12703866)
+- Feather vanes use color from scanned US Fish and Wildlife Service specimens. The king oyster mushroom uses geometry and its native color atlas from Artec 3D's OBJ archive under CC BY 3.0. [Feather Atlas methodology](https://www.fws.gov/lab/featheratlas/about-method.html), [Artec king oyster scan](https://www.artec3d.com/3d-models/mushroom-pleurotus-eryngii)
 
 ## Read data from Python
 

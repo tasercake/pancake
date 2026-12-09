@@ -428,32 +428,50 @@
     },
     {
       "id": "oyster-fan",
-      "title": "Lateral oyster fan with decurrent lamellae",
-      "kind": "recipe",
+      "title": "Scanned king oyster mushroom with native cuticle atlas",
+      "kind": "mesh",
       "roles": [
         "fungus-form"
       ],
-      "source": "https://www.mushroomexpert.com/pleurotus_ostreatus.html",
-      "license": "GPL-3.0-or-later",
-      "credit": "BokehForge contributors",
-      "lineage": "bokehforge:oyster:oyster-fan",
-      "recipe": {
-        "form": "oyster",
-        "spread_m": 0.045,
-        "height_m": 0.016,
-        "color": [
-          0.58,
-          0.48,
-          0.33
-        ]
-      },
+      "source": "https://www.artec3d.com/3d-models/mushroom-pleurotus-eryngii",
+      "license": "CC-BY-3.0",
+      "credit": "Artec 3D",
+      "lineage": "artec3d:mushroom-pleurotus-eryngii",
+      "format": "obj",
+      "units_m": 0.001,
+      "rotation_deg": [
+        -136.637,
+        8.613,
+        -21.449
+      ],
       "view": [
-        -0.15,
+        -0.38,
         -1,
-        0.18
+        0.48
       ],
       "aim_fraction": 0.56,
-      "attachment": "shelf"
+      "full_specimen_view": true,
+      "key_gain": 0.59,
+      "files": {
+        "asset": {
+          "path": "mushroom-pleurotus-eryngii-obj.zip",
+          "size": 22281190,
+          "sha256": "cef52a840222030a7c37edf5091ad242c82c4f92a503f2bc5c664422b6cf921b",
+          "url": "https://prod-cdn.artec3d.com/content-hub-3dmodels/mushroom-pleurotus-eryngii-obj.zip?VersionId=CsZnJGp3rxWOoPVdnhNYomQBG1_elPC8"
+        }
+      },
+      "preparation": {
+        "archive_members": {
+          "asset": {
+            "path": "Yeringy mushrooms.obj",
+            "size": 42730901
+          },
+          "color": {
+            "path": "Yeringy mushrooms_0.png",
+            "size": 11708296
+          }
+        }
+      }
     },
     {
       "id": "parasol-with-annulus",

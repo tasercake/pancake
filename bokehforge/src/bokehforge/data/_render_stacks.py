@@ -13,7 +13,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mathutils import Vector
 
-from _focus_sweep import focus_sweep
+from _focus_sweep import focus_sweep, sensor_filter
 from _nature_scene import compose_nature
 from _photo_scene import Assets, compose
 from _synth_models import NATURE_TYPES
@@ -140,6 +140,9 @@ def render(scene, scene_id, spec, style, assets, request, device, output):
 
     camera_data = camera.data
     aperture = float(camera_data.dof.aperture_fstop)
+    filter_type, filter_width, airy_fwhm = sensor_filter(width, camera_data.sensor_width, aperture)
+    scene.cycles.pixel_filter_type = filter_type
+    scene.cycles.filter_width = filter_width
     travel_at = capture.get("travel_at_m")
     sweep = focus_sweep(*capture["target_depth_m"], width=width, lens_mm=camera_data.lens,
                         sensor_mm=camera_data.sensor_width, aperture=aperture,
@@ -195,12 +198,14 @@ def render(scene, scene_id, spec, style, assets, request, device, output):
 
     done = perf_counter()
     capture.update(
-        spec, reference_model="central projection with the pupil disabled",
+        spec, reference_model="central projection with geometric defocus disabled",
         focus_range_m=[sweep.planes_m[0], sweep.planes_m[-1]], frame_count=count,
         focus_planes_m=sweep.planes_m,
         complete_sweep_frames=sweep.required_frames, sparse_sweep=count < sweep.required_frames,
         depth_pass="axial camera-space first-hit Z in metres", reference_dof=False, aperture_f_number=aperture,
         aperture_ratio=camera_data.dof.aperture_ratio, width_px=width, height_px=height,
+        sensor_filter=filter_type, sensor_filter_width_px=float(scene.cycles.filter_width),
+        diffraction_fwhm_px=airy_fwhm,
         sensor_width_mm=camera_data.sensor_width, focal_length_mm=camera_data.lens,
         renderer=device, renderer_version=bpy.app.version_string, renderer_build=bpy.app.build_hash.decode(),
         setup_seconds=round(render_started - started, 3), render_seconds=round(done - render_started, 3),

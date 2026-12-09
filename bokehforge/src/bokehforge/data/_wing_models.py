@@ -29,7 +29,7 @@ def _range(graph, value, start, stop, low, high, label):
     return node.outputs["Result"]
 
 
-def _cuticle(name, *, ridge=False, iridescent=False):
+def _cuticle(name, *, ridge=False, iridescent=False, measured=None):
     material = finish(name, (.12, .05, .014), .37, ior=1.546)
     graph = material.node_tree
     shader = graph.nodes.get("Principled BSDF")
@@ -82,6 +82,29 @@ def _cuticle(name, *, ridge=False, iridescent=False):
     bump.inputs["Strength"].default_value = .43
     graph.links.new(detail, bump.inputs["Height"])
     graph.links.new(bump.outputs["Normal"], shader.inputs["Normal"])
+    window = None
+    if measured:
+        metric_uv = graph.nodes.new("ShaderNodeVectorMath")
+        metric_uv.operation = "MULTIPLY"
+        x, y = measured["cuticle_tile_m"]
+        metric_uv.inputs[1].default_value = (1/x, 1/y, 0)
+        graph.links.new(coordinates.outputs["Object"], metric_uv.inputs[0])
+        texture = graph.nodes.new("ShaderNodeTexImage")
+        texture.label = "Measured height and open cuticle windows"
+        key = "structural_cuticle" if iridescent else "pigmented_cuticle"
+        texture.image = bpy.data.images.load(measured[key], check_existing=True)
+        texture.image.colorspace_settings.name = "Non-Color"
+        graph.links.new(metric_uv.outputs["Vector"], texture.inputs["Vector"])
+        channels = graph.nodes.new("ShaderNodeSeparateColor")
+        graph.links.new(texture.outputs["Color"], channels.inputs["Color"])
+        window = channels.outputs["Green"]
+        # The silhouette and raised ridge crests already have geometry. Use
+        # the measured envelope locally to vary the fine surface normals.
+        bump.inputs["Distance"].default_value = measured["cuticle_relief_m"]
+        bump.inputs["Strength"].default_value = .18 if ridge else .27
+        graph.links.new(channels.outputs["Red"], bump.inputs["Height"])
+        roughness = _range(graph, window, 0, 1, .34 if ridge else .42, .17, "Cuticle window roughness")
+        graph.links.new(roughness, shader.inputs["Roughness"])
 
     if iridescent:
         # The film modifies the direction-dependent dielectric lobe. The
@@ -101,11 +124,15 @@ def _cuticle(name, *, ridge=False, iridescent=False):
         # The upper ridge stack adds a short-wavelength reflection lobe to
         # the lower thin film. Use a blue-biased RGB approximation.
         lobe = graph.nodes.new("ShaderNodeBsdfGlossy")
-        lobe.inputs["Color"].default_value = (.09, .36, .88, 1)
+        rgb = measured["cuticle_structural_rgb"] if measured else (.09, .36, .88)
+        lobe.inputs["Color"].default_value = (*rgb, 1)
         lobe.inputs["Roughness"].default_value = .17
         graph.links.new(bump.outputs["Normal"], lobe.inputs["Normal"])
         layer = graph.nodes.new("ShaderNodeMixShader")
         layer.inputs[0].default_value = .14 if ridge else .063
+        if window is not None:
+            reflectance = _range(graph, window, 0, 1, .035, .19, "Reflection through the upper lamina")
+            graph.links.new(reflectance, layer.inputs[0])
         graph.links.new(output, layer.inputs[1])
         graph.links.new(lobe.outputs[0], layer.inputs[2])
         output = layer.outputs[0]
@@ -274,14 +301,14 @@ def _pigments(rng, phase):
     return pigment
 
 
-def wing_scales(scene, width, height, rng):
+def wing_scales(scene, width, height, rng, tomography=None):
     objects, point, vein, cuticle = _membrane(scene, width, height, rng)
     phase = rng.uniform(0, tau)
     pigment = _pigments(rng, phase)
-    ordinary = (_cuticle("Pigmented chitin lamina"),
-                _cuticle("Pigment on longitudinal chitin ridges", ridge=True))
-    structural = (_cuticle("Absorbing chitin with a thin lower lamina", iridescent=True),
-                  _cuticle("Structural blue wing ridges", ridge=True, iridescent=True))
+    ordinary = (_cuticle("Pigmented chitin lamina", measured=tomography),
+                _cuticle("Pigment on longitudinal chitin ridges", ridge=True, measured=tomography))
+    structural = (_cuticle("Absorbing chitin with a thin lower lamina", iridescent=True, measured=tomography),
+                  _cuticle("Structural blue wing ridges", ridge=True, iridescent=True, measured=tomography))
     ground = [_scale(rng, *ordinary, ground=True) for _ in range(5)]
     cover = [_scale(rng, *ordinary) for _ in range(8)]
     elongated = [_scale(rng, *ordinary, long=True) for _ in range(8)]

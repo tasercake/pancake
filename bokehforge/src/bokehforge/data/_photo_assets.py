@@ -232,10 +232,13 @@ def prepare_assets(cache, scenes, width, out):
     styles = {scene: _select(spec, catalogs) for scene, spec in photo_specs.items()}
     measured, packed = {}, {}
     for scene, spec in scenes.items():
+        selection = spec.get("asset_pack")
+        if scene in photo_specs and selection:
+            styles[scene]["ingredients"] = selection["ingredients"]
+            packed.update(selection["assets"])
         if spec["scenario"] in NATURE_TYPES:
             names = specimen_names(spec["scenario"], spec["seed"])
             styles[scene] = {"specimens": names}
-            selection = spec.get("asset_pack")
             if selection is None:
                 selection = load_packs().select(spec["scenario"], spec["seed"], width)
             if selection:

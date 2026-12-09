@@ -1,13 +1,14 @@
 """Sample a physical subject bracket at fixed optics."""
 
 from dataclasses import dataclass
-from math import ceil
+from math import ceil, hypot, sqrt
 
 import numpy as np
 
 
 MIN_SWEEP_FRAMES = 2
 BLUE_WAVELENGTH_M = 460e-9
+GREEN_WAVELENGTH_MM = .000550
 
 
 @dataclass(frozen=True)
@@ -15,6 +16,18 @@ class FocusSweep:
     planes_m: tuple[float, ...]
     offsets_m: tuple[float, ...]
     required_frames: int
+
+
+def sensor_filter(width, sensor_mm, working_aperture):
+    """Approximate the in-focus diffraction core and the sensor footprint."""
+    pitch_mm = sensor_mm / width
+    airy_fwhm_px = 1.028 * GREEN_WAVELENGTH_MM * working_aperture / pitch_mm
+    if airy_fwhm_px <= .25:
+        return "BOX", 1., airy_fwhm_px
+    # Match the Airy core to a Gaussian and add the variance of a unit-width
+    # pixel box. Cycles' Gaussian filter width is four standard deviations.
+    sigma_px = hypot(airy_fwhm_px / 2.35482, 1 / sqrt(12))
+    return "GAUSSIAN", 4 * sigma_px, airy_fwhm_px
 
 
 def _spacing(near, far, interval, limit):

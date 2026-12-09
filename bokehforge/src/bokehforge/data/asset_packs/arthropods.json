@@ -886,6 +886,8 @@
     {
       "id": "disc3d-4937",
       "title": "Latrodectus geometricus",
+      "render_substitute": "objaverse-fishing-spider",
+      "source_note": "The source mesh has missing distal leg geometry. Preserve its catalog position and render a complete spider specimen.",
       "kind": "mesh",
       "roles": [
         "mounted-insect"

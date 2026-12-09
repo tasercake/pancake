@@ -391,12 +391,17 @@ def packed_flora(scene, record, rng, *, bark=None, ground=None):
     recipe = record.get("recipe") or {}
     fungus_form = recipe.get("form")
     shelf = record.get("attachment", recipe.get("attachment")) == "shelf"
+    full_specimen = record.get("full_specimen_view", False)
     if bark is None:
         habitat = "meadow"
         camera_view = (-.30, -.89, .67)
         view = record.get("view", recipe.get("view", camera_view))
         if view[2] >= 0:
             stage(scene, "Soil supporting the plant", lower.z + .00006, max(.022, .72*max(span.x, span.y)), ground)
+    elif full_specimen:
+        habitat = "woodland"
+        view = record.get("view", (-.38, -1, .48))
+        stage(scene, "Ground beneath the complete fruiting body", lower.z + .035*span.z, .8, ground or bark)
     else:
         habitat = "woodland"
         contact = wooded(scene, rng, bark)
@@ -427,7 +432,7 @@ def packed_flora(scene, record, rng, *, bark=None, ground=None):
     if shelf:
         aim.y = lower.y + .30 * span.y
     fertile = [obj for obj in objects if obj.name.startswith(("Pore mouths", "Oyster lamellae", "Lamellae"))]
-    context_view = record.get("context_view", False)
+    context_view = full_specimen or record.get("context_view", False)
     underside = not context_view and bark is not None and (fungus_form in {"shelf", "oyster"} or
                                       fungus_form == "gilled" and rng.random() < .55)
     if underside and fertile:
@@ -446,7 +451,7 @@ def packed_flora(scene, record, rng, *, bark=None, ground=None):
     field = crop * max(span.x, span.y, .89*span.z)
     sensor = 36 if field > .026 else 23.5
     native_fungus = bark is not None and record['kind'] == 'mesh'
-    if native_fungus and not shelf:
+    if native_fungus and not shelf and not full_specimen:
         aim.z = max(aim.z, lower.z + .77*span.z)
     if record['id'] == 'poly-fern-02':
         aim.z = lower.z + .79*span.z
@@ -457,7 +462,9 @@ def packed_flora(scene, record, rng, *, bark=None, ground=None):
         # Keep the outer silhouette and its attachment in the composition.
         # The exact all-in-focus target still uses the same optical view.
         sensor = 36
-        m = max(1., min(1.62, sensor/(1000*field*1.27)))
+        m = min(1.62, sensor/(1000*field*1.27))
+        if not full_specimen:
+            m = max(1., m)
     return Subject(label, objects, tuple(aim), tuple(view), m, sensor, habitat,
                    key_lift=-.21 if shelf else .61, focus_min_z=focus_min_z,
                    resolve_feature=not context_view,
@@ -532,9 +539,9 @@ def fly_head(scene, assets, rng, support=None):
                    (.00033,-.00019,.000065), (.68,-1,.20), rng.uniform(4.15,4.95), 6.4, "studio", key_gain=.68)
 
 
-def wing_subject(scene, rng, support=None):
+def wing_subject(scene, rng, support=None, cuticle=None):
     magnification = rng.uniform(5.1, 6.4)
-    objects, target, normal = wing_scales(scene, .0046, .0037, rng)
+    objects, target, normal = wing_scales(scene, .0046, .0037, rng, cuticle)
     stage(scene, "Support beneath the mounted wing", -.0011, .04, support)
     return Subject("overlapping butterfly wing scales along a vein", objects, target,
                    (rng.uniform(.23,.47), rng.uniform(-.47,-.24), 1), magnification, 13.2, "studio",
@@ -685,7 +692,7 @@ def compose_nature(scene, assets, style, spec):
     elif scenario == "fungi":
         record = selected("fungus-form") or selected("fungus-hero")
         bark = bark or assets.paths["bark"]
-        subject = (packed_flora(scene, record, rng, bark=bark) if record else fungi(scene, rng, bark))
+        subject = (packed_flora(scene, record, rng, bark=bark, ground=ground) if record else fungi(scene, rng, bark))
     elif scenario == "insects":
         record = selected("mounted-insect")
         if record:
@@ -695,8 +702,8 @@ def compose_nature(scene, assets, style, spec):
             subject = mounted_insect(scene, assets.paths[name], name, rng, board)
     else:
         subject = (fly_head(scene, assets, rng, board) if extreme_subject(seed) == "fly-head"
-                   else wing_subject(scene, rng, board))
-    if subject.habitat in {"meadow", "woodland"}:
+                   else wing_subject(scene, rng, board, selected("wing-cuticle")))
+    if subject.habitat in {"meadow", "woodland"} and subject.magnification >= 1:
         backdrop(scene, subject.habitat, Random(f"BokehForge background {seed}"), ground,
                  low_view=subject.direction[2] < 0 or subject.feature is not None)
 

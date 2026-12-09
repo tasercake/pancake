@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from bokehforge.data._focus_sweep import BLUE_WAVELENGTH_M, focus_sweep
+from bokehforge.data._focus_sweep import BLUE_WAVELENGTH_M, focus_sweep, sensor_filter
 
 
 def test_fixed_camera_covers_the_subject_in_diopters():
@@ -47,3 +47,14 @@ def test_sparse_rail_sweep_preserves_endpoints():
 def test_flat_subject_uses_two_distinct_float32_focus_positions():
     sweep = focus_sweep(.2, .2, width=3840, lens_mm=90, sensor_mm=36, aperture=8)
     assert len(np.unique(np.asarray(sweep.planes_m, dtype=np.float32))) == 2
+
+
+def test_sensor_filter_accounts_for_sampling_pitch_and_effective_aperture():
+    kind, width, fwhm = sensor_filter(960, 36, 8)
+    assert (kind, width) == ("BOX", 1.)
+    assert fwhm < .25
+    kind, width, fwhm = sensor_filter(1200, 13.2, 40)
+    finer_kind, finer_width, finer_fwhm = sensor_filter(2400, 13.2, 40)
+    assert kind == finer_kind == "GAUSSIAN"
+    assert finer_fwhm == pytest.approx(2*fwhm)
+    assert finer_width > width > 1

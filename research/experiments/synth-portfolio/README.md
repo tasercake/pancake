@@ -32,3 +32,18 @@ uv run --frozen python ../research/experiments/synth-portfolio/report.py \
 ```
 
 Pass `--device cpu` to the reviewer for a CPU run, or pass a completed human review to the report. The report verifies that the full deck was scored and checks image and renderer identities. It writes the per-seed scores, family means, and comparison sheets. The `within_score_margin` field checks whether every criterion mean falls within 0.5 points of the portfolio mean and every primary feature was readable. Use model scores to triage cases for native-resolution human review. The model has assigned the maximum score to clearly synthetic wing renders and their portfolio counterparts. Production generates and publishes a scene for every seed independently of the review.
+
+## Paired preference
+
+For the 24-seed suite, prepare a separate artifacts root with completed `before` and `after` renders. The paired deck includes before versus after and each version versus its matched portfolio photograph. Use `review-A.html` and `review-B.html` for reviewers, alternating forms across people. The decks reverse the order of every image pair. Give reviewers the contents of `blind/` and keep `pair-key.json` with the benchmark outputs.
+
+```sh
+uv run --frozen python ../research/experiments/synth-portfolio/paired.py \
+  ../artifacts/portfolio-pairs prepare-suite
+uv run --frozen python ../research/experiments/synth-portfolio/judge_pairs.py \
+  ../artifacts/portfolio-pairs/blind /path/to/model/snapshot ../artifacts/portfolio-pairs/model-review.json
+uv run --frozen python ../research/experiments/synth-portfolio/paired.py \
+  ../artifacts/portfolio-pairs report ../artifacts/portfolio-pairs/model-review.json
+```
+
+The model review stores the two answer logit margins for each pair. The reported preference uses their difference after reversing image order, with a fixed tie margin. Reports count ties as half a preference and give equal weight to each comparison block so a repeated photograph carries the same weight as one used once. For other panels, use `prepare path/to/pairs.json` with an array of `pairs`, each specifying an `id`, two `images` relative to the JSON file, a comparison `set`, a `block`, and the zero-based `target` image. Include identical-photo pairs and known-weak render versus photo pairs to check the reviewer.
