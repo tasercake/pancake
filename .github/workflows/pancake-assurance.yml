@@ -175,9 +175,13 @@ jobs:
 
   layouts:
     if: inputs.gate == 'nightly' || inputs.gate == 'release' || inputs.gate == 'all'
-    name: Linux randomized layouts
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    name: Randomized layouts (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -187,6 +191,7 @@ jobs:
         with:
           sha: ${{ inputs.candidate_sha }}
       - name: Provision Linux native build dependencies
+        if: runner.os == 'Linux'
         run: bash scripts/ci-linux-native-deps.sh
       - name: Install pinned nightly
         run: |
@@ -196,9 +201,9 @@ jobs:
 
   nightly:
     if: inputs.gate == 'nightly' || inputs.gate == 'release' || inputs.gate == 'all'
-    name: macOS Miri and randomized layouts
+    name: macOS Miri
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -211,7 +216,7 @@ jobs:
         run: |
           source scripts/tool-versions.sh
           rustup toolchain install "$PANCAKE_NIGHTLY" --profile minimal --component miri --component rust-src
-      - run: bash scripts/check.sh nightly-cpu
+      - run: bash scripts/check.sh miri
 
   sanitizer:
     if: inputs.gate == 'sanitizers' || inputs.gate == 'release' || inputs.gate == 'all'
