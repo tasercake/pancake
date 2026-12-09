@@ -339,3 +339,179 @@ pub fn parfait_background_contract(device: &cubecl::Device) -> Result<(), String
     }
     Ok(())
 }
+
+/// A shallow skirt spread over multiple frames must not tint a clear dark backdrop.
+/// # Errors
+/// Returns a failed launch, a softened true edge, or color spill beyond it.
+pub fn parfait_shallow_skirt_contract(device: &cubecl::Device) -> Result<(), String> {
+    let (width, height) = (261, 11);
+    let background = [0.16_f32, 0.17, 0.19];
+    for foreground in [[0.30_f32, 0.23, 0.13], [0.04, 0.11, 0.25]] {
+        let mut sharp = Vec::new();
+        let mut blurred = Vec::new();
+        for _ in 0..height {
+            for x in 0_u16..261 {
+                sharp.extend(if x < 62 { foreground } else { background });
+                let remaining = 1.0 - f32::from(x.saturating_sub(112).min(124)) / 124.0;
+                blurred.extend(
+                    foreground
+                        .into_iter()
+                        .zip(background)
+                        .map(|(subject, backdrop)| remaining.mul_add(subject - backdrop, backdrop)),
+                );
+            }
+        }
+        let mut focus = ParfaitAccumulator::new(device, width, height, 3, 262_144)?;
+        for _ in 0_usize..12 {
+            focus.add_frame(&blurred)?;
+        }
+        focus.add_frame(&sharp)?;
+        let output = focus.finish()?;
+        let row = output
+            .as_chunks::<3>()
+            .0
+            .chunks_exact(width)
+            .nth(5)
+            .ok_or("Missing shallow-skirt row.")?;
+        let [left, right] = row.get(61..63).ok_or("Missing silhouette.")? else {
+            return Err("The silhouette should have two samples.".into());
+        };
+        let edge = (left[0] - right[0]).abs();
+        let spill = row
+            .get(136..181)
+            .ok_or("Missing open backdrop.")?
+            .iter()
+            .flat_map(|pixel| pixel.iter().zip(background))
+            .map(|(sample, expected)| (sample - expected).abs())
+            .fold(0.0_f32, f32::max);
+        if edge < 0.105 || spill > 0.018 {
+            return Err(format!(
+                "Parfait recovered a {edge} silhouette with {spill} spill on a clean backdrop."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Transfer focus between two edges without introducing a boundary in their smooth gap.
+/// # Errors
+/// Returns a failed launch, a lost true edge, or an extra contour in the gap.
+pub fn parfait_smooth_gap_contract(device: &cubecl::Device) -> Result<(), String> {
+    let (width, height) = (295, 11);
+    let mut near = Vec::new();
+    let mut far = Vec::new();
+    for _ in 0..height {
+        for x in 0_u16..295 {
+            // Each depth resolves one real edge. In the gap, a broad cast
+            // changes brightness but neither view has an edge of its own.
+            let diffuse = f32::from(x.saturating_sub(80).min(132)) / 132.0;
+            let near_tone = diffuse.mul_add(0.10, 0.21);
+            let far_tone = diffuse.mul_add(-0.08, 0.11);
+            near.extend([if x < 71 { 0.86 } else { near_tone }; 3]);
+            far.extend([if x >= 224 { 0.75 } else { far_tone }; 3]);
+        }
+    }
+    let mut focus = ParfaitAccumulator::new(device, width, height, 3, 262_144)?;
+    focus.add_frame(&near)?;
+    focus.add_frame(&far)?;
+    let output = focus.finish()?;
+    let row = output
+        .as_chunks::<3>()
+        .0
+        .chunks_exact(width)
+        .nth(5)
+        .ok_or("Missing smooth-gap row.")?;
+    let mut worst = (0, 0.0_f32);
+    for (x, pair) in row.windows(2).enumerate() {
+        if let [left, right] = pair {
+            let contrast = (left[0] - right[0]).abs();
+            if (x == 70 || x == 223) && contrast < 0.6 {
+                return Err(format!(
+                    "Parfait softened the silhouette at {x} to {contrast}."
+                ));
+            }
+            if (78..216).contains(&x) && contrast > worst.1 {
+                worst = (x, contrast);
+            }
+        }
+    }
+    let (column, contrast) = worst;
+    if contrast > 8.0 / 255.0 {
+        return Err(format!(
+            "Parfait drew a {contrast} contour in the gap at {column}."
+        ));
+    }
+    Ok(())
+}
+
+/// Keep diffuse foreground color out of a gap next to sharp background texture.
+/// # Errors
+/// Returns a failed launch, damaged resolved texture, or color spill into the gap.
+pub fn parfait_textured_occlusion_contract(device: &cubecl::Device) -> Result<(), String> {
+    let (width, height) = (223, 13);
+    let backdrop = [0.14_f32, 0.16, 0.19];
+    let mut foreground = Vec::new();
+    let mut textured_background = Vec::new();
+    for row in 0_u16..13 {
+        for column in 0_u16..223 {
+            foreground.extend(if column < 72 {
+                [0.80, 0.61, 0.46]
+            } else {
+                backdrop
+            });
+            let t = f32::from(column.saturating_sub(76).min(52)) / 52.0;
+            if column >= 114 {
+                // Farther into the frame this source resolves real texture.
+                let sample = if (column / 2).saturating_add(row / 3).is_multiple_of(2) {
+                    0.13
+                } else {
+                    0.78
+                };
+                textured_background.extend([sample; 3]);
+            } else {
+                // The foreground covers the gap with a broad colored skirt
+                // while the background is being resolved.
+                let spill = 1.0 - t;
+                textured_background.extend([
+                    spill.mul_add(0.32, backdrop[0]),
+                    spill.mul_add(0.20, backdrop[1]),
+                    spill.mul_add(0.07, backdrop[2]),
+                ]);
+            }
+        }
+    }
+    let mut focus = ParfaitAccumulator::new(device, width, height, 3, 262_144)?;
+    focus.add_frame(&textured_background)?;
+    focus.add_frame(&foreground)?;
+    let output = focus.finish()?;
+    let row = output
+        .as_chunks::<3>()
+        .0
+        .chunks_exact(width)
+        .nth(6)
+        .ok_or("Missing textured-occlusion row.")?;
+    let [near, far] = row.get(71..73).ok_or("Missing resolved foreground edge.")? else {
+        return Err("Expected two pixels at the foreground edge.".into());
+    };
+    let [dark, light] = row
+        .get(151..153)
+        .ok_or("Missing resolved background texture.")?
+    else {
+        return Err("Expected two pixels on the background.".into());
+    };
+    if near[0] - far[0] < 0.50 || (light[0] - dark[0]).abs() < 0.50 {
+        return Err("Parfait softened one of the resolved surfaces.".into());
+    }
+    let residual = row
+        .get(94..105)
+        .ok_or("Missing open gap.")?
+        .iter()
+        .map(|value| (value[0] - backdrop[0]).abs())
+        .fold(0.0_f32, f32::max);
+    if residual > 0.045 {
+        return Err(format!(
+            "Sharp background texture carried a {residual} red skirt into the gap."
+        ));
+    }
+    Ok(())
+}

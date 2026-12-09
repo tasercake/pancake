@@ -1,13 +1,37 @@
 //! Native numerical contracts for registration parameter conversion.
 
-use super::{Affine, Coordinates, Extent, Model, Parameters, is_plausible};
+use super::{Affine, Coordinates, Extent, Model, Parameters, Thumbnail, is_plausible};
+
+impl Thumbnail {
+    /// Create a proxy fixture directly on its native coordinate grid.
+    /// # Errors
+    /// Returns invalid fixture dimensions.
+    pub(crate) fn from_test_luma(
+        size: [usize; 2],
+        sample: impl Fn(u16, u16) -> f32,
+    ) -> Result<Self, String> {
+        let extent = Extent::new(size[0], size[1])?;
+        let pixels = (0..extent.height)
+            .flat_map(|y| {
+                let sample = &sample;
+                (0..extent.width).map(move |x| sample(x, y))
+            })
+            .collect();
+        Ok(Self {
+            extent,
+            canvas: extent,
+            pixels,
+            support: None,
+        })
+    }
+}
 
 /// Recover on coarse structure and refine again on its original proxy grid.
 /// # Errors
 /// Returns a missing refinement or a displacement error.
 #[test]
 fn coarse_recovery_returns_to_the_finest_supported_sampling_grid() -> Result<(), String> {
-    use super::{FitOptions, Thumbnail, recover_coarse};
+    use super::{FitOptions, recover_coarse};
 
     let device = cubecl::Device::cpu().map_err(|error| error.to_string())?;
     let extent = Extent::new(123, 105)?;

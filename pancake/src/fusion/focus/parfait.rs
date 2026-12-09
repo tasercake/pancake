@@ -4,11 +4,42 @@ use cubecl::{prelude::*, std::tensor::TensorHandle};
 
 use super::super::buffers::covered;
 use filter::context_coefficients;
-use kernel::composite;
+use kernel::{composite, measure_weights, smooth_corrections, smooth_weights};
 
 use super::{FocusState, ImageShape, Submission, elementwise, reflect, upload};
 
 mod filter;
+
+/// Radius of the edge-guided blend-weight filter in each axis.
+pub(super) const WEIGHT_RADIUS: usize = 20;
+
+/// Symmetric triangular taps, with wider intervals in the outer footprint.
+const WEIGHT_TAPS: [(usize, f32); 24] = [
+    (0, 2.0),
+    (2, 6.0),
+    (4, 10.0),
+    (6, 14.0),
+    (8, 18.0),
+    (10, 22.0),
+    (12, 26.0),
+    (14, 30.0),
+    (16, 34.0),
+    (17, 18.0),
+    (18, 19.0),
+    (19, 20.0),
+    (21, 20.0),
+    (22, 19.0),
+    (23, 18.0),
+    (24, 34.0),
+    (26, 30.0),
+    (28, 26.0),
+    (30, 22.0),
+    (32, 18.0),
+    (34, 14.0),
+    (36, 10.0),
+    (38, 6.0),
+    (40, 2.0),
+];
 
 /// Coefficients and radius of Parfait's broad evidence footprint.
 #[derive(Debug)]
@@ -50,14 +81,14 @@ impl Context {
     ) {
         let client = &state.client;
         let (groups, dim) = elementwise(client, shape.area);
-        let coverage = || coverage.map(|mask| mask.clone().binding().into_buffer_arg());
+        let coverage_arg = || coverage.map(|mask| mask.clone().binding().into_buffer_arg());
         coherent_energy::launch(
             client,
             groups.clone(),
             dim,
             frame.clone().into_arg(),
             state.energy.clone().into_arg(),
-            coverage().into(),
+            coverage_arg().into(),
             shape.width,
             shape.height,
             self.radius / 2,
@@ -93,6 +124,23 @@ impl Context {
             self.radius,
             false,
         );
+        // Reuse the contextual plane for the per-pixel correction after its vote is read.
+        measure_weights::launch(
+            client,
+            groups.clone(),
+            dim,
+            frame.clone().into_arg(),
+            state.weights.clone().into_arg(),
+            state.coefficients.clone().into_arg(),
+            state.energy.clone().into_arg(),
+            state.luma.clone().into_arg(),
+            coverage_arg().into(),
+            shape.width,
+            shape.height,
+            self.radius / 2,
+            local_radius,
+        );
+        Self::smooth_log_votes(state, shape, frame, coverage);
         let sources = state
             .inspection
             .as_ref()
@@ -103,23 +151,54 @@ impl Context {
             dim,
             frame.clone().into_arg(),
             state.weights.clone().into_arg(),
-            state.coefficients.clone().into_arg(),
-            state.energy.clone().into_arg(),
+            state.luma.clone().into_arg(),
             state.scores.clone().into_arg(),
             state.image.clone().into_arg(),
-            coverage().into(),
+            coverage_arg().into(),
             sources.into(),
             submission.source,
             shape.width,
             shape.height,
-            self.radius / 2,
             u32::from(submission.first),
-            local_radius,
             state
                 .inspection
                 .as_ref()
                 .is_some_and(|inspect| inspect.records_sources),
             submission.capture_weights,
+        );
+    }
+
+    /// Smooth the initial log votes and the diffuse-contrast correction on the first axis.
+    fn smooth_log_votes(
+        state: &FocusState,
+        shape: ImageShape,
+        frame: &TensorHandle,
+        coverage: Option<&TensorHandle>,
+    ) {
+        let client = &state.client;
+        let (groups, dim) = elementwise(client, shape.area);
+        let coverage = || coverage.map(|mask| mask.clone().binding().into_buffer_arg());
+        // Keep the correction and the original vote separate through both axes.
+        smooth_weights::launch(
+            client,
+            groups.clone(),
+            dim,
+            frame.clone().into_arg(),
+            state.luma.clone().into_arg(),
+            state.weights.clone().into_arg(),
+            coverage().into(),
+            shape.width,
+            shape.height,
+        );
+        smooth_corrections::launch(
+            client,
+            groups,
+            dim,
+            state.energy.clone().into_arg(),
+            state.luma.clone().into_arg(),
+            coverage().into(),
+            shape.width,
+            shape.height,
         );
     }
 }
@@ -319,24 +398,23 @@ fn coherent_energy(
     }
     let trusted = 0.5 * f32::min(total, supported);
     energy[pixel] = if trusted > 0.0 {
-        let wide = coarse_variation(frame, &coverage, pixel, width, height, distance, false);
-        // Compare the same colors at two scales before spreading evidence.
-        // A diffuse ramp may have a large gradient, but it changes much more
-        // across its skirt than it does between adjacent pixels.
+        let wide = coarse_variation(
+            frame, &coverage, pixel, width, height, distance, false, false,
+        );
         let one_code = 1.0_f32 / 255.0_f32;
         let noise = one_code * one_code;
         let detail = f32::min(1.0, (trusted + noise) / (0.125 * wide + noise));
-        // Weak, genuinely diffuse detail can be the best available view.
-        // Change its score only with substantial contrast at either scale.
+        // Preserve low-contrast texture when the surrounding change can also
+        // come from a separate edge. Strong ramps need fine-scale support.
         let fine_gate = contrast_gate(trusted, 10.0_f32 / 255.0_f32, 12.0_f32 / 255.0_f32);
-        let spill = f32::max(fine_gate, ramp_gate(wide));
+        let spill = f32::max(fine_gate, contrast_gate(wide, 0.24, 0.31));
         trusted * (1.0 - spill + spill * detail * detail)
     } else {
         0.0_f32
     };
 }
 
-/// Transition from ordinary weighting to suppression over a contrast interval.
+/// Transition smoothly in and out of the two-scale detail test.
 #[cube(expand_only)]
 fn contrast_gate(energy: f32, low: f32, high: f32) -> f32 {
     let minimum = low * low;
@@ -344,12 +422,6 @@ fn contrast_gate(energy: f32, low: f32, high: f32) -> f32 {
         0.0,
         f32::min(1.0, (energy - minimum) / (high * high - minimum)),
     )
-}
-
-/// A strong coarse ramp can carry foreground color well past the sharp outline.
-#[cube(expand_only)]
-fn ramp_gate(variation: f32) -> f32 {
-    contrast_gate(variation, 0.24, 0.31)
 }
 
 /// Use encoded RGB for contrast, or remove shared luminance for a long hue probe.
@@ -368,8 +440,7 @@ fn probe_color(
     }
 }
 
-/// Measure wide color variation supported by two distinct samples in a direction.
-/// A single bright point supplies neither broad contrast nor a second contour.
+/// Measure supported color contrast, optionally requiring continued color change.
 #[cube(expand_only)]
 fn coarse_variation(
     source: &Tensor<f32>,
@@ -379,6 +450,7 @@ fn coarse_variation(
     height: usize,
     distance: usize,
     #[comptime] chroma: bool,
+    #[comptime] progressive: bool,
 ) -> f32 {
     let x = pixel % width;
     let y = pixel / width;
@@ -395,12 +467,35 @@ fn coarse_variation(
     for channel in 0..3 {
         let center = probe_color(source, pixel, channel, chroma);
         let left = supported_variation(
-            source, coverage, near_left, far_left, channel, center, chroma,
+            source,
+            coverage,
+            near_left,
+            far_left,
+            channel,
+            center,
+            chroma,
+            progressive,
         );
         let right = supported_variation(
-            source, coverage, near_right, far_right, channel, center, chroma,
+            source,
+            coverage,
+            near_right,
+            far_right,
+            channel,
+            center,
+            chroma,
+            progressive,
         );
-        let top = supported_variation(source, coverage, near_top, far_top, channel, center, chroma);
+        let top = supported_variation(
+            source,
+            coverage,
+            near_top,
+            far_top,
+            channel,
+            center,
+            chroma,
+            progressive,
+        );
         let bottom = supported_variation(
             source,
             coverage,
@@ -409,6 +504,7 @@ fn coarse_variation(
             channel,
             center,
             chroma,
+            progressive,
         );
         let contrast = f32::max(f32::max(left, right), f32::max(top, bottom));
         if comptime![chroma] {
@@ -420,7 +516,7 @@ fn coarse_variation(
     variation
 }
 
-/// Require distinct probes so clamping at a canvas edge cannot supply false support.
+/// A ramp continues in the same direction between three measured sites.
 #[cube(expand_only)]
 fn supported_variation(
     source: &Tensor<f32>,
@@ -430,15 +526,25 @@ fn supported_variation(
     channel: usize,
     center: f32,
     #[comptime] chroma: bool,
+    #[comptime] progressive: bool,
 ) -> f32 {
-    if near == far {
-        0.0_f32
-    } else {
-        let a = variation_at(source, coverage, near, channel, center, chroma).abs();
-        let b = variation_at(source, coverage, far, channel, center, chroma).abs();
-        let shared = f32::min(a, b);
-        shared * shared
+    let mut variation = 0.0_f32;
+    if near != far && covered(coverage, near) && covered(coverage, far) {
+        let middle = probe_color(source, near, channel, chroma);
+        let first = middle - center;
+        let end = probe_color(source, far, channel, chroma);
+        let shared = if comptime![progressive] {
+            let second = end - middle;
+            f32::max(
+                0.0,
+                f32::max(f32::min(first, second), f32::min(-first, -second)),
+            )
+        } else {
+            f32::min(first.abs(), (end - center).abs())
+        };
+        variation = shared * shared;
     }
+    variation
 }
 
 /// Ignore a broad contrast probe that lands outside this source.
@@ -537,16 +643,175 @@ mod kernel {
     use cubecl::prelude::*;
 
     use super::{
-        background_variation, between, coarse_variation, covered, filter, quiet_weight, ramp_gate,
+        WEIGHT_RADIUS, WEIGHT_TAPS, background_variation, between, channel_weight,
+        coarse_variation, contrast_gate, covered, filter, quiet_weight, reflect, signal,
     };
+
+    /// Capture the logarithm of the focus weight for edge-guided regularization.
+    #[cube(launch, expand_only)]
+    pub(super) fn measure_weights(
+        source: &Tensor<f32>,
+        local: &Tensor<f32>,
+        coefficients: &Tensor<f32>,
+        context: &mut Tensor<f32>,
+        logs: &mut Tensor<f32>,
+        coverage: ComptimeOption<Box<[u32]>>,
+        width: usize,
+        height: usize,
+        distance: usize,
+        radius: usize,
+    ) {
+        let pixel = ABSOLUTE_POS;
+        if pixel >= local.len() {
+            terminate!();
+        }
+        let broad = 4.0 * context[pixel];
+        if covered(&coverage, pixel) {
+            let (weight, correction) = focus_weight(
+                source,
+                local,
+                coefficients,
+                broad,
+                &coverage,
+                pixel,
+                width,
+                height,
+                distance,
+                radius,
+            );
+            // Some runtimes flush subnormal values to zero. Keep the weight
+            // finite in log space even for extreme, scene-linear RGB.
+            logs[pixel] = f32::ln(f32::max(f32::MIN_POSITIVE, weight));
+            context[pixel] = correction;
+        } else {
+            logs[pixel] = 0.0;
+            context[pixel] = 0.0;
+        }
+    }
+
+    /// Smooth the log-weight correction independently of the frame's sharp edges.
+    #[cube(launch, expand_only)]
+    pub(super) fn smooth_corrections(
+        corrections: &Tensor<f32>,
+        output: &mut Tensor<f32>,
+        coverage: ComptimeOption<Box<[u32]>>,
+        width: usize,
+        height: usize,
+    ) {
+        let pixel = ABSOLUTE_POS;
+        if pixel >= output.len() {
+            terminate!();
+        }
+        output[pixel] = if covered(&coverage, pixel) {
+            mean_correction(corrections, &coverage, pixel, width, height, true)
+        } else {
+            0.0_f32
+        };
+    }
+
+    /// Apply a spatial taper to the slow confidence changes from diffuse blur.
+    #[cube(expand_only)]
+    fn mean_correction(
+        corrections: &Tensor<f32>,
+        coverage: &ComptimeOption<Box<[u32]>>,
+        pixel: usize,
+        width: usize,
+        height: usize,
+        #[comptime] horizontal: bool,
+    ) -> f32 {
+        let x = pixel % width;
+        let y = pixel / width;
+        let mut sum = 21.0_f32 * corrections[pixel];
+        let mut total = 21.0_f32;
+        #[unroll]
+        for tap in 0_usize..comptime!(WEIGHT_TAPS.len()) {
+            let (offset, taper) = comptime!(WEIGHT_TAPS.get(tap).copied().unwrap_or_default());
+            let neighbor = if comptime![horizontal] {
+                y * width + reflect(x, offset, WEIGHT_RADIUS, width)
+            } else {
+                reflect(y, offset, WEIGHT_RADIUS, height) * width + x
+            };
+            if covered(coverage, neighbor) {
+                sum += taper * corrections[neighbor];
+                total += taper;
+            }
+        }
+        sum / total
+    }
+
+    /// Smooth the focus weights across the first axis.
+    #[cube(launch, expand_only)]
+    pub(super) fn smooth_weights(
+        source: &Tensor<f32>,
+        logs: &Tensor<f32>,
+        filtered: &mut Tensor<f32>,
+        coverage: ComptimeOption<Box<[u32]>>,
+        width: usize,
+        height: usize,
+    ) {
+        let pixel = ABSOLUTE_POS;
+        if pixel >= filtered.len() {
+            terminate!();
+        }
+        filtered[pixel] = if covered(&coverage, pixel) {
+            guided_sum(source, logs, &coverage, pixel, width, height, true)
+        } else {
+            0.0_f32
+        };
+    }
+
+    /// Smooth relative votes along one axis, with limited influence across visible edges.
+    /// Log weights let weak regions transition without leaking large focus weights into them.
+    #[cube(expand_only)]
+    fn guided_sum(
+        source: &Tensor<f32>,
+        logs: &Tensor<f32>,
+        coverage: &ComptimeOption<Box<[u32]>>,
+        pixel: usize,
+        width: usize,
+        height: usize,
+        #[comptime] horizontal: bool,
+    ) -> f32 {
+        let x = pixel % width;
+        let y = pixel / width;
+        let center = logs[pixel];
+        let red = signal(source, 3 * pixel);
+        let green = signal(source, 3 * pixel + 1);
+        let blue = signal(source, 3 * pixel + 2);
+        let mut sum = 0.0_f32;
+        let mut total = 21.0_f32;
+        #[unroll]
+        for tap in 0_usize..comptime!(WEIGHT_TAPS.len()) {
+            let (offset, taper) = comptime!(WEIGHT_TAPS.get(tap).copied().unwrap_or_default());
+            let neighbor = if comptime![horizontal] {
+                y * width + reflect(x, offset, WEIGHT_RADIUS, width)
+            } else {
+                reflect(y, offset, WEIGHT_RADIUS, height) * width + x
+            };
+            if covered(coverage, neighbor) {
+                let delta = f32::max(
+                    (red - signal(source, 3 * neighbor)).abs(),
+                    f32::max(
+                        (green - signal(source, 3 * neighbor + 1)).abs(),
+                        (blue - signal(source, 3 * neighbor + 2)).abs(),
+                    ),
+                );
+                let range = delta * (255.0_f32 / 13.0_f32);
+                let falloff = 1.0 + range * range;
+                let influence = taper / (falloff * falloff);
+                sum += influence * (logs[neighbor] - center);
+                total += influence;
+            }
+        }
+        center + sum / total
+    }
 
     /// Maintain a convex RGB mean with a fallback that favors smooth source regions.
     #[cube(launch, expand_only)]
     pub(super) fn composite(
         source: &Tensor<f32>,
-        local: &Tensor<f32>,
-        coefficients: &Tensor<f32>,
-        context: &Tensor<f32>,
+        logs: &Tensor<f32>,
+        corrections: &Tensor<f32>,
         totals: &mut Tensor<f32>,
         output: &mut Tensor<f32>,
         coverage: ComptimeOption<Box<[u32]>>,
@@ -554,30 +819,19 @@ mod kernel {
         source_index: u32,
         width: usize,
         height: usize,
-        distance: usize,
         first: u32,
-        radius: usize,
         #[comptime] record_source: bool,
         #[comptime] capture_weights: bool,
     ) {
         let pixel = ABSOLUTE_POS;
-        if pixel >= local.len() {
+        if pixel >= logs.len() {
             terminate!();
         }
         let supported = covered(&coverage, pixel);
         let weight = if supported {
-            focus_weight(
-                source,
-                local,
-                coefficients,
-                context,
-                &coverage,
-                pixel,
-                width,
-                height,
-                distance,
-                radius,
-            )
+            let base = guided_sum(source, logs, &coverage, pixel, width, height, false);
+            let correction = mean_correction(corrections, &coverage, pixel, width, height, false);
+            f32::exp(f32::max(f32::ln(f32::MIN_POSITIVE), base + correction))
         } else {
             0.0_f32
         };
@@ -585,7 +839,7 @@ mod kernel {
         #[comptime]
         if let ComptimeOption::Some(mut records) = sources {
             if record_source {
-                let best = pixel + local.len();
+                let best = pixel + logs.len();
                 let mut replaces = true;
                 if first == 0 {
                     replaces = weight > f32::reinterpret(records[best]);
@@ -597,7 +851,7 @@ mod kernel {
             }
             if capture_weights {
                 if record_source {
-                    records[2 * local.len() + pixel] = u32::reinterpret(weight);
+                    records[2 * logs.len() + pixel] = u32::reinterpret(weight);
                 } else {
                     records[pixel] = u32::reinterpret(weight);
                 }
@@ -628,20 +882,38 @@ mod kernel {
         }
     }
 
-    /// Combine local and broad evidence for a source that covers this pixel.
+    /// Detect resolved detail across the short horizontal and vertical neighborhood.
+    #[cube(expand_only)]
+    fn nearby_detail(local: &Tensor<f32>, pixel: usize, width: usize, height: usize) -> f32 {
+        let x = pixel % width;
+        let y = pixel / width;
+        let mut detail = local[pixel];
+        #[unroll]
+        for row in 0_usize..5 {
+            let sample_y = usize::min((y + 2 * row).saturating_sub(4), height - 1);
+            #[unroll]
+            for column in 0_usize..5 {
+                let sample_x = usize::min((x + 2 * column).saturating_sub(4), width - 1);
+                detail = f32::max(detail, local[sample_y * width + sample_x]);
+            }
+        }
+        detail
+    }
+
+    /// Return the focus vote and a log correction for unsupported diffuse contrast.
     #[cube(expand_only)]
     fn focus_weight(
         source: &Tensor<f32>,
         local: &Tensor<f32>,
         coefficients: &Tensor<f32>,
-        context: &Tensor<f32>,
+        broad: f32,
         coverage: &ComptimeOption<Box<[u32]>>,
         pixel: usize,
         width: usize,
         height: usize,
         distance: usize,
         radius: usize,
-    ) -> f32 {
+    ) -> (f32, f32) {
         let fine = filter::direct_sum(
             local,
             coefficients,
@@ -653,48 +925,81 @@ mod kernel {
             false,
         );
         let direct = fine * fine * fine;
-        let broad = 4.0 * context[pixel];
-        let strength = direct + broad;
         // Use a five-code contrast reference for weak evidence so low-contrast
         // repeated detail can still outweigh the fallback.
         let contrast = 5.0_f32 / 255.0_f32;
         let energy_floor = contrast * contrast;
         let floor = energy_floor * energy_floor * energy_floor;
-        // Favor clean backgrounds while keeping a positive contribution from
-        // every covered source. A long sweep can contain many blurred skirts.
-        let coarse_contrast = 6.0_f32 / 255.0_f32;
-        // Strong context is the sixth power of contrast. Doubling the
-        // five-code reference preserves context near genuinely sharp detail.
+        let strength = direct + broad;
         let strong = 64.0 * floor;
-        let adjustment = floor * floor;
-        // Keep this bound's square separate from the weight expression below so
-        // the latter can use the backend's original multiply-add contraction.
-        let magnitude = strength.abs();
-        let base = magnitude * magnitude;
-        // The fallback factor is at most one. A probe is unnecessary when even
-        // its largest adjustment rounds away with either form of the multiply-add.
-        if strength >= strong
-            && base.abs() + adjustment == base
-            && fma(strength, strength, adjustment) == base
-        {
-            base
+        let detail_limit = 5.5_f32 / 255.0_f32;
+        let weak_detail = fine < detail_limit * detail_limit;
+        let mut ramp = 0.0_f32;
+        let mut correction = 0.0_f32;
+        if strength < strong || weak_detail {
+            let gradual = coarse_variation(
+                source, coverage, pixel, width, height, distance, false, true,
+            );
+            let short = coarse_variation(
+                source,
+                coverage,
+                pixel,
+                width,
+                height,
+                distance / 4,
+                false,
+                true,
+            );
+            ramp = f32::max(gradual, 2.0 * short);
+            if weak_detail && broad > floor {
+                let continued = f32::max(2.0 * short, f32::min(gradual, 8.0 * short));
+                let noise = 2.0_f32 / 255.0_f32;
+                let unsupported = f32::max(0.0, continued - (3.0 * fine + noise * noise));
+                if unsupported > 0.0 {
+                    let nearby = nearby_detail(local, pixel, width, height);
+                    let shallow = 1.0 - contrast_gate(nearby, 1.75_f32 / 255.0_f32, detail_limit);
+                    // Reduce the borrowed vote where a sustained color ramp
+                    // extends through a neighborhood with little resolved detail.
+                    let quiet = quiet_weight(unsupported, 1.25_f32 / 255.0_f32);
+                    let muted = direct + broad * quiet * quiet;
+                    let mut brightness = 0.0_f32;
+                    #[unroll]
+                    for channel in 0_usize..3 {
+                        brightness +=
+                            signal(source, pixel * 3 + channel).abs() * channel_weight(channel);
+                    }
+                    // In deep shadows a small observed ramp gives weak evidence
+                    // of spill. Keep the original vote as the signal nears black.
+                    let visible =
+                        contrast_gate(brightness * brightness, 3.0 * contrast, 8.0 * contrast);
+                    correction =
+                        2.0 * shallow * visible * f32::ln((muted + floor) / (strength + floor));
+                }
+            }
+        }
+        // Preserve the contextual response between neighboring sharp details.
+        let base = if strength >= strong {
+            strength * strength
         } else {
             let background = background_variation(source, coverage, pixel, width, height, distance);
-            let variation =
-                coarse_variation(source, coverage, pixel, width, height, distance, false);
-            let chroma =
-                coarse_variation(source, coverage, pixel, width, height, distance * 3, true);
-            let clean_color = quiet_weight(chroma, coarse_contrast);
-            let spill = ramp_gate(variation);
-            let clean_tone = 1.0 - spill + spill * quiet_weight(variation, 4.0_f32 / 255.0_f32);
-            let quiet = (0.08 + 0.92 * quiet_weight(background, coarse_contrast))
-                * clean_color
-                * clean_tone;
-            // On a low-detail backdrop, a distant color ramp should not win
-            // just because a neighboring feature was sharp in this frame.
-            let support = f32::min(1.0, strength / strong);
-            let supported = direct + broad * (support + (1.0 - support) * clean_color);
-            supported * supported + floor * floor * quiet
-        }
+            let coarse_contrast = 6.0_f32 / 255.0_f32;
+            let chroma = coarse_variation(
+                source,
+                coverage,
+                pixel,
+                width,
+                height,
+                distance * 3,
+                true,
+                false,
+            );
+            let clean =
+                quiet_weight(chroma, 5.0_f32 / 255.0_f32) * quiet_weight(ramp, 1.5_f32 / 255.0_f32);
+            let quiet = 0.08 + 0.92 * quiet_weight(background, coarse_contrast);
+            let support = strength / strong;
+            let supported = direct + (support + (1.0 - support) * clean) * broad;
+            supported * supported + clean * quiet * floor * floor
+        };
+        (base, correction)
     }
 }

@@ -110,6 +110,7 @@ Pancake omits GPS, raw-development instructions, and source XMP/IPTC packets fro
 the new image. Retouch workfiles preserve these supported fields with the base.
 
 A result with depth also offers **Relative depth map** and **Wiggle animation**.
+The depth PNG uses the fused image to guide interpolation near visible edges.
 The depth file is a 16-bit grayscale PNG in the result's crop. White represents
 the first focus plane. A Wiggle animation is a looping PNG that uses the current
 magnitude, speed, and pivot. Wiggle exports support results up to about
@@ -295,9 +296,10 @@ Retouch is available in the browser build with the same editing tools.
 ## Adjust a stack
 
 **Parfait** combines whole source pixels using focus evidence from nearby detail.
-It uses both fine and broad neighborhoods to help preserve texture and reduce
-halos. In Advanced settings, **Kernel size** adjusts the size of the focus
-neighborhood.
+At overlapping edges, it uses local texture to limit how much neighboring
+focus evidence a defocused area can borrow. It favors cleaner observations
+to reduce colored fringes in the transition. In Advanced settings, **Kernel
+size** adjusts the size of the focus neighborhood.
 
 Choose **Exposure fusion** to blend frames taken at the same focus distance
 with different exposures. **Pyramid levels** adjusts the blend in Advanced settings.

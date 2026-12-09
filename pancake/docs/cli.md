@@ -82,7 +82,7 @@ Give each artifact a destination to save several files from one stack.
 pancake-cli --input near.tif far.tif --output stacked.tif --bit-depth 16 --depth-output depth.png --wiggle-output wiggle.apng --source-attribution-output sources.png
 ```
 
-- `--depth-output` writes a 16-bit grayscale PNG at the cropped result size. White represents the first focus plane and black represents the last. The values describe relative focus depth.
+- `--depth-output` writes a 16-bit grayscale PNG at the cropped result size. The fused image guides depth interpolation near visible edges. White represents the first focus plane and black represents the last.
 - `--wiggle-output` writes a looping 8-bit animated PNG at the result size, up to 8,388,608 pixels per frame. Use either `.apng` or `.png` for its filename. Set `--wiggle-magnitude` as a percentage of the long edge, `--wiggle-speed` in turns per second, and `--wiggle-pivot` as a percentage of the depth range. Their defaults are 3, 1, and 50.
 - `--source-attribution-output` writes an RGB16 data PNG. Red is the zero-based frame index. Divide green by 65,535 for the Parfait contribution weight. Blue is 65,535 for a valid record and zero if unavailable. The embedded manifest gives the ordered original filenames, crop, and registration transforms. This output requires Parfait and enough memory to retain the records.
 - Omit `--output` to save only the requested diagnostic files. Use distinct paths in existing folders. Existing diagnostic files are protected by default. Pass `--replace-diagnostics` to opt in to replacement. Each file commits independently, so earlier files remain available if a later write fails.
@@ -91,7 +91,7 @@ The CLI writes each completed diagnostic path to standard error so progress outp
 
 ## Choose settings
 
-- Parfait is the default for focus stacks. Use `--kernel-size` to adjust its focus neighborhood.
+- Parfait is the default for focus stacks. It uses nearby detail to stabilize the blend. Around overlapping edges it weighs local detail and the color of smoother observations when deciding how much neighboring focus evidence to use. Use `--kernel-size` to adjust its focus neighborhood.
 - Use `--method exposure_fusion` for an exposure bracket shot at the same focus distance. Use `--pyramid-levels` to set the number of pyramid levels.
 - Add `--align --auto-crop` to align shifts between frames and crop to the
   usable area. In the app, **Crop aligned margins** is under **Alignment details**
@@ -100,7 +100,9 @@ The CLI writes each completed diagnostic path to standard error so progress outp
 - Choose `--alignment-ref auto` with an alignment mode to select a fixed anchor
   using shared detail and verify fits against nearby sources. When two
   independently measured nearby links agree, Auto can resolve a conflict
-  with a distant fit. For a short gap with an unresolved fit, Auto can use
+  with a distant fit. When the anchor has too little shared detail to choose
+  between fits, Auto checks the same candidates against nearby verified frames.
+  For a short gap with an unresolved fit, Auto can use
   a nearby verified placement and report `provisional` in the registration
   report. Provisional frames still require review before automatic delivery.
 - Use `--alignment-correction 2,3.5,-2` to move the second included frame 3.5
