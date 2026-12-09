@@ -130,6 +130,7 @@ jobs:
           if-no-files-found: error
 
   desktop:
+    if: inputs.candidate_sha == ''
     name: Pancake desktop workspace (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -141,10 +142,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/checkout-release-candidate
-        if: inputs.candidate_sha != ''
-        with:
-          sha: ${{ inputs.candidate_sha }}
       - name: Provision Linux native build dependencies
         if: runner.os == 'Linux'
         run: bash scripts/ci-linux-native-deps.sh xvfb xauth xdotool at-spi2-core gir1.2-atspi-2.0 python3-gi dbus-x11

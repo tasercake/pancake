@@ -16,7 +16,7 @@ When packaging repeatedly on an Apple Silicon Mac, pass `--target-dir "$PWD/targ
 
 ## Publish on GitHub
 
-Select **prerelease** or **stable**, then click **Run workflow**. Actions assigns the version, writes the changelog, and verifies the packages before it stages and publishes the GitHub Release. Stable builds also run the hosted release assurance checks. The tag points to the exact commit used for the builds, including the versioned Cargo manifests and lockfile.
+Select **prerelease** or **stable**, then click **Run workflow**. Actions assigns the version and writes the changelog from Git history. The workflow checks the candidate's headless and browser builds and smoke-tests the desktop packages before publishing. Stable releases also run the dependency policy gate. Run the [Pancake assurance workflow](../../.github/workflows/pancake-assurance.yml) for platform, Miri, randomized-layout, and sanitizer checks. The tag points to the exact commit used for the builds, including the versioned Cargo manifests and lockfile.
 
 - **Prerelease** uses `v<version>-rc.<number>` and describes changes since the newest published prerelease or stable release on the source history.
 - **Stable** uses `v<version>` and describes all changes since the previous stable release, including changes in intervening prereleases. The first stable release uses the full history.
@@ -24,7 +24,7 @@ Select **prerelease** or **stable**, then click **Run workflow**. Actions assign
 
 Every mode also builds the same candidate for the browser and uploads it as the `pancake-browser` Actions artifact.
 
-Release notes start with downloads, matching source, and checksums. The changelog links the complete set of included changes. Copilot adds focused highlights and recommends a version bump. The workflow reserves a new tag, continues an open release-candidate series, and uses a minor bump for breaking changes during initial `0.x` development. Git and conventional commit markers provide the fallback when Copilot is unavailable. Any change that failed verification stops publication.
+Release notes start with downloads, matching source, and checksums. The changelog links the complete set of included changes. Git history and conventional commit markers determine the version bump. The workflow reserves a new tag, continues an open release-candidate series, and uses a minor bump for breaking changes during initial `0.x` development. A failed release check stops publication.
 
 If publication is interrupted after the draft is staged, use **Re-run failed jobs** on the same Actions run to reuse its checked artifacts and tag. The publisher verifies asset checksums before making the draft public.
 
@@ -122,9 +122,3 @@ cp "$stage/pancake/v1/catalog.json" infra/browser-samples/catalog.json
 Keep older media paths for cached catalogs and rollback. A rollback publishes
 the previous catalog at the same URL. Copy the full object tree with the same
 HTTP metadata before moving the hostname to another storage provider.
-
-## Copilot usage
-
-Copilot runs automatically when the workflow prepares a release candidate on the default branch. The workflow uses the repository owner's Copilot allowance through the built-in Actions token. Set your personal Copilot **Additional usage** budget to **$0** to prevent overage charges. [Copilot account settings](https://github.com/settings/copilot/features) · [Billing and usage](https://github.com/settings/billing)
-
-Run **build-only** on the default branch and check the run summary for the notes source to confirm Copilot is working.
