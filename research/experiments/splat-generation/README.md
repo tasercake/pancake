@@ -31,9 +31,12 @@ hash for each asset. The first FlashWorld run can compile gsplat. Use
 `BOKEHFORGE_GSPLAT_EXTENSION` to supply a trusted extension built for the
 same Python, PyTorch, CUDA and gsplat versions.
 
-FlashWorld's 24 views over an 18° arc produced the highest-scoring generated
-splat captures in the macro comparison. The default beetle prompt starts at
-seed 73. TripoSplat and Idol default to the shared BiRefNet, DINOv3 and FLUX.2
+FlashWorld's 24 views over an 18° arc produced the highest-scoring designated
+photographic views in the original macro comparison. For assets meant to
+orbit, Stackroom defaults to a complete camera sweep with varied elevation
+and a calibrated subject volume. Use an 18° arc with a photographic prompt
+to reproduce the narrow capture. The beetle preset starts at seed 73.
+TripoSplat and Idol default to the shared BiRefNet, DINOv3 and FLUX.2
 conditioning, 50 steps, guidance 3 and flow shift 3. The 262,144-splat Idol
 default scored higher than the tested 1,048,576-splat beetle. Calibrated
 reconstruction defaults to four views, with a separate recipe for combining a

@@ -7,18 +7,21 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 from bokehforge.review.events import Events
 from bokehforge.review.server import ReviewServer
 from bokehforge.review.splat_library import GAUSSIAN_PROPERTIES, load_asset, ply_count
 from bokehforge.review.splat_methods import SEED_MODULUS, input_path, seed_at, validate_batch
+from bokehforge.review.splat_models.flashworld_cameras import read_orbit, source_trajectory
 from bokehforge.review.splat_streams import SplatStreams
 from bokehforge.review.splats import Splats
 
 
 def test_generation_settings_use_research_defaults_and_accept_large_batches():
     flash = validate_batch({"method": "flashworld", "count": 1_000_003})
-    assert (flash["seed"], flash["settings"]["views"], flash["settings"]["arc"]) == (73, 24, 18)
+    assert flash["seed"] == 73
+    assert flash["settings"]["arc"] == 360 and flash["settings"]["isolate_subject"]
     assert flash["settings"]["timesteps"] == [0, 250, 500, 750]
     assert seed_at(flash, flash["count"] - 1) == 1_000_075
     assert seed_at({**flash, "seed": SEED_MODULUS - 1}, 1) == 0
@@ -28,6 +31,44 @@ def test_generation_settings_use_research_defaults_and_accept_large_batches():
         validate_batch({"method": "flashworld", "settings": {"trajectory": "orbit.json", "timesteps": [2.5, 10]}})
     with pytest.raises(ValueError, match="Unknown generation settings"):
         validate_batch({"method": "idol", "settings": {"command": "unknown"}})
+
+
+def test_flashworld_full_orbit_has_a_shared_subject_pivot():
+    settings = validate_batch({"method": "flashworld"})["settings"]
+    poses = read_orbit(settings)["cameras"]
+    center = np.array([0, 0, -settings["distance"]])
+    offsets = np.array([p["position"] for p in poses]) - center
+    radius = np.linalg.norm(offsets, axis=1)
+    forward = Rotation.from_quat([p["quaternion_wxyz"] for p in poses], scalar_first=True).apply([0, 0, -1])
+    np.testing.assert_allclose(radius, settings["distance"])
+    np.testing.assert_allclose(forward, -offsets / radius[:, None], atol=1e-12)
+    yaw = np.arctan2(offsets[:, 0], offsets[:, 2]) % (2 * np.pi)
+    np.testing.assert_allclose(np.diff(np.append(yaw, 2 * np.pi)), 2 * np.pi / settings["views"])
+    assert offsets[:, 1].max() > 0
+
+    short_arc = read_orbit({**settings, "arc": 18})["cameras"]
+    assert all(p["position"][1] == 0 for p in short_arc)
+    last = Rotation.from_quat(short_arc[-1]["quaternion_wxyz"], scalar_first=True)
+    assert last.as_rotvec(degrees=True)[1] == pytest.approx(18)
+
+
+def test_flashworld_custom_cameras_are_rebased_in_ply_space(tmp_path):
+    trajectory = tmp_path / "poses.json"
+    first = Rotation.from_euler("y", 90, degrees=True)
+    poses = [
+        {"quaternion_wxyz": first.as_quat(scalar_first=True).tolist(), "position": [2, 3, 4],
+         "intrinsics_px": [500, 500, 352, 240]},
+        {"quaternion_wxyz": [1, 0, 0, 0], "position": [2, 3, 5], "intrinsics_px": [500, 500, 352, 240]},
+    ]
+    trajectory.write_text(json.dumps({"resolution": [2, 480, 704], "cameras": poses}))
+    source = source_trajectory(read_orbit({"trajectory": str(trajectory)}), .5)
+    origin, second = source["cameras"]
+    assert source["space"] == "source"
+    assert origin["position"] == [0, 0, 0]
+    np.testing.assert_allclose(origin["quaternion_wxyz"], [1, 0, 0, 0], atol=1e-12)
+    np.testing.assert_allclose(second["position"], [-.5, 0, 0], atol=1e-12)
+    np.testing.assert_allclose(second["quaternion_wxyz"], first.inv().as_quat(scalar_first=True), atol=1e-12)
+    assert second["intrinsics_px"] == [500, 500, 352, 240]
 
 
 def test_input_templates_stay_inside_input_folder(tmp_path):

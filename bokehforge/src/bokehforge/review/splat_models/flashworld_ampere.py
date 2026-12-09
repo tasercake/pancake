@@ -117,6 +117,17 @@ def encode_prompts(wan, prompts, device):
     return embeddings, str(text_device)
 
 
+def isolate_subject(gaussians, radius, extent):
+    """Keep the subject and nearby staging inside the calibrated sweep."""
+    center = gaussians.new_tensor([0, 0, -radius])
+    inside = (gaussians[:, :3] - center).square().sum(dim=1) <= (radius * extent) ** 2
+    visible = gaussians[:, 3] > .002
+    retained = gaussians[inside & visible]
+    if not len(retained):
+        raise RuntimeError("FlashWorld produced no visible splats within the subject radius. Increase the radius or disable isolation.")
+    return retained
+
+
 def save_ply(gaussians, normalization, path):
     """Write standard 3DGS SH names and coefficient order for Blender's PLY importer."""
     samples = gaussians.detach().cpu().numpy()

@@ -182,6 +182,7 @@ def load_asset(path, descriptor):
         "filename": path.name, "views": views,
         "up": descriptor.get("up", metadata.get("up", "y" if method in {"flashworld", "vist3a"} else "z")),
         "direction": vector(metadata.get("camera_direction"), 3),
+        "orbit_center": vector(metadata.get("orbit_center"), 3),
         "mesh_transform": metadata.get("mesh_transform", {}),
     }
     return SplatAsset(asset_id, path, mesh, data)

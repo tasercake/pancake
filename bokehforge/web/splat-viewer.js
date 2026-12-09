@@ -182,6 +182,11 @@ export class SplatViewer {
     this.asset = asset;
     bounds.getCenter(this.target);
     this.radius = Math.max(size.length() / 2, 1e-5);
+    if (asset.orbit_center) {
+      const pivot = new Vector3().fromArray(asset.orbit_center);
+      this.radius += this.target.distanceTo(pivot);
+      this.target.copy(pivot);
+    }
     this.camera.near = this.radius / 100000;
     this.camera.far = this.radius * 1000;
     this.camera.up.set(0, asset.up === "z" ? 0 : 1, asset.up === "z" ? 1 : 0);

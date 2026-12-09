@@ -128,6 +128,15 @@ image blank to use Iris. **Model settings** exposes the method-specific
 dimensions, samplers, and conditioning controls. You can also attach a
 staging mesh to a learned model's output. [Pinned CUDA model setup](../../research/experiments/splat-generation/README.md)
 
+FlashWorld starts with a **360° orbit** for turntable assets. The cameras aim at
+one point and rise through the orbit to capture the upper surfaces. Stackroom
+uses that point as the orbit center. Describe the complete subject, including
+its sides and rear, with room around the silhouette. **Isolate the full-orbit
+subject** trims splats beyond the **Subject radius / camera radius** setting.
+Increase the ratio or disable isolation to include a wider setting. Use a
+shorter arc for a specific photographic view or provide a calibrated trajectory
+from the input folder.
+
 Choose a count, starting seed, and seed step. Seeds wrap through the unsigned
 32-bit range. Stackroom runs batches serially on the host. Each completed PLY
 is saved with a generation receipt and appears in the library immediately.

@@ -30,47 +30,10 @@ def load_cached_extension():
         gsplat.csrc = module
 
 
-def orbit(s):
-    width, height, views = s["width"], s["height"], s["views"]
-    focal_px = s["focal_ratio"] * width
-    cameras = []
-    for index in range(views):
-        yaw = math.radians(s["arc"]) * index / (views - 1)
-        cameras.append({
-            "quaternion_wxyz": [math.cos(yaw / 2), 0, math.sin(yaw / 2), 0],
-            "position": [s["distance"] * math.sin(yaw), 0, s["distance"] * (math.cos(yaw) - 1)],
-            "intrinsics_px": [focal_px, focal_px, width / 2, height / 2],
-        })
-    return {"cameras": cameras, "resolution": [views, height, width], "convention": "OpenGL camera to world"}
-
-
-def read_orbit(settings):
-    if not settings["trajectory"]:
-        return orbit(settings)
-    path = Path(settings["trajectory"])
-    if path.stat().st_size > 128 * 1024:
-        raise ValueError("Camera trajectory JSON exceeds 128 KiB")
-    data = json.loads(path.read_text(encoding="utf-8"))
-    views, height, width = data["resolution"]
-    bounds = ((2, 96), (128, 1536), (128, 1536))
-    if any(type(n) is not int or not lo <= n <= hi for n, (lo, hi) in zip((views, height, width), bounds, strict=True)):
-        raise ValueError("Camera trajectory has unsupported dimensions or view count")
-    if len(data["cameras"]) != views or width % 16 or height % 16:
-        raise ValueError("Camera trajectory needs the declared views and dimensions that are multiples of 16")
-    cameras = []
-    for pose in data["cameras"]:
-        q, p, k = (pose[key] for key in ("quaternion_wxyz", "position", "intrinsics_px"))
-        if (len(q), len(p), len(k)) != (4, 3, 4) or not all(math.isfinite(x) for x in (*q, *p, *k)):
-            raise ValueError("Each pose needs a quaternion, position, and four pixel intrinsics")
-        norm = math.hypot(*q)
-        if not norm or min(k[:2]) <= 0:
-            raise ValueError("Camera trajectory needs nonzero rotations and positive focal lengths")
-        cameras.append({"quaternion_wxyz": [x / norm for x in q], "position": p, "intrinsics_px": k})
-    return {**data, "cameras": cameras, "convention": "OpenGL camera to world"}
-
-
 def flashworld(runtime, job, output):
     import torch
+
+    from flashworld_cameras import closed_orbit, read_orbit, source_trajectory
 
     s = job["settings"]
     trajectory = read_orbit(s)
@@ -82,7 +45,7 @@ def flashworld(runtime, job, output):
     ], dtype=torch.float32)
     load_cached_extension()
     sys.path.insert(0, str(runtime["base"] / "FlashWorld"))
-    from flashworld_ampere import AmpereGenerationSystem, encode_prompts, save_ply
+    from flashworld_ampere import AmpereGenerationSystem, encode_prompts, isolate_subject, save_ply
 
     stage("Encoding the FlashWorld prompt")
     wan = snapshot(runtime["base_hub"], WAN22)
@@ -98,10 +61,24 @@ def flashworld(runtime, job, output):
     gaussians, _, normalization = pipeline.generate(
         cameras, views, text=job["prompt"], image_height=height, image_width=width,
     )
+    normalization = float(normalization.item())
+    if not math.isfinite(normalization) or normalization < 0:
+        raise RuntimeError("FlashWorld could not normalize the camera trajectory")
+    # A stationary custom camera path still has a valid scene scale.
+    ply_scale = normalization if normalization >= .01 else 1.0
+    camera_scale = ply_scale / (normalization + .01)
+    orbit_metadata = {}
+    if closed_orbit(s):
+        radius = s["distance"] / (normalization + .01)
+        orbit_metadata["orbit_center"] = [0, 0, -radius * ply_scale]
+        if s.get("isolate_subject", True):
+            stage("Isolating the subject in the calibrated orbit")
+            orbit_metadata["gaussians_before_isolation"] = len(gaussians)
+            gaussians = isolate_subject(gaussians, radius, s.get("subject_extent", .55))
     stage("Writing the Gaussian PLY")
-    write_json(output / "trajectory.json", trajectory)
-    counts = save_ply(gaussians, float(normalization.item()), output / "source.ply")
-    return {**counts, "up": "y", "trajectory": "trajectory.json", "text_device": text_device,
+    write_json(output / "trajectory.json", source_trajectory(trajectory, camera_scale))
+    counts = save_ply(gaussians, ply_scale, output / "source.ply")
+    return {**counts, **orbit_metadata, "up": "y", "trajectory": "trajectory.json", "text_device": text_device,
             "weights": dict((pin[0], pin[1]) for pin in (FLASH, WAN22)),
             "generation_width_px": width, "generation_height_px": height, "views": views}
 

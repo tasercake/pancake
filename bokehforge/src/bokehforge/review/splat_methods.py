@@ -28,6 +28,20 @@ DORSAL_BEETLE = (
     "reveals small details and preserves color and reflection detail. Deep even focus with the clarity of a focus-stacked "
     "entomology catalog image."
 )
+ORBIT_BEETLE = (
+    "An entomology macro studio turntable of one emerald jewel beetle resting on a short "
+    "piece of walnut twig. The same beetle is centered in every view, with three pairs of slender "
+    "jointed black legs, two serrated antennae and two closed metallic green wing cases with fine "
+    "longitudinal pits. Show its complete form from front, sides, rear and from above. Soft even "
+    "neutral lighting, matte charcoal surroundings, large margins, all in focus."
+)
+ORBIT_WATCH = (
+    "A studio macro turntable view of one intact antique brass pocket watch movement, "
+    "a round machined metal mechanism with exposed fine toothed gears, slotted screws, a spiral "
+    "balance wheel, ruby jewel bearings and a solid metal back plate. Its front, edges, and back "
+    "are the same object seen around a full circle. Center the complete piece with ample margin. "
+    "Neutral soft diffuse lighting, matte charcoal surroundings, high detail, all in focus."
+)
 ISOLATED_BEETLE = (
     "An isolated metallic emerald jewel beetle with a ribbed green wing case, gold flecks, dark curved antennae "
     "and six jointed legs. Photoreal macro specimen with a raised head and no pedestal."
@@ -121,11 +135,20 @@ BACKING_MESH = {
 }
 METHODS = {
     "flashworld": {
-        "label": "FlashWorld", "presets": {**presets(beetle_seed=73),
-                                             "Dorsal jewel beetle": {"seed": 73, "prompt": DORSAL_BEETLE}},
+        "label": "FlashWorld", "presets": {
+            "Jewel beetle": {"seed": 73, "prompt": ORBIT_BEETLE},
+            "Watch movement": {"seed": 43, "prompt": ORBIT_WATCH},
+            "Dorsal jewel beetle": {"seed": 73, "prompt": DORSAL_BEETLE},
+        },
         "fields": {
             "views": integer("Camera views", 24, 2, 96),
-            "arc": number("Orbit arc in degrees", 18, -180, 180),
+            "arc": field("Orbit arc in degrees", "number", 360, min=-360, max=360,
+                         hint="Use 360 for a complete orbit or a smaller arc for a specific photographic view."),
+            "orbit_elevation": field("Full orbit rise in degrees", "number", 32, min=0, max=75,
+                                     hint="The camera varies elevation during a complete orbit."),
+            "isolate_subject": field("Isolate the full-orbit subject", "boolean", True),
+            "subject_extent": field("Subject radius / camera radius", "number", .55, min=.1, max=2,
+                                    hint="Increase to keep more staging around the subject."),
             "distance": number("Orbit radius", 2.2, .01, 100),
             "focal_ratio": number("Focal length / image width", 1.55, .05, 10),
             "width": integer("Width in pixels", 704, 128, 1536),
