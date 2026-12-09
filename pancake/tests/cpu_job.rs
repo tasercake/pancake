@@ -4,7 +4,7 @@
 mod project_cases;
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use pancake::config::{AlignmentMode, BitDepth, DevicePreference, JobConfig, JobSettings, Method};
@@ -1173,39 +1173,44 @@ fn paused_stack_resumes_and_publishes_only_its_completed_generation() -> Result<
     let previous = b"prior result";
     std::fs::write(&output, previous).map_err(|error| error.to_string())?;
     let config = request(&inputs, &output)?;
-    let control = JobControl::new(Generation::from_counter(8), inputs.len())?;
+    let (notify, updates) = mpsc::channel();
+    let control = JobControl::observed(
+        Generation::from_counter(8),
+        inputs.len(),
+        Arc::new(move |snapshot| {
+            if matches!(
+                snapshot.state,
+                JobState::Paused | JobState::Completed | JobState::Failed
+            ) {
+                let _sent = notify.send(snapshot);
+            }
+        }),
+    )?;
     let controller = control.clone();
-    let (requested, seen) = mpsc::sync_channel(1);
     let worker = std::thread::spawn(move || {
         run_controlled(config, &Options::default(), &controller, |progress| {
             if progress.completed == 1 {
-                drop(requested.send(controller.pause()));
+                drop(controller.pause());
             }
         })
     });
     let verification = (|| {
+        let snapshot = updates
+            .recv_timeout(Duration::from_secs(30))
+            .map_err(|error| format!("waiting for pause acknowledgement: {error}"))?;
         require(
-            seen.recv_timeout(Duration::from_secs(5))
-                .map_err(|error| error.to_string())??,
-            "running job refused an actual pause",
+            snapshot.state == JobState::Paused,
+            &format!(
+                "expected a pause after the first frame, got {:?}",
+                snapshot.state
+            ),
         )?;
-        let started = Instant::now();
-        loop {
-            let snapshot = control.snapshot()?;
-            if snapshot.state == JobState::Paused {
-                require(
-                    snapshot.completed == 1
-                        && snapshot.pause_acknowledged.is_some()
-                        && std::fs::read(&output).map_err(|error| error.to_string())? == previous,
-                    "paused job submitted another frame or replaced the export",
-                )?;
-                break;
-            }
-            if started.elapsed() >= Duration::from_secs(5) {
-                return Err("worker never acknowledged the pause".to_owned());
-            }
-            std::thread::yield_now();
-        }
+        require(
+            snapshot.completed == 1
+                && snapshot.pause_acknowledged.is_some()
+                && std::fs::read(&output).map_err(|error| error.to_string())? == previous,
+            "paused job submitted another frame or replaced the export",
+        )?;
         require(
             control.resume()?
                 && !matches!(

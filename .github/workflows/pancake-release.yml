@@ -278,7 +278,7 @@ jobs:
             --maintainer 'Pancake Stacker <13855549+tasercake@users.noreply.github.com>' \
             --native-llvm-receipt "$RUNNER_TEMP/native-llvm.json"
           package="$RUNNER_TEMP/deb/pancake_${RELEASE_VERSION}_amd64.deb"
-          sudo apt-get install --yes "$package"
+          bash scripts/ci-linux-native-deps.sh --install-package "$package"
           python -B scripts/release_support.py smoke /usr/bin/pancake-cli
           cp "$package" "$DIST/"
           cp "$RUNNER_TEMP/deb/package-receipt.json" "$DIST/pancake-linux-amd64-receipt.json"
