@@ -14,7 +14,7 @@ from _macro_camera import configure_camera, feature_target, framed_depths
 from _macro_models import finish, mesh, strands
 from _nature_geometry import (
     bracket_pores, compound_lens, corolla, ellipsoid, gilled_cap, grid, instance, leaf_patch, link,
-    organic, scanned_surface, shell, stl_mesh,
+    organic, scanned_petals, scanned_surface, shell, stl_mesh,
 )
 from _photo_scene import area, configure_environment, surface
 from _synth_models import extreme_subject
@@ -35,6 +35,7 @@ class Subject:
     resolve_feature: bool = False
     feature: tuple | None = None
     key_gain: float = 1
+    reflecting_normal: tuple | None = None
 
 
 def plane(scene, name, z, extent, material, tile=None):
@@ -315,7 +316,7 @@ def wood_perch(scene, lower, upper, record, rng):
     wall.thickness, wall.offset = .105*span, -1
 
 
-def packed_insect(scene, record, rng, board, bark):
+def packed_insect(scene, record, rng, board, bark, petals=None):
     from _arthropod_assets import _wing_weights, import_insect, projected_bounds
     from _arthropod_detail import setae
 
@@ -331,13 +332,15 @@ def packed_insect(scene, record, rng, board, bark):
         stage(scene, 'Solid specimen stage', lower.z + .000004, max(.08, 3*long_side), board)
         habitat, support = 'studio', 'a specimen stage'
     elif mount.get('perch') == 'flower':
-        petals = organic('Wildflower petal cuticle', ((.096,.028,.106),(.42,.19,.36)), .54, .0015,
-                         relief_m=.000007, scattering_m=.00016, transmission=.155)
+        petal_material = (scanned_petals(petals) if petals else
+                          organic('Wildflower petal cuticle', ((.096,.028,.106),(.42,.19,.36)), .54, .0015,
+                                  relief_m=.000007, scattering_m=.00016, transmission=.155))
         pollen = organic('Dry pollen', ((.29,.13,.021),(.67,.43,.118)), .62, .00015, relief_m=.000007)
         center = organic('Flower receptacle', ((.054,.041,.018),(.27,.17,.054)), .62, .00054,
                          relief_m=.000013)
         radius = max(.009, .64*long_side)
-        corolla(scene, (0, 0, lower.z-.12*radius), radius, Random(rng.getrandbits(64)), petals, pollen, center)
+        corolla(scene, (0, 0, lower.z-.12*radius), radius, Random(rng.getrandbits(64)),
+                petal_material, pollen, center, petal_charts=petals["petal_uv_charts"] if petals else ())
         habitat, support = 'meadow', 'a wildflower'
     else:
         leaf_perch(scene, lower, upper, rng)
@@ -531,10 +534,11 @@ def fly_head(scene, assets, rng, support=None):
 
 def wing_subject(scene, rng, support=None):
     magnification = rng.uniform(5.1, 6.4)
-    objects, target = wing_scales(scene, .0046, .0037, rng)
+    objects, target, normal = wing_scales(scene, .0046, .0037, rng)
     stage(scene, "Support beneath the mounted wing", -.0011, .04, support)
     return Subject("overlapping butterfly wing scales along a vein", objects, target,
-                   (rng.uniform(.23,.47), rng.uniform(-.47,-.24), 1), magnification, 13.2, "studio")
+                   (rng.uniform(.23,.47), rng.uniform(-.47,-.24), 1), magnification, 13.2, "studio",
+                   reflecting_normal=normal)
 
 
 def backdrop(scene, kind, rng, floor_record=None, *, low_view=False):
@@ -583,7 +587,45 @@ def axial_extent(objects, origin, forward, focus_min_z=None):
     return near, far
 
 
+def wing_lighting(scene, camera, target, direction, distance, field, rng, assets, environment, normal):
+    """Light the lamina with a grazing key and a smaller strip reflection."""
+    right = camera.rotation_quaternion @ Vector((1, 0, 0))
+    up = camera.rotation_quaternion @ Vector((0, 1, 0))
+    light_distance = max(distance * .43, field * 1.8)
+    side = rng.choice((-1, 1))
+    key = .78*normal - .94*side*right + rng.uniform(.32, .47)*up
+    key_position = target + light_distance * key.normalized()
+    width = light_distance * rng.uniform(.44, .58)
+    power = light_distance**2 * rng.uniform(25, 29)
+    area(scene, "Raking macro diffuser", key_position, target, power, width, (1, .98, .94), rectangle=True)
+
+    # Place the narrow strip off the mean reflection direction. Only the
+    # scales that tilt into that lobe should catch its strongest reflection.
+    reflected = 2 * normal.dot(direction) * normal - direction
+    strip = reflected + side*rng.uniform(.19, .34)*right + rng.uniform(-.19, -.04)*up
+    strip_position = target + light_distance * strip.normalized()
+    strip_width = light_distance * rng.uniform(.18, .24)
+    strip_power = light_distance**2 * rng.uniform(2.1, 3.7)
+    area(scene, "Reflected strip", strip_position, target, strip_power, strip_width, (.96, .98, 1), rectangle=True)
+
+    image, visible, background, lighting = assets.environment(environment, macro=True)
+    ambient = lighting * rng.uniform(.13, .21)
+    angle = rng.uniform(-tau/2, tau/2)
+    configure_environment(scene, image, visible, angle, background * .67, ambient)
+    return {
+        "lighting_profile": "raking macro diffuser and reflected strip",
+        "key_position_m": list(key_position), "key_diffuser_width_m": width,
+        "key_radiant_power_w": power, "strip_position_m": list(strip_position),
+        "strip_width_m": strip_width, "strip_radiant_power_w": strip_power,
+        "ambient_strength": ambient, "background_hdri": environment, "lighting_yaw_rad": angle,
+    }
+
+
 def nature_lighting(scene, camera, subject, target, direction, distance, field, rng, assets, environment):
+    if subject.reflecting_normal is not None:
+        return wing_lighting(scene, camera, target, direction, distance, field, rng, assets,
+                             environment, Vector(subject.reflecting_normal))
+
     studio = subject.habitat == "studio"
     profile = rng.choice(("diffused frontal flash", "oblique canopy lighting", "reflected sidelighting"))
     right = camera.rotation_quaternion @ Vector((1, 0, 0))
@@ -647,7 +689,7 @@ def compose_nature(scene, assets, style, spec):
     elif scenario == "insects":
         record = selected("mounted-insect")
         if record:
-            subject = packed_insect(scene, record, rng, board, bark)
+            subject = packed_insect(scene, record, rng, board, bark, selected("insect-flower-petals"))
         else:
             name, = style["specimens"]
             subject = mounted_insect(scene, assets.paths[name], name, rng, board)

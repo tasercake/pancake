@@ -12,48 +12,114 @@ import bpy
 from mathutils import Matrix, Vector
 
 from _macro_models import finish, mesh, strands
-from _nature_geometry import grid, instance, link, shell
+from _nature_geometry import grid, instance, link, organic, shell
 
 
 MICRON = 1e-6
 
 
-def _cuticle(name, roughness, *, ridge=False, iridescent=False):
-    material = finish(name, (.12, .05, .014), roughness, ior=1.546)
+def _range(graph, value, start, stop, low, high, label):
+    node = graph.nodes.new("ShaderNodeMapRange")
+    node.label = label
+    node.inputs["From Min"].default_value = start
+    node.inputs["From Max"].default_value = stop
+    node.inputs["To Min"].default_value = low
+    node.inputs["To Max"].default_value = high
+    graph.links.new(value, node.inputs["Value"])
+    return node.outputs["Result"]
+
+
+def _cuticle(name, *, ridge=False, iridescent=False):
+    material = finish(name, (.12, .05, .014), .37, ior=1.546)
     graph = material.node_tree
     shader = graph.nodes.get("Principled BSDF")
-    source = graph.nodes.new("ShaderNodeObjectInfo").outputs["Color"]
-    local_coordinates = graph.nodes.new("ShaderNodeTexCoord").outputs["Generated"]
+    info = graph.nodes.new("ShaderNodeObjectInfo")
+    coordinates = graph.nodes.new("ShaderNodeTexCoord")
     long_axis = graph.nodes.new("ShaderNodeSeparateXYZ")
-    graph.links.new(local_coordinates, long_axis.inputs["Vector"])
-    pigment_gradient = graph.nodes.new("ShaderNodeMapRange")
-    pigment_gradient.interpolation_type = "SMOOTHSTEP"
-    pigment_gradient.inputs["From Min"].default_value = .24
-    pigment_gradient.inputs["From Max"].default_value = .93
-    pigment_gradient.inputs["To Min"].default_value = .73
-    pigment_gradient.inputs["To Max"].default_value = 1.25 if ridge else 1.07
-    graph.links.new(long_axis.outputs["Y"], pigment_gradient.inputs["Value"])
-    gain = graph.nodes.new("ShaderNodeVectorMath")
-    gain.operation = "SCALE"
-    graph.links.new(pigment_gradient.outputs["Result"], gain.inputs["Scale"])
-    graph.links.new(source, gain.inputs[0])
-    graph.links.new(gain.outputs["Vector"], shader.inputs["Base Color"])
+    graph.links.new(coordinates.outputs["Generated"], long_axis.inputs["Vector"])
+    tip = long_axis.outputs["Y"]
+
+    # The surface follows the longitudinal ridges. In metric object space the
+    # texture stays at the same scale when the camera magnification changes.
+    stretch = graph.nodes.new("ShaderNodeVectorMath")
+    stretch.operation = "MULTIPLY"
+    stretch.inputs[1].default_value = (1 / (3.2*MICRON), 1 / (33*MICRON), 1 / (5*MICRON))
+    graph.links.new(coordinates.outputs["Object"], stretch.inputs[0])
+    grain = graph.nodes.new("ShaderNodeTexNoise")
+    grain.label = "Pigment and wear along the ridge field"
+    grain.noise_dimensions = "4D"
+    grain.inputs["Scale"].default_value = 1
+    grain.inputs["Detail"].default_value = 1.5
+    graph.links.new(stretch.outputs["Vector"], grain.inputs["Vector"])
+    graph.links.new(info.outputs["Random"], grain.inputs["W"])
+    detail = grain.outputs["Fac"]
+
+    tip_gain = _range(graph, tip, .21, .97, .98, .64, "Pigment thins at the tip")
+    mottling = _range(graph, detail, .22, .76, .61, 1.39, "Pigment density between ridges")
+    density = graph.nodes.new("ShaderNodeMath")
+    density.operation = "MULTIPLY"
+    graph.links.new(tip_gain, density.inputs[0])
+    graph.links.new(mottling, density.inputs[1])
+    pigment = graph.nodes.new("ShaderNodeVectorMath")
+    pigment.operation = "SCALE"
+    graph.links.new(info.outputs["Color"], pigment.inputs[0])
+    graph.links.new(density.outputs[0], pigment.inputs["Scale"])
+    graph.links.new(pigment.outputs["Vector"], shader.inputs["Base Color"])
+
     tangent = graph.nodes.new("ShaderNodeVectorTransform")
     tangent.vector_type = "VECTOR"
     tangent.convert_from, tangent.convert_to = "OBJECT", "WORLD"
     tangent.inputs["Vector"].default_value = (0, 1, 0)
     graph.links.new(tangent.outputs["Vector"], shader.inputs["Tangent"])
     anisotropy = shader.inputs.get("Anisotropic") or shader.inputs["Anisotropic IOR Level"]
-    anisotropy.default_value = .31 if ridge else .18
-    shader.inputs["Specular IOR Level"].default_value = .33
+    anisotropy.default_value = .54 if ridge else .38
+    shader.inputs["Specular IOR Level"].default_value = .40
+    roughness = _range(graph, detail, .23, .77, .20 if ridge else .25,
+                       .36 if ridge else .45, "Dry and polished patches")
+    graph.links.new(roughness, shader.inputs["Roughness"])
+    bump = graph.nodes.new("ShaderNodeBump")
+    bump.inputs["Distance"].default_value = (.30 if ridge else .55) * MICRON
+    bump.inputs["Strength"].default_value = .43
+    graph.links.new(detail, bump.inputs["Height"])
+    graph.links.new(bump.outputs["Normal"], shader.inputs["Normal"])
+
     if iridescent:
-        # Model the angular lobe of a blue-reflecting ridge stack above
-        # absorbing pigment. Base pigment and the structural lobe are separate.
-        shader.inputs["Coat Weight"].default_value = .74 if ridge else .35
-        shader.inputs["Coat Roughness"].default_value = .16 if ridge else .24
-        shader.inputs["Coat Tint"].default_value = (.034, .36, 1, 1)
-        shader.inputs["Thin Film IOR"].default_value = 1.546
-        shader.inputs["Thin Film Thickness"].default_value = 94 if ridge else 212
+        # The film modifies the direction-dependent dielectric lobe. The
+        # melanized substrate retains its color outside the reflection lobe.
+        thickness = _range(graph, detail, .25, .75, 75, 107, "Lower lamina optical thickness (nm)")
+        graph.links.new(thickness, shader.inputs["Thin Film Thickness"])
+        shader.inputs["Thin Film IOR"].default_value = 1.31
+        shader.inputs["Specular IOR Level"].default_value = .60
+        shader.inputs["Specular Tint"].default_value = (.31, .59, 1, 1)
+    else:
+        shader.inputs["Coat Weight"].default_value = .13
+        shader.inputs["Coat Roughness"].default_value = .19
+        graph.links.new(bump.outputs["Normal"], shader.inputs["Coat Normal"])
+
+    output = shader.outputs[0]
+    if iridescent:
+        # The upper ridge stack adds a short-wavelength reflection lobe to
+        # the lower thin film. Use a blue-biased RGB approximation.
+        lobe = graph.nodes.new("ShaderNodeBsdfGlossy")
+        lobe.inputs["Color"].default_value = (.09, .36, .88, 1)
+        lobe.inputs["Roughness"].default_value = .17
+        graph.links.new(bump.outputs["Normal"], lobe.inputs["Normal"])
+        layer = graph.nodes.new("ShaderNodeMixShader")
+        layer.inputs[0].default_value = .14 if ridge else .063
+        graph.links.new(output, layer.inputs[1])
+        graph.links.new(lobe.outputs[0], layer.inputs[2])
+        output = layer.outputs[0]
+    if not ridge:
+        scattered = graph.nodes.new("ShaderNodeBsdfTranslucent")
+        graph.links.new(pigment.outputs["Vector"], scattered.inputs["Color"])
+        graph.links.new(bump.outputs["Normal"], scattered.inputs["Normal"])
+        mix = graph.nodes.new("ShaderNodeMixShader")
+        transmission = _range(graph, tip, .41, .95, .045, .32, "Forward scatter at the thin margin")
+        graph.links.new(transmission, mix.inputs[0])
+        graph.links.new(output, mix.inputs[1])
+        graph.links.new(scattered.outputs[0], mix.inputs[2])
+        output = mix.outputs[0]
+    graph.links.new(output, graph.nodes.get("Material Output").inputs["Surface"])
     return material
 
 
@@ -63,16 +129,16 @@ def _lamina(rng, reach, width, arch, ground):
     edge_wave = rng.uniform(0, tau)
     ridge_count = rng.randrange(4, 8)
     splits = [rng.uniform(.65, 1.35) for _ in range(ridge_count)]
-    wear = rng.uniform(2.0, 10.0) if ground else rng.uniform(4.5, 16.0)
+    wear = rng.uniform(3.0, 14.0) if ground else rng.uniform(7.0, 21.0)
     shoulder = rng.uniform(.66, .91)
 
     def point(s, t):
         root = min(1, .11 + (s/.38)**.76)
         tip = 1 - shoulder * max(0, (s - .68)/.32)**2 * abs(t)**1.53
-        outline = root * tip * (1 + .062 * sin(11*s + 2.4*t + edge_wave))
+        outline = root * tip * (1 + .051*sin(11*s + 2.4*t + edge_wave) + .028*sin(35*s - 9*t + edge_wave))
         tooth = (t + 1) * .499999 * ridge_count
-        notch = wear * s**8 * splits[int(tooth)] * (.5 + .5*cos(tau*tooth))
-        curl = arch * (.39*s + .61*s**2) + .071*width*t*t*s + twist*t*s*s
+        notch = wear * s**9 * splits[int(tooth)] * (.5 + .5*cos(tau*tooth))**1.3
+        curl = arch * (.50*s + .50*s**2) + .049*width*t*t*s + twist*t*s*s
         curl += 1.2*sin(5*s + edge_wave) * s
         return Vector((width*.5*t*outline + sweep*s*s, reach*s - notch, curl)) * MICRON
 
@@ -161,8 +227,8 @@ def _membrane(scene, width, height, rng):
     def point(u, v):
         return Vector((u * width, v * height, surface(u, v)))
 
-    cuticle = finish("Amber chitin membrane and veins", (.043, .017, .005), .41,
-                     ior=1.546, transmission=.12)
+    cuticle = organic("Amber chitin membrane and veins", ((.061, .023, .005), (.22, .089, .018)),
+                      .36, 23*MICRON, relief_m=.64*MICRON, transmission=.16, ior=1.546)
     film = grid("Continuous pleated wing membrane",
                 lambda s, t: point(t*.547, 1.11*s - .595), 115, 151, cuticle)
     objects = [link(scene, shell(film, 2.4*MICRON))]
@@ -182,9 +248,9 @@ def _pigments(rng, phase):
               rng.uniform(.065,.17), rng.uniform(.072,.19)) for _ in range(17)]
     bands = rng.uniform(-.46,-.31), rng.uniform(-.12,.02), rng.uniform(.20,.33)
     colors = (
-        (.81,.281,.035), (.55,.185,.018), (.36,.108,.012),   # fulvous and ochre
-        (.60,.36,.131), (.79,.59,.31), (.38,.21,.068),     # tan and pale vein scales
-        (.030,.012,.006), (.009,.0036,.0025), (.064,.031,.019),  # melanin field
+        (.55,.248,.062), (.34,.134,.030), (.19,.066,.017),   # fulvous and ochre
+        (.54,.375,.164), (.69,.53,.29), (.31,.175,.060),     # tan and pale vein scales
+        (.019,.010,.006), (.007,.004,.0028), (.040,.026,.017),  # melanin field
     )
 
     def pigment(u, v, vein_distance, variability, ground):
@@ -212,10 +278,10 @@ def wing_scales(scene, width, height, rng):
     objects, point, vein, cuticle = _membrane(scene, width, height, rng)
     phase = rng.uniform(0, tau)
     pigment = _pigments(rng, phase)
-    ordinary = (_cuticle("Pigmented chitin lamina", .48),
-                _cuticle("Pigment on longitudinal chitin ridges", .39, ridge=True))
-    structural = (_cuticle("Absorbing chitin with a thin lower lamina", .45, iridescent=True),
-                  _cuticle("Structural blue wing ridges", .34, ridge=True, iridescent=True))
+    ordinary = (_cuticle("Pigmented chitin lamina"),
+                _cuticle("Pigment on longitudinal chitin ridges", ridge=True))
+    structural = (_cuticle("Absorbing chitin with a thin lower lamina", iridescent=True),
+                  _cuticle("Structural blue wing ridges", ridge=True, iridescent=True))
     ground = [_scale(rng, *ordinary, ground=True) for _ in range(5)]
     cover = [_scale(rng, *ordinary) for _ in range(8)]
     elongated = [_scale(rng, *ordinary, long=True) for _ in range(8)]
@@ -236,8 +302,10 @@ def wing_scales(scene, width, height, rng):
             weights = [exp(-(distance/.13)**2) for distance in distances]
             vein_slope = sum(weight*(vein(v+.008, i) - vein(v-.008, i)) for i, weight in enumerate(weights))
             angle = atan(vein_slope*width/(.016*height*sum(weights)))
-            angle += .14*sin(16*u + 4.1*v + phase) + rng.uniform(-.079,.079)
-            brightness = .83 + .17*sin(29*u - 4*v + phase) * sin(8*v - phase)
+            angle += .19*sin(16*u + 4.1*v + phase) + rng.uniform(-.079,.079)
+            brightness = .79 + .21*sin(29*u - 4*v + phase) * sin(8*v - phase)
+            packing = .5 + .5*sin(13*u - 9*v + phase)*cos(8*v + 4*u - phase)
+            wear = sin(9*u - 8*v + phase)*cos(12*v + phase) + .34*sin(49*u - 42*v - phase)
             for under in (True, False):
                 # An offset ground layer covers sockets and the rare gaps in
                 # the longer exposed cover scales.
@@ -254,16 +322,27 @@ def wing_scales(scene, width, height, rng):
                 prototype = rng.choice(ground if under else blue if sheen else elongated if long else cover)
                 height_offset = rng.uniform(1.5,2.9) if under else rng.uniform(10.6,12.3)
                 location = socket + height_offset * MICRON * normal
+                width_scale = rng.uniform(.88,1.12) * (.87 if under else .72 + .24*packing)
+                length_scale = rng.uniform(.85,1.13) * (1 if under else .88 + .16*packing)
+                arch_scale = rng.uniform(.91,1.09)
+                # Abraded cells expose the amber membrane through gaps in
+                # the cover layer and occasional missing ground scales.
+                if wear > (1.12 if under else .91) and delta > .021:
+                    continue
                 pedicels.append((
                     [socket - 2.0*MICRON*normal, socket + MICRON*(.38*height_offset*normal - 2.5*tangent),
                      location + .90*MICRON*tangent],
                     [1.22*MICRON, .94*MICRON, .61*MICRON]))
-                obj = instance(scene, prototype, location,
-                               (rng.uniform(.88,1.12), rng.uniform(.85,1.13), rng.uniform(.91,1.09)), rotation)
+                obj = instance(scene, prototype, location, (width_scale, length_scale, arch_scale), rotation)
                 obj.color = (*color, 1)
                 objects.append(obj)
     objects.append(link(scene, strands("Scale stalks attached to membrane sockets", pedicels,
                                        cuticle, sides=5, capped=True)))
-    target = point(vein(.015, rng.choice((1, 2))) + rng.uniform(-.065,.065), rng.uniform(-.08,.09))
-    target.z += 31*MICRON
-    return objects, tuple(target)
+    u = vein(.015, rng.choice((1, 2))) + rng.uniform(-.065,.065)
+    v = rng.uniform(-.08,.09)
+    target = point(u, v) + Vector((0, 0, 31*MICRON))
+    across = (point(u+.001, v) - point(u-.001, v)).normalized()
+    along = (point(u, v+.001) - point(u, v-.001)).normalized()
+    # The raised distal ends tilt the mean reflecting surface along the vein.
+    reflecting_normal = (across.cross(along) - .13*along).normalized()
+    return objects, tuple(target), tuple(reflecting_normal)

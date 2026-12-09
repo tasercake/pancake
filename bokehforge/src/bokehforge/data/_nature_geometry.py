@@ -104,13 +104,15 @@ def shell(obj, thickness):
     return obj
 
 
-def grid(name, at, rows, columns, material):
+def grid(name, at, rows, columns, material, *, uv_at=None):
     vertices = [at(i / (rows - 1), 2 * j / (columns - 1) - 1)
                 for i in range(rows) for j in range(columns)]
     faces = [(i * columns + j, (i + 1) * columns + j,
               (i + 1) * columns + j + 1, i * columns + j + 1)
              for i in range(rows - 1) for j in range(columns - 1)]
-    return mesh(name, vertices, faces, material, smooth=True)
+    uv = (None if uv_at is None else
+          [uv_at(i / (rows - 1), j / (columns - 1)) for i in range(rows) for j in range(columns)])
+    return mesh(name, vertices, faces, material, uv=uv, smooth=True)
 
 
 def ellipsoid(name, material, *, rings=12, sides=20):
@@ -232,7 +234,45 @@ def leaf_patch(scene, base, heading, length, width, rise, rng, material, veins=N
     return objects, point
 
 
-def corolla(scene, center, radius, rng, petal, pollen, center_material):
+def scanned_petals(record):
+    """Relight the captured pigment, surface normal and transmission maps."""
+    material = scanned_surface(record)
+    graph = material.node_tree
+    shader = graph.nodes.get("Principled BSDF")
+    shader.inputs["Specular IOR Level"].default_value = .28
+    # The atlas normals include the broader curvature of the source petals.
+    # Retain their surface variation over the curvature of this corolla.
+    mapped = next(node for node in graph.nodes if node.type == "NORMAL_MAP")
+    mapped.inputs["Strength"].default_value = .31
+    tint = graph.nodes.new("ShaderNodeMixRGB")
+    tint.blend_type = "MULTIPLY"
+    tint.inputs[0].default_value = 1
+    tint.inputs[2].default_value = (1, .70, .78, 1)
+    base = shader.inputs["Base Color"]
+    graph.links.new(base.links[0].from_socket, tint.inputs[1])
+    graph.links.new(tint.outputs[0], base)
+    uv = next(node for node in graph.nodes if node.type == "TEX_COORD").outputs["UV"]
+    transmission = graph.nodes.new("ShaderNodeTexImage")
+    transmission.image = bpy.data.images.load(record["translucency"], check_existing=True)
+    transmission.image.colorspace_settings.name = "Non-Color"
+    graph.links.new(uv, transmission.inputs["Vector"])
+    forward = graph.nodes.new("ShaderNodeBsdfTranslucent")
+    graph.links.new(shader.inputs["Base Color"].links[0].from_socket, forward.inputs["Color"])
+    if shader.inputs["Normal"].is_linked:
+        graph.links.new(shader.inputs["Normal"].links[0].from_socket, forward.inputs["Normal"])
+    weight = graph.nodes.new("ShaderNodeMath")
+    weight.operation = "MULTIPLY"
+    weight.inputs[1].default_value = .39
+    graph.links.new(transmission.outputs["Color"], weight.inputs[0])
+    mix = graph.nodes.new("ShaderNodeMixShader")
+    graph.links.new(weight.outputs[0], mix.inputs[0])
+    graph.links.new(shader.outputs[0], mix.inputs[1])
+    graph.links.new(forward.outputs[0], mix.inputs[2])
+    graph.links.new(mix.outputs[0], graph.nodes.get("Material Output").inputs["Surface"])
+    return material
+
+
+def corolla(scene, center, radius, rng, petal, pollen, center_material, *, petal_charts=()):
     center = Vector(center)
     objects = []
     phase = rng.uniform(0, tau)
@@ -252,7 +292,19 @@ def corolla(scene, center, radius, rng, petal, pollen, center_material):
             out.z += width * .018 * sin(pi * s) * cos(16 * t)
             return out
 
-        objects.append(link(scene, shell(grid("Individual overlapping petal", point, 23, 11, petal), .000095)))
+        uv_at = None
+        if petal_charts:
+            chart = petal_charts[index % len(petal_charts)]
+
+            def uv_at(s, t):
+                row = s * (len(chart) - 1)
+                i = min(int(row), len(chart) - 2)
+                low = Vector(chart[i][0]).lerp(Vector(chart[i][1]), t)
+                high = Vector(chart[i+1][0]).lerp(Vector(chart[i+1][1]), t)
+                return low.lerp(high, row - i)
+
+        surface = grid("Individual overlapping petal", point, 23, 11, petal, uv_at=uv_at)
+        objects.append(link(scene, shell(surface, .000095)))
     seed = ellipsoid("Stamen anther", pollen, rings=9, sides=14)
     disk = ellipsoid("Receptacle", center_material, rings=16, sides=36)
     objects.append(instance(scene, disk, center, (radius * .27, radius * .27, radius * .10)))

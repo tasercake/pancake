@@ -41,7 +41,8 @@ def summarize(cases):
         overall[version] = average
     overall['delta'] = {axis: round(overall['after'][axis] - overall['before'][axis], 3) for axis in AXES}
     overall['gap'] = {axis: round(overall['portfolio'][axis] - overall['after'][axis], 3) for axis in AXES}
-    overall['parity'] = max(abs(value) for value in overall['gap'].values()) <= .5 and not overall['after']['unreadable']
+    overall['within_score_margin'] = (max(abs(value) for value in overall['gap'].values()) <= .5
+                                      and overall['after']['unreadable'] == 0)
     return overall
 
 

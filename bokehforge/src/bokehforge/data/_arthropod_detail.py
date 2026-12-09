@@ -11,36 +11,56 @@ WING_ATTRIBUTE = 'specimen_wing_membrane'
 
 
 def cuticle_relief(graph, shader):
-    """Make the photographed color respond to grazing light at macro scale."""
+    """Relight the native atlas with micron-scale normals and local gloss."""
     position = graph.nodes.new('ShaderNodeNewGeometry').outputs['Position']
     grain = graph.nodes.new('ShaderNodeTexNoise')
-    grain.inputs['Scale'].default_value = 67000
-    grain.inputs['Detail'].default_value = 2.2
+    grain.label = 'Fine cuticle relief'
+    grain.inputs['Scale'].default_value = 54000
+    grain.inputs['Detail'].default_value = 1.4
     graph.links.new(position, grain.inputs['Vector'])
     normal = shader.inputs['Normal']
     bump = graph.nodes.new('ShaderNodeBump')
-    bump.inputs['Strength'].default_value = .27
-    bump.inputs['Distance'].default_value = .000006
+    bump.inputs['Strength'].default_value = .36
+    bump.inputs['Distance'].default_value = .0000026
     graph.links.new(grain.outputs['Fac'], bump.inputs['Height'])
     if normal.is_linked:
         graph.links.new(normal.links[0].from_socket, bump.inputs['Normal'])
     graph.links.new(bump.outputs['Normal'], normal)
+
+    # An RGB scan supplies pigmentation. It does not supply relightable
+    # surface roughness, so use the authored finish where the asset has one.
     roughness = shader.inputs['Roughness']
     if not roughness.is_linked:
-        remap = graph.nodes.new('ShaderNodeMapRange')
-        remap.inputs['To Min'].default_value = .30
-        remap.inputs['To Max'].default_value = .64
-        graph.links.new(grain.outputs['Fac'], remap.inputs['Value'])
-        graph.links.new(remap.outputs['Result'], roughness)
-    shader.inputs['Specular IOR Level'].default_value = .34
+        color = shader.inputs['Base Color']
+        gray = graph.nodes.new('ShaderNodeRGBToBW')
+        gray.inputs['Color'].default_value = color.default_value
+        if color.is_linked:
+            graph.links.new(color.links[0].from_socket, gray.inputs['Color'])
+        finish_map = graph.nodes.new('ShaderNodeMapRange')
+        finish_map.label = 'Dark cuticle and diffuse pigment'
+        finish_map.inputs['From Min'].default_value = .035
+        finish_map.inputs['From Max'].default_value = .24
+        finish_map.inputs['To Min'].default_value = .29
+        finish_map.inputs['To Max'].default_value = .58
+        graph.links.new(gray.outputs[0], finish_map.inputs['Value'])
+        rough = graph.nodes.new('ShaderNodeMath')
+        rough.operation = 'MULTIPLY_ADD'
+        rough.inputs[1].default_value = .15
+        graph.links.new(grain.outputs['Fac'], rough.inputs[0])
+        graph.links.new(finish_map.outputs['Result'], rough.inputs[2])
+        graph.links.new(rough.outputs[0], roughness)
+        shader.inputs['Coat Weight'].default_value = .14
+        shader.inputs['Coat Roughness'].default_value = .24
+        graph.links.new(bump.outputs['Normal'], shader.inputs['Coat Normal'])
+    shader.inputs['Specular IOR Level'].default_value = .46
 
 
 def wing_membrane(graph, shader, tint):
-    """Restore a thin transmitting membrane while retaining the scanned veins."""
+    """Use a thin dielectric reflection over the vein-bearing atlas."""
     output = next(node for node in graph.nodes if node.type == 'OUTPUT_MATERIAL' and node.is_active_output)
     color = shader.inputs['Base Color']
     pigment = graph.nodes.new('ShaderNodeMixRGB')
-    pigment.inputs[0].default_value = .36
+    pigment.inputs[0].default_value = .26
     pigment.inputs[1].default_value = (*tint, 1)
     pigment.inputs[2].default_value = color.default_value
     if color.is_linked:
@@ -48,10 +68,19 @@ def wing_membrane(graph, shader, tint):
     transparent = graph.nodes.new('ShaderNodeBsdfTransparent')
     graph.links.new(pigment.outputs[0], transparent.inputs['Color'])
     reflection = graph.nodes.new('ShaderNodeBsdfGlossy')
-    reflection.inputs['Roughness'].default_value = .19
-    reflection.inputs['Color'].default_value = (*tint, 1)
+    reflection.inputs['Roughness'].default_value = .20
+    reflection.inputs['Color'].default_value = (.95, .98, 1, 1)
+    fresnel = graph.nodes.new('ShaderNodeFresnel')
+    fresnel.inputs['IOR'].default_value = 1.49
+    normal = shader.inputs['Normal']
+    if normal.is_linked:
+        graph.links.new(normal.links[0].from_socket, reflection.inputs['Normal'])
+    sheet = graph.nodes.new('ShaderNodeMath')
+    sheet.operation = 'MULTIPLY'
+    sheet.inputs[1].default_value = .53
+    graph.links.new(fresnel.outputs['Fac'], sheet.inputs[0])
     film = graph.nodes.new('ShaderNodeMixShader')
-    film.inputs[0].default_value = .09
+    graph.links.new(sheet.outputs[0], film.inputs[0])
     graph.links.new(transparent.outputs[0], film.inputs[1])
     graph.links.new(reflection.outputs[0], film.inputs[2])
     wing = graph.nodes.new('ShaderNodeAttribute')

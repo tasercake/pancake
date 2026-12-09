@@ -1,0 +1,201 @@
+{
+  "assets": [
+    {
+      "credit": "Jenelle van Heerden / Poly Haven",
+      "files": {
+        "color": {
+          "md5": "babd8d283a6f1b731a2bdb1ddac40eed",
+          "path": "flower_heliophila_diff_4k.jpg",
+          "size": 3000456,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/flower_heliophila/flower_heliophila_diff_4k.jpg"
+        },
+        "normal": {
+          "md5": "74bc38a720a42c254347f5db19b011a6",
+          "path": "flower_heliophila_nor_gl_4k.jpg",
+          "size": 6037254,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/flower_heliophila/flower_heliophila_nor_gl_4k.jpg"
+        },
+        "roughness": {
+          "md5": "ba6f18c964537f3ec4fe0dccc92fe741",
+          "path": "flower_heliophila_rough_4k.jpg",
+          "size": 3127063,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/flower_heliophila/flower_heliophila_rough_4k.jpg"
+        },
+        "translucency": {
+          "md5": "19d8e3e939cf8791a4bf6095612e8041",
+          "path": "flower_heliophila_translucency_4k.jpg",
+          "size": 613792,
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/flower_heliophila/flower_heliophila_translucency_4k.jpg"
+        }
+      },
+      "id": "polyhaven-heliophila-petals",
+      "kind": "surface",
+      "license": "CC0-1.0",
+      "lineage": "polyhaven:flower_heliophila",
+      "petal_uv_charts": [
+        [
+          [
+            [
+              0.2033,
+              0.2084
+            ],
+            [
+              0.2054,
+              0.1966
+            ]
+          ],
+          [
+            [
+              0.1859,
+              0.2135
+            ],
+            [
+              0.1907,
+              0.1863
+            ]
+          ],
+          [
+            [
+              0.1696,
+              0.2123
+            ],
+            [
+              0.175,
+              0.1819
+            ]
+          ],
+          [
+            [
+              0.1543,
+              0.2057
+            ],
+            [
+              0.1583,
+              0.1832
+            ]
+          ],
+          [
+            [
+              0.1397,
+              0.1953
+            ],
+            [
+              0.1411,
+              0.1871
+            ]
+          ]
+        ],
+        [
+          [
+            [
+              0.2531,
+              0.0943
+            ],
+            [
+              0.2459,
+              0.0921
+            ]
+          ],
+          [
+            [
+              0.2557,
+              0.1127
+            ],
+            [
+              0.2348,
+              0.1062
+            ]
+          ],
+          [
+            [
+              0.2545,
+              0.1299
+            ],
+            [
+              0.2258,
+              0.121
+            ]
+          ],
+          [
+            [
+              0.2472,
+              0.1452
+            ],
+            [
+              0.2222,
+              0.1375
+            ]
+          ],
+          [
+            [
+              0.2354,
+              0.1591
+            ],
+            [
+              0.2266,
+              0.1564
+            ]
+          ]
+        ],
+        [
+          [
+            [
+              0.3945,
+              0.1511
+            ],
+            [
+              0.3899,
+              0.1552
+            ]
+          ],
+          [
+            [
+              0.409,
+              0.1559
+            ],
+            [
+              0.3938,
+              0.1695
+            ]
+          ],
+          [
+            [
+              0.4203,
+              0.1636
+            ],
+            [
+              0.401,
+              0.1808
+            ]
+          ],
+          [
+            [
+              0.428,
+              0.1744
+            ],
+            [
+              0.4107,
+              0.1899
+            ]
+          ],
+          [
+            [
+              0.4308,
+              0.1898
+            ],
+            [
+              0.4247,
+              0.1952
+            ]
+          ]
+        ]
+      ],
+      "roles": [
+        "insect-flower-petals"
+      ],
+      "source": "https://polyhaven.com/a/flower_heliophila",
+      "title": "Heliophila flower petal atlas"
+    }
+  ],
+  "version": 1
+}
