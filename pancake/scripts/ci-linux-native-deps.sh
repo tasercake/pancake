@@ -1,27 +1,43 @@
 #!/usr/bin/env bash
-# Provision the native desktop development dependencies on an ephemeral Linux runner.
+# Install native dependencies or the finished Debian package on an Ubuntu 24.04 runner.
 set -euo pipefail
 if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_OS:-} != Linux || $(uname -s) != Linux ]]; then
     printf 'Native dependency provisioning requires a Linux GitHub Actions runner.\n' >&2
     exit 1
 fi
 install_packages() (
-    apt_options=(-o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
-    if ! sudo timeout 120 apt-get "${apt_options[@]}" install --yes --no-install-recommends "$@"; then
-        if [[ -f /etc/apt/sources.list.d/ubuntu.sources ]]; then
-            fallback_sources=$(mktemp --suffix=.sources)
-            trap 'rm -f "$fallback_sources"' EXIT
-            sed -E \
-                -e 's#mirror\+file:/etc/apt/apt-mirrors\.txt#https://archive.ubuntu.com/ubuntu#g' \
-                -e 's#https?://([a-z0-9.-]+\.ec2|azure)\.archive\.ubuntu\.com/ubuntu#https://archive.ubuntu.com/ubuntu#g' \
-                /etc/apt/sources.list.d/ubuntu.sources > "$fallback_sources"
-            chmod a+r "$fallback_sources"
-            apt_options+=(-o "Dir::Etc::sourcelist=$fallback_sources" -o Dir::Etc::sourceparts=-)
-        fi
-        sudo timeout 120 apt-get "${apt_options[@]}" update
-        sudo timeout 120 apt-get "${apt_options[@]}" install --yes --no-install-recommends "$@"
-    fi
+    # The runner's cached indexes can outlive packages on its rotating mirrors.
+    # Use the same signed, freshly updated sources to resolve every install.
+    sources_dir=$(mktemp -d)
+    sources="$sources_dir/ubuntu.sources"
+    trap 'rm -f "$sources"; rmdir "$sources_dir"' EXIT
+    cat > "$sources" <<'SOURCES'
+Types: deb
+URIs: https://archive.ubuntu.com/ubuntu
+Suites: noble noble-updates
+Components: main universe
+Targets: Packages
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+Types: deb
+URIs: https://security.ubuntu.com/ubuntu
+Suites: noble-security
+Components: main universe
+Targets: Packages
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+SOURCES
+    apt_options=(
+        -o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-
+        -o Acquire::Retries=1 -o Acquire::https::Timeout=20
+    )
+    sudo timeout 120 apt-get "${apt_options[@]}" update --error-on=any --no-list-cleanup
+    sudo timeout 120 apt-get "${apt_options[@]}" install --yes --no-install-recommends "$@"
 )
+
+if [[ $# == 2 && $1 == --install-package ]]; then
+    install_packages "$2"
+    exit
+fi
 
 if [[ $# == 1 && $1 == --fontconfig-only ]]; then
     if ! pkg-config --exists fontconfig; then

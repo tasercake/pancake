@@ -96,7 +96,7 @@ case $gate in
         require_tool shellcheck "$PANCAKE_SHELLCHECK_VERSION"
         python3 -m unittest scripts/test_dependency_policy.py scripts/test_guardrail_manifest.py \
             scripts/test_assurance_targets.py scripts/test_assurance_coverage.py scripts/test_miri_host_policy.py scripts/test_pre_commit.py \
-            scripts/test_headless_dependencies.py
+            scripts/test_headless_dependencies.py scripts/test_ci_linux_native_deps.py
         python3 -B -m unittest discover -s scripts -p 'test_release*.py'
         python3 -B -m unittest discover -s scripts -p test_package_macos.py
         python3 scripts/miri_host_policy.py "$root" validate
