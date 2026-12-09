@@ -43,11 +43,11 @@ fn projective_proof_keeps_the_full_warps_absolute_coordinates() -> Result<(), St
     };
     let request = Request {
         settings: &settings,
-        region: ProofRegion::new([115, 116, 37, 31])?,
+        region: ProofRegion::new([151, 150, 37, 31])?,
         frames: 2,
         working_bytes: 32 * 1024 * 1024,
     };
-    let size = 256_u16;
+    let size = 320_u16;
     let samples = (0..size)
         .flat_map(|row| {
             (0..size).flat_map(move |column| {

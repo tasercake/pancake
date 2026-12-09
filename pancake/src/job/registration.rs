@@ -734,15 +734,6 @@ impl Alignment {
                 confidence,
                 reference: reference.index,
             };
-            if let [first] = fits.as_slice()
-                && let Some(preferred) = self.prefer_conflicting_link(source, [*first, link])
-            {
-                return Ok(Ok((
-                    preferred.map,
-                    preferred.confidence,
-                    preferred.reference,
-                )));
-            }
             fits.push(link);
             if !self.automatic
                 || (fits.len() == 1 && reference.index == self.anchor)
@@ -752,20 +743,50 @@ impl Alignment {
                 break;
             }
         }
-        Ok(select_link(self.canvas, self.anchor, index, &fits, issue)
-            .map(|link| (link.map, link.confidence, link.reference)))
+        let selected = select_link(self.canvas, self.anchor, index, &fits, issue);
+        let selected = if self.mode == AlignmentMode::Auto
+            && self.region.is_none()
+            && selected.is_ok_and(|link| link.confidence == 0.0)
+            && let [first, second, ..] = fits.as_slice()
+            && let Some(anchor) = self.anchor_over_stationary(index, [*first, *second])
+        {
+            Ok(anchor)
+        } else {
+            selected.or_else(|issue| {
+                if issue == AlignmentIssue::ReferenceConflict
+                    && let [first, second, ..] = fits.as_slice()
+                {
+                    return self
+                        .prefer_conflicting_link(index, source, [*first, *second])
+                        .ok_or(issue);
+                }
+                Err(issue)
+            })
+        };
+        Ok(selected.map(|link| (link.map, link.confidence, link.reference)))
     }
 
-    /// Prefer a conflicting fit using reserved anchor detail or comparable pair scores.
-    fn prefer_conflicting_link(&self, source: &Thumbnail, links: [Link; 2]) -> Option<Link> {
+    /// Compare conflicting fits on the same measured detail from a verified reference.
+    fn prefer_conflicting_link(
+        &self,
+        index: usize,
+        source: &Thumbnail,
+        links: [Link; 2],
+    ) -> Option<Link> {
         let [first, second] = links;
         if maps_agree(self.canvas, first.map, second.map) {
             return None;
         }
         if self.mode == AlignmentMode::Auto && self.region.is_none() {
             let anchor = self.fixed.as_ref()?;
-            let choice = prefer_reference_map(&anchor.thumbnail, source, [first.map, second.map])?;
-            links.get(choice).copied()
+            let maps = [first.map, second.map];
+            prefer_reference_map(&anchor.thumbnail, source, maps)
+                .and_then(|choice| links.get(choice).copied())
+                .or_else(|| self.anchor_over_stationary(index, links))
+                .or_else(|| {
+                    self.prefer_nearby_map(index, source, maps)
+                        .and_then(|choice| links.get(choice).copied())
+                })
         } else {
             ((first.confidence - second.confidence).abs() >= 0.25).then_some(
                 if second.confidence > first.confidence {
@@ -775,6 +796,49 @@ impl Alignment {
                 },
             )
         }
+    }
+
+    /// Use a verified absolute fit if a close proxy only measured stationarity.
+    /// A small difference at native size can fall below the proxy's resolution.
+    fn anchor_over_stationary(&self, index: usize, [first, second]: [Link; 2]) -> Option<Link> {
+        let (absolute, local) = if first.reference == self.anchor {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        (absolute.reference == self.anchor
+            && absolute.confidence >= 0.25
+            && index.abs_diff(local.reference) <= NEARBY_FRAMES
+            && local.confidence == 0.0
+            && maps_agree_within(self.canvas, absolute.map, local.map, 0.004, 1.2))
+        .then_some(absolute)
+    }
+
+    /// Rescore both proposals on recent, verified sources if the anchor cannot decide.
+    /// Disagreement between nearby witnesses leaves the conflict unresolved.
+    fn prefer_nearby_map(
+        &self,
+        index: usize,
+        source: &Thumbnail,
+        maps: [Transform; 2],
+    ) -> Option<usize> {
+        let mut preferred = None;
+        for reference in [&self.trusted, &self.nearby].into_iter().flatten() {
+            if reference.index == self.anchor || index.abs_diff(reference.index) > NEARBY_FRAMES {
+                continue;
+            }
+            let local = reference.common.inverse().ok()?;
+            let [first, second] = maps.map(|map| map.compose(local).ok());
+            if let Some(choice) =
+                prefer_reference_map(&reference.thumbnail, source, [first?, second?])
+            {
+                if preferred.is_some_and(|prior| prior != choice) {
+                    return None;
+                }
+                preferred = Some(choice);
+            }
+        }
+        preferred
     }
 
     /// Measure a pair on shared observations in one reference's coordinate system.
@@ -1127,9 +1191,20 @@ fn native_detail(
 
 /// Bound the displacement of two anchor-space paths across the whole image.
 fn maps_agree(canvas: Bounds, a: Transform, b: Transform) -> bool {
+    maps_agree_within(canvas, a, b, 0.001, 0.7)
+}
+
+/// Evaluate agreement at the four corners and center, including extrapolated motion.
+fn maps_agree_within(
+    canvas: Bounds,
+    a: Transform,
+    b: Transform,
+    fraction: f32,
+    padding: f32,
+) -> bool {
     let [width, height] = [canvas.width(), canvas.height()]
         .map(|axis| u16::try_from(axis.saturating_sub(1)).map_or_default(f32::from));
-    let tolerance = 0.001_f32.mul_add(width.max(height), 0.7);
+    let tolerance = fraction.mul_add(width.max(height), padding);
     [
         [0.0, 0.0],
         [width, 0.0],
@@ -1246,8 +1321,113 @@ mod tests {
     //! Agreement between independent routes into the alignment canvas.
 
     use super::{
-        Affine, AlignmentIssue, Bounds, Candidate, Link, RegistrationStatus, Transform, select_link,
+        Affine, Alignment, AlignmentIssue, AlignmentMode, AlignmentReference, Arc, Bounds,
+        Candidate, Link, Model, Reference, RegistrationStatus, Resampling, Thumbnail, Transform,
+        select_link,
     };
+
+    /// When distant common detail is absent, compare both maps on nearby reserved patches.
+    /// # Errors
+    /// Returns invalid fixtures or an unsupported registration decision.
+    #[test]
+    fn nearby_detail_can_resolve_inconclusive_anchor() -> Result<(), String> {
+        let size = [224, 192];
+        let canvas = Bounds::new(0, 0, size[0], size[1])?;
+        let blank = Arc::new(Thumbnail::from_test_luma(size, |_, _| 0.23)?);
+        let local = Arc::new(Thumbnail::from_test_luma(size, |x, y| {
+            let (x, y) = (f32::from(x), f32::from(y));
+            let rows = 0.22_f32.mul_add(y.mul_add(0.03, x * 0.27).sin(), 0.60);
+            0.15_f32.mul_add(y.mul_add(-0.11, x * 0.07).cos(), rows)
+        })?);
+        let good = link(13, 19.0)?;
+        let alternative = link(111, -17.0)?;
+        let mut alignment = Alignment {
+            model: Some(Model::Affine),
+            mode: AlignmentMode::Auto,
+            canvas,
+            reference: AlignmentReference::Auto,
+            anchor: alternative.reference,
+            trusted: Some(Reference {
+                index: good.reference,
+                thumbnail: Arc::clone(&local),
+                detail: None,
+                common: good.map,
+                same_aspect: true,
+            }),
+            fixed: Some(Reference {
+                index: alternative.reference,
+                thumbnail: Arc::clone(&blank),
+                detail: None,
+                common: Transform::IDENTITY,
+                same_aspect: true,
+            }),
+            nearby: None,
+            automatic: true,
+            max_scale_step: 0.05,
+            max_precision: false,
+            scale_factor: 6,
+            region: None,
+            sampling: Resampling::Cubic,
+            transforms: Vec::new(),
+            frozen: None,
+            correction: None,
+        };
+        let wrong_local = Link {
+            map: alternative.map,
+            ..good
+        };
+        let right_anchor = Link {
+            map: good.map,
+            ..alternative
+        };
+        for (links, expected) in [
+            ([good, alternative], good.reference),
+            ([wrong_local, right_anchor], alternative.reference),
+        ] {
+            let fit = alignment.prefer_conflicting_link(14, &local, links);
+            if fit.is_none_or(|fit| fit.reference != expected) {
+                return Err(format!(
+                    "Expected nearby support for frame {expected}, got {fit:?}."
+                ));
+            }
+        }
+        if alignment
+            .prefer_conflicting_link(22, &local, [good, alternative])
+            .is_some()
+        {
+            return Err("An old nearby frame resolved a distant conflict.".into());
+        }
+        if let Some(reference) = alignment.trusted.as_mut() {
+            reference.thumbnail = Arc::clone(&blank);
+        }
+        if alignment
+            .prefer_conflicting_link(14, &blank, [good, alternative])
+            .is_some()
+        {
+            return Err("Blank reference detail resolved two incompatible placements.".into());
+        }
+        let stationary = Link {
+            confidence: 0.0,
+            ..good
+        };
+        let anchored = link(111, 21.0)?;
+        if alignment
+            .prefer_conflicting_link(14, &blank, [stationary, anchored])
+            .is_none_or(|fit| fit.reference != anchored.reference)
+        {
+            return Err("A verified small correction stalled behind proxy stationarity.".into());
+        }
+        if alignment
+            .prefer_conflicting_link(14, &blank, [stationary, alternative])
+            .is_some()
+            || alignment
+                .prefer_conflicting_link(22, &blank, [stationary, anchored])
+                .is_some()
+        {
+            return Err("A stationary or stale link admitted an unsupported correction.".into());
+        }
+        Ok(())
+    }
 
     /// A distant reference cannot overrule two neighboring fits that agree.
     /// # Errors

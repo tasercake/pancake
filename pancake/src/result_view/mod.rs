@@ -10,6 +10,7 @@ mod wiggle;
 mod tests;
 
 pub(crate) use depth::DepthEstimator;
+pub(crate) use refine::DepthRefinement;
 pub use wiggle::Wiggle;
 
 use crate::{image_io::RgbImage, registration::Bounds};
@@ -204,11 +205,13 @@ pub fn scene_colors(image: &RgbImage) -> Result<Vec<[u8; 4]>, String> {
     colors
         .try_reserve_exact(rgb.len())
         .map_err(|error| error.to_string())?;
-    colors.extend(
-        rgb.iter()
-            .map(|&[red, green, blue]| [byte(red), byte(green), byte(blue), 255]),
-    );
+    colors.extend(rgb.iter().copied().map(scene_color));
     Ok(colors)
+}
+
+/// Project one RGB sample onto the display color plane used for depth guidance.
+pub(crate) fn scene_color([red, green, blue]: [f32; 3]) -> [u8; 4] {
+    [byte(red), byte(green), byte(blue), 255]
 }
 
 /// Native-size display color and compact depth geometry for one result crop.

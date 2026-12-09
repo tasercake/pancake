@@ -36,6 +36,22 @@ fn parfait_does_not_add_a_second_contour() -> Result<(), String> {
     cases::parfait_background_contract(&device)
 }
 
+/// Preserve a clear backdrop when most source frames contain a diffuse skirt.
+/// # Errors
+/// Returns a runtime error or a tint outside a resolved edge.
+#[test]
+fn parfait_preserves_clear_backdrop() -> Result<(), String> {
+    cases::parfait_shallow_skirt_contract(&cubecl::Device::Cpu(cubecl::cpu::CpuDevice))
+}
+
+/// Preserve the smooth gap between two separately focused edges.
+/// # Errors
+/// Returns a runtime error or a contour in the gap.
+#[test]
+fn parfait_preserves_smooth_gap() -> Result<(), String> {
+    cases::parfait_smooth_gap_contract(&cubecl::Device::Cpu(cubecl::cpu::CpuDevice))
+}
+
 /// Invalid shape, resource budget and sample count are recoverable errors.
 /// # Errors
 /// Returns a description if invalid data reached a runtime or was accepted.

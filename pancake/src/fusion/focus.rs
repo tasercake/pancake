@@ -158,7 +158,10 @@ impl ParfaitAccumulator {
         let broad = parfait::Context::width(window) / 2;
         // Two separable axes use the same support. Each energy sample can
         // reach a wide probe or two neighboring sites in a one-pixel strip.
-        usize::from(broad.max(window / 2)).saturating_add(usize::from((broad / 2).max(2)))
+        // Each blend-weight tap depends on this entire footprint.
+        usize::from(broad.max(window / 2))
+            .saturating_add(usize::from((broad / 2).max(2)))
+            .saturating_add(parfait::WEIGHT_RADIUS)
     }
 
     /// Validate the normal stack first, keeping source inspection within its working budget.
