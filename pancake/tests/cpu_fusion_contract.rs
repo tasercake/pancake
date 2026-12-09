@@ -36,6 +36,22 @@ fn parfait_does_not_add_a_second_contour() -> Result<(), String> {
     cases::parfait_background_contract(&device)
 }
 
+/// Preserve the only clear observation beside a bright pin on a dark field.
+/// # Errors
+/// Returns a runtime error or a defocused echo beside the resolved pin.
+#[test]
+fn parfait_does_not_add_a_second_pin() -> Result<(), String> {
+    cases::parfait_diffuse_pin_contract(&cubecl::Device::Cpu(cubecl::cpu::CpuDevice))
+}
+
+/// Keep the tone inside a resolved low-contrast rim.
+/// # Errors
+/// Returns a runtime error or a filled pore interior.
+#[test]
+fn parfait_preserves_a_pore_interior() -> Result<(), String> {
+    cases::parfait_pore_contract(&cubecl::Device::Cpu(cubecl::cpu::CpuDevice))
+}
+
 /// Preserve a clear backdrop when most source frames contain a diffuse skirt.
 /// # Errors
 /// Returns a runtime error or a tint outside a resolved edge.

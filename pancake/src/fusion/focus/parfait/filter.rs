@@ -136,16 +136,18 @@ pub(super) fn launch(
     );
 }
 
-/// Taper a Gaussian to zero with a flat slope at both finite endpoints.
-/// The taper keeps a strong edge from imposing a rectangular boundary where
-/// its contextual support ends.
+/// Taper the local context and a weaker extension into the open background.
+/// The outer term extends strong, resolved silhouettes past diffuse echoes.
 pub(super) fn context_coefficients(window: u16) -> Vec<f32> {
     let radius = f32::from(window / 2);
     let mut coefficients = (0..window)
         .map(|tap| {
             let offset = (f32::from(tap) - radius) / radius;
-            let gaussian = (-0.5 * (offset / 0.46).powi(2)).exp();
-            gaussian * offset.mul_add(-offset, 1.0).powi(4)
+            let taper = |position: f32| {
+                let gaussian = (-0.5 * (position / 0.46).powi(2)).exp();
+                gaussian * position.mul_add(-position, 1.0).max(0.0).powi(4)
+            };
+            0.002_f32.mul_add(taper(offset), taper(2.0 * offset))
         })
         .collect::<Vec<_>>();
     let total = coefficients.iter().sum::<f32>();

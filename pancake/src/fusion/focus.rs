@@ -160,7 +160,7 @@ impl ParfaitAccumulator {
         // reach a wide probe or two neighboring sites in a one-pixel strip.
         // Each blend-weight tap depends on this entire footprint.
         usize::from(broad.max(window / 2))
-            .saturating_add(usize::from((broad / 2).max(2)))
+            .saturating_add(usize::from(parfait::Context::probe(window).max(2)))
             .saturating_add(parfait::WEIGHT_RADIUS)
     }
 
