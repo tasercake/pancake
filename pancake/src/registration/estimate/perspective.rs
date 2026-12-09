@@ -220,6 +220,38 @@ fn supported_translation(
     )
 }
 
+/// Prefer one conflicting map only when both directions favor it on shared anchor cells.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "the registration job shares this item without exposing it as a public API"
+)]
+pub(crate) fn prefer_reference_map(
+    anchor: &Thumbnail,
+    source: &Thumbnail,
+    candidates: [Transform; 2],
+) -> Option<usize> {
+    let grid = SharedGrid::new(anchor, source)?;
+    let small = [
+        usize::from(anchor.extent.width),
+        usize::from(anchor.extent.height),
+    ];
+    let full = [
+        usize::from(anchor.canvas.width),
+        usize::from(anchor.canvas.height),
+    ];
+    let down = Transform::affine(Affine::IDENTITY.rescale_source(full, small).ok()?);
+    let up = Transform::affine(Affine::IDENTITY.rescale_source(small, full).ok()?);
+    let [first, second] = candidates.map(|map| down.compose(map).ok()?.compose(up).ok());
+    let [first, second] = [first?, second?];
+    let forward = grid.preferred(anchor, source, [first, second])?;
+    let reverse = grid.preferred(
+        source,
+        anchor,
+        [first.inverse().ok()?, second.inverse().ok()?],
+    )?;
+    (forward == reverse).then_some(forward)
+}
+
 /// One fixed matching lattice inside the support common to both inputs.
 struct SharedGrid {
     /// Top-left and dimensions of the shared lattice in proxy pixels.
@@ -258,6 +290,64 @@ impl SharedGrid {
                 Some((fold, fixed, template))
             })
         })
+    }
+
+    /// Compare the same measured colors in both candidates on reserved cells.
+    fn preferred(
+        &self,
+        fixed: &Thumbnail,
+        moving: &Thumbnail,
+        maps: [Transform; 2],
+    ) -> Option<usize> {
+        let [left, top, width, height] = self.area;
+        let center = [0.5_f32.mul_add(width, left), 0.5_f32.mul_add(height, top)];
+        let mut cells = self
+            .patches(fixed, Affine::IDENTITY)
+            .filter(|(fold, ..)| *fold == 0)
+            .filter_map(|(_, [x, y], template)| {
+                let [a, b] = maps.map(|map| {
+                    template.score(
+                        &|u, v| {
+                            let [sx, sy] = map.point(u, v)?;
+                            moving.sample(sx, sy)
+                        },
+                        x,
+                        y,
+                    )
+                });
+                let a = a?;
+                let b = b?;
+                let quadrant = u32::from(x >= center[0])
+                    .saturating_add(u32::from(y >= center[1]).saturating_mul(2));
+                Some((a - b, [a, b], 1_u8.wrapping_shl(quadrant)))
+            })
+            .collect::<Vec<_>>();
+        if cells.len() < 8 {
+            return None;
+        }
+        cells.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let &(advantage, _, _) = cells.get(cells.len() / 2)?;
+        if advantage.abs() < 0.0015 {
+            return None;
+        }
+        let winner = usize::from(advantage.is_sign_negative());
+        let mut quadrants = 0_u8;
+        let supported = cells
+            .iter()
+            .filter(|(margin, scores, quadrant)| {
+                let agrees = scores.get(winner).is_some_and(|&score| {
+                    let improvement = margin * advantage.signum();
+                    score >= 0.9 && improvement >= (0.25 * (1.0 - score)).max(0.0005)
+                });
+                if agrees {
+                    quadrants |= *quadrant;
+                }
+                agrees
+            })
+            .count();
+        (supported.saturating_mul(3) >= cells.len().saturating_mul(2)
+            && quadrants.count_ones() >= 3)
+            .then_some(winner)
     }
 
     /// Search against a median of locally normalized cells, then verify reserved cells.

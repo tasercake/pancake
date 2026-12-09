@@ -3,9 +3,12 @@
 
 from pathlib import Path
 import os
+import struct
 import subprocess
 import sys
 import tempfile
+from time import perf_counter
+import zlib
 
 import gi
 
@@ -14,7 +17,13 @@ from gi.repository import Atspi, GLib
 
 
 def children(node):
-    return (node.get_child_at_index(index) for index in range(node.get_child_count()))
+    try:
+        for index in range(node.get_child_count()):
+            yield node.get_child_at_index(index)
+    except GLib.GError as error:
+        # A closing popup can disappear between the two AT-SPI calls.
+        if error.domain != "atspi_error" or error.message != "The application no longer exists":
+            raise
 
 
 def descendants(node):
@@ -159,6 +168,43 @@ def verify_quality(desktop):
                  "Escape to dismiss the quality report and restore focus")
 
 
+def verify_alignment_warning(desktop):
+    """Find and act on a real failed registration through the Linux accessibility tree."""
+    role = Atspi.Role
+    model = desktop.entry("alignment", role.COMBO_BOX, "Alignment")
+    if not model.grab_focus():
+        raise RuntimeError("Alignment must accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("alignment"), "focus on Alignment")
+    desktop.key("Down")
+    start = desktop.entry("stack.start", role.PUSH_BUTTON, "Start stack")
+    if not start.grab_focus():
+        raise RuntimeError("Start stack must accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("stack.start"), "focus on Start stack")
+    desktop.key("Return")
+    warning = desktop.wait(lambda: desktop.control("alignment.warning"), "completed alignment warning")
+    if warning.get_role() != role.PUSH_BUTTON or "Show alignment details" not in warning.get_name():
+        raise RuntimeError("The compact warning must expose its role and action")
+    begin = perf_counter()
+    if not warning.grab_focus():
+        raise RuntimeError("Alignment warnings must accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("alignment.warning"), "focus on the alignment warning")
+    desktop.key("Return")
+    frame = desktop.wait(lambda: desktop.control("alignment.frame.2"), "details for the flat original")
+    name = frame.get_name()
+    if any(text not in name for text in ("zz-low-detail.png", "Used at its original position", "Too little visible detail")):
+        raise RuntimeError(f"The warning lost its original, placement, or explanation: {name!r}")
+    compare = desktop.entry("alignment.compare.2", role.PUSH_BUTTON, "Compare applied alignment")
+    if not compare.grab_focus():
+        raise RuntimeError("Compare applied alignment must accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("alignment.compare.2"), "focus on Compare applied alignment")
+    desktop.key("Return")
+    desktop.entry("review.close", role.PUSH_BUTTON, "Close alignment preview")
+    elapsed = perf_counter() - begin
+    if elapsed > 20:
+        raise RuntimeError(f"Scripted warning recovery exceeded 20 seconds: {elapsed:.2f}")
+    print(f"AT-SPI identified the failed original and opened its comparison in {elapsed:.2f} seconds.")
+
+
 def verify(pid):
     role = Atspi.Role
     desktop = Desktop(pid)
@@ -220,6 +266,12 @@ def verify(pid):
     desktop.entry("stack.status", role.LABEL, "Stack complete")
     verify_quality(desktop)
     verify_close_confirmation(desktop, window)
+    verify_alignment_warning(desktop)
+    desktop.key("Escape")
+    desktop.wait(lambda: not desktop.control("review.close"), "Escape to close the warning comparison")
+    if desktop.control("alignment.details"):
+        desktop.key("Escape")
+        desktop.wait(lambda: not desktop.control("alignment.details"), "Escape to close the warning details")
     inspect = desktop.entry("mode.inspect-source", role.TOGGLE_BUTTON, "Inspect source")
     if not inspect.grab_focus():
         raise RuntimeError("Inspect source should accept accessibility focus")
@@ -229,6 +281,16 @@ def verify(pid):
     desktop.entry("inspect.row", role.ENTRY, "Pixel row")
     desktop.entry("inspect.commit", role.PUSH_BUTTON, "Inspect pixel")
     print("AT-SPI roles, names, keyboard navigation, stack completion, and focus restoration passed.")
+
+
+def flat_original(path):
+    """Create a deterministic grayscale original with the sample bracket's dimensions."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    shape = struct.pack(">IIBBBBB", 192, 128, 8, 0, 0, 0, 0)
+    data = zlib.compress((b"\x00" + b"\x79" * 192) * 128)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", shape) + chunk(b"IDAT", data) + chunk(b"IEND", b""))
 
 
 def main():
@@ -245,7 +307,9 @@ def main():
         )
         Atspi.init()
         fixtures = Path(__file__).resolve().parents[2] / "assets" / "quickstart"
-        app = subprocess.Popen([binary, fixtures / "focus-near.png", fixtures / "focus-far.png"],
+        flat = Path(profile) / "zz-low-detail.png"
+        flat_original(flat)
+        app = subprocess.Popen([binary, fixtures / "focus-near.png", fixtures / "focus-far.png", flat],
                                env=os.environ | {"PANCAKE_STATE_DIR": profile,
                                                  "PANCAKE_DEFAULT_DEVICE": "cpu",
                                                  "SLINT_BACKEND": "winit-software",

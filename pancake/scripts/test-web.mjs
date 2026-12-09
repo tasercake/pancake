@@ -1610,7 +1610,7 @@ test("Slint announces acknowledged pause and resume, holds live frames, and rest
 });
 
 test("Completed stacks keep actionable alignment warnings with the affected result", { timeout: 40_000 }, async (t) => {
-    const { evaluate, failures } = await openFixture(t);
+    const { evaluate, page, failures } = await openFixture(t);
     const warning = await evaluate(`
         (async () => {
             await loadSamples();
@@ -1636,7 +1636,10 @@ test("Completed stacks keep actionable alignment warnings with the affected resu
     `);
     assert.equal(warning.expanded, false);
     assert.ok(warning.warnings.some(name => name.includes("1 frame unaligned")), JSON.stringify(warning));
-    await evaluate('activate("alignment.warning").then(() => until(() => control("alignment.frame.1")))');
+    const started = performance.now();
+    await evaluate('control("alignment.warning").focus()');
+    await pressKey(page, "Enter", "Enter", 13);
+    await evaluate('until(() => control("alignment.frame.1"))');
     const expanded = await evaluate(`
         [Boolean(control("alignment.details")), names('[data-slint-id^="alignment.frame."]')]
     `);
@@ -1644,6 +1647,7 @@ test("Completed stacks keep actionable alignment warnings with the affected resu
     assert.ok(expanded[1].some(name => name.includes("Used at its original position")), JSON.stringify(expanded));
     assert.ok(expanded[1].some(name => name.includes("Covers 75.0% of the full canvas")), JSON.stringify(expanded));
     const expectedName = await evaluate('last("stack").files[1].name');
+    assert.ok(expanded[1].some(name => name.includes(expectedName) && name.includes("Too little visible detail")));
     await evaluate(`
         activate("alignment.source.1").then(() => until(() => !control("alignment.details")
             && (control("viewer.live-caption")?.textContent === "Source · " + last("stack").files[1].name
@@ -1656,6 +1660,8 @@ test("Completed stacks keep actionable alignment warnings with the affected resu
     `);
     assert.ok(opened[0] === `Source · ${expectedName}`
         || opened[1].some(([target, name]) => target === "source" && name === expectedName), JSON.stringify(opened));
+    t.diagnostic(`Browser keyboard warning recovery took ${(performance.now() - started).toFixed(0)} ms.`);
+    assert.ok(performance.now() - started <= 20_000);
     await evaluate('activate("result.0").then(() => until(() => control("alignment.warning")))');
     await evaluate(`
         (async () => {
@@ -3194,6 +3200,99 @@ test("the packaged worker preserves methods, checkpoints, crops, and precise cod
     assert.ok(network.filter(({ url }) => url.startsWith("http")).every(({ method, url }) => (
         method === "GET" && new URL(url).origin === origin
     )));
+});
+
+test("a 40-frame Auto stack publishes live results and checkpoints on a hardware WebGPU adapter", { timeout: 240_000 }, async (t) => {
+    const { evaluate, failures } = await openBrowser(t);
+    const report = await evaluate(`
+        (async () => {
+            const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+            if (!adapter || adapter.info.isFallbackAdapter) throw new Error("Chromium needs a hardware WebGPU adapter.");
+            const width = 3072, height = 2048, total = 40;
+            const scene = new OffscreenCanvas(width, height);
+            const painter = scene.getContext("2d");
+            painter.fillStyle = "#626b71";
+            painter.fillRect(0, 0, width, height);
+            let seed = 771;
+            const number = () => {
+                seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+                return seed / 0x100000000;
+            };
+            for (let i = 0; i < 300; ++i) {
+                const code = 24 + Math.floor(number() * 205);
+                painter.fillStyle = "rgb(" + code + " " + code + " " + code + ")";
+                painter.beginPath();
+                painter.ellipse(number() * width, number() * height, 5 + number() * 89,
+                    7 + number() * 61, number() * 6, 0, 2 * Math.PI);
+                painter.fill();
+            }
+            const capture = new OffscreenCanvas(width, height);
+            const context = capture.getContext("2d");
+            const originals = [];
+            for (let i = 0; i < 8; ++i) {
+                context.fillStyle = "#626b71";
+                context.fillRect(0, 0, width, height);
+                if (i > 0) context.drawImage(scene, 0.65 * (i - 1), -0.37 * (i - 1));
+                originals.push(await capture.convertToBlob());
+            }
+            const files = Array.from({ length: total }, (_, index) =>
+                new File([originals[index === 19 ? 0 : 1 + index % 7]], "frame-" + index + ".png"));
+            const worker = new Worker("./worker.js", { type: "module" });
+            const queue = [];
+            let notify;
+            worker.onmessage = ({ data }) => { queue.push(data); notify?.(); };
+            const receive = async predicate => {
+                for (;;) {
+                    const index = queue.findIndex(data => predicate(data) || data.type === "unavailable"
+                        || data.type.endsWith("-error"));
+                    if (index >= 0) {
+                        const [data] = queue.splice(index, 1);
+                        if (data.message) throw new Error(data.message);
+                        return data;
+                    }
+                    await new Promise(resolve => { notify = resolve; });
+                    notify = null;
+                }
+            };
+            const begin = id => worker.postMessage({ type: "stack", id, files, settings: {
+                method: "parfait", alignment: "auto", alignment_reference: "auto", alignment_resampling: "cubic",
+            } });
+            const control = (type, id) => worker.postMessage({ type, id });
+            const preview = id => receive(data => data.id === id && data.type === "live-preview");
+            try {
+                const ready = await receive(data => data.type === "ready");
+                worker.postMessage({ type: "preview-viewport", viewport: [640, 480] });
+                const start = performance.now();
+                begin(1);
+                await preview(1);
+                const firstPreviewMs = performance.now() - start;
+                const paused = performance.now();
+                control("pause", 1);
+                await receive(data => data.id === 1 && data.type === "job-state" && data.snapshot.pause_acknowledged);
+                const pauseAckMs = performance.now() - paused;
+                control("resume", 1);
+                const completed = await receive(data => data.id === 1 && data.type === "result");
+                const stackMs = performance.now() - start;
+                begin(2);
+                await preview(2);
+                const cancelled = performance.now();
+                control("cancel", 2);
+                await receive(data => data.id === 2 && data.type === "cancelled");
+                return { frames: completed.review.frames.length,
+                    canvas: completed.review.canvas, flatIssue: completed.review.frames[19].issue,
+                    firstPreviewMs, pauseAckMs, stackMs, cancelAckMs: performance.now() - cancelled,
+                    maxBufferBytes: ready.maxBufferBytes };
+            } finally {
+                worker.terminate();
+            }
+        })()
+    `);
+    assert.equal(report.frames, 40);
+    assert.deepEqual(report.canvas, [3072, 2048]);
+    assert.equal(report.flatIssue, "low-detail");
+    assert.ok(report.firstPreviewMs < report.stackMs);
+    assert.deepEqual(failures, []);
+    t.diagnostic(JSON.stringify(report));
 });
 
 test("browser hover keeps the confirmed raster until the next detailed preview arrives", { timeout: 40_000 }, async (t) => {

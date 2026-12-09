@@ -23,7 +23,9 @@ pub use estimate::{
     AlignmentIssue, Estimate, Model, PairFit, Thumbnail, estimate_pair, fit_pair, thumbnail,
     thumbnail_with_scale,
 };
-pub(crate) use estimate::{FineDetail, fit_perspective, fit_region, fit_supported};
+pub(crate) use estimate::{
+    FineDetail, fit_perspective, fit_region, fit_supported, prefer_reference_map,
+};
 pub use geometry::{Affine, Bounds, Frame, symmetric_crop};
 pub use kernels::warp;
 pub use kernels::warp_async;

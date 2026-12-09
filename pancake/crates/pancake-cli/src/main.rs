@@ -135,7 +135,7 @@ struct Arguments {
     /// Align inputs with a translation model unless a model is supplied.
     #[arg(long, help_heading = "Alignment")]
     align: bool,
-    /// Select the registration model.
+    /// Select the registration model. Auto checks conflicting references against shared detail.
     #[arg(long, value_name = "MODE", help_heading = "Alignment", value_parser = PossibleValuesParser::new(options::ids(&AlignmentMode::CHOICES)).try_map(|id| id.parse::<AlignmentMode>()))]
     alignment_mode: Option<AlignmentMode>,
     /// Select the registration reference.

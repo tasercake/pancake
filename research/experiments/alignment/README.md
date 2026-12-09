@@ -38,9 +38,9 @@ disagreed. That scene reached 7.849 px P95 for Pancake and 1.259 px for
 OpenFocus. OpenFocus also had lower error on the perspective holdout
 (0.193 px scene P95 versus 0.305 px). Pancake and OpenFocus both flagged the
 deliberately flat frame and recovered the frame after it. These results
-measure applied geometry. Blinded fused-image comparisons, warning task
-timings, calibrated physical captures, and hardware verification are tracked
-in the [qualification plan](../../../pancake/docs/alignment-plan.md).
+measure applied geometry. The subsequent qualification includes automated
+fused-image comparisons, calibrated camera captures, and hardware checks.
+[Alignment qualification report](rollout.md)
 
 ## Reproduce
 

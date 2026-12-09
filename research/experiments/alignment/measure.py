@@ -26,6 +26,12 @@ PINS = {
 DEVELOPMENT = ((3, "translation"), (11, "perspective"))
 HOLDOUT = ((199, "rigid"), (211, "breathing"), (223, "affine"), (239, "perspective"),
            (241, "exposure"), (257, "occlusion"), (271, "missing-detail"), (283, "focus"))
+ROLLOUT_HOLDOUT = tuple(zip(
+    (601, 607, 613, 617, 619, 631, 641, 643, 647, 653, 659, 661,
+     673, 677, 683, 691, 701, 709, 719, 727, 733, 739, 743, 751),
+    tuple(kind for _, kind in HOLDOUT) * 3,
+    strict=True,
+))
 BOKEHFORGE = (277, 280, 292)
 WARNED = {"uncertain", "fallback", "missing"}
 POSE = re.compile(
@@ -106,10 +112,10 @@ def fixture(seed, kind, folder, dataset):
     return originals, maps, points, (width, height)
 
 
-def read_pancake(cli, files, folder, model):
+def read_pancake(cli, files, folder, model, *, reference="1"):
     """Read the checked source maps from the same entry point as the CLI report."""
     args = [cli, "--check-frames", "--keep-order", "--cpu", "--alignment-mode", model,
-            "--alignment-ref", "1", "--max-precision", "--input", *map(str, files)]
+            "--alignment-ref", reference, "--max-precision", "--input", *map(str, files)]
     complete = subprocess.run(args, check=True, text=True, capture_output=True)
     (folder / f"pancake-{model}.json").write_text(complete.stdout)
     report = json.loads(complete.stdout)
@@ -117,7 +123,8 @@ def read_pancake(cli, files, folder, model):
              frame["status"]) for frame in report["frames"]]
     crop = check_crop(report, [matrix for matrix, _ in maps])
     (folder / f"pancake-{model}-crop.json").write_text(json.dumps(crop, indent=2) + "\n")
-    return maps
+    first = np.linalg.inv(maps[0][0])
+    return [(matrix @ first, status) for matrix, status in maps]
 
 
 def check_crop(report, maps):
@@ -236,6 +243,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--openfocus", type=Path, required=True)
     parser.add_argument("--bokehforge-data", type=Path, help="Include the pinned local D31 focus sweeps.")
+    parser.add_argument("--suite", choices=("published", "rollout"), default="published")
+    parser.add_argument("--pancake-reference", choices=("1", "auto"), default="1")
     args = parser.parse_args()
     for name, root in (("openfocus", args.openfocus), ("lapstack", args.lapstack.resolve().parents[2])):
         revision = subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
@@ -249,7 +258,8 @@ def main():
                   "openfocus": ("homography", "ecc", "openfocus")}
     defaults = {"lapstack": "similarity", "openfocus": "homography"}
     selected = dict(defaults)
-    folds = [("development", DEVELOPMENT), ("holdout", HOLDOUT)]
+    holdout = HOLDOUT if args.suite == "published" else ROLLOUT_HOLDOUT
+    folds = [("development", DEVELOPMENT), ("holdout", holdout)]
     if args.bokehforge_data is not None:
         folds.append(("bokehforge", tuple((seed, "bokehforge-d31") for seed in BOKEHFORGE)))
     for split, cases in folds:
@@ -260,7 +270,8 @@ def main():
             variants = candidates if split == "development" else {
                 name: tuple(dict.fromkeys((defaults[name], selected[name]))) for name in defaults
             }
-            runners = {"pancake-auto": lambda: read_pancake(args.pancake, originals, folder, "auto")}
+            runners = {"pancake-auto": lambda: read_pancake(
+                args.pancake, originals, folder, "auto", reference=args.pancake_reference)}
             for model in variants["lapstack"]:
                 runners[f"lapstack-{model}"] = lambda model=model: read_lapstack(
                     args.lapstack, originals, folder, size, model)

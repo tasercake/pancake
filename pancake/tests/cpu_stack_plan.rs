@@ -197,6 +197,100 @@ fn auto_recovers_from_occlusion_using_independent_patches() -> Result<(), String
     Ok(())
 }
 
+/// Prefer the observable background when a fixed foreground biases a nearby link.
+/// # Errors
+/// Returns a source, fusion, or independently measured geometry mismatch.
+#[test]
+fn auto_resolves_a_conflicting_occlusion_link_on_shared_anchor_detail() -> Result<(), String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let mut state = 29_u32;
+    let mut random = || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let [_, _, low, high] = state.to_le_bytes();
+        f32::from(u16::from_le_bytes([low, high])) / 65_535.0
+    };
+    let blobs: Vec<_> = (0_u16..145)
+        .map(|_| {
+            (
+                [384.0 * random(), 288.0 * random()],
+                [
+                    22.0_f32.mul_add(random(), 3.0),
+                    23.0_f32.mul_add(random(), 3.0),
+                ],
+                0.26_f32.mul_add(random(), -0.13),
+            )
+        })
+        .collect();
+    let render = |number: u16| {
+        let displacement = f32::from(number);
+        let pixels = (0_u16..288)
+            .flat_map(|row| {
+                let blobs = &blobs;
+                (0_u16..384).flat_map(move |column| {
+                    let x = (-3.25_f32).mul_add(displacement, f32::from(column));
+                    let y = 2.2_f32.mul_add(displacement, f32::from(row));
+                    let value = if number > 0
+                        && (119..264).contains(&column)
+                        && (104..178).contains(&row)
+                    {
+                        0.75
+                    } else if (0.0..=383.0).contains(&x) && (0.0..=287.0).contains(&y) {
+                        let tone =
+                            blobs
+                                .iter()
+                                .fold(0.46_f32, |sum, &([cx, cy], [rx, ry], amplitude)| {
+                                    let dx = (x - cx) / rx;
+                                    let dy = (y - cy) / ry;
+                                    amplitude.mul_add((-0.5 * dx.mul_add(dx, dy * dy)).exp(), sum)
+                                });
+                        let wave = 0.17_f32.mul_add(x, 0.11 * y) + (0.023 * x).cos();
+                        0.04_f32.mul_add(wave.cos(), tone).clamp(0.04, 0.96)
+                    } else {
+                        0.0
+                    };
+                    [value; 3]
+                })
+            })
+            .collect();
+        RgbImage::new(384, 288, pixels)
+    };
+    let inputs = create_sources(directory.path(), [&render(0)?, &render(1)?, &render(2)?])?;
+    let settings = JobSettings {
+        alignment: AlignmentMode::Auto,
+        alignment_reference: AlignmentReference::First,
+        max_precision: true,
+        device: DevicePreference::Cpu,
+        ..JobSettings::default()
+    };
+    let result = run(
+        JobConfig::ordered(&inputs, None, settings)?,
+        &Options::default(),
+        |_| {},
+    )
+    .map_err(|error| error.to_string())?;
+    let map = result
+        .source_mapping(2)
+        .ok_or("Missing applied map for the occluded frame.")?;
+    for [x, y] in [
+        [48.0_f32, 48.0_f32],
+        [291.0, 51.0],
+        [51.0, 222.0],
+        [324.0, 236.0],
+    ] {
+        let [u, v] = map
+            .point(x, y)
+            .ok_or("The landmark maps outside finite coordinates.")?;
+        require(
+            (u - x - 6.5).hypot(v - y + 4.4) <= 0.35,
+            &format!("Shared background fits disagree at ({x}, {y}) with map {map:?}."),
+        )?;
+    }
+    require(
+        result.source_count() == 3,
+        "The review omitted an original capture.",
+    )
+}
+
 /// Auto selects an informative anchor while retaining a flat first capture.
 /// # Errors
 /// Returns a bad source, fusion failure or an unsupported anchor selection.
