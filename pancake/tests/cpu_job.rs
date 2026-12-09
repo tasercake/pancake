@@ -173,11 +173,13 @@ fn check_graphical_preview(inputs: &[PathBuf], method: Method) -> Result<(), Str
         let _sent = notify.send(());
     })?;
     let generation = worker.start(config()?)?;
+    // The instrumented build can spend several seconds blending each frame.
+    let deadline = Instant::now() + Duration::from_secs(60);
     let mut seen_preview = false;
     let finished = loop {
         updates
-            .recv_timeout(Duration::from_secs(10))
-            .map_err(|error| error.to_string())?;
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|error| format!("waiting for a {method:?} stack update: {error}"))?;
         let update = worker
             .take_update()?
             .ok_or("worker lost the current stack")?;
