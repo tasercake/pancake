@@ -179,7 +179,9 @@ fn check_graphical_preview(inputs: &[PathBuf], method: Method) -> Result<(), Str
     })?;
     let generation = worker.start(config()?)?;
     // The instrumented build can spend several seconds blending each frame.
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(60))
+        .ok_or("preview deadline overflowed")?;
     let mut seen_preview = false;
     let finished = loop {
         updates
