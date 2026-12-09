@@ -303,8 +303,8 @@ defocused copies in the surrounding background. Nearby texture preserves tone
 in small, smooth areas such as pores. Parfait checks how far color ramps
 extend and gives diffuse edges less weight when there is little resolved
 detail. This reduces bright fringes and dark shadow skirts.
-The blend smooths changes in source weight across soft transitions to reduce
-striping.
+The blend smooths source weights across gradual ramps to reduce striping.
+The guide limits smoothing across abrupt edges.
 In Advanced settings, **Kernel size**
 adjusts the size of the focus neighborhood.
 

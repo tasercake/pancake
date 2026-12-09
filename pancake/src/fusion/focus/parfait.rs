@@ -876,6 +876,12 @@ mod kernel {
         let red = signal(source, 3 * pixel);
         let green = signal(source, 3 * pixel + 1);
         let blue = signal(source, 3 * pixel + 2);
+        let (surround, _, ramp) = background_variation(source, coverage, pixel, width, height, 3);
+        let continued = contrast_gate(ramp, 0.75_f32 / 255.0_f32, 3.0_f32 / 255.0_f32);
+        let gentle = 1.0 - contrast_gate(surround, 6.0_f32 / 255.0_f32, 15.0_f32 / 255.0_f32);
+        // A gradual slope can cross several code steps inside the taper.
+        // Keep smoothing its votes across that slope while guarding sharp edges.
+        let scale = 255.0 / (13.0 + 17.0 * continued * gentle);
         let mut sum = 0.0_f32;
         let mut total = 21.0_f32;
         #[unroll]
@@ -894,7 +900,7 @@ mod kernel {
                         (blue - signal(source, 3 * neighbor + 2)).abs(),
                     ),
                 );
-                let range = delta * (255.0_f32 / 13.0_f32);
+                let range = delta * scale;
                 let falloff = 1.0 + range * range;
                 let influence = taper / (falloff * falloff);
                 sum += influence * (logs[neighbor] - center);
