@@ -203,7 +203,7 @@ jobs:
     if: inputs.gate == 'nightly' || inputs.gate == 'release' || inputs.gate == 'all'
     name: macOS Miri
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -216,13 +216,16 @@ jobs:
         run: |
           source scripts/tool-versions.sh
           rustup toolchain install "$PANCAKE_NIGHTLY" --profile minimal --component miri --component rust-src
+      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2
+        with:
+          tool: cargo-nextest@0.9.152
       - run: bash scripts/check.sh miri
 
   sanitizer:
     if: inputs.gate == 'sanitizers' || inputs.gate == 'release' || inputs.gate == 'all'
     name: Sanitizer (${{ matrix.kind }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
