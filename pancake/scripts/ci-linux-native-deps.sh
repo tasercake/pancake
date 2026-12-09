@@ -30,11 +30,9 @@ SOURCES
         -o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-
         -o Acquire::Retries=1 -o Acquire::https::Timeout=20
     )
-    install_options=(--yes --no-install-recommends "$@")
     sudo timeout 120 apt-get "${apt_options[@]}" update --error-on=any --no-list-cleanup
-    # Bound the transfer separately so a slow download cannot interrupt dpkg.
-    sudo timeout 300 apt-get "${apt_options[@]}" install --download-only "${install_options[@]}"
-    sudo apt-get "${apt_options[@]}" install --no-download "${install_options[@]}"
+    # APT bounds network requests. The job deadline leaves time for dpkg to configure packages.
+    sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends "$@"
 )
 
 if [[ $# == 2 && $1 == --install-package ]]; then
