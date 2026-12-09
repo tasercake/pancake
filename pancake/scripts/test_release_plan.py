@@ -4,6 +4,7 @@ import hashlib
 import json
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -16,6 +17,7 @@ from release_plan import (
 
 
 RELEASE_PACKAGES = ("pancake", "pancake-cli", "pancake-gui", "pancake-web")
+MANIFEST_PACKAGES = (*RELEASE_PACKAGES, "pancake-workspace")
 
 
 def dependency_table(name):
@@ -128,7 +130,7 @@ class ReleasePlanTests(unittest.TestCase):
     def test_version_update_changes_only_workspace_versions_and_exact_requirements(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            for name in RELEASE_PACKAGES:
+            for name in MANIFEST_PACKAGES:
                 parent = root if name == "pancake" else root / "crates" / name
                 parent.mkdir(parents=True, exist_ok=True)
                 content = f'[package]\nname = "{name}"\nversion = "0.1.0"\n'
@@ -138,10 +140,13 @@ class ReleasePlanTests(unittest.TestCase):
                 (parent / "Cargo.toml").write_text(content)
             update_manifests(root, "0.2.0-rc.1")
             for path in root.rglob("Cargo.toml"):
-                self.assertIn('version = "0.2.0-rc.1"', path.read_text())
-                self.assertIn('[package.metadata.test]\nversion = "0.1.0"', path.read_text())
+                content = path.read_text()
+                package = tomllib.loads(content)["package"]
+                expected = "0.2.0-rc.1" if package["name"] in RELEASE_PACKAGES else "0.1.0"
+                self.assertEqual(package["version"], expected)
+                self.assertIn('[package.metadata.test]\nversion = "0.1.0"', content)
                 if path.parent != root:
-                    self.assertIn('version = "=0.2.0-rc.1"', path.read_text())
+                    self.assertIn('version = "=0.2.0-rc.1"', content, path)
 
     def test_release_source_preserves_reviewed_dependency_resolution(self):
         for workspace_lock_version in ("0.1.0", "0.1.1"):
@@ -151,7 +156,7 @@ class ReleasePlanTests(unittest.TestCase):
                 scripts = source / "scripts"
                 scripts.mkdir()
                 (scripts / "tool-versions.sh").write_text("PANCAKE_NIGHTLY=nightly-fixture\n")
-                for name in RELEASE_PACKAGES:
+                for name in MANIFEST_PACKAGES:
                     file = manifest if name == "pancake" else source / "crates" / name / "Cargo.toml"
                     file.parent.mkdir(parents=True, exist_ok=True)
                     content = '[package]\nversion = "0.1.0"\n'
@@ -162,7 +167,8 @@ class ReleasePlanTests(unittest.TestCase):
                 old_lock = 'version = 4\n' + "".join(
                     f'\n[[package]]\nname = "{name}"\nversion = "{workspace_lock_version}"\n'
                     for name in RELEASE_PACKAGES
-                ) + '\n[[package]]\nname = "external"\nversion = "0.1.0"\n'
+                ) + '\n[[package]]\nname = "pancake-workspace"\nversion = "0.1.0"\n'
+                old_lock += '\n[[package]]\nname = "external"\nversion = "0.1.0"\n'
                 lock.write_text(old_lock)
                 ledger = source / "dependency-policy.json"
                 original_reviews = {
@@ -201,6 +207,7 @@ class ReleasePlanTests(unittest.TestCase):
                         prepare_source(source, "0.2.0-rc.1")
                         validate(source)
                         self.assertIn('name = "external"\nversion = "0.1.0"\n', lock.read_text())
+                        self.assertIn('name = "pancake-workspace"\nversion = "0.1.0"\n', lock.read_text())
                         self.assertIn('version = "0.2.0-rc.1"', manifest.read_text())
                         for name in RELEASE_PACKAGES:
                             self.assertIn(f'name = "{name}"\nversion = "0.2.0-rc.1"\n', lock.read_text())

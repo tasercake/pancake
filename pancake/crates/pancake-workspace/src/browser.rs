@@ -9,6 +9,8 @@ use slint::platform::{Key, WindowEvent, WindowEventDispatchResult};
 use slint::{ComponentHandle, LogicalSize};
 use slint_interpreter::ComponentInstance;
 use wasm_bindgen::prelude::*;
+// The async BrowserView::open export uses this crate through the wasm-bindgen macro.
+use wasm_bindgen_futures as _;
 use web_sys::KeyboardEvent;
 
 use crate::shortcuts::{self, Modifiers};

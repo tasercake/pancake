@@ -111,8 +111,13 @@ fn frame_review_distinguishes_stationary_and_uncertain() -> Result<(), String> {
     )
     .map_err(|error| error.to_string())?;
     let report = result.frame_review();
+    let expected_paths = paths
+        .iter()
+        .map(|path| path.canonicalize())
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(|error| error.to_string())?;
     require(
-        result.sources() == paths,
+        result.sources() == expected_paths.as_slice(),
         "explicit capture order was changed",
     )?;
     let previews = result
@@ -173,11 +178,15 @@ fn check_graphical_preview(inputs: &[PathBuf], method: Method) -> Result<(), Str
         let _sent = notify.send(());
     })?;
     let generation = worker.start(config()?)?;
+    // The instrumented build can spend several seconds blending each frame.
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(60))
+        .ok_or("preview deadline overflowed")?;
     let mut seen_preview = false;
     let finished = loop {
         updates
-            .recv_timeout(Duration::from_secs(10))
-            .map_err(|error| error.to_string())?;
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|error| format!("waiting for a {method:?} stack update: {error}"))?;
         let update = worker
             .take_update()?
             .ok_or("worker lost the current stack")?;
