@@ -10,6 +10,10 @@ const MOVEMENT = new Set(["KeyW", "KeyS", "KeyA", "KeyD", "KeyR", "KeyF", "KeyQ"
   "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Equal", "Minus"]);
 const LOD_THRESHOLD = 800_000;
 
+export function supportsAdaptiveDetail(asset) {
+  return asset.gaussians >= LOD_THRESHOLD || Boolean(asset.stream);
+}
+
 function fileURL(id, part, version) {
   const query = new URLSearchParams({ id, part });
   if (version) query.set("v", version);
@@ -79,21 +83,13 @@ function disposeMesh(mesh) {
 }
 
 export class SplatViewer {
-  constructor(canvas, controls, onError) {
+  constructor(viewport, canvas, fullCanvas, controls, onError) {
+    this.viewport = viewport;
     this.canvas = canvas;
+    this.fullCanvas = fullCanvas;
     this.controls = controls;
-    this.renderer = new WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+    this.onError = onError;
     this.camera = new PerspectiveCamera(50, 1, .001, 1000);
-    this.scene = new Scene();
-    this.scene.background = new Color("#191919");
-    this.spark = new SparkRenderer({ renderer: this.renderer, autoUpdate: false, onDirty: () => this.invalidate(),
-      lodSplatCount: 250_000, lodRenderScale: 1.5, minSortIntervalMs: 24,
-      pagedExtSplats: true, maxPagedSplats: 32 * 65536 });
-    this.scene.add(this.spark, new HemisphereLight(0xffffff, 0xb6b6b6, 1.6));
-    const key = new DirectionalLight(0xfff5ea, 2);
-    key.position.set(4, 6, 5);
-    this.scene.add(key);
     this.target = new Vector3();
     this.radius = 1;
     this.distance = 1;
@@ -102,19 +98,56 @@ export class SplatViewer {
     this.mode = "orbit";
     this.frame = 0;
     this.resize = new ResizeObserver(() => this.resizeCanvas());
-    this.resize.observe(canvas);
+    this.resize.observe(viewport);
     this.setOrbit();
     this.bindCameraControls();
     canvas.addEventListener("webglcontextlost", (event) => {
       event.preventDefault();
-      onError("The 3D graphics context was lost. Reload Stackroom to reopen this viewer.");
+      if (this.backend === "WebGL") onError("The WebGL context was lost. Reload Stackroom to reopen the viewer.");
     });
   }
 
+  supportsWebGPU() {
+    this.hardwareWebGPU ??= navigator.gpu?.requestAdapter({ powerPreference: "high-performance" })
+      .then((adapter) => Boolean(adapter && !adapter.info?.isFallbackAdapter), () => false) ?? Promise.resolve(false);
+    return this.hardwareWebGPU;
+  }
+
+  setupSpark() {
+    if (this.spark) return;
+    this.renderer = new WebGLRenderer({ canvas: this.canvas, antialias: false, powerPreference: "high-performance" });
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+    this.scene = new Scene();
+    this.scene.background = new Color("#191919");
+    this.spark = new SparkRenderer({ renderer: this.renderer, autoUpdate: false, onDirty: () => {
+      if (this.backend === "WebGL") this.invalidate();
+    }, lodSplatCount: 250_000, lodRenderScale: 1.5, minSortIntervalMs: 24,
+    pagedExtSplats: true, maxPagedSplats: 32 * 65536 });
+    this.scene.add(this.spark, new HemisphereLight(0xffffff, 0xb6b6b6, 1.6));
+    const key = new DirectionalLight(0xfff5ea, 2);
+    key.position.set(4, 6, 5);
+    this.scene.add(key);
+  }
+
+  async setupFull() {
+    try {
+      this.fullDevice ??= import("./splat-full.js").then(({ FullSplatRenderer }) =>
+        FullSplatRenderer.create(this.fullCanvas, () => {
+          this.hardwareWebGPU = Promise.resolve(false);
+          if (this.backend === "WebGPU") this.onError("The WebGPU device was lost. Change Detail or reload Stackroom.");
+        }));
+      return await this.fullDevice;
+    } catch {
+      this.hardwareWebGPU = Promise.resolve(false);
+      return null;
+    }
+  }
+
   resizeCanvas() {
-    const width = this.canvas.clientWidth, height = this.canvas.clientHeight;
+    const width = this.viewport.clientWidth, height = this.viewport.clientHeight;
     if (!width || !height) return;
-    this.renderer.setSize(width, height, false);
+    if (this.backend === "WebGPU") this.full.resize(width, height);
+    else this.renderer?.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.invalidate();
@@ -122,7 +155,7 @@ export class SplatViewer {
 
   setOrbit() {
     this.orbit?.dispose();
-    this.orbit = new OrbitControls(this.camera, this.canvas);
+    this.orbit = new OrbitControls(this.camera, this.viewport);
     this.orbit.enableDamping = false;
     this.orbit.screenSpacePanning = true;
     this.orbit.enabled = this.mode === "orbit";
@@ -132,43 +165,97 @@ export class SplatViewer {
 
   clear() {
     this.abort?.abort();
-    this.spark.autoUpdate = false;
+    this.asset = null;
+    this.backend = null;
+    this.canvas.hidden = true;
+    this.fullCanvas.hidden = true;
+    this.full?.clear();
+    if (this.spark) this.spark.autoUpdate = false;
     if (this.splats) {
       this.scene.remove(this.splats);
       this.splats.dispose();
       this.splats = null;
     }
-    this.spark.clearSplats();
+    this.spark?.clearSplats();
     if (this.mesh) {
       this.scene.remove(this.mesh);
       disposeMesh(this.mesh);
       this.mesh = null;
     }
-    this.invalidate();
   }
 
-  async load(asset, onProgress) {
+  prepareView(asset, bounds, keepCamera) {
+    const size = bounds.getSize(new Vector3());
+    if (!Number.isFinite(size.length()) || bounds.isEmpty()) throw new Error("This PLY has no finite Gaussian bounds.");
+    this.asset = asset;
+    bounds.getCenter(this.target);
+    this.radius = Math.max(size.length() / 2, 1e-5);
+    this.camera.near = this.radius / 100000;
+    this.camera.far = this.radius * 1000;
+    this.camera.up.set(0, asset.up === "z" ? 0 : 1, asset.up === "z" ? 1 : 0);
+    this.resizeCanvas();
+    if (!keepCamera) {
+      this.distance = this.radius;
+      this.setOrbit();
+      this.reset();
+    }
+    this.setMeshVisible(this.meshVisible);
+  }
+
+  async load(asset, detail, onProgress) {
+    const keepCamera = this.asset?.id === asset.id;
+    if (!keepCamera) this.meshVisible = true;
     this.clear();
     const task = new AbortController();
     this.abort = task;
+    this.detail = detail;
+    try {
+      if (detail === "full" && await this.supportsWebGPU() && !task.signal.aborted) {
+        onProgress(null, "Preparing the full-detail renderer…");
+        this.full = await this.setupFull();
+        if (task.signal.aborted) return false;
+        if (this.full?.fitsProjectionBuffer(asset.gaussians)) {
+          const [lower, upper] = await this.full.load(asset, {
+            ply: fileURL(asset.id, "ply", asset.ply_version),
+            backing: asset.mesh ? fileURL(asset.id, "mesh", asset.mesh_version) : null,
+          }, task.signal, onProgress);
+          if (task.signal.aborted) return false;
+          this.backend = "WebGPU";
+          this.fullCanvas.hidden = false;
+          this.prepareView(asset, new Box3(new Vector3().fromArray(lower), new Vector3().fromArray(upper)), keepCamera);
+          onProgress(null, "Rendering full-detail Gaussians…");
+          return await this.firstFrame(task.signal);
+        }
+      }
+      if (task.signal.aborted) return false;
+      this.setupSpark();
+      this.setDetail(detail);
+      return await this.loadSpark(asset, task.signal, keepCamera, onProgress);
+    } catch (error) {
+      if (task.signal.aborted) return false;
+      this.clear();
+      throw error;
+    }
+  }
+
+  async loadSpark(asset, signal, keepCamera, onProgress) {
     let splats;
     let mesh;
     let streamError;
     let addedToScene = false;
-    const backing = asset.mesh ? requestFile(asset.id, "mesh", asset.mesh_version, task.signal)
+    const backing = asset.mesh ? requestFile(asset.id, "mesh", asset.mesh_version, signal)
       .then((response) => response.arrayBuffer())
       .then((bytes) => ({ bytes }), (error) => ({ error })) : null;
     try {
-      const lod = asset.gaussians >= LOD_THRESHOLD;
-      this.adaptiveDetail = lod;
-      if (asset.stream) {
+      const lod = this.detail !== "full" && supportsAdaptiveDetail(asset);
+      if (lod && asset.stream) {
         onProgress(null, "Loading splat stream…");
-        splats = await openPaged(asset, task.signal);
+        splats = await openPaged(asset, signal);
       }
-      if (task.signal.aborted) return false;
+      if (signal.aborted) return false;
 
       if (!splats) {
-        const response = await requestFile(asset.id, "ply", asset.ply_version, task.signal);
+        const response = await requestFile(asset.id, "ply", asset.ply_version, signal);
         let previousPercent;
         splats = new SplatMesh({
           stream: decoderStream(response.body, (error) => { streamError = error; }),
@@ -176,20 +263,20 @@ export class SplatViewer {
           fileType: SplatFileType.PLY, extSplats: true, lod, nonLod: !lod,
           onProgress: ({ loaded, total }) => {
             const percent = total ? Math.min(100, Math.round(100 * loaded / total)) : null;
-            if (!task.signal.aborted && percent !== previousPercent) {
+            if (!signal.aborted && percent !== previousPercent) {
               previousPercent = percent;
               onProgress(percent);
             }
           },
         });
         await splats.initialized;
-        if (task.signal.aborted) return false;
+        if (signal.aborted) return false;
         if (streamError) throw streamError;
       }
       if (backing) {
         onProgress(null, "Loading the backing mesh");
         const { bytes, error } = await backing;
-        if (task.signal.aborted) return false;
+        if (signal.aborted) return false;
         if (error) throw error;
         mesh = (await new GLTFLoader().parseAsync(bytes, "")).scene;
         const { translation = [0, 0, 0], rotation = [0, 0, 0], scale = 1 } = asset.mesh_transform ?? {};
@@ -197,7 +284,7 @@ export class SplatViewer {
         mesh.rotation.set(...rotation.map(MathUtils.degToRad));
         mesh.scale.setScalar(scale);
       }
-      if (task.signal.aborted) return false;
+      if (signal.aborted) return false;
 
       let bounds;
       const detailed = splats.extSplats?.lodSplats;
@@ -210,17 +297,6 @@ export class SplatViewer {
       } else {
         bounds = splats.getBoundingBox();
       }
-      const size = bounds.getSize(new Vector3());
-      if (!Number.isFinite(size.length()) || bounds.isEmpty()) throw new Error("This PLY has no finite Gaussian bounds.");
-      bounds.getCenter(this.target);
-      this.radius = Math.max(size.length() / 2, 1e-5);
-      this.distance = this.radius;
-      this.camera.near = this.radius / 100000;
-      this.camera.far = this.radius * 1000;
-      this.camera.up.set(0, asset.up === "z" ? 0 : 1, asset.up === "z" ? 1 : 0);
-      this.asset = asset;
-      this.setOrbit();
-      this.spark.autoUpdate = false;
       this.scene.add(splats);
       this.splats = splats;
       if (mesh) {
@@ -228,16 +304,14 @@ export class SplatViewer {
         this.mesh = mesh;
       }
       addedToScene = true;
-      this.resizeCanvas();
-      this.reset();
+      this.backend = "WebGL";
+      this.canvas.hidden = false;
+      this.prepareView(asset, bounds, keepCamera);
       onProgress(null, "Sorting Gaussian splats for the first view");
       await this.spark.update({ scene: this.scene, camera: this.camera });
-      if (task.signal.aborted) return false;
+      if (signal.aborted) return false;
       this.spark.autoUpdate = true;
-      return await this.firstFrame(task.signal);
-    } catch (error) {
-      if (!task.signal.aborted) this.clear();
-      throw error;
+      return await this.firstFrame(signal);
     } finally {
       if (!addedToScene) {
         splats?.dispose();
@@ -247,11 +321,16 @@ export class SplatViewer {
   }
 
   setMeshVisible(visible) {
+    this.meshVisible = visible;
     if (this.mesh) this.mesh.visible = visible;
+    this.full?.setMeshVisible(visible);
     this.invalidate();
   }
 
   setDetail(detail) {
+    this.detail = detail;
+    this.spark.enableLod = detail !== "full";
+    this.spark.enableDriveLod = this.spark.enableLod;
     this.spark.lodSplatCount = detail === "fine" ? 900_000 : 250_000;
     this.spark.lodRenderScale = detail === "fine" ? 1 : 1.5;
     this.invalidate();
@@ -262,13 +341,18 @@ export class SplatViewer {
       const finish = () => {
         clearTimeout(timeout);
         signal.removeEventListener("abort", finish);
-        this.onFirstFrame = null;
+        if (this.onFirstFrame === ready) this.onFirstFrame = null;
         resolve(!signal.aborted);
+      };
+      const ready = () => {
+        this.onFirstFrame = null;
+        if (this.backend === "WebGPU") this.full.finishFrame().then(finish, finish);
+        else finish();
       };
       // Let users navigate even if the saved camera initially sees no splats.
       const timeout = setTimeout(finish, 8000);
       signal.addEventListener("abort", finish, { once: true });
-      this.onFirstFrame = finish;
+      this.onFirstFrame = ready;
       this.invalidate();
     });
   }
@@ -281,7 +365,7 @@ export class SplatViewer {
   }
 
   fit(direction) {
-    if (!this.splats) return;
+    if (!this.asset) return;
     const zUp = this.asset.up === "z";
     const back = new Vector3().fromArray(direction ?? this.asset.direction ?? (zUp ? [1.3, -3.7, 2.4] : [0, 0, 1]));
     if (back.lengthSq() === 0) back.set(0, zUp ? -1 : 0, zUp ? 0 : 1);
@@ -300,7 +384,7 @@ export class SplatViewer {
   }
 
   applyView(index) {
-    if (!this.splats) return;
+    if (!this.asset) return;
     const view = this.asset.views[index];
     if (!view) {
       this.setFov(50);
@@ -338,7 +422,7 @@ export class SplatViewer {
   }
 
   bindCameraControls() {
-    const element = this.canvas;
+    const element = this.viewport;
     let pointer = null;
     element.addEventListener("pointerdown", (event) => {
       element.focus({ preventScroll: true });
@@ -370,7 +454,7 @@ export class SplatViewer {
       event.preventDefault();
       const first = !this.keys.has(event.code);
       this.keys.add(event.code);
-      if (first && this.splats) this.navigate(.03);
+      if (first && this.asset) this.navigate(.03);
       this.invalidate();
     });
     element.addEventListener("keyup", (event) => this.keys.delete(event.code));
@@ -410,14 +494,19 @@ export class SplatViewer {
     if (this.frame) return;
     this.frame = requestAnimationFrame((time) => {
       this.frame = 0;
-      if (this.keys.size && this.splats) {
+      if (this.keys.size && this.asset) {
         this.navigate(Math.min(.065, Math.max(.01, (time - this.lastTime) / 1000)));
         this.invalidate();
       }
       this.lastTime = time;
-      this.renderer.render(this.scene, this.camera);
-      if (this.onFirstFrame && this.spark.activeSplats > 0 &&
-          this.spark.display.mapping.some(({ node }) => node === this.splats)) this.onFirstFrame();
+      if (this.backend === "WebGPU") {
+        this.full.render(this.camera);
+        this.onFirstFrame?.();
+      } else if (this.backend === "WebGL") {
+        this.renderer.render(this.scene, this.camera);
+        if (this.onFirstFrame && this.spark.activeSplats > 0 &&
+            this.spark.display.mapping.some(({ node }) => node === this.splats)) this.onFirstFrame();
+      }
     });
   }
 }

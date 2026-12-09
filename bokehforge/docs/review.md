@@ -55,11 +55,18 @@ Ratings and comments stay in the Stackroom store. Hover previews and held-key co
 ## View and generate Gaussian splats
 
 Open **Gaussian splats** in the Stackroom command bar. Select a saved Gaussian
-PLY to load it in the WebGL 2 viewer. Drag to orbit, right-drag to pan, and
+PLY to load it in the viewer. Drag to orbit, right-drag to pan, and
 scroll to dolly. **Fly** enables free camera motion and roll. The controls
 below the viewer describe the keyboard shortcuts and restore the frame or
-switch to a saved camera. Large assets use adaptive detail during navigation.
-Choose **Fine** to inspect more detail in the current view.
+switch to a saved camera.
+
+**Full detail** loads every Gaussian and all source color bands from the
+original PLY. It uses PlayCanvas GPU sorting when hardware WebGPU is
+available and is the default on those browsers. Full detail also works over
+WebGL 2 with CPU sorting. Opening a large PLY takes more bandwidth and memory
+than opening a streamed view. **Responsive** and **Fine** use adaptive detail
+on large assets. [PlayCanvas Gaussian splat renderers](https://developer.playcanvas.com/user-manual/gaussian-splatting/rendering-architecture/renderers/)
+
 **Save PLY** downloads the source file. For a hybrid
 asset, **Show mesh** toggles its GLB backing.
 
