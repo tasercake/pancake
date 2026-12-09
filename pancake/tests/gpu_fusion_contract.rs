@@ -33,6 +33,7 @@ fn physical_gpu_fusion_and_resize() -> Result<(), String> {
     cases::parfait_diffuse_pin_contract(&device)?;
     cases::parfait_pore_contract(&device)?;
     cases::parfait_shadow_skirt_contract(&device)?;
+    cases::parfait_soft_ramp_contract(&device)?;
     cases::parfait_background_contract(&device)?;
     cases::parfait_shallow_skirt_contract(&device)?;
     cases::parfait_smooth_gap_contract(&device)?;

@@ -416,6 +416,7 @@ fn coherent_energy(
     }
     let mut total = 0.0_f32;
     let mut supported = 0.0_f32;
+    let mut curvature = 0.0_f32;
     for channel in 0..3 {
         let tl = signal(frame, 3 * (top + left) + channel);
         let tc = signal(frame, 3 * (top + x) + channel);
@@ -455,6 +456,9 @@ fn coherent_energy(
             span * span
         };
         let weight = channel_weight(channel);
+        let bend_x = dx1 - dx0;
+        let bend_y = dy1 - dy0;
+        curvature += (bend_x * bend_x + bend_y * bend_y) * weight;
         total += squared * weight;
         supported += span_squared * weight;
     }
@@ -470,7 +474,28 @@ fn coherent_energy(
         // come from a separate edge. Strong ramps need fine-scale support.
         let fine_gate = contrast_gate(trusted, 10.0_f32 / 255.0_f32, 12.0_f32 / 255.0_f32);
         let spill = f32::max(fine_gate, contrast_gate(wide, 0.24, 0.31));
-        trusted * (1.0 - spill + spill * detail * detail)
+        // A sharp step or repeated fine detail changes the adjacent slope.
+        // A broad defocus ramp can accumulate gradient energy without that
+        // change. Check the longer profile only where the slope persists.
+        let shape = f32::min(1.0, (curvature + noise) / (0.50 * trusted + noise));
+        let resolved = if shape < 1.0 {
+            let (_, _, near) =
+                background_variation(frame, &coverage, pixel, width, height, distance / 8);
+            let (_, _, far) =
+                background_variation(frame, &coverage, pixel, width, height, distance / 4);
+            // A true rim often reaches its full contrast in the short
+            // footprint. A diffuse slope keeps growing on both sides.
+            let extended = f32::max(0.0, far - 2.25 * near);
+            let continued = contrast_gate(extended, 1.0_f32 / 255.0_f32, 5.0_f32 / 255.0_f32);
+            // Match the short profile to the center slope so a nearby
+            // unrelated edge cannot stand in for continued blur.
+            let slope = near / f32::cast_from((distance / 8) * (distance / 8));
+            let agreement = contrast_gate(slope / (trusted + noise), 0.30, 0.70);
+            1.0 - 0.95 * agreement * continued * (1.0 - shape)
+        } else {
+            1.0_f32
+        };
+        trusted * (1.0 - spill + spill * detail * detail) * resolved
     } else {
         0.0_f32
     };
@@ -626,7 +651,7 @@ fn variation_at(
     }
 }
 
-/// Measure surrounding contrast and detect an enclosed bright or dark region.
+/// Measure surrounding contrast, enclosed regions and changes through the center.
 #[cube(expand_only)]
 fn background_variation(
     source: &Tensor<f32>,
@@ -635,7 +660,7 @@ fn background_variation(
     width: usize,
     height: usize,
     distance: usize,
-) -> (f32, f32) {
+) -> (f32, f32, f32) {
     let x = pixel % width;
     let y = pixel / width;
     let left = y * width + x.saturating_sub(distance);
@@ -644,6 +669,7 @@ fn background_variation(
     let bottom = usize::min(y + distance, height - 1) * width + x;
     let mut variation = 0.0_f32;
     let mut enclosed = 0.0_f32;
+    let mut through = 0.0_f32;
     for channel in 0..3 {
         let center = signal(source, pixel * 3 + channel);
         let a = variation_at(source, coverage, left, channel, center, false);
@@ -655,6 +681,10 @@ fn background_variation(
         let brightness = f32::max(0.0, f32::max(brighter, darker));
         let weight = channel_weight(channel);
         enclosed += brightness * brightness * weight;
+        let horizontal = f32::max(f32::min(a, -b), f32::min(-a, b));
+        let vertical = f32::max(f32::min(c, -d), f32::min(-c, d));
+        let change = f32::max(0.0, f32::max(horizontal, vertical));
+        through += change * change * weight;
         let left = a * a;
         let right = b * b;
         let top = c * c;
@@ -671,7 +701,7 @@ fn background_variation(
             + f32::min(top, bottom))
             * weight;
     }
-    (variation * 0.25, enclosed)
+    (variation * 0.25, enclosed, through)
 }
 
 /// Give a flat observation its full baseline weight and taper wider changes.
@@ -1051,7 +1081,7 @@ mod kernel {
         let base = if strength >= strong {
             strength * strength
         } else {
-            let (background, enclosed) =
+            let (background, enclosed, _) =
                 background_variation(source, coverage, pixel, width, height, distance);
             let coarse_contrast = 6.0_f32 / 255.0_f32;
             let chroma = coarse_variation(

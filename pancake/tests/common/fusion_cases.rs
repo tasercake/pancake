@@ -360,22 +360,94 @@ pub fn parfait_diffuse_pin_contract(device: &cubecl::Device) -> Result<(), Strin
 /// # Errors
 /// Returns a loss of contrast in the thin pin or shadow spill beside it.
 pub fn parfait_shadow_skirt_contract(device: &cubecl::Device) -> Result<(), String> {
+    let output = slanted_skirt(
+        device,
+        [118, 133, 144, 151, 160, 164, 168, 177, 184, 192, 200],
+        40.0,
+        -0.077,
+        [0.002, 0.003, 0.008],
+    )?;
+    let row = output
+        .as_chunks::<3>()
+        .0
+        .as_chunks::<321>()
+        .0
+        .get(8)
+        .ok_or("Missing shadow test row.")?;
+    let pin = row.get(103).ok_or("Missing resolved dark pin.")?[1];
+    let spill = row
+        .get(148..195)
+        .ok_or("Missing clear shadow beside pin.")?
+        .iter()
+        .map(|sample| (sample[1] - 0.083).abs())
+        .fold(0.0_f32, f32::max);
+    if pin > 0.016 || spill > 0.034 {
+        return Err(format!(
+            "Dark pin intensity {pin} with a {spill} shadow skirt."
+        ));
+    }
+    Ok(())
+}
+
+/// Keep a bright pin without admitting the long, low-curvature edge of its blur.
+/// # Errors
+/// Returns a loss of contrast in the pin or a false diffuse edge.
+pub fn parfait_soft_ramp_contract(device: &cubecl::Device) -> Result<(), String> {
+    let output = slanted_skirt(
+        device,
+        [148, 163, 174, 181, 190, 194, 198, 207, 214, 222, 230],
+        28.0,
+        0.38,
+        [0.84, 0.85, 0.86],
+    )?;
+    let row = output
+        .as_chunks::<3>()
+        .0
+        .as_chunks::<321>()
+        .0
+        .get(8)
+        .ok_or("Missing bright ramp test row.")?;
+    let pin = row.get(103).ok_or("Missing resolved bright pin.")?[1];
+    let spill = row
+        .get(227..264)
+        .ok_or("Missing clear field beside bright pin.")?
+        .iter()
+        .map(|sample| (sample[1] - 0.083).abs())
+        .fold(0.0_f32, f32::max);
+    if pin < 0.82 || spill > 0.014 {
+        return Err(format!(
+            "Bright pin intensity {pin} with a {spill} diffuse ramp."
+        ));
+    }
+    Ok(())
+}
+
+/// Render a slanted pin and quantized, wider defocused views of it.
+/// # Errors
+/// Returns a failed launch or readback.
+fn slanted_skirt(
+    device: &cubecl::Device,
+    starts: [u16; 11],
+    spread: f32,
+    amplitude: f32,
+    pin: [f32; 3],
+) -> Result<Vec<f32>, String> {
     let (width, height) = (321, 17);
     let background = [0.080_f32, 0.083, 0.087];
     let mut sharp = Vec::new();
     let mut focus = ParfaitAccumulator::new(device, width, height, 3, 524_288)?;
-    for start in [118_u16, 133, 144, 151, 160, 164, 168, 177, 184, 192, 200] {
+    for start in starts {
         let mut blurred = Vec::new();
         for y in 0_u16..17 {
             let shift = (f32::from(y) - 8.0) * 0.20;
             for x in 0_u16..321 {
                 let position = f32::from(x) - shift;
-                let t = ((position - f32::from(start)) / 40.0).clamp(0.0, 1.0);
+                let t = ((position - f32::from(start)) / spread).clamp(0.0, 1.0);
                 let opening = ((position - 57.0) / 44.0).clamp(0.0, 1.0);
                 let taper = |v: f32| v * v * 2.0_f32.mul_add(-v, 3.0);
                 let shade = (1.0 - taper(t)) * taper(opening);
                 blurred.extend(background.into_iter().map(|light| {
-                    let sample = (-0.077_f32).mul_add(shade, light);
+                    let sample = amplitude.mul_add(shade, light);
                     (sample * 255.0).round() / 255.0
                 }));
             }
@@ -386,33 +458,14 @@ pub fn parfait_shadow_skirt_contract(device: &cubecl::Device) -> Result<(), Stri
         let shift = (f32::from(y) - 8.0) * 0.20;
         for x in 0_u16..321 {
             sharp.extend(if (91.0_f32..113.0_f32).contains(&(f32::from(x) - shift)) {
-                [0.002, 0.003, 0.008]
+                pin
             } else {
                 background
             });
         }
     }
     focus.add_frame(&sharp)?;
-    let output = focus.finish()?;
-    let row = output
-        .as_chunks::<3>()
-        .0
-        .chunks_exact(width)
-        .nth(8)
-        .ok_or("Missing shadow test row.")?;
-    let pin = row.get(103).ok_or("Missing resolved dark pin.")?[1];
-    let spill = row
-        .get(148..195)
-        .ok_or("Missing clear shadow beside pin.")?
-        .iter()
-        .map(|sample| (sample[1] - background[1]).abs())
-        .fold(0.0_f32, f32::max);
-    if pin > 0.016 || spill > 0.034 {
-        return Err(format!(
-            "Dark pin intensity {pin} with a {spill} shadow skirt."
-        ));
-    }
-    Ok(())
+    focus.finish()
 }
 
 /// Use surrounding texture to preserve the interior of a resolved pore.
