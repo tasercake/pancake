@@ -1,4 +1,4 @@
-import { SparkRenderer, SplatFileType, SplatMesh } from "@sparkjsdev/spark";
+import { PagedSplats, SparkRenderer, SplatFileType, SplatMesh } from "@sparkjsdev/spark";
 import {
   Box3, Color, DirectionalLight, HemisphereLight, MathUtils, PerspectiveCamera,
   Quaternion, Scene, Vector3, WebGLRenderer,
@@ -6,15 +6,36 @@ import {
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-const fileURL = (id, part) => `/api/splats/file?${new URLSearchParams({ id, part })}`;
 const MOVEMENT = new Set(["KeyW", "KeyS", "KeyA", "KeyD", "KeyR", "KeyF", "KeyQ", "KeyE",
   "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Equal", "Minus"]);
 const LOD_THRESHOLD = 800_000;
 
-async function requestFile(id, part, signal) {
-  const response = await fetch(fileURL(id, part), { signal });
+function fileURL(id, part, version) {
+  const query = new URLSearchParams({ id, part });
+  if (version) query.set("v", version);
+  return `/api/splats/file?${query}`;
+}
+
+async function requestFile(id, part, version, signal) {
+  const response = await fetch(fileURL(id, part, version), { signal });
   if (!response.ok) throw new Error(`Could not open the ${part === "mesh" ? "backing mesh" : "Gaussian PLY"}.`);
   return response;
+}
+
+async function openPaged(asset, signal) {
+  if (signal.aborted) return null;
+  const paged = new PagedSplats({ rootUrl: fileURL(asset.id, "stream", asset.stream.version), fileType: SplatFileType.RAD });
+  const abort = () => paged.dispose();
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    await paged.getRadMeta();
+    return signal.aborted ? null : new SplatMesh({ paged });
+  } catch {
+    if (!signal.aborted) paged.dispose();
+    return null;
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
 }
 
 function decoderStream(body, reportError) {
@@ -66,8 +87,9 @@ export class SplatViewer {
     this.camera = new PerspectiveCamera(50, 1, .001, 1000);
     this.scene = new Scene();
     this.scene.background = new Color("#191919");
-    this.spark = new SparkRenderer({ renderer: this.renderer, onDirty: () => this.invalidate(),
-      lodSplatCount: 250_000, lodRenderScale: 1.5, minSortIntervalMs: 24 });
+    this.spark = new SparkRenderer({ renderer: this.renderer, autoUpdate: false, onDirty: () => this.invalidate(),
+      lodSplatCount: 250_000, lodRenderScale: 1.5, minSortIntervalMs: 24,
+      pagedExtSplats: true, maxPagedSplats: 32 * 65536 });
     this.scene.add(this.spark, new HemisphereLight(0xffffff, 0xb6b6b6, 1.6));
     const key = new DirectionalLight(0xfff5ea, 2);
     key.position.set(4, 6, 5);
@@ -110,6 +132,7 @@ export class SplatViewer {
 
   clear() {
     this.abort?.abort();
+    this.spark.autoUpdate = false;
     if (this.splats) {
       this.scene.remove(this.splats);
       this.splats.dispose();
@@ -132,25 +155,43 @@ export class SplatViewer {
     let mesh;
     let streamError;
     let addedToScene = false;
+    const backing = asset.mesh ? requestFile(asset.id, "mesh", asset.mesh_version, task.signal)
+      .then((response) => response.arrayBuffer())
+      .then((bytes) => ({ bytes }), (error) => ({ error })) : null;
     try {
-      const response = await requestFile(asset.id, "ply", task.signal);
       const lod = asset.gaussians >= LOD_THRESHOLD;
       this.adaptiveDetail = lod;
-      splats = new SplatMesh({
-        stream: decoderStream(response.body, (error) => { streamError = error; }),
-        streamLength: asset.bytes, fileType: SplatFileType.PLY,
-        extSplats: true, lod, nonLod: !lod,
-        onProgress: ({ loaded, total }) => {
-          if (!task.signal.aborted) onProgress(total ? Math.min(100, Math.round(100 * loaded / total)) : null);
-        },
-      });
-      await splats.initialized;
+      if (asset.stream) {
+        onProgress(null, "Loading splat stream…");
+        splats = await openPaged(asset, task.signal);
+      }
       if (task.signal.aborted) return false;
-      if (streamError) throw streamError;
-      if (asset.mesh) {
+
+      if (!splats) {
+        const response = await requestFile(asset.id, "ply", asset.ply_version, task.signal);
+        let previousPercent;
+        splats = new SplatMesh({
+          stream: decoderStream(response.body, (error) => { streamError = error; }),
+          streamLength: Number(response.headers.get("Content-Length")) || asset.bytes,
+          fileType: SplatFileType.PLY, extSplats: true, lod, nonLod: !lod,
+          onProgress: ({ loaded, total }) => {
+            const percent = total ? Math.min(100, Math.round(100 * loaded / total)) : null;
+            if (!task.signal.aborted && percent !== previousPercent) {
+              previousPercent = percent;
+              onProgress(percent);
+            }
+          },
+        });
+        await splats.initialized;
+        if (task.signal.aborted) return false;
+        if (streamError) throw streamError;
+      }
+      if (backing) {
         onProgress(null, "Loading the backing mesh");
-        const response = await requestFile(asset.id, "mesh", task.signal);
-        mesh = (await new GLTFLoader().parseAsync(await response.arrayBuffer(), "")).scene;
+        const { bytes, error } = await backing;
+        if (task.signal.aborted) return false;
+        if (error) throw error;
+        mesh = (await new GLTFLoader().parseAsync(bytes, "")).scene;
         const { translation = [0, 0, 0], rotation = [0, 0, 0], scale = 1 } = asset.mesh_transform ?? {};
         mesh.position.fromArray(translation);
         mesh.rotation.set(...rotation.map(MathUtils.degToRad));
@@ -160,7 +201,10 @@ export class SplatViewer {
 
       let bounds;
       const detailed = splats.extSplats?.lodSplats;
-      if (detailed) {
+      if (splats.paged) {
+        const [lower, upper] = asset.stream.bounds;
+        bounds = new Box3(new Vector3().fromArray(lower), new Vector3().fromArray(upper));
+      } else if (detailed) {
         bounds = new Box3();
         detailed.forEachSplat((_index, center) => bounds.expandByPoint(center));
       } else {
@@ -192,10 +236,7 @@ export class SplatViewer {
       this.spark.autoUpdate = true;
       return await this.firstFrame(task.signal);
     } catch (error) {
-      if (!task.signal.aborted) {
-        this.spark.autoUpdate = true;
-        this.clear();
-      }
+      if (!task.signal.aborted) this.clear();
       throw error;
     } finally {
       if (!addedToScene) {
@@ -375,7 +416,8 @@ export class SplatViewer {
       }
       this.lastTime = time;
       this.renderer.render(this.scene, this.camera);
-      if (this.spark.activeSplats > 0) this.onFirstFrame?.();
+      if (this.onFirstFrame && this.spark.activeSplats > 0 &&
+          this.spark.display.mapping.some(({ node }) => node === this.splats)) this.onFirstFrame();
     });
   }
 }

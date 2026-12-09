@@ -6,6 +6,7 @@
   <title>Gaussian splats · Stackroom</title>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/splats.css">
+  <link rel="modulepreload" href="/splat-viewer.js">
   <script type="module" src="/splats.js"></script>
 </head>
 <body>
@@ -52,7 +53,7 @@
         <canvas id="splat-canvas" tabindex="0" aria-label="Gaussian splat viewport" aria-describedby="camera-help"></canvas>
         <div id="splat-placeholder" class="splat-placeholder" role="status">
           <p id="splat-message">Select a saved splat or generate an asset.</p>
-          <progress id="splat-progress" aria-label="Gaussian PLY loading" hidden></progress>
+          <progress id="splat-progress" aria-label="Gaussian splat loading" hidden></progress>
         </div>
       </div>
       <fieldset id="splat-camera" class="splat-camera" aria-label="Camera controls" disabled>

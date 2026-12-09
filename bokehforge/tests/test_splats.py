@@ -1,13 +1,18 @@
+from http.client import HTTPConnection
 import json
 from pathlib import Path
-from threading import Event
+import sys
+from threading import Event, Thread
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from bokehforge.review.splat_library import ply_count
+from bokehforge.review.events import Events
+from bokehforge.review.server import ReviewServer
+from bokehforge.review.splat_library import GAUSSIAN_PROPERTIES, load_asset, ply_count
 from bokehforge.review.splat_methods import SEED_MODULUS, input_path, seed_at, validate_batch
+from bokehforge.review.splat_streams import SplatStreams
 from bokehforge.review.splats import Splats
 
 
@@ -42,6 +47,65 @@ def test_library_excludes_mesh_plys(tmp_path):
     file.write_text("ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nend_header\n0\n")
     with pytest.raises(ValueError, match="3D Gaussian PLY"):
         ply_count(file)
+
+
+def test_stream_ranges_reuse_a_prepared_asset_and_reject_a_stale_revision(tmp_path, monkeypatch):
+    source = tmp_path / "sample.ply"
+    fields = sorted(GAUSSIAN_PROPERTIES)
+    rows = np.zeros(3, dtype=[(name, "<f4") for name in fields])
+    rows["x"] = [-2, 4, np.nan]
+    rows["y"] = [1, 3, 100]
+    rows["z"] = [5, -1, 100]
+    properties = "".join(f"property float {field}\n" for field in fields)
+    original = f"ply\nformat binary_little_endian 1.0\nelement vertex 3\n{properties}end_header\n".encode() + rows.tobytes()
+    source.write_bytes(original)
+    encoded = b"RAD0" + b"0123456789"
+
+    def encode(command, cwd, log, stop, action):
+        assert Path(command[-1]).read_bytes() == original
+        (cwd / "source-lod.rad").write_bytes(encoded)
+
+    monkeypatch.setattr("bokehforge.review.splat_streams.MIN_SPLATS", 1)
+    monkeypatch.setattr("bokehforge.review.splat_streams.run_logged", encode)
+    store = tmp_path / "store"
+    asset = load_asset(source, {})
+    streams = SplatStreams(store, Path(sys.executable))
+    assert streams.build(asset)
+    assert not streams.build(asset)
+    record = streams.ready(asset)
+    assert record["bounds"] == [[-2, 1, -1], [4, 3, 5]]
+
+    events = Events()
+    app = Splats(SimpleNamespace(root=tmp_path, splat_store=store, splat_root=[source]), events)
+    with ReviewServer(("127.0.0.1", 0)) as server:
+        server.app = SimpleNamespace(splats=app, events=events, scores=SimpleNamespace(close=lambda: None))
+        worker = Thread(target=server.serve_forever, kwargs={"poll_interval": .02})
+        worker.start()
+        url = f"/api/splats/file?id={asset.id}&part=stream&v={record['version']}"
+
+        def request(path, **headers):
+            connection = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+            try:
+                connection.request("GET", path, headers=headers)
+                response = connection.getresponse()
+                return response.status, dict(response.getheaders()), response.read()
+            finally:
+                connection.close()
+
+        try:
+            status, headers, body = request(url, Range="bytes=0-65535")
+            assert (status, headers["Content-Range"], body) == (206, "bytes 0-13/14", encoded)
+            assert "immutable" in headers["Cache-Control"]
+            assert request(url, **{"If-None-Match": headers["ETag"]})[0] == 304
+            assert request(url, Range="bytes=-2")[2] == b"89"
+            assert request(url, Range="bytes=14-")[0] == 416
+            assert request(f"/api/splats/file?id={asset.id}&download=1")[2] == original
+            source.write_bytes(original + b"updated")
+            assert app.detail(asset.id)["stream"] is None
+            assert request(url)[0] == 404
+        finally:
+            server.shutdown()
+            worker.join()
 
 
 def test_rgbd_batch_publishes_each_saved_asset(tmp_path):

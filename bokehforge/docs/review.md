@@ -63,6 +63,23 @@ Choose **Fine** to inspect more detail in the current view.
 **Save PLY** downloads the source file. For a hybrid
 asset, **Show mesh** toggles its GLB backing.
 
+Stackroom can prepare compact, progressively streamed views for binary PLYs
+with at least 800,000 Gaussians. With the Spark 2.4.0 encoder installed, it
+prepares them in the background at startup, on library refresh, and as new
+assets finish generating. The viewer opens the PLY directly until its cache
+is ready. Stream caches are saved in `viewer-cache/` under the splat store.
+[Spark streaming format and encoder](https://sparkjs.dev/docs/lod-getting-started/)
+
+Build the pinned encoder from a Spark checkout and point Stackroom to it.
+Stackroom also discovers it in `tools/spark-2.4.0/bin/` under the splat store.
+
+```sh
+git clone --branch v2.4.0 --depth 1 https://github.com/sparkjsdev/spark.git
+cargo install --locked --no-default-features --path spark/rust/build-lod --root /path/to/splat-store/tools/spark-2.4.0
+```
+
+Use `--splat-lod-tool PATH` when the `build-lod` executable lives elsewhere.
+
 The library lives in `.bokehforge/splats` under the shared data root. Use
 `--splat-store DIRECTORY` for a different volume and `--splat-root PLY_OR_DIRECTORY`
 to include saved files from other locations. Repeat `--splat-root` as needed.

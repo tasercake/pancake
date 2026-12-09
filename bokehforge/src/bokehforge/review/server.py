@@ -9,8 +9,8 @@ from ipaddress import ip_address
 import json
 from os import fstat
 from pathlib import Path
+import re
 from secrets import token_hex
-from shutil import copyfileobj
 from socket import gethostname, socket
 import sys
 from threading import Lock, Thread
@@ -30,6 +30,7 @@ from .images import (
 from .ratings import RatingConflict, Ratings, UNCONDITIONAL
 from .runs import Runs, lock_store
 from .scores import Scores
+from .splat_library import file_revision
 from .splats import Splats
 from .stacker_setup import REPO
 from .stackers import configured_stackers
@@ -59,6 +60,18 @@ ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
           "/fonts/SpaceGrotesk-OFL.txt": ("fonts/SpaceGrotesk-OFL.txt", "text/plain; charset=utf-8")}
 ALL_INTERFACES = "0.0.0.0"
 CLIENT_DISCONNECTS = (BrokenPipeError, ConnectionAbortedError, ConnectionResetError)
+
+
+def file_range(header, size):
+    match = re.fullmatch(r"bytes=(\d{0,20})-(\d{0,20})", header.strip())
+    if match is None or not any(match.groups()) or size == 0:
+        raise ValueError("Invalid byte range")
+    start, end = match.groups()
+    first = int(start) if start else max(0, size - int(end))
+    last = min(size - 1, int(end)) if start and end else size - 1
+    if first > last:
+        raise ValueError("Byte range is outside the file")
+    return first, last
 
 
 class CatalogPending(RuntimeError):
@@ -539,17 +552,53 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/splats/asset":
             self.json(200, app.splats.detail(query["id"]))
         elif path == "/api/splats/file":
-            part = query.get("part", "ply")
-            file = app.splats.file(query["id"], part)
-            filename = f"{query['id']}{file.suffix.lower()}" if query.get("download") == "1" else None
-            with file.open("rb") as stream:
-                self.send_headers(200, "model/gltf-binary" if part == "mesh" else "application/octet-stream",
-                                  fstat(stream.fileno()).st_size, filename=filename)
-                copyfileobj(stream, self.wfile, length=1024 * 1024)
+            self.send_splat_file(app, query)
         elif path == "/api/splats/log":
             self.send(200, "text/plain; charset=utf-8", app.splats.log(query["id"]))
         else:
             raise KeyError("Page not found")
+
+    def send_splat_file(self, app, query):
+        part = query.get("part", "ply")
+        requested_version = query.get("v")
+        file = app.splats.file(query["id"], part, requested_version)
+        filename = f"{query['id']}{file.suffix.lower()}" if query.get("download") == "1" else None
+        mime = "model/gltf-binary" if part == "mesh" else "application/octet-stream"
+        try:
+            stream = file.open("rb")
+        except FileNotFoundError as exc:
+            raise KeyError("Splat asset file unavailable") from exc
+        with stream:
+            stat = fstat(stream.fileno())
+            size, revision = stat.st_size, file_revision(stat)
+            if part == "stream" and requested_version != revision:
+                raise KeyError("Streamed splat is unavailable")
+            etag = f'"{revision}"'
+            if filename:
+                cache = "no-store"
+            elif requested_version == revision:
+                cache = "private, max-age=86400, immutable"
+            else:
+                cache = "private, max-age=0, must-revalidate"
+            validators = self.headers.get("If-None-Match", "").split(",")
+            if any(value.strip().removeprefix("W/") in {etag, "*"} for value in validators):
+                self.send_headers(304, mime, 0, cache=cache, etag=etag, accept_ranges=True)
+                return
+            byte_range = self.headers.get("Range")
+            if byte_range and self.headers.get("If-Range", etag) == etag:
+                try:
+                    start, end = file_range(byte_range, size)
+                except ValueError:
+                    self.send_headers(416, mime, 0, cache="no-store", content_range=f"bytes */{size}", accept_ranges=True)
+                    return
+                count = end - start + 1
+                self.send_headers(206, mime, count, filename=filename, cache=cache, etag=etag,
+                                  content_range=f"bytes {start}-{end}/{size}", accept_ranges=True)
+            else:
+                start, count = 0, size
+                self.send_headers(200, mime, size, filename=filename, cache=cache, etag=etag, accept_ranges=True)
+            if count:
+                self.connection.sendfile(stream, offset=start, count=count)
 
     def send_image(self, app, query):
         variant, identity, read = app.image_target(query)
@@ -616,7 +665,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_headers(status, mime, len(body), filename=filename, cache=cache, etag=etag)
         self.wfile.write(body)
 
-    def send_headers(self, status, mime, size, *, filename=None, cache="no-store", etag=None):
+    def send_headers(self, status, mime, size, *, filename=None, cache="no-store", etag=None,
+                     content_range=None, accept_ranges=False):
         self.send_response(status)
         if status != 304:
             self.send_header("Content-Type", mime)
@@ -626,6 +676,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
         if etag is not None:
             self.send_header("ETag", etag)
+        if accept_ranges:
+            self.send_header("Accept-Ranges", "bytes")
+        if content_range is not None:
+            self.send_header("Content-Range", content_range)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         policy = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
@@ -714,6 +768,7 @@ def main(argv=None, *, reload_worker=None):
     splats.add_argument("--splat-inputs", type=Path, help="Directory containing generation inputs")
     splats.add_argument("--splat-model-archive", type=Path, help="Root containing the pinned macro-splat model checkouts and snapshots")
     splats.add_argument("--splat-model-python", type=Path, help="Python executable in the CUDA model environment")
+    splats.add_argument("--splat-lod-tool", type=Path, help="Pinned Spark build-lod executable for precomputing large splat streams")
     args = parser.parse_args(argv)
     if args.reload and reload_worker is None:
         from .reload import supervise

@@ -13,10 +13,22 @@ GAUSSIAN_PROPERTIES = {
 }
 
 
-def ply_count(path):
-    properties = set()
+@dataclass(frozen=True)
+class PlyHeader:
+    count: int
+    encoding: str
+    offset: int
+    fields: tuple
+    vertex_first: bool
+
+
+def ply_header(path):
+    fields = []
     count = 0
+    occupied = False
+    vertex_first = False
     vertex = False
+    encoding = ""
     with path.open("rb") as source:
         if source.readline(128).strip() != b"ply":
             raise ValueError("Expected a PLY file")
@@ -29,17 +41,30 @@ def ply_count(path):
                 break
             if not line:
                 raise ValueError("Missing PLY header terminator")
+            if len(parts) == 3 and parts[0] == "format":
+                encoding = parts[1]
             if len(parts) == 3 and parts[0] == "element":
                 vertex = parts[1] == "vertex"
                 if vertex:
                     count = int(parts[2])
-            if vertex and len(parts) == 3 and parts[0] == "property":
-                properties.add(parts[2])
+                    vertex_first = not occupied
+                occupied |= int(parts[2]) > 0
+            if vertex and len(parts) >= 3 and parts[0] == "property":
+                fields.append((parts[-1], parts[1]))
         else:
             raise ValueError("PLY header is too large")
-    if count <= 0 or not GAUSSIAN_PROPERTIES <= properties:
-        raise ValueError("Expected a 3D Gaussian PLY with colors, opacities, scales and rotations")
-    return count
+        if count <= 0 or not GAUSSIAN_PROPERTIES <= {name for name, kind in fields if kind != "list"}:
+            raise ValueError("Expected a 3D Gaussian PLY with colors, opacities, scales and rotations")
+        return PlyHeader(count, encoding, source.tell(), tuple(fields), vertex_first)
+
+
+def ply_count(path):
+    return ply_header(path).count
+
+
+def file_revision(stat):
+    identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    return sha256(str(identity).encode()).hexdigest()[:24]
 
 
 def read_object(path):
@@ -144,7 +169,7 @@ def load_asset(path, descriptor):
     mesh = Path(mesh) if isinstance(mesh, str) else path.with_name("backing.glb")
     if mesh.suffix.lower() != ".glb" or not mesh.is_file():
         mesh = None
-    size = path.stat().st_size
+    stat = path.stat()
     count = ply_count(path)
     views = camera_views(path, metadata, descriptor)
     data = {
@@ -152,7 +177,8 @@ def load_asset(path, descriptor):
         "label": str(descriptor.get("label", metadata.get("label", path.stem)))[:160],
         "method": str(method)[:120],
         "seed": descriptor.get("seed", metadata.get("seed")),
-        "gaussians": count, "bytes": size, "mesh": mesh is not None,
+        "gaussians": count, "bytes": stat.st_size, "ply_version": file_revision(stat), "mesh": mesh is not None,
+        "mesh_version": file_revision(mesh.stat()) if mesh is not None else None,
         "filename": path.name, "views": views,
         "up": descriptor.get("up", metadata.get("up", "y" if method in {"flashworld", "vist3a"} else "z")),
         "direction": vector(metadata.get("camera_direction"), 3),
