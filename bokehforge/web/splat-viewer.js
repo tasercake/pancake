@@ -5,6 +5,9 @@ import {
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { CudaSplatRenderer, supportsLocalCuda } from "./splat-cuda.js";
+
+export { supportsLocalCuda };
 
 const MOVEMENT = new Set(["KeyW", "KeyS", "KeyA", "KeyD", "KeyR", "KeyF", "KeyQ", "KeyE",
   "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Equal", "Minus"]);
@@ -91,12 +94,15 @@ function disposeMesh(mesh) {
 }
 
 export class SplatViewer {
-  constructor(viewport, canvas, fullCanvas, controls, onError) {
+  constructor(viewport, canvas, fullCanvas, video, controls, onError, onCudaFallback) {
     this.viewport = viewport;
     this.canvas = canvas;
     this.fullCanvas = fullCanvas;
+    this.video = video;
     this.controls = controls;
     this.onError = onError;
+    this.onCudaFallback = onCudaFallback;
+    this.cudaFailures = new Set();
     this.camera = new PerspectiveCamera(50, 1, .001, 1000);
     this.target = new Vector3();
     this.radius = 1;
@@ -154,7 +160,8 @@ export class SplatViewer {
   resizeCanvas() {
     const width = this.viewport.clientWidth, height = this.viewport.clientHeight;
     if (!width || !height) return;
-    if (this.backend === "WebGPU") this.full.resize(width, height);
+    if (this.backend === "CUDA") this.cuda.resize(width, height);
+    else if (this.backend === "WebGPU") this.full.resize(width, height);
     else this.renderer?.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
@@ -177,6 +184,9 @@ export class SplatViewer {
     this.backend = null;
     this.canvas.hidden = true;
     this.fullCanvas.hidden = true;
+    this.video.hidden = true;
+    this.cuda?.close();
+    this.cuda = null;
     this.full?.clear();
     if (this.spark) this.spark.autoUpdate = false;
     if (this.splats) {
@@ -218,6 +228,10 @@ export class SplatViewer {
     this.abort = task;
     this.detail = detail;
     try {
+      if (detail === "full" && supportsLocalCuda(asset) && !this.cudaFailures.has(asset.id)) {
+        if (await this.loadCuda(asset, task.signal, keepCamera, onProgress)) return true;
+      }
+      if (task.signal.aborted) return false;
       if (detail === "full" && await this.supportsWebGPU() && !task.signal.aborted) {
         onProgress(null, "Preparing the full-detail renderer…");
         this.full = await this.setupFull();
@@ -244,6 +258,40 @@ export class SplatViewer {
       this.clear();
       throw error;
     }
+  }
+
+  async loadCuda(asset, signal, keepCamera, onProgress) {
+    const renderer = new CudaSplatRenderer(this.video, () => this.advanceCudaCamera(), () => {
+      this.cudaFailures.add(asset.id);
+      this.onCudaFallback();
+    });
+    this.cuda = renderer;
+    onProgress(null, "Loading the original splats on the local GPU…");
+    try {
+      const [lower, upper] = await renderer.open(asset, signal);
+      signal.throwIfAborted();
+      this.backend = "CUDA";
+      this.video.hidden = false;
+      this.prepareView(asset, new Box3(new Vector3().fromArray(lower), new Vector3().fromArray(upper)), keepCamera);
+      await renderer.firstPicture();
+      return !signal.aborted;
+    } catch {
+      renderer.close();
+      if (!signal.aborted) {
+        this.cudaFailures.add(asset.id);
+        this.backend = null;
+        this.video.hidden = true;
+      }
+      return false;
+    }
+  }
+
+  advanceCudaCamera() {
+    if (!this.keys.size || !this.asset) return;
+    const time = performance.now();
+    this.navigate(Math.min(.065, Math.max(.005, (time - this.lastTime) / 1000)));
+    this.lastTime = time;
+    this.invalidate();
   }
 
   async loadSpark(asset, signal, keepCamera, onProgress) {
@@ -462,7 +510,15 @@ export class SplatViewer {
       event.preventDefault();
       const first = !this.keys.has(event.code);
       this.keys.add(event.code);
-      if (first && this.asset) this.navigate(.03);
+      if (first && this.asset) {
+        this.lastTime = performance.now();
+        this.navigate(.03);
+        if (this.backend === "CUDA") {
+          requestAnimationFrame(() => {
+            if (this.backend === "CUDA" && performance.now() - this.lastTime >= 5) this.advanceCudaCamera();
+          });
+        }
+      }
       this.invalidate();
     });
     element.addEventListener("keyup", (event) => this.keys.delete(event.code));
@@ -499,6 +555,16 @@ export class SplatViewer {
   }
 
   invalidate() {
+    if (this.backend === "CUDA") {
+      if (!this.cudaFrame) {
+        this.cudaFrame = true;
+        queueMicrotask(() => {
+          this.cudaFrame = false;
+          if (this.backend === "CUDA") this.cuda.render(this.camera);
+        });
+      }
+      return;
+    }
     if (this.frame) return;
     this.frame = requestAnimationFrame((time) => {
       this.frame = 0;

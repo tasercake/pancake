@@ -93,6 +93,9 @@ def test_stream_ranges_reuse_a_prepared_asset_and_reject_a_stale_revision(tmp_pa
                 connection.close()
 
         try:
+            render_url = f"/api/splats/render?id={asset.id}&v={asset.data['ply_version']}"
+            assert request(render_url)[0] == 403
+            assert request(render_url, Origin=f"http://127.0.0.1:{server.server_port}")[0] == 404
             status, headers, body = request(url, Range="bytes=0-65535")
             assert (status, headers["Content-Range"], body) == (206, "bytes 0-13/14", encoded)
             assert "immutable" in headers["Cache-Control"]

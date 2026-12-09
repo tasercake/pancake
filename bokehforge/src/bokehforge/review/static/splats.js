@@ -184,12 +184,14 @@ async function openAsset(id) {
       request(query("/api/splats/asset", { id })), import("./splat-viewer.js"),
     ]);
     if (run !== viewing) return;
-    viewer ??= new module.SplatViewer($("splat-viewport"), $("splat-canvas"), $("splat-full-canvas"), cameraControls, setViewport);
+    viewer ??= new module.SplatViewer($("splat-viewport"), $("splat-canvas"), $("splat-full-canvas"), $("splat-video"),
+      cameraControls, setViewport, () => loadCurrentDetail("full"));
     const adaptive = module.supportsAdaptiveDetail(asset);
     let detail = preferredDetail;
     if (detail === "fine" && !adaptive) detail = "responsive";
     if (!["responsive", "fine", "full"].includes(detail)) {
-      detail = await viewer.supportsWebGPU() ? "full" : "responsive";
+      const full = module.supportsLocalCuda(asset) || await viewer.supportsWebGPU();
+      detail = full ? "full" : "responsive";
     }
     if (run !== viewing) return;
     currentAsset = asset;
@@ -232,7 +234,16 @@ $("camera-reset").addEventListener("click", () => {
   viewer?.reset();
 });
 $("camera-views").addEventListener("change", (event) => viewer?.applyView(Number(event.target.value)));
-$("camera-detail").addEventListener("change", async (event) => {
+async function loadCurrentDetail(detail) {
+  const run = ++viewing;
+  try {
+    await renderAsset(currentAsset, detail, run);
+  } catch (error) {
+    if (run === viewing) setViewport(error.message || "The browser could not render this Gaussian PLY.");
+  }
+}
+
+$("camera-detail").addEventListener("change", (event) => {
   if (!currentAsset) return;
   const detail = event.target.value;
   preferredDetail = detail;
@@ -244,12 +255,7 @@ $("camera-detail").addEventListener("change", async (event) => {
     viewer.setDetail(detail);
     return;
   }
-  const run = ++viewing;
-  try {
-    await renderAsset(currentAsset, detail, run);
-  } catch (error) {
-    if (run === viewing) setViewport(error.message || "The browser could not render this Gaussian PLY.");
-  }
+  loadCurrentDetail(detail);
 });
 $("camera-fov").addEventListener("input", (event) => viewer?.setFov(Number(event.target.value)));
 $("camera-mesh").addEventListener("change", (event) => viewer?.setMeshVisible(event.target.checked));

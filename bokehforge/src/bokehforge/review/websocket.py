@@ -36,7 +36,7 @@ def reply(handler, actions, message):
         return {"id": request_id, "error": "Stackroom could not complete the request."}
 
 
-def serve_websocket(handler, events, actions):
+def accept_websocket(handler):
     ws = WSConnection(ConnectionType.SERVER)
     try:
         headers = [(name.encode("ascii"), value.encode("latin-1")) for name, value in handler.headers.raw_items()]
@@ -44,9 +44,21 @@ def serve_websocket(handler, events, actions):
         response = ws.send(AcceptConnection())
     except (RemoteProtocolError, ValueError):
         handler.json(400, {"error": "Expected a WebSocket upgrade"})
-        return
+        return None
 
     handler.close_connection = True
+    handler.connection.setsockopt(SOL_SOCKET, SO_KEEPALIVE, 1)
+    handler.connection.sendall(response)
+    return ws
+
+
+def serve_websocket(handler, events, actions):
+    try:
+        ws = accept_websocket(handler)
+    except OSError:
+        return
+    if ws is None:
+        return
     connection = handler.connection
     message, size = [], 0
 
@@ -83,8 +95,6 @@ def serve_websocket(handler, events, actions):
         send(TextMessage(data=f'{{"event":{json.dumps(name)},"data":{data}}}'))
 
     try:
-        connection.setsockopt(SOL_SOCKET, SO_KEEPALIVE, 1)
-        connection.sendall(response)
         events.stream_snapshots(connection, publish, receive)
     except (OSError, RemoteProtocolError):
         pass

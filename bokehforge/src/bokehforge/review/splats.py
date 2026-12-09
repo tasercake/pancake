@@ -18,6 +18,7 @@ from filelock import FileLock, Timeout
 from .splat_library import SplatLibrary, file_revision, ply_count, read_object
 from .splat_methods import DEFAULT_METHOD, METHODS, input_path, seed_at, validate_batch
 from .splat_models.runtime import ModelRuntime
+from .splat_cuda import CudaSplats
 from .splat_streams import SplatStreams
 
 
@@ -42,6 +43,7 @@ class Splats:
         paths = [path.expanduser().resolve() for path in getattr(args, "splat_root", None) or []]
         self.library = SplatLibrary(self.store, paths)
         self.streams = SplatStreams(self.store, getattr(args, "splat_lod_tool", None))
+        self.cuda = CudaSplats(self.store)
         self.lock = RLock()
         self.jobs = {}
         self.queue = deque()
@@ -112,7 +114,14 @@ class Splats:
         except FileNotFoundError as exc:
             raise KeyError("Splat asset file unavailable") from exc
         return {**asset.data, "bytes": state.st_size, "ply_version": file_revision(state), "mesh_version": mesh_version,
-                "stream": self.streams.ready(asset)}
+                "stream": self.streams.ready(asset), "cuda": self.cuda.available(asset)}
+
+    def render_cuda(self, handler, asset_id, version):
+        with self.lock:
+            asset = self.library.get(asset_id)
+        if not self.cuda.available(asset) or version != file_revision(asset.path.stat()):
+            raise KeyError("This CUDA splat view is unavailable.")
+        self.cuda.serve(handler, asset)
 
     def file(self, asset_id, part, version=None):
         with self.lock:

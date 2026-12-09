@@ -67,6 +67,24 @@ WebGL 2 with CPU sorting. Opening a large PLY takes more bandwidth and memory
 than opening a streamed view. **Responsive** and **Fine** use adaptive detail
 on large assets. [PlayCanvas Gaussian splat renderers](https://developer.playcanvas.com/user-manual/gaussian-splatting/rendering-architecture/renderers/)
 
+On a Linux NVIDIA host, install the optional FlashGS renderer for large
+binary PLYs. Build it with the BokehForge Python environment, a compatible
+CUDA toolkit, a C++ compiler, and Git. Pass the same splat store that
+Stackroom opens.
+
+```sh
+uv sync --frozen
+bash scripts/install-flashgs.sh /path/to/splat-store
+```
+
+Open Stackroom at `http://127.0.0.1:8765/splats` in Chromium and choose
+**Full detail**. **CUDA** beside the asset means the host is sorting and
+compositing the original Gaussians. Stackroom sends the rendered viewport
+over loopback as lossless RGB video at the viewport's resolution. The
+browser renderers handle remote connections, mesh-backed assets, and
+viewports where the CUDA renderer is unavailable.
+[FlashGS source](https://github.com/InternLandMark/FlashGS)
+
 **Save PLY** downloads the source file. For a hybrid
 asset, **Show mesh** toggles its GLB backing.
 

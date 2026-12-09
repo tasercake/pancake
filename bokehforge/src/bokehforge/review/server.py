@@ -588,7 +588,14 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/splats/methods":
             self.json(200, app.splats.methods())
         elif path == "/api/splats/asset":
-            self.json(200, app.splats.detail(query["id"]))
+            record = app.splats.detail(query["id"])
+            record["cuda"] = record["cuda"] and ip_address(self.client_address[0]).is_loopback
+            self.json(200, record)
+        elif path == "/api/splats/render":
+            if self.headers.get("Origin") is None or not ip_address(self.client_address[0]).is_loopback:
+                self.json(403, {"error": "The CUDA viewport requires a same-origin loopback connection."})
+                return
+            app.splats.render_cuda(self, query["id"], query.get("v"))
         elif path == "/api/splats/file":
             self.send_splat_file(app, query)
         elif path == "/api/splats/log":
