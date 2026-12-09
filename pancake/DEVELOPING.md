@@ -189,7 +189,7 @@ change or release.
 |---|---|
 | `platform` | Linux and macOS workspace lint plus debug and release CPU suites, including the GUI crate. Windows builds and links every test target with MSVC. |
 | `coverage` | Independent stable line/function/region coverage and nightly branch coverage on Linux. |
-| `nightly` | Canonical macOS Miri, randomized layouts, and macOS branch coverage. Linux runs randomized layouts in a separate job. |
+| `nightly` | Canonical macOS Miri and independent randomized-layout jobs on Linux and macOS. |
 | `sanitizers` | Independent Linux address and thread sanitizer jobs for CPU targets. |
 | `policy` | Advisory and unused-dependency checks, vendored patch fixtures, and lint, coverage, and mutation guardrail fixtures. |
 | `release` | Platform, native macOS and Windows builds, policy, nightly layout and Miri checks, and Linux address and thread sanitizers. |
@@ -203,9 +203,9 @@ the [Miri host contract](docs/archive/p0-miri-host-boundary.md), and
 [dependency policy](docs/dependency-policy.md) apply when their gates run.
 
 Miri runs the workspace's library tests, including Parfait's host-side tile
-geometry. The two file-loader tests run with filesystem access for their
-temporary TIFFs. Both Miri runs enforce strict provenance and symbolic
-alignment. The bit-exact comparison of the direct and tiled filters with an
+geometry. It allows host access for temporary TIFFs and ICC profile timestamps
+and enforces strict provenance and symbolic alignment. The bit-exact
+comparison of the direct and tiled filters with an
 ordered float32 host reference runs in `cpu_parfait_filter` using the CubeCL
 CPU runtime.
 
