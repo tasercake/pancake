@@ -204,7 +204,8 @@ class ReleasePlanTests(unittest.TestCase):
                         self.assertEqual(json.loads(ledger.read_text()), original_reviews)
                         self.assertIn('version = "0.1.0"\n', manifest.read_text())
                     else:
-                        prepare_source(source, "0.2.0-rc.1")
+                        candidate_files = prepare_source(source, "0.2.0-rc.1")
+                        self.assertEqual(set(candidate_files), {*source.rglob("Cargo.toml"), lock, ledger, receipt})
                         validate(source)
                         self.assertIn('name = "external"\nversion = "0.1.0"\n', lock.read_text())
                         self.assertIn('name = "pancake-workspace"\nversion = "0.1.0"\n', lock.read_text())
