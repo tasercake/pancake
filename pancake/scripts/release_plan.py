@@ -16,6 +16,7 @@ from release_support import RELEASE_CRATES, RELEASE_MANIFESTS, VERSION_PATTERN, 
 
 SOURCE = Path(__file__).resolve().parents[1]
 BUMPS = ("patch", "minor", "major")
+WORKSPACE_MANIFEST = Path("crates/pancake-workspace/Cargo.toml")
 PR_SUFFIX = re.compile(r" \(#([1-9][0-9]*)\)$")
 
 
@@ -241,13 +242,15 @@ def update_manifests(source, version):
         raise ValueError(f"Invalid release version: {version}")
     previous = release_version(source)
     changes = {}
-    for manifest in RELEASE_MANIFESTS:
+    for manifest in (*RELEASE_MANIFESTS, WORKSPACE_MANIFEST):
         path = source / manifest
         content = path.read_text(encoding="utf-8")
-        updated, count = re.subn(r'(?m)^(version[ \t]*=[ \t]*")' + re.escape(previous) + r'(")',
-                                 lambda match: f"{match[1]}{version}{match[2]}", content, count=1)
-        if count != 1 or tomllib.loads(updated)["package"]["version"] != version:
-            raise ValueError(f"Could not set the package version in {path}")
+        updated = content
+        if manifest in RELEASE_MANIFESTS:
+            updated, count = re.subn(r'(?m)^(version[ \t]*=[ \t]*")' + re.escape(previous) + r'(")',
+                                     lambda match: f"{match[1]}{version}{match[2]}", content, count=1)
+            if count != 1 or tomllib.loads(updated)["package"]["version"] != version:
+                raise ValueError(f"Could not set the package version in {path}")
         if manifest != RELEASE_MANIFESTS[0]:
             dependency_scope = tomllib.loads(content)
             if manifest.parent.name == "pancake-web":

@@ -3600,7 +3600,7 @@
         },
         {
           "name": "serde_derive",
-          "version": "1.0.229",
+          "version": "1.0.230",
           "requirement": "^3"
         },
         {
