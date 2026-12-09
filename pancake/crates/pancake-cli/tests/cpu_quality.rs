@@ -200,6 +200,42 @@ fn retained_result_reports_source_shares_and_motion() -> Result<(), Box<dyn Erro
     Ok(())
 }
 
+/// An illumination step preserves the positions of the texture beneath it.
+///
+/// # Errors
+/// Returns a failed render or a motion finding caused solely by an illumination step.
+#[test]
+fn local_brightness_change_preserves_structure() -> Result<(), Box<dyn Error>> {
+    let folder = tempfile::tempdir()?;
+    let paths = [
+        frame(folder.path(), 1, |x, _| crisp_detail(x).mul_add(0.22, 0.29))?,
+        frame(folder.path(), 2, |x, y| moving_detail(x, y, 16))?,
+    ];
+    let result = report(
+        &cli()
+            .args(["--cpu", "--json", "--quality-report", "--input"])
+            .args(&paths)
+            .arg("--output")
+            .arg(folder.path().join("output.tif"))
+            .output()?,
+    )?;
+    let regions = result
+        .pointer("/registration/quality/regions")
+        .and_then(Value::as_array)
+        .ok_or("No review regions.")?;
+    if regions
+        .iter()
+        .any(|region| region["issue"] == "possible_motion")
+        || !regions.iter().any(|region| {
+            region["issue"] == "local_brightness_change"
+                && region["related_frames"] == serde_json::json!([0_usize, 1_usize])
+        })
+    {
+        return Err(format!("Local illumination reported as {regions:?}.").into());
+    }
+    Ok(())
+}
+
 /// A uniform studio backdrop cannot establish a focus gap or scene motion.
 ///
 /// # Errors

@@ -19,8 +19,8 @@ use pancake::config::{
     JobSettings, Method, ReviewPolicy, options,
     recipe::{RecipeOutput, StackRecipe, portable_name},
 };
-use pancake::image_io::ExportFormat;
-use pancake::job::{Generation, JobControl, JobError, Options, run_controlled};
+use pancake::image_io::{ExportFormat, PreparedExport};
+use pancake::job::{Generation, JobControl, JobError, JobState, Options, run_controlled};
 use pancake::result_export::{self, Artifact};
 use serde_json::{Value, json};
 
@@ -702,7 +702,14 @@ fn execute(
     let check_frames = config.settings().check_frames;
     let cancelled = Arc::new(AtomicBool::new(false));
     let stream_failed = Arc::new(AtomicBool::new(false));
-    let control = execution_control(config.inputs().len(), mode, &cancelled, &stream_failed)?;
+    let has_additional_outputs = !outputs.is_empty() || project.is_some();
+    let control = execution_control(
+        config.inputs().len(),
+        mode,
+        has_additional_outputs,
+        &cancelled,
+        &stream_failed,
+    )?;
     let destination = config.output().map(std::path::Path::to_path_buf);
     let result = run_controlled(config, &options, &control, |snapshot| {
         if mode == OutputMode::Text && !check_frames && progress.is_ok() {
@@ -726,46 +733,73 @@ fn execute(
             writeln!(output, "sharpness {sharpness:.9}")
         })
     });
-    let needs_review = result.needs_delivery_review();
-    if let Some(path) = destination {
-        receipts.push(image_receipt(&result, path, needs_review)?);
-    }
-    let outputs = if needs_review {
-        receipts.extend(outputs.into_iter().map(|delivery| {
-            reporting::pending(reporting::diagnostic_receipt(
-                delivery.artifact(),
-                delivery.path(),
-            ))
-        }));
-        Vec::new()
-    } else {
-        outputs
+    let mut observe = |receipt: &Value, encoding| {
+        if mode == OutputMode::Events
+            && !stream_failed.load(Ordering::Relaxed)
+            && reporting::artifact_progress(output, receipt, encoding).is_err()
+        {
+            stream_failed.store(true, Ordering::Relaxed);
+        }
     };
+    let warnings = progress_and_quality.as_ref().map_or(Ok(()), |()| {
+        result
+            .warnings()
+            .iter()
+            .try_for_each(|message| writeln!(diagnostics, "warning: {message}"))
+    });
     let diagnostic_writes = deliver_stack(
         &result,
-        outputs,
-        project,
+        StackDeliveries {
+            image: destination,
+            outputs,
+            project,
+        },
         &cancelled,
         diagnostics,
         receipts,
-        progress_and_quality.is_ok(),
+        &mut observe,
     )?;
     progress_and_quality
+        .and(warnings)
         .and(diagnostic_writes)
         .map_err(|error| error.to_string())?;
     if stream_failed.load(Ordering::Relaxed) {
         return Err("Could not write the stack event stream.".to_owned().into());
     }
+    report_stack_outcome(
+        &result,
+        output,
+        diagnostics,
+        mode,
+        receipts,
+        inspect,
+        registration,
+    )
+}
+
+/// Record the final CLI result after all requested deliveries have been attempted.
+/// # Errors
+/// Returns a stream error.
+fn report_stack_outcome(
+    result: &pancake::job::StackResult,
+    output: &mut impl Write,
+    diagnostics: &mut impl Write,
+    mode: OutputMode,
+    receipts: &[Value],
+    inspect: Option<[usize; 2]>,
+    registration: bool,
+) -> Result<bool, ExecutionError> {
     if mode != OutputMode::Text {
         reporting::line(
             output,
-            &reporting::completion(&result, receipts, inspect, registration),
+            &reporting::completion(result, receipts, inspect, registration),
         )
         .map_err(|error| error.to_string())?;
     } else if let Some(point) = inspect {
-        reporting::line(output, &reporting::point(&result, point))
+        reporting::line(output, &reporting::point(result, point))
             .map_err(|error| error.to_string())?;
     }
+    let needs_review = result.needs_delivery_review();
     if needs_review {
         writeln!(
             diagnostics,
@@ -782,6 +816,7 @@ fn execute(
 fn execution_control(
     count: usize,
     mode: OutputMode,
+    has_additional_outputs: bool,
     cancelled: &Arc<AtomicBool>,
     stream_failed: &Arc<AtomicBool>,
 ) -> Result<JobControl, ExecutionError> {
@@ -791,6 +826,7 @@ fn execution_control(
         count,
         Arc::new(move |snapshot| {
             if mode == OutputMode::Events
+                && !(has_additional_outputs && snapshot.state == JobState::Completed)
                 && !failed.load(Ordering::Relaxed)
                 && reporting::progress(&mut io::stdout().lock(), mode, snapshot).is_err()
             {
@@ -831,26 +867,41 @@ fn image_receipt(
     }
 }
 
+/// Destinations for a single stack request, in publication order.
+struct StackDeliveries {
+    /// Primary image handled by the numerical job.
+    image: Option<PathBuf>,
+    /// Additional rendered files handled by the shared result encoders.
+    outputs: Vec<DiagnosticOutput<Artifact>>,
+    /// Optional editable project.
+    project: Option<DiagnosticOutput<pancake::retouch::delivery::Artifact>>,
+}
+
 /// Publish the exact result through the same encoders used by the workspace.
 /// # Errors
 /// Returns a failed or cancelled delivery. Already committed receipts are retained.
 fn deliver_stack(
     result: &pancake::job::StackResult,
-    outputs: Vec<DiagnosticOutput<Artifact>>,
-    project: Option<DiagnosticOutput<pancake::retouch::delivery::Artifact>>,
+    deliveries: StackDeliveries,
     cancelled: &AtomicBool,
     diagnostics: &mut impl Write,
     receipts: &mut Vec<Value>,
-    include_warnings: bool,
+    observe: &mut impl FnMut(&Value, Option<[u32; 2]>),
 ) -> Result<io::Result<()>, ExecutionError> {
-    let mut diagnostic_writes = if include_warnings {
-        result
-            .warnings()
-            .iter()
-            .try_for_each(|message| writeln!(diagnostics, "warning: {message}"))
-    } else {
-        Ok(())
-    };
+    let mut diagnostic_writes = Ok(());
+    let StackDeliveries {
+        image,
+        mut outputs,
+        project,
+    } = deliveries;
+    let needs_review = result.needs_delivery_review();
+    if let Some(path) = image {
+        let receipt = image_receipt(result, path, needs_review)?;
+        if !needs_review {
+            observe(&receipt, None);
+        }
+        receipts.push(receipt);
+    }
     let first_diagnostic = receipts.len();
     receipts.extend(outputs.iter().map(|output| {
         reporting::pending(reporting::diagnostic_receipt(
@@ -863,45 +914,86 @@ fn deliver_stack(
             .iter()
             .map(|project| reporting::pending(reporting::project_receipt(project.path()))),
     );
+    if needs_review {
+        outputs.clear();
+    }
     // Publish requested files even if a reporting pipe closed during the stack.
     for (delivery, receipt) in outputs
         .into_iter()
         .zip(receipts.iter_mut().skip(first_diagnostic))
     {
-        let publication = delivery.publish(|artifact, path| {
-            let check = || !cancelled.load(Ordering::Acquire);
-            if !check() {
-                return Err("Stack cancelled.".into());
-            }
-            let staged = result_export::prepare(result, artifact, path, |_, _| check())?;
-            if !check() {
-                return Err("Stack cancelled.".into());
-            }
-            Ok(staged)
-        });
-        let path = reporting::delivered(receipt, publication, cancelled.load(Ordering::Acquire))
-            .map_err(|error| delivery_error(cancelled, error))?;
+        let path = publish_tracked(
+            delivery,
+            receipt,
+            cancelled,
+            observe,
+            |artifact, path, steps| result_export::prepare(result, artifact, path, steps),
+        )?;
         diagnostic_writes =
             diagnostic_writes.and_then(|()| writeln!(diagnostics, "exported {}", path.display()));
     }
     if let (Some(project), Some(receipt)) = (project, receipts.last_mut()) {
-        let publication = retouch::stack_project(result).and_then(|editor| {
-            project.publish(|artifact, path| {
+        let path = publish_tracked(
+            project,
+            receipt,
+            cancelled,
+            observe,
+            |artifact, path, steps| {
+                let editor = retouch::stack_project(result)?;
                 pancake::retouch::delivery::prepare(
                     &editor,
                     artifact,
                     path,
                     result.sources(),
-                    |_, _| !cancelled.load(Ordering::Acquire),
+                    steps,
                 )
-            })
-        });
-        let path = reporting::delivered(receipt, publication, cancelled.load(Ordering::Acquire))
-            .map_err(|error| delivery_error(cancelled, error))?;
+            },
+        )?;
         diagnostic_writes =
             diagnostic_writes.and_then(|()| writeln!(diagnostics, "exported {}", path.display()));
     }
     Ok(diagnostic_writes)
+}
+
+/// Forward real encode milestones and confirm publication only after the staged file commits.
+/// # Errors
+/// Returns a cancelled operation or an encoding or publication failure.
+fn publish_tracked<A: Copy>(
+    delivery: DiagnosticOutput<A>,
+    receipt: &mut Value,
+    cancelled: &AtomicBool,
+    observe: &mut impl FnMut(&Value, Option<[u32; 2]>),
+    prepare: impl FnOnce(
+        A,
+        &std::path::Path,
+        &mut dyn FnMut(u32, u32) -> bool,
+    ) -> Result<PreparedExport, String>,
+) -> Result<PathBuf, ExecutionError> {
+    let publication = delivery.publish(|artifact, path| {
+        if cancelled.load(Ordering::Acquire) {
+            return Err("Stack cancelled.".into());
+        }
+        let mut last_percent = None;
+        let staged = prepare(artifact, path, &mut |done, total| {
+            let percent = done
+                .saturating_mul(100)
+                .checked_div(total)
+                .unwrap_or_default();
+            if last_percent != Some(percent) {
+                observe(receipt, Some([done, total]));
+                last_percent = Some(percent);
+            }
+            !cancelled.load(Ordering::Acquire)
+        })?;
+        if cancelled.load(Ordering::Acquire) {
+            return Err("Stack cancelled.".into());
+        }
+        Ok(staged)
+    });
+    let path = reporting::delivered(receipt, publication, cancelled.load(Ordering::Acquire))
+        .map_err(|error| delivery_error(cancelled, error))?;
+    observe(receipt, None);
+    Ok(path)
 }
 
 /// Record interruption separately from encoder or filesystem errors.

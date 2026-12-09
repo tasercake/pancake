@@ -127,7 +127,8 @@ fn region_row(
     let [x, y, width, height] = region.bounds;
     let evidence = match region.issue {
         QualityIssue::WeakFocus => "Fine detail was weak throughout the sweep.",
-        QualityIssue::PossibleMotion => "This area changed between nearby frames.",
+        QualityIssue::PossibleMotion => "The sampled pattern changed between nearby frames.",
+        QualityIssue::LocalBrightnessChange => "The light changed while the sampled pattern held.",
     };
     Ok(row([
         ("index", i32::try_from(index)?.into()),

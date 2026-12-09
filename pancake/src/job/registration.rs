@@ -18,6 +18,9 @@ use super::{
 
 mod replay;
 
+/// Only a short interruption can use established placement from adjacent captures.
+const NEARBY_FRAMES: usize = 8;
+
 /// Registration metadata shared between a candidate and the applied geometry.
 #[derive(Clone, Copy, Debug)]
 struct Evidence {
@@ -25,7 +28,7 @@ struct Evidence {
     status: RegistrationStatus,
     /// Zero-based source used as reference, if there was a fit attempt.
     reference: Option<usize>,
-    /// Reason for reverting to original placement.
+    /// Reason the source used a fallback placement.
     issue: Option<AlignmentIssue>,
     /// Accepted fit score, or zero without a measured transform.
     confidence: f32,
@@ -112,6 +115,17 @@ struct Reference {
     same_aspect: bool,
 }
 
+/// Evidence from one reference, projected into the common canvas.
+#[derive(Clone, Copy, Debug)]
+struct Link {
+    /// Applied map if this evidence is selected.
+    map: Transform,
+    /// Verified pair score.
+    confidence: f32,
+    /// Original that supplied the link.
+    reference: usize,
+}
+
 /// Pair evidence and allocations awaiting a successful warp.
 struct Candidate {
     /// Proposed map in the common canvas.
@@ -147,6 +161,19 @@ impl Candidate {
         self.evidence.issue = Some(reason);
         self.evidence.confidence = 0.0;
         self.next = None;
+    }
+
+    /// Keep a nearby verified placement across a short gap without promoting it as a fit.
+    fn hold_placement(&mut self, index: usize, reference: usize, map: Transform) {
+        let gap = index.checked_sub(reference);
+        if self.evidence.status == RegistrationStatus::Uncertain
+            && gap.is_some_and(|gap| (1..=NEARBY_FRAMES).contains(&gap))
+            && map != Transform::IDENTITY
+        {
+            self.common = map;
+            self.evidence.status = RegistrationStatus::Provisional;
+            self.evidence.reference = Some(reference);
+        }
     }
 }
 
@@ -524,6 +551,7 @@ impl Alignment {
         report.needs_attention(canvas).then_some(FrameFinding {
             frame: index,
             issue: report.fallback_issue(),
+            status: report.status,
             mixed_size: report.size != canvas,
             unreadable: report.error.is_some(),
         })
@@ -534,7 +562,9 @@ impl Alignment {
         self.transforms.get(index).is_some_and(|map| {
             !matches!(
                 map.evidence.status,
-                RegistrationStatus::Uncertain | RegistrationStatus::Unreadable
+                RegistrationStatus::Uncertain
+                    | RegistrationStatus::Provisional
+                    | RegistrationStatus::Unreadable
             )
         })
     }
@@ -597,6 +627,13 @@ impl Alignment {
             Ok(fit) => fit,
             Err(issue) => {
                 candidate.fallback(issue);
+                if self.automatic
+                    && same_aspect
+                    && let Some(reference) = &self.trusted
+                    && reference.same_aspect
+                {
+                    candidate.hold_placement(index, reference.index, reference.common);
+                }
                 return Ok(candidate);
             }
         };
@@ -645,14 +682,14 @@ impl Alignment {
             follow.then_some(self.fixed.as_ref()).flatten(),
             follow.then_some(self.nearby.as_ref()).flatten(),
         ];
-        let mut best: Option<(Transform, f32, usize)> = None;
+        let mut fits = Vec::with_capacity(alternatives.len());
         let mut issue = AlignmentIssue::FitUnavailable;
-        let mut attempted = None;
+        let mut attempted = Vec::with_capacity(alternatives.len());
         for reference in alternatives.into_iter().flatten() {
-            if attempted == Some(reference.index) {
+            if attempted.contains(&reference.index) {
                 continue;
             }
-            attempted = Some(reference.index);
+            attempted.push(reference.index);
             control.checkpoint_async(Stage::Register).await?;
             let members = (reference.thumbnail.as_ref(), source);
             let fit = self
@@ -692,32 +729,52 @@ impl Alignment {
                     continue;
                 }
             };
-            if let Some((established, old_confidence, _)) = best {
-                if !maps_agree(self.canvas, established, common) {
-                    let choice = if self.mode == AlignmentMode::Auto && self.region.is_none() {
-                        self.fixed.as_ref().and_then(|anchor| {
-                            prefer_reference_map(&anchor.thumbnail, source, [established, common])
-                        })
-                    } else {
-                        ((old_confidence - confidence).abs() >= 0.25)
-                            .then_some(usize::from(confidence > old_confidence))
-                    };
-                    match choice {
-                        Some(0) => {}
-                        Some(1) => best = Some((common, confidence, reference.index)),
-                        _ => return Ok(Err(AlignmentIssue::ReferenceConflict)),
-                    }
-                } else if reference.index == self.anchor {
-                    best = Some((common, confidence, reference.index));
-                }
-                break;
+            let link = Link {
+                map: common,
+                confidence,
+                reference: reference.index,
+            };
+            if let [first] = fits.as_slice()
+                && let Some(preferred) = self.prefer_conflicting_link(source, [*first, link])
+            {
+                return Ok(Ok((
+                    preferred.map,
+                    preferred.confidence,
+                    preferred.reference,
+                )));
             }
-            best = Some((common, confidence, reference.index));
-            if !self.automatic || reference.index == self.anchor {
+            fits.push(link);
+            if !self.automatic
+                || (fits.len() == 1 && reference.index == self.anchor)
+                || (fits.len() >= 2
+                    && select_link(self.canvas, self.anchor, index, &fits, issue).is_ok())
+            {
                 break;
             }
         }
-        Ok(best.ok_or(issue))
+        Ok(select_link(self.canvas, self.anchor, index, &fits, issue)
+            .map(|link| (link.map, link.confidence, link.reference)))
+    }
+
+    /// Prefer a conflicting fit using reserved anchor detail or comparable pair scores.
+    fn prefer_conflicting_link(&self, source: &Thumbnail, links: [Link; 2]) -> Option<Link> {
+        let [first, second] = links;
+        if maps_agree(self.canvas, first.map, second.map) {
+            return None;
+        }
+        if self.mode == AlignmentMode::Auto && self.region.is_none() {
+            let anchor = self.fixed.as_ref()?;
+            let choice = prefer_reference_map(&anchor.thumbnail, source, [first.map, second.map])?;
+            links.get(choice).copied()
+        } else {
+            ((first.confidence - second.confidence).abs() >= 0.25).then_some(
+                if second.confidence > first.confidence {
+                    second
+                } else {
+                    first
+                },
+            )
+        }
     }
 
     /// Measure a pair on shared observations in one reference's coordinate system.
@@ -843,7 +900,14 @@ impl Alignment {
         retain_input: bool,
     ) -> Candidate {
         let mut anchor = Candidate::original(RegistrationStatus::Reference);
-        if self.anchor == 0
+        if self.automatic
+            && let Some(reference) = &self.fixed
+        {
+            // The verified anchor is now the immediately preceding source.
+            // Carrying an older chain through here can let its drift reject
+            // otherwise supported fits on the far side of the anchor.
+            anchor.next = Some(reference.clone());
+        } else if self.anchor == 0
             && self.fixed.is_none()
             && let Ok((thumbnail, resident)) = make_proxy(
                 device,
@@ -1081,6 +1145,60 @@ fn maps_agree(canvas: Bounds, a: Transform, b: Transform) -> bool {
     })
 }
 
+/// Select an agreed fit or recover through independently verified references.
+/// # Errors
+/// Returns the fit issue if there is no verified map or no supported resolution to a conflict.
+fn select_link(
+    canvas: Bounds,
+    anchor: usize,
+    index: usize,
+    fits: &[Link],
+    issue: AlignmentIssue,
+) -> Result<Link, AlignmentIssue> {
+    let [first, rest @ ..] = fits else {
+        return Err(issue);
+    };
+    let Some(second) = rest.first() else {
+        return Ok(*first);
+    };
+    if maps_agree(canvas, first.map, second.map) {
+        return Ok(if second.reference == anchor {
+            *second
+        } else {
+            *first
+        });
+    }
+    // A stale chained link cannot corroborate a fresh direct fit after the
+    // anchor has been reached. This also lets a run recover from a long gap.
+    if index > anchor {
+        for (fixed, local) in [(first, second), (second, first)] {
+            if fixed.reference == anchor && index.abs_diff(local.reference) > NEARBY_FRAMES {
+                return Ok(*fixed);
+            }
+        }
+    }
+    let witness = rest.get(1).ok_or(AlignmentIssue::ReferenceConflict)?;
+    let supported = match (
+        maps_agree(canvas, first.map, witness.map),
+        maps_agree(canvas, second.map, witness.map),
+    ) {
+        (true, false) => first,
+        (false, true) => second,
+        _ => return Err(AlignmentIssue::ReferenceConflict),
+    };
+    // The anchor can be corroborated from any independently verified reference.
+    // A pair overruling the anchor must both be close to the current focus plane.
+    if supported.reference == anchor
+        || [supported.reference, witness.reference]
+            .into_iter()
+            .all(|reference| index.abs_diff(reference) <= NEARBY_FRAMES)
+    {
+        Ok(*supported)
+    } else {
+        Err(AlignmentIssue::ReferenceConflict)
+    }
+}
+
 /// The registration proxy preserves shape when both axes have the same scale.
 fn matches_canvas_aspect(canvas: Bounds, image: &RgbImage) -> bool {
     canvas.matches_aspect([image.width(), image.height()])
@@ -1121,4 +1239,113 @@ async fn make_proxy(
 /// Returns a dimension/count validation error.
 fn frame(image: &RgbImage) -> Result<Frame<'_>, String> {
     Frame::new(image.width(), image.height(), image.samples())
+}
+
+#[cfg(test)]
+mod tests {
+    //! Agreement between independent routes into the alignment canvas.
+
+    use super::{
+        Affine, AlignmentIssue, Bounds, Candidate, Link, RegistrationStatus, Transform, select_link,
+    };
+
+    /// A distant reference cannot overrule two neighboring fits that agree.
+    /// # Errors
+    /// Returns invalid geometry or an incorrect decision about the alignment conflict.
+    #[test]
+    fn nearby_witness_resolves_fixed_reference_conflict() -> Result<(), String> {
+        let canvas = Bounds::new(0, 0, 1200, 800)?;
+        let nearby = link(13, 20.1)?;
+        let fixed = link(111, -12.0)?;
+        let witness = link(12, 20.4)?;
+        let result = select_link(
+            canvas,
+            fixed.reference,
+            14,
+            &[nearby, fixed, witness],
+            AlignmentIssue::WeakMatch,
+        );
+        if result.is_ok_and(|fit| fit.reference == nearby.reference) {
+            Ok(())
+        } else {
+            Err(format!(
+                "Expected the corroborated nearby placement, got {result:?}."
+            ))
+        }
+    }
+
+    /// One valid route paired with another incompatible route still requires review.
+    /// # Errors
+    /// Returns invalid geometry or an accepted unsupported fit.
+    #[test]
+    fn unresolved_competing_fits_remain_unverified() -> Result<(), String> {
+        let canvas = Bounds::new(0, 0, 1200, 800)?;
+        let fits = [link(13, 20.1)?, link(111, -12.0)?, link(12, 8.0)?];
+        let result = select_link(canvas, 111, 14, &fits, AlignmentIssue::WeakMatch);
+        if matches!(result, Err(AlignmentIssue::ReferenceConflict)) {
+            Ok(())
+        } else {
+            Err(format!("An unsupported fit was accepted: {result:?}."))
+        }
+    }
+
+    /// An old locally chained fit cannot veto a verified anchor across a long gap.
+    /// # Errors
+    /// Returns invalid geometry or failure to return to the fixed coordinate system.
+    #[test]
+    fn a_stale_local_link_does_not_block_recovery_at_the_anchor() -> Result<(), String> {
+        let canvas = Bounds::new(0, 0, 1200, 800)?;
+        let fits = [link(21, 20.1)?, link(24, -12.0)?];
+        let result = select_link(canvas, 24, 34, &fits, AlignmentIssue::WeakMatch);
+        if result.is_ok_and(|fit| fit.reference == 24) {
+            Ok(())
+        } else {
+            Err(format!(
+                "Expected recovery via the fixed anchor, got {result:?}."
+            ))
+        }
+    }
+
+    /// A short gap can retain known placement without becoming a verified reference.
+    /// # Errors
+    /// Returns a bad map or a fallback presented as a confirmed fit.
+    #[test]
+    fn fallback_preserves_recent_geometry_and_uncertainty() -> Result<(), String> {
+        let prior = link(13, 20.1)?;
+        for (index, expected) in [
+            (12, Transform::IDENTITY),
+            (14, prior.map),
+            (21, prior.map),
+            (22, Transform::IDENTITY),
+        ] {
+            let mut candidate = Candidate::original(RegistrationStatus::Stationary);
+            candidate.fallback(AlignmentIssue::ReferenceConflict);
+            candidate.hold_placement(index, prior.reference, prior.map);
+            let status = if expected == Transform::IDENTITY {
+                RegistrationStatus::Uncertain
+            } else {
+                RegistrationStatus::Provisional
+            };
+            if candidate.common != expected
+                || candidate.evidence.status != status
+                || candidate.evidence.issue != Some(AlignmentIssue::ReferenceConflict)
+                || candidate.next.is_some()
+            {
+                return Err(format!("Unexpected fallback at source {index}."));
+            }
+        }
+        Ok(())
+    }
+
+    /// Supply equally plausible translation fits to exercise geometry rather than score ranking.
+    /// # Errors
+    /// Returns a nonfinite translation.
+    fn link(reference: usize, shift: f32) -> Result<Link, String> {
+        let map = Affine::from_matrix([[1.0, 0.0, shift], [0.0, 1.0, 0.0]])?;
+        Ok(Link {
+            map: Transform::affine(map),
+            confidence: 0.42,
+            reference,
+        })
+    }
 }

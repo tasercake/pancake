@@ -116,8 +116,10 @@ pub struct JobSnapshot {
 pub struct FrameFinding {
     /// Zero-based ordinal in the frozen request.
     pub frame: usize,
-    /// Reason for an original-placement fallback, if the fit was rejected.
+    /// Reason for a fallback placement, if the fit was rejected.
     pub issue: Option<crate::registration::AlignmentIssue>,
+    /// Registration and placement used for this frame.
+    pub status: super::RegistrationStatus,
     /// Image size differs from the canvas.
     pub mixed_size: bool,
     /// A preflight read could not obtain pixels from the source.
@@ -133,8 +135,9 @@ impl FrameFinding {
             format!("Frame {number} · Source unavailable.")
         } else if let Some(issue) = self.issue {
             format!(
-                "Frame {number} · {} Used at its original position.",
-                issue.description()
+                "Frame {number} · {} {}",
+                issue.description(),
+                self.status.fallback_placement()
             )
         } else if self.mixed_size {
             format!("Frame {number} · Different source dimensions.")

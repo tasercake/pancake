@@ -83,9 +83,10 @@ The viewer shows the live composite while the filmstrip marks the source being
 processed. **Start stack** checks that included files open, checks their
 dimensions, and records alignment outcomes as they are processed. If a file
 cannot be read, Pancake names it so you can relink or exclude it and retry.
-Pancake uses the original position when an alignment fit is uncertain. Open
-the warning on the finished result to see the affected frames and their
-references. **Preview through frame** tells you which frames the displayed image
+When a fit is uncertain, Pancake shows the placement it used. Auto can use a
+nearby verified frame's placement across a short gap. Open the warning on the
+finished result to see the affected frames and their references.
+**Preview through frame** tells you which frames the displayed image
 includes. Click **Hold preview** to freeze the image or click a thumbnail to pin
 that source. Use **Back to live** to catch up or open the finished result.
 **Pause** pauses processing at the next safe boundary.
@@ -219,8 +220,8 @@ attribution, they also show each frame's sampled share of the pixels where it
 has the highest blend weight. A frame with a small share can still supply an
 important detail.
 
-**Areas to inspect** lists places with weak fine detail across the sweep or
-possible movement between nearby frames. Select **Inspect** to highlight and
+**Areas to inspect** lists places with weak fine detail, possible movement, or
+a local brightness change between nearby frames. Select **Inspect** to highlight and
 center an area. The entry names an original worth comparing. From a finished
 result, select **Retouch area** to open the same coordinates as a selection,
 ready for a repair source or **Rebuild selected area**.

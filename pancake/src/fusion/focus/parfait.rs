@@ -60,6 +60,7 @@ impl Context {
             coverage().into(),
             shape.width,
             shape.height,
+            self.radius / 2,
         );
         filter::direct::launch(
             client,
@@ -233,6 +234,7 @@ fn coherent_energy(
     coverage: ComptimeOption<Box<[u32]>>,
     width: usize,
     height: usize,
+    distance: usize,
 ) {
     let pixel = ABSOLUTE_POS;
     if pixel >= energy.len() {
@@ -316,15 +318,149 @@ fn coherent_energy(
         supported += span_squared * weight;
     }
     let trusted = 0.5 * f32::min(total, supported);
-    energy[pixel] = trusted;
+    energy[pixel] = if trusted > 0.0 {
+        let wide = coarse_variation(frame, &coverage, pixel, width, height, distance, false);
+        // Compare the same colors at two scales before spreading evidence.
+        // A diffuse ramp may have a large gradient, but it changes much more
+        // across its skirt than it does between adjacent pixels.
+        let one_code = 1.0_f32 / 255.0_f32;
+        let noise = one_code * one_code;
+        let detail = f32::min(1.0, (trusted + noise) / (0.125 * wide + noise));
+        // Weak, genuinely diffuse detail can be the best available view.
+        // Change its score only with substantial contrast at either scale.
+        let fine_gate = contrast_gate(trusted, 10.0_f32 / 255.0_f32, 12.0_f32 / 255.0_f32);
+        let spill = f32::max(fine_gate, ramp_gate(wide));
+        trusted * (1.0 - spill + spill * detail * detail)
+    } else {
+        0.0_f32
+    };
 }
 
-/// Sample the variation over a wider neighborhood in frame-relative RGB.
-/// A soft skirt can have little fine contrast and still vary over this distance.
-/// Cap the largest difference at the second largest so a coarse probe that
-/// happens to hit one bright point cannot create another spot at its offset.
+/// Transition from ordinary weighting to suppression over a contrast interval.
+#[cube(expand_only)]
+fn contrast_gate(energy: f32, low: f32, high: f32) -> f32 {
+    let minimum = low * low;
+    f32::max(
+        0.0,
+        f32::min(1.0, (energy - minimum) / (high * high - minimum)),
+    )
+}
+
+/// A strong coarse ramp can carry foreground color well past the sharp outline.
+#[cube(expand_only)]
+fn ramp_gate(variation: f32) -> f32 {
+    contrast_gate(variation, 0.24, 0.31)
+}
+
+/// Use encoded RGB for contrast, or remove shared luminance for a long hue probe.
+#[cube(expand_only)]
+fn probe_color(
+    source: &Tensor<f32>,
+    pixel: usize,
+    channel: usize,
+    #[comptime] chroma: bool,
+) -> f32 {
+    let sample = signal(source, pixel * 3 + channel);
+    if comptime![chroma] {
+        sample - signal(source, pixel * 3 + 1)
+    } else {
+        sample
+    }
+}
+
+/// Measure wide color variation supported by two distinct samples in a direction.
+/// A single bright point supplies neither broad contrast nor a second contour.
 #[cube(expand_only)]
 fn coarse_variation(
+    source: &Tensor<f32>,
+    coverage: &ComptimeOption<Box<[u32]>>,
+    pixel: usize,
+    width: usize,
+    height: usize,
+    distance: usize,
+    #[comptime] chroma: bool,
+) -> f32 {
+    let x = pixel % width;
+    let y = pixel / width;
+    let half = distance / 2;
+    let near_left = y * width + x.saturating_sub(half);
+    let far_left = y * width + x.saturating_sub(distance);
+    let near_right = y * width + usize::min(x + half, width - 1);
+    let far_right = y * width + usize::min(x + distance, width - 1);
+    let near_top = y.saturating_sub(half) * width + x;
+    let far_top = y.saturating_sub(distance) * width + x;
+    let near_bottom = usize::min(y + half, height - 1) * width + x;
+    let far_bottom = usize::min(y + distance, height - 1) * width + x;
+    let mut variation = 0.0_f32;
+    for channel in 0..3 {
+        let center = probe_color(source, pixel, channel, chroma);
+        let left = supported_variation(
+            source, coverage, near_left, far_left, channel, center, chroma,
+        );
+        let right = supported_variation(
+            source, coverage, near_right, far_right, channel, center, chroma,
+        );
+        let top = supported_variation(source, coverage, near_top, far_top, channel, center, chroma);
+        let bottom = supported_variation(
+            source,
+            coverage,
+            near_bottom,
+            far_bottom,
+            channel,
+            center,
+            chroma,
+        );
+        let contrast = f32::max(f32::max(left, right), f32::max(top, bottom));
+        if comptime![chroma] {
+            variation += 0.5_f32 * contrast;
+        } else {
+            variation += channel_weight(channel) * contrast;
+        }
+    }
+    variation
+}
+
+/// Require distinct probes so clamping at a canvas edge cannot supply false support.
+#[cube(expand_only)]
+fn supported_variation(
+    source: &Tensor<f32>,
+    coverage: &ComptimeOption<Box<[u32]>>,
+    near: usize,
+    far: usize,
+    channel: usize,
+    center: f32,
+    #[comptime] chroma: bool,
+) -> f32 {
+    if near == far {
+        0.0_f32
+    } else {
+        let a = variation_at(source, coverage, near, channel, center, chroma).abs();
+        let b = variation_at(source, coverage, far, channel, center, chroma).abs();
+        let shared = f32::min(a, b);
+        shared * shared
+    }
+}
+
+/// Ignore a broad contrast probe that lands outside this source.
+#[cube(expand_only)]
+fn variation_at(
+    source: &Tensor<f32>,
+    coverage: &ComptimeOption<Box<[u32]>>,
+    pixel: usize,
+    channel: usize,
+    center: f32,
+    #[comptime] chroma: bool,
+) -> f32 {
+    if covered(coverage, pixel) {
+        probe_color(source, pixel, channel, chroma) - center
+    } else {
+        0.0_f32
+    }
+}
+
+/// Weight weak detail using the contrast shared by multiple nearby probes.
+#[cube(expand_only)]
+fn background_variation(
     source: &Tensor<f32>,
     coverage: &ComptimeOption<Box<[u32]>>,
     pixel: usize,
@@ -341,10 +477,10 @@ fn coarse_variation(
     let mut variation = 0.0_f32;
     for channel in 0..3 {
         let center = signal(source, pixel * 3 + channel);
-        let a = variation_at(source, coverage, left, channel, center);
-        let b = variation_at(source, coverage, right, channel, center);
-        let c = variation_at(source, coverage, top, channel, center);
-        let d = variation_at(source, coverage, bottom, channel, center);
+        let a = variation_at(source, coverage, left, channel, center, false);
+        let b = variation_at(source, coverage, right, channel, center, false);
+        let c = variation_at(source, coverage, top, channel, center, false);
+        let d = variation_at(source, coverage, bottom, channel, center, false);
         let left = a * a;
         let right = b * b;
         let top = c * c;
@@ -364,20 +500,11 @@ fn coarse_variation(
     variation * 0.25
 }
 
-/// Ignore a broad contrast probe that lands outside this source.
+/// Give a flat observation its full baseline weight and taper wider changes.
 #[cube(expand_only)]
-fn variation_at(
-    source: &Tensor<f32>,
-    coverage: &ComptimeOption<Box<[u32]>>,
-    pixel: usize,
-    channel: usize,
-    center: f32,
-) -> f32 {
-    if covered(coverage, pixel) {
-        signal(source, pixel * 3 + channel) - center
-    } else {
-        0.0_f32
-    }
+fn quiet_weight(energy: f32, contrast: f32) -> f32 {
+    let falloff = 1.0 + energy / (contrast * contrast);
+    1.0 / (falloff * falloff)
 }
 
 /// Interpolate inside the source interval even for arbitrary finite signed RGB values.
@@ -409,7 +536,9 @@ fn between(previous: f32, current: f32, fraction: f32) -> f32 {
 mod kernel {
     use cubecl::prelude::*;
 
-    use super::{between, coarse_variation, covered, filter};
+    use super::{
+        background_variation, between, coarse_variation, covered, filter, quiet_weight, ramp_gate,
+    };
 
     /// Maintain a convex RGB mean with a fallback that favors smooth source regions.
     #[cube(launch, expand_only)]
@@ -523,15 +652,20 @@ mod kernel {
             false,
             false,
         );
-        let strength = fine * fine * fine + 4.0 * context[pixel];
+        let direct = fine * fine * fine;
+        let broad = 4.0 * context[pixel];
+        let strength = direct + broad;
         // Use a five-code contrast reference for weak evidence so low-contrast
         // repeated detail can still outweigh the fallback.
         let contrast = 5.0_f32 / 255.0_f32;
         let energy_floor = contrast * contrast;
         let floor = energy_floor * energy_floor * energy_floor;
-        // Favor clean backgrounds while keeping a contribution from every frame.
-        // This avoids choosing one flat tone across a weakly textured surface.
+        // Favor clean backgrounds while keeping a positive contribution from
+        // every covered source. A long sweep can contain many blurred skirts.
         let coarse_contrast = 6.0_f32 / 255.0_f32;
+        // Strong context is the sixth power of contrast. Doubling the
+        // five-code reference preserves context near genuinely sharp detail.
+        let strong = 64.0 * floor;
         let adjustment = floor * floor;
         // Keep this bound's square separate from the weight expression below so
         // the latter can use the backend's original multiply-add contraction.
@@ -539,13 +673,28 @@ mod kernel {
         let base = magnitude * magnitude;
         // The fallback factor is at most one. A probe is unnecessary when even
         // its largest adjustment rounds away with either form of the multiply-add.
-        if base.abs() + adjustment == base && fma(strength, strength, adjustment) == base {
+        if strength >= strong
+            && base.abs() + adjustment == base
+            && fma(strength, strength, adjustment) == base
+        {
             base
         } else {
-            let variation = coarse_variation(source, coverage, pixel, width, height, distance);
-            let falloff = 1.0 + variation / (coarse_contrast * coarse_contrast);
-            let quiet = 0.08 + 0.92 / (falloff * falloff);
-            strength * strength + floor * floor * quiet
+            let background = background_variation(source, coverage, pixel, width, height, distance);
+            let variation =
+                coarse_variation(source, coverage, pixel, width, height, distance, false);
+            let chroma =
+                coarse_variation(source, coverage, pixel, width, height, distance * 3, true);
+            let clean_color = quiet_weight(chroma, coarse_contrast);
+            let spill = ramp_gate(variation);
+            let clean_tone = 1.0 - spill + spill * quiet_weight(variation, 4.0_f32 / 255.0_f32);
+            let quiet = (0.08 + 0.92 * quiet_weight(background, coarse_contrast))
+                * clean_color
+                * clean_tone;
+            // On a low-detail backdrop, a distant color ramp should not win
+            // just because a neighboring feature was sharp in this frame.
+            let support = f32::min(1.0, strength / strong);
+            let supported = direct + broad * (support + (1.0 - support) * clean_color);
+            supported * supported + floor * floor * quiet
         }
     }
 }

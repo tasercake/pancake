@@ -47,8 +47,12 @@ replacement flag. Use `--project-output stack.pancake` to keep an editable
 copy of the same result.
 
 `--json` writes one versioned result to standard output. `--events=jsonl`
-streams progress as one JSON object per line and ends with the outcome and
-committed artifacts. Diagnostics go to standard error. An invalid request
+streams one JSON object per line. The `progress` counters count source
+frames. For each additional export, `artifact_progress` records report
+encoder work with `state: "encoding"`, then publication with
+`state: "saved"` and the committed path. The last `finished` event records
+the outcome of the entire request, including every artifact.
+Diagnostics go to standard error. An invalid request
 exits with code 2, and a failed operation exits with code 1. Ctrl+C requests
 cancellation at a processing boundary and exits with code 130 when acknowledged.
 A direct stack held for review exits with code 3 and reports `needs_review`.
@@ -62,7 +66,11 @@ failed or cancelled artifact, and marks later files as `not_attempted`.
 `--inspect-pixel X Y` returns the dominant source and original coordinates
 for a Parfait stack. Coordinates are zero-based in the reference canvas.
 `--registration-report` adds each source's alignment status and transform to the
-structured result.
+structured result. `--quality-report` includes measured output sharpness and
+the sampled source quality findings in the structured result. The
+`local_brightness_change` advisory identifies a local luminance step with
+preserved spatial structure. `possible_motion` identifies changes with
+evidence of a changed or relocated pattern.
 If the output already exists, use a new filename or pass `--replace-output`
 to replace it. The same flag applies to flattened images from `retouch render`.
 
@@ -90,8 +98,11 @@ The CLI writes each completed diagnostic path to standard error so progress outp
   in **Advanced settings**. [Desktop alignment settings](desktop.md#browse-sources-and-adjust-the-workspace)
 - Add `--alignment-mode breathing` to account for changes in scale as focus moves.
 - Choose `--alignment-ref auto` with an alignment mode to select a fixed anchor
-  using shared detail and verify fits against nearby sources. Conflicting
-  geometry is reported as an uncertain fit.
+  using shared detail and verify fits against nearby sources. When two
+  independently measured nearby links agree, Auto can resolve a conflict
+  with a distant fit. For a short gap with an unresolved fit, Auto can use
+  a nearby verified placement and report `provisional` in the registration
+  report. Provisional frames still require review before automatic delivery.
 - Use `--alignment-correction 2,3.5,-2` to move the second included frame 3.5
   canvas pixels right and 2 pixels up relative to its estimated placement.
   The registration report records the applied map and `corrected` status.
