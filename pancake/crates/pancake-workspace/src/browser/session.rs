@@ -148,40 +148,10 @@ enum Event {
         /// File metadata from the browser picker or drop.
         sources: Vec<Source>,
     },
-    /// The public sample catalog finished loading.
-    SampleList {
-        /// Display rows for the hosted stacks.
-        entries: Vec<samples::Entry>,
-        /// Catalog availability when no entries can be loaded.
-        message: String,
-    },
-    /// A hosted sample cover was decoded for display.
-    SampleCover {
-        /// Position in the current catalog.
-        index: usize,
-        /// Display raster width in pixels.
-        width: u32,
-        /// Display raster height in pixels.
-        height: u32,
-    },
-    /// A selected bracket completed one more download.
-    SampleProgress {
-        /// Successfully downloaded captures.
-        completed: usize,
-        /// Number of captures in the selected bracket.
-        total: usize,
-    },
-    /// A selected bracket could not be downloaded.
-    SampleError {
-        /// Diagnostic from the browser file adapter.
-        message: String,
-    },
-    /// A whole sample bracket is ready to open as one new project.
-    SampleFiles {
-        /// Display name of the prepared bracket.
-        title: String,
-        /// Downloaded captures in the catalog's order.
-        sources: Vec<Source>,
+    /// A catalog or download event from the browser sample picker.
+    Sample {
+        /// Picker-specific response for the current request.
+        reply: samples::Reply,
     },
     /// Recipe read from the user-selected file.
     StackRecipeRead {
@@ -638,30 +608,7 @@ impl Session {
                 self.import(window, sources, replacing)?;
                 projects::sync(self, window)?;
             }
-            Event::SampleList { entries, message } => samples::list(window, entries, &message)?,
-            Event::SampleCover {
-                index,
-                width,
-                height,
-            } => {
-                samples::cover(window, index, width, height, pixels)?;
-            }
-            Event::SampleProgress { completed, total } => text(
-                window,
-                "sample-status",
-                &format!("Downloading {completed} of {total} frames…"),
-            )?,
-            Event::SampleError { message } => samples::feedback(window, &message)?,
-            Event::SampleFiles { title, sources } => {
-                if !value::<bool>(window, "samples-visible")? || value::<bool>(window, "running")? {
-                    return Ok(false);
-                }
-                if let Err(error) = projects::open_sample(self, window, title, sources) {
-                    samples::feedback(window, &error.to_string())?;
-                    return Ok(false);
-                }
-                samples::close(self, window, &[])?;
-            }
+            Event::Sample { reply } => return samples::receive(self, window, reply, pixels),
             Event::StackRecipeRead { recipe } => {
                 self.finish_picker(window)?;
                 self.load_stack_recipe(window, recipe.as_bytes())?;

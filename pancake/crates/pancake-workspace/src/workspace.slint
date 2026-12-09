@@ -3342,7 +3342,7 @@ export component Workspace inherits Window {
         { label: SharedUi.text-open-files, identifier: "file.import.files", enabled: root.actions.edit },
         { label: SharedUi.text-open-folder, identifier: "import.folder", enabled: root.actions.edit },
         { label: root.import-brackets-label, identifier: "project.import", enabled: root.can-switch-project, hidden: !root.projects-enabled },
-        { label: "Open samples…", identifier: "import.samples", enabled: root.actions.edit, hidden: !root.browser-host },
+        { label: "Open samples…", identifier: "import.samples", enabled: root.can-switch-project, hidden: !root.browser-host },
         { label: "Recent folders", identifier: "recent.open", enabled: root.actions.edit, section: FileMenuSection.recent },
         { label: "Open stack recipe…", identifier: "recipe.open", enabled: root.actions.edit && root.frames.length >= 2 },
         { label: "Save stack recipe…", identifier: "recipe.save", enabled: root.actions.edit && root.frames.length >= 2 },

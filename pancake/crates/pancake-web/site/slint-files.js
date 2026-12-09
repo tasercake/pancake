@@ -70,7 +70,9 @@ export function mountFiles(root, receive) {
             : { type: "file-error", message: diagnostic(error) });
     }
 
-    async function importFiles(picked, type = "files", leaves, title) {
+    const sampleReply = (reply, pixels) => receive({ type: "sample", reply }, pixels);
+
+    async function importFiles(picked, type = "files", details = {}) {
         if (picked.length > contract.import_limit) throw new Error("The selection has too many files.");
         const candidates = new Map();
         const known = [...records.values()];
@@ -103,7 +105,9 @@ export function mountFiles(root, receive) {
                 }
                 sources.push({ id: matched.id, name: file.name, path });
             }
-            accepted = receive({ type, sources, leaves, title });
+            accepted = type === "sample"
+                ? sampleReply({ type: "files", sources, ...details })
+                : receive({ type, sources, ...details });
             return accepted;
         } finally {
             if (!accepted) for (const id of created) records.delete(id);
@@ -148,7 +152,7 @@ export function mountFiles(root, receive) {
         const leaves = mode === "bracket-files" ? [] : undefined;
         const picked = await filesInFolders([handle], supported, leaves);
         if (!picked.length && !leaves) throw new Error("The selected folder has no supported images.");
-        if (await importFiles(picked, mode, leaves) && mode === "files") await rememberFolder(handle);
+        if (await importFiles(picked, mode, { leaves }) && mode === "files") await rememberFolder(handle);
     }
 
     // Permission needs the Export and continue gesture, before asynchronous delivery.
@@ -204,7 +208,7 @@ export function mountFiles(root, receive) {
             if (!context) return;
             context.drawImage(picture, 0, 0);
             const pixels = new Uint8Array(context.getImageData(0, 0, width, height).data.buffer);
-            receive({ type: "sample-cover", index, width, height }, pixels);
+            sampleReply({ type: "cover", index, width, height }, pixels);
         } finally {
             picture.close();
         }
@@ -221,8 +225,8 @@ export function mountFiles(root, receive) {
             const entries = await readSampleCatalog(url, picker.signal);
             if (samplePicker !== picker) return;
             sampleEntries = entries;
-            receive({
-                type: "sample-list",
+            sampleReply({
+                type: "list",
                 entries: entries.map(({ id, title, width, height, downloadBytes, frames }) => ({
                     id, title,
                     detail: `${frames.length} frames · ${width} × ${height} · ${(downloadBytes / 1024 ** 2).toFixed(1)} MiB`,
@@ -239,7 +243,7 @@ export function mountFiles(root, receive) {
             }
         } catch {
             if (samplePicker === picker) {
-                receive({ type: "sample-list", entries: [], message: "Could not load the online samples." });
+                sampleReply({ type: "list", entries: [], message: "Could not load the online samples." });
             }
         }
     }
@@ -263,18 +267,18 @@ export function mountFiles(root, receive) {
             if (id && !entry) throw new Error("This sample is unavailable.");
             const picked = entry
                 ? (await downloadSample(entry, load.signal, completed => {
-                    receive({ type: "sample-progress", completed, total: entry.frames.length });
+                    sampleReply({ type: "progress", completed, total: entry.frames.length });
                 })).map(file => ({
                     file, path: entry.id + "/" + file.name, sample: entry.base.href + file.name,
                 }))
                 : await bundledSample(load.signal);
             if (sampleLoad === load) {
-                await importFiles(picked, "sample-files", undefined, entry?.title ?? "Sample frames");
+                await importFiles(picked, "sample", { title: entry?.title ?? "Sample frames" });
             }
         } catch (error) {
             if (sampleLoad === load) {
                 load.abort();
-                receive({ type: "sample-error", message: diagnostic(error) });
+                sampleReply({ type: "error", message: diagnostic(error) });
             }
         } finally {
             if (sampleLoad === load) sampleLoad = undefined;

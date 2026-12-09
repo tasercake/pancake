@@ -1,7 +1,7 @@
 //! Browser persistence and tab selection over the shared stack project model.
 
 use pancake::{
-    config::DevicePreference,
+    config::{DevicePreference, JobSettings},
     project::{Batch, Capture, Geometry, Project, Recipe, review_brackets},
 };
 use serde::{Deserialize, Serialize};
@@ -290,7 +290,7 @@ pub(super) fn open_sample(
 ) -> UiResult {
     let recipe = Recipe::new(
         sources.iter().map(|source| source.link().to_path_buf()),
-        Default::default(),
+        JobSettings::default(),
     );
     recipe.validate_stack()?;
     let _opened = open(

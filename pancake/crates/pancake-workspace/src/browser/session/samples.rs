@@ -5,7 +5,7 @@ use serde_json::json;
 use slint::{Image, Model as _, ModelRc, SharedString, VecModel};
 use slint_interpreter::{ComponentInstance, Struct, Value};
 
-use super::{Session, send};
+use super::{Session, Source, projects, send};
 use crate::{
     browser::previews::rgba,
     presentation::{UiResult, text, value},
@@ -20,6 +20,84 @@ pub(super) struct Entry {
     title: String,
     /// Frame count, resolution and compressed download size.
     detail: String,
+}
+
+/// Sample picker replies sent by the browser file adapter.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub(super) enum Reply {
+    /// The public catalog finished loading.
+    List {
+        /// Display rows for the hosted stacks.
+        entries: Vec<Entry>,
+        /// Catalog availability when no entries can be loaded.
+        message: String,
+    },
+    /// A hosted sample cover was decoded for display.
+    Cover {
+        /// Position in the current catalog.
+        index: usize,
+        /// Display raster width in pixels.
+        width: u32,
+        /// Display raster height in pixels.
+        height: u32,
+    },
+    /// A selected bracket completed one more download.
+    Progress {
+        /// Successfully downloaded captures.
+        completed: usize,
+        /// Number of captures in the selected bracket.
+        total: usize,
+    },
+    /// A selected bracket could not be downloaded.
+    Error {
+        /// Diagnostic from the browser file adapter.
+        message: String,
+    },
+    /// A whole sample bracket is ready to open as one project.
+    Files {
+        /// Display name of the prepared bracket.
+        title: String,
+        /// Downloaded captures in the catalog's order.
+        sources: Vec<Source>,
+    },
+}
+
+/// Display picker feedback or admit a complete sample as one project.
+///
+/// # Errors
+/// Returns an invalid display raster or missing workspace binding.
+pub(super) fn receive(
+    session: &mut Session,
+    window: &ComponentInstance,
+    reply: Reply,
+    pixels: &[u8],
+) -> UiResult<bool> {
+    if !value::<bool>(window, "samples-visible")? {
+        return Ok(false);
+    }
+    match reply {
+        Reply::List { entries, message } => list(window, entries, &message)?,
+        Reply::Cover {
+            index,
+            width,
+            height,
+        } => cover(window, index, width, height, pixels)?,
+        Reply::Progress { completed, total } => text(
+            window,
+            "sample-status",
+            &format!("Downloading {completed} of {total} frames…"),
+        )?,
+        Reply::Error { message } => feedback(window, &message)?,
+        Reply::Files { title, sources } => {
+            if let Err(error) = projects::open_sample(session, window, title, sources) {
+                feedback(window, &error.to_string())?;
+                return Ok(false);
+            }
+            close(session, window, &[])?;
+        }
+    }
+    Ok(true)
 }
 
 /// Fetch the catalog and show the bundled fallback immediately.
@@ -72,7 +150,7 @@ pub(super) fn close(session: &mut Session, window: &ComponentInstance, _: &[Valu
 ///
 /// # Errors
 /// Returns a missing workspace binding.
-pub(super) fn list(window: &ComponentInstance, entries: Vec<Entry>, message: &str) -> UiResult {
+fn list(window: &ComponentInstance, entries: Vec<Entry>, message: &str) -> UiResult {
     let rows = entries
         .into_iter()
         .map(|entry| {
@@ -96,7 +174,7 @@ pub(super) fn list(window: &ComponentInstance, entries: Vec<Entry>, message: &st
 ///
 /// # Errors
 /// Returns an invalid cover raster or missing workspace binding.
-pub(super) fn cover(
+fn cover(
     window: &ComponentInstance,
     index: usize,
     width: u32,
@@ -116,7 +194,7 @@ pub(super) fn cover(
 ///
 /// # Errors
 /// Returns a missing workspace binding.
-pub(super) fn feedback(window: &ComponentInstance, message: &str) -> UiResult {
+fn feedback(window: &ComponentInstance, message: &str) -> UiResult {
     window.set_property("sample-downloading", false.into())?;
     text(window, "sample-status", message)
 }
