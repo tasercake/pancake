@@ -31,7 +31,7 @@ class ReleaseWebTests(unittest.TestCase):
         self.site.mkdir()
         for name in (
             "index.html", "slint.css", "slint-host.js", "slint-files.js", "slint-accessibility.js",
-            "slint-workspace.js", "slint-workspace_bg.wasm", "local-files.js", "workspace.json",
+            "slint-workspace.js", "slint-workspace_bg.wasm", "local-files.js", "sample-catalog.js", "workspace.json",
             "worker.js", "wiggle-worker.js", "engine.js", "engine_bg.wasm",
             "LICENSE.txt", "RAWLER-LICENSE.txt", "OCTICONS-LICENSE.txt", "source.html", "dependency-notices.zip",
             "fonts/IBMPlexMono-OFL.txt", "fonts/SpaceGrotesk-OFL.txt",

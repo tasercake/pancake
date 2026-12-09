@@ -278,6 +278,29 @@ pub(super) fn import(
     persist(session, window)
 }
 
+/// Open one fully downloaded sample using its published capture order.
+///
+/// # Errors
+/// Returns an invalid bracket, exhausted tab capacity or failed workspace binding.
+pub(super) fn open_sample(
+    session: &mut Session,
+    window: &ComponentInstance,
+    title: String,
+    sources: Vec<Source>,
+) -> UiResult {
+    let recipe = Recipe::new(
+        sources.iter().map(|source| source.link().to_path_buf()),
+        Default::default(),
+    );
+    recipe.validate_stack()?;
+    let _opened = open(
+        session,
+        window,
+        vec![(Project::new(title, recipe), sources)],
+    )?;
+    Ok(())
+}
+
 /// Resolve original links from a deliberately selected folder.
 /// # Errors
 /// Returns a missing or ambiguous source name or an invalid workspace binding.

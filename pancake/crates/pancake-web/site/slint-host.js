@@ -334,6 +334,8 @@ async function open() {
                 case "forget-prepared-folder": files.forgetPrepared(command.id); break;
                 case "open-prepared-folder": void files.openPreparedFolder(command.recent); break;
                 case "open-samples": void files.samples(); break;
+                case "load-sample": void files.openSample(command.id); break;
+                case "close-samples": files.closeSamples(); break;
                 case "open-stack-recipe": void openStackRecipe(command); break;
                 case "save-stack-recipe": void saveStackRecipe(command); break;
                 case "retain-files": files.retain(command.ids); break;

@@ -27,6 +27,7 @@ mod jobs;
 mod projects;
 mod proof;
 mod retouch;
+mod samples;
 use jobs::{DeliveryOutcome, Jobs, Next};
 
 /// One accepted file. The JS adapter alone owns the browser File and its permission.
@@ -142,9 +143,44 @@ enum Event {
         /// Diagnostic supplied by the adapter.
         message: String,
     },
-    /// Files read from a picker, a drop, or the bundled samples.
+    /// Files read from a local picker or drop.
     Files {
         /// File metadata from the browser picker or drop.
+        sources: Vec<Source>,
+    },
+    /// The public sample catalog finished loading.
+    SampleList {
+        /// Display rows for the hosted stacks.
+        entries: Vec<samples::Entry>,
+        /// Catalog availability when no entries can be loaded.
+        message: String,
+    },
+    /// A hosted sample cover was decoded for display.
+    SampleCover {
+        /// Position in the current catalog.
+        index: usize,
+        /// Display raster width in pixels.
+        width: u32,
+        /// Display raster height in pixels.
+        height: u32,
+    },
+    /// A selected bracket completed one more download.
+    SampleProgress {
+        /// Successfully downloaded captures.
+        completed: usize,
+        /// Number of captures in the selected bracket.
+        total: usize,
+    },
+    /// A selected bracket could not be downloaded.
+    SampleError {
+        /// Diagnostic from the browser file adapter.
+        message: String,
+    },
+    /// A whole sample bracket is ready to open as one new project.
+    SampleFiles {
+        /// Display name of the prepared bracket.
+        title: String,
+        /// Downloaded captures in the catalog's order.
         sources: Vec<Source>,
     },
     /// Recipe read from the user-selected file.
@@ -364,7 +400,9 @@ impl Session {
         ("import-files", |s, w, _| s.open(w, "open-files", None)),
         ("import-folder", |s, w, _| s.open(w, "open-folder", None)),
         ("project-command", projects::command),
-        ("import-samples", |s, w, _| s.open(w, "open-samples", None)),
+        ("import-samples", samples::open),
+        ("load-sample", samples::load),
+        ("close-samples", samples::close),
         ("open-stack-recipe", |session, window, _| {
             session.open(window, "open-stack-recipe", None)
         }),
@@ -599,6 +637,30 @@ impl Session {
                 }
                 self.import(window, sources, replacing)?;
                 projects::sync(self, window)?;
+            }
+            Event::SampleList { entries, message } => samples::list(window, entries, &message)?,
+            Event::SampleCover {
+                index,
+                width,
+                height,
+            } => {
+                samples::cover(window, index, width, height, pixels)?;
+            }
+            Event::SampleProgress { completed, total } => text(
+                window,
+                "sample-status",
+                &format!("Downloading {completed} of {total} frames…"),
+            )?,
+            Event::SampleError { message } => samples::feedback(window, &message)?,
+            Event::SampleFiles { title, sources } => {
+                if !value::<bool>(window, "samples-visible")? || value::<bool>(window, "running")? {
+                    return Ok(false);
+                }
+                if let Err(error) = projects::open_sample(self, window, title, sources) {
+                    samples::feedback(window, &error.to_string())?;
+                    return Ok(false);
+                }
+                samples::close(self, window, &[])?;
             }
             Event::StackRecipeRead { recipe } => {
                 self.finish_picker(window)?;
