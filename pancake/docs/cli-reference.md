@@ -113,7 +113,7 @@ Alignment:
           Align inputs with a translation model unless a model is supplied
 
       --alignment-mode <MODE>
-          Select the registration model
+          Select the registration model. Auto checks conflicting references against shared detail
 
           [possible values: off, translation, euclidean, similarity, affine, breathing, perspective, auto]
 

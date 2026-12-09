@@ -323,6 +323,9 @@ covers a pixel, the stack uses that frame's color. Areas with no source
 coverage appear black. Use **Crop aligned margins** under **Alignment details**
 to keep the area shared by every frame.
 
+When two **Auto** alignment references disagree, Pancake checks both fits
+against the same visible detail in the anchor frame.
+
 If a frame cannot be aligned, Pancake keeps it in the stack at its original
 position. Hover over the warning beside the result for a summary, or select it
 to see the affected frames, the references, and what to inspect next. Use

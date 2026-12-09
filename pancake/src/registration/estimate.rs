@@ -13,7 +13,9 @@ mod perspective;
     clippy::redundant_pub_crate,
     reason = "the registration job shares this item without exposing it as a public API"
 )]
-pub(crate) use perspective::{FineDetail, fit as fit_perspective, fit_supported};
+pub(crate) use perspective::{
+    FineDetail, fit as fit_perspective, fit_supported, prefer_reference_map,
+};
 
 /// Longest side of an estimation thumbnail, independent of camera resolution.
 pub(super) const THUMBNAIL_LIMIT: u16 = 384;

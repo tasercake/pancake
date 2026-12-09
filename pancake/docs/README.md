@@ -7,7 +7,7 @@
 ## Development and releases
 
 - [Developer guide](../DEVELOPING.md) for source builds, tests, and CI.
-- [Alignment improvement plan](alignment-plan.md) for fit quality, warnings, and verification.
+- [Alignment qualification report](../../research/experiments/alignment/rollout.md) for fit quality, warnings, and verification.
 - [Release guide](releases.md) for building, verifying, and publishing packages.
 - [Dependency policy](dependency-policy.md) for the Rust workspace.
 - [Engineering archive](archive/) for implementation plans, qualification reports, and recorded evidence.

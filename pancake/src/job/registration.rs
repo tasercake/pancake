@@ -8,7 +8,7 @@ use crate::image_io::{Original, RgbImage};
 use crate::registration::{
     Affine, AlignmentIssue, Bounds, Coverage, FineDetail, Frame, Model, Resampling, ResidentRgb,
     Thumbnail, Transform, fit_pair, fit_perspective, fit_region, fit_supported, frame_thumbnail,
-    warp_with_sampling,
+    prefer_reference_map, warp_with_sampling,
 };
 
 use super::{
@@ -694,11 +694,18 @@ impl Alignment {
             };
             if let Some((established, old_confidence, _)) = best {
                 if !maps_agree(self.canvas, established, common) {
-                    if (old_confidence - confidence).abs() < 0.25 {
-                        return Ok(Err(AlignmentIssue::ReferenceConflict));
-                    }
-                    if confidence > old_confidence {
-                        best = Some((common, confidence, reference.index));
+                    let choice = if self.mode == AlignmentMode::Auto && self.region.is_none() {
+                        self.fixed.as_ref().and_then(|anchor| {
+                            prefer_reference_map(&anchor.thumbnail, source, [established, common])
+                        })
+                    } else {
+                        ((old_confidence - confidence).abs() >= 0.25)
+                            .then_some(usize::from(confidence > old_confidence))
+                    };
+                    match choice {
+                        Some(0) => {}
+                        Some(1) => best = Some((common, confidence, reference.index)),
+                        _ => return Ok(Err(AlignmentIssue::ReferenceConflict)),
                     }
                 } else if reference.index == self.anchor {
                     best = Some((common, confidence, reference.index));
