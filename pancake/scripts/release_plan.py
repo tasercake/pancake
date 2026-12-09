@@ -270,7 +270,7 @@ def update_manifests(source, version):
 
 
 def prepare_source(source, version):
-    """Carry dependency and assurance reviews across a version-only Cargo change."""
+    """Write and return the files for a reviewed version-only Cargo change."""
     policy = validate_assurance(source)
     previous = release_version(source)
     lock = source / "Cargo.lock"
@@ -303,6 +303,7 @@ def prepare_source(source, version):
     receipt = source / "assurance-platforms.json"
     receipt.write_text(json.dumps(policy, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     validate_assurance(source)
+    return (*expected, ledger, receipt)
 
 
 def inspect(output, revision, channel, releases, *, build_only):
@@ -338,7 +339,11 @@ def prepare(output, repository):
     bump, highlights = advice if advice is not None else ("patch", [])
     bump = max(bump, fallback_bump(version_changes), key=BUMPS.index)
     version = allocate_version(releases, set(plan["occupied"]), bump, plan["channel"])
-    prepare_source(SOURCE, version)
+    candidate_files = prepare_source(SOURCE, version)
+    (output / "candidate-files.txt").write_text(
+        "".join(f"{path.relative_to(SOURCE).as_posix()}\n" for path in candidate_files),
+        encoding="utf-8",
+    )
     scope = {change.revision for change in changes}
     highlights = [(change, summary) for change, summary in highlights if change.revision in scope]
     previous = baseline(releases, plan["channel"])
