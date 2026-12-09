@@ -48,15 +48,28 @@ pub(super) struct Context {
     coefficients: TensorHandle,
     /// Radius of the wide stencil in pixels.
     radius: usize,
+    /// Distance of the shorter probes that distinguish detail from defocus.
+    probe: usize,
 }
 
 impl Context {
     /// Bound the context on large focus windows and keep it wider than the local window.
-    pub(super) const fn width(local_window: u16) -> u16 {
+    const fn core_radius(local_window: u16) -> u16 {
         let radius = local_window.saturating_mul(8).saturating_add(40);
         // Upper bound limits the cost of a pass at full resolution.
-        let capped = if radius < 80 { radius } else { 80 };
-        capped.saturating_mul(2).saturating_add(1)
+        if radius < 80 { radius } else { 80 }
+    }
+
+    /// Include the weak continuation beyond the original context footprint.
+    pub(super) const fn width(local_window: u16) -> u16 {
+        Self::core_radius(local_window)
+            .saturating_mul(4)
+            .saturating_add(1)
+    }
+
+    /// Distance of the detail probes, independent of the context's outer taper.
+    pub(super) const fn probe(local_window: u16) -> u16 {
+        Self::core_radius(local_window) / 2
     }
 
     /// Upload the reusable contextual stencil.
@@ -66,6 +79,7 @@ impl Context {
         Self {
             coefficients: upload(client, &context_coefficients(window)),
             radius: usize::from(radius),
+            probe: usize::from(Self::probe(local_window)),
         }
     }
 
@@ -91,7 +105,7 @@ impl Context {
             coverage_arg().into(),
             shape.width,
             shape.height,
-            self.radius / 2,
+            self.probe,
         );
         filter::direct::launch(
             client,
@@ -137,7 +151,7 @@ impl Context {
             coverage_arg().into(),
             shape.width,
             shape.height,
-            self.radius / 2,
+            self.probe,
             local_radius,
         );
         Self::smooth_log_votes(state, shape, frame, coverage);
@@ -564,7 +578,7 @@ fn variation_at(
     }
 }
 
-/// Weight weak detail using the contrast shared by multiple nearby probes.
+/// Measure surrounding contrast and detect an enclosed bright or dark region.
 #[cube(expand_only)]
 fn background_variation(
     source: &Tensor<f32>,
@@ -573,7 +587,7 @@ fn background_variation(
     width: usize,
     height: usize,
     distance: usize,
-) -> f32 {
+) -> (f32, f32) {
     let x = pixel % width;
     let y = pixel / width;
     let left = y * width + x.saturating_sub(distance);
@@ -581,12 +595,18 @@ fn background_variation(
     let top = y.saturating_sub(distance) * width + x;
     let bottom = usize::min(y + distance, height - 1) * width + x;
     let mut variation = 0.0_f32;
+    let mut enclosed = 0.0_f32;
     for channel in 0..3 {
         let center = signal(source, pixel * 3 + channel);
         let a = variation_at(source, coverage, left, channel, center, false);
         let b = variation_at(source, coverage, right, channel, center, false);
         let c = variation_at(source, coverage, top, channel, center, false);
         let d = variation_at(source, coverage, bottom, channel, center, false);
+        let brighter = f32::min(f32::min(a, b), f32::min(c, d));
+        let darker = -f32::max(f32::max(a, b), f32::max(c, d));
+        let brightness = f32::max(0.0, f32::max(brighter, darker));
+        let weight = channel_weight(channel);
+        enclosed += brightness * brightness * weight;
         let left = a * a;
         let right = b * b;
         let top = c * c;
@@ -601,9 +621,9 @@ fn background_variation(
             + f32::min(vertical, second)
             + f32::min(left, right)
             + f32::min(top, bottom))
-            * channel_weight(channel);
+            * weight;
     }
-    variation * 0.25
+    (variation * 0.25, enclosed)
 }
 
 /// Give a flat observation its full baseline weight and taper wider changes.
@@ -935,6 +955,7 @@ mod kernel {
         let detail_limit = 5.5_f32 / 255.0_f32;
         let weak_detail = fine < detail_limit * detail_limit;
         let mut ramp = 0.0_f32;
+        let mut short_ramp = 0.0_f32;
         let mut correction = 0.0_f32;
         if strength < strong || weak_detail {
             let gradual = coarse_variation(
@@ -950,9 +971,10 @@ mod kernel {
                 false,
                 true,
             );
-            ramp = f32::max(gradual, 2.0 * short);
+            short_ramp = 2.0 * short;
+            ramp = f32::max(gradual, short_ramp);
             if weak_detail && broad > floor {
-                let continued = f32::max(2.0 * short, f32::min(gradual, 8.0 * short));
+                let continued = f32::max(short_ramp, f32::min(gradual, 8.0 * short));
                 let noise = 2.0_f32 / 255.0_f32;
                 let unsupported = f32::max(0.0, continued - (3.0 * fine + noise * noise));
                 if unsupported > 0.0 {
@@ -981,7 +1003,8 @@ mod kernel {
         let base = if strength >= strong {
             strength * strength
         } else {
-            let background = background_variation(source, coverage, pixel, width, height, distance);
+            let (background, enclosed) =
+                background_variation(source, coverage, pixel, width, height, distance);
             let coarse_contrast = 6.0_f32 / 255.0_f32;
             let chroma = coarse_variation(
                 source,
@@ -993,11 +1016,32 @@ mod kernel {
                 true,
                 false,
             );
-            let clean =
-                quiet_weight(chroma, 5.0_f32 / 255.0_f32) * quiet_weight(ramp, 1.5_f32 / 255.0_f32);
+            let neutral = quiet_weight(chroma, 5.0_f32 / 255.0_f32);
+            let clean = neutral * quiet_weight(ramp, 1.5_f32 / 255.0_f32);
             let quiet = 0.08 + 0.92 * quiet_weight(background, coarse_contrast);
             let support = strength / strong;
-            let supported = direct + (support + (1.0 - support) * clean) * broad;
+            // A narrow floor of a textured cavity can be surrounded by a
+            // wide contrast but has no sustained ramp across the sample.
+            let red = signal(source, pixel * 3);
+            let green = signal(source, pixel * 3 + 1);
+            let blue = signal(source, pixel * 3 + 2);
+            let color_span =
+                f32::max(f32::max(red, green), blue) - f32::min(f32::min(red, green), blue);
+            let neutral_center = 1.0
+                - contrast_gate(
+                    color_span * color_span,
+                    10.0_f32 / 255.0_f32,
+                    32.0_f32 / 255.0_f32,
+                );
+            // A strongly colored patch needs surrounding contrast before it
+            // can borrow additional evidence through a smooth area.
+            let pocket = f32::max(
+                neutral_center,
+                contrast_gate(enclosed, 2.0_f32 / 255.0_f32, 6.0_f32 / 255.0_f32),
+            );
+            let enclosed_support = neutral * quiet_weight(short_ramp, 6.0_f32 / 255.0_f32);
+            let local_support = clean + pocket * (enclosed_support - clean);
+            let supported = direct + (support + (1.0 - support) * local_support) * broad;
             supported * supported + clean * quiet * floor * floor
         };
         (base, correction)

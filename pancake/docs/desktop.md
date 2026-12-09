@@ -298,8 +298,10 @@ Retouch is available in the browser build with the same editing tools.
 **Parfait** combines whole source pixels using focus evidence from nearby detail.
 At overlapping edges, it uses local texture to limit how much neighboring
 focus evidence a defocused area can borrow. It favors cleaner observations
-to reduce colored fringes in the transition. In Advanced settings, **Kernel
-size** adjusts the size of the focus neighborhood.
+to reduce colored fringes in the transition. Resolved outlines help suppress
+defocused copies in the surrounding background. Nearby texture preserves tone
+in small, smooth areas such as pores. In Advanced settings, **Kernel size**
+adjusts the size of the focus neighborhood.
 
 Choose **Exposure fusion** to blend frames taken at the same focus distance
 with different exposures. **Pyramid levels** adjusts the blend in Advanced settings.

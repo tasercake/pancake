@@ -300,6 +300,99 @@ pub fn parfait_occlusion_contract(device: &cubecl::Device) -> Result<(), String>
     Ok(())
 }
 
+/// Keep the resolved pin and clear the wide echo from the defocused exposures.
+/// # Errors
+/// Returns a failed launch or a second edge from a defocused bright pin.
+pub fn parfait_diffuse_pin_contract(device: &cubecl::Device) -> Result<(), String> {
+    let (width, height) = (321, 9);
+    let background = [0.076_f32, 0.078, 0.085];
+    let mut sharp = Vec::new();
+    for _ in 0..height {
+        for column in 0_u16..321 {
+            sharp.extend(if (92..114).contains(&column) {
+                [0.84, 0.85, 0.86]
+            } else {
+                background
+            });
+        }
+    }
+    let mut focus = ParfaitAccumulator::new(device, width, height, 3, 262_144)?;
+    for radius in [54_u16, 72, 89, 101, 116, 130, 143] {
+        let mut blurred = Vec::new();
+        for _ in 0..height {
+            for column in 0_u16..321 {
+                let distance = column.abs_diff(103);
+                let start = radius.saturating_sub(25);
+                let t = f32::from(distance.saturating_sub(start).min(50)) / 50.0;
+                let transmission = t * t * 2.0_f32.mul_add(-t, 3.0);
+                blurred.extend(background.into_iter().map(|backdrop| {
+                    let sample = (1.0 - transmission).mul_add(0.44, backdrop);
+                    (sample * 255.0).round() / 255.0
+                }));
+            }
+        }
+        focus.add_frame(&blurred)?;
+    }
+    focus.add_frame(&sharp)?;
+    let output = focus.finish()?;
+    let row = output
+        .as_chunks::<3>()
+        .0
+        .chunks_exact(width)
+        .nth(4)
+        .ok_or("Missing pin test row.")?;
+    let pin = row.get(103).ok_or("Missing resolved pin.")?[1];
+    let spill = row
+        .get(158..259)
+        .ok_or("Missing clear backdrop beside pin.")?
+        .iter()
+        .map(|sample| (sample[1] - background[1]).abs())
+        .fold(0.0_f32, f32::max);
+    if pin < 0.80 || spill > 0.035 {
+        return Err(format!(
+            "Pin intensity {pin} with a {spill} secondary edge."
+        ));
+    }
+    Ok(())
+}
+
+/// Use surrounding texture to preserve the interior of a resolved pore.
+/// # Errors
+/// Returns a failed launch or excessive fill of an otherwise coherent pore.
+pub fn parfait_pore_contract(device: &cubecl::Device) -> Result<(), String> {
+    let (width, height) = (147, 49);
+    let mut textured = Vec::new();
+    for y in 0_u16..49 {
+        for x in 0_u16..147 {
+            let horizontal = f32::from((x % 49).abs_diff(24));
+            let vertical = f32::from(y.abs_diff(24));
+            let distance = horizontal.hypot(vertical);
+            let boundary = ((distance - 7.0) / 10.0).clamp(0.0, 1.0);
+            textured.extend([boundary.mul_add(0.27, 0.14); 3]);
+        }
+    }
+    let blurred = vec![0.30_f32; textured.len()];
+    let mut focus = ParfaitAccumulator::new(device, width, height, 3, 1_048_576)?;
+    for _ in 0_u8..3 {
+        focus.add_frame(&blurred)?;
+    }
+    focus.add_frame(&textured)?;
+    let result = focus.finish()?;
+    let pore = result
+        .as_chunks::<3>()
+        .0
+        .chunks_exact(width)
+        .nth(24)
+        .and_then(|row| row.get(73))
+        .ok_or("Missing pore sample.")?[1];
+    if pore > 0.22 {
+        return Err(format!(
+            "Pore interior was filled by defocused frames to {pore}."
+        ));
+    }
+    Ok(())
+}
+
 /// A slowly varying color cast loses to a clear view of a low-detail backdrop.
 /// # Errors
 /// Returns a failed launch or a background affected by the broader color ramp.
