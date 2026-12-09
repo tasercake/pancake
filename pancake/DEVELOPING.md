@@ -202,10 +202,11 @@ commands also expose `coverage`, `branches`, `deps`, `guardrails`, and
 the [Miri host contract](docs/archive/p0-miri-host-boundary.md), and
 [dependency policy](docs/dependency-policy.md) apply when their gates run.
 
-Miri runs the workspace's library tests, including Parfait's host-side tile
+Miri checks host-side library code, including Parfait's tile
 geometry. It allows host access for temporary TIFFs and ICC profile timestamps
-and enforces strict provenance and symbolic alignment. The bit-exact
-comparison of the direct and tiled filters with an
+and enforces strict provenance and symbolic alignment. The layout and
+sanitizer jobs execute the projective proof through the native CubeCL CPU
+runtime. The bit-exact comparison of the direct and tiled filters with an
 ordered float32 host reference runs in `cpu_parfait_filter` using the CubeCL
 CPU runtime.
 

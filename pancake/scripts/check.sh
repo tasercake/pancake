@@ -270,8 +270,10 @@ case $gate in
     miri)
         python3 scripts/miri_host_policy.py "$root" miri
         # Library tests create temporary TIFFs and construct ICC profiles that read the host clock.
+        # The CPU layout and sanitizer suites run the projective proof through CubeCL's native JIT.
         MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-symbolic-alignment-check -Zmiri-disable-isolation" \
-            cargo +"$PANCAKE_NIGHTLY" miri test --locked --workspace --all-features --lib -- --include-ignored
+            cargo +"$PANCAKE_NIGHTLY" miri test --locked --workspace --all-features --lib -- \
+                --include-ignored --skip job::region::tests::projective_proof_keeps_the_full_warps_absolute_coordinates
         ;;
     nightly | nightly-cpu)
         bash scripts/check.sh miri
