@@ -203,6 +203,7 @@ the [Miri host contract](docs/archive/p0-miri-host-boundary.md), and
 [dependency policy](docs/dependency-policy.md) apply when their gates run.
 
 Miri checks host-side library code on macOS using the x86-64 Darwin target.
+Nextest runs two interpreter processes at a time.
 It allows host access for temporary TIFFs and ICC profile timestamps and
 enforces strict provenance and symbolic alignment. Native macOS checks
 exercise ARM64 color conversion. The layout and sanitizer jobs exercise
