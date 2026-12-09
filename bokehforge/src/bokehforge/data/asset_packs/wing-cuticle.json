@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "assets": [
+    {
+      "id": "balakrishnan-junonia-cuticle",
+      "title": "Junonia orithya cuticle tomography and visible spectra",
+      "kind": "recipe",
+      "roles": ["wing-cuticle"],
+      "credit": "Deepan Balakrishnan, Anupama Prakash, and colleagues",
+      "license": "CC-BY-4.0",
+      "lineage": "doi:10.5281/zenodo.12703866",
+      "source": "https://doi.org/10.5281/zenodo.12703866",
+      "recipe": {"form": "tomographic cuticle relief"},
+      "preparation": {"wing_tomography": {"volume_role": "volume"}},
+      "files": {
+        "volume": {
+          "path": "data.zip",
+          "url": "https://zenodo.org/api/records/12703866/files/data.zip/content",
+          "size": 24607179,
+          "md5": "9bfeaa79ebb14b1cd20c67d5bd5c05f9"
+        }
+      }
+    }
+  ]
+}

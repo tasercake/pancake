@@ -12,7 +12,7 @@ from _nature_geometry import ellipsoid, grid, instance, leaf_patch, link, organi
 from _photo_scene import lit_scan_shader, refine_scan, world_transform
 
 
-GRADIENT_BLADES = {"camassia-quamash", "festuca-idahoensis"}
+GRADIENT_BLADES = {"festuca-idahoensis"}
 
 
 def _epidermal_relief(graph, shader, spacing_m, height_m):
@@ -182,7 +182,7 @@ def _import_subject(scene, record, rng):
     place = Matrix.Diagonal((scale, scale, scale, 1)) @ Matrix.Translation(-origin)
     scan_variant = record.get("scan_variant")
     if scan_variant:
-        refine_scan(scan_variant, items)
+        refine_scan(scan_variant, items, record)
     elif record.get("relight"):
         for original_material in {item for obj in items for item in obj.data.materials if item is not None}:
             if original_material.use_nodes:
@@ -204,6 +204,9 @@ def _import_subject(scene, record, rng):
         obj.animation_data_clear()
         link(scene, obj)
         obj.matrix_world = place @ transform
+        if record.get('smooth_petals'):
+            modifier = obj.modifiers.new('Smooth the CT petal tessellation', 'SUBSURF')
+            modifier.levels = modifier.render_levels = 1
         objects.append(obj)
     for obj in set(bpy.data.objects) - before - set(objects):
         bpy.data.objects.remove(obj, do_unlink=True)
@@ -403,7 +406,84 @@ def _skeleton_leaf(scene, shape, rng):
                 end = point(s+along+bend, across+side*.06)
                 middle = start.lerp(end, .46) + Vector((0, side*.00053*sin(phase+i*.31+j), .00009))
                 lines.append(([start, middle, end], [.000026, .000022, .000013]))
-    return [link(scene, strands("Raised midrib, secondary veins and perforations", lines, veins, sides=6))]
+    objects = [link(scene, strands("Raised midrib, secondary veins and perforations", lines, veins, sides=6))]
+    if shape.get('retained_blade'):
+        rim = [point(s/42, 1) for s in range(1, 42)] + [point(s/42, -1) for s in range(41, 0, -1)]
+        rim += [rim[0]]
+        objects.append(link(scene, strands('Frayed leaf perimeter', [(rim, [.000035]*len(rim))], veins, sides=6)))
+        tissue = organic('Weathered translucent lamina', ((.036,.072,.015),(.18,.25,.049)), .48, .0007,
+                         relief_m=.000006, scattering_m=.000080, transmission=.20)
+
+        def surviving_blade(s, t):
+            margin = .36 + .16*sin(11*s + phase) + .11*sin(39*s - phase)
+            return point(s, .5*(t+1)*(1-margin) + margin) - Vector((0, 0, .000035))
+
+        objects.append(link(scene, shell(grid('Uneven surviving leaf blade', surviving_blade, 59, 14, tissue), .000054)))
+        water = finish('Rain on the leaf cuticle', (.98,.99,1), .035, transmission=1, ior=1.333)
+        drop = ellipsoid('Small retained droplets', water, rings=14, sides=25)
+        for i in range(12):
+            s = .07 + .071*i + rng.uniform(-.012,.012)
+            size = rng.uniform(.00012,.00049)
+            root = surviving_blade(s, rng.uniform(-.77,.66)) + Vector((0,0,.38*size))
+            objects.append(instance(scene, drop, root, (size, .88*size, .57*size)))
+    return objects
+
+
+def _camas(scene, shape, rng):
+    """Build six-tepalled blue flowers on a common camas raceme."""
+    height = shape['height_m']
+    purple = organic('Blue-violet camas tepals', ((.045,.018,.19),(.31,.23,.60)), .47, .0018,
+                     relief_m=.000005, scattering_m=.000095, transmission=.14)
+    shader = purple.node_tree.nodes.get('Principled BSDF')
+    _epidermal_relief(purple.node_tree, shader, .000035, .000002)
+    stamen = organic('Camas pollen and split yellow anthers', ((.33,.16,.013),(.88,.59,.056)), .57, .00019,
+                     relief_m=.000006, scattering_m=.000030)
+    filament = organic('Camas filaments', ((.14,.16,.059),(.42,.45,.19)), .47, .00037, relief_m=.000003)
+    green = _green('Camas pedicels and receptacles')
+    stem_tip = Vector((.006,.004,height))
+    objects = [_stem(scene, stem_tip, .00108, green)]
+    anther = ellipsoid('Twin pollen sacs', stamen, rings=12, sides=18)
+    bud = ellipsoid('Unopened violet tepals', purple, rings=16, sides=22)
+    paths = []
+    for i, fraction in enumerate((.54,.66,.78,.89,.96)):
+        angle = 2.399963 * (i + .75) + rng.uniform(-.17,.17)
+        radial = Vector((cos(angle), sin(angle), 0))
+        root = Vector((stem_tip.x*fraction*fraction, stem_tip.y*fraction*fraction, height*fraction))
+        origin = root + radial*rng.uniform(.011,.016) + Vector((0,0,.0031))
+        paths.append(([root, root.lerp(origin,.43), origin], [.00055,.00047,.00038]))
+        axis = (radial + Vector((0,0,.68))).normalized()
+        if i > 2:
+            objects.append(instance(scene, bud, origin + axis*.0037, (.0020,.0016,.0051),
+                                    axis.to_track_quat('Z','Y').to_euler()))
+            continue
+        right = axis.cross(Vector((0,0,1))).normalized()
+        up = right.cross(axis).normalized()
+        for j in range(6):
+            a = rng.uniform(-.075,.075) + tau*j/6
+            outward = right*cos(a) + up*sin(a)
+            across = axis.cross(outward)
+            length = rng.uniform(.013,.017)
+            width = rng.uniform(.0026,.0043)
+            curl = rng.uniform(.075,.22) + .17*max(0., -outward.z)
+
+            def petal_point(s, t):
+                taper = max(.018, sin(pi*s)**.71)
+                profile = .18*sin(pi*s) - curl*s**2.5
+                cupping = -.064*sin(pi*s)*t*t + .008*sin(25*s + 3*t)
+                return origin + outward*(.00070 + length*s) + across*(.5*width*t*taper) + axis*length*(profile+cupping)
+
+            objects.append(link(scene, shell(grid('Reflexed asymmetric camas tepal', petal_point, 43, 19, purple), .000073)))
+            for k in (-.24,0,.24):
+                vein = [petal_point(.14 + .69*l/12, k) + axis*.000033 for l in range(13)]
+                paths.append((vein, [.000024*(1 - .88*l/12) for l in range(13)]))
+            tip = origin + axis*rng.uniform(.0058,.0088) + outward*rng.uniform(.0015,.0027)
+            paths.append(([origin + outward*.0007, origin.lerp(tip,.56), tip], [.000105,.000088,.000045]))
+            for side in (-1,1):
+                center = tip + across*side*.00025
+                angles = axis.to_track_quat('Z','Y').to_euler()
+                objects.append(instance(scene, anther, center, (.00039,.00042,.00124), angles))
+    objects.append(link(scene, strands('Camas pedicels, tepal veins and filaments', paths, filament, sides=7)))
+    return objects
 
 
 def _bellflower(scene, shape, rng):
@@ -640,6 +720,7 @@ def _poppy_capsule(scene, shape, rng):
 
 
 BOTANICAL_FORMS = {
+    "camas-raceme": _camas,
     "bellflower": _bellflower,
     "clover": _clover,
     "compound-florets": _flower_cluster,

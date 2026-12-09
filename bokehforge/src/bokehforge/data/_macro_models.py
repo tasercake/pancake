@@ -171,8 +171,36 @@ def cloth(rng, material, tile):
     return swatch, strands("Stitch plies and frayed yarn", stitches, thread, sides=8)
 
 
-def feather(rng, *, contour=False):
+def _feather_albedo(objects, materials, scan, length, bend, spread, widening, first_barb):
+    image = bpy.data.images.load(scan["feather_albedo"], check_existing=True)
+    for material in materials:
+        graph = material.node_tree
+        color = graph.nodes.new("ShaderNodeTexImage")
+        color.label = "Calibrated feather scan"
+        color.image = image
+        color.extension = "EXTEND"
+        graph.links.new(color.outputs["Color"], graph.nodes.get("Principled BSDF").inputs["Base Color"])
+    for obj in objects:
+        data = obj.data
+        xyz = np.empty(len(data.vertices)*3, dtype=np.float32)
+        data.vertices.foreach_get("co", xyz)
+        x, y, _ = xyz.reshape(-1, 3).T
+        s = np.clip(y/length + .5, first_barb, 1)
+        v = (s - first_barb)/(1 - first_barb)
+        profile = np.maximum(0, np.sin(pi*v))**.57
+        vane_width = np.maximum(.018, profile)*spread*length
+        across = x - bend*s*s*length
+        u = .5 + .5*across / (vane_width*np.where(across < 0, widening, 1))
+        indices = np.empty(len(data.loops), dtype=np.int32)
+        data.loops.foreach_get("vertex_index", indices)
+        uv = np.stack((np.clip(u, 0, 1), v), axis=1)[indices]
+        data.uv_layers.new(name="Feather scan chart").data.foreach_set("uv", uv.astype(np.float32).ravel())
+
+
+def feather(rng, *, contour=False, scan=None):
     length = rng.uniform(.046, .090) if contour else rng.uniform(.082, .152)
+    if scan:
+        length = scan["feather_length_m"]
     bend = rng.uniform(-.09, .09)
     spread = rng.uniform(.18, .25) if contour else rng.uniform(.12, .21)
     widening = rng.uniform(.89, 1.02) if contour else rng.uniform(.63, .78)
@@ -249,7 +277,11 @@ def feather(rng, *, contour=False):
              for i, paths in enumerate(vanes) if paths]
     barbules = [strands(f"Interlocking barbules {i}", paths, materials[i], sides=4)
                 for i, paths in enumerate(hooklets) if paths]
-    return quill, web, *barbs, *barbules
+    pieces = (quill, web, *barbs, *barbules)
+    if scan:
+        _feather_albedo(pieces, (*quill.data.materials, *materials), scan,
+                        length, bend, spread, widening, first_barb)
+    return pieces
 
 
 def metal_finish(rng):
@@ -324,11 +356,11 @@ def electronics(name, rng):
     return body, strands("Screw threads", [(points, [.00021]*len(points))], metal)
 
 
-def build(name, rng, material=None, tile=None):
+def build(name, rng, material=None, tile=None, measured=None):
     if name == "cloth":
         return cloth(rng, material, tile)
     if name in {"feather", "contour-feather"}:
-        return feather(rng, contour=name == "contour-feather")
+        return feather(rng, contour=name == "contour-feather", scan=measured)
     if name in {"ring", "stud"}:
         return jewelry(name, rng)
     if name in {"button", "thread"}:

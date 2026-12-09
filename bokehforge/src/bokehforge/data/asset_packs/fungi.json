@@ -82,21 +82,35 @@
           "sha256": "6efbee0671965b1f2693b06477830b40e41fbc6cc617225a6be6961d5ad5cbe5",
           "size": 3135816,
           "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-090/ade09b61de8b4a7d9e850b710d3eb151.glb"
+        },
+        "scan_height": {
+          "path": "fungi-cap-microdetail-height.png",
+          "url": "https://raw.githubusercontent.com/tasercake/pancake/65d69b56e457d1c70843c51a7071c124e41fa089/bokehforge/src/bokehforge/data/scan_detail/fungi-cap-microdetail-height.png",
+          "size": 213534,
+          "sha256": "035de0b00f35923fbb2d7d09b1d95568eb0ee8b5b78fbd57b579f877c8823f3f"
+        },
+        "scan_mask": {
+          "path": "woodland_mushroom_scan-cap-mask.png",
+          "url": "https://raw.githubusercontent.com/tasercake/pancake/65d69b56e457d1c70843c51a7071c124e41fa089/bokehforge/src/bokehforge/data/scan_detail/woodland_mushroom_scan-cap-mask.png",
+          "size": 3271,
+          "sha256": "48bfc5f485e90a8f840e0131581c9c85114dbc67ab2c7b2c2334e13c80c59323"
         }
       },
       "extent_m": 0.068,
       "view": [
-        -0.3,
-        -0.95,
-        0.3
+        -0.52,
+        -0.87,
+        0.35
       ],
-      "aim_fraction": 0.56,
+      "aim_fraction": 0.79,
       "rotation_deg": [
         0,
         0,
         0
       ],
-      "scan_variant": "woodland_mushroom_scan"
+      "scan_variant": "woodland_mushroom_scan",
+      "context_view": true,
+      "key_gain": 0.57
     },
     {
       "id": "cellular-morel",
@@ -120,11 +134,13 @@
         ]
       },
       "view": [
-        -0.3,
-        -0.95,
-        0.3
+        -0.33,
+        -0.97,
+        0.42
       ],
-      "aim_fraction": 0.63
+      "aim_fraction": 0.57,
+      "context_view": true,
+      "key_gain": 0.71
     },
     {
       "id": "club-stromata",
@@ -139,21 +155,23 @@
       "lineage": "bokehforge:clubs:club-stromata",
       "recipe": {
         "form": "clubs",
-        "spread_m": 0.041,
-        "height_m": 0.038,
+        "spread_m": 0.025,
+        "height_m": 0.024,
         "color": [
-          0.19,
-          0.13,
-          0.086
+          0.148,
+          0.097,
+          0.061
         ],
-        "clubs": 8
+        "clubs": 5,
+        "wrinkled": true
       },
       "view": [
-        -0.3,
-        -0.95,
-        0.3
+        -0.39,
+        -0.92,
+        0.41
       ],
-      "aim_fraction": 0.58
+      "aim_fraction": 0.53,
+      "context_view": true
     },
     {
       "id": "conjoined-polypore-tiers",
@@ -292,11 +310,13 @@
         ]
       },
       "view": [
-        -0.3,
-        -0.95,
-        0.3
+        -0.48,
+        -1,
+        0.43
       ],
-      "aim_fraction": 0.58
+      "aim_fraction": 0.51,
+      "context_view": true,
+      "key_gain": 0.66
     },
     {
       "id": "foliose-lichen-disks",
@@ -420,32 +440,50 @@
     },
     {
       "id": "oyster-fan",
-      "title": "Lateral oyster fan with decurrent lamellae",
-      "kind": "recipe",
+      "title": "Scanned king oyster mushroom with native cuticle atlas",
+      "kind": "mesh",
       "roles": [
         "fungus-form"
       ],
-      "source": "https://www.mushroomexpert.com/pleurotus_ostreatus.html",
-      "license": "GPL-3.0-or-later",
-      "credit": "BokehForge contributors",
-      "lineage": "bokehforge:oyster:oyster-fan",
-      "recipe": {
-        "form": "oyster",
-        "spread_m": 0.045,
-        "height_m": 0.016,
-        "color": [
-          0.58,
-          0.48,
-          0.33
-        ]
-      },
+      "source": "https://www.artec3d.com/3d-models/mushroom-pleurotus-eryngii",
+      "license": "CC-BY-3.0",
+      "credit": "Artec 3D",
+      "lineage": "artec3d:mushroom-pleurotus-eryngii",
+      "format": "obj",
+      "units_m": 0.001,
+      "rotation_deg": [
+        -136.637,
+        8.613,
+        -21.449
+      ],
       "view": [
-        -0.15,
+        -0.38,
         -1,
-        0.18
+        0.48
       ],
       "aim_fraction": 0.56,
-      "attachment": "shelf"
+      "full_specimen_view": true,
+      "key_gain": 0.59,
+      "files": {
+        "asset": {
+          "path": "mushroom-pleurotus-eryngii-obj.zip",
+          "size": 22281190,
+          "sha256": "cef52a840222030a7c37edf5091ad242c82c4f92a503f2bc5c664422b6cf921b",
+          "url": "https://prod-cdn.artec3d.com/content-hub-3dmodels/mushroom-pleurotus-eryngii-obj.zip?VersionId=CsZnJGp3rxWOoPVdnhNYomQBG1_elPC8"
+        }
+      },
+      "preparation": {
+        "archive_members": {
+          "asset": {
+            "path": "Yeringy mushrooms.obj",
+            "size": 42730901
+          },
+          "color": {
+            "path": "Yeringy mushrooms_0.png",
+            "size": 11708296
+          }
+        }
+      }
     },
     {
       "id": "parasol-with-annulus",
@@ -533,6 +571,18 @@
           "sha256": "d9a9eb1a55aa360342a84f2baab35d947b3545c65f125aebec48251b1f46ed3c",
           "size": 2256104,
           "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-056/158cfa9cb5064e2886ebc6270c5c1528.glb"
+        },
+        "scan_height": {
+          "path": "fungi-cap-microdetail-height.png",
+          "url": "https://raw.githubusercontent.com/tasercake/pancake/65d69b56e457d1c70843c51a7071c124e41fa089/bokehforge/src/bokehforge/data/scan_detail/fungi-cap-microdetail-height.png",
+          "size": 213534,
+          "sha256": "035de0b00f35923fbb2d7d09b1d95568eb0ee8b5b78fbd57b579f877c8823f3f"
+        },
+        "scan_mask": {
+          "path": "porcini_scan-cap-mask.png",
+          "url": "https://raw.githubusercontent.com/tasercake/pancake/65d69b56e457d1c70843c51a7071c124e41fa089/bokehforge/src/bokehforge/data/scan_detail/porcini_scan-cap-mask.png",
+          "size": 7133,
+          "sha256": "acf4397c448719f1359e3295b52fc7a5a04158aa405cadf5ad5826f90790669b"
         }
       },
       "extent_m": 0.083,
@@ -677,14 +727,17 @@
           0.081,
           0.056,
           0.043
-        ]
+        ],
+        "torn_veil": true
       },
       "view": [
-        -0.3,
-        -0.95,
-        0.3
+        -0.39,
+        -0.92,
+        0.41
       ],
-      "aim_fraction": 0.68
+      "aim_fraction": 0.69,
+      "context_view": true,
+      "key_gain": 0.67
     },
     {
       "id": "shelf-mushroom-risd",
@@ -743,12 +796,14 @@
         "pitch_m": 0.00035
       },
       "view": [
-        -0.34,
+        -0.33,
         -1,
-        0.16
+        -0.23
       ],
-      "aim_fraction": 0.38,
-      "attachment": "shelf"
+      "aim_fraction": 0.47,
+      "attachment": "shelf",
+      "context_view": true,
+      "key_gain": 0.79
     },
     {
       "id": "toothed-lions-mane",

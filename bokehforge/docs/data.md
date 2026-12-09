@@ -69,19 +69,27 @@ The other scene types cover outdoor scenes, interiors, tabletop, studio products
 
 The macro scene types use the [Bokehforge Synth asset manifests](../src/bokehforge/data/asset_packs/). These record each source and license, its scene roles, and its file pins or authored geometry parameters. A generation request installs only its selected source files and runs the declared preparation when needed. The published request records the selected pack identity, source hashes, and cache-relative paths for its packed assets.
 
+Automatic generation draws from every compatible source. Macro seeds can choose photographic depth reliefs, authored specimens and materials, models from the photographic catalog, or a captured splat. The first scene that selects an asset downloads and verifies its files in the asset cache. A complete catalog requires Blender 5.3 or later for Cycles' splat renderer. The cluster fly archive and its extracted file together use about 1.9 GB.
+
+Photographic reliefs reconstruct a surface from a licensed photograph and its estimated depth. The source provides the surface radiance, and a prepared background fills areas revealed by the new view. Cycles renders the new view and focus sweep with directional light. High-resolution requests retain the available source detail. The depth pass describes the reconstructed geometry at an assumed metric scale recorded in the manifest. For a controlled comparison, use `--macro-source authored` or pass a [capture ID](../src/bokehforge/data/asset_packs/photographic-macro-scenes.json) in its scene family.
+
 Point `--asset-cache` at the same directory across data roots and worktrees to share originals and prepared results. Near supports use native 4K material sets and their pinned 8K albedo variants when available for captures at least 1920 pixels wide. Distant ground can use 2K sets in smaller renders. Metric fine relief adds authored surface detail below the scan's sample spacing. Imported specimen atlases retain their native resolution and lineage.
 
 Photographed HDRIs provide visible surroundings and ambient light. The nature scenes draw from pinned meadow, woodland, and studio probes. The capture separately meters the visible background and the illumination so a small sun or lamp can retain its highlight without overwhelming the subject exposure. Macro views soften the distant photograph to avoid visible panorama pixels. Geometry such as foliage, a specimen support, or a room wall can occupy the view in front of the HDRI.
 
+The mounted arthropod pack uses original textured DISC3D meshes and atlases where the publisher provides them. Some original scans are several hundred megabytes. Calibrated mounts can carry anatomical aim points, foot contacts, and material regions for transmitting wings or reconstructed surface hairs. The camera fits the projected silhouette at macro scale. [DISC3D data portal](https://data.disc3d.org/)
+
+The [Synth portfolio comparison](../../research/experiments/synth-portfolio/README.md) measures the appearance of a fixed panel of rendered scenes against macro photographs during development.
+
 ### Capture and reference
 
-The default resolution is **3840 × 2160**. Use `--width` and `--height` to change it. `--samples` controls the Cycles focal-frame sample ceiling. The default Cycles device selects an available GPU or falls back to CPU. `--device cpu` uses CPU and `--device gpu` requires a Cycles GPU.
+The default width is **3840 pixels**. Photographic reconstructions use the capture's aspect ratio and authored scenes use 16:9. Use `--width` and `--height` to set explicit dimensions. `--samples` controls the Cycles focal-frame sample ceiling. The default Cycles device selects an available GPU or falls back to CPU. `--device cpu` uses CPU and `--device gpu` requires a Cycles GPU.
 
-Macro captures use at least 1× optical magnification at the framing target. The seed chooses a view and magnification around a feature such as a flower's reproductive structures, a fungus's fertile face, or an insect's eye. The receipt records the magnification, physical focal length, nominal f-number, and width of the object field.
+The seed chooses a view and magnification around a feature such as a flower's reproductive structures, a fungus's fertile face, or an insect's eye. Context views can use lower magnification to show the complete subject or its surroundings. The receipt records the magnification, physical focal length, nominal f-number, and width of the object field.
 
 The sweep spans the subject geometry inside the camera framing, with a margin for defocus and rail motion in macro scenes. Fixed-camera profiles sample in diopters. Macro rails sample in axial distance with the lens held fixed. The rail can introduce a small seeded cross-axis displacement, recorded in the capture metadata. The sampling tolerance uses detector pitch and an aperture-dependent optical resolution scale. Dense subjects may require dozens of exposures or more. `--max-frames` explicitly sparsifies the same bracket and records both the planned and rendered counts. [Cycles camera implementation](https://github.com/blender/blender/blob/main/intern/cycles/kernel/camera/camera.h)
 
-Each focal frame is a half-float linear RGB EXR. The full-float Cycles reference is a direct central-view render with depth of field disabled. The declared subject determines the sweep coverage, while the reference also includes the surrounding scene at that view.
+Each focal frame is a half-float linear RGB EXR. The full-float Cycles reference is a direct central-view render with geometric defocus disabled. Both use the same pixel filter. The authored captures approximate the working aperture's diffraction core. The photographic reconstructions use a small fixed sensor footprint to preserve the optical detail in the capture. The declared subject determines the sweep coverage, while the reference also includes the surrounding scene at that view.
 
 The float32 `depth.npy` sidecar records first-hit camera-axis depth in metres and uses infinity where rays miss. It aligns with the reference. The camera and focus metadata are in the Synth dataset manifest and Stackroom catalog. Cycles uses geometric optics with approximate tissue and thin-film materials.
 
@@ -93,6 +101,10 @@ The float32 `depth.npy` sidecar records first-hit camera-axis depth in metres an
 - The fruit-fly geometry is from the NeuroMechFly project under Apache-2.0. The generator applies the upstream body-part transforms and adds optical surfaces. [NeuroMechFly meshes and license](https://github.com/NeLy-EPFL/NeuroMechFly/tree/6fdc6212bcf5b71fcd47bca119876c92092c2cd6)
 - The host log uses ambientCG Bark 015 under CC0. [Measured bark material](https://ambientcg.com/a/Bark015), [ambientCG license](https://docs.ambientcg.com/license/)
 - The authored wing scales and fly facets draw on measured geometry and optics. [Wing-scale structure and spectra](https://doi.org/10.5061/dryad.bnzs7h4js), [Nano-CT of butterfly scales](https://doi.org/10.1038/s41467-025-62010-7), [Fly facet optics](https://doi.org/10.1007/s00359-003-0390-6)
+- Butterfly scales use a deterministically prepared cuticle relief atlas and color derived from reflectance spectra from the CC BY 4.0 nano-CT dataset. [Butterfly scale tomography and spectra](https://doi.org/10.5281/zenodo.12703866)
+- Feather vanes use color from scanned US Fish and Wildlife Service specimens. The king oyster mushroom uses geometry and its native color atlas from Artec 3D's OBJ archive under CC BY 3.0. [Feather Atlas methodology](https://www.fws.gov/lab/featheratlas/about-method.html), [Artec king oyster scan](https://www.artec3d.com/3d-models/mushroom-pleurotus-eryngii)
+- The `bittel-cluster-fly` capture uses Dany Bittel's CC BY 4.0 reconstruction from 111 focal stacks. [Macro Splats](https://danybittel.ch/macro.html)
+- Photographic relief assets use licensed photographs with the credits in their manifests. A pinned Apache-2.0 Depth Anything V2 Small checkpoint estimates the relative depth used to build the meshes. [Depth Anything V2 model card](https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf)
 
 ## Read data from Python
 

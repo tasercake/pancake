@@ -1,0 +1,259 @@
+{
+  "version": 1,
+  "baseline_commit": "e68fceb5bfebe56f0a782fedef023dc7ae99d2f2",
+  "portfolio": "https://photos.penukonda.me/",
+  "render": {
+    "width": 1200,
+    "height": 900,
+    "samples": 40,
+    "max_frames": 3
+  },
+  "cases": [
+    {
+      "seed": 5,
+      "family": "insects",
+      "subject": "objaverse-fishing-spider",
+      "photo": "msyvhk3wyq0fe22"
+    },
+    {
+      "seed": 163,
+      "family": "insects",
+      "subject": "objaverse-scoliid",
+      "photo": "inu4x0r8zhuhc8r"
+    },
+    {
+      "seed": 621,
+      "family": "insects",
+      "subject": "objaverse-hoverfly",
+      "photo": "v5t7nks7vu71iv0"
+    },
+    {
+      "seed": 2785,
+      "family": "insects",
+      "subject": "disc3d-5062",
+      "photo": "i7o8safkkcaz6d4"
+    },
+    {
+      "seed": 2336,
+      "family": "insects",
+      "subject": "disc3d-3319",
+      "photo": "htvaoydnee1cq1u"
+    },
+    {
+      "seed": 5654,
+      "family": "insects",
+      "subject": "objaverse-housefly",
+      "photo": "cx30n2q919ixpao"
+    },
+    {
+      "seed": 11,
+      "family": "extreme-macro",
+      "subject": "wing-scales",
+      "photo": "dcd0231au714rff"
+    },
+    {
+      "seed": 3566,
+      "family": "extreme-macro",
+      "subject": "wing-scales",
+      "photo": "qeqlv72mgct0id6"
+    },
+    {
+      "seed": 4057,
+      "family": "extreme-macro",
+      "subject": "wing-scales",
+      "photo": "4xhyo87bfug4tgq"
+    },
+    {
+      "seed": 560,
+      "family": "extreme-macro",
+      "subject": "fly-head",
+      "photo": "44uze85yq370u8y"
+    },
+    {
+      "seed": 3158,
+      "family": "extreme-macro",
+      "subject": "fly-head",
+      "photo": "ct7dfe84psrki69"
+    },
+    {
+      "seed": 3839,
+      "family": "extreme-macro",
+      "subject": "fly-head",
+      "photo": "zgxw0g9xvlptfwt"
+    },
+    {
+      "seed": 107,
+      "family": "field-macro",
+      "subject": "cream-corymb",
+      "photo": "3kvbssphcbqfd5g"
+    },
+    {
+      "seed": 2990,
+      "family": "field-macro",
+      "subject": "poly-fern-02",
+      "photo": "yzedjtixwxa9fvj"
+    },
+    {
+      "seed": 1096,
+      "family": "field-macro",
+      "subject": "ct-carnation",
+      "photo": "3dfqe170iml7rtb"
+    },
+    {
+      "seed": 1719,
+      "family": "field-macro",
+      "subject": "coiled-fiddlehead",
+      "photo": "k1zh9hpm01mlvp7"
+    },
+    {
+      "seed": 6871,
+      "family": "field-macro",
+      "subject": "skeletonized-leaf",
+      "photo": "fnagvxrpc70b1sv"
+    },
+    {
+      "seed": 2580,
+      "family": "field-macro",
+      "subject": "camassia-quamash",
+      "photo": "fxtfkeeagz8evjt"
+    },
+    {
+      "seed": 389,
+      "family": "fungi",
+      "subject": "single-pore-shelf",
+      "photo": "p313kpqfcr95jz8"
+    },
+    {
+      "seed": 850,
+      "family": "fungi",
+      "subject": "brown-gilled-scan",
+      "photo": "9vtu6up9suhtvm8"
+    },
+    {
+      "seed": 555,
+      "family": "fungi",
+      "subject": "folded-chanterelle",
+      "photo": "9vtu6up9suhtvm8"
+    },
+    {
+      "seed": 2134,
+      "family": "fungi",
+      "subject": "club-stromata",
+      "photo": "p313kpqfcr95jz8"
+    },
+    {
+      "seed": 12451,
+      "family": "fungi",
+      "subject": "shaggy-inkcap",
+      "photo": "9vtu6up9suhtvm8"
+    },
+    {
+      "seed": 12288,
+      "family": "fungi",
+      "subject": "cellular-morel",
+      "photo": "p313kpqfcr95jz8"
+    }
+  ],
+  "photos": {
+    "qeqlv72mgct0id6": {
+      "title": "Patterned Wing Scales \u2014 Close-up",
+      "url": "https://media-cdn.penukonda.me/pbc_1063624087/qeqlv72mgct0id6/thumbs_hdr_0620_ae2_d_cb54_4002_8507_c7_d374613_fa0_laplacian_yb860or7rb.jpg/uhdr-pjpeg-v1/1200x0_0620_ae2_d_cb54_4002_8507_c7_d374613_fa0_laplacian_yb860or7rb.jpg",
+      "sha256": "2ccc3e6d1d91cd10f87762d4bb2970d6b682762228a4950aa6a217920289f7ba"
+    },
+    "dcd0231au714rff": {
+      "title": "Patterned Wing Scales \u2014 Wide View",
+      "url": "https://media-cdn.penukonda.me/pbc_1063624087/dcd0231au714rff/thumbs_hdr_0620_ae2_d_cb54_4002_8507_c7_d374613_fa0_laplacian_2_5fqyylv4s1.jpg/uhdr-pjpeg-v1/1200x0_0620_ae2_d_cb54_4002_8507_c7_d374613_fa0_laplacian_2_5fqyylv4s1.jpg",
+      "sha256": "3d8ea054f28fdb4088e38538f466a5633cd937cefca19e0d0bea466e0fd59dca"
+    },
+    "i7o8safkkcaz6d4": {
+      "title": "Jumping Spider on Wood",
+      "url": "https://media-cdn.penukonda.me/pbc_1063624087/i7o8safkkcaz6d4/thumbs_hdr_2026_08_19_20_35_3y2sw8hfa9.59ZSretouched.jpg/uhdr-pjpeg-v1/1200x0_2026_08_19_20_35_3y2sw8hfa9.59ZSretouched.jpg",
+      "sha256": "d347465a100dcb3b3a83a04af70cad1704822ec9b775be95485530336da40fe7"
+    },
+    "yzedjtixwxa9fvj": {
+      "title": "Ants on Fern",
+      "url": "https://media-cdn.penukonda.me/pbc_1063624087/yzedjtixwxa9fvj/thumbs_hdr_6036379_yn7yq03ywr.jpg/uhdr-pjpeg-v1/1200x0_6036379_yn7yq03ywr.jpg",
+      "sha256": "c32d71f8b5f53af06778f859b3901ea7a89998e26da237685f0e1a95e2e6f15b"
+    },
+    "msyvhk3wyq0fe22": {
+      "title": "Orb-weaver Spider",
+      "url": "https://media-cdn.penukonda.me/pbc_1063624087/msyvhk3wyq0fe22/thumbs_hdr_2026_07_30_14_39_2uezlqlq2m.30ZSretouched.jpg/uhdr-pjpeg-v1/1200x0_2026_07_30_14_39_2uezlqlq2m.30ZSretouched.jpg",
+      "sha256": "ed910eaffdedf18e0c0a15356a5a0557595a7c649cfa8de666a5b9af49fa9604"
+    },
+    "fxtfkeeagz8evjt": {
+      "title": "Speckled Insect on Petal",
+      "url": "https://media-cdn.penukonda.me/pbc_1063624087/fxtfkeeagz8evjt/thumbs_hdr_2026_07_30_14_30_jaf5x22668.54ZSretouched.jpg/uhdr-pjpeg-v1/1200x0_2026_07_30_14_30_jaf5x22668.54ZSretouched.jpg",
+      "sha256": "001dd2ea3e50d6101ccc10a011bfb6c747d2507273d39cf9275acf787fd9225c"
+    },
+    "3kvbssphcbqfd5g": {
+      "title": "White Flower Cluster",
+      "url": "https://media-cdn.penukonda.me/pbc_1063624087/3kvbssphcbqfd5g/thumbs_hdr_2026_07_29_11_05_6a7qddtkyp.50ZSPMaxUDR.jpg/uhdr-pjpeg-v1/1200x0_2026_07_29_11_05_6a7qddtkyp.50ZSPMaxUDR.jpg",
+      "sha256": "0ab1e67ff0caae78084ea4e2e59d2a92a518215e535a39a4f5076e75ee93dd5e"
+    },
+    "4xhyo87bfug4tgq": {
+      "title": "Cockroach Wing Texture",
+      "url": "https://media-cdn.penukonda.me/pbc_1063624087/4xhyo87bfug4tgq/thumbs_hdr_2026_07_29_09_31_t47jg2rb0n.08ZSDMap.jpg/uhdr-pjpeg-v1/1200x0_2026_07_29_09_31_t47jg2rb0n.08ZSDMap.jpg",
+      "sha256": "28d0d8b24dc0811a1451b99ccf18a601ec595057986e9609a53c80932d9e8414"
+    },
+    "htvaoydnee1cq1u": {
+      "title": "A Shy Beetle",
+      "url": "https://media-cdn.penukonda.me/pbc_1063624087/htvaoydnee1cq1u/thumbs_hdr_2026_06_05_01_28_ibr3ocnnmy.32ZSretouched.jpg/uhdr-pjpeg-v1/1200x0_2026_06_05_01_28_ibr3ocnnmy.32ZSretouched.jpg",
+      "sha256": "96718ffbfa880ca7b0493afe2c1fb93235926280ce4fa87e6da895d323e7a70b"
+    },
+    "v5t7nks7vu71iv0": {
+      "title": "Dragonfly Closeup",
+      "url": "https://media-cdn.penukonda.me/pbc_1063624087/v5t7nks7vu71iv0/thumbs_hdr_2026_06_03_23_40_t9eq1m95ju.55ZSPMaxUDR.jpg/uhdr-pjpeg-v1/1200x0_2026_06_03_23_40_t9eq1m95ju.55ZSPMaxUDR.jpg",
+      "sha256": "332673ba17d3d646548366e51e8e8fe08b3c5b0a1cedf13f16400bb8c45c5f2e"
+    },
+    "inu4x0r8zhuhc8r": {
+      "title": "Black and Yellow Wasp",
+      "url": "https://media-cdn.penukonda.me/pbc_1063624087/inu4x0r8zhuhc8r/thumbs_hdr_1183241_uo48vn76k6.jpg/uhdr-pjpeg-v1/1200x0_1183241_uo48vn76k6.jpg",
+      "sha256": "3fe8d74595b4256ce56271a1b948c28b0fb940386f0719a20f34bddd7c7e2ed1"
+    },
+    "44uze85yq370u8y": {
+      "title": "Moth Eye Closeup",
+      "url": "https://media-cdn.penukonda.me/pbc_1063624087/44uze85yq370u8y/thumbs_hdr_2026_01_27_22_52_33_b_r8_s4_2_7rhedqduay.jpg/uhdr-pjpeg-v1/1200x0_2026_01_27_22_52_33_b_r8_s4_2_7rhedqduay.jpg",
+      "sha256": "01c156517424b5906648af263b4561f29c9d1ac10b6693a76b046aefa3e57120"
+    },
+    "zgxw0g9xvlptfwt": {
+      "title": "Hairy Moth Portrait",
+      "url": "https://media-cdn.penukonda.me/pbc_1063624087/zgxw0g9xvlptfwt/thumbs_hdr_2026_01_27_21_17_17_c_s4_id0m6uxvsg.jpg/uhdr-pjpeg-v1/1200x0_2026_01_27_21_17_17_c_s4_id0m6uxvsg.jpg",
+      "sha256": "c62cb4b839a1b5c2c6820012e3e0f49fb7444f6cbd23666e2de762dca1da70f0"
+    },
+    "ct7dfe84psrki69": {
+      "title": "Hairy Insect Eye Closeup",
+      "url": "https://media-cdn.penukonda.me/pbc_1063624087/ct7dfe84psrki69/thumbs_hdr_2026_01_19_02_53_g86vn3w2tg.41ZSretouched.jpg/uhdr-pjpeg-v1/1200x0_2026_01_19_02_53_g86vn3w2tg.41ZSretouched.jpg",
+      "sha256": "adf26d967f834ed780be2075bfc7d8c31dadf67edb182fc967dfaa7451e20a17"
+    },
+    "p313kpqfcr95jz8": {
+      "title": "Mushroom in Moss",
+      "url": "https://media-cdn.penukonda.me/pbc_1063624087/p313kpqfcr95jz8/thumbs_hdr_2026_01_19_01_53_4rnaseey0h.24ZSretouched.jpg/uhdr-pjpeg-v1/1200x0_2026_01_19_01_53_4rnaseey0h.24ZSretouched.jpg",
+      "sha256": "2f98674193b5feac7baaffca607929c4e9e99e6ea01651fbb037af7203508947"
+    },
+    "fnagvxrpc70b1sv": {
+      "title": "Dewdrops on Leaf",
+      "url": "https://media-cdn.penukonda.me/pbc_1063624087/fnagvxrpc70b1sv/thumbs_hdr_2026_01_19_01_20_juci1e8k5l.57ZSPMax.jpg/uhdr-pjpeg-v1/1200x0_2026_01_19_01_20_juci1e8k5l.57ZSPMax.jpg",
+      "sha256": "a368e3530fbf160cb62269d55403660d05a7037020532abef4dddefcccf12618"
+    },
+    "k1zh9hpm01mlvp7": {
+      "title": "Water Droplets on Leaf",
+      "url": "https://media-cdn.penukonda.me/pbc_1063624087/k1zh9hpm01mlvp7/thumbs_hdr_2026_01_19_01_20_8juj0rcv58.57ZSPMax-2.jpg/uhdr-pjpeg-v1/1200x0_2026_01_19_01_20_8juj0rcv58.57ZSPMax-2.jpg",
+      "sha256": "678abc297715082b5cfde9aea07f095fd81df902e9e6f68f7db879fc02b34da9"
+    },
+    "9vtu6up9suhtvm8": {
+      "title": "Patterned Mushroom in Moss",
+      "url": "https://media-cdn.penukonda.me/pbc_1063624087/9vtu6up9suhtvm8/thumbs_hdr_2026_01_19_01_15_8p85kq8774.29ZSPMax.jpg/uhdr-pjpeg-v1/1200x0_2026_01_19_01_15_8p85kq8774.29ZSPMax.jpg",
+      "sha256": "f81e6c2542aae5e41b4f1163768dbaace15f3cf026a7d7de1b0e7f01a58cf32d"
+    },
+    "3dfqe170iml7rtb": {
+      "title": "Tiny Insect on Pink Flower",
+      "url": "https://media-cdn.penukonda.me/pbc_1063624087/3dfqe170iml7rtb/thumbs_hdr_2026_01_19_22_31_52_b_r8_s4_kzb9oerq4a.jpg/uhdr-pjpeg-v1/1200x0_2026_01_19_22_31_52_b_r8_s4_kzb9oerq4a.jpg",
+      "sha256": "9cdef3e6c8a631730833fba0b5c58a587ac86a627c58200464673fa12796f3e9"
+    },
+    "cx30n2q919ixpao": {
+      "title": "Hairy Insect on Twig",
+      "url": "https://media-cdn.penukonda.me/pbc_1063624087/cx30n2q919ixpao/thumbs_hdr_2026_01_19_21_08_04_b_r8_s4_cu006bs2kp.jpg/uhdr-pjpeg-v1/1200x0_2026_01_19_21_08_04_b_r8_s4_cu006bs2kp.jpg",
+      "sha256": "ab0820199f3b38123a7c0b32c5a5d3a6dee7ff6d4bba034ff47e3befab5d050d"
+    }
+  }
+}

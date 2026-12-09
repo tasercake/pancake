@@ -22,7 +22,7 @@ BokehForge's first-party code is licensed under the [GNU GPL, version 3 or later
 Keep the matching source and dependency notices with any wheel you distribute.
 Inspection models and CUDA runtimes are obtained from their upstream publishers.
 
-The bundled mushroom cap masks adapt the texture atlases of
+The mushroom cap masks are downloaded on demand and adapt the texture atlases of
 [Mushroom - Boletus Edulis by DxDen1004](https://sketchfab.com/3d-models/mushroom-boletus-edulis-158cfa9cb5064e2886ebc6270c5c1528)
 and [Mushroom by Evan](https://sketchfab.com/3d-models/mushroom-ade09b61de8b4a7d9e850b710d3eb151).
 The masks are distributed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
@@ -39,7 +39,7 @@ The downloader, Python library, benchmark, and Stackroom share one per-user data
 
 ## Generate with Bokehforge Synth
 
-Bokehforge Synth uses Blender and Cycles to render one scene per seed. Each stack includes an all-in-focus reference, a depth map, and a generation receipt. With Blender installed, try a small sweep and open the result in Stackroom.
+Bokehforge Synth uses Blender and Cycles to render one scene per seed. Each stack includes an all-in-focus reference, a depth map, and a generation receipt. Install Blender 5.3 or later for the full asset catalog, then try a small sweep and open it in Stackroom.
 
 ```sh
 uv run --frozen bokehforge synth generate --seed 42 --width 480 --max-frames 5

@@ -90,7 +90,15 @@ def _reserve_seeds(root, count):
     return first
 
 
-def generate_dataset(root, *, seed, count, width, height, samples, max_frames, blender, threads, device, asset_cache):
+def capture_height(width, pack):
+    """Default to the photographic subject's framing when present."""
+    capture = pack.get("ingredients", {}).get("photographic-scene")
+    frame = pack["assets"][capture]["framing_px"] if capture else (16, 9)
+    return max(16, round(width * frame[1] / frame[0]))
+
+
+def generate_dataset(root, *, seed, count, width, height, samples, max_frames, blender, threads, device, asset_cache,
+                     macro_source="auto"):
     source = next(item for item in read_config(DEFAULT_CONFIG)["datasets"] if item["id"] == DATASET_SYNTH)
     raw = safe_path(root / "raw", DATASET_SYNTH)
     asset_cache = asset_cache.resolve()
@@ -105,10 +113,14 @@ def generate_dataset(root, *, seed, count, width, height, samples, max_frames, b
         for scene_seed in range(first, first + count):
             scenario = seed_type(scene_seed)
             family = f"v{REVISION}/{scenario}/{scene_seed}"
-            pack = load_packs().select(scenario, scene_seed, width) if scenario in SCENE_ROLES else {}
+            if scenario in SCENE_ROLES or macro_source not in {"auto", "authored"}:
+                pack = load_packs().select(scenario, scene_seed, width, macro_source=macro_source)
+            else:
+                pack = {}
+            render_height = capture_height(width, pack) if height is None else height
             version = f"/p{pack['identity'][:24]}" if pack else f"/c{PHOTO_CAPTURE_REVISION}"
             cap = "" if max_frames is None else f"-n{max_frames}"
-            scene_id = f"{family}{version}/w{width}h{height}-s{samples}{cap}-{device}"
+            scene_id = f"{family}{version}/w{width}h{render_height}-s{samples}{cap}-{device}"
             if scene_id in previous.get("scenes", {}):
                 print(f"Focus stack {scene_id} already exists", file=out, flush=True)
                 continue
@@ -125,7 +137,7 @@ def generate_dataset(root, *, seed, count, width, height, samples, max_frames, b
                 plans = {scene_id: {**spec, "asset_pack": pack}} if pack else scenes
                 with exclusive(asset_cache, "assets.lock"):
                     styles, assets = prepare_assets(asset_cache, plans, width, out)
-                payload = {"width": width, "height": height, "samples": samples, "max_frames": max_frames,
+                payload = {"width": width, "height": render_height, "samples": samples, "max_frames": max_frames,
                            "device": device, "assets": assets, "scenes": scenes, "styles": styles}
                 if pack:
                     payload.update(asset_pack=pack, asset_cache_root=str(asset_cache))
@@ -155,24 +167,26 @@ def main(argv=None):
     parser.add_argument("--seed", type=int, help="First scene seed (default: allocate fresh seeds)")
     parser.add_argument("--count", type=int, default=1, help="Render this many consecutive seeds (default: %(default)s)")
     parser.add_argument("--width", type=int, default=3840, help="Image width in pixels (default: %(default)s)")
-    parser.add_argument("--height", type=int, help="Image height in pixels (default: 16:9, or 2160 at 4K)")
+    parser.add_argument("--height", type=int, help="Image height (default: capture aspect or 16:9)")
     parser.add_argument("--samples", type=int, default=40, help="Cycles samples per pixel (default: %(default)s)")
     parser.add_argument("--max-frames", type=int, help="Sample a sparse sweep if a complete sweep needs more frames")
     parser.add_argument("--device", choices=("auto", "gpu", "cpu"), default="auto", help="Cycles compute device")
     parser.add_argument("--asset-cache", type=Path, help="Scene asset cache (default: inside the dataset directory)")
+    parser.add_argument("--macro-source", default="auto",
+                        help="Macro asset source: auto, authored, or a specific capture ID")
     parser.add_argument("--threads", type=int, help="Blender render threads (default: Blender's automatic setting)")
     parser.add_argument("--blender", default="blender", help="Blender executable (default: %(default)s)")
     args = parser.parse_args(argv)
     if min(args.count, args.samples) < 1 or (args.threads is not None and args.threads < 1):
         parser.error("--count, --samples, and --threads must be positive")
-    height = args.height if args.height is not None else round(args.width * 9 / 16)
-    if min(args.width, height) < 16:
+    if args.width < 16 or (args.height is not None and args.height < 16):
         parser.error("image dimensions must be at least 16")
     if args.max_frames is not None and args.max_frames < MIN_SWEEP_FRAMES:
         parser.error(f"--max-frames must be at least {MIN_SWEEP_FRAMES}")
     root = args.root.expanduser().resolve() if args.root is not None else data_root()
     asset_cache = args.asset_cache.expanduser().resolve() if args.asset_cache else root / METADATA / "photo-assets"
     return generate_dataset(root, seed=args.seed, count=args.count,
-                            width=args.width, height=height, samples=args.samples, max_frames=args.max_frames,
+                            width=args.width, height=args.height, samples=args.samples, max_frames=args.max_frames,
                             blender=args.blender,
-                            threads=args.threads, device=args.device, asset_cache=asset_cache)
+                            threads=args.threads, device=args.device, asset_cache=asset_cache,
+                            macro_source=args.macro_source)

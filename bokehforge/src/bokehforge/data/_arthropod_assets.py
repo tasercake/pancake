@@ -5,6 +5,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
+from _arthropod_detail import WING_ATTRIBUTE, cuticle_relief, salticid_eyes, salticid_legs, wing_membrane
 from _photo_scene import lit_scan_shader
 
 
@@ -106,7 +107,7 @@ def _eye_finish(graph, shader, eye):
     graph.links.new(finish.outputs["Result"], roughness)
 
 
-def _light_scans(objects, eye):
+def _light_scans(objects, eye, wings):
     materials = {slot.material for obj in objects for slot in obj.material_slots if slot.material}
     for material in materials:
         graph = material.node_tree
@@ -115,8 +116,98 @@ def _light_scans(objects, eye):
         shader = next((node for node in graph.nodes if node.type == "BSDF_PRINCIPLED"), None)
         if shader is None:
             shader = lit_scan_shader(graph)
-        if eye and shader is not None:
+        if shader is None:
+            continue
+        if eye:
             _eye_finish(graph, shader, eye)
+        cuticle_relief(graph, shader)
+        if wings:
+            wing_membrane(graph, shader, wings["tint"])
+
+
+def _wing_weights(points, wings):
+    """Classify scanned membranes in the source frame before relighting."""
+    weights = np.zeros(len(points), dtype=np.float32)
+    for region in wings['regions']:
+        lower, upper = np.asarray(region['bounds'])
+        distance = np.minimum(points - lower, upper - points).min(axis=1)
+        if 'outline_xy' in region:
+            outline = np.asarray(region['outline_xy'])
+            edges = np.roll(outline, -1, axis=0) - outline
+            xy = points[:, :2]
+            signed_area = np.sum(outline[:, 0] * edges[:, 1] - outline[:, 1] * edges[:, 0])
+            cross = edges[:, 0] * (xy[:, None, 1] - outline[:, 1])
+            cross -= edges[:, 1] * (xy[:, None, 0] - outline[:, 0])
+            inward = np.sign(signed_area) * cross / np.linalg.norm(edges, axis=1)
+            distance = np.minimum(distance, inward.min(axis=1))
+        weights = np.maximum(weights, np.clip(distance / wings['feather'], 0, 1))
+    return weights.astype(np.float32)
+
+
+def _mark_wings(meshes, matrices, wings):
+    for mesh, matrix in zip(meshes, matrices, strict=True):
+        raw = _world_points(mesh, matrix, None)
+        attr = mesh.data.attributes.new(WING_ATTRIBUTE, 'FLOAT', 'POINT')
+        attr.data.foreach_set('value', _wing_weights(raw, wings))
+
+
+def _prune_folded_legs(obj, matrix):
+    # Preserve the measured body and long chelicerae. The curled leg
+    # silhouettes of this prepared specimen are replaced by a supported stance.
+    topology = bmesh.new()
+    try:
+        topology.from_mesh(obj.data)
+        remove = []
+        for vertex in topology.verts:
+            x, y, z = matrix @ vertex.co
+            width = .61 + .14 * (z - 1.0)
+            if z < .66 or abs(y + .12) > width:
+                remove.append(vertex)
+        bmesh.ops.delete(topology, geom=remove, context='VERTS')
+        boundary = [edge for edge in topology.edges if edge.is_boundary]
+        bmesh.ops.holes_fill(topology, edges=boundary, sides=18)
+        topology.to_mesh(obj.data)
+    finally:
+        topology.free()
+
+
+def _plant_feet(meshes, matrices, raw, mounted, contacts, basis, floor):
+    """Seat the annotated tarsal tips and taper corrections along each leg."""
+    radius = contacts['radius']
+    displacement = np.zeros(len(raw))
+    for xy in contacts['points_xy']:
+        delta = raw[:, :2] - xy
+        distance = np.linalg.norm(delta, axis=1)
+        tip = distance < radius
+        if not tip.any():
+            continue
+        height = np.quantile(mounted[tip, 2], .10) - floor
+        weight = np.clip((3*radius - distance) / (2*radius), 0, 1)**2
+        displacement = np.maximum(displacement, max(0, height)*weight)
+    offset = 0
+    for mesh, matrix in zip(meshes, matrices, strict=True):
+        vertices = mesh.data.vertices
+        count = len(vertices)
+        coords = np.empty(count*3, dtype=np.float32)
+        vertices.foreach_get('co', coords)
+        local_up = np.asarray(matrix.inverted().to_3x3() @ Vector(basis[2]))
+        coords.reshape(-1, 3)[:] -= displacement[offset:offset+count, None] * local_up
+        vertices.foreach_set('co', coords)
+        mesh.data.update()
+        offset += count
+
+
+def projected_bounds(objects, axes):
+    """Fit the scan silhouette rather than the corners of its enclosing boxes."""
+    basis = np.asarray(axes, dtype=np.float32).T
+    lower = np.full(3, np.inf)
+    upper = np.full(3, -np.inf)
+    for obj in objects:
+        vertices = _world_points(obj, obj.matrix_world, None)
+        projected = vertices @ basis
+        lower = np.minimum(lower, projected.min(axis=0))
+        upper = np.maximum(upper, projected.max(axis=0))
+    return lower, upper
 
 
 def import_insect(scene, record):
@@ -164,21 +255,34 @@ def import_insect(scene, record):
         transform = Matrix(basis.tolist()).to_4x4()
         transform.translation = -Vector(origin)
         transform = Matrix.Scale(scale, 4) @ transform
+        if contacts := mount.get('foot_contacts'):
+            _plant_feet(meshes, matrices, points, mounted, contacts, basis, lower[2])
+        rebuilding = mount.get('rebuild_legs') == 'salticid'
         for mesh, matrix in zip(meshes, matrices, strict=True):
+            if rebuilding:
+                _prune_folded_legs(mesh, matrix)
             mesh.parent = None
             mesh.matrix_world = transform @ matrix
         for obj in imported - set(meshes):
             bpy.data.objects.remove(obj, do_unlink=True)
         eye = mount.get("eye_finish")
         if eye:
-            _tag_eyes(meshes, (mounted - origin) * scale, eye["bounds_m"])
-        _light_scans(meshes, eye)
+            _tag_eyes(meshes, (mounted - origin) * scale, eye['bounds_m'])
+        wings = mount.get('wing_membranes')
+        if wings:
+            _mark_wings(meshes, matrices, wings)
+        _light_scans(meshes, eye, wings)
+        if rebuilding:
+            meshes.append(salticid_legs(scene, transform))
+        bpy.context.view_layer.update()
+        corners = np.asarray([obj.matrix_world @ Vector(corner) for obj in meshes for corner in obj.bound_box])
+        lower, upper = corners.min(axis=0), corners.max(axis=0)
+        center = (lower + upper) / 2
+        lenses = salticid_eyes(scene, transform) if rebuilding else []
+        focus = transform @ Vector(mount['focus_point']) if 'focus_point' in mount else Vector(center)
     except Exception:
         for obj in set(bpy.data.objects) - before:
             bpy.data.objects.remove(obj, do_unlink=True)
         raise
 
-    # Keep the focus aim inside the body region when legs reach far past it.
-    center = np.clip(mounted.mean(axis=0), lower + .32 * span, lower + .68 * span)
-    return (tuple(meshes), Vector((lower - origin) * scale), Vector((upper - origin) * scale),
-            Vector((center - origin) * scale))
+    return meshes, Vector(lower), Vector(upper), focus, lenses, transform

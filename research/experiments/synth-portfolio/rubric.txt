@@ -1,0 +1,16 @@
+Score the visible realism of the pictured close-up at the given framing. Inspect the subject outline, its smallest resolved details, its relationship to the environment, and its lighting. Apply the same rubric to every image. Score what is visible rather than inferring missing detail from the identity of the subject. A purposeful tight study of a particular feature is allowed. Use these anchors for each dimension.
+
+0 = broken, unreadable, or physically incoherent
+1 = obvious synthetic cues or severe visual defects
+2 = plausible subject with prominent visual departures
+3 = photographic at normal size with visible departures on close inspection
+4 = convincing photographic detail even on close inspection
+
+Rate four dimensions in this order.
+Anatomy: believable shape, proportions, joints, pose, and fine silhouette.
+Surface: irregular microstructure, fine edges, material response and translucency where appropriate.
+Framing: a clear choice of feature, credible support/contact where seen, and legible crop.
+Lighting: coherent shadows and highlights, texture in bright and dark regions, and believable tonal transitions.
+Readable: 1 if the principal detail or subject is identifiable in the frame, otherwise 0.
+
+Return only one object using these five integer keys: {"anatomy":0,"surface":0,"framing":0,"lighting":0,"readable":0}. Replace the zeros with your scores.

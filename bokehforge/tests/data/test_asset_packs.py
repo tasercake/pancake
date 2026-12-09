@@ -1,4 +1,5 @@
 from hashlib import sha256
+from io import StringIO
 import json
 from pathlib import Path
 
@@ -7,6 +8,17 @@ from requests import Response
 
 from bokehforge.data import _asset_packs, _asset_refinement, _photo_assets, download, generate
 from bokehforge.data._synth_models import seed_type
+
+
+def test_shipped_disc3d_uses_pinned_original_scan_bundles():
+    archive = _asset_packs.load_packs()
+    scans = [asset for asset in archive.records.values() if asset['id'].startswith('disc3d-')]
+    assert scans
+    for asset in scans:
+        assert asset['format'] == 'obj'
+        assert set(asset['files']) == {'asset', 'material', 'color'}
+        assert all('sha256' in entry for entry in asset['files'].values())
+        assert Path(asset['files']['asset']['path']).stem == Path(asset['files']['material']['path']).stem
 
 
 CONTENT = b"locked texture or geometry"
@@ -103,6 +115,22 @@ def test_support_draws_have_disjoint_modes_and_stable_mounted_subjects(tmp_path)
     assert legacy.select("insects", 10) == {}
 
 
+def test_render_substitute_preserves_the_catalog_draw(tmp_path):
+    incomplete = _asset("incomplete", "mesh", "mounted-insect")
+    complete = _asset("complete", "mesh", "mounted-insect")
+    original = _pack(tmp_path / "original", [incomplete, complete])
+    refined = _pack(tmp_path / "refined", [{**incomplete, "render_substitute": "complete"}, complete])
+    for seed in range(20):
+        source = original.select("insects", seed)["ingredients"]["mounted-insect"]
+        selection = refined.select("insects", seed)
+        assert selection["ingredients"]["mounted-insect"] == "complete"
+        if source == "incomplete":
+            assert selection["substitutions"]["mounted-insect"] == {"source": "incomplete", "rendered": "complete"}
+            assert "incomplete" not in selection["assets"]
+        else:
+            assert "substitutions" not in selection
+
+
 def test_hdris_follow_the_habitat_and_close_surfaces_keep_native_detail(tmp_path):
     insect = _asset("insect", "mesh", "mounted-insect")
     board = _asset("board", "surface", "studio-surface")
@@ -127,18 +155,47 @@ def test_hdris_follow_the_habitat_and_close_surfaces_keep_native_detail(tmp_path
     assert low["identity"] != high["identity"]
 
 
+def test_photographic_feather_prepares_only_its_pinned_capture(monkeypatch, tmp_path):
+    packs = _asset_packs.load_packs()
+    source = "commons-dove-feather"
+    scenario, seed = "feathers", 271879
+    selection = packs.select(scenario, seed, 3840, macro_source=source)
+    preview = packs.select(scenario, seed, 1200, macro_source=source)
+    assert selection["identity"] != preview["identity"]
+    assert selection["assets"][source]["preparation"]["texture_edge"] == 3840
+
+    def unexpected_catalog(_):
+        pytest.fail("Photographic feathers should prepare without legacy catalogs")
+
+    def prepare(_cache, records, _client):
+        assert records == selection["assets"]
+        return records
+
+    monkeypatch.setattr(_photo_assets, "_catalogs", unexpected_catalog)
+    monkeypatch.setattr(_photo_assets, "prepare_pack_assets", prepare)
+    scenes = {"study-feather": {"scenario": scenario, "seed": seed, "asset_pack": selection}}
+    styles, assets = _photo_assets.prepare_assets(tmp_path, scenes, 3840, StringIO())
+    assert styles["study-feather"]["ingredients"] == {"photographic-scene": source}
+    assert set(assets) == {source}
+
+
 def test_shipped_pack_ingredients_are_reachable_by_seed():
     packs = _asset_packs.load_packs()
     assert len(packs.records) > 300
-    reached = {role: set() for role in packs.roles}
-    for seed in range(40_000):
+    remaining = {(role, asset) for role, assets in packs.roles.items() for asset in assets}
+    for seed in range(160_000):
         scenario = seed_type(seed)
-        if scenario in _asset_packs.SCENE_ROLES:
-            selected = packs.select(scenario, seed, 320)
-            for role, name in selected.get("ingredients", {}).items():
-                reached[role].add(name)
-    missing = {role: sorted(set(names) - reached[role]) for role, names in packs.roles.items() if set(names) - reached[role]}
-    assert not missing
+        if scenario not in _asset_packs.SCENE_ROLES:
+            continue
+        selection = packs.select(scenario, seed, 320, macro_source="auto")
+        for role, name in selection.get("ingredients", {}).items():
+            if role == "photographic-scene":
+                role, = packs.records[name]["roles"]
+            remaining.discard((role, name))
+        if not remaining:
+            break
+    assert not remaining
+
 
 
 @pytest.mark.parametrize("invalid", ["duplicate", "unsafe", "unpinned"])

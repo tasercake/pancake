@@ -182,18 +182,20 @@ def _usable_model(name, path):
 
 def _fetch_asset(cache, kind, name, quality):
     specimen = SPECIMENS.get(name)
+    details = specimen.get("detail_files", {}) if specimen else {}
     directory = cache / kind / name / (quality if kind != "light" and specimen is None else "original")
     directories = [directory]
     if kind == "light" or (kind == "model" and specimen is None and quality == "2k"):
         directories.append(directory.parent)
     for candidate in directories:
         cached = _index(candidate)
-        if cached and (kind != "model" or _usable_model(name, cached["asset"])):
+        if cached and details.keys() <= cached.keys() and (kind != "model" or _usable_model(name, cached["asset"])):
             return cached
     with _client() as client:
         if specimen:
             filename = Path(specimen["url"]).name
-            paths, files = {"asset": filename}, {filename: specimen}
+            paths = {"asset": filename, **{role: pin["path"] for role, pin in details.items()}}
+            files = {filename: specimen, **{pin["path"]: pin for pin in details.values()}}
         else:
             response = client.get(f"{POLY_HAVEN}/files/{name}", timeout=(15, 45))
             response.raise_for_status()
@@ -227,21 +229,35 @@ def restore_pack_assets(cache, records, expected):
 
 
 def prepare_assets(cache, scenes, width, out):
-    photo_specs = {scene: spec for scene, spec in scenes.items() if spec["scenario"] not in NATURE_TYPES}
+    photo_specs = {
+        scene: spec for scene, spec in scenes.items()
+        if (spec["scenario"] not in NATURE_TYPES
+            or (spec.get("asset_pack") or {}).get("assembler") == "catalog")
+        and "photographic-scene" not in (spec.get("asset_pack") or {}).get("ingredients", {})
+    }
     catalogs = _catalogs(cache) if photo_specs else {}
     styles = {scene: _select(spec, catalogs) for scene, spec in photo_specs.items()}
     measured, packed = {}, {}
     for scene, spec in scenes.items():
-        if spec["scenario"] in NATURE_TYPES:
+        selection = spec.get("asset_pack")
+        if scene in photo_specs and selection:
+            style = styles[scene]
+            style["ingredients"] = selection["ingredients"]
+            if selection.get("assembler") == "catalog":
+                style["assembler"] = "catalog"
+            if feather := selection["ingredients"].get("feather-mesh"):
+                style["subject"] = feather
+            packed.update(selection["assets"])
+        if scene not in photo_specs:
             names = specimen_names(spec["scenario"], spec["seed"])
             styles[scene] = {"specimens": names}
-            selection = spec.get("asset_pack")
             if selection is None:
                 selection = load_packs().select(spec["scenario"], spec["seed"], width)
             if selection:
                 ingredients = selection["ingredients"]
                 if (spec["scenario"] == "insects" and "mounted-insect" in ingredients
-                        or spec["scenario"] == "fungi" and {"macro-bark-support", "woodland-bark"} & ingredients.keys()):
+                        or spec["scenario"] == "fungi" and {"macro-bark-support", "woodland-bark"} & ingredients.keys()
+                        or "captured-fly" in ingredients or "photographic-scene" in ingredients):
                     names = ()
                 styles[scene] = {"specimens": names, "ingredients": ingredients}
                 packed.update(selection["assets"])
@@ -252,7 +268,8 @@ def prepare_assets(cache, scenes, width, out):
         style = styles[scene]
         models = [style["subject"], *(name for field in MODEL_FIELDS for name in style[field])]
         materials = {style[key] for key in ("surface", "foreground", "wall", "fabric")} - {None}
-        work.update(("model", name) for name in models if not name.startswith(AUTHORED_MODEL_PREFIX))
+        work.update(("model", name) for name in models
+                    if name not in packed and not name.startswith(AUTHORED_MODEL_PREFIX))
         work.update(("surface", name) for name in materials)
         work.add(("light", style["light"]))
         if spec["scenario"] in PHOTO_MACRO_TYPES:

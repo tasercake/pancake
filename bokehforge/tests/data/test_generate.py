@@ -122,14 +122,17 @@ def test_seed_ranges_append_and_skip_published_scenes(tmp_path, monkeypatch):
     monkeypatch.setattr(generate, "_render", render)
     monkeypatch.setattr(generate.shutil, "which", lambda executable: executable)
     monkeypatch.setattr(generate, "prepare_assets", prepare)
-    args = ["--root", str(tmp_path), "--width", "96"]
+    args = ["--root", str(tmp_path), "--width", "96", "--height", "54"]
     assert generate.main([*args, "--seed", "400", "--count", "13"]) == 0
     assert generate.main([*args, "--seed", "409", "--count", "6"]) == 0
     assert batches == [{seed} for seed in range(400, 415)]
     assert generate.main([*args, "--seed", "400", "--count", "15"]) == 0
     assert len(batches) == 15
     assert resolutions == [(96, 54, None)] * 15
-    assert generate.main(["--root", str(tmp_path), "--seed", "400"]) == 0
+    natural = ["--root", str(tmp_path), "--seed", "400", "--macro-source", "commons-dance-fly"]
+    assert generate.main(natural) == 0
+    assert resolutions[-1] == (3840, 3094, None)
+    assert generate.main(["--root", str(tmp_path), "--seed", "400", "--macro-source", "authored"]) == 0
     assert resolutions[-1] == (3840, 2160, None)
 
     interrupted_seed = 416

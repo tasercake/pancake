@@ -10,11 +10,12 @@ import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
+from _captured_assets import mount_splats, splat_depth_range
 from _macro_camera import configure_camera, feature_target, framed_depths
 from _macro_models import finish, mesh, strands
 from _nature_geometry import (
     bracket_pores, compound_lens, corolla, ellipsoid, gilled_cap, grid, instance, leaf_patch, link,
-    organic, scanned_surface, shell, stl_mesh,
+    organic, scanned_petals, scanned_surface, shell, stl_mesh,
 )
 from _photo_scene import area, configure_environment, surface
 from _synth_models import extreme_subject
@@ -33,6 +34,9 @@ class Subject:
     key_lift: float = .61
     focus_min_z: float | None = None
     resolve_feature: bool = False
+    feature: tuple | None = None
+    key_gain: float = 1
+    reflecting_normal: tuple | None = None
 
 
 def plane(scene, name, z, extent, material, tile=None):
@@ -246,10 +250,10 @@ def bounds(objects):
 def leaf_perch(scene, lower, upper, rng):
     """Grow a shallow leaf around the specimen's observed contact plane."""
     span = upper - lower
-    half_length = max(2*span.x, 1.4*span.y)
-    half_width = max(.9*span.x, 1.7*span.y)
-    leaf = organic("Leaf cuticle and chlorophyll", ((.013, .072, .008), (.046, .24, .023)), .38, .0012,
-                   relief_m=7e-6, scattering_m=.00028, transmission=.14)
+    half_length = max(1.12*span.x, .90*span.y)
+    half_width = max(.61*span.x, .83*span.y)
+    leaf = organic("Leaf cuticle and chlorophyll", ((.017, .052, .008), (.091, .19, .031)), .46, .00048,
+                   relief_m=10e-6, scattering_m=.00028, transmission=.14)
     vein = organic("Leaf vascular ridges", ((.032, .084, .013), (.106, .265, .029)), .49, .00062,
                    relief_m=3e-6, scattering_m=.00019)
     ripple = rng.uniform(.016, .037)
@@ -257,17 +261,18 @@ def leaf_perch(scene, lower, upper, rng):
 
     def point(s, t):
         local_x = 2*s - 1
-        envelope = max(.06, sin(tau*.5*s)**.56)
-        x, y = half_length*local_x, half_width*t*envelope
+        envelope = max(.06, sin(tau*.5*s)**.60)
+        scallop = 1 + .036*sin(72*s + phase) + .018*sin(131*s)
+        x, y = half_length*local_x, half_width*t*envelope*(1 + (scallop - 1)*abs(t)**3)
         # The central surface supports the tarsi. Roll the margins away
         # from the specimen to show a continuous, thin blade in profile.
         margin = max(0, abs(y) - .58*span.y)
         tip = max(0, abs(x) - .57*span.x)
-        z = lower.z - .000075 - .18*margin**2/half_width - .23*tip**2/half_length
+        z = lower.z + .000014 - .19*margin**2/half_width - .26*tip**2/half_length
         z += ripple*margin*sin(13*s + phase)
         return Vector((x, y, z))
 
-    link(scene, shell(grid("Living leaf perch", point, 67, 29, leaf), .00015))
+    link(scene, shell(grid("Living leaf perch", point, 112, 41, leaf), .00012))
     midrib = [point(i/27, 0) for i in range(28)]
     paths = [(midrib, [max(.000012, .00017*sin(.5*tau*i/29 + .1)) for i in range(28)])]
     for i in range(1, 13):
@@ -275,8 +280,13 @@ def leaf_perch(scene, lower, upper, rng):
         for side in (-1, 1):
             reach = min(rng.uniform(.085, .139), .989 - start)
             portions = [point(start + reach*j/7, side*.92*j/7) for j in range(8)]
-            paths.append((portions, [.000062*(1 - .81*j/7) for j in range(8)]))
-    link(scene, strands("Attached leaf veins", paths, vein, sides=7, capped=True))
+            paths.append((portions, [.000049*(1 - .86*j/7) for j in range(8)]))
+            for j in (2, 4, 6):
+                at = start + reach*j/7
+                lateral = .92*j/7
+                branch = [point(at + .022*k/5, side*(lateral + .14*k/5)) for k in range(6)]
+                paths.append((branch, [.000017*(1 - .85*k/5) for k in range(6)]))
+    link(scene, strands("Attached primary and secondary leaf veins", paths, vein, sides=7, capped=True))
 
 
 def wood_perch(scene, lower, upper, record, rng):
@@ -307,42 +317,69 @@ def wood_perch(scene, lower, upper, record, rng):
     wall.thickness, wall.offset = .105*span, -1
 
 
-def packed_insect(scene, record, rng, board, bark):
-    from _arthropod_assets import import_insect
+def packed_insect(scene, record, rng, board, bark, petals=None):
+    from _arthropod_assets import _wing_weights, import_insect, projected_bounds
+    from _arthropod_detail import setae
 
-    objects, lower, upper, aim = import_insect(scene, record)
+    objects, lower, upper, feature, lenses, transform = import_insect(scene, record)
     span = upper - lower
     long_side = max(span.x, span.y)
-    label = record.get("title", record.get("name", record["id"]))
+    label = record.get('title', record.get('name', record['id']))
+    mount = record.get('mount', {})
     if bark is not None:
         wood_perch(scene, lower, upper, bark, rng)
-        habitat, support = "woodland", "weathered wood"
+        habitat, support = 'woodland', 'weathered wood'
     elif board is not None:
-        stage(scene, "Solid specimen stage", lower.z + .000004, max(.08, 3*long_side), board)
-        habitat, support = "studio", "a specimen stage"
+        stage(scene, 'Solid specimen stage', lower.z + .000004, max(.08, 3*long_side), board)
+        habitat, support = 'studio', 'a specimen stage'
+    elif mount.get('perch') == 'flower':
+        petal_material = (scanned_petals(petals) if petals else
+                          organic('Wildflower petal cuticle', ((.096,.028,.106),(.42,.19,.36)), .54, .0015,
+                                  relief_m=.000007, scattering_m=.00016, transmission=.155))
+        pollen = organic('Dry pollen', ((.29,.13,.021),(.67,.43,.118)), .62, .00015, relief_m=.000007)
+        center = organic('Flower receptacle', ((.054,.041,.018),(.27,.17,.054)), .62, .00054,
+                         relief_m=.000013)
+        radius = max(.009, .64*long_side)
+        corolla(scene, (0, 0, lower.z-.12*radius), radius, Random(rng.getrandbits(64)),
+                petal_material, pollen, center, petal_charts=petals["petal_uv_charts"] if petals else ())
+        habitat, support = 'meadow', 'a wildflower'
     else:
         leaf_perch(scene, lower, upper, rng)
-        habitat, support = "meadow", "a veined leaf"
-    lens_sensor = 23.5
-    mount = record.get("mount", {})
+        habitat, support = 'meadow', 'a veined leaf'
+
     side = rng.choice((-1, 1))
-    if eye := mount.get("eye_finish"):
-        left, right = map(Vector, eye["bounds_m"])
-        aim = left.lerp(right, .50)
-        aim.y = (left.y if side < 0 else right.y)
-    elif "forward_axis" in mount:
-        # Known head direction in the mounted mesh. The center of mass is a
-        # better landmark for unannotated scans with outstretched antennae.
-        aim.x += rng.uniform(.10, .18) * span.x
-        aim.z += .09 * span.z
-    else:
-        aim.x += rng.uniform(-.11, .11) * span.x
-        aim.z += .13 * span.z
-    direction = (.73, side, rng.uniform(.33, .66))
-    feature_m = rng.uniform(2.32, 2.83) if eye else rng.uniform(1.35, 2.1)
-    m = min(3.5, max(feature_m, .98*lens_sensor/(1000*max(long_side, span.z))))
-    return Subject(f"{label} on {support}", objects, tuple(aim), direction, m, lens_sensor, habitat,
-                   resolve_feature=True)
+    direction = Vector(mount.get('view_direction', (.82, side*.72, .57))).normalized()
+    rotation = (-direction).to_track_quat('-Z', 'Y')
+    right = rotation @ Vector((1, 0, 0))
+    up = rotation @ Vector((0, 1, 0))
+    aspect = scene.render.resolution_x / scene.render.resolution_y
+    projected_lo, projected_hi = projected_bounds(objects, (right, up, direction))
+    middle = (projected_lo + projected_hi) / 2
+    if 'focus_point' in mount:
+        # Keep a protective margin around the projected limbs even when the
+        # camera is composed toward an off-center head.
+        projected_feature = np.array([feature.dot(axis) for axis in (right, up)])
+        middle[:2] += .17*(projected_feature - middle[:2])
+    aim = right*float(middle[0]) + up*float(middle[1]) + direction*float(middle[2])
+    extents = np.maximum(middle - projected_lo, projected_hi - middle)
+    field_mm = float(2000 * max(extents[0], aspect*extents[1]) / .87)
+    sensor = 36 if field_mm > 21 else 23.5
+    magnification = min(rng.uniform(2.12, 2.38), max(1, sensor / field_mm))
+    detail = list(objects)
+    if profile := mount.get('setae'):
+        wings = mount.get('wing_membranes')
+        if wings:
+            inverse = np.asarray(transform.inverted())
+
+            def wing_weights(points):
+                return _wing_weights(points @ inverse[:3, :3].T + inverse[:3, 3], wings)
+        else:
+            wing_weights = None
+        detail.extend(setae(scene, objects, rng, profile, eyes=[(center, radius) for _, center, radius in lenses],
+                            wings=wing_weights))
+    detail.extend(obj for obj, _, _ in lenses)
+    return Subject(f'{label} on {support}', detail, tuple(aim), tuple(direction), magnification, sensor, habitat,
+                   key_lift=.47, feature=tuple(feature), key_gain=.68)
 
 
 def packed_flora(scene, record, rng, *, bark=None, ground=None):
@@ -355,12 +392,17 @@ def packed_flora(scene, record, rng, *, bark=None, ground=None):
     recipe = record.get("recipe") or {}
     fungus_form = recipe.get("form")
     shelf = record.get("attachment", recipe.get("attachment")) == "shelf"
+    full_specimen = record.get("full_specimen_view", False)
     if bark is None:
         habitat = "meadow"
         camera_view = (-.30, -.89, .67)
         view = record.get("view", recipe.get("view", camera_view))
         if view[2] >= 0:
             stage(scene, "Soil supporting the plant", lower.z + .00006, max(.022, .72*max(span.x, span.y)), ground)
+    elif full_specimen:
+        habitat = "woodland"
+        view = record.get("view", (-.38, -1, .48))
+        stage(scene, "Ground beneath the complete fruiting body", lower.z + .035*span.z, .8, ground or bark)
     else:
         habitat = "woodland"
         contact = wooded(scene, rng, bark)
@@ -391,7 +433,8 @@ def packed_flora(scene, record, rng, *, bark=None, ground=None):
     if shelf:
         aim.y = lower.y + .30 * span.y
     fertile = [obj for obj in objects if obj.name.startswith(("Pore mouths", "Oyster lamellae", "Lamellae"))]
-    underside = bark is not None and (fungus_form in {"shelf", "oyster"} or
+    context_view = full_specimen or record.get("context_view", False)
+    underside = not context_view and bark is not None and (fungus_form in {"shelf", "oyster"} or
                                       fungus_form == "gilled" and rng.random() < .55)
     if underside and fertile:
         # Frame the first outward tier from below. Aim into its fertile
@@ -407,11 +450,26 @@ def packed_flora(scene, record, rng, *, bark=None, ground=None):
     z_fraction = record.get("focus_z_fraction", recipe.get("focus_z_fraction", .54 if portrait else None))
     focus_min_z = lower.z + span.z*z_fraction if z_fraction is not None else None
     field = crop * max(span.x, span.y, .89*span.z)
-    sensor = 23.5
-    m = min(3.4, max(rng.uniform(2.18, 3.00) if underside else rng.uniform(1.18, 1.75),
-                     rng.uniform(.80, 1.06)*sensor/(1000*field)))
+    sensor = 36 if field > .026 else 23.5
+    native_fungus = bark is not None and record['kind'] == 'mesh'
+    if native_fungus and not shelf and not full_specimen:
+        aim.z = max(aim.z, lower.z + .77*span.z)
+    if record['id'] == 'poly-fern-02':
+        aim.z = lower.z + .79*span.z
+        view = (view[0], view[1], 1.22)
+    aperture_view = rng.uniform(1.68, 2.16) if underside else rng.uniform(1.03, 1.27)
+    m = min(3.05, max(aperture_view, rng.uniform(.68, .91)*sensor/(1000*field)))
+    if context_view:
+        # Keep the outer silhouette and its attachment in the composition.
+        # The exact all-in-focus target still uses the same optical view.
+        sensor = 36
+        m = min(1.62, sensor/(1000*field*1.27))
+        if not full_specimen:
+            m = max(1., m)
     return Subject(label, objects, tuple(aim), tuple(view), m, sensor, habitat,
-                   key_lift=-.21 if shelf else .61, focus_min_z=focus_min_z, resolve_feature=True)
+                   key_lift=-.21 if shelf else .61, focus_min_z=focus_min_z,
+                   resolve_feature=not context_view,
+                   key_gain=record.get('key_gain', .54 if bark is None else .83))
 
 
 FLY_MOUNTS_MM = {
@@ -425,11 +483,13 @@ FLY_MOUNTS_MM = {
 
 
 def fly_head(scene, assets, rng, support=None):
-    cuticle = organic("Fruit fly cuticle", ((.087,.039,.018),(.37,.19,.074)), .35, .00016,
-                      relief_m=.0000017, scattering_m=.000016, ior=1.54)
-    pigment = organic("Pigmented ommatidial interior", ((.10,.008,.001),(.38,.047,.004)), .28, .000083,
-                      scattering_m=.000010, ior=1.54)
-    cornea = finish("Clear corneal lenslets", (1,1,1), .09, transmission=1, ior=1.49)
+    from _arthropod_detail import setae as surface_setae
+
+    cuticle = organic("Fruit fly cuticle", ((.046,.021,.009),(.33,.18,.075)), .49, .000060,
+                      relief_m=.0000025, scattering_m=.000014, ior=1.54)
+    pigment = organic("Pigmented ommatidial interior", ((.046,.0028,.0007),(.29,.022,.003)), .38, .000046,
+                      scattering_m=.000009, ior=1.54)
+    cornea = finish("Clear corneal lenslets", (.96,.88,.79), .16, transmission=1, ior=1.49)
     hair = finish("Setal cuticle", (.091,.045,.022), .42, ior=1.54)
     objects = {}
     for kind, shift in FLY_MOUNTS_MM.items():
@@ -437,6 +497,12 @@ def fly_head(scene, assets, rng, support=None):
         obj = stl_mesh(scene, kind, assets.paths[kind], material)
         obj.location = Vector(shift) / 1000
         objects[kind] = obj
+    bpy.context.view_layer.update()
+    bristles = surface_setae(scene, [obj for name, obj in objects.items() if not name.endswith('eye')],
+                            Random(rng.getrandbits(64)),
+                            {'density_per_mm2': 14200, 'length_um': (7, 40),
+                             'colors': ((.073,.037,.015),(.31,.19,.086),(.52,.38,.20))},
+                            floor=-.0016)
     facet = compound_lens(cornea)
     lenslets, hairs = [], []
     for label, side in (("fly-left-eye", 1), ("fly-right-eye", -1)):
@@ -449,6 +515,8 @@ def fly_head(scene, assets, rng, support=None):
             for j in range(-20, 20):
                 x = .0000132 * (i + (j % 2) * .5)
                 z = .0000135 * j - .000022
+                x += rng.uniform(-.00000062, .00000062)
+                z += rng.uniform(-.00000075, .00000075)
                 if (x / .000193)**2 + ((z + .000022) / .000243)**2 > 1:
                     continue
                 location, normal, _, _ = bvh.ray_cast((x, side * .001, z), (0, -side, 0))
@@ -456,7 +524,9 @@ def fly_head(scene, assets, rng, support=None):
                     continue
                 position = location + eye.location
                 rotation = normal.to_track_quat("Z", "Y").to_euler()
-                lenslets.append(instance(scene, facet, position + normal * .0000012, (1,1,1), rotation))
+                size = rng.uniform(.94, 1.06)
+                lenslets.append(instance(scene, facet, position + normal * .0000006,
+                                         (size, size, rng.uniform(.68,.92)), rotation))
                 if rng.random() < .76:
                     tangent = normal.cross(Vector((0,0,1))).normalized()
                     root = position + tangent * .0000062 - normal * .0000007
@@ -466,16 +536,28 @@ def fly_head(scene, assets, rng, support=None):
     setae = link(scene, strands("Interommatidial setae", hairs, hair, sides=8, capped=True))
     stage(scene, "Specimen beneath the fruit fly", -.0017, .016, support)
     head = [obj for name, obj in objects.items() if name != "fly-thorax"]
-    return Subject("micro-CT fruit fly head and eye", head + lenslets + [setae], (.00033,-.00019,.000065),
-                   (.68,-1,.20), rng.uniform(4.15,4.95), 6.4, "studio")
+    return Subject("micro-CT fruit fly head and eye", head + lenslets + [setae] + bristles,
+                   (.00033,-.00019,.000065), (.68,-1,.20), rng.uniform(4.15,4.95), 6.4, "studio", key_gain=.68)
 
 
-def wing_subject(scene, rng, support=None):
+def wing_subject(scene, rng, support=None, cuticle=None):
     magnification = rng.uniform(5.1, 6.4)
-    objects, target = wing_scales(scene, .0046, .0037, rng)
+    objects, target, normal = wing_scales(scene, .0046, .0037, rng, cuticle)
     stage(scene, "Support beneath the mounted wing", -.0011, .04, support)
     return Subject("overlapping butterfly wing scales along a vein", objects, target,
-                   (rng.uniform(.23,.47), rng.uniform(-.47,-.24), 1), magnification, 13.2, "studio")
+                   (rng.uniform(.23,.47), rng.uniform(-.47,-.24), 1), magnification, 13.2, "studio",
+                   reflecting_normal=normal)
+
+
+def captured_fly(scene, record, rng, support):
+    obj, lower, upper = mount_splats(record, rng)
+    span = upper - lower
+    stage(scene, "Support beneath the reconstructed specimen", .00002, .15, support)
+    aim = (span.x*rng.uniform(.14, .22), span.y*rng.uniform(-.08, .04), .55*span.z)
+    view = (rng.uniform(.69, .94), -1, rng.uniform(.40, .62))
+    sensor = 23.5
+    field_mm = 1000*span.x*rng.uniform(.74, .90)
+    return Subject(record["title"], [obj], aim, view, sensor/field_mm, sensor, "studio", key_gain=.54)
 
 
 def backdrop(scene, kind, rng, floor_record=None, *, low_view=False):
@@ -524,7 +606,45 @@ def axial_extent(objects, origin, forward, focus_min_z=None):
     return near, far
 
 
+def wing_lighting(scene, camera, target, direction, distance, field, rng, assets, environment, normal):
+    """Light the lamina with a grazing key and a smaller strip reflection."""
+    right = camera.rotation_quaternion @ Vector((1, 0, 0))
+    up = camera.rotation_quaternion @ Vector((0, 1, 0))
+    light_distance = max(distance * .43, field * 1.8)
+    side = rng.choice((-1, 1))
+    key = .78*normal - .94*side*right + rng.uniform(.32, .47)*up
+    key_position = target + light_distance * key.normalized()
+    width = light_distance * rng.uniform(.44, .58)
+    power = light_distance**2 * rng.uniform(25, 29)
+    area(scene, "Raking macro diffuser", key_position, target, power, width, (1, .98, .94), rectangle=True)
+
+    # Place the narrow strip off the mean reflection direction. Only the
+    # scales that tilt into that lobe should catch its strongest reflection.
+    reflected = 2 * normal.dot(direction) * normal - direction
+    strip = reflected + side*rng.uniform(.19, .34)*right + rng.uniform(-.19, -.04)*up
+    strip_position = target + light_distance * strip.normalized()
+    strip_width = light_distance * rng.uniform(.18, .24)
+    strip_power = light_distance**2 * rng.uniform(2.1, 3.7)
+    area(scene, "Reflected strip", strip_position, target, strip_power, strip_width, (.96, .98, 1), rectangle=True)
+
+    image, visible, background, lighting = assets.environment(environment, macro=True)
+    ambient = lighting * rng.uniform(.13, .21)
+    angle = rng.uniform(-tau/2, tau/2)
+    configure_environment(scene, image, visible, angle, background * .67, ambient)
+    return {
+        "lighting_profile": "raking macro diffuser and reflected strip",
+        "key_position_m": list(key_position), "key_diffuser_width_m": width,
+        "key_radiant_power_w": power, "strip_position_m": list(strip_position),
+        "strip_width_m": strip_width, "strip_radiant_power_w": strip_power,
+        "ambient_strength": ambient, "background_hdri": environment, "lighting_yaw_rad": angle,
+    }
+
+
 def nature_lighting(scene, camera, subject, target, direction, distance, field, rng, assets, environment):
+    if subject.reflecting_normal is not None:
+        return wing_lighting(scene, camera, target, direction, distance, field, rng, assets,
+                             environment, Vector(subject.reflecting_normal))
+
     studio = subject.habitat == "studio"
     profile = rng.choice(("diffused frontal flash", "oblique canopy lighting", "reflected sidelighting"))
     right = camera.rotation_quaternion @ Vector((1, 0, 0))
@@ -538,6 +658,7 @@ def nature_lighting(scene, camera, subject, target, direction, distance, field, 
     }[profile]
     lift = subject.key_lift + rng.uniform(-.09, .12)
     key_position = target + light_distance * (direction + side*lateral*right + lift*up)
+    intensity *= subject.key_gain
     key_color = rng.choice(((1, .94, .86), (1, .99, .95), (.89, .94, 1)))
     area(scene, "Primary macro diffuser", key_position, target, light_distance**2 * intensity,
          light_distance * size, key_color, rectangle=True)
@@ -545,7 +666,10 @@ def nature_lighting(scene, camera, subject, target, direction, distance, field, 
     angle = rng.uniform(-tau/2, tau/2)
     fill = rng.uniform(.47, .67) if studio else rng.uniform(.40, .64)
     ambient = lighting * fill
-    configure_environment(scene, image, visible, angle, background * rng.uniform(.62, .89), ambient)
+    background_gain = rng.uniform(.62, .89)
+    if subject.feature is not None:
+        background_gain *= .62
+    configure_environment(scene, image, visible, angle, background * background_gain, ambient)
     rim = target + light_distance * (-.74*direction - .78*side*right + .42*up)
     rim_power = rng.uniform(.8, 3.4) if studio else rng.uniform(1.3, 5.7)
     area(scene, "Subtle reflected edge light", rim, target, light_distance**2 * rim_power,
@@ -580,25 +704,28 @@ def compose_nature(scene, assets, style, spec):
     elif scenario == "fungi":
         record = selected("fungus-form") or selected("fungus-hero")
         bark = bark or assets.paths["bark"]
-        subject = (packed_flora(scene, record, rng, bark=bark) if record else fungi(scene, rng, bark))
+        subject = (packed_flora(scene, record, rng, bark=bark, ground=ground) if record else fungi(scene, rng, bark))
     elif scenario == "insects":
         record = selected("mounted-insect")
         if record:
-            subject = packed_insect(scene, record, rng, board, bark)
+            subject = packed_insect(scene, record, rng, board, bark, selected("insect-flower-petals"))
         else:
             name, = style["specimens"]
             subject = mounted_insect(scene, assets.paths[name], name, rng, board)
+    elif extreme_subject(seed) == "fly-head":
+        record = selected("captured-fly")
+        subject = captured_fly(scene, record, rng, board) if record else fly_head(scene, assets, rng, board)
     else:
-        subject = (fly_head(scene, assets, rng, board) if extreme_subject(seed) == "fly-head"
-                   else wing_subject(scene, rng, board))
-    if subject.habitat in {"meadow", "woodland"}:
+        subject = wing_subject(scene, rng, board, selected("wing-cuticle"))
+    if subject.habitat in {"meadow", "woodland"} and subject.magnification >= 1:
         backdrop(scene, subject.habitat, Random(f"BokehForge background {seed}"), ground,
-                 low_view=subject.direction[2] < 0)
+                 low_view=subject.direction[2] < 0 or subject.feature is not None)
 
     capture_rng = Random(f"BokehForge camera and light {seed}")
     target = Vector(subject.aim)
     direction = Vector(subject.direction).normalized()
-    direction.rotate(Matrix.Rotation(capture_rng.uniform(-.16,.16), 3, "Z"))
+    jitter = .065 if subject.feature is not None else .16
+    direction.rotate(Matrix.Rotation(capture_rng.uniform(-jitter, jitter), 3, "Z"))
     bpy.context.view_layer.update()
     surfaces = [(obj, obj.matrix_world) for obj in subject.objects if obj.type == "MESH" and obj.data.polygons]
     if subject.resolve_feature:
@@ -621,16 +748,21 @@ def compose_nature(scene, assets, style, spec):
     if m >= 2:
         projection["travel_at_m"] = distance
         projection["rail_runout_slope"] = [capture_rng.uniform(-.0016, .0016) for _ in range(2)]
-    camera_data.shift_x = capture_rng.uniform(-.041, .041)
-    camera_data.shift_y = capture_rng.uniform(-.029, .032)
+    shift = .013 if subject.feature is not None else .041
+    camera_data.shift_x = capture_rng.uniform(-shift, shift)
+    camera_data.shift_y = capture_rng.uniform(-.029, .032) if subject.feature is None else capture_rng.uniform(-.009, .010)
     camera_data.clip_start = .002
     camera_data.clip_end = 12
     camera.location = target + direction * distance
     scene.camera = camera
     bpy.context.view_layer.update()
-    near, far = framed_depths(scene, camera, surfaces, minimum_z=subject.focus_min_z)
-    if near > far:
-        near, far = axial_extent(subject.objects, camera.location, -direction)
+    cloud = next((obj for obj in subject.objects if obj.type == "POINTCLOUD"), None)
+    if cloud is not None:
+        near, far = splat_depth_range(scene, camera, cloud)
+    else:
+        near, far = framed_depths(scene, camera, surfaces, minimum_z=subject.focus_min_z)
+        if near > far:
+            near, far = axial_extent(subject.objects, camera.location, -direction)
     depth_range = [max(camera_data.clip_start, near), far]
     lighting = nature_lighting(scene, camera, subject, target, direction, distance, field, capture_rng, assets,
                                ingredients[f"{subject.habitat}-hdri"])
@@ -645,6 +777,11 @@ def compose_nature(scene, assets, style, spec):
         "specimen_sources": [{key: assets.paths[name][key] for key in provenance if key in assets.paths[name]}
                              for name in records],
     }
+    if subject.feature is not None:
+        metadata["anatomical_target_m"] = list(subject.feature)
+    if cloud is not None:
+        metadata["subject_representation"] = "3D Gaussian splats"
+        metadata["gaussian_count"] = len(cloud.data.points)
     if subject.focus_min_z is not None:
         metadata["target_min_world_z_m"] = subject.focus_min_z
     return camera, metadata

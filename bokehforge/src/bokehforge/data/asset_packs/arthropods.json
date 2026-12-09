@@ -12,7 +12,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/1jzm-8356",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/1jzm-8356",
       "extent_m": [
         0.022,
@@ -27,14 +27,26 @@
         "doi": "10.7479/1jzm-8356",
         "scan": "20250502T134005__067a30__Carabus_violaceus_meyeri__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/1502/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250502T134005__067a30__Carabus_violaceus_meyeri__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2013880/?download=bokehforge-source-v1",
+          "size": 296,
+          "sha256": "9b667946be780315e4b450cd912971ddf14f4e97c40d61febe4a6dcd3070b991"
+        },
+        "color": {
+          "path": "20250502T134005__067a30__Carabus_violaceus_meyeri__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2013882/?download=bokehforge-source-v1",
+          "size": 21610481,
+          "sha256": "c45703654c8bda98515063d7d822e4957088c8f68c9a06769aca3e4b0d8fb829"
+        },
         "asset": {
-          "path": "1974-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/1974/1974-preview.glb",
-          "size": 15158524,
-          "etag": "\"10be2d219fff87940b768cf4cd568237-2\""
+          "path": "20250502T134005__067a30__Carabus_violaceus_meyeri__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2013881/?download=bokehforge-source-v1",
+          "size": 182150192,
+          "sha256": "13287511917ad4f655c4c0752a8d3f7d11915a32ce931d47c9056e59b87d2c52"
         }
       }
     },
@@ -49,7 +61,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/e45n-fa67",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/e45n-fa67",
       "extent_m": [
         0.02,
@@ -64,14 +76,26 @@
         "doi": "10.7479/e45n-fa67",
         "scan": "20250505T153252__0679d3__Carabus_auronitens_ssp._festivus__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/1647/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250505T153252__0679d3__Carabus_auronitens_ssp._festivus__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2013928/?download=bokehforge-source-v1",
+          "size": 312,
+          "sha256": "e943f699cb0ff69ae0c769c1cdc74b7dd39874dd069b4c3752ba9fbf853a75b3"
+        },
+        "color": {
+          "path": "20250505T153252__0679d3__Carabus_auronitens_ssp._festivus__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2013930/?download=bokehforge-source-v1",
+          "size": 21495950,
+          "sha256": "a3d46548e5d8684a8df38ffbac5879b1564056ac2107bc2faf3d5ea244223d85"
+        },
         "asset": {
-          "path": "2011-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2011/2011-preview.glb",
-          "size": 13943112,
-          "etag": "\"a72fc78db3a91b66f2276f27d6caa7aa-2\""
+          "path": "20250505T153252__0679d3__Carabus_auronitens_ssp._festivus__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2013929/?download=bokehforge-source-v1",
+          "size": 85430653,
+          "sha256": "95915ccda7e24b9bf5efadbaa04a4ec000f857163e939be6f1627baa78e694e6"
         }
       }
     },
@@ -86,7 +110,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/w33z-4r37",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/w33z-4r37",
       "extent_m": [
         0.02,
@@ -101,14 +125,26 @@
         "doi": "10.7479/w33z-4r37",
         "scan": "20250514T143841__067a53__Carabus_nemoralis_pseudomontivagus__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/1804/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250514T143841__067a53__Carabus_nemoralis_pseudomontivagus__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2014161/?download=bokehforge-source-v1",
+          "size": 316,
+          "sha256": "e6d9975aeceb98d3ed95cafc12a70a1b577de11306275d0a530642955e81b75b"
+        },
+        "color": {
+          "path": "20250514T143841__067a53__Carabus_nemoralis_pseudomontivagus__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2014163/?download=bokehforge-source-v1",
+          "size": 22593139,
+          "sha256": "c220068f73479d2e5ba0269c666bb68c2c2ab7569daf1579f3b88e736c42aa38"
+        },
         "asset": {
-          "path": "2047-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2047/2047-preview.glb",
-          "size": 15348696,
-          "etag": "\"2f10cdfc86cc03dcc2cca843d512e365-2\""
+          "path": "20250514T143841__067a53__Carabus_nemoralis_pseudomontivagus__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2014162/?download=bokehforge-source-v1",
+          "size": 198938591,
+          "sha256": "29fbfbf081686d3ca9e5d2d89f98e05930a43380e6e12cc6c8091c7130ed4183"
         }
       }
     },
@@ -123,7 +159,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/vx7h-2177",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/vx7h-2177",
       "extent_m": [
         0.019,
@@ -138,14 +174,26 @@
         "doi": "10.7479/vx7h-2177",
         "scan": "20250521T104644__067a18__Carabus_auratus_var._honnoratii__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/2069/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250521T104644__067a18__Carabus_auratus_var._honnoratii__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2014784/?download=bokehforge-source-v1",
+          "size": 310,
+          "sha256": "6b8026fbcca7fd1812e98bc3c241c08e4547c95ea4f98a0f535e8553606a42ef"
+        },
+        "color": {
+          "path": "20250521T104644__067a18__Carabus_auratus_var._honnoratii__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2014786/?download=bokehforge-source-v1",
+          "size": 22282171,
+          "sha256": "8a964192478686f62e8a6d14f27cefe6d34d5e0dec06669c77dc0715f78c0c5a"
+        },
         "asset": {
-          "path": "2075-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2075/2075-preview.glb",
-          "size": 15042316,
-          "etag": "\"aaf90b4490e8d297de3383cdd7e75ecf-2\""
+          "path": "20250521T104644__067a18__Carabus_auratus_var._honnoratii__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2014785/?download=bokehforge-source-v1",
+          "size": 111543711,
+          "sha256": "1624fa08c25143b7f1c8e6f9743b99d895d9b6ddd6b3139986fdfe1b192efa3d"
         }
       }
     },
@@ -160,7 +208,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/xqjd-4280",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/xqjd-4280",
       "extent_m": [
         0.022,
@@ -175,14 +223,26 @@
         "doi": "10.7479/xqjd-4280",
         "scan": "20250709T150753__067790__Carabus_intricatus_kaadeni__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/3319/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250709T150753__067790__Carabus_intricatus_kaadeni__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2018718/?download=bokehforge-source-v1",
+          "size": 300,
+          "sha256": "37434bee1c9e524da0bd1f46c4dfaf2828745cf7144d6ef6e78781e0787370e7"
+        },
+        "color": {
+          "path": "20250709T150753__067790__Carabus_intricatus_kaadeni__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2018720/?download=bokehforge-source-v1",
+          "size": 22962659,
+          "sha256": "4f205ef668e95646228f8161e981801406483f20b38ef41e6bf2e6204dee84af"
+        },
         "asset": {
-          "path": "2226-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2226/2226-preview.glb",
-          "size": 12970376,
-          "etag": "\"03fdaca36d46d899ee17bf7767b41a4f-2\""
+          "path": "20250709T150753__067790__Carabus_intricatus_kaadeni__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2018719/?download=bokehforge-source-v1",
+          "size": 213697323,
+          "sha256": "1b94776671c55e566d4ea7ce8c704b2021be16fc31be501a02311ae564267823"
         }
       }
     },
@@ -197,7 +257,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/8qfy-ke24",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/8qfy-ke24",
       "extent_m": [
         0.019,
@@ -212,15 +272,26 @@
         "doi": "10.7479/8qfy-ke24",
         "scan": "20250804T105209__067a20__Carabus_janthinus_manfredschmidi__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4450/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250804T105209__067a20__Carabus_janthinus_manfredschmidi__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2019159/?download=bokehforge-source-v1",
+          "size": 312,
+          "sha256": "3ad793c2888235f78cbf46f0ce1f95dbcaf3642a78da51efee79756e674e0e2d"
+        },
+        "color": {
+          "path": "20250804T105209__067a20__Carabus_janthinus_manfredschmidi__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2019161/?download=bokehforge-source-v1",
+          "size": 22342202,
+          "sha256": "131fc56606059d0b80eab7d00696a600386249b9853e6ff629cfca147d4f67c5"
+        },
         "asset": {
-          "path": "2313-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2313/2313-preview.glb",
-          "size": 14397140,
-          "sha256": "0f6254932060484690bfb66d8c567fcb8cd61497781577afffa3c96261a17710",
-          "etag": "\"ebdcd454dff2b92e4759002add72e9ee-2\""
+          "path": "20250804T105209__067a20__Carabus_janthinus_manfredschmidi__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2019160/?download=bokehforge-source-v1",
+          "size": 118132565,
+          "sha256": "a8bcb8a1c83c9cd58ee38634e1eb932b31ce6a7a0076e723667bce7d964e717e"
         }
       }
     },
@@ -235,7 +306,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/8zwc-g045",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/8zwc-g045",
       "extent_m": [
         0.012,
@@ -250,14 +321,26 @@
         "doi": "10.7479/8zwc-g045",
         "scan": "20250903T152423__0679f5__Gasteracantha_mammosa__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4884/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250903T152423__0679f5__Gasteracantha_mammosa__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2024712/?download=bokehforge-source-v1",
+          "size": 290,
+          "sha256": "febf39c2ba2c05ef7ce11a7acf48ae9c49d1a933efb0dcbbdeb983920e6bb55b"
+        },
+        "color": {
+          "path": "20250903T152423__0679f5__Gasteracantha_mammosa__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2024714/?download=bokehforge-source-v1",
+          "size": 18760444,
+          "sha256": "328d06814d8acd00cf79d045daaeaddb174dd0e7b8bd6f3195cf638db82ed966"
+        },
         "asset": {
-          "path": "2417-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2417/2417-preview.glb",
-          "size": 8855276,
-          "etag": "\"d19c2903ccedfb4f203a41273571c4bd-2\""
+          "path": "20250903T152423__0679f5__Gasteracantha_mammosa__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2024713/?download=bokehforge-source-v1",
+          "size": 42005880,
+          "sha256": "ca891ed0d51de38ba783cda63ff8d100938d0e4c121798d8d1c6a7d8c22d0c3d"
         }
       }
     },
@@ -272,7 +355,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/1jjc-3848",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/1jjc-3848",
       "extent_m": [
         0.01,
@@ -287,14 +370,26 @@
         "doi": "10.7479/1jjc-3848",
         "scan": "20250904T091322__0e72d1__Gasteracantha_acutispina__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4887/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250904T091322__0e72d1__Gasteracantha_acutispina__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2024726/?download=bokehforge-source-v1",
+          "size": 296,
+          "sha256": "4e063e6fbe0625b8263c02d487669fb13c0aaca8c728d658d4eda19ab2f5fdac"
+        },
+        "color": {
+          "path": "20250904T091322__0e72d1__Gasteracantha_acutispina__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2024728/?download=bokehforge-source-v1",
+          "size": 16565224,
+          "sha256": "3846c05fc53157e17fc3a511b17edc41973a61ce42b388198fc869f69ac81730"
+        },
         "asset": {
-          "path": "2420-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2420/2420-preview.glb",
-          "size": 5980192,
-          "etag": "\"1e9895d6230049c51cc174aba54e6b6f\""
+          "path": "20250904T091322__0e72d1__Gasteracantha_acutispina__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2024727/?download=bokehforge-source-v1",
+          "size": 30719069,
+          "sha256": "90ed68a6e58fa1b07ba090bc1908af68695b23814048a6b96bb9fe87acd4ee40"
         }
       }
     },
@@ -309,7 +404,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/v0rt-9166",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/v0rt-9166",
       "extent_m": [
         0.008,
@@ -324,14 +419,26 @@
         "doi": "10.7479/v0rt-9166",
         "scan": "20250904T133223__0e73fa__Gasteracantha_cicatricosa__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4888/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250904T133223__0e73fa__Gasteracantha_cicatricosa__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2024754/?download=bokehforge-source-v1",
+          "size": 298,
+          "sha256": "eafef6b2d3a2d9b5cbfdda15116d24364575c2ae4971fc4cfb0e017e134ec364"
+        },
+        "color": {
+          "path": "20250904T133223__0e73fa__Gasteracantha_cicatricosa__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2024756/?download=bokehforge-source-v1",
+          "size": 19151669,
+          "sha256": "901825629f84c3db2a5aa7de75a4010dafc4de0b5a912971427354f97424d5e2"
+        },
         "asset": {
-          "path": "2421-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2421/2421-preview.glb",
-          "size": 6503788,
-          "etag": "\"375c208e52a45cfa0b9b3fd3b46739a4\""
+          "path": "20250904T133223__0e73fa__Gasteracantha_cicatricosa__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2024755/?download=bokehforge-source-v1",
+          "size": 34434544,
+          "sha256": "37047e874faac47a060abfb75772bce9d23857a9f7e6453f57ff22d631b9b9de"
         }
       }
     },
@@ -346,7 +453,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/8ejj-ab61",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/8ejj-ab61",
       "extent_m": [
         0.012,
@@ -361,14 +468,26 @@
         "doi": "10.7479/8ejj-ab61",
         "scan": "20250905T162452__7dcce7__Epeira_haematomera__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4899/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250905T162452__7dcce7__Epeira_haematomera__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2024824/?download=bokehforge-source-v1",
+          "size": 284,
+          "sha256": "0f69d6532b3e3b235f6c8f3cbd92d72347b6f4ca799de0a608018daaf55dccc7"
+        },
+        "color": {
+          "path": "20250905T162452__7dcce7__Epeira_haematomera__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2024826/?download=bokehforge-source-v1",
+          "size": 25375574,
+          "sha256": "dcebb07967dc9e6919c8d21fc140c59b70c47e672d6d4ee6b3fbbedf3c7db0fd"
+        },
         "asset": {
-          "path": "2432-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2432/2432-preview.glb",
-          "size": 14879012,
-          "etag": "\"9c624f2c8e328b2e780b3264dbd5ab91-2\""
+          "path": "20250905T162452__7dcce7__Epeira_haematomera__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2024825/?download=bokehforge-source-v1",
+          "size": 199779124,
+          "sha256": "bb827081c1a9a047a934a440b2b9bfec462adbf1f08e0cfca20ff15d6324d19a"
         }
       }
     },
@@ -383,7 +502,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/avmh-hc16",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/avmh-hc16",
       "extent_m": [
         0.01,
@@ -398,14 +517,26 @@
         "doi": "10.7479/avmh-hc16",
         "scan": "20250905T120632__7dd0b7__Aetrocantha_falkensteini__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4900/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250905T120632__7dd0b7__Aetrocantha_falkensteini__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2024796/?download=bokehforge-source-v1",
+          "size": 296,
+          "sha256": "991087cc25079d338b13cfe3200678c246850fd2acd47be41bbdfd827eafe831"
+        },
+        "color": {
+          "path": "20250905T120632__7dd0b7__Aetrocantha_falkensteini__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2024798/?download=bokehforge-source-v1",
+          "size": 16759967,
+          "sha256": "713cb3080eb611a3ae1827b376713635cc58d685173000d47ed3f452bcb12e1c"
+        },
         "asset": {
-          "path": "2433-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2433/2433-preview.glb",
-          "size": 4415652,
-          "etag": "\"0ef4922f4893194aeb79d2a892a9177d\""
+          "path": "20250905T120632__7dd0b7__Aetrocantha_falkensteini__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2024797/?download=bokehforge-source-v1",
+          "size": 21337710,
+          "sha256": "9686ba8f10b7d117c48b45f6b46910c27d243583f387bdf1925dc005d4fa0085"
         }
       }
     },
@@ -420,7 +551,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/3s84-bh89",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/3s84-bh89",
       "extent_m": [
         0.012,
@@ -435,14 +566,26 @@
         "doi": "10.7479/3s84-bh89",
         "scan": "20250905T141406__06799e__Gasteracantha_martensi__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4901/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250905T141406__06799e__Gasteracantha_martensi__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2024810/?download=bokehforge-source-v1",
+          "size": 292,
+          "sha256": "fe66047941ec8954d6babd6afa709ee8b2c0e0540cb4067855104fa9607ed315"
+        },
+        "color": {
+          "path": "20250905T141406__06799e__Gasteracantha_martensi__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2024812/?download=bokehforge-source-v1",
+          "size": 19183497,
+          "sha256": "f65a0945854c2000e7293b67db09262c4b87c260662d1d0997086238f0da2152"
+        },
         "asset": {
-          "path": "2434-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2434/2434-preview.glb",
-          "size": 8884600,
-          "etag": "\"e35d0e622b2ee177736d8cde3a458596-2\""
+          "path": "20250905T141406__06799e__Gasteracantha_martensi__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2024811/?download=bokehforge-source-v1",
+          "size": 42258248,
+          "sha256": "a443ae4e70187442c272374ad87d30dabc90db9767a0dff4fec7a9235e39cada"
         }
       }
     },
@@ -457,7 +600,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/3szz-qf79",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/3szz-qf79",
       "extent_m": [
         0.011,
@@ -472,14 +615,26 @@
         "doi": "10.7479/3szz-qf79",
         "scan": "20250908T085617__7dce49__Gasteracantha_clavigera__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4903/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250908T085617__7dce49__Gasteracantha_clavigera__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2024838/?download=bokehforge-source-v1",
+          "size": 294,
+          "sha256": "c266eec8bf9db4d1a263e74ae2b859ea567a1b13a31d55772e899a694e8ae5eb"
+        },
+        "color": {
+          "path": "20250908T085617__7dce49__Gasteracantha_clavigera__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2024840/?download=bokehforge-source-v1",
+          "size": 24634546,
+          "sha256": "ee52294f30fc262ada37748aeea448bf321a756f4dff132c52f6a96c1b94cc56"
+        },
         "asset": {
-          "path": "2436-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2436/2436-preview.glb",
-          "size": 12997980,
-          "etag": "\"8c1eda3c78cdbc5b7cc7a239ea319171-2\""
+          "path": "20250908T085617__7dce49__Gasteracantha_clavigera__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2024839/?download=bokehforge-source-v1",
+          "size": 168273286,
+          "sha256": "c11973dfe6b40a8cc2fc574a445ec8696ced03393c0cd110d0f2fbedf335235f"
         }
       }
     },
@@ -494,7 +649,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/2g7b-qj36",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/2g7b-qj36",
       "extent_m": [
         0.01,
@@ -509,14 +664,26 @@
         "doi": "10.7479/2g7b-qj36",
         "scan": "20250909T143053__0e3cfa__Gasteracantha_hemisphaerica__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4907/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250909T143053__0e3cfa__Gasteracantha_hemisphaerica__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2024894/?download=bokehforge-source-v1",
+          "size": 302,
+          "sha256": "22a3ffd1fd2380d296c216ff771bd3bb2954e5553cb930995b55060cc400dd99"
+        },
+        "color": {
+          "path": "20250909T143053__0e3cfa__Gasteracantha_hemisphaerica__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2024896/?download=bokehforge-source-v1",
+          "size": 21314809,
+          "sha256": "ea1f30b08f357495e4c295b1ea4eb70066f21412486caa70ef7707e886164308"
+        },
         "asset": {
-          "path": "2440-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2440/2440-preview.glb",
-          "size": 13513316,
-          "etag": "\"81ab7187ec91efe3d629a2e4b253b40c-2\""
+          "path": "20250909T143053__0e3cfa__Gasteracantha_hemisphaerica__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2024895/?download=bokehforge-source-v1",
+          "size": 88060201,
+          "sha256": "c62495ee241f3ee47ac76af19a972331f9321c85928e0ec1a8cc7a5ffddd6701"
         }
       }
     },
@@ -531,7 +698,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/av1s-3d05",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/av1s-3d05",
       "extent_m": [
         0.012,
@@ -546,14 +713,26 @@
         "doi": "10.7479/av1s-3d05",
         "scan": "20250910T085645__0e3d71__Actinacantha_maculata__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4914/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250910T085645__0e3d71__Actinacantha_maculata__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2024907/?download=bokehforge-source-v1",
+          "size": 290,
+          "sha256": "22aea1bacb90452cccc6ad2993d084403ee6d9d3475da1552ea9ddd0dbd20969"
+        },
+        "color": {
+          "path": "20250910T085645__0e3d71__Actinacantha_maculata__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2024909/?download=bokehforge-source-v1",
+          "size": 17912908,
+          "sha256": "c5795965dbcc69ad5c32acd34ce65f590ac5762e014331e9e8bad23d02f00ce2"
+        },
         "asset": {
-          "path": "2447-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2447/2447-preview.glb",
-          "size": 7956740,
-          "etag": "\"8777d8b660888a8246e64f3dd67fbad3\""
+          "path": "20250910T085645__0e3d71__Actinacantha_maculata__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2024908/?download=bokehforge-source-v1",
+          "size": 38940908,
+          "sha256": "14b8d060b417d06d7b3993d76989a03dfd088c8ee64de363acefdcca239883e4"
         }
       }
     },
@@ -568,7 +747,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/6cjh-kb62",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/6cjh-kb62",
       "extent_m": [
         0.007,
@@ -583,14 +762,26 @@
         "doi": "10.7479/6cjh-kb62",
         "scan": "20250911T132001__7dd421__Pachygnatha_tristriata__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4926/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250911T132001__7dd421__Pachygnatha_tristriata__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2024993/?download=bokehforge-source-v1",
+          "size": 292,
+          "sha256": "423248295241c2808fe77ef85daf4e02d9cc34e559487384bb7e4a8a58cfc1e7"
+        },
+        "color": {
+          "path": "20250911T132001__7dd421__Pachygnatha_tristriata__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2024995/?download=bokehforge-source-v1",
+          "size": 15241592,
+          "sha256": "d54a8b5f776912bab67c4baa08299788f500c27f20d28e8858905f1e58942468"
+        },
         "asset": {
-          "path": "2459-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2459/2459-preview.glb",
-          "size": 3871764,
-          "etag": "\"f8ce1dd578711acaa74d0e6da4cd428a\""
+          "path": "20250911T132001__7dd421__Pachygnatha_tristriata__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2024994/?download=bokehforge-source-v1",
+          "size": 17024879,
+          "sha256": "5b802f82c103e00bcbb59f3f011cec2e1df5f862733776a43c3b9d12da5900ed"
         }
       }
     },
@@ -605,7 +796,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/1b45-f685",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/1b45-f685",
       "extent_m": [
         0.01,
@@ -620,14 +811,26 @@
         "doi": "10.7479/1b45-f685",
         "scan": "20250911T100556__068901__Eresus_semicinctus__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4927/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250911T100556__068901__Eresus_semicinctus__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2024972/?download=bokehforge-source-v1",
+          "size": 284,
+          "sha256": "e4f003ce138d99ea5db93414deede04348018c976ae1542f53aa1671cab14898"
+        },
+        "color": {
+          "path": "20250911T100556__068901__Eresus_semicinctus__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2024974/?download=bokehforge-source-v1",
+          "size": 26098062,
+          "sha256": "ef1d6c83bd7abd2ee7aabc239706b09e81a8a22b6cd10273ae8285ec10c1a83b"
+        },
         "asset": {
-          "path": "2460-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2460/2460-preview.glb",
-          "size": 12747492,
-          "etag": "\"b9966982f9ce530010fca8474adefe50-2\""
+          "path": "20250911T100556__068901__Eresus_semicinctus__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2024973/?download=bokehforge-source-v1",
+          "size": 181002329,
+          "sha256": "c86c44c472be75c89d6109bd8d88f8a4baffc438abc49fab105cd8349f65e775"
         }
       }
     },
@@ -642,7 +845,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/zc1r-4021",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/zc1r-4021",
       "extent_m": [
         0.023,
@@ -657,20 +860,33 @@
         "doi": "10.7479/zc1r-4021",
         "scan": "20250915T132116__0e3c55__Nephila_amoenula__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4935/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250915T132116__0e3c55__Nephila_amoenula__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2025091/?download=bokehforge-source-v1",
+          "size": 280,
+          "sha256": "0414e546a007e55e89a81805c1bc79480ce11ac2d408e8d70eb6ca44fd116930"
+        },
+        "color": {
+          "path": "20250915T132116__0e3c55__Nephila_amoenula__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2025093/?download=bokehforge-source-v1",
+          "size": 15128822,
+          "sha256": "0fabc5b74bfb68e7b7ad15ad665be93144b1b283caff702f8a06f1f39e5d7850"
+        },
         "asset": {
-          "path": "2468-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2468/2468-preview.glb",
-          "size": 3385920,
-          "etag": "\"eb16b17d314a76777c2c75859a693747\""
+          "path": "20250915T132116__0e3c55__Nephila_amoenula__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2025092/?download=bokehforge-source-v1",
+          "size": 20921925,
+          "sha256": "75f773817c8e31f08c11ad817b88fb3b46b1165c821c1fe9e617bd64a80f50a3"
         }
       }
     },
     {
       "id": "disc3d-4937",
       "title": "Latrodectus geometricus",
+      "source_note": "The source mesh has missing distal leg geometry. Preserve its catalog position and render a complete spider specimen.",
       "kind": "mesh",
       "roles": [
         "mounted-insect"
@@ -679,7 +895,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/5njr-ax55",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/5njr-ax55",
       "extent_m": [
         0.012,
@@ -694,14 +910,26 @@
         "doi": "10.7479/5njr-ax55",
         "scan": "20250915T121703__0e3dcc__Latrodectus_geometricus__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4937/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250915T121703__0e3dcc__Latrodectus_geometricus__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2025084/?download=bokehforge-source-v1",
+          "size": 294,
+          "sha256": "85f248403cb3157478750f13a4239c921d2b963be888f1d89d5a825ea70fc960"
+        },
+        "color": {
+          "path": "20250915T121703__0e3dcc__Latrodectus_geometricus__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2025086/?download=bokehforge-source-v1",
+          "size": 15205231,
+          "sha256": "dac316878e1771b97b086eb685b73e8e6ae19897ecc78adf65ddaf0f15514c9a"
+        },
         "asset": {
-          "path": "2470-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2470/2470-preview.glb",
-          "size": 3842116,
-          "etag": "\"86067bcfc5fb6c21796e8d1ee569cdeb\""
+          "path": "20250915T121703__0e3dcc__Latrodectus_geometricus__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2025085/?download=bokehforge-source-v1",
+          "size": 17108032,
+          "sha256": "3383aeb6c41933b9fdc1ec2b579cc54fa697d99764b910b9965c7db4efb6b2a0"
         }
       }
     },
@@ -716,7 +944,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/a8sh-1s88",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/a8sh-1s88",
       "extent_m": [
         0.011,
@@ -731,14 +959,26 @@
         "doi": "10.7479/a8sh-1s88",
         "scan": "20250915T100816__7dca91__Eresus_molitor__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4940/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250915T100816__7dca91__Eresus_molitor__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2025070/?download=bokehforge-source-v1",
+          "size": 276,
+          "sha256": "0456e6cbab40792365871870e8e0465ac89a29d4ceee7801108f8d84172d7329"
+        },
+        "color": {
+          "path": "20250915T100816__7dca91__Eresus_molitor__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2025072/?download=bokehforge-source-v1",
+          "size": 27229590,
+          "sha256": "d959ca1daa9cbcf4537329ab53e1bf6250a683c14d6591fd752be87862e78625"
+        },
         "asset": {
-          "path": "2473-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2473/2473-preview.glb",
-          "size": 13187572,
-          "etag": "\"e287d9e6deaa716d948ccf76ebff007e-2\""
+          "path": "20250915T100816__7dca91__Eresus_molitor__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2025071/?download=bokehforge-source-v1",
+          "size": 248263838,
+          "sha256": "770687c41719fc01a5c287282da1c8c058ffe9754533e998cd0d813d2ed746ac"
         }
       }
     },
@@ -753,7 +993,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/rpgs-dv84",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/rpgs-dv84",
       "extent_m": [
         0.023,
@@ -768,15 +1008,26 @@
         "doi": "10.7479/rpgs-dv84",
         "scan": "20250916T133904__7dc863__Deinopis_cornigera__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4943/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250916T133904__7dc863__Deinopis_cornigera__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2025147/?download=bokehforge-source-v1",
+          "size": 284,
+          "sha256": "24e5c6159a5b45b16e347f653166a570015bd734848c6ea3827d21b3082709f3"
+        },
+        "color": {
+          "path": "20250916T133904__7dc863__Deinopis_cornigera__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2025149/?download=bokehforge-source-v1",
+          "size": 19028165,
+          "sha256": "4a1a2c89302532525cca221cdde17b2c3b64bed9d78d1dc43939bbce699ccdd6"
+        },
         "asset": {
-          "path": "2476-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2476/2476-preview.glb",
-          "size": 7027560,
-          "etag": "\"e59184c57287fe83e80708576d68a4a7\"",
-          "sha256": "c6c1d60adf98cf8369aec59592fa520a7abafe2fa348c9b1586217798a760b5c"
+          "path": "20250916T133904__7dc863__Deinopis_cornigera__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2025148/?download=bokehforge-source-v1",
+          "size": 34998257,
+          "sha256": "c40c3426c85078c9f66197296556dc8494faab26abf240827bfddf127c03ea44"
         }
       }
     },
@@ -791,7 +1042,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/10ym-6a12",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/10ym-6a12",
       "extent_m": [
         0.009,
@@ -806,14 +1057,26 @@
         "doi": "10.7479/10ym-6a12",
         "scan": "20250916T102804__7dccc3__Alelacantha_heterodoxa__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4944/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250916T102804__7dccc3__Alelacantha_heterodoxa__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2025126/?download=bokehforge-source-v1",
+          "size": 292,
+          "sha256": "f2349e7b9df0e4e0f68df14ec22b99cf09392738500561b235938c4f2d244f17"
+        },
+        "color": {
+          "path": "20250916T102804__7dccc3__Alelacantha_heterodoxa__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2025128/?download=bokehforge-source-v1",
+          "size": 19764470,
+          "sha256": "5a8fad82d9eeb14da864ac109177c4f390dbbfdaa78439938027450cb136b65e"
+        },
         "asset": {
-          "path": "2477-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2477/2477-preview.glb",
-          "size": 8712800,
-          "etag": "\"26cb270ad4d27866d9d27acdfa7248ce-2\""
+          "path": "20250916T102804__7dccc3__Alelacantha_heterodoxa__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2025127/?download=bokehforge-source-v1",
+          "size": 44027440,
+          "sha256": "6fc3ab88142619674bf4cfc8231c6085fdf1f105200f31b6f680c7a072314542"
         }
       }
     },
@@ -828,7 +1091,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/4dpf-g117",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/4dpf-g117",
       "extent_m": [
         0.013,
@@ -843,14 +1106,26 @@
         "doi": "10.7479/4dpf-g117",
         "scan": "20250916T113319__7dd4a4__Tetragnatha_gemmata__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4945/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250916T113319__7dd4a4__Tetragnatha_gemmata__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2025133/?download=bokehforge-source-v1",
+          "size": 286,
+          "sha256": "1ddbead320d0d621eb42a7ce22d5097cb0be83b835234ab499b52e5b461fa631"
+        },
+        "color": {
+          "path": "20250916T113319__7dd4a4__Tetragnatha_gemmata__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2025135/?download=bokehforge-source-v1",
+          "size": 15714779,
+          "sha256": "48f4fda78fa060bd417153eb01b78397cb147a5e9c92b752208e5c68fab351d3"
+        },
         "asset": {
-          "path": "2478-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2478/2478-preview.glb",
-          "size": 3631000,
-          "etag": "\"5e94544ab7297c1ab615be68e09dd21a\""
+          "path": "20250916T113319__7dd4a4__Tetragnatha_gemmata__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2025134/?download=bokehforge-source-v1",
+          "size": 20444099,
+          "sha256": "d4a9d076a193d897d06a8163b7f02da162b1e6a4f05d8222284073c440e968bb"
         }
       }
     },
@@ -865,7 +1140,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/aqr7-pa92",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/aqr7-pa92",
       "extent_m": [
         0.009,
@@ -880,14 +1155,26 @@
         "doi": "10.7479/aqr7-pa92",
         "scan": "20250916T081915__7dd485__Gasteracantha_annulipes__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4946/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250916T081915__7dd485__Gasteracantha_annulipes__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2025112/?download=bokehforge-source-v1",
+          "size": 294,
+          "sha256": "95dda26d5636492fcf973a7421a86bc25b55177bfd573cb7108edbd1a222a125"
+        },
+        "color": {
+          "path": "20250916T081915__7dd485__Gasteracantha_annulipes__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2025114/?download=bokehforge-source-v1",
+          "size": 17863213,
+          "sha256": "9680d2c6ee6332ce3ad7b45dae6c769065913ba8d5af9f8ba913e49f60b5753d"
+        },
         "asset": {
-          "path": "2479-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2479/2479-preview.glb",
-          "size": 5990096,
-          "etag": "\"aae11744697a029fa2988a1d685d8dcb\""
+          "path": "20250916T081915__7dd485__Gasteracantha_annulipes__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2025113/?download=bokehforge-source-v1",
+          "size": 32135566,
+          "sha256": "7707f45748bb23ecc5dc6d7fabc09b901b249ba0e136510fd739d4ff569f385f"
         }
       }
     },
@@ -902,7 +1189,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/m5yz-n627",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/m5yz-n627",
       "extent_m": [
         0.011,
@@ -917,14 +1204,26 @@
         "doi": "10.7479/m5yz-n627",
         "scan": "20250917T121542__0e3a33__Gasteracantha_radiata__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4948/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250917T121542__0e3a33__Gasteracantha_radiata__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2025182/?download=bokehforge-source-v1",
+          "size": 290,
+          "sha256": "a195c8d4f849aedf9c32fe3e716836550eb142cd6a69f3176bb223a1052eca3c"
+        },
+        "color": {
+          "path": "20250917T121542__0e3a33__Gasteracantha_radiata__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2025184/?download=bokehforge-source-v1",
+          "size": 20934477,
+          "sha256": "baf93fe863fa8518eb669748d02e5c4af39d84105ba8cd5966fa1ca78e191893"
+        },
         "asset": {
-          "path": "2481-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2481/2481-preview.glb",
-          "size": 13065212,
-          "etag": "\"ea935af3fc4c4a01ee1e63fb10dcbe18-2\""
+          "path": "20250917T121542__0e3a33__Gasteracantha_radiata__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2025183/?download=bokehforge-source-v1",
+          "size": 65576763,
+          "sha256": "6b9ac72727a568ce68bfc4166f1173c98fdcc85d1d943b840a3115661e0a83f2"
         }
       }
     },
@@ -939,7 +1238,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/8whp-9885",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/8whp-9885",
       "extent_m": [
         0.007,
@@ -954,14 +1253,26 @@
         "doi": "10.7479/8whp-9885",
         "scan": "20250917T090428__0e3c97__Arkys_brevipalpus__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4949/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250917T090428__0e3c97__Arkys_brevipalpus__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2025161/?download=bokehforge-source-v1",
+          "size": 282,
+          "sha256": "b3ceaed6c70b3a4f2c6e23bc56945d1cb839c2bc40e8f1c78cbb50031142f1f7"
+        },
+        "color": {
+          "path": "20250917T090428__0e3c97__Arkys_brevipalpus__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2025163/?download=bokehforge-source-v1",
+          "size": 15936159,
+          "sha256": "6d7b8bc8371c1aa1c081050e75fecf9d9dd86d09b7db3bf80ee6714cb5130b80"
+        },
         "asset": {
-          "path": "2482-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2482/2482-preview.glb",
-          "size": 3663084,
-          "etag": "\"80bf3310b0d8a62d0c402a55e8848c42\""
+          "path": "20250917T090428__0e3c97__Arkys_brevipalpus__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2025162/?download=bokehforge-source-v1",
+          "size": 18663447,
+          "sha256": "03c5bb8e2352fce36ed69cc5898638fcff23a97414e9f60c232b6c6c8ea0a8bf"
         }
       }
     },
@@ -976,7 +1287,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/mbhs-e976",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/mbhs-e976",
       "extent_m": [
         0.013,
@@ -991,14 +1302,26 @@
         "doi": "10.7479/mbhs-e976",
         "scan": "20250917T075116__0e664b__Herennia_sampitana__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4951/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250917T075116__0e664b__Herennia_sampitana__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2025154/?download=bokehforge-source-v1",
+          "size": 284,
+          "sha256": "02a89af817b28412568c54d41199f695ae7e6785d5b0e9ccd187050636d74655"
+        },
+        "color": {
+          "path": "20250917T075116__0e664b__Herennia_sampitana__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2025156/?download=bokehforge-source-v1",
+          "size": 20455701,
+          "sha256": "e69ccd21a8da5d97128c4cb0fc7ce2cb22ad2ae80f57c2ef443c83d4cec286db"
+        },
         "asset": {
-          "path": "2484-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2484/2484-preview.glb",
-          "size": 12065208,
-          "etag": "\"886b456077415f90017c4e6395b1eef7-2\""
+          "path": "20250917T075116__0e664b__Herennia_sampitana__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2025155/?download=bokehforge-source-v1",
+          "size": 62091654,
+          "sha256": "6b3ead8f65bfc0d462b4b65ab6a0599668392a289b5ab1034681ad9998b3e457"
         }
       }
     },
@@ -1013,7 +1336,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/qgdp-dj52",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/qgdp-dj52",
       "extent_m": [
         0.012,
@@ -1028,14 +1351,26 @@
         "doi": "10.7479/qgdp-dj52",
         "scan": "20250922T080201__0e7425__Selenops_sansibaricus__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4969/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250922T080201__0e7425__Selenops_sansibaricus__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2025280/?download=bokehforge-source-v1",
+          "size": 290,
+          "sha256": "d7e3c33da375e133b93b56bdfafd0bde1e3e7cfecba9db55584654d15bc22dd5"
+        },
+        "color": {
+          "path": "20250922T080201__0e7425__Selenops_sansibaricus__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2025282/?download=bokehforge-source-v1",
+          "size": 20699608,
+          "sha256": "2e01a4e8f0a288e34d6cde751321d32148ed7608709ae780ecc921a33395dba2"
+        },
         "asset": {
-          "path": "2501-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2501/2501-preview.glb",
-          "size": 14655716,
-          "etag": "\"42187b67076481168c13497327934a5b-2\""
+          "path": "20250922T080201__0e7425__Selenops_sansibaricus__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2025281/?download=bokehforge-source-v1",
+          "size": 75119986,
+          "sha256": "6ae7d151997d138cdb8a9322677bc6178843717c52ec23ee68872a94e0e6e4d5"
         }
       }
     },
@@ -1050,7 +1385,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/cxd1-p889",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/cxd1-p889",
       "extent_m": [
         0.01,
@@ -1065,14 +1400,26 @@
         "doi": "10.7479/cxd1-p889",
         "scan": "20250922T101024__067876__Cheiracanthium_longimanum__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4973/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250922T101024__067876__Cheiracanthium_longimanum__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2025294/?download=bokehforge-source-v1",
+          "size": 298,
+          "sha256": "72352bef9373978d7a3f9697744a3e686f6ca1c962c03b16ae48c22daab26529"
+        },
+        "color": {
+          "path": "20250922T101024__067876__Cheiracanthium_longimanum__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2025296/?download=bokehforge-source-v1",
+          "size": 14157311,
+          "sha256": "4fcdffdb128836718115e4ed2433c9761d6a13697243aeab10ae9a6374aa48ab"
+        },
         "asset": {
-          "path": "2505-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2505/2505-preview.glb",
-          "size": 2844180,
-          "etag": "\"3716b9ee508daeec1fe078913febcc08\""
+          "path": "20250922T101024__067876__Cheiracanthium_longimanum__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2025295/?download=bokehforge-source-v1",
+          "size": 11490238,
+          "sha256": "fd8c61df6f059e1feba63037da70e9435c9c51c18cce6da56df6e754872dac1c"
         }
       }
     },
@@ -1087,7 +1434,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/0a7k-7g87",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/0a7k-7g87",
       "extent_m": [
         0.005,
@@ -1102,14 +1449,26 @@
         "doi": "10.7479/0a7k-7g87",
         "scan": "20250923T085223__0e73cc__Tristichops_aculeatus__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4975/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250923T085223__0e73cc__Tristichops_aculeatus__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2025336/?download=bokehforge-source-v1",
+          "size": 290,
+          "sha256": "c3240b91ad18f8222c5bfd71cfc6d74fd193f7cf63513d858968aa5f0d77f27c"
+        },
+        "color": {
+          "path": "20250923T085223__0e73cc__Tristichops_aculeatus__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2025338/?download=bokehforge-source-v1",
+          "size": 23703963,
+          "sha256": "68a1867cb18ddb2c3f02095c99a65c85c1f1b41d0cf206476ecb940dd64d3977"
+        },
         "asset": {
-          "path": "2507-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2507/2507-preview.glb",
-          "size": 12999796,
-          "etag": "\"3c2efc145ec223239bca5fd453f150cd-2\""
+          "path": "20250923T085223__0e73cc__Tristichops_aculeatus__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2025337/?download=bokehforge-source-v1",
+          "size": 181052345,
+          "sha256": "8c5faf98e5fd96d463e2a87c701d573147b5d45c1c4886f1353a416d8d7fe1b0"
         }
       }
     },
@@ -1124,7 +1483,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/934p-1r74",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/934p-1r74",
       "extent_m": [
         0.013,
@@ -1139,14 +1498,26 @@
         "doi": "10.7479/934p-1r74",
         "scan": "20250923T131224__7dc7aa__Olios_occidentalis__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4978/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250923T131224__7dc7aa__Olios_occidentalis__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2025364/?download=bokehforge-source-v1",
+          "size": 284,
+          "sha256": "68152a552c489fe4eb2f5c61a20c40590b9f5cee137f3fd865bda4a756aefe3e"
+        },
+        "color": {
+          "path": "20250923T131224__7dc7aa__Olios_occidentalis__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2025366/?download=bokehforge-source-v1",
+          "size": 18217005,
+          "sha256": "127dc0ef0b9d7cc266a817f84bda07be1449c12ab015ead1ddba3b3dba55fa31"
+        },
         "asset": {
-          "path": "2510-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2510/2510-preview.glb",
-          "size": 6960472,
-          "etag": "\"0cd12ee2a7f67bc417edba790f4dc023\""
+          "path": "20250923T131224__7dc7aa__Olios_occidentalis__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2025365/?download=bokehforge-source-v1",
+          "size": 40595156,
+          "sha256": "e8978f6be52a1f7ee52b2039bfefbbd741823e2f7817e655ddf66a26692bd0a6"
         }
       }
     },
@@ -1161,7 +1532,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/1a0b-te66",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/1a0b-te66",
       "extent_m": [
         0.006,
@@ -1176,14 +1547,26 @@
         "doi": "10.7479/1a0b-te66",
         "scan": "20250924T125644__0e6623__Ascyltus_divinus__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/4983/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250924T125644__0e6623__Ascyltus_divinus__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2025413/?download=bokehforge-source-v1",
+          "size": 280,
+          "sha256": "e8fcde3ca7608810fa113b02137b6f8a94197593e9003d65faffe64fa941f5fc"
+        },
+        "color": {
+          "path": "20250924T125644__0e6623__Ascyltus_divinus__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2025415/?download=bokehforge-source-v1",
+          "size": 25330083,
+          "sha256": "406da4c0ec3f1b7396c793095fc4260e68ab629433e52a61bbebc355b0fb6b9f"
+        },
         "asset": {
-          "path": "2515-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2515/2515-preview.glb",
-          "size": 12945256,
-          "etag": "\"08dc9be1bb183064022d79dc316da4aa-2\""
+          "path": "20250924T125644__0e6623__Ascyltus_divinus__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2025414/?download=bokehforge-source-v1",
+          "size": 177915320,
+          "sha256": "a60301bde2481062b8c6a77e98528ce214657c9ff39dea25957821390abfc814"
         }
       }
     },
@@ -1198,14 +1581,64 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/cy9j-ht49",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/cy9j-ht49",
       "extent_m": [
         0.005,
         0.011
       ],
       "mount": {
-        "scale_basis": "representative specimen span"
+        "scale_basis": "representative specimen span",
+        "up_axis": [
+          0,
+          0,
+          1
+        ],
+        "forward_axis": [
+          1,
+          0,
+          0
+        ],
+        "focus_point": [
+          1.58,
+          -0.02,
+          1.91
+        ],
+        "view_direction": [
+          1,
+          -0.31,
+          0.27
+        ],
+        "rebuild_legs": "salticid",
+        "setae": {
+          "density_per_mm2": 155,
+          "length_um": [
+            40,
+            225
+          ],
+          "colors": [
+            [
+              0.33,
+              0.19,
+              0.078
+            ],
+            [
+              0.68,
+              0.49,
+              0.24
+            ],
+            [
+              0.16,
+              0.079,
+              0.027
+            ],
+            [
+              0.49,
+              0.35,
+              0.18
+            ]
+          ]
+        }
       },
       "provider": {
         "name": "DISC3D",
@@ -1213,14 +1646,26 @@
         "doi": "10.7479/cy9j-ht49",
         "scan": "20250925T110406__0e2b8e__Salticus_furcatus__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/5062/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
         "asset": {
-          "path": "2522-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2522/2522-preview.glb",
-          "size": 1963872,
-          "etag": "\"fb2e2f80d1c136a9d675373f2bc7027c\""
+          "path": "20250925T110406__0e2b8e__Salticus_furcatus__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2025456/?download=bokehforge-source-v1",
+          "size": 7017112,
+          "sha256": "6bc28138c0ee0cdbf74657cab4dcba89c94aa7bbeab67d94bea01381ab63dd2c"
+        },
+        "material": {
+          "path": "20250925T110406__0e2b8e__Salticus_furcatus__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2025455/?download=bokehforge-source-v1",
+          "size": 282,
+          "sha256": "c29e473a7c7fe2f67eed6662f81ffd89a2d8f01c77c31d723b42e50704fded54"
+        },
+        "color": {
+          "path": "20250925T110406__0e2b8e__Salticus_furcatus__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2025457/?download=bokehforge-source-v1",
+          "size": 13314517,
+          "sha256": "379f777ae54146867c30295212270b290f2f7d741d331f05c43a3cf7f5229a04"
         }
       }
     },
@@ -1235,7 +1680,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/5g2b-n224",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/5g2b-n224",
       "extent_m": [
         0.007,
@@ -1250,14 +1695,26 @@
         "doi": "10.7479/5g2b-n224",
         "scan": "20250925T085435__0e3c08__Maevia_flavocincta__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/5064/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250925T085435__0e3c08__Maevia_flavocincta__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2025441/?download=bokehforge-source-v1",
+          "size": 284,
+          "sha256": "ca82de4a0beb18d2dcdba8c536f7e9a7868fac734fc67f1b0ec934f6e28250d0"
+        },
+        "color": {
+          "path": "20250925T085435__0e3c08__Maevia_flavocincta__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2025443/?download=bokehforge-source-v1",
+          "size": 17918470,
+          "sha256": "ff54b1d9e2b649ed530d87d98fdafef4be01b3006f6f119dd0cd287bf2e9e6dc"
+        },
         "asset": {
-          "path": "2524-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2524/2524-preview.glb",
-          "size": 5851312,
-          "etag": "\"4ebb964580addf328bebfaa741ae6910\""
+          "path": "20250925T085435__0e3c08__Maevia_flavocincta__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2025442/?download=bokehforge-source-v1",
+          "size": 29898983,
+          "sha256": "b5097a93def02e30a9912710a955a22866731242e71760cb1ca8a2d7c3063fda"
         }
       }
     },
@@ -1272,7 +1729,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/3f2q-p421",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/3f2q-p421",
       "extent_m": [
         0.008,
@@ -1287,14 +1744,26 @@
         "doi": "10.7479/3f2q-p421",
         "scan": "20250926T161115__7dc8ad__Plexippus_lacertosus__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/5087/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250926T161115__7dc8ad__Plexippus_lacertosus__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2025539/?download=bokehforge-source-v1",
+          "size": 288,
+          "sha256": "c5a0c7baf8fe16e099dbccbc9f75f93c889ac353ac1f2b024629dc45b7c35e2d"
+        },
+        "color": {
+          "path": "20250926T161115__7dc8ad__Plexippus_lacertosus__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2025541/?download=bokehforge-source-v1",
+          "size": 20227734,
+          "sha256": "4768180a4391e4ed0a1a3db3d47fa0de20be715be978fe99c001188f7a63e738"
+        },
         "asset": {
-          "path": "2534-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2534/2534-preview.glb",
-          "size": 8736728,
-          "etag": "\"cc0635b6ada4b33e2218421785fcea9c-2\""
+          "path": "20250926T161115__7dc8ad__Plexippus_lacertosus__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2025540/?download=bokehforge-source-v1",
+          "size": 47971263,
+          "sha256": "355d36efeb485f5d0565cc6616f3e2c13848d445473a38aeb682c9c0fd63c2ee"
         }
       }
     },
@@ -1309,7 +1778,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/7py8-r965",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/7py8-r965",
       "extent_m": [
         0.007,
@@ -1324,14 +1793,26 @@
         "doi": "10.7479/7py8-r965",
         "scan": "20250926T140630__0677f3__Marpissa_incerta__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/5089/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20250926T140630__0677f3__Marpissa_incerta__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2025525/?download=bokehforge-source-v1",
+          "size": 280,
+          "sha256": "129ea2b52db073685fc5e82e53ab43b81a0dd37e773e1692d38da648bdb8c4d6"
+        },
+        "color": {
+          "path": "20250926T140630__0677f3__Marpissa_incerta__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2025527/?download=bokehforge-source-v1",
+          "size": 14487516,
+          "sha256": "dca88571de0ff02278e11d765fa701ea189c5bc1b45ce4c6dbbae879bb0e6919"
+        },
         "asset": {
-          "path": "2536-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2536/2536-preview.glb",
-          "size": 1933372,
-          "etag": "\"4bba86b86ee8e44d96805ba73e31f997\""
+          "path": "20250926T140630__0677f3__Marpissa_incerta__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2025526/?download=bokehforge-source-v1",
+          "size": 8783497,
+          "sha256": "38ea8823cef26c6ca4ac076c824a0ed3011b8592255f60aebbbd46a4b1498a76"
         }
       }
     },
@@ -1346,7 +1827,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/6vhy-3850",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/6vhy-3850",
       "extent_m": [
         0.005,
@@ -1361,14 +1842,26 @@
         "doi": "10.7479/6vhy-3850",
         "scan": "20251009T114354__0e3d50__Eris_niveipalpis__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/5129/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20251009T114354__0e3d50__Eris_niveipalpis__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2050848/?download=bokehforge-source-v1",
+          "size": 280,
+          "sha256": "22a9b140a11c933948f4f33715fbb853807882318339f2ea241a150d0e018136"
+        },
+        "color": {
+          "path": "20251009T114354__0e3d50__Eris_niveipalpis__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2050850/?download=bokehforge-source-v1",
+          "size": 18001729,
+          "sha256": "fb88c8103192eb5e62ce71504888bd25ab19486243dfaafcef9afbb800903ce2"
+        },
         "asset": {
-          "path": "2549-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2549/2549-preview.glb",
-          "size": 8856372,
-          "etag": "\"6a5ec1a5dc85502703b9bbca3e0d8132-2\""
+          "path": "20251009T114354__0e3d50__Eris_niveipalpis__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2050849/?download=bokehforge-source-v1",
+          "size": 52415861,
+          "sha256": "137b6273a3b49d30db74a822028567d7f9fba6a9ea55ef945e3718a5295817f0"
         }
       }
     },
@@ -1383,7 +1876,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/48xr-sn43",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/48xr-sn43",
       "extent_m": [
         0.006,
@@ -1398,14 +1891,26 @@
         "doi": "10.7479/48xr-sn43",
         "scan": "20251009T080918__0e660c__Dendryphantes_nebulosus__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/5130/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20251009T080918__0e660c__Dendryphantes_nebulosus__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2050860/?download=bokehforge-source-v1",
+          "size": 294,
+          "sha256": "9b2e3fd2e9de6f6d106799e3cda75672ed10788d4c9d076547eaf1bcb858e6c7"
+        },
+        "color": {
+          "path": "20251009T080918__0e660c__Dendryphantes_nebulosus__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2050862/?download=bokehforge-source-v1",
+          "size": 20967150,
+          "sha256": "6744a259a4008b3444b00230f793f30d8ab0aa5491c20aa732c313280df28197"
+        },
         "asset": {
-          "path": "2550-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2550/2550-preview.glb",
-          "size": 11512600,
-          "etag": "\"8d1c3fcd654e4166ecde61ee06403449-2\""
+          "path": "20251009T080918__0e660c__Dendryphantes_nebulosus__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2050861/?download=bokehforge-source-v1",
+          "size": 66850286,
+          "sha256": "47aafba1af209fbe3b0409cfee0a14a4d402a9be6f0473a634a53542281c0a15"
         }
       }
     },
@@ -1420,7 +1925,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/yjjr-2338",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/yjjr-2338",
       "extent_m": [
         0.004,
@@ -1435,14 +1940,26 @@
         "doi": "10.7479/yjjr-2338",
         "scan": "20251010T075116__0e396d__Maratus_amoenus__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/5168/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20251010T075116__0e396d__Maratus_amoenus__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2050984/?download=bokehforge-source-v1",
+          "size": 278,
+          "sha256": "29855bf77369acf05c71945c6df6f90f781302d2599ad53199e21e28cd703eeb"
+        },
+        "color": {
+          "path": "20251010T075116__0e396d__Maratus_amoenus__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2050986/?download=bokehforge-source-v1",
+          "size": 16553307,
+          "sha256": "6140dc0d1c770e70a046e583b438df331b01e489f181bd24dd566a24976e0af4"
+        },
         "asset": {
-          "path": "2559-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2559/2559-preview.glb",
-          "size": 3668616,
-          "etag": "\"c52864d11a0576214ba855c4ce90887b\""
+          "path": "20251010T075116__0e396d__Maratus_amoenus__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2050985/?download=bokehforge-source-v1",
+          "size": 20928540,
+          "sha256": "629836e60394aa2e92b44a2f6f4124bb8a9358c7518063e6af6c23bd44596eec"
         }
       }
     },
@@ -1457,7 +1974,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/0fp3-9z58",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/0fp3-9z58",
       "extent_m": [
         0.01,
@@ -1472,14 +1989,26 @@
         "doi": "10.7479/0fp3-9z58",
         "scan": "20251010T133626__067938__Phidippus_bucculentus__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/5173/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20251010T133626__067938__Phidippus_bucculentus__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2051004/?download=bokehforge-source-v1",
+          "size": 290,
+          "sha256": "9da0297ee327eaac4bd3e1bc2fab6465553fce5709f7e58a7c6cc36e2a74aba7"
+        },
+        "color": {
+          "path": "20251010T133626__067938__Phidippus_bucculentus__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2051006/?download=bokehforge-source-v1",
+          "size": 23415770,
+          "sha256": "7bafd7af71d31aceb9d4e4080482c0e9a7923abffc5694862d7a2e29af41c785"
+        },
         "asset": {
-          "path": "2564-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2564/2564-preview.glb",
-          "size": 14860972,
-          "etag": "\"52e85250795d583d700c82a8e5f3b150-2\""
+          "path": "20251010T133626__067938__Phidippus_bucculentus__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2051005/?download=bokehforge-source-v1",
+          "size": 227542148,
+          "sha256": "3d268cd0c1f77e5bf961b582881f7387477820a1b818a103bf4537c8283562bd"
         }
       }
     },
@@ -1494,7 +2023,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/03q6-zn88",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/03q6-zn88",
       "extent_m": [
         0.006,
@@ -1509,14 +2038,26 @@
         "doi": "10.7479/03q6-zn88",
         "scan": "20251013T151648__0679ea__Salticus_dilatatus__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/5182/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20251013T151648__0679ea__Salticus_dilatatus__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2051028/?download=bokehforge-source-v1",
+          "size": 284,
+          "sha256": "d27fb762d92e1bb48f3c751c4831f4a6f105343ee51fc669d918c451fe106dc2"
+        },
+        "color": {
+          "path": "20251013T151648__0679ea__Salticus_dilatatus__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2051030/?download=bokehforge-source-v1",
+          "size": 20695679,
+          "sha256": "0dbb096c7b16184e4c9e07250f1cdafb40af184ac4b3bb3787b07a18850e131c"
+        },
         "asset": {
-          "path": "2573-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2573/2573-preview.glb",
-          "size": 15084928,
-          "etag": "\"3aeb48a12f0616ce1d8bbe60c940f2ef-2\""
+          "path": "20251013T151648__0679ea__Salticus_dilatatus__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2051029/?download=bokehforge-source-v1",
+          "size": 104550969,
+          "sha256": "81e2c7c2563b85b6a3f6045c2a7db259a8fe219ea4baae316693d815bb69d168"
         }
       }
     },
@@ -1531,7 +2072,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/2kaq-c862",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/2kaq-c862",
       "extent_m": [
         0.012,
@@ -1546,15 +2087,26 @@
         "doi": "10.7479/2kaq-c862",
         "scan": "20251014T084611__7dd41c__Phidippus_regius__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/5234/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20251014T084611__7dd41c__Phidippus_regius__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2050472/?download=bokehforge-source-v1",
+          "size": 280,
+          "sha256": "1be572bfb1e8f98c1eef7ea643873071eeb1fa41d2190e201cb29832a1a1e66b"
+        },
+        "color": {
+          "path": "20251014T084611__7dd41c__Phidippus_regius__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2050474/?download=bokehforge-source-v1",
+          "size": 25813621,
+          "sha256": "3fa27babb5f5c7c05f291ed5b466f4ecf30f52e89e801e3bc89956de898fb027"
+        },
         "asset": {
-          "path": "2604-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2604/2604-preview.glb",
-          "size": 15450492,
-          "etag": "\"7c8bc8d94799f41f6a87a92bcd8a6eb0-2\"",
-          "sha256": "0ead5908fb8d01db6b9996712e51957cb8914a13790a56cc2eb5bdbdfc7bd83f"
+          "path": "20251014T084611__7dd41c__Phidippus_regius__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2050473/?download=bokehforge-source-v1",
+          "size": 384641945,
+          "sha256": "a7229a1ffe1356eb336d51eda4f1dfe12f70118a172a163f26ef2caa097feec9"
         }
       }
     },
@@ -1569,7 +2121,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/pqh3-7837",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/pqh3-7837",
       "extent_m": [
         0.005,
@@ -1584,14 +2136,26 @@
         "doi": "10.7479/pqh3-7837",
         "scan": "20251020T114450__067a3d__Salticus_albocinctus__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/5243/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20251020T114450__067a3d__Salticus_albocinctus__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2050480/?download=bokehforge-source-v1",
+          "size": 288,
+          "sha256": "389c76c67bc0bb7a840453168293c0c40290f7feadafc1c63a2f9cbfca5538f6"
+        },
+        "color": {
+          "path": "20251020T114450__067a3d__Salticus_albocinctus__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2050482/?download=bokehforge-source-v1",
+          "size": 11940345,
+          "sha256": "e321553f08cb311b3ac7b4f6295e568fd61e3513a4f3b97b35276c63cb403440"
+        },
         "asset": {
-          "path": "2613-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2613/2613-preview.glb",
-          "size": 2810384,
-          "etag": "\"d3610fad0466e4994c896e67b8669858\""
+          "path": "20251020T114450__067a3d__Salticus_albocinctus__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2050481/?download=bokehforge-source-v1",
+          "size": 10825211,
+          "sha256": "343491901543b32406836e04055b72653f6fd1d148ed216cbc7638815ea1d5d5"
         }
       }
     },
@@ -1606,7 +2170,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/3has-s108",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/3has-s108",
       "extent_m": [
         0.004,
@@ -1621,14 +2185,26 @@
         "doi": "10.7479/3has-s108",
         "scan": "20251022T152414__0e3c04__Amblyomma_cohaerens__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/5316/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20251022T152414__0e3c04__Amblyomma_cohaerens__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2050596/?download=bokehforge-source-v1",
+          "size": 286,
+          "sha256": "55138d3241b14fe9d29b164bd0738e6ae6ce7c162c831970e4580c057e46973c"
+        },
+        "color": {
+          "path": "20251022T152414__0e3c04__Amblyomma_cohaerens__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2050598/?download=bokehforge-source-v1",
+          "size": 17610443,
+          "sha256": "3ba05de41848c2cfb524575ce067771e8d8ed60db0c0a213818d70b6c0b964ef"
+        },
         "asset": {
-          "path": "2686-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2686/2686-preview.glb",
-          "size": 14460720,
-          "etag": "\"6dc55a0ee92a9d49cb4b3c56987bbaea-2\""
+          "path": "20251022T152414__0e3c04__Amblyomma_cohaerens__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2050597/?download=bokehforge-source-v1",
+          "size": 87691276,
+          "sha256": "9f698d97157a7284f094dbc881f10ee2c113db85c89fe57c4b878c735bcd1516"
         }
       }
     },
@@ -1643,7 +2219,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/04a4-ba93",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/04a4-ba93",
       "extent_m": [
         0.003,
@@ -1658,14 +2234,26 @@
         "doi": "10.7479/04a4-ba93",
         "scan": "20251103T141057__0677ad__Ornithodoros_pavimentosus__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/5417/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20251103T141057__0677ad__Ornithodoros_pavimentosus__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2050956/?download=bokehforge-source-v1",
+          "size": 298,
+          "sha256": "d5ceaa4dcf34eb5c20703b743a99b45313ca0ba60a8291ec90d4118524a420f5"
+        },
+        "color": {
+          "path": "20251103T141057__0677ad__Ornithodoros_pavimentosus__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2050958/?download=bokehforge-source-v1",
+          "size": 22167064,
+          "sha256": "d10705b2a73fc5997c4d8dfd1ec0ffd114f8c5891e74038abda8124033167cd8"
+        },
         "asset": {
-          "path": "2756-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2756/2756-preview.glb",
-          "size": 13641712,
-          "etag": "\"d1691d690d2ace4f4536f66c91bd8d26-2\""
+          "path": "20251103T141057__0677ad__Ornithodoros_pavimentosus__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2050957/?download=bokehforge-source-v1",
+          "size": 235247590,
+          "sha256": "53052b267b9f7295bf6a2bb345fc9c3364fd1f03a766ed7b90aaf78939ebd1b4"
         }
       }
     },
@@ -1680,7 +2268,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/2xk8-cs31",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/2xk8-cs31",
       "extent_m": [
         0.003,
@@ -1695,14 +2283,26 @@
         "doi": "10.7479/2xk8-cs31",
         "scan": "20251105T082910__0678ec__Ixodes_sexpunctatus__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/5448/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20251105T082910__0678ec__Ixodes_sexpunctatus__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2050740/?download=bokehforge-source-v1",
+          "size": 286,
+          "sha256": "28d1bb8f3d0f9657b9f3137f6227aa0d219645a273befe3eb9b4f886a6fe320b"
+        },
+        "color": {
+          "path": "20251105T082910__0678ec__Ixodes_sexpunctatus__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2050742/?download=bokehforge-source-v1",
+          "size": 11989167,
+          "sha256": "de19a1d5b0ae3cc687fd503660514cc5db8fac958a34272c687f03708ad21deb"
+        },
         "asset": {
-          "path": "2787-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2787/2787-preview.glb",
-          "size": 2699636,
-          "etag": "\"16b3715c66cd97ce6cb4b5cb4c067bbf\""
+          "path": "20251105T082910__0678ec__Ixodes_sexpunctatus__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2050741/?download=bokehforge-source-v1",
+          "size": 15464656,
+          "sha256": "267341c13fc1567d7e1d8ae2f37100761090757abd56e7e01b04e1b5d8456b99"
         }
       }
     },
@@ -1717,7 +2317,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/k9w6-tc95",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/k9w6-tc95",
       "extent_m": [
         0.003,
@@ -1732,14 +2332,26 @@
         "doi": "10.7479/k9w6-tc95",
         "scan": "20251105T095025__067996__Ixodes_vespertilionis__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/5450/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20251105T095025__067996__Ixodes_vespertilionis__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2050748/?download=bokehforge-source-v1",
+          "size": 290,
+          "sha256": "eeef6491c6e212f1c1e440f0e6b8edefa6c1c19f39ecdbe4e03701b361c7866e"
+        },
+        "color": {
+          "path": "20251105T095025__067996__Ixodes_vespertilionis__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2050750/?download=bokehforge-source-v1",
+          "size": 18956898,
+          "sha256": "8f20799b67321e5ba8bc56cc05a150b69be9ef7b77b0ffc77594f101e799dd1c"
+        },
         "asset": {
-          "path": "2789-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2789/2789-preview.glb",
-          "size": 15157216,
-          "etag": "\"6d47667a3c25d06e7168157386ff4ca4-2\""
+          "path": "20251105T095025__067996__Ixodes_vespertilionis__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2050749/?download=bokehforge-source-v1",
+          "size": 205727543,
+          "sha256": "a06194b8a344390b1e7a6f70b862273cafa7dc82f721295c7978ae5c89654b79"
         }
       }
     },
@@ -1754,7 +2366,7 @@
       "license": "CC0-1.0",
       "credit": "Museum für Naturkunde - Leibniz Institute for Evolution and Biodiversity Science",
       "lineage": "disc3d:10.7479/0apd-dw93",
-      "format": "glb",
+      "format": "obj",
       "revision": "https://doi.org/10.7479/0apd-dw93",
       "extent_m": [
         0.003,
@@ -1769,14 +2381,26 @@
         "doi": "10.7479/0apd-dw93",
         "scan": "20251107T115701__7dc974__Rhipicephalus_muehlensi__DISC3D",
         "viewer": "https://data.disc3d.org/datasets/5479/3d-viewer/",
-        "geometry": "specimen scan"
+        "geometry": "original textured photogrammetry"
       },
       "files": {
+        "material": {
+          "path": "20251107T115701__7dc974__Rhipicephalus_muehlensi__model.mtl",
+          "url": "https://data.disc3d.org/secure-media/file/2050808/?download=bokehforge-source-v1",
+          "size": 294,
+          "sha256": "82aea2a50308e5e35c173e6d02a42868a103e734cfae4b34661c2f348ab58839"
+        },
+        "color": {
+          "path": "20251107T115701__7dc974__Rhipicephalus_muehlensi__model.png",
+          "url": "https://data.disc3d.org/secure-media/file/2050810/?download=bokehforge-source-v1",
+          "size": 16010276,
+          "sha256": "e90f4573da87b312afdcb67506ddda0ec7b3a39449bc75f2ad473fb2367f397e"
+        },
         "asset": {
-          "path": "2818-preview.glb",
-          "url": "https://data.disc3d.org/secure-media/optimized-model/2818/2818-preview.glb",
-          "size": 15144004,
-          "etag": "\"e240fd747ae22487a613f21519fe1653-2\""
+          "path": "20251107T115701__7dc974__Rhipicephalus_muehlensi__model.obj",
+          "url": "https://data.disc3d.org/secure-media/file/2050809/?download=bokehforge-source-v1",
+          "size": 89860346,
+          "sha256": "8ce70890d3a93116de77e3004afc4c3c63cae256d462a4ed0350ae7473799db9"
         }
       }
     },
@@ -3181,7 +3805,93 @@
         "scale_basis": "representative specimen span",
         "exclude_subtrees": [
           "Cube_2"
-        ]
+        ],
+        "up_axis": [
+          0,
+          0,
+          1
+        ],
+        "forward_axis": [
+          -1,
+          0,
+          0
+        ],
+        "focus_point": [
+          -1.74,
+          0.04,
+          -0.17
+        ],
+        "view_direction": [
+          1,
+          -0.3,
+          0.45
+        ],
+        "setae": {
+          "density_per_mm2": 49,
+          "length_um": [
+            75,
+            520
+          ],
+          "colors": [
+            [
+              0.14,
+              0.072,
+              0.025
+            ],
+            [
+              0.45,
+              0.24,
+              0.08
+            ],
+            [
+              0.25,
+              0.13,
+              0.049
+            ],
+            [
+              0.06,
+              0.034,
+              0.016
+            ]
+          ]
+        },
+        "foot_contacts": {
+          "radius": 0.16,
+          "points_xy": [
+            [
+              -2.34175,
+              -0.6842
+            ],
+            [
+              -1.03125,
+              -1.5985
+            ],
+            [
+              1.14784,
+              -1.97946
+            ],
+            [
+              2.58025,
+              -1.82708
+            ],
+            [
+              2.90025,
+              0.74821
+            ],
+            [
+              1.42213,
+              1.55584
+            ],
+            [
+              -0.92458,
+              2.04347
+            ],
+            [
+              -2.17413,
+              1.06821
+            ]
+          ]
+        }
       },
       "provider": {
         "name": "Objaverse",
@@ -3253,7 +3963,169 @@
       ],
       "mount": {
         "scale_basis": "representative specimen span",
-        "clip_below_z": -2.0
+        "clip_below_z": -2.0,
+        "up_axis": [
+          0,
+          0,
+          1
+        ],
+        "forward_axis": [
+          1,
+          0,
+          0
+        ],
+        "focus_point": [
+          1.82,
+          0.7,
+          0.96
+        ],
+        "view_direction": [
+          0.98,
+          0.75,
+          0.6
+        ],
+        "setae": {
+          "density_per_mm2": 72,
+          "length_um": [
+            40,
+            183
+          ],
+          "colors": [
+            [
+              0.02,
+              0.017,
+              0.012
+            ],
+            [
+              0.11,
+              0.084,
+              0.052
+            ],
+            [
+              0.28,
+              0.21,
+              0.138
+            ]
+          ]
+        },
+        "wing_membranes": {
+          "tint": [
+            0.93,
+            0.96,
+            0.95
+          ],
+          "feather": 0.31,
+          "regions": [
+            {
+              "bounds": [
+                [
+                  -4.6,
+                  -1.4,
+                  0.57
+                ],
+                [
+                  0.55,
+                  1.08,
+                  2.5
+                ]
+              ],
+              "outline_xy": [
+                [
+                  0.535091,
+                  0.079186
+                ],
+                [
+                  -0.968273,
+                  -0.613153
+                ],
+                [
+                  -2.590323,
+                  -1.068118
+                ],
+                [
+                  -3.816752,
+                  -1.107681
+                ],
+                [
+                  -4.429966,
+                  -0.751621
+                ],
+                [
+                  -4.429966,
+                  -0.059282
+                ],
+                [
+                  -3.559598,
+                  0.633057
+                ],
+                [
+                  -2.412294,
+                  0.949554
+                ],
+                [
+                  -0.928711,
+                  1.167146
+                ],
+                [
+                  0.218593,
+                  0.811086
+                ]
+              ]
+            },
+            {
+              "bounds": [
+                [
+                  -4.0,
+                  0.68,
+                  0.47
+                ],
+                [
+                  0.56,
+                  3.7,
+                  2.5
+                ]
+              ],
+              "outline_xy": [
+                [
+                  0.357061,
+                  1.523206
+                ],
+                [
+                  -0.770462,
+                  0.969335
+                ],
+                [
+                  -2.451856,
+                  0.890211
+                ],
+                [
+                  -3.124413,
+                  1.444082
+                ],
+                [
+                  -4.093687,
+                  2.591386
+                ],
+                [
+                  -3.975001,
+                  3.323287
+                ],
+                [
+                  -3.06507,
+                  3.540879
+                ],
+                [
+                  -1.897985,
+                  3.323287
+                ],
+                [
+                  -0.869367,
+                  2.571605
+                ]
+              ]
+            }
+          ]
+        }
       },
       "provider": {
         "name": "Objaverse",
@@ -3315,6 +4187,78 @@
           "roughness": 0.27,
           "surround_roughness": 0.64,
           "basis": "authored response within the eye region of this pinned scan"
+        },
+        "focus_point": [
+          5.6,
+          -0.2,
+          0.72
+        ],
+        "view_direction": [
+          1,
+          -0.66,
+          0.58
+        ],
+        "setae": {
+          "density_per_mm2": 46,
+          "length_um": [
+            58,
+            265
+          ],
+          "colors": [
+            [
+              0.12,
+              0.067,
+              0.03
+            ],
+            [
+              0.43,
+              0.28,
+              0.12
+            ],
+            [
+              0.24,
+              0.15,
+              0.064
+            ]
+          ]
+        },
+        "wing_membranes": {
+          "tint": [
+            0.92,
+            0.95,
+            0.97
+          ],
+          "feather": 0.7,
+          "regions": [
+            {
+              "bounds": [
+                [
+                  -6.5,
+                  2.1,
+                  0.84
+                ],
+                [
+                  5.2,
+                  12,
+                  7
+                ]
+              ]
+            },
+            {
+              "bounds": [
+                [
+                  -6.5,
+                  -12,
+                  0.84
+                ],
+                [
+                  5.2,
+                  -2.45,
+                  7
+                ]
+              ]
+            }
+          ]
         }
       },
       "provider": {
@@ -3385,7 +4329,150 @@
         0.029
       ],
       "mount": {
-        "scale_basis": "representative specimen span"
+        "scale_basis": "representative specimen span",
+        "up_axis": [
+          0,
+          0,
+          1
+        ],
+        "forward_axis": [
+          -0.897,
+          0.442,
+          0
+        ],
+        "focus_point": [
+          -0.38,
+          0.14,
+          0.006
+        ],
+        "view_direction": [
+          0.95,
+          -0.48,
+          0.7
+        ],
+        "setae": {
+          "density_per_mm2": 40,
+          "length_um": [
+            72,
+            340
+          ],
+          "colors": [
+            [
+              0.055,
+              0.032,
+              0.018
+            ],
+            [
+              0.22,
+              0.12,
+              0.048
+            ],
+            [
+              0.11,
+              0.063,
+              0.024
+            ]
+          ]
+        },
+        "wing_membranes": {
+          "tint": [
+            0.97,
+            0.81,
+            0.55
+          ],
+          "feather": 0.022,
+          "regions": [
+            {
+              "bounds": [
+                [
+                  -0.3,
+                  -0.55,
+                  -0.05
+                ],
+                [
+                  0.55,
+                  0.06,
+                  0.36
+                ]
+              ],
+              "outline_xy": [
+                [
+                  -0.1327,
+                  0.019175
+                ],
+                [
+                  -0.231119,
+                  0.013856
+                ],
+                [
+                  0.058816,
+                  -0.310658
+                ],
+                [
+                  0.282252,
+                  -0.523454
+                ],
+                [
+                  0.417909,
+                  -0.523454
+                ],
+                [
+                  0.38067,
+                  -0.358537
+                ],
+                [
+                  0.189154,
+                  -0.20426
+                ]
+              ]
+            },
+            {
+              "bounds": [
+                [
+                  -0.19,
+                  -0.03,
+                  -0.03
+                ],
+                [
+                  0.65,
+                  0.41,
+                  0.34
+                ]
+              ],
+              "outline_xy": [
+                [
+                  0.617405,
+                  -0.015404
+                ],
+                [
+                  0.620065,
+                  0.064395
+                ],
+                [
+                  0.457808,
+                  0.31709
+                ],
+                [
+                  0.340771,
+                  0.356989
+                ],
+                [
+                  -0.090141,
+                  0.200052
+                ],
+                [
+                  -0.199199,
+                  0.075034
+                ],
+                [
+                  0.274272,
+                  -0.010084
+                ]
+              ]
+            }
+          ]
+        },
+        "perch": "flower"
       },
       "provider": {
         "name": "Objaverse",
@@ -3398,6 +4485,35 @@
           "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-131/71a4bcb183a34dd3a3d032842a0e9b64.glb",
           "size": 9741612,
           "etag": "\"c288d51292b393ab64588a5a0d47ea40a7a42b3d710ed168cdc93e202e7732e0\""
+        }
+      }
+    },
+    {
+      "id": "objaverse-dinarda-grasshopper",
+      "title": "DiNArDa grasshopper",
+      "kind": "mesh",
+      "roles": [
+        "mounted-insect"
+      ],
+      "format": "glb",
+      "source": "https://sketchfab.com/models/c6477f41cdea42e89acd2b9352562c42",
+      "license": "CC0-1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "credit": "DiNArDa / DISC3D",
+      "lineage": "sketchfab:c6477f41cdea42e89acd2b9352562c42",
+      "extent_m": [
+        0.024,
+        0.04
+      ],
+      "mount": {
+        "scale_basis": "representative specimen span"
+      },
+      "files": {
+        "asset": {
+          "path": "c6477f41cdea42e89acd2b9352562c42.glb",
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-010/c6477f41cdea42e89acd2b9352562c42.glb",
+          "size": 3361220,
+          "sha256": "df60df2f5941c4af9b53daa5a0fbdb8a0b5fc33dce9480a7aeb23f1f0c2cd322"
         }
       }
     }

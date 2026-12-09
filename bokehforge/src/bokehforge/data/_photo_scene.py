@@ -14,7 +14,7 @@ from mathutils.noise import fractal
 import numpy as np
 
 from _macro_camera import configure_camera, feature_target, framed_depths
-from _macro_models import build, finish
+from _macro_models import build, finish, mesh
 from _scan_detail import DETAILS, add_scan_relief
 from _synth_models import AUTHORED_MODEL_PREFIX, PHOTO_MACRO_TYPES
 
@@ -142,7 +142,7 @@ def lit_scan_shader(graph):
     return shader
 
 
-def refine_scan(name, meshes):
+def refine_scan(name, meshes, record):
     """Keep the scan's color, while restoring its surface response in close-up."""
     if name in LOW_POLY_FUNGI:
         for obj in meshes:
@@ -186,7 +186,7 @@ def refine_scan(name, meshes):
             graph.links.new(position.outputs["Position"], noise.inputs["Vector"])
             graph.links.new(noise.outputs["Fac"], bump.inputs["Height"])
             graph.links.new(bump.outputs["Normal"], normal)
-        add_scan_relief(name, material, shader)
+        add_scan_relief(name, material, shader, record)
 
 
 class Assets:
@@ -197,11 +197,11 @@ class Assets:
         self.environments = {}
         self.relief_maps = {}
 
-    def model(self, name, rng, fabric=None):
+    def model(self, name, rng, fabric=None, measured=None):
         if name.startswith(AUTHORED_MODEL_PREFIX):
             material = self.material(fabric) if fabric else None
             tile = self.tile(fabric) if fabric else None
-            return self._model(name, build(name.removeprefix(AUTHORED_MODEL_PREFIX), rng, material, tile), 0)
+            return self._model(name, build(name.removeprefix(AUTHORED_MODEL_PREFIX), rng, material, tile, measured), 0)
         if name in self.models:
             return rng.choice(self.models[name])
         path = Path(self.paths[name]["asset"])
@@ -227,7 +227,7 @@ class Assets:
             objects = [obj for obj in bpy.context.visible_objects if obj not in prior]
         meshes = sorted((obj for obj in objects if obj.type == "MESH"), key=lambda obj: obj.name)
         if path.suffix != ".blend":
-            refine_scan(name, meshes)
+            refine_scan(name, meshes, self.paths[name])
         variants = [objects]
         if name in VARIANT_MODELS:
             variants = [(obj,) for obj in meshes]
@@ -709,6 +709,19 @@ def studio_table(layout, material, yaw):
     thickness.thickness = min(.055, max(.022, .09*size))
     bevel = top.modifiers.new("Rounded tabletop edge", "BEVEL")
     bevel.width, bevel.segments = .18 * thickness.thickness, 4
+    if layout.theme in {"studio-product", "tabletop"}:
+        # Put a real curved paper sweep behind the table. The visible
+        # background then receives the same lights as the subject.
+        paper = finish("Matte studio sweep", (.11, .115, .122), .84)
+        radius = 1.35 * size
+        profile = [(rear + radius*sin(a*pi/32), radius*(1 - cos(a*pi/32)) - .09*size)
+                   for a in range(17)]
+        profile.append((rear + radius, 8*size))
+        vertices = [(x, y, z) for y, z in profile for x in (-9*size, 9*size)]
+        faces = [(2*i, 2*i+1, 2*i+3, 2*i+2) for i in range(len(profile)-1)]
+        sweep = mesh("Continuous studio backdrop", vertices, faces, paper, smooth=True)
+        sweep.rotation_euler.z = yaw
+        layout.scene.collection.objects.link(sweep)
 
 
 def landscape_backdrop(layout, names, yaw, right, front, coastal):
@@ -1029,11 +1042,25 @@ def fit_subject(hero, aim, backward, right, focal, sensor, aspect):
                for offset in offsets)
 
 
+def visible_feature(scene, aim, backward, right, field, distance, meshes):
+    """Put the focal target on the visible face of the subject."""
+    up = backward.cross(right)
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    for offset in (Vector(), .19*field*right, -.19*field*right, .17*field*up, -.17*field*up):
+        origin = aim + offset + distance*backward
+        hit, location, _, _, obj, _ = scene.ray_cast(depsgraph, origin, -backward)
+        if hit and obj.original in meshes:
+            return location
+    return aim
+
+
 def compose(scene, assets, style, rng, width, height):
     """Assemble the selected ingredients and frame the supported subject."""
     space, subject, material = style["space"], style["subject"], style["surface"]
     meta = assets.paths.get(subject, {})
-    model = assets.model(subject, rng, style["fabric"])
+    ingredients = style.get("ingredients", {})
+    feather = assets.paths.get(ingredients.get("feather-scan"))
+    model = assets.model(subject, rng, style["fabric"], feather)
     hero_scale = 1
     if "extent_m" in meta:
         hero_scale = rng.uniform(*meta["extent_m"]) / max(model.dimensions)
@@ -1123,6 +1150,12 @@ def compose(scene, assets, style, rng, width, height):
             aim += front * rng.uniform(-.18,.18) * hero.dimensions.y
         aim = feature_target(surfaces, aim, backward)
         magnification = rng.uniform(1.04, 1.50)
+        if style["theme"] in {"electronics", "detail-macro"}:
+            # Preserve neighboring controls or the edge of a textured form.
+            # A fixed metric crop can show only a smooth housing or a tiny
+            # patch of a much larger scan.
+            context_field_mm = 1000 * extent * (.43 if style["theme"] == "electronics" else .32)
+            magnification = min(magnification, max(.22, profile.sensor_mm / context_field_mm))
         # Larger apparatus can put the selected feature behind a nearby
         # protrusion. Choose a longer lens at the same object field width.
         clearance = subject_clearance(hero, aim, backward) + .017
@@ -1130,6 +1163,9 @@ def compose(scene, assets, style, rng, width, height):
         nominal = rng.choice((4.5, 5.6, 6.3, 8.0))
         distance = configure_camera(camera_data, focal, profile.sensor_mm, magnification, nominal)
         aperture = camera_data.dof.aperture_fstop
+        bpy.context.view_layer.update()
+        field = profile.sensor_mm / (1000 * magnification)
+        aim = visible_feature(scene, aim, backward, right, field, distance, model.meshes)
     else:
         if whole_subject:
             distance = max(distance, fit_subject(hero, aim, backward, right, focal, profile.sensor_mm, aspect))
@@ -1180,4 +1216,6 @@ def compose(scene, assets, style, rng, width, height):
                        framing="macro feature")
     if style["foreground"] is not None:
         capture["foreground_surface"] = style["foreground"]
+    if ingredients:
+        capture["asset_roles"] = ingredients
     return camera, profile, aperture, capture

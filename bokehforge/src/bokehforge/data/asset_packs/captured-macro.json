@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "assets": [
+    {
+      "id": "bittel-cluster-fly",
+      "title": "Cluster fly reconstructed from 111 focus-stacked viewpoints",
+      "kind": "mesh",
+      "roles": ["captured-fly"],
+      "format": "gaussian-ply",
+      "source": "https://danybittel.ch/macro.html",
+      "license": "CC-BY-4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "credit": "Dany Bittel",
+      "lineage": "bittel:cluster-fly:2025-09",
+      "extent_m": [0.013, 0.015],
+      "capture_basis": [
+        [-1, 0, 0],
+        [0, 0, -1],
+        [0, -1, 0]
+      ],
+      "files": {
+        "asset": {
+          "path": "cluster.fly.zip",
+          "url": "https://github.com/danybittel/splats/releases/download/splat/cluster.fly.zip",
+          "size": 1020766402,
+          "sha256": "5a8e645144ab6b6e32d4a9613a0f47334187699fbd4b8e23c8ba9c81698ca31d"
+        }
+      },
+      "preparation": {
+        "archive_members": {
+          "asset": {"path": "cluster fly XXL.ply", "size": 827606099}
+        }
+      }
+    }
+  ]
+}
