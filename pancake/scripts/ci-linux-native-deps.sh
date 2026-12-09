@@ -30,7 +30,8 @@ SOURCES
         -o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-
         -o Acquire::Retries=1 -o Acquire::https::Timeout=20
     )
-    sudo timeout 120 apt-get "${apt_options[@]}" update --error-on=any --no-list-cleanup
+    sudo timeout 120 apt-get "${apt_options[@]}" -o Acquire::https::No-Cache=true \
+        update --error-on=any --no-list-cleanup
     # APT bounds network requests. The job deadline leaves time for dpkg to configure packages.
     sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends "$@"
 )
