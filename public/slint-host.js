@@ -1,0 +1,494 @@
+import init, { BrowserView, sponsor_completion } from "./slint-workspace.js";
+import contract from "./workspace.json" with { type: "json" };
+import { mountAccessibility } from "./slint-accessibility.js";
+import { mountFiles } from "./slint-files.js";
+
+const status = document.getElementById("status");
+const workspace = document.getElementById("workspace");
+const sponsorKey = `pancake-prompt:${contract.sponsor.id}`;
+const sponsorOptOut = `${sponsorKey}:opt-out`;
+const exportPreference = "pancake-export-image";
+const emptyBytes = new Uint8Array();
+
+function preference(key) {
+    try { return localStorage.getItem(key) || ""; }
+    catch { return ""; }
+}
+
+function diagnostic(error) {
+    return error instanceof Error ? error.message : String(error);
+}
+
+function sameSavePoint(left, right) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length
+        && left.every((value, index) => value === right[index]);
+}
+
+async function open() {
+    try {
+        await init();
+        let view;
+        let unsaved = false;
+        let unsavedRetouch = false;
+        let unsavedProjectTabs = false;
+        let selectedEditorFile = null;
+        let publication = null;
+        let retouchSamples = null;
+        let pendingPaint = null;
+
+        function flushRetouchSamples() {
+            if (pendingPaint !== null) cancelAnimationFrame(pendingPaint);
+            pendingPaint = null;
+            if (!retouchSamples) return;
+            worker.postMessage(retouchSamples);
+            retouchSamples = null;
+        }
+        let downloadUrl;
+        const confirmedDestinations = new Map();
+        const pending = [];
+        const receive = (event, bytes = emptyBytes) => {
+            if (view) return view.receive(JSON.stringify(event), bytes);
+            pending.push([event, bytes]);
+            return false;
+        };
+        const delivery = (reply) => receive({ type: "delivery", reply });
+        const files = mountFiles(workspace, receive);
+        const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+
+        function finish(current, outcome, detail = "", replaced = []) {
+            if (publication !== current) return;
+            publication = null;
+            delivery({ stage: "finished", id: current.id, outcome, detail, replaced });
+        }
+
+        function failExport(current, error) {
+            if (error?.name === "AbortError" || current.cancelled) finish(current, "cancelled");
+            else finish(current, "failed", diagnostic(error));
+        }
+
+        function deliveryStatus(current, message) {
+            if (publication === current && !current.cancelled) {
+                delivery({ stage: "status", id: current.id, message });
+            }
+        }
+
+        async function startExport(command) {
+            publication = command;
+            try {
+                const destination = await files.chooseDestination(command);
+                if (publication !== command) return;
+                command.destination = destination;
+                deliveryStatus(command, "Preparing export…");
+                const { id, result, artifact, name, document, savePoint } = command;
+                const targetName = destination?.name ?? name;
+                if (document === undefined) {
+                    worker.postMessage({ type: "export", id, result, artifact, name: targetName });
+                } else {
+                    worker.postMessage({ type: "retouch-export", id, result, document,
+                        artifact, savePoint, name: targetName });
+                }
+            } catch (error) {
+                failExport(command, error);
+            }
+        }
+
+        function cancelExport(id) {
+            const current = publication;
+            if (current?.id !== id) return;
+            // Rust owns the pending action while dispatching this callback.
+            queueMicrotask(() => {
+                if (publication !== current) return;
+                if (current.phase === "committing") {
+                    deliveryStatus(current, "Finishing export…");
+                } else if (current.phase === "writing") {
+                    deliveryStatus(current, "Cancelling export…");
+                    current.cancelled = true;
+                } else {
+                    finish(current, "cancelled");
+                }
+            });
+        }
+
+        async function publishFile(current, bytes) {
+            try {
+                if (!(bytes instanceof Uint8Array) || !bytes.length) {
+                    throw new Error("The encoder did not return an export.");
+                }
+                if (current.destination) {
+                    await files.protectSources(current.destination);
+                    const replaced = [];
+                    for (const [id, handle] of confirmedDestinations) {
+                        if (handle === current.destination || await handle.isSameEntry?.(current.destination)) {
+                            replaced.push(id);
+                        }
+                    }
+                    if (publication !== current) return;
+                    current.phase = "writing";
+                    deliveryStatus(current, "Writing file…");
+                    const blob = new Blob([bytes], { type: current.mime });
+                    const writer = await current.destination.createWritable({ mode: "exclusive" });
+                    try {
+                        if (!current.cancelled) await writer.write(blob);
+                        if (current.cancelled) {
+                            await writer.abort().catch(() => {});
+                            finish(current, "cancelled");
+                            return;
+                        }
+                        current.phase = "committing";
+                        await writer.close();
+                    } catch (error) {
+                        await writer.abort().catch(() => {});
+                        throw error;
+                    }
+                    for (const id of replaced) confirmedDestinations.delete(id);
+                    confirmedDestinations.set(current.id, current.destination);
+                    finish(current, "saved", current.destination.name, replaced);
+                } else {
+                    download(new Blob([bytes], { type: current.mime }), current.name);
+                    finish(current, "download", current.name);
+                }
+            } catch (error) {
+                failExport(current, error);
+            }
+        }
+
+        function retouchStatus(command, message, type = "retouch-status") {
+            receive({ type, document: command.document, message });
+        }
+
+        function chooseFile(accept) {
+            return new Promise((resolve) => {
+                const input = Object.assign(document.createElement("input"), { type: "file", accept });
+                input.hidden = true;
+                const settle = (file) => { input.remove(); resolve(file); };
+                input.addEventListener("change", () => settle(input.files[0]), { once: true });
+                input.addEventListener("cancel", () => settle(null), { once: true });
+                document.body.append(input);
+                input.click();
+            });
+        }
+
+        async function openStackRecipe(command) {
+            try {
+                const file = await chooseFile(".json,application/json");
+                if (!file) return receive({ type: "file-cancelled" });
+                if (file.size > command.recipeLimit) throw new Error("Stack recipe exceeds the size limit.");
+                receive({ type: "stack-recipe-read", recipe: await file.text() });
+            } catch (error) {
+                receive({ type: "file-error", message: diagnostic(error) });
+            }
+        }
+
+        async function saveStackRecipe(command) {
+            const name = "stack.json";
+            const mime = "application/json";
+            try {
+                const destination = await files.chooseDestination({ name, mime, suffixes: ["json"] });
+                if (!destination) {
+                    download(new Blob([command.recipe], { type: mime }), name);
+                    receive({ type: "stack-recipe-status", message: `Download requested for ${name}.` });
+                    return;
+                }
+                if ((await destination.getFile()).size > 0) {
+                    throw new Error("Choose a new name for the stack recipe.");
+                }
+                const writer = await destination.createWritable({ mode: "exclusive" });
+                try {
+                    await writer.write(command.recipe);
+                    await writer.close();
+                } catch (error) {
+                    await writer.abort().catch(() => {});
+                    throw error;
+                }
+                receive({ type: "stack-recipe-status", message: `Saved stack recipe to ${destination.name}.` });
+            } catch (error) {
+                receive(error.name === "AbortError" ? { type: "file-cancelled" }
+                    : { type: "file-error", message: diagnostic(error) });
+            }
+        }
+
+        function download(blob, name) {
+            if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+            downloadUrl = URL.createObjectURL(blob);
+            const link = Object.assign(document.createElement("a"), { href: downloadUrl, download: name });
+            document.body.append(link);
+            link.click();
+            link.remove();
+        }
+
+        async function chooseRetouchFile(command) {
+            try {
+                const accept = command.operation === "open" ? ".pancake"
+                    : command.operation === "import-mask" ? ".png" : "image/*,.tif,.exr,.dng,.cr3";
+                const file = await chooseFile(accept);
+                if (file) {
+                    if (command.operation === "open") {
+                        const header = await file.slice(0, 8).text();
+                        if (!header.trimStart().startsWith("{")) {
+                            selectedEditorFile = file;
+                            receive({ type: "open-edit-tab", name: file.name });
+                            selectedEditorFile = null;
+                        } else {
+                            if (file.size > 32 * 1024 * 1024) throw new Error("The stack project metadata is too large.");
+                            receive({ type: "stack-project-file", state: await availableRenders(await file.text()) });
+                        }
+                    } else {
+                        files.protectRetouchSource(file);
+                        worker.postMessage({ ...command, type: "retouch-project", file });
+                    }
+                } else retouchStatus(command, "File selection cancelled.");
+            } catch (error) {
+                retouchStatus(command, diagnostic(error), "retouch-error");
+            }
+        }
+
+        async function availableRenders(serialized) {
+            let data;
+            try { data = JSON.parse(serialized); }
+            catch { return serialized; }
+            if (!Array.isArray(data?.variants) || data.variants.length > 128) return serialized;
+            let directory;
+            try {
+                const root = await navigator.storage.getDirectory();
+                directory = await root.getDirectoryHandle("pancake-stack-results");
+            } catch {
+                directory = null;
+            }
+            await Promise.all(data.variants.map(async variant => {
+                if (!variant?.backing) return;
+                try {
+                    if (!directory) throw new Error("Local result storage is unavailable.");
+                    await directory.getFileHandle(variant.backing);
+                } catch {
+                    delete variant.backing;
+                }
+            }));
+            return JSON.stringify(data);
+        }
+
+        function trackSponsor() {
+            const record = () => {
+                if (localStorage.getItem(sponsorOptOut) !== null) return;
+                const next = sponsor_completion(localStorage.getItem(sponsorKey) ?? "0");
+                localStorage.setItem(sponsorKey, String(next));
+                if (next === 0) receive({ type: "show-sponsor" });
+            };
+            void Promise.resolve().then(() => navigator.locks
+                ? navigator.locks.request(sponsorKey, record) : record()).catch(() => {});
+        }
+
+        async function saveStackProject({ name, state }) {
+            try {
+                const target = await files.chooseDestination({
+                    name, mime: "application/octet-stream", suffixes: ["pancake"],
+                });
+                if (target) {
+                    const stream = await target.createWritable();
+                    try {
+                        await stream.write(state);
+                        await stream.close();
+                    } catch (error) {
+                        await stream.abort().catch(() => {});
+                        throw error;
+                    }
+                    receive({ type: "stack-project-saved", message: "Saved " + target.name });
+                } else {
+                    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+                    downloadUrl = URL.createObjectURL(new Blob([state], { type: "application/octet-stream" }));
+                    const link = Object.assign(document.createElement("a"), { href: downloadUrl, download: name });
+                    document.body.append(link);
+                    link.click();
+                    link.remove();
+                    receive({ type: "stack-project-saved", message: "Download requested. Check your downloads for the project." });
+                }
+            } catch (error) {
+                if (error?.name !== "AbortError") receive({ type: "error", message: diagnostic(error) });
+            }
+        }
+
+        function dispatch(serialized) {
+            const command = JSON.parse(serialized);
+            if (command.type === "retouch-input" && command.input.action === "move") {
+                if (retouchSamples?.document !== command.document) flushRetouchSamples();
+                retouchSamples ??= { ...command, type: "retouch-samples", samples: [] };
+                retouchSamples.samples.push(command.input);
+                pendingPaint ??= requestAnimationFrame(flushRetouchSamples);
+                return;
+            }
+            flushRetouchSamples();
+            switch (command.type) {
+                case "open-files": void files.openFiles(); break;
+                case "open-folder": void files.openFolder(command.recent); break;
+                case "open-brackets": void files.openFolder(null, "bracket-files"); break;
+                case "relink-stack": void files.openFolder(null, "relink-files"); break;
+                case "store-stack-session": files.storeStackSession(command.state, command.ids, command.write); break;
+                case "save-stack-project": void saveStackProject(command); break;
+                case "unsaved-project-tabs": unsavedProjectTabs = command.value; break;
+                case "open-tab-editor":
+                    if (selectedEditorFile) worker.postMessage({ ...command, type: "retouch-project", operation: "open", file: selectedEditorFile });
+                    break;
+                case "restore-result":
+                    worker.postMessage({ ...command, sourceIds: command.files, files: command.files.map(files.optionalFile) });
+                    break;
+                case "prepare-recent-export": void files.prepareRecent(command.id, command.recent); break;
+                case "forget-prepared-folder": files.forgetPrepared(command.id); break;
+                case "open-prepared-folder": void files.openPreparedFolder(command.recent); break;
+                case "open-samples": void files.samples(); break;
+                case "load-sample": void files.openSample(command.id); break;
+                case "close-samples": files.closeSamples(); break;
+                case "open-stack-recipe": void openStackRecipe(command); break;
+                case "save-stack-recipe": void saveStackRecipe(command); break;
+                case "retain-files": files.retain(command.ids); break;
+                case "retain-delivery-receipts": {
+                    const retained = new Set(command.ids);
+                    for (const id of confirmedDestinations.keys()) {
+                        if (!retained.has(id)) confirmedDestinations.delete(id);
+                    }
+                    break;
+                }
+                case "clear":
+                    files.clearRetouchSources();
+                    confirmedDestinations.clear();
+                    worker.postMessage(command);
+                    break;
+                case "clear-recent": void files.clearHistory(); break;
+                case "open-source-notices": window.open("./source.html", "_blank", "noopener,noreferrer"); break;
+                case "export": void startExport(command); break;
+                case "retouch-picker": void chooseRetouchFile(command); break;
+                case "cancel-export": cancelExport(command.id); break;
+                case "store-export-recipe":
+                    try { localStorage.setItem(exportPreference, JSON.stringify(command.value)); }
+                    catch { /* A preference write does not change the file outcome. */ }
+                    break;
+                case "unsaved": unsaved = command.value; break;
+                case "unsaved-retouch": unsavedRetouch = command.value; break;
+                case "stack-completed": trackSponsor(); break;
+                case "sponsor-action":
+                    if (command.optOut) localStorage.setItem(sponsorOptOut, "true");
+                    if (command.link) window.open(contract.sponsor.url, "_blank", "noopener,noreferrer");
+                    break;
+                case "store-theme": localStorage.setItem("pancake-theme", command.value); break;
+                case "store-accent": localStorage.setItem("pancake-accent", command.value); break;
+                case "thumbnail":
+                case "preview":
+                case "alignment-preview":
+                    worker.postMessage({ ...command, file: files.file(command.file) });
+                    break;
+                case "warm-previews":
+                    worker.postMessage({
+                        ...command,
+                        requests: command.requests.map((preview) => ({ ...preview, file: files.file(preview.file) })),
+                    });
+                    break;
+                case "proof-render": {
+                    const originals = command.files.map(files.optionalFile);
+                    if (originals.some(file => !file)) {
+                        queueMicrotask(() => receive({ type: "proof-error", id: command.id,
+                            message: "A proof original is unavailable. Relink the bracket folder." }));
+                    } else worker.postMessage({ ...command, files: originals });
+                    break;
+                }
+                case "stack": {
+                    const originals = command.files.map(files.optionalFile);
+                    if (command.background && originals.some(file => !file)) {
+                        queueMicrotask(() => receive({
+                            type: "stack-error", id: command.id, needsRelink: true,
+                            message: "An original is unavailable. Relink the bracket folder.",
+                        }));
+                    } else {
+                        worker.postMessage({ ...command, sourceIds: command.files,
+                            files: command.background ? originals : command.files.map(files.file) });
+                    }
+                    break;
+                }
+                default: worker.postMessage(command);
+            }
+        }
+
+        worker.addEventListener("message", ({ data: { bytes, ...event } }) => {
+            if (event.type === "retouch-prepared") {
+                if (publication?.id === event.id && publication.document === event.document &&
+                    sameSavePoint(publication.savePoint, event.before)) {
+                    publication.savePoint = event.after;
+                }
+                delivery({ stage: "retouch-prepared", document: event.document, before: event.before, after: event.after });
+            } else if (event.type === "retouch-file") {
+                if (publication?.id === event.id && publication.document === event.document) {
+                    if (!sameSavePoint(publication.savePoint, event.savePoint)) {
+                        finish(publication, "failed", "The Retouch export no longer matches this revision.");
+                    } else {
+                        void publishFile(publication, bytes);
+                    }
+                }
+            } else if (event.type === "export") {
+                if (publication?.id === event.id) void publishFile(publication, bytes);
+            } else if (event.type === "export-progress") {
+                if (publication?.id === event.id && event.total > 1) {
+                    const status = publication.artifact.kind === "wiggle"
+                        ? `Encoding frame ${event.completed} of ${event.total}…`
+                        : `Encoding ${Math.floor(100 * event.completed / event.total)}%…`;
+                    deliveryStatus(publication, status);
+                }
+            } else if (event.type === "operation-error") {
+                if (publication?.id === event.id) finish(publication, "failed", event.message);
+            } else {
+                receive(event, bytes);
+            }
+        });
+        worker.addEventListener("error", (event) => {
+            const message = event.message || "The browser worker is unavailable.";
+            if (publication && publication.phase !== "writing" && publication.phase !== "committing") {
+                finish(publication, "failed", message);
+            }
+            receive({ type: "unavailable", message });
+        });
+        window.addEventListener("beforeunload", (event) => {
+            if (unsaved || unsavedRetouch || unsavedProjectTabs) {
+                event.preventDefault();
+                event.returnValue = "";
+            }
+        });
+        const publish = mountAccessibility(document.getElementById("accessibility"),
+            (node, action, value) => view?.accessibility_action(node, action, value),
+            (key) => view?.accessibility_key(key));
+        await files.restoreStackSession();
+        view = await BrowserView.open(publish, dispatch, preference("pancake-theme"), preference("pancake-accent"));
+        delivery({
+            stage: "configured",
+            preference: preference(exportPreference),
+            canPick: typeof window.showSaveFilePicker === "function",
+        });
+        const canvas = document.getElementById("canvas");
+        canvas.tabIndex = -1;
+        const pointer = (event) => view.retouch_pointer(
+            event.pointerType === "pen" && event.pressure > 0 ? event.pressure : 1,
+            event.pointerType === "touch",
+        );
+        canvas.addEventListener("pointerdown", pointer, { capture: true });
+        canvas.addEventListener("pointermove", pointer, { capture: true });
+        document.addEventListener("keydown", (event) => {
+            const target = event.target;
+            const editing = target === canvas ? undefined
+                : Boolean(target.matches?.('input[type="text"], textarea') || target.isContentEditable);
+            if (!event.defaultPrevented && view.shortcut_key(event, editing)) {
+                event.preventDefault();
+                event.stopPropagation();
+            }
+        }, { capture: true });
+        const fit = () => view.resize(workspace.clientWidth, workspace.clientHeight);
+        const layout = new ResizeObserver(fit);
+        layout.observe(workspace);
+        fit();
+        for (const [event, bytes] of pending) receive(event, bytes);
+        pending.length = 0;
+        status.hidden = true;
+        workspace.inert = false;
+        return view;
+    } catch (error) {
+        status.textContent = String(error);
+        throw error;
+    }
+}
+
+// Keep the Slint window alive while its browser event loop is installed.
+export const view = await open();
