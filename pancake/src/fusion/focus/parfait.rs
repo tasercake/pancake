@@ -1025,6 +1025,29 @@ mod kernel {
             let red = signal(source, pixel * 3);
             let green = signal(source, pixel * 3 + 1);
             let blue = signal(source, pixel * 3 + 2);
+            let brightness = f32::max(f32::max(red.abs(), green.abs()), blue.abs());
+            let shadow_limit = 16.0_f32 / 255.0_f32;
+            let shadow_confidence = if brightness < shadow_limit {
+                let surround = coarse_variation(
+                    source,
+                    coverage,
+                    pixel,
+                    width,
+                    height,
+                    distance * 3,
+                    false,
+                    false,
+                );
+                let dim =
+                    1.0 - contrast_gate(brightness * brightness, 4.0_f32 / 255.0_f32, shadow_limit);
+                let contrast = contrast_gate(surround, 1.75_f32 / 255.0_f32, 5.0_f32 / 255.0_f32);
+                let pocket = contrast_gate(enclosed, 4.0_f32 / 255.0_f32, 12.0_f32 / 255.0_f32);
+                // A flat black patch is less reliable where a wider shadow
+                // skirt varies, unless the neighboring samples enclose it.
+                1.0 - 0.95 * dim * contrast * (1.0 - pocket)
+            } else {
+                1.0_f32
+            };
             let color_span =
                 f32::max(f32::max(red, green), blue) - f32::min(f32::min(red, green), blue);
             let neutral_center = 1.0
@@ -1042,7 +1065,23 @@ mod kernel {
             let enclosed_support = neutral * quiet_weight(short_ramp, 6.0_f32 / 255.0_f32);
             let local_support = clean + pocket * (enclosed_support - clean);
             let supported = direct + (support + (1.0 - support) * local_support) * broad;
-            supported * supported + clean * quiet * floor * floor
+            // A sustained colored ramp can have larger code differences
+            // than a clear shadow. Normalize weak ramp votes by their
+            // signal level and preserve the response to resolved texture.
+            let intensity = red.abs() * channel_weight(0)
+                + green.abs() * channel_weight(1)
+                + blue.abs() * channel_weight(2);
+            let excess = f32::max(0.0, intensity - 0.20);
+            let slack = 1.0 - support;
+            let sustained = contrast_gate(ramp, 1.25_f32 / 255.0_f32, 4.5_f32 / 255.0_f32);
+            let colorful = contrast_gate(
+                color_span * color_span,
+                12.0_f32 / 255.0_f32,
+                32.0_f32 / 255.0_f32,
+            );
+            let relative = 1.0 + 20.0 * excess * sustained * colorful * (slack * slack);
+            (supported * supported + clean * quiet * shadow_confidence * floor * floor)
+                / (relative * relative)
         };
         (base, correction)
     }

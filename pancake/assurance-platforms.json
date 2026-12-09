@@ -107,7 +107,7 @@
     "src/fusion/focus/convolution.rs": "3720f85a86e294a4e70b9a49cd332c65be19d2483a47da6c6d44ea0f0014ad25",
     "src/fusion/focus/inspection.rs": "de304d3de472180a8cec19bec48f90704fc796b5a727c0271e6f72db4858792c",
     "src/fusion/focus/parfait/filter.rs": "5d4c9f7b246b1a1884d45474b2c259db0f3578efcb6ad9b7bc765414a96374c4",
-    "src/fusion/focus/parfait.rs": "526981cab22fa3aeb1417cd4aa1e25d35dd026b68fba933e17630b9ebbdff72c",
+    "src/fusion/focus/parfait.rs": "62624ac441b0aee5079e1f4e83aa14789ffdf6db2791162022bd80d7d1ca45b4",
     "src/fusion/focus.rs": "98badcfc5d2149594727cf4d50798756794aec0f6d388af29928722eb1d02ac5",
     "src/fusion/mod.rs": "ea7114a113ea673ab3e068c195efe463594efc9f0ea3ea1c89773b7864a7a501",
     "src/fusion/plan.rs": "d8f7626f061713d85309af907789cf3217efe8ecc5f5454e61c301887324b264",

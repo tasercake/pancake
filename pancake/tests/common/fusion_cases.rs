@@ -356,6 +356,65 @@ pub fn parfait_diffuse_pin_contract(device: &cubecl::Device) -> Result<(), Strin
     Ok(())
 }
 
+/// Keep the only clear backdrop beside a thin, dark silhouette.
+/// # Errors
+/// Returns a loss of contrast in the thin pin or shadow spill beside it.
+pub fn parfait_shadow_skirt_contract(device: &cubecl::Device) -> Result<(), String> {
+    let (width, height) = (321, 17);
+    let background = [0.080_f32, 0.083, 0.087];
+    let mut sharp = Vec::new();
+    let mut focus = ParfaitAccumulator::new(device, width, height, 3, 524_288)?;
+    for start in [118_u16, 133, 144, 151, 160, 164, 168, 177, 184, 192, 200] {
+        let mut blurred = Vec::new();
+        for y in 0_u16..17 {
+            let shift = (f32::from(y) - 8.0) * 0.20;
+            for x in 0_u16..321 {
+                let position = f32::from(x) - shift;
+                let t = ((position - f32::from(start)) / 40.0).clamp(0.0, 1.0);
+                let opening = ((position - 57.0) / 44.0).clamp(0.0, 1.0);
+                let taper = |v: f32| v * v * 2.0_f32.mul_add(-v, 3.0);
+                let shade = (1.0 - taper(t)) * taper(opening);
+                blurred.extend(background.into_iter().map(|light| {
+                    let sample = (-0.077_f32).mul_add(shade, light);
+                    (sample * 255.0).round() / 255.0
+                }));
+            }
+        }
+        focus.add_frame(&blurred)?;
+    }
+    for y in 0_u16..17 {
+        let shift = (f32::from(y) - 8.0) * 0.20;
+        for x in 0_u16..321 {
+            sharp.extend(if (91.0_f32..113.0_f32).contains(&(f32::from(x) - shift)) {
+                [0.002, 0.003, 0.008]
+            } else {
+                background
+            });
+        }
+    }
+    focus.add_frame(&sharp)?;
+    let output = focus.finish()?;
+    let row = output
+        .as_chunks::<3>()
+        .0
+        .chunks_exact(width)
+        .nth(8)
+        .ok_or("Missing shadow test row.")?;
+    let pin = row.get(103).ok_or("Missing resolved dark pin.")?[1];
+    let spill = row
+        .get(148..195)
+        .ok_or("Missing clear shadow beside pin.")?
+        .iter()
+        .map(|sample| (sample[1] - background[1]).abs())
+        .fold(0.0_f32, f32::max);
+    if pin > 0.016 || spill > 0.034 {
+        return Err(format!(
+            "Dark pin intensity {pin} with a {spill} shadow skirt."
+        ));
+    }
+    Ok(())
+}
+
 /// Use surrounding texture to preserve the interior of a resolved pore.
 /// # Errors
 /// Returns a failed launch or excessive fill of an otherwise coherent pore.

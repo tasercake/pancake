@@ -52,6 +52,14 @@ fn parfait_preserves_a_pore_interior() -> Result<(), String> {
     cases::parfait_pore_contract(&cubecl::Device::Cpu(cubecl::cpu::CpuDevice))
 }
 
+/// Resolve a dark, thin foreground against a clear shadowed field.
+/// # Errors
+/// Returns a runtime error or shadow spill from the defocused foreground.
+#[test]
+fn parfait_keeps_a_clear_shadow_beside_a_pin() -> Result<(), String> {
+    cases::parfait_shadow_skirt_contract(&cubecl::Device::Cpu(cubecl::cpu::CpuDevice))
+}
+
 /// Preserve a clear backdrop when most source frames contain a diffuse skirt.
 /// # Errors
 /// Returns a runtime error or a tint outside a resolved edge.
