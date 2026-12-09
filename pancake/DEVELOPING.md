@@ -203,7 +203,9 @@ the [Miri host contract](docs/archive/p0-miri-host-boundary.md), and
 [dependency policy](docs/dependency-policy.md) apply when their gates run.
 
 Miri runs the workspace's library tests, including Parfait's host-side tile
-geometry. The bit-exact comparison of the direct and tiled filters with an
+geometry. The two file-loader tests run with filesystem access for their
+temporary TIFFs. Both Miri runs enforce strict provenance and symbolic
+alignment. The bit-exact comparison of the direct and tiled filters with an
 ordered float32 host reference runs in `cpu_parfait_filter` using the CubeCL
 CPU runtime.
 

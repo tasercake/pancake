@@ -111,8 +111,13 @@ fn frame_review_distinguishes_stationary_and_uncertain() -> Result<(), String> {
     )
     .map_err(|error| error.to_string())?;
     let report = result.frame_review();
+    let expected_paths = paths
+        .iter()
+        .map(|path| path.canonicalize())
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(|error| error.to_string())?;
     require(
-        result.sources() == paths,
+        result.sources() == expected_paths.as_slice(),
         "explicit capture order was changed",
     )?;
     let previews = result

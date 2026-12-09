@@ -269,10 +269,21 @@ case $gate in
         ;;
     miri)
         python3 scripts/miri_host_policy.py "$root" miri
-        # Miri checks pure host contracts. Native integration tests below exercise
-        # LLVM JIT and GPU FFI, which Miri cannot interpret (mach_host_self on macOS).
-        MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-symbolic-alignment-check" \
-            cargo +"$PANCAKE_NIGHTLY" miri test --locked --workspace --all-features --lib -- --include-ignored
+        # The file-loader contracts create and decode real temporary TIFFs.
+        # Keep other library tests isolated and retain memory checks in both runs.
+        miri_flags="-Zmiri-strict-provenance -Zmiri-symbolic-alignment-check"
+        miri_file_tests=(
+            job::inputs::tests::native_file_loader_prefetches_one_source_in_order
+            job::inputs::tests::parallel_file_loader_keeps_one_request_per_reader
+        )
+        miri_isolated_args=(--include-ignored)
+        for test_name in "${miri_file_tests[@]}"; do
+            miri_isolated_args+=(--skip "$test_name")
+        done
+        MIRIFLAGS="$miri_flags" \
+            cargo +"$PANCAKE_NIGHTLY" miri test --locked --workspace --all-features --lib -- "${miri_isolated_args[@]}"
+        MIRIFLAGS="$miri_flags -Zmiri-disable-isolation" \
+            cargo +"$PANCAKE_NIGHTLY" miri test --locked --workspace --all-features --lib -- --include-ignored --exact "${miri_file_tests[@]}"
         ;;
     nightly | nightly-cpu)
         bash scripts/check.sh miri
