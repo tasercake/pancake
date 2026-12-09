@@ -1,0 +1,147 @@
+.splat-workspace {
+  display: grid;
+  grid-template-columns: minmax(13rem, 17rem) minmax(0, 1fr) minmax(18rem, 22rem);
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+  min-width: 0;
+}
+
+.splat-view, .splat-library, .splat-generate { min-width: 0; min-height: 0; }
+.splat-library, .splat-view { border-inline-end: 1px solid var(--stroke); }
+.splat-library, .splat-generate { background: var(--panel); }
+.splat-library { display: grid; grid-template-rows: auto auto minmax(0, 1fr); }
+.splat-assets, .splat-generate { overflow: auto; }
+.splat-view { display: grid; grid-template-rows: auto minmax(14rem, 1fr) auto auto; }
+
+.splat-pane-heading {
+  min-height: 3rem;
+  padding: .5rem .75rem;
+  border-block-end: 1px solid var(--stroke);
+  background: var(--raised);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .5rem;
+}
+
+.splat-pane-heading :is(h1, h2), .splat-batches h2 {
+  color: var(--ink);
+  font-size: .875rem;
+  font-weight: 600;
+  margin: 0;
+}
+
+.splat-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; overflow-wrap: anywhere; }
+.splat-title .muted { font-size: .75rem; }
+.splat-pane-heading a { flex-shrink: 0; }
+.splat-connection { padding: .5rem .75rem; margin: 0; }
+.splat-library-tools { display: grid; gap: .5rem; padding: .75rem; }
+.splat-library-tools p { margin: 0; }
+.splat-assets, .splat-batches ol { margin: 0; padding: 0; list-style: none; }
+
+.splat-assets button {
+  display: grid;
+  width: 100%;
+  gap: .25rem;
+  text-align: start;
+  padding: .65rem .75rem;
+  border: 0;
+  border-block-start: 1px solid var(--stroke);
+  border-inline-start: 3px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  overflow-wrap: anywhere;
+}
+
+.splat-assets button[aria-pressed="true"] { border-inline-start-color: var(--accent); background: var(--raised); }
+.splat-assets button:focus-visible { outline-offset: -3px; }
+.splat-assets .muted, .splat-batches .muted { font-size: .75rem; }
+
+.splat-viewport { position: relative; min-width: 0; min-height: 0; background: var(--matte); }
+#splat-canvas { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+#splat-canvas:active { cursor: grabbing; }
+#splat-canvas:focus-visible { outline-offset: -3px; }
+.splat-placeholder {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  padding: 1.5rem;
+  background: var(--matte);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.splat-placeholder p { max-width: 34rem; }
+.splat-placeholder progress { width: min(18rem, 100%); }
+.splat-camera {
+  margin: 0;
+  min-width: 0;
+  padding: .6rem .75rem;
+  border: 0;
+  border-block-start: 1px solid var(--stroke);
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: .5rem .75rem;
+  background: var(--raised);
+}
+.splat-camera select { max-width: 13rem; }
+.splat-camera input[type="range"] { margin: 0; min-height: 28px; accent-color: var(--accent); }
+.splat-camera-help { margin: 0; padding: .55rem .75rem; background: var(--panel); font-size: .75rem; }
+.camera-mesh { display: flex; align-items: center; gap: .3rem; min-height: 29px; }
+
+#splat-form, #splat-input-fields, #splat-settings { display: grid; gap: .6rem; }
+#splat-form { padding: .75rem; }
+#splat-form :is(input[type="text"], input[type="number"], textarea), #splat-filter {
+  min-width: 0;
+  width: 100%;
+  padding: .35rem .5rem;
+  color: var(--ink);
+}
+#splat-form textarea { min-height: 3.7rem; resize: vertical; }
+#splat-form input[type="text"], #splat-filter {
+  font: inherit;
+  background: var(--raised);
+  border: 1px solid var(--field-stroke);
+  border-radius: 4px;
+}
+.splat-seeds { display: grid; grid-template-columns: .8fr 1.2fr 1fr; gap: .45rem; }
+.splat-seeds label { align-content: space-between; }
+.splat-settings summary, #splat-model-setup summary, #splat-missing summary { cursor: pointer; }
+#splat-settings { padding-block: .6rem; }
+.splat-setting-check { display: flex; align-items: center; gap: .35rem; }
+.splat-input-directory, #splat-form-message, #splat-batches-empty { margin: 0; overflow-wrap: anywhere; }
+#splat-setup-paths, #splat-missing-list { padding-inline-start: 1.1rem; overflow-wrap: anywhere; font-size: .75rem; }
+.splat-batches { border-block-start: 1px solid var(--stroke); padding: .75rem; }
+#splat-batches-empty { margin-block-start: .5rem; }
+.splat-batch {
+  display: grid;
+  gap: .4rem;
+  padding-block: .65rem;
+  border-block-end: 1px solid var(--stroke);
+  overflow-wrap: anywhere;
+}
+.splat-batch p { margin: 0; }
+.splat-batch progress { width: 100%; }
+.splat-batch-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.splat-batch-actions .button { white-space: nowrap; }
+
+@media (min-width: 1021px) {
+  body:has(.splat-workspace) { height: 100dvh; }
+}
+
+@media (max-width: 1020px) {
+  .splat-workspace { grid-template-columns: minmax(12rem, 17rem) minmax(0, 1fr); grid-template-rows: auto auto; }
+  .splat-library { max-height: 74vh; min-height: 14rem; }
+  .splat-generate { grid-column: 1 / -1; border-block-start: 1px solid var(--stroke); }
+  .splat-view { grid-template-rows: auto minmax(20rem, 60vh) auto auto; }
+}
+
+@media (max-width: 580px) {
+  .splat-workspace { display: flex; }
+  .splat-library { height: 15rem; border-block-end: 1px solid var(--stroke); }
+  .splat-view { grid-template-rows: auto minmax(17rem, 50vh) auto auto; }
+}
+
+.splat-assets button { white-space: normal; }

@@ -1,0 +1,349 @@
+import { SparkRenderer, SplatFileType, SplatMesh } from "@sparkjsdev/spark";
+import {
+  Color, DirectionalLight, HemisphereLight, MathUtils, PerspectiveCamera,
+  Quaternion, Scene, Vector3, WebGLRenderer,
+} from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const fileURL = (id, part) => `/api/splats/file?${new URLSearchParams({ id, part })}`;
+const MOVEMENT = new Set(["KeyW", "KeyS", "KeyA", "KeyD", "KeyR", "KeyF", "KeyQ", "KeyE",
+  "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Equal", "Minus"]);
+
+async function requestFile(id, part, signal) {
+  const response = await fetch(fileURL(id, part), { signal });
+  if (!response.ok) throw new Error(`Could not open the ${part === "mesh" ? "backing mesh" : "Gaussian PLY"}.`);
+  return response;
+}
+
+function decoderStream(body, reportError) {
+  const reader = body.getReader();
+  // Spark expects EOF from the stream supplied to its decoding worker. Keep
+  // fetch errors here so a cancelled read can release the decoder as well.
+  return new ReadableStream({
+    async pull(controller) {
+      try {
+        const result = await reader.read();
+        if (!result.done) {
+          controller.enqueue(result.value);
+          return;
+        }
+      } catch (error) {
+        reportError(error);
+      }
+      reader.releaseLock();
+      controller.close();
+    },
+  });
+}
+
+function disposeMesh(mesh) {
+  const disposed = new Set();
+  const release = (resource) => {
+    if (resource && !disposed.has(resource)) {
+      disposed.add(resource);
+      resource.dispose();
+    }
+  };
+  mesh.traverse((object) => {
+    release(object.geometry);
+    for (const material of [object.material ?? []].flat()) {
+      for (const texture of Object.values(material)) {
+        if (texture?.isTexture) release(texture);
+      }
+      release(material);
+    }
+  });
+}
+
+export class SplatViewer {
+  constructor(canvas, controls, onError) {
+    this.canvas = canvas;
+    this.controls = controls;
+    this.renderer = new WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+    this.camera = new PerspectiveCamera(50, 1, .001, 1000);
+    this.scene = new Scene();
+    this.scene.background = new Color("#191919");
+    this.spark = new SparkRenderer({ renderer: this.renderer, onDirty: () => this.invalidate() });
+    this.scene.add(this.spark, new HemisphereLight(0xffffff, 0xb6b6b6, 1.6));
+    const key = new DirectionalLight(0xfff5ea, 2);
+    key.position.set(4, 6, 5);
+    this.scene.add(key);
+    this.target = new Vector3();
+    this.radius = 1;
+    this.distance = 1;
+    this.keys = new Set();
+    this.lastTime = 0;
+    this.mode = "orbit";
+    this.frame = 0;
+    this.resize = new ResizeObserver(() => this.resizeCanvas());
+    this.resize.observe(canvas);
+    this.setOrbit();
+    this.bindCameraControls();
+    canvas.addEventListener("webglcontextlost", (event) => {
+      event.preventDefault();
+      onError("The 3D graphics context was lost. Reload Stackroom to reopen this viewer.");
+    });
+  }
+
+  resizeCanvas() {
+    const width = this.canvas.clientWidth, height = this.canvas.clientHeight;
+    if (!width || !height) return;
+    this.renderer.setSize(width, height, false);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.invalidate();
+  }
+
+  setOrbit() {
+    this.orbit?.dispose();
+    this.orbit = new OrbitControls(this.camera, this.canvas);
+    this.orbit.enableDamping = false;
+    this.orbit.screenSpacePanning = true;
+    this.orbit.enabled = this.mode === "orbit";
+    this.orbit.target.copy(this.target);
+    this.orbit.addEventListener("change", () => this.invalidate());
+  }
+
+  clear() {
+    this.abort?.abort();
+    if (this.splats) {
+      this.scene.remove(this.splats);
+      this.splats.dispose();
+      this.splats = null;
+    }
+    this.spark.clearSplats();
+    if (this.mesh) {
+      this.scene.remove(this.mesh);
+      disposeMesh(this.mesh);
+      this.mesh = null;
+    }
+    this.invalidate();
+  }
+
+  async load(asset, onProgress) {
+    this.clear();
+    const task = new AbortController();
+    this.abort = task;
+    let splats;
+    let mesh;
+    let streamError;
+    let addedToScene = false;
+    try {
+      const response = await requestFile(asset.id, "ply", task.signal);
+      splats = new SplatMesh({
+        stream: decoderStream(response.body, (error) => { streamError = error; }),
+        streamLength: asset.bytes, fileType: SplatFileType.PLY,
+        extSplats: true,
+        onProgress: ({ loaded, total }) => {
+          if (!task.signal.aborted) onProgress(total ? Math.min(100, Math.round(100 * loaded / total)) : null);
+        },
+      });
+      await splats.initialized;
+      if (task.signal.aborted) return false;
+      if (streamError) throw streamError;
+      if (asset.mesh) {
+        onProgress(null, "Loading the backing mesh");
+        const response = await requestFile(asset.id, "mesh", task.signal);
+        mesh = (await new GLTFLoader().parseAsync(await response.arrayBuffer(), "")).scene;
+        const { translation = [0, 0, 0], rotation = [0, 0, 0], scale = 1 } = asset.mesh_transform ?? {};
+        mesh.position.fromArray(translation);
+        mesh.rotation.set(...rotation.map(MathUtils.degToRad));
+        mesh.scale.setScalar(scale);
+      }
+      if (task.signal.aborted) return false;
+
+      const bounds = splats.getBoundingBox();
+      const size = bounds.getSize(new Vector3());
+      if (!Number.isFinite(size.length()) || bounds.isEmpty()) throw new Error("This PLY has no finite Gaussian bounds.");
+      bounds.getCenter(this.target);
+      this.radius = Math.max(size.length() / 2, 1e-5);
+      this.distance = this.radius;
+      this.camera.near = this.radius / 100000;
+      this.camera.far = this.radius * 1000;
+      this.camera.up.set(0, asset.up === "z" ? 0 : 1, asset.up === "z" ? 1 : 0);
+      this.asset = asset;
+      this.setOrbit();
+      this.spark.autoUpdate = false;
+      this.scene.add(splats);
+      this.splats = splats;
+      if (mesh) {
+        this.scene.add(mesh);
+        this.mesh = mesh;
+      }
+      addedToScene = true;
+      this.resizeCanvas();
+      this.reset();
+      onProgress(null, "Sorting Gaussian splats for the first view");
+      await this.spark.update({ scene: this.scene, camera: this.camera });
+      if (task.signal.aborted) return false;
+      this.spark.autoUpdate = true;
+      this.invalidate();
+      return true;
+    } catch (error) {
+      if (!task.signal.aborted) {
+        this.spark.autoUpdate = true;
+        this.clear();
+      }
+      throw error;
+    } finally {
+      if (!addedToScene) {
+        splats?.dispose();
+        if (mesh) disposeMesh(mesh);
+      }
+    }
+  }
+
+  setMeshVisible(visible) {
+    if (this.mesh) this.mesh.visible = visible;
+    this.invalidate();
+  }
+
+  setFov(fov) {
+    this.camera.fov = fov;
+    this.camera.updateProjectionMatrix();
+    this.controls.fov.value = String(Math.round(fov));
+    this.invalidate();
+  }
+
+  fit(direction) {
+    if (!this.splats) return;
+    const zUp = this.asset.up === "z";
+    const back = new Vector3().fromArray(direction ?? this.asset.direction ?? (zUp ? [1.3, -3.7, 2.4] : [0, 0, 1]));
+    if (back.lengthSq() === 0) back.set(0, zUp ? -1 : 0, zUp ? 0 : 1);
+    this.splats.getBoundingBox().getCenter(this.target);
+    const halfFov = MathUtils.degToRad(this.camera.fov / 2);
+    const limitingFov = Math.min(halfFov, Math.atan(Math.tan(halfFov) * this.camera.aspect));
+    this.distance = 1.1 * this.radius / Math.sin(limitingFov);
+    this.camera.position.copy(this.target).addScaledVector(back.normalize(), this.distance);
+    this.camera.lookAt(this.target);
+    this.orbit.target.copy(this.target);
+    this.orbit.update();
+    this.invalidate();
+  }
+
+  reset() {
+    this.applyView(0);
+  }
+
+  applyView(index) {
+    if (!this.splats) return;
+    const view = this.asset.views[index];
+    if (!view) {
+      this.setFov(50);
+      this.fit();
+      return;
+    }
+    const halfFov = MathUtils.degToRad(view.fov / 2);
+    const fitAspect = Math.max(1, view.aspect / this.camera.aspect);
+    this.setFov(Math.min(150, MathUtils.radToDeg(2 * Math.atan(Math.tan(halfFov) * fitAspect))));
+    this.camera.position.fromArray(view.position);
+    const [w, x, y, z] = view.quaternion;
+    const orientation = new Quaternion(x, y, z, w).normalize();
+    const forward = new Vector3(0, 0, -1).applyQuaternion(orientation);
+    const towardSubject = new Vector3().subVectors(this.target, this.camera.position).dot(forward);
+    this.distance = Math.max(towardSubject, this.radius * .08);
+    this.orbit.target.copy(this.camera.position).addScaledVector(forward, this.distance);
+    this.orbit.update();
+    this.camera.quaternion.copy(orientation);
+    this.invalidate();
+  }
+
+  setMode(mode) {
+    if (mode === this.mode) return;
+    this.mode = mode;
+    this.keys.clear();
+    this.orbit.enabled = mode === "orbit";
+    if (this.orbit.enabled) {
+      const forward = this.camera.getWorldDirection(new Vector3());
+      this.orbit.target.copy(this.camera.position).addScaledVector(forward, this.distance);
+      this.orbit.update();
+    } else {
+      this.distance = this.camera.position.distanceTo(this.orbit.target);
+    }
+    this.invalidate();
+  }
+
+  bindCameraControls() {
+    const element = this.canvas;
+    let pointer = null;
+    element.addEventListener("pointerdown", (event) => {
+      element.focus({ preventScroll: true });
+      if (this.mode !== "fly" || event.button !== 0) return;
+      pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
+      element.setPointerCapture(pointer.id);
+    });
+    element.addEventListener("pointermove", (event) => {
+      if (this.mode !== "fly" || event.pointerId !== pointer?.id) return;
+      this.camera.rotateY((pointer.x - event.clientX) * .003);
+      this.camera.rotateX((pointer.y - event.clientY) * .003);
+      pointer.x = event.clientX;
+      pointer.y = event.clientY;
+      this.invalidate();
+    });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      element.addEventListener(type, (event) => {
+        if (event.pointerId === pointer?.id) pointer = null;
+      });
+    }
+    element.addEventListener("wheel", (event) => {
+      if (this.mode !== "fly") return;
+      event.preventDefault();
+      this.camera.translateZ(Math.sign(event.deltaY) * this.distance * .12);
+      this.invalidate();
+    }, { passive: false });
+    element.addEventListener("keydown", (event) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || !MOVEMENT.has(event.code)) return;
+      event.preventDefault();
+      const first = !this.keys.has(event.code);
+      this.keys.add(event.code);
+      if (first && this.splats) this.navigate(.03);
+      this.invalidate();
+    });
+    element.addEventListener("keyup", (event) => this.keys.delete(event.code));
+    element.addEventListener("blur", () => this.keys.clear());
+  }
+
+  navigate(dt) {
+    const held = (key) => this.keys.has(key) ? 1 : 0;
+    const yaw = held("ArrowLeft") - held("ArrowRight");
+    const pitch = held("ArrowUp") - held("ArrowDown");
+    const side = held("KeyD") - held("KeyA");
+    const rise = held("KeyR") - held("KeyF");
+    const depth = held("KeyS") + held("Minus") - held("KeyW") - held("Equal");
+    if (this.mode === "orbit") {
+      const offset = this.camera.position.clone().sub(this.orbit.target);
+      const speed = Math.max(this.radius * .02, offset.length()) * dt;
+      if (yaw || pitch) {
+        offset.applyAxisAngle(this.camera.up, yaw * dt);
+        const right = new Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
+        if (pitch) {
+          const tilted = offset.clone().applyAxisAngle(right, pitch * dt);
+          if (Math.abs(tilted.clone().normalize().dot(this.camera.up)) < .9995) offset.copy(tilted);
+        }
+      }
+      const pan = new Vector3(side * speed, rise * speed, 0).applyQuaternion(this.camera.quaternion);
+      this.orbit.target.add(pan);
+      this.camera.position.copy(this.orbit.target).addScaledVector(offset, Math.exp(depth * dt));
+      this.orbit.update();
+    } else {
+      const speed = this.distance * .8 * dt;
+      this.camera.translateX(side * speed).translateY(rise * speed).translateZ(depth * speed);
+      this.camera.rotateY(yaw * dt).rotateX(pitch * dt).rotateZ((held("KeyQ") - held("KeyE")) * dt);
+    }
+  }
+
+  invalidate() {
+    if (this.frame) return;
+    this.frame = requestAnimationFrame((time) => {
+      this.frame = 0;
+      if (this.keys.size && this.splats) {
+        this.navigate(Math.min(.065, Math.max(.01, (time - this.lastTime) / 1000)));
+        this.invalidate();
+      }
+      this.lastTime = time;
+      this.renderer.render(this.scene, this.camera);
+    });
+  }
+}

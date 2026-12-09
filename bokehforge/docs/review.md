@@ -52,6 +52,63 @@ Copy Stackroom’s URL to reopen the same scene, evaluation, source frame, refer
 
 Ratings and comments stay in the Stackroom store. Hover previews and held-key comparisons are temporary. Existing links using `#dataset=…&scene=…&run=…` still open. Stackroom opens older links to Bokehforge Synth scenes using the current `synth` IDs.
 
+## View and generate Gaussian splats
+
+Open **Gaussian splats** in the Stackroom command bar. Select a saved Gaussian
+PLY to load it in the WebGL 2 viewer. Drag to orbit, right-drag to pan, and
+scroll to dolly. **Fly** enables free camera motion and roll. The controls
+below the viewer describe the keyboard shortcuts and restore the frame or
+switch to a saved camera. **Save PLY** downloads the source file. For a hybrid
+asset, **Show mesh** toggles its GLB backing.
+
+The library lives in `.bokehforge/splats` under the shared data root. Use
+`--splat-store DIRECTORY` for a different volume and `--splat-root PLY_OR_DIRECTORY`
+to include saved files from other locations. Repeat `--splat-root` as needed.
+Use **Refresh** after adding files. The store can also contain a `library.json`
+with an `assets` array. Each entry has a `ply` path relative to the store or
+an absolute path, and optional `label`, `id`, `method`, and `up` (`y` or `z`)
+fields. Place `generation.json`, `trajectory.json`, and optionally `backing.glb`
+beside a PLY to supply its recipe, OpenGL camera-to-world poses, and mesh.
+
+In **Generate splats**, select FlashWorld, TRELLIS-text-xlarge, VIST3A-1.3B,
+TripoSplat, Idol, or calibrated RGB-D reconstruction with optional mesh
+backing. Use an editable research preset or enter your own prompt. For
+TripoSplat or Idol, choose an image relative to the input folder or leave the
+image blank to use Iris. **Model settings** exposes the method-specific
+dimensions, samplers, and conditioning controls. You can also attach a
+staging mesh to a learned model's output. [Pinned CUDA model setup](../../research/experiments/splat-generation/README.md)
+
+Choose a count, starting seed, and seed step. Seeds wrap through the unsigned
+32-bit range. Stackroom runs batches serially on the host. Each completed PLY
+is saved with a generation receipt and appears in the library immediately.
+Cancel a batch to stop it and keep the completed assets. The batch log shows
+setup, inference, and failures. Generated files live under `generated/` in
+the splat store.
+
+### Supply calibrated observations
+
+Use `.bokehforge/splats/inputs` in the shared data root or set
+`--splat-inputs DIRECTORY`. For a calibrated project, put each observation
+in a subdirectory named for its angle, such as `-16` or `32`. Include
+`camera.json`, `depth.npy`, and `color.npy` or `linear.exr` in each one. Depth
+is positive axial camera-space distance in the same units as the pose.
+The registered color array is linear Rec.709 RGB, with the first row at the
+top. A camera record looks like this.
+
+```json
+{
+  "camera_to_world": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+  "perspective_window": [-0.4, 0.4, -0.3, 0.3]
+}
+```
+
+The perspective window contains left, right, bottom, and top coordinates at
+unit depth in the OpenGL camera convention. Supply an optional `camera.json`
+at the project root to identify the reference pose. For a mesh-backed
+reconstruction, supply a binary glTF mesh in the same world space or set its
+scale, rotation, and translation in **Model settings**. Paths may contain
+`{seed}` to choose different observations, images, or poses for each asset.
+
 ## Set up the stackers
 
 Choose the stackers in **New evaluation** or **Run stackers**. When you start the batch, Stackroom uses the available open-source stackers and prepares any others you selected before processing scenes. First-time setup may download dependencies. The progress banner shows what is being installed, and setup failures include a log for the affected stacker. Other selected stackers can continue when one setup fails.

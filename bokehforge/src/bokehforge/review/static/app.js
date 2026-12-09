@@ -4,6 +4,14 @@ import { ScoreOverlay } from "./score-overlay.js";
 import { RatingAutosave } from "./rating-autosave.js";
 import { WorkspaceSocket } from "./workspace-socket.js";
 import { ViewHistory, readEvaluation, restoreEvaluation } from "./view-state.js";
+import { ACCENT_KEY, DEFAULT_ACCENT, applyAccent, rememberedURL, rememberURL, storedAccent } from "./appearance.js";
+
+const splatsLink = document.getElementById("gaussian-splats-link");
+const savedSplatsURL = rememberedURL("stackroom-splat-url");
+if (savedSplatsURL?.startsWith("/splats?")) splatsLink.href = savedSplatsURL;
+splatsLink.addEventListener("click", () => {
+  rememberURL("stackroom-focus-url", location.pathname + location.search);
+});
 
 const $ = (id) => document.getElementById(id);
 const number = new Intl.NumberFormat();
@@ -52,45 +60,14 @@ let activeImage = null, imageVersion = "";
 const readyThumbs = new Map();
 const panelImages = new WeakMap();
 const HOVER_EXIT_DELAY = 100;
-const ACCENT_KEY = "bokehforge.review.accent";
-const DEFAULT_ACCENT = "#ffffff";
-let localAccent = DEFAULT_ACCENT;
-const CHANNEL_WEIGHTS = [0.2126, 0.7152, 0.0722];
+let localAccent = storedAccent();
 
 function datasetName(id) {
   return catalogDatasets.get(id) ?? id;
 }
 
-function luminance(channels) {
-  return channels.reduce((result, value, index) => {
-    const srgb = value / 255;
-    const linear = srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
-    return result + linear * CHANNEL_WEIGHTS[index];
-  }, 0);
-}
-
-function applyAccent(value) {
-  const channels = value.match(/[a-f0-9]{2}/gi).map((pair) => parseInt(pair, 16));
-  const field = luminance([0x34, 0x34, 0x34]);
-  let applied = channels;
-  for (let step = 1; (luminance(applied) + 0.05) / (field + 0.05) < 4.5; step++) {
-    applied = channels.map((value) => Math.round(value + (255 - value) * step / 255));
-  }
-  const light = luminance(applied) + 0.05;
-  const ink = light / 0.05 >= 1.05 / light ? "#000000" : "#ffffff";
-  const accent = "#" + applied.map((part) => part.toString(16).padStart(2, "0")).join("");
-  document.documentElement.style.setProperty("--accent", accent);
-  document.documentElement.style.setProperty("--accent-ink", ink);
-}
-
 function configureAppearance() {
   const input = $("accent-color");
-  try {
-    const stored = localStorage.getItem(ACCENT_KEY);
-    if (/^#[a-f0-9]{6}$/i.test(stored ?? "")) localAccent = stored;
-  } catch {
-    // The picker still works for this page if the browser blocks storage.
-  }
   const save = () => {
     applyAccent(input.value);
     localAccent = input.value;

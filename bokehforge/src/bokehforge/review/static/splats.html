@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gaussian splats · Stackroom</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/splats.css">
+  <script type="module" src="/splats.js"></script>
+</head>
+<body>
+  <header class="command-bar">
+    <div class="product-brand">
+      <strong>Stackroom</strong>
+      <span>Focus stack review by BokehForge</span>
+    </div>
+    <nav class="command-group workspace-tabs" aria-label="Workspace">
+      <a class="button quiet" href="/" id="focus-stacks-link">Focus stacks</a>
+      <a class="button quiet" href="/splats" aria-current="page">Gaussian splats</a>
+    </nav>
+  </header>
+
+  <p id="splat-connection" class="inline-error splat-connection" role="status" hidden></p>
+  <main class="splat-workspace">
+    <aside class="splat-library" aria-labelledby="library-title">
+      <div class="splat-pane-heading">
+        <h1 id="library-title">Saved splats</h1>
+        <button id="refresh-splats" class="quiet" type="button" title="Rescan saved splats">Refresh</button>
+      </div>
+      <div class="splat-library-tools">
+        <label class="control">Filter assets
+          <input id="splat-filter" type="search" placeholder="Subject, method, or seed" autocomplete="off">
+        </label>
+        <p id="splat-library-status" class="muted" role="status">Loading library…</p>
+        <details id="splat-missing" hidden>
+          <summary>Unavailable files</summary>
+          <ul id="splat-missing-list"></ul>
+        </details>
+      </div>
+      <ul id="splat-assets" class="splat-assets" aria-label="Gaussian splat assets"></ul>
+    </aside>
+
+    <section class="splat-view" aria-labelledby="splat-active-title">
+      <div class="splat-pane-heading">
+        <div class="splat-title">
+          <h2 id="splat-active-title">3D viewer</h2>
+          <span id="splat-active-meta" class="muted"></span>
+        </div>
+        <a id="download-splat" class="button quiet" hidden download>Save PLY</a>
+      </div>
+      <div class="splat-viewport">
+        <canvas id="splat-canvas" tabindex="0" aria-label="Gaussian splat viewport" aria-describedby="camera-help"></canvas>
+        <div id="splat-placeholder" class="splat-placeholder" role="status">
+          <p id="splat-message">Select a saved splat or generate an asset.</p>
+          <progress id="splat-progress" aria-label="Gaussian PLY loading" hidden></progress>
+        </div>
+      </div>
+      <fieldset id="splat-camera" class="splat-camera" aria-label="Camera controls" disabled>
+        <div class="control"><label for="camera-mode">Navigation</label>
+          <select id="camera-mode"><option value="orbit">Orbit</option><option value="fly">Fly</option></select>
+        </div>
+        <div class="control" id="camera-views-control"><label for="camera-views">Saved camera</label>
+          <select id="camera-views"></select>
+        </div>
+        <label class="control">Vertical field of view
+          <input id="camera-fov" type="range" min="5" max="150" step="1" value="50">
+        </label>
+        <button class="quiet" id="camera-fit" type="button">Frame asset</button>
+        <button class="quiet" id="camera-reset" type="button">Reset camera</button>
+        <label id="camera-mesh-control" class="camera-mesh" hidden>
+          <input type="checkbox" id="camera-mesh" checked> Show mesh
+        </label>
+      </fieldset>
+      <p id="camera-help" class="muted splat-camera-help">Drag to orbit, right-drag to pan, and scroll to dolly. With the viewer focused, use arrow keys to orbit and A/D, R/F, W/S to pan and dolly.</p>
+    </section>
+
+    <aside class="splat-generate" aria-labelledby="generate-splats-title">
+      <div class="splat-pane-heading">
+        <h2 id="generate-splats-title">Generate splats</h2>
+      </div>
+      <form id="splat-form">
+        <div class="control"><label for="splat-method">Method</label>
+          <select id="splat-method" name="method" required></select>
+        </div>
+        <div class="control" id="splat-preset-control"><label for="splat-preset">Research preset</label>
+          <select id="splat-preset"></select>
+        </div>
+        <label class="control">Asset name
+          <input id="splat-name" name="label" type="text" maxlength="140" required>
+        </label>
+        <label class="control" id="splat-prompt-control">Prompt
+          <textarea id="splat-prompt" name="prompt" rows="4" maxlength="8192"></textarea>
+        </label>
+        <div id="splat-input-fields"></div>
+        <div class="splat-seeds">
+          <label class="control">Count
+            <input id="splat-count" name="count" type="number" min="1" step="1" value="1" required>
+          </label>
+          <label class="control">Starting seed
+            <input id="splat-seed" name="seed" type="number" min="0" max="4294967295" step="1" required>
+          </label>
+          <label class="control">Seed step
+            <input id="splat-step" name="seed_step" type="number" min="0" max="4294967295" step="1" value="1" required>
+          </label>
+        </div>
+        <details class="splat-settings">
+          <summary>Model settings</summary>
+          <div id="splat-settings"></div>
+          <button class="quiet" type="button" id="splat-defaults">Restore defaults</button>
+        </details>
+        <details id="splat-model-setup" hidden>
+          <summary>Model setup required</summary>
+          <p class="muted">Configure the pinned model environment on the Stackroom host and reopen the tab.</p>
+          <ul id="splat-setup-paths"></ul>
+        </details>
+        <p id="splat-input-directory" class="muted splat-input-directory" hidden></p>
+        <p id="splat-form-message" role="status" hidden></p>
+        <button class="primary" id="splat-start" type="submit" disabled>Queue generation</button>
+      </form>
+      <section class="splat-batches" aria-labelledby="splat-batches-title">
+        <h2 id="splat-batches-title">Generation batches</h2>
+        <p id="splat-batches-empty" class="muted">Queued and completed batches appear here.</p>
+        <ol id="splat-batch-list" aria-live="polite"></ol>
+      </section>
+    </aside>
+  </main>
+</body>
+</html>

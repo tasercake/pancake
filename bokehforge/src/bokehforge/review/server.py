@@ -7,8 +7,10 @@ from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address
 import json
+from os import fstat
 from pathlib import Path
 from secrets import token_hex
+from shutil import copyfileobj
 from socket import gethostname, socket
 import sys
 from threading import Lock, Thread
@@ -28,12 +30,18 @@ from .images import (
 from .ratings import RatingConflict, Ratings, UNCONDITIONAL
 from .runs import Runs, lock_store
 from .scores import Scores
+from .splats import Splats
 from .stacker_setup import REPO
 from .stackers import configured_stackers
 from .websocket import MessageError, serve_websocket
 
 STATIC = Path(__file__).with_name("static")
 ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
+          "/splats": ("splats.html", "text/html; charset=utf-8"),
+          "/splats.js": ("splats.js", "text/javascript; charset=utf-8"),
+          "/splat-viewer.js": ("splat-viewer.js", "text/javascript; charset=utf-8"),
+          "/splats.css": ("splats.css", "text/css; charset=utf-8"),
+          "/appearance.js": ("appearance.js", "text/javascript; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/view-state.js": ("view-state.js", "text/javascript; charset=utf-8"),
           "/rail.js": ("rail.js", "text/javascript; charset=utf-8"),
@@ -69,6 +77,7 @@ class Review:
         self.events = Events()
         if reload_revision is not None:
             self.events.publish("reload", lambda: reload_revision)
+        self.splats = Splats(args, self.events)
         self.scores = Scores(self.publish_scores, attention=not getattr(args, "no_attention", False))
         self.runs = Runs(args.store, configured_stackers(args), self.publish_runs, record_score=self.scores.record)
         self.ratings = Ratings(args.store)
@@ -523,6 +532,22 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/ratings.csv":
             self.send(200, "text/csv; charset=utf-8", app.ratings.export_csv().encode(),
                       filename="stackroom-ratings.csv")
+        elif path == "/api/splats":
+            self.json(200, app.splats.assets())
+        elif path == "/api/splats/methods":
+            self.json(200, app.splats.methods())
+        elif path == "/api/splats/asset":
+            self.json(200, app.splats.detail(query["id"]))
+        elif path == "/api/splats/file":
+            part = query.get("part", "ply")
+            file = app.splats.file(query["id"], part)
+            filename = f"{query['id']}{file.suffix.lower()}" if query.get("download") == "1" else None
+            with file.open("rb") as stream:
+                self.send_headers(200, "model/gltf-binary" if part == "mesh" else "application/octet-stream",
+                                  fstat(stream.fileno()).st_size, filename=filename)
+                copyfileobj(stream, self.wfile, length=1024 * 1024)
+        elif path == "/api/splats/log":
+            self.send(200, "text/plain; charset=utf-8", app.splats.log(query["id"]))
         else:
             raise KeyError("Page not found")
 
@@ -575,6 +600,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.json(200, app.rate(form))
             except RatingConflict as exc:
                 self.json(409, {"error": str(exc), "rating": exc.rating})
+        elif path == "/api/splats/batches":
+            self.json(202, app.splats.start(form))
+        elif path == "/api/splats/cancel":
+            self.json(200, app.splats.cancel(form["id"]))
+        elif path == "/api/splats/refresh":
+            self.json(200, app.splats.refresh())
         else:
             raise KeyError("Page not found")
 
@@ -582,10 +613,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send(status, "application/json; charset=utf-8", json.dumps(payload).encode())
 
     def send(self, status, mime, body, filename=None, *, cache="no-store", etag=None):
+        self.send_headers(status, mime, len(body), filename=filename, cache=cache, etag=etag)
+        self.wfile.write(body)
+
+    def send_headers(self, status, mime, size, *, filename=None, cache="no-store", etag=None):
         self.send_response(status)
         if status != 304:
             self.send_header("Content-Type", mime)
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(size))
         self.send_header("Cache-Control", cache)
         if self.close_connection:
             self.send_header("Connection", "close")
@@ -596,11 +631,12 @@ class Handler(BaseHTTPRequestHandler):
         policy = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         if mime.startswith("text/html") and hasattr(self, "review_host"):
             policy += f"; connect-src 'self' ws://{self.review_host}"
+            if urlsplit(self.path).path == "/splats":
+                policy += " data: blob:; worker-src 'self' blob:; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:"
         self.send_header("Content-Security-Policy", policy)
         if filename:
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         self.end_headers()
-        self.wfile.write(body)
 
     def log_request(self, code="-", size="-"):
         if str(code).startswith("5"):
@@ -627,9 +663,10 @@ class ReviewServer(ThreadingHTTPServer):
         if assets == self._reload_source:
             return
         revision = token_hex(8)
-        mime, html = assets["/"]
         marker = f'<meta name="stackroom-reload" content="{revision}">'.encode()
-        self.assets = {**assets, "/": (mime, html.replace(b"</head>", marker + b"\n</head>", 1))}
+        self.assets = {url: (mime, body.replace(b"</head>", marker + b"\n</head>", 1)
+                             if mime.startswith("text/html") else body)
+                       for url, (mime, body) in assets.items()}
         self._reload_source = assets
         self.reload_revision = revision
         if hasattr(self, "app"):
@@ -641,6 +678,7 @@ class ReviewServer(ThreadingHTTPServer):
 
     def server_close(self):
         if hasattr(self, "app"):
+            self.app.splats.close()
             self.app.scores.close()
             self.app.events.close()
         super().server_close()
@@ -670,6 +708,12 @@ def main(argv=None, *, reload_worker=None):
     stackers.add_argument("--lapstack", help="Path to the Lapstack CLI")
     stackers.add_argument("--openfocus", help="Path to openfocus")
     stackers.add_argument("--helicon", help="Path to the Helicon Focus executable or macOS app bundle")
+    splats = parser.add_argument_group("Gaussian splats")
+    splats.add_argument("--splat-store", type=Path, help="Splat library and generation directory under the shared data root by default")
+    splats.add_argument("--splat-root", type=Path, action="append", help="Additional saved Gaussian PLY file or directory, repeatable")
+    splats.add_argument("--splat-inputs", type=Path, help="Directory containing generation inputs")
+    splats.add_argument("--splat-model-archive", type=Path, help="Root containing the pinned macro-splat model checkouts and snapshots")
+    splats.add_argument("--splat-model-python", type=Path, help="Python executable in the CUDA model environment")
     args = parser.parse_args(argv)
     if args.reload and reload_worker is None:
         from .reload import supervise

@@ -8,7 +8,9 @@
     "test": "node --test view-state.test.mjs"
   },
   "dependencies": {
+    "@sparkjsdev/spark": "2.4.0",
     "serialize-query-params": "2.0.4",
+    "three": "0.180.0",
     "valibot": "1.5.0"
   },
   "devDependencies": {

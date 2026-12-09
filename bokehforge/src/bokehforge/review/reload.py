@@ -12,7 +12,7 @@ from threading import Event, Thread
 
 
 RESTART = 75
-WEB_BUILD_FILES = {"build.mjs", "package.json", "package-lock.json", "tsconfig.json"}
+WEB_BUILD_FILES = {"build.mjs", "package.json", "package-lock.json", "tsconfig.json", "splat-viewer.js"}
 
 
 def build_web(web):
