@@ -122,12 +122,13 @@ was 7.690 s on the earlier main and 7.665 s with the new verifier. The sample
 P95 was 8.22 s and 8.03 s respectively. This small sample showed no increase
 against the plan's 25% limit.
 
-The browser keyboard check opened the compact warning, identified the source
-and cause, and opened the exact original in 91 ms of scripted interaction.
-It also verified that Retry submits the recorded inputs and settings. The
-Linux accessibility check exercises the same warning and opens the applied
-comparison using the keyboard. These are checks of the controls and their
-actions. Human navigation time remains unmeasured.
+The browser fixture opened the compact warning by keyboard, identified the
+source and cause, and opened the exact original in 91 ms of scripted
+interaction. It also verified that Retry submits the recorded inputs and
+settings. On a real Linux result with two warnings, the scripted AT-SPI
+check reached the second frame's comparison by tabbing through the panel.
+That focused run took 0.72 s. Human navigation and comparative warning
+usability remain unmeasured.
 
 ## Reproduce
 
