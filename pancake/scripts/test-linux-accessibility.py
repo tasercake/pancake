@@ -118,7 +118,10 @@ def verify_close_confirmation(desktop, window):
             raise RuntimeError("File should accept accessibility focus")
         desktop.wait(lambda: desktop.focused("file.menu"), "focus on File")
         desktop.key("Return")
-        desktop.entry("window.close", role.PUSH_BUTTON, "Close window")
+        close_tab = desktop.entry("project.close", role.PUSH_BUTTON, "Close project tab")
+        close_window = desktop.entry("window.close", role.PUSH_BUTTON, "Close window")
+        if (close_tab.get_description(), close_window.get_description()) != ("Ctrl+W", "Ctrl+Shift+W"):
+            raise RuntimeError("File should expose the keyboard shortcuts for closing the tab and window")
         desktop.key("Up", "Return")
         desktop.entry("confirmation.dialog", role.PANEL, "Close this workspace?")
         desktop.entry("dialog.cancel", role.PUSH_BUTTON, "Keep working")
@@ -137,6 +140,15 @@ def verify_close_confirmation(desktop, window):
     open_prompt()
     subprocess.run(["xdotool", "mousemove", "--window", window, "20", "18", "click", "1"], check=True)
     desktop.wait(dismissed, "a click over the toolbar to dismiss the confirmation without opening File")
+    desktop.entry("stack.status", role.LABEL, "Stack complete")
+
+    for shortcut, title in (("ctrl+w", "Close this project tab?"),
+                            ("ctrl+shift+w", "Close this workspace?")):
+        desktop.key(shortcut)
+        desktop.entry("confirmation.dialog", role.PANEL, title)
+        desktop.wait(lambda: desktop.focused("dialog.cancel"), "safe focus on Keep working")
+        desktop.key("Escape")
+        desktop.wait(dismissed, "Escape to cancel the keyboard close and restore focus")
     desktop.entry("stack.status", role.LABEL, "Stack complete")
 
 

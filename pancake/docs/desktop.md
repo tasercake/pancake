@@ -65,6 +65,10 @@ to activate a button, use arrow keys in choices and the filmstrip, and
 press Escape to close a menu or dialog. Press ? to open the shortcut list.
 The desktop and browser share the same workspace controls and accessible names.
 
+In the desktop app, press **Ctrl+W** (**Cmd+W** on macOS) to close the selected
+project tab. Press **Ctrl+Shift+W** (**Cmd+Shift+W** on macOS) to close the
+window. Both actions ask before discarding unsaved work.
+
 In **Inspect source**, enter a pixel column and row and activate **Inspect
 pixel**. In **Retouch**, choose **Rectangle**, enter the column, row, width,
 and height, then activate **Set area**. For brush, lasso, or sample tools,

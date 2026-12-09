@@ -15,6 +15,10 @@ workspace controls, and screen readers can use their Chromium accessibility
 labels and actions. A complete draft appears as the stack builds. Drafts with
 fewer samples than the original are shown in Fit until the full result is ready.
 
+Use **File → Close project tab** or the close button on a project tab.
+Chromium reserves Ctrl+W and Ctrl+Shift+W (Cmd on macOS) for its own tabs
+and windows.
+
 1. Click **Open files…** or **Open folder…**, or drop images or
    folders into the viewer. A folder drop imports supported images from its
    subfolders too. Choose **File → Open sample frames** to try the bundled pair.

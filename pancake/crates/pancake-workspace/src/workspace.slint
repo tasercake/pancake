@@ -462,6 +462,7 @@ enum FileMenuSection { commands, recent, originals }
 struct FileMenuEntry {
     label: string,
     identifier: string,
+    shortcut-action: string,
     enabled: bool,
     hidden: bool,
     divider: bool,
@@ -786,6 +787,7 @@ component FileMenuButton inherits ViewCommand {
                             selected: root.submenu-open && root.section == entry.section;
                             current: root.current == index && !root.submenu-open;
                             accessible-id: entry.identifier;
+                            accessible-description: ShortcutBindings.description(entry.shortcut-action);
                             changed current => {
                                 if self.current { root.current-y = self.absolute-position.y - main.absolute-position.y; }
                             }
@@ -3183,6 +3185,8 @@ export component Workspace inherits Window {
     private property <bool> showing-batch: root.batch-visible && !root.showing-alignment;
     private property <bool> can-switch-project: !root.running && !root.retouch-busy && !root.host-busy
         && !root.delivery-visible && !root.proof-busy && root.prompt == "";
+    private property <bool> can-close-project-tab: root.projects-enabled && root.can-switch-project
+        && root.selected-project-tab >= 0 && root.selected-project-tab < root.project-tabs.length;
     callback remove-sources(int);
     callback remove-selected-sources();
     callback toggle-all-sources();
@@ -3345,7 +3349,10 @@ export component Workspace inherits Window {
             section: FileMenuSection.originals },
         { label: "Export…", identifier: "file.export", enabled: root.toolbar-export-available, divider: true },
         { label: "Export all results…", identifier: "file.export_all", enabled: root.delivery-available && root.results.length > 1 },
-        { label: "Close window", identifier: "window.close", enabled: root.actions.edit, hidden: root.browser-host },
+        { label: "Close project tab", identifier: "project.close", shortcut-action: root.browser-host ? "" : "close-project-tab",
+            enabled: root.can-close-project-tab, hidden: !root.projects-enabled },
+        { label: "Close window", identifier: "window.close", shortcut-action: "close-request",
+            enabled: root.actions.edit, hidden: root.browser-host },
     ];
 
     property <[string]> themes: ["Light", "Dark"];
@@ -3429,6 +3436,12 @@ export component Workspace inherits Window {
         if root.actions.edit { root.import-files(); }
     }
 
+    public function close-project-tab() {
+        if root.can-close-project-tab {
+            root.project-command("close", root.project-tabs[root.selected-project-tab].id);
+        }
+    }
+
     public function start-stack() {
         if !root.proof-open && !root.batch-busy && root.actions.start && root.included-count != 0 && root.included-count != 1 && root.compute-ready { root.stack(); }
     }
@@ -3475,6 +3488,7 @@ export component Workspace inherits Window {
         else if identifier == "retouch.recover" { root.open-retouch-file("recover"); }
         else if identifier == "file.export" { root.open-export-options(); }
         else if identifier == "file.export_all" { root.delivery-open(-2); }
+        else if identifier == "project.close" { root.close-project-tab(); }
         else if identifier == "window.close" { root.close-request(); }
     }
 
@@ -3638,8 +3652,13 @@ export component Workspace inherits Window {
                 activated => { root.file-command("project.import"); }
             }
             MenuItem {
+                title: "Close project tab";
+                enabled: root.can-close-project-tab && root.workspace-shortcuts-active && !root.preferences-open;
+                activated => { root.close-project-tab(); }
+            }
+            MenuItem {
+                // The shared shortcut handler routes the key press on every desktop.
                 title: "Close window";
-                shortcut: @keys(Control + W);
                 activated => { root.close-request(); }
             }
         }

@@ -20,6 +20,11 @@ enum Scope {
     ClosePreferences,
     /// Invoke a command on the active workspace page.
     Workspace,
+    /// Close the active project tab, including when a workspace field has focus.
+    CloseProject,
+    /// Request closure of the desktop window through its unsaved-work checks.
+    #[cfg(not(target_family = "wasm"))]
+    CloseWindow,
     /// Respond while the image viewer has keyboard focus.
     Viewer,
 }
@@ -153,7 +158,7 @@ impl Trigger {
 /// Command bindings, ordered as they appear in Preferences.
 const SHORTCUTS: &[Shortcut] = {
     use Chord::{Plain, Primary, PrimaryShift};
-    use Scope::{ClosePreferences, OpenPreferences, ShortcutHelp, Viewer, Workspace};
+    use Scope::{ClosePreferences, CloseProject, OpenPreferences, ShortcutHelp, Viewer, Workspace};
     use Trigger::{Character, Named};
 
     &[
@@ -177,6 +182,21 @@ const SHORTCUTS: &[Shortcut] = {
             Workspace,
             PrimaryShift,
             &[Character('e')],
+        ),
+        Shortcut::new(
+            "close-project-tab",
+            "Close project tab",
+            CloseProject,
+            Primary,
+            &[Character('w')],
+        ),
+        #[cfg(not(target_family = "wasm"))]
+        Shortcut::new(
+            "close-request",
+            "Close window",
+            Scope::CloseWindow,
+            PrimaryShift,
+            &[Character('w')],
         ),
         Shortcut::new(
             "open-preferences",
@@ -242,6 +262,8 @@ pub(super) fn connect(window: &ComponentInstance) -> Result<(), Box<dyn Error>> 
     ] {
         let rows: Vec<_> = SHORTCUTS
             .iter()
+            // Browsers can reserve the tab close chord before it reaches the workspace.
+            .filter(|shortcut| !cfg!(target_family = "wasm") || shortcut.scope != Scope::CloseProject)
             .filter(|shortcut| (shortcut.scope == Scope::Viewer) == viewer)
             .map(Shortcut::help_row)
             .collect();
@@ -299,18 +321,21 @@ pub fn pressed(
         );
     let can_open_preferences = popup_count == 0 || preferences_active;
     let is_editing = || editing.unwrap_or_else(|| inner.text_input_focused());
+    let workspace_active = || {
+        popup_count == 0
+            && matches!(
+                window.get_property("workspace-shortcuts-active"),
+                Ok(Value::Bool(true))
+            )
+    };
     let available = match shortcut.scope {
         Scope::OpenPreferences => can_open_preferences,
         Scope::ShortcutHelp => can_open_preferences && !is_editing(),
         Scope::ClosePreferences => preferences_active,
-        Scope::Workspace => {
-            popup_count == 0
-                && !is_editing()
-                && matches!(
-                    window.get_property("workspace-shortcuts-active"),
-                    Ok(Value::Bool(true))
-                )
-        }
+        Scope::Workspace => workspace_active() && !is_editing(),
+        Scope::CloseProject => workspace_active(),
+        #[cfg(not(target_family = "wasm"))]
+        Scope::CloseWindow => true,
         Scope::Viewer => false,
     };
     if !available || repeat {

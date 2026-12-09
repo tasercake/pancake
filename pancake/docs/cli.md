@@ -141,7 +141,8 @@ a held result shows the recorded fit and crop.
 ## Work with stack projects and queues
 
 Use `project create` to save an ordered bracket before rendering. Open these
-files in the graphical app or use `project run` to re-run a saved recipe.
+files in [graphical project tabs](desktop.md#work-with-the-keyboard) or use
+`project run` to re-run a saved recipe.
 `project inspect` reads stack recipes and editable workfiles and prints the
 settings, exclusions, geometry, and named variants as JSON. Pass
 `--variant "Parfait 1"` to verify the saved originals, reuse the recorded

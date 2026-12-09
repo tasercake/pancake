@@ -1179,6 +1179,28 @@ test("keyboard commands edit settings and focus returns from Slint pages and pop
 });
 
 for (const [platform, primary] of [["Linux x86_64", 2], ["MacIntel", 4]]) {
+    test(`the project close shortcut acts on the selected Pancake tab on ${platform}`, { timeout: 40_000 }, async (t) => {
+        const { evaluate, page, failures } = await openFixture(t, `
+            Object.defineProperty(navigator, "platform", { value: ${JSON.stringify(platform)} });
+        `);
+        const selected = id => evaluate(`until(() => control("project.tab.${id}")?.getAttribute("aria-selected") === "true")`);
+        await selected(1);
+        await evaluate('activate("project.new")');
+        await selected(2);
+        await pressKey(page, "W", "KeyW", 87, primary | 8);
+        await selected(2);
+        await pressKey(page, "w", "KeyW", 87, primary);
+        await selected(1);
+        assert.equal(await evaluate('Boolean(control("project.tab.2"))'), false);
+        await evaluate('activate("file.menu")');
+        await evaluate('until(() => control("project.close")?.getAttribute("aria-label") === "Close project tab")');
+        assert.equal(await evaluate('Boolean(control("window.close"))'), false);
+        await evaluate('activate("project.close")');
+        await selected(3);
+        assert.equal(await evaluate('Boolean(control("project.tab.1"))'), false);
+        assert.deepEqual(failures, []);
+    });
+
     test(`the Preferences shortcut returns to the previous screen on ${platform}`, { timeout: 40_000 }, async (t) => {
         const { evaluate, page, failures } = await openFixture(t, `
             Object.defineProperty(navigator, "platform", { value: ${JSON.stringify(platform)} });

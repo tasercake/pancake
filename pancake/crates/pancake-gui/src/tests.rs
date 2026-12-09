@@ -876,6 +876,67 @@ fn closing_background_project_preserves_active_tab() -> Result<(), Box<dyn Error
     })
 }
 
+/// The primary W chords close the selected tab and request window closure separately.
+/// # Errors
+/// Returns a shortcut, project persistence, or window routing regression.
+#[test]
+fn close_shortcuts_target_the_active_tab_and_the_window() -> Result<(), Box<dyn Error>> {
+    run_offscreen_test(|| {
+        exercise_viewer(|workspace, _| {
+            use pancake::project::{Batch, read_document};
+            use pancake_workspace::shortcuts::{Modifiers, pressed};
+
+            let profile = tempfile::tempdir()?;
+            let state = profile.path().join("stack-session.json");
+            super::session::configure(
+                workspace,
+                &[],
+                profile.path(),
+                pancake::job::Options::default(),
+                false,
+            )?;
+            let original = Batch::decode(&read_document(&state)?)?
+                .active()
+                .ok_or("Missing initial project.")?;
+            let _new_tab = workspace.invoke(
+                "project-command",
+                &[slint::SharedString::from("new").into(), 0_i32.into()],
+            )?;
+            let window_closes = Rc::new(Cell::new(false));
+            let observed = Rc::clone(&window_closes);
+            workspace.set_callback("close-request", move |_| {
+                observed.set(true);
+                Value::Void
+            })?;
+            let primary = if cfg!(target_os = "macos") {
+                Modifiers::META
+            } else {
+                Modifiers::CONTROL
+            };
+            if !pressed(workspace, "w", primary, false, Some(true))
+                || !pressed(workspace, "w", primary, true, None)
+            {
+                return Err(
+                    "The project close shortcut did not consume the press and repeat.".into(),
+                );
+            }
+            let after = Batch::decode(&read_document(&state)?)?;
+            if window_closes.get() || after.active() != Some(original) || after.tabs().len() != 1 {
+                return Err("The project close shortcut did not close only the active tab.".into());
+            }
+            if !pressed(workspace, "W", primary | Modifiers::SHIFT, false, None)
+                || !window_closes.get()
+                || Batch::decode(&read_document(&state)?)?.active() != Some(original)
+            {
+                return Err(
+                    "The window close shortcut changed the active tab or missed the window.".into(),
+                );
+            }
+            Ok(())
+        })
+    })
+}
+
 /// Observe the real fit command without letting button decoration schedule more frames.
 /// # Errors
 /// Returns a window, input, or rendered-image regression.
