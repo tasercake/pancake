@@ -1,0 +1,320 @@
+{
+  "version": 1,
+  "previous_commit": "9998b58",
+  "fixed": [
+    {
+      "seed": 5,
+      "asset": "commons-jumping-spider",
+      "width": 1200,
+      "height": 800
+    },
+    {
+      "seed": 163,
+      "asset": "commons-crab-spider-on-sunflower",
+      "width": 1200,
+      "height": 900
+    },
+    {
+      "seed": 621,
+      "asset": "commons-drone-fly-on-polypore",
+      "width": 1200,
+      "height": 1200
+    },
+    {
+      "seed": 2785,
+      "asset": "commons-devils-coach-horse",
+      "width": 1200,
+      "height": 900
+    },
+    {
+      "seed": 2336,
+      "asset": "commons-dance-fly",
+      "width": 1200,
+      "height": 967
+    },
+    {
+      "seed": 5654,
+      "asset": "commons-blow-fly-on-leaf",
+      "width": 1200,
+      "height": 800
+    },
+    {
+      "seed": 11,
+      "asset": "commons-peacock-eyespot",
+      "width": 1200,
+      "height": 800
+    },
+    {
+      "seed": 3566,
+      "asset": "commons-butterfly-cuticle",
+      "width": 1200,
+      "height": 539
+    },
+    {
+      "seed": 4057,
+      "asset": "commons-owl-butterfly-eyespot",
+      "width": 1200,
+      "height": 900
+    },
+    {
+      "seed": 560,
+      "asset": "commons-blow-fly-portrait",
+      "width": 1200,
+      "height": 940
+    },
+    {
+      "seed": 3158,
+      "asset": "commons-tachinid-eye",
+      "width": 1200,
+      "height": 1174
+    },
+    {
+      "seed": 3839,
+      "asset": "commons-woodlouse-spider",
+      "width": 1200,
+      "height": 800
+    },
+    {
+      "seed": 107,
+      "asset": "commons-lily-of-the-valley",
+      "width": 1200,
+      "height": 948
+    },
+    {
+      "seed": 2990,
+      "asset": "commons-multiflora-rose",
+      "width": 1200,
+      "height": 858
+    },
+    {
+      "seed": 1096,
+      "asset": "commons-tulip-stigma",
+      "width": 1200,
+      "height": 797
+    },
+    {
+      "seed": 1719,
+      "asset": "commons-cockade-flower",
+      "width": 1200,
+      "height": 899
+    },
+    {
+      "seed": 6871,
+      "asset": "commons-forsythia",
+      "width": 1200,
+      "height": 954
+    },
+    {
+      "seed": 2580,
+      "asset": "commons-calendula-with-dew",
+      "width": 1200,
+      "height": 896
+    },
+    {
+      "seed": 389,
+      "asset": "commons-hairy-shelf-fungi",
+      "width": 1200,
+      "height": 960
+    },
+    {
+      "seed": 850,
+      "asset": "commons-deer-shield-gills",
+      "width": 1200,
+      "height": 900
+    },
+    {
+      "seed": 555,
+      "asset": "commons-bonnet-mushrooms",
+      "width": 1200,
+      "height": 900
+    },
+    {
+      "seed": 2134,
+      "asset": "commons-bird-nest-fungi",
+      "width": 1200,
+      "height": 767
+    },
+    {
+      "seed": 12451,
+      "asset": "commons-cystolepiota",
+      "width": 1200,
+      "height": 1200
+    },
+    {
+      "seed": 12288,
+      "asset": "commons-amanita-in-moss",
+      "width": 1200,
+      "height": 1200
+    }
+  ],
+  "holdout": [
+    {
+      "seed": 410220,
+      "scenario": "insects",
+      "asset": "commons-jumping-spider",
+      "photo": "fwothru3tscj8ci",
+      "title": "Jumping Spider on Wood",
+      "photo_url": "https://media-cdn.penukonda.me/pbc_1063624087/fwothru3tscj8ci/thumbs_hdr_2026_08_19_19_05_pjp33i6aaj.57ZSPMaxUDR.jpg/uhdr-pjpeg-v1/1200x0_2026_08_19_19_05_pjp33i6aaj.57ZSPMaxUDR.jpg",
+      "photo_sha256": "b552c2a7cc44caf7d82b2dc14130a56b534ee279989684c030093dc306274267",
+      "holdout": "unused portfolio photographs",
+      "width": 1200,
+      "height": 800
+    },
+    {
+      "seed": 410057,
+      "scenario": "insects",
+      "asset": "commons-crab-spider-on-sunflower",
+      "photo": "h2gmq3sm88zm1j7",
+      "title": "Small Spider on Leaf",
+      "photo_url": "https://media-cdn.penukonda.me/pbc_1063624087/h2gmq3sm88zm1j7/thumbs_hdr_2026_01_19_10_33_rnotuhvia6.46ZSDMap.jpg/uhdr-pjpeg-v1/1200x0_2026_01_19_10_33_rnotuhvia6.46ZSDMap.jpg",
+      "photo_sha256": "98e9f580e0efbf7098ecf12db5b83b796a280f452802b8d44ac8929eae84d3ee",
+      "holdout": "unused portfolio photographs",
+      "width": 1200,
+      "height": 900
+    },
+    {
+      "seed": 410080,
+      "scenario": "insects",
+      "asset": "commons-drone-fly-on-polypore",
+      "photo": "7xxp2icayp1dvkc",
+      "title": "Metallic Wasp on Flower",
+      "photo_url": "https://media-cdn.penukonda.me/pbc_1063624087/7xxp2icayp1dvkc/thumbs_hdr_1183302_bt42b03py0.jpg/uhdr-pjpeg-v1/1200x0_1183302_bt42b03py0.jpg",
+      "photo_sha256": "21cfcab5716fc6ff255e524d24cdac906f505af503e7ab6bd04202ebb6808dfb",
+      "holdout": "unused portfolio photographs",
+      "width": 1200,
+      "height": 1200
+    },
+    {
+      "seed": 410116,
+      "scenario": "insects",
+      "asset": "commons-devils-coach-horse",
+      "photo": "cbvparm6lgvro9l",
+      "title": "Black Beetle on Leaf",
+      "photo_url": "https://media-cdn.penukonda.me/pbc_1063624087/cbvparm6lgvro9l/thumbs_hdr_2026_01_19_10_23_ojrqfvebp3.51ZSretouched.jpg/uhdr-pjpeg-v1/1200x0_2026_01_19_10_23_ojrqfvebp3.51ZSretouched.jpg",
+      "photo_sha256": "9a4a08933b5376ce7ebc43ef7446112032948ee53d8e5f3a3301a2cbd0d2a04c",
+      "holdout": "unused portfolio photographs",
+      "width": 1200,
+      "height": 900
+    },
+    {
+      "seed": 410006,
+      "scenario": "insects",
+      "asset": "commons-dance-fly",
+      "photo": "dercs8r72yb1pe5",
+      "title": "Hairy Insect on Grass Stem",
+      "photo_url": "https://media-cdn.penukonda.me/pbc_1063624087/dercs8r72yb1pe5/thumbs_hdr_2026_01_19_02_53_szi6paqi3d.41ZSretouched-2.jpg/uhdr-pjpeg-v1/1200x0_2026_01_19_02_53_szi6paqi3d.41ZSretouched-2.jpg",
+      "photo_sha256": "3aba757a15a483308cfcbbb10c09148369810b889034889cc39873439ba0b119",
+      "holdout": "unused portfolio photographs",
+      "width": 1200,
+      "height": 967
+    },
+    {
+      "seed": 410011,
+      "scenario": "insects",
+      "asset": "commons-blow-fly-on-leaf",
+      "photo": "1g7p56wcxopoi8z",
+      "title": "Katydid on Leaf",
+      "photo_url": "https://media-cdn.penukonda.me/pbc_1063624087/1g7p56wcxopoi8z/thumbs_hdr_2026_06_03_23_38_dox09ppp38.44ZSretouched.jpg/uhdr-pjpeg-v1/1200x0_2026_06_03_23_38_dox09ppp38.44ZSretouched.jpg",
+      "photo_sha256": "99b345e1209763a10dd0d0b988235243dc5f549d220171f9cddf6a648a9ecf90",
+      "holdout": "unused portfolio photographs",
+      "width": 1200,
+      "height": 800
+    },
+    {
+      "seed": 410016,
+      "scenario": "extreme-macro",
+      "asset": "commons-blow-fly-portrait",
+      "photo": "97d08x96mknf279",
+      "title": "Moth Face Closeup",
+      "photo_url": "https://media-cdn.penukonda.me/pbc_1063624087/97d08x96mknf279/thumbs_hdr_2026_01_27_16_59_28_c_s4_ulzawfv8t9.jpg/uhdr-pjpeg-v1/1200x0_2026_01_27_16_59_28_c_s4_ulzawfv8t9.jpg",
+      "photo_sha256": "d843cf63c363e2d42c42694d1713ac53da3c5e9484e45fba823c26e303d2c66b",
+      "holdout": "unused portfolio photographs",
+      "width": 1200,
+      "height": 940
+    },
+    {
+      "seed": 410019,
+      "scenario": "extreme-macro",
+      "asset": "commons-woodlouse-spider",
+      "photo": "67dge9kj935kiha",
+      "title": "Closeup Spider on Dewy Web",
+      "photo_url": "https://media-cdn.penukonda.me/pbc_1063624087/67dge9kj935kiha/thumbs_hdr_2026_01_19_20_47_08_b_r8_s4_nn6ltqep9e.jpg/uhdr-pjpeg-v1/1200x0_2026_01_19_20_47_08_b_r8_s4_nn6ltqep9e.jpg",
+      "photo_sha256": "bd2d4cc1026f51f80fa70ea146b0ec94197519eba0e09d5a3e2cea91b2f984e4",
+      "holdout": "unused portfolio photographs",
+      "width": 1200,
+      "height": 800
+    },
+    {
+      "seed": 410195,
+      "scenario": "extreme-macro",
+      "asset": "commons-butterfly-cuticle",
+      "photo": "9hjahix3z69fir8",
+      "title": "Cockroach Wing Texture",
+      "photo_url": "https://media-cdn.penukonda.me/pbc_1063624087/9hjahix3z69fir8/thumbs_hdr_2026_07_29_09_31_ej0n19hojb.08ZSDMap-2.jpg/uhdr-pjpeg-v1/1200x0_2026_07_29_09_31_ej0n19hojb.08ZSDMap-2.jpg",
+      "photo_sha256": "953c0e4a19d137b94e79af6142504d65e86bf39032355bdb3e456df6d31ed116",
+      "holdout": "unused portfolio photographs",
+      "width": 1200,
+      "height": 539
+    },
+    {
+      "seed": 410211,
+      "scenario": "field-macro",
+      "asset": "commons-multiflora-rose",
+      "photo": "8hbyq6o2rn2yugi",
+      "title": "Wasp on Pink Flower",
+      "photo_url": "https://media-cdn.penukonda.me/pbc_1063624087/8hbyq6o2rn2yugi/thumbs_hdr_1183298_3eizqbpqyy.jpg/uhdr-pjpeg-v1/1200x0_1183298_3eizqbpqyy.jpg",
+      "photo_sha256": "a226ae82ea6ee87a1d0cc15162688575ba9b22d114ff876b023e57aa19dc76ce",
+      "holdout": "unused portfolio photographs",
+      "width": 1200,
+      "height": 858
+    },
+    {
+      "seed": 410070,
+      "scenario": "field-macro",
+      "asset": "commons-tulip-stigma",
+      "photo": "w9cv1dn9z8dm6w6",
+      "title": "Insect on Pink Stem",
+      "photo_url": "https://media-cdn.penukonda.me/pbc_1063624087/w9cv1dn9z8dm6w6/thumbs_hdr_2026_01_19_10_42_1o1d4akv58.49ZSretouched.jpg/uhdr-pjpeg-v1/1200x0_2026_01_19_10_42_1o1d4akv58.49ZSretouched.jpg",
+      "photo_sha256": "e4ec43c81d7497aade8bd1899d9d1f647e5a732bd356065b1a99b803b699dde1",
+      "holdout": "unused portfolio photographs",
+      "width": 1200,
+      "height": 797
+    },
+    {
+      "seed": 410038,
+      "scenario": "field-macro",
+      "asset": "commons-cockade-flower",
+      "photo": "yoc7ikjpv286y0g",
+      "title": "Ant on a Leaf",
+      "photo_url": "https://media-cdn.penukonda.me/pbc_1063624087/yoc7ikjpv286y0g/thumbs_hdr_2026_06_14_09_56_ukd0xuoqjy.58ZSretouched.jpg/uhdr-pjpeg-v1/1200x0_2026_06_14_09_56_ukd0xuoqjy.58ZSretouched.jpg",
+      "photo_sha256": "951e9613cc6fabe94cbd2cc090e658774e9554da3f0b9b66d1dad0e8e2d3425c",
+      "holdout": "unused portfolio photographs",
+      "width": 1200,
+      "height": 899
+    },
+    {
+      "seed": 410009,
+      "scenario": "fungi",
+      "asset": "commons-hairy-shelf-fungi",
+      "photo": "p313kpqfcr95jz8",
+      "title": "Mushroom in Moss",
+      "photo_url": "https://media-cdn.penukonda.me/pbc_1063624087/p313kpqfcr95jz8/thumbs_hdr_2026_01_19_01_53_4rnaseey0h.24ZSretouched.jpg/uhdr-pjpeg-v1/1200x0_2026_01_19_01_53_4rnaseey0h.24ZSretouched.jpg",
+      "photo_sha256": "2f98674193b5feac7baaffca607929c4e9e99e6ea01651fbb037af7203508947",
+      "holdout": "new fungi seeds",
+      "width": 1200,
+      "height": 960
+    },
+    {
+      "seed": 410004,
+      "scenario": "fungi",
+      "asset": "commons-bonnet-mushrooms",
+      "photo": "9vtu6up9suhtvm8",
+      "title": "Patterned Mushroom in Moss",
+      "photo_url": "https://media-cdn.penukonda.me/pbc_1063624087/9vtu6up9suhtvm8/thumbs_hdr_2026_01_19_01_15_8p85kq8774.29ZSPMax.jpg/uhdr-pjpeg-v1/1200x0_2026_01_19_01_15_8p85kq8774.29ZSPMax.jpg",
+      "photo_sha256": "f81e6c2542aae5e41b4f1163768dbaace15f3cf026a7d7de1b0e7f01a58cf32d",
+      "holdout": "new fungi seeds",
+      "width": 1200,
+      "height": 900
+    }
+  ]
+}

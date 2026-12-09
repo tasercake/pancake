@@ -10,6 +10,7 @@ SCENE_TYPES = (
     "detail-macro", "electronics", "extreme-macro", "feathers", "field-macro", "fungi",
     "insects", "interior", "jewelry", "landscape", "studio-product", "tabletop", "textiles", "workshop",
 )
+CAPTURE_DEPTH_EDGE = 1920
 NATURE_TYPES = frozenset({"extreme-macro", "field-macro", "fungi", "insects"})
 PHOTO_MACRO_TYPES = frozenset({"detail-macro", "electronics", "feathers", "jewelry", "textiles"})
 

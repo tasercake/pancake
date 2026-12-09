@@ -10,6 +10,7 @@ import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
+from _captured_assets import mount_splats, splat_depth_range
 from _macro_camera import configure_camera, feature_target, framed_depths
 from _macro_models import finish, mesh, strands
 from _nature_geometry import (
@@ -548,6 +549,17 @@ def wing_subject(scene, rng, support=None, cuticle=None):
                    reflecting_normal=normal)
 
 
+def captured_fly(scene, record, rng, support):
+    obj, lower, upper = mount_splats(record, rng)
+    span = upper - lower
+    stage(scene, "Support beneath the reconstructed specimen", .00002, .15, support)
+    aim = (span.x*rng.uniform(.14, .22), span.y*rng.uniform(-.08, .04), .55*span.z)
+    view = (rng.uniform(.69, .94), -1, rng.uniform(.40, .62))
+    sensor = 23.5
+    field_mm = 1000*span.x*rng.uniform(.74, .90)
+    return Subject(record["title"], [obj], aim, view, sensor/field_mm, sensor, "studio", key_gain=.54)
+
+
 def backdrop(scene, kind, rng, floor_record=None, *, low_view=False):
     leaf = organic("Distant understory foliage", ((.014,.033,.004),(.16,.29,.050)), .61, .037)
     floor = (scanned_surface(floor_record, rng.uniform(.05, .40)) if floor_record else
@@ -700,9 +712,11 @@ def compose_nature(scene, assets, style, spec):
         else:
             name, = style["specimens"]
             subject = mounted_insect(scene, assets.paths[name], name, rng, board)
+    elif extreme_subject(seed) == "fly-head":
+        record = selected("captured-fly")
+        subject = captured_fly(scene, record, rng, board) if record else fly_head(scene, assets, rng, board)
     else:
-        subject = (fly_head(scene, assets, rng, board) if extreme_subject(seed) == "fly-head"
-                   else wing_subject(scene, rng, board, selected("wing-cuticle")))
+        subject = wing_subject(scene, rng, board, selected("wing-cuticle"))
     if subject.habitat in {"meadow", "woodland"} and subject.magnification >= 1:
         backdrop(scene, subject.habitat, Random(f"BokehForge background {seed}"), ground,
                  low_view=subject.direction[2] < 0 or subject.feature is not None)
@@ -742,9 +756,13 @@ def compose_nature(scene, assets, style, spec):
     camera.location = target + direction * distance
     scene.camera = camera
     bpy.context.view_layer.update()
-    near, far = framed_depths(scene, camera, surfaces, minimum_z=subject.focus_min_z)
-    if near > far:
-        near, far = axial_extent(subject.objects, camera.location, -direction)
+    cloud = next((obj for obj in subject.objects if obj.type == "POINTCLOUD"), None)
+    if cloud is not None:
+        near, far = splat_depth_range(scene, camera, cloud)
+    else:
+        near, far = framed_depths(scene, camera, surfaces, minimum_z=subject.focus_min_z)
+        if near > far:
+            near, far = axial_extent(subject.objects, camera.location, -direction)
     depth_range = [max(camera_data.clip_start, near), far]
     lighting = nature_lighting(scene, camera, subject, target, direction, distance, field, capture_rng, assets,
                                ingredients[f"{subject.habitat}-hdri"])
@@ -761,6 +779,9 @@ def compose_nature(scene, assets, style, spec):
     }
     if subject.feature is not None:
         metadata["anatomical_target_m"] = list(subject.feature)
+    if cloud is not None:
+        metadata["subject_representation"] = "3D Gaussian splats"
+        metadata["gaussian_count"] = len(cloud.data.points)
     if subject.focus_min_z is not None:
         metadata["target_min_world_z_m"] = subject.focus_min_z
     return camera, metadata

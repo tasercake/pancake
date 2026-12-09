@@ -1,4 +1,5 @@
 from hashlib import sha256
+from io import StringIO
 import json
 from pathlib import Path
 
@@ -154,6 +155,30 @@ def test_hdris_follow_the_habitat_and_close_surfaces_keep_native_detail(tmp_path
     assert low["identity"] != high["identity"]
 
 
+def test_photographic_feather_prepares_only_its_pinned_capture(monkeypatch, tmp_path):
+    packs = _asset_packs.load_packs()
+    source = "commons-dove-feather"
+    scenario, seed = "feathers", 271879
+    selection = packs.select(scenario, seed, 3840, macro_source=source)
+    preview = packs.select(scenario, seed, 1200, macro_source=source)
+    assert selection["identity"] != preview["identity"]
+    assert selection["assets"][source]["preparation"]["texture_edge"] == 3840
+
+    def unexpected_catalog(_):
+        pytest.fail("Photographic feathers should prepare without legacy catalogs")
+
+    def prepare(_cache, records, _client):
+        assert records == selection["assets"]
+        return records
+
+    monkeypatch.setattr(_photo_assets, "_catalogs", unexpected_catalog)
+    monkeypatch.setattr(_photo_assets, "prepare_pack_assets", prepare)
+    scenes = {"study-feather": {"scenario": scenario, "seed": seed, "asset_pack": selection}}
+    styles, assets = _photo_assets.prepare_assets(tmp_path, scenes, 3840, StringIO())
+    assert styles["study-feather"]["ingredients"] == {"photographic-scene": source}
+    assert set(assets) == {source}
+
+
 def test_shipped_pack_ingredients_are_reachable_by_seed():
     packs = _asset_packs.load_packs()
     assert len(packs.records) > 300
@@ -165,6 +190,18 @@ def test_shipped_pack_ingredients_are_reachable_by_seed():
             for role, name in selected.get("ingredients", {}).items():
                 substitution = selected.get("substitutions", {}).get(role)
                 reached[role].add(substitution["source"] if substitution else name)
+            automatic = packs.select(scenario, seed, 320, macro_source="auto")
+            capture = automatic.get("ingredients", {}).get("photographic-scene")
+            if capture:
+                (role,) = packs.records[capture]["roles"]
+                reached[role].add(capture)
+    for name in packs.roles["captured-fly"]:
+        chosen = packs.select("extreme-macro", 560, 320, macro_source=name)
+        reached["captured-fly"].add(chosen["ingredients"]["captured-fly"])
+    for name in packs.roles["photographic-plant"]:
+        if not packs.records[name].get("automatic", True):
+            chosen = packs.select("field-macro", 107, macro_source=name)
+            reached["photographic-plant"].add(chosen["ingredients"]["photographic-scene"])
     missing = {role: sorted(set(names) - reached[role]) for role, names in packs.roles.items() if set(names) - reached[role]}
     assert not missing
 

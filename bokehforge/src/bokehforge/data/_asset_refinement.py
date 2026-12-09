@@ -153,7 +153,7 @@ def _feather_vane(source, rows, destination):
 
 
 def _archive_members(record, archive_path, members, destination):
-    suffixes = {"asset": {".obj", ".stl"}, "color": {".bmp", ".png", ".jpg"}}
+    suffixes = {"asset": {".obj", ".stl", ".ply"}, "color": {".bmp", ".png", ".jpg"}}
     if "asset" not in members or set(members) - suffixes.keys():
         raise ValueError(f"Invalid archival file roles in {record['id']}")
     extracted = {}
@@ -189,7 +189,8 @@ def refine_asset(record, resolved, destination):
     normal = preparation.get("normal_from_height")
     tomography = preparation.get("wing_tomography")
     feather = preparation.get("feather_vane")
-    if all(operation is None for operation in (archive_members, color, normal, tomography, feather)):
+    photo_depth = preparation.get("photo_depth")
+    if all(operation is None for operation in (archive_members, color, normal, tomography, feather, photo_depth)):
         return resolved
     destination = Path(destination).resolve()
     destination.mkdir(parents=True, exist_ok=True)
@@ -202,6 +203,11 @@ def refine_asset(record, resolved, destination):
         result.update(prepare_cuticle(resolved[tomography["volume_role"]], destination))
     if feather is not None:
         result["feather_albedo"] = _feather_vane(resolved["scan"], feather["rows"], destination)
+    if photo_depth:
+        from ._photo_depth import prepare_photo_depth
+
+        result.update(prepare_photo_depth(resolved, destination, preparation.get("source_crop"),
+                                          texture_edge=preparation.get("texture_edge")))
     if color is not None:
         strength = float(color.get("strength", 1))
         if color.get("method") != "swin2sr-x2" or not 0 <= strength <= 1:

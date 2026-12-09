@@ -1,0 +1,931 @@
+{
+  "version": 1,
+  "shared_files": {
+    "depth_config": {
+      "path": "config.json",
+      "size": 950,
+      "sha256": "c56698d3643dde1f83ea2212759e6b31a22b8f827246a36dd007ee8a22b3ff75",
+      "url": "https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf/resolve/5426e4f0f36572d16453bbda7a8389317b1bef99/config.json"
+    },
+    "depth_processor": {
+      "path": "preprocessor_config.json",
+      "size": 775,
+      "sha256": "d41175c0d889477ca8fc67191e540faef14baf6275157b3fdecf78469e6bbf84",
+      "url": "https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf/resolve/5426e4f0f36572d16453bbda7a8389317b1bef99/preprocessor_config.json"
+    },
+    "depth_weights": {
+      "path": "model.safetensors",
+      "size": 99173660,
+      "sha256": "3152477ce0d8d6978d76b995120de97cb5b928701fd0f817769f59e249a16b70",
+      "url": "https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf/resolve/5426e4f0f36572d16453bbda7a8389317b1bef99/model.safetensors"
+    }
+  },
+  "assets": [
+    {
+      "id": "commons-jumping-spider",
+      "title": "Jumping spider",
+      "kind": "mesh",
+      "roles": [
+        "photographic-arthropod"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Carrhotus_viduus_Jumping_spider_-_Salticidae_three-quarter_view_in_Don_Det_Laos_-_Focus_stacking.jpg",
+      "credit": "Basile Morin",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "lineage": "wikimedia:9fcef15101ad2a7d6825d616",
+      "field_width_m": 0.035,
+      "depth_span_ratio": 0.65,
+      "files": {
+        "asset": {
+          "path": "commons-jumping-spider.jpg",
+          "size": 7703860,
+          "sha256": "9fcef15101ad2a7d6825d6163f3651f9b3bc88bd87d21c3b64e6496e559a4d54",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/a/aa/Carrhotus_viduus_Jumping_spider_-_Salticidae_three-quarter_view_in_Don_Det_Laos_-_Focus_stacking.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1280
+      ]
+    },
+    {
+      "id": "commons-crab-spider-on-sunflower",
+      "title": "Crab spider on sunflower",
+      "kind": "mesh",
+      "roles": [
+        "photographic-arthropod"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Krabbenspinne_Misumena_vatia_auf_Sonnenblume-20190727-RM-075353.jpg",
+      "credit": "Ermell",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "lineage": "wikimedia:a525e0c88a9f82f67d8e50c3",
+      "field_width_m": 0.035,
+      "depth_span_ratio": 0.65,
+      "files": {
+        "asset": {
+          "path": "commons-crab-spider-on-sunflower.jpg",
+          "size": 14609042,
+          "sha256": "a525e0c88a9f82f67d8e50c31dffd9ddbcc9f4ef51ac742a945d7b374cd77898",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/3/3f/Krabbenspinne_Misumena_vatia_auf_Sonnenblume-20190727-RM-075353.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1440
+      ]
+    },
+    {
+      "id": "commons-drone-fly-on-polypore",
+      "title": "Drone fly on polypore",
+      "kind": "mesh",
+      "roles": [
+        "photographic-arthropod"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:2026-04-06_Z5-4600E_Achim-Lammerts_Eristalis-pertinax_Trametes-versicolor.jpg",
+      "credit": "Achim Lammerts (Syntaxys)",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "lineage": "wikimedia:bed44ebe701ef304239b2cac",
+      "field_width_m": 0.035,
+      "depth_span_ratio": 0.65,
+      "files": {
+        "asset": {
+          "path": "commons-drone-fly-on-polypore.jpg",
+          "size": 12806065,
+          "sha256": "bed44ebe701ef304239b2cac6181e038f7fa8fa797c04b2c2d8e0eac5f5d6202",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/7/74/2026-04-06_Z5-4600E_Achim-Lammerts_Eristalis-pertinax_Trametes-versicolor.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1920
+      ]
+    },
+    {
+      "id": "commons-devils-coach-horse",
+      "title": "Devils coach horse",
+      "kind": "mesh",
+      "roles": [
+        "photographic-arthropod"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Devil%27s_coach_horse_beetle_(Ocypus_olens)_in_threat_posture,_Fagne_de_la_Petite_Roer,_Sourbrodt_(50414958558).jpg",
+      "credit": "Frank Vassen from Brussels, Belgium",
+      "license": "CC BY 2.0",
+      "license_url": "https://creativecommons.org/licenses/by/2.0",
+      "lineage": "wikimedia:47d16ddbade28218e8f76917",
+      "field_width_m": 0.035,
+      "depth_span_ratio": 0.65,
+      "files": {
+        "asset": {
+          "path": "commons-devils-coach-horse.jpg",
+          "size": 6814370,
+          "sha256": "47d16ddbade28218e8f7691738db4f2f76f6564e70f617fdf04a2cc9b21b0ed9",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/c/c8/Devil%27s_coach_horse_beetle_%28Ocypus_olens%29_in_threat_posture%2C_Fagne_de_la_Petite_Roer%2C_Sourbrodt_%2850414958558%29.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1440
+      ]
+    },
+    {
+      "id": "commons-dance-fly",
+      "title": "Dance fly",
+      "kind": "mesh",
+      "roles": [
+        "photographic-arthropod"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:2026-04-26_Z5-6350_Achim-Lammerts_Empis-stercorea.jpg",
+      "credit": "Achim Lammerts (Syntaxys)",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "lineage": "wikimedia:d4f1e11bb41370a0893559af",
+      "field_width_m": 0.035,
+      "depth_span_ratio": 0.65,
+      "files": {
+        "asset": {
+          "path": "commons-dance-fly.jpg",
+          "size": 8367178,
+          "sha256": "d4f1e11bb41370a0893559af6995248991f19eca7c32966fe6173b21a3c68d93",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/e/e4/2026-04-26_Z5-6350_Achim-Lammerts_Empis-stercorea.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1547
+      ]
+    },
+    {
+      "id": "commons-blow-fly-on-leaf",
+      "title": "Blow fly on leaf",
+      "kind": "mesh",
+      "roles": [
+        "photographic-arthropod"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Close-up_of_Chrysomya_(Old_World_blow_fly)_on_a_green_leaf.jpg",
+      "credit": "Basile Morin",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "lineage": "wikimedia:60e65f2d67e1c6c0794d44bd",
+      "field_width_m": 0.035,
+      "depth_span_ratio": 0.65,
+      "files": {
+        "asset": {
+          "path": "commons-blow-fly-on-leaf.jpg",
+          "size": 3132828,
+          "sha256": "60e65f2d67e1c6c0794d44bd1a9db87df72c0727606df0f25ccf7730be77188e",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/3/31/Close-up_of_Chrysomya_%28Old_World_blow_fly%29_on_a_green_leaf.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1280
+      ]
+    },
+    {
+      "id": "commons-peacock-eyespot",
+      "title": "Peacock eyespot",
+      "kind": "mesh",
+      "roles": [
+        "photographic-wing"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:2021-08-16_-_Peacock_butterfly_(Aglais_io)_-_eyespot_on_forewing_-_colourful_scales_-_DSG3404-1_(magnif._ratio_2.2x,_HiRes_focus_stack).jpg",
+      "credit": "Franz van Duns",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "lineage": "wikimedia:affab7220bb95ec966a8f330",
+      "field_width_m": 0.0024,
+      "depth_span_ratio": 0.17,
+      "files": {
+        "asset": {
+          "path": "commons-peacock-eyespot.jpg",
+          "size": 13358356,
+          "sha256": "affab7220bb95ec966a8f33098215c2194b69d48846069916eef84a17652dcac",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/7/7b/2021-08-16_-_Peacock_butterfly_%28Aglais_io%29_-_eyespot_on_forewing_-_colourful_scales_-_DSG3404-1_%28magnif._ratio_2.2x%2C_HiRes_focus_stack%29.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1280
+      ]
+    },
+    {
+      "id": "commons-butterfly-cuticle",
+      "title": "Butterfly cuticle",
+      "kind": "mesh",
+      "roles": [
+        "photographic-wing"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Butterfly_wing,_detail,_scales.jpg",
+      "credit": "Fedaro",
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0",
+      "lineage": "wikimedia:c2f5b5a6915ddec3c8c2ed68",
+      "field_width_m": 0.0024,
+      "depth_span_ratio": 0.17,
+      "files": {
+        "asset": {
+          "path": "commons-butterfly-cuticle.jpg",
+          "size": 18669820,
+          "sha256": "c2f5b5a6915ddec3c8c2ed681e8bbcff30980ede809f519ead5357729ddaa60d",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/b/bb/Butterfly_wing%2C_detail%2C_scales.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        862
+      ]
+    },
+    {
+      "id": "commons-owl-butterfly-eyespot",
+      "title": "Owl butterfly eyespot",
+      "kind": "mesh",
+      "roles": [
+        "photographic-wing"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:2013-04-30_14-38-21-ocelle-caligo-3f.jpg",
+      "credit": "Thomas Bresson",
+      "license": "CC BY 3.0",
+      "license_url": "https://creativecommons.org/licenses/by/3.0",
+      "lineage": "wikimedia:4d6a9c9e9721bb948c471765",
+      "field_width_m": 0.0024,
+      "depth_span_ratio": 0.17,
+      "files": {
+        "asset": {
+          "path": "commons-owl-butterfly-eyespot.jpg",
+          "size": 5503268,
+          "sha256": "4d6a9c9e9721bb948c47176567b63bdf6522866e5c83188e964e9b0291414332",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/3/36/2013-04-30_14-38-21-ocelle-caligo-3f.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1440
+      ]
+    },
+    {
+      "id": "commons-blow-fly-portrait",
+      "title": "Blow fly portrait",
+      "kind": "mesh",
+      "roles": [
+        "photographic-eye"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Calliphora_vicina,_u,_Face,_DC_2014-04-24_-17.46.02_ZS_PMax_-_USGS_Bee_Inventory_and_Monitoring_Laboratory.jpg",
+      "credit": "USGS Bee Inventory and Monitoring Lab, Beltsville, Maryland, United States",
+      "license": "Public domain",
+      "license_url": "https://commons.wikimedia.org/wiki/File:Calliphora_vicina,_u,_Face,_DC_2014-04-24_-17.46.02_ZS_PMax_-_USGS_Bee_Inventory_and_Monitoring_Laboratory.jpg",
+      "lineage": "wikimedia:5349ef59a5ac50bced1b5ceb",
+      "field_width_m": 0.0085,
+      "depth_span_ratio": 0.34,
+      "files": {
+        "asset": {
+          "path": "commons-blow-fly-portrait.jpg",
+          "size": 12186934,
+          "sha256": "5349ef59a5ac50bced1b5cebb82477fa580216a547c903515e8615e8e1022ae5",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/a/a0/Calliphora_vicina%2C_u%2C_Face%2C_DC_2014-04-24_-17.46.02_ZS_PMax_-_USGS_Bee_Inventory_and_Monitoring_Laboratory.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1504
+      ]
+    },
+    {
+      "id": "commons-tachinid-eye",
+      "title": "Tachinid eye",
+      "kind": "mesh",
+      "roles": [
+        "photographic-eye"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Compound_eye_of_Ectophasia_crassipennis_male_-_Keila.jpg",
+      "credit": "Ivar Leidus",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "lineage": "wikimedia:cae815659b160da157759abb",
+      "field_width_m": 0.0085,
+      "depth_span_ratio": 0.34,
+      "files": {
+        "asset": {
+          "path": "commons-tachinid-eye.jpg",
+          "size": 410054,
+          "sha256": "cae815659b160da157759abbaa08f277bd11dbb7c39e503173daa76927e356cb",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/1/1c/Compound_eye_of_Ectophasia_crassipennis_male_-_Keila.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        552,
+        540
+      ]
+    },
+    {
+      "id": "commons-woodlouse-spider",
+      "title": "Woodlouse spider",
+      "kind": "mesh",
+      "roles": [
+        "photographic-eye"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Detail_of_spider_(Dysdera_crocata)_with_secretions_between_massive_chelicerae_-_DSG1941-1_-_2022-11-08_(magnif._ratio_2.8x,_HiRes).jpg",
+      "credit": "Franz van Duns",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "lineage": "wikimedia:686ca13adf4c040c1208a218",
+      "field_width_m": 0.0085,
+      "depth_span_ratio": 0.34,
+      "files": {
+        "asset": {
+          "path": "commons-woodlouse-spider.jpg",
+          "size": 5268482,
+          "sha256": "686ca13adf4c040c1208a2180f3c4d7ef2a8ccead4d1476c65c111bb80a3a043",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/6/6c/Detail_of_spider_%28Dysdera_crocata%29_with_secretions_between_massive_chelicerae_-_DSG1941-1_-_2022-11-08_%28magnif._ratio_2.8x%2C_HiRes%29.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1280
+      ]
+    },
+    {
+      "id": "commons-lily-of-the-valley",
+      "title": "Lily of the valley",
+      "kind": "mesh",
+      "roles": [
+        "photographic-plant"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:2013-05-17_19-48-44-muguet-122f.jpg",
+      "credit": "Thomas Bresson",
+      "license": "CC BY 3.0",
+      "license_url": "https://creativecommons.org/licenses/by/3.0",
+      "lineage": "wikimedia:d184c36e9b7e7639224e0bf1",
+      "field_width_m": 0.059,
+      "depth_span_ratio": 0.72,
+      "files": {
+        "asset": {
+          "path": "commons-lily-of-the-valley.jpg",
+          "size": 6968193,
+          "sha256": "d184c36e9b7e7639224e0bf1cb8305592d1d3416d00ad377d57dae5455e1260a",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/5/5f/2013-05-17_19-48-44-muguet-122f.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1516
+      ]
+    },
+    {
+      "id": "commons-multiflora-rose",
+      "title": "Multiflora rose",
+      "kind": "mesh",
+      "roles": [
+        "photographic-plant"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Rosa_multiflora_focus_stacked-20220522-RM-124900.jpg",
+      "credit": "Ermell",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "lineage": "wikimedia:979ff2c0d73c68d2054d17f2",
+      "field_width_m": 0.059,
+      "depth_span_ratio": 0.72,
+      "files": {
+        "asset": {
+          "path": "commons-multiflora-rose.jpg",
+          "size": 4490905,
+          "sha256": "979ff2c0d73c68d2054d17f246b0933a0e75ba8c53cb5122205ecf4195c88baa",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/a/a5/Rosa_multiflora_focus_stacked-20220522-RM-124900.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1373
+      ]
+    },
+    {
+      "id": "commons-tulip-stigma",
+      "title": "Tulip stigma",
+      "kind": "mesh",
+      "roles": [
+        "photographic-plant"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:2013-05-10_17-37-15-tulipe-44f.jpg",
+      "credit": "Thomas Bresson",
+      "license": "CC BY 3.0",
+      "license_url": "https://creativecommons.org/licenses/by/3.0",
+      "lineage": "wikimedia:a9929c689110e912b36e1d87",
+      "field_width_m": 0.059,
+      "depth_span_ratio": 0.72,
+      "files": {
+        "asset": {
+          "path": "commons-tulip-stigma.jpg",
+          "size": 2522365,
+          "sha256": "a9929c689110e912b36e1d87c6ee18aebc64b1368f01dbc2eef8fc27d7a11434",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/3/37/2013-05-10_17-37-15-tulipe-44f.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1275
+      ]
+    },
+    {
+      "id": "commons-cockade-flower",
+      "title": "Cockade flower",
+      "kind": "mesh",
+      "roles": [
+        "photographic-plant"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Kokardenblume_Gaillardia_aristata_stack28_20190721-RM-7210879.jpg",
+      "credit": "Ermell",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "lineage": "wikimedia:50976e163113e911c052f723",
+      "field_width_m": 0.059,
+      "depth_span_ratio": 0.72,
+      "files": {
+        "asset": {
+          "path": "commons-cockade-flower.jpg",
+          "size": 10144922,
+          "sha256": "50976e163113e911c052f723212c6e727a8d6d70b35280deaaf903d6df3d3056",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/f/f1/Kokardenblume_Gaillardia_aristata_stack28_20190721-RM-7210879.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1439
+      ]
+    },
+    {
+      "id": "commons-forsythia",
+      "title": "Forsythia",
+      "kind": "mesh",
+      "roles": [
+        "photographic-plant"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Forsythia_flower_Close-ups-20230405-RM-104141.jpg",
+      "credit": "Ermell",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "lineage": "wikimedia:20dbb39fa6c6baa02a86651b",
+      "field_width_m": 0.059,
+      "depth_span_ratio": 0.72,
+      "files": {
+        "asset": {
+          "path": "commons-forsythia.jpg",
+          "size": 5475619,
+          "sha256": "20dbb39fa6c6baa02a86651b3bae6359f5d5abbb3b82a41e31562a216c51460b",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/7/75/Forsythia_flower_Close-ups-20230405-RM-104141.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1527
+      ]
+    },
+    {
+      "id": "commons-calendula-with-dew",
+      "title": "Calendula with dew",
+      "kind": "mesh",
+      "roles": [
+        "photographic-plant"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Ringelblume_Wassertropfen-20200619-RM-080740.jpg",
+      "credit": "Ermell",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "lineage": "wikimedia:601d2677af013e33f932addf",
+      "field_width_m": 0.059,
+      "depth_span_ratio": 0.72,
+      "files": {
+        "asset": {
+          "path": "commons-calendula-with-dew.jpg",
+          "size": 5521253,
+          "sha256": "601d2677af013e33f932addf009288a4f0c9fd9b98096c386895473e7928c8b7",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/4/46/Ringelblume_Wassertropfen-20200619-RM-080740.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1434
+      ]
+    },
+    {
+      "id": "commons-hairy-shelf-fungi",
+      "title": "Hairy shelf fungi",
+      "kind": "mesh",
+      "roles": [
+        "photographic-fungus"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:2025-10-11_D300-7800_Achim-Lammerts_Stereum-subtomentosum.jpg",
+      "credit": "Achim Lammerts (Syntaxys)",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "lineage": "wikimedia:cf8ab831a5cbc2814077cba1",
+      "field_width_m": 0.081,
+      "depth_span_ratio": 0.82,
+      "files": {
+        "asset": {
+          "path": "commons-hairy-shelf-fungi.jpg",
+          "size": 10264235,
+          "sha256": "cf8ab831a5cbc2814077cba1cc26b2902a6bdf9692c34c7b5ea3bf6d47526c5d",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/6/6b/2025-10-11_D300-7800_Achim-Lammerts_Stereum-subtomentosum.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1536
+      ]
+    },
+    {
+      "id": "commons-deer-shield-gills",
+      "title": "Deer shield gills",
+      "kind": "mesh",
+      "roles": [
+        "photographic-fungus"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Rehbrauner_Dachpilz_Bruderwald-20251017-RM-164830.jpg",
+      "credit": "Reinhold Möller Ermell",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "lineage": "wikimedia:2941604586345782d22189ae",
+      "field_width_m": 0.081,
+      "depth_span_ratio": 0.82,
+      "files": {
+        "asset": {
+          "path": "commons-deer-shield-gills.jpg",
+          "size": 6855559,
+          "sha256": "2941604586345782d22189ae9f6f415c5a5fa114edb08e824c1621acbbf46f99",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/a/aa/Rehbrauner_Dachpilz_Bruderwald-20251017-RM-164830.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1440
+      ]
+    },
+    {
+      "id": "commons-bonnet-mushrooms",
+      "title": "Bonnet mushrooms",
+      "kind": "mesh",
+      "roles": [
+        "photographic-fungus"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:2025-10-08_D500-0895_Achim-Lammerts_Mycena-spec.jpg",
+      "credit": "Achim Lammerts (Syntaxys)",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "lineage": "wikimedia:b7d069ef0b3947dab899d600",
+      "field_width_m": 0.081,
+      "depth_span_ratio": 0.82,
+      "files": {
+        "asset": {
+          "path": "commons-bonnet-mushrooms.jpg",
+          "size": 12949151,
+          "sha256": "b7d069ef0b3947dab899d6001da8f411aed32186bd4da26ba385ff355046300f",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/4/4b/2025-10-08_D500-0895_Achim-Lammerts_Mycena-spec.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1440
+      ]
+    },
+    {
+      "id": "commons-bird-nest-fungi",
+      "title": "Bird nest fungi",
+      "kind": "mesh",
+      "roles": [
+        "photographic-fungus"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Crucibulum_laeve_-_Vieux-Sautour1.jpg",
+      "credit": "Gilles San Martin",
+      "license": "CC BY-SA 2.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/2.0",
+      "lineage": "wikimedia:5b5d54da0a98092a07aa8a1b",
+      "field_width_m": 0.081,
+      "depth_span_ratio": 0.82,
+      "files": {
+        "asset": {
+          "path": "commons-bird-nest-fungi.jpg",
+          "size": 7898843,
+          "sha256": "5b5d54da0a98092a07aa8a1b6138095e25c4fd95227cf358ee7e2481f43b7932",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/a/aa/Crucibulum_laeve_-_Vieux-Sautour1.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1227
+      ]
+    },
+    {
+      "id": "commons-cystolepiota",
+      "title": "Cystolepiota",
+      "kind": "mesh",
+      "roles": [
+        "photographic-fungus"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Cystolepiota_moelleri,_Hartelholz,_M%C3%BAnich,_Alemania,_2020-11-21,_DD_397-449_FS.jpg",
+      "credit": "Diego Delso",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "lineage": "wikimedia:bb76ae793494786cc01335e5",
+      "field_width_m": 0.081,
+      "depth_span_ratio": 0.82,
+      "files": {
+        "asset": {
+          "path": "commons-cystolepiota.jpg",
+          "size": 11276814,
+          "sha256": "bb76ae793494786cc01335e5555ee357dd99caa40e1298089eb31dd96ddbe7df",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/f/f8/Cystolepiota_moelleri%2C_Hartelholz%2C_M%C3%BAnich%2C_Alemania%2C_2020-11-21%2C_DD_397-449_FS.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1920
+      ]
+    },
+    {
+      "id": "commons-amanita-in-moss",
+      "title": "Amanita in moss",
+      "kind": "mesh",
+      "roles": [
+        "photographic-fungus"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Amanita_in_green_moss.jpg",
+      "credit": "Casey Helton",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+      "lineage": "wikimedia:18de69d4df72a499d3217377",
+      "field_width_m": 0.081,
+      "depth_span_ratio": 0.82,
+      "files": {
+        "asset": {
+          "path": "commons-amanita-in-moss.jpg",
+          "size": 14928858,
+          "sha256": "18de69d4df72a499d32173771f6ccd51580c7269c0a49a210855509a6b6542ba",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/b/b1/Amanita_in_green_moss.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1920
+      ]
+    },
+    {
+      "id": "commons-phocides-wing",
+      "title": "Phocides skipper wing",
+      "kind": "mesh",
+      "roles": [
+        "photographic-wing"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Phocides_polybius.jpg",
+      "credit": "Fedaro",
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0",
+      "lineage": "wikimedia:1281fdcb06355904af10bd4",
+      "field_width_m": 0.0024,
+      "depth_span_ratio": 0.17,
+      "files": {
+        "asset": {
+          "path": "commons-phocides-wing.jpg",
+          "size": 6849077,
+          "sha256": "1281fdcb06355904af10bd42974fa7c313fdba176379124573743d699702f24e",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/0/0d/Phocides_polybius.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true,
+        "source_crop": [
+          0.08,
+          0.1,
+          0.9,
+          0.93
+        ]
+      },
+      "framing_px": [
+        1920,
+        1628
+      ]
+    },
+    {
+      "id": "commons-peacock-feather",
+      "title": "Peacock feather eyespot",
+      "kind": "mesh",
+      "roles": [
+        "photographic-feather"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Peacock_feather_close-up.jpg",
+      "credit": "Mister rf",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "lineage": "wikimedia:e13538aae7d17e3483d3327",
+      "field_width_m": 0.024,
+      "depth_span_ratio": 0.18,
+      "files": {
+        "asset": {
+          "path": "commons-peacock-feather.jpg",
+          "size": 4970219,
+          "sha256": "e13538aae7d17e3483d3327fead8b47bb3c1d48236934dec14fd9e9eaf92a1d4",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/e/e2/Peacock_feather_close-up.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1476
+      ]
+    },
+    {
+      "id": "commons-dove-feather",
+      "title": "Dove feather barb gaps",
+      "kind": "mesh",
+      "roles": [
+        "photographic-feather"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Detail_of_pale_white_dove_feather_-_horizontal_rhachis_with_gap_between_barbs_-_DSG2033-1_-_2021-04-04_%28HiRes%29.jpg",
+      "credit": "Franz van Duns",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "lineage": "wikimedia:3dda77c406ba1aed5dcc070",
+      "field_width_m": 0.0359,
+      "depth_span_ratio": 0.17,
+      "files": {
+        "asset": {
+          "path": "commons-dove-feather.jpg",
+          "size": 30059898,
+          "sha256": "3dda77c406ba1aed5dcc070064d37c96a1bf226d333fae82b15dfd24f971e37c",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/f/f9/Detail_of_pale_white_dove_feather_-_horizontal_rhachis_with_gap_between_barbs_-_DSG2033-1_-_2021-04-04_%28HiRes%29.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1280
+      ]
+    },
+    {
+      "id": "commons-turkey-feather",
+      "title": "Wild turkey feather shaft",
+      "kind": "mesh",
+      "roles": [
+        "photographic-feather"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Turkey_feather_close_sdetwiler.JPG",
+      "credit": "Sdetwiler",
+      "license": "CC BY 3.0",
+      "license_url": "https://creativecommons.org/licenses/by/3.0/",
+      "lineage": "wikimedia:86f9d67b849844f423a95a9",
+      "field_width_m": 0.024,
+      "depth_span_ratio": 0.23,
+      "files": {
+        "asset": {
+          "path": "commons-turkey-feather.jpg",
+          "size": 3874419,
+          "sha256": "86f9d67b849844f423a95a923f29570468c19079b287a33cfd4b85d00808b19f",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/2/24/Turkey_feather_close_sdetwiler.JPG"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1277
+      ]
+    },
+    {
+      "id": "commons-hoya-nectar",
+      "title": "Waxflower nectar and petal hairs",
+      "kind": "mesh",
+      "roles": [
+        "photographic-plant"
+      ],
+      "format": "rgbd-photograph",
+      "source": "https://commons.wikimedia.org/wiki/File:Hoya_carnosa_-_umbel_with_nectar_droplets.jpg",
+      "credit": "Franz van Duns",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "lineage": "wikimedia:6d92aeab048ce53478e54d1",
+      "field_width_m": 0.031,
+      "depth_span_ratio": 0.43,
+      "files": {
+        "asset": {
+          "path": "commons-hoya-nectar.jpg",
+          "size": 21170167,
+          "sha256": "6d92aeab048ce53478e54d101dea5de4a0f33956f23f8d3e5384b552032274e1",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/f/f4/Hoya_carnosa_-_umbel_with_nectar_droplets.jpg"
+        }
+      },
+      "preparation": {
+        "photo_depth": true
+      },
+      "framing_px": [
+        1920,
+        1281
+      ],
+      "automatic": false
+    }
+  ]
+}

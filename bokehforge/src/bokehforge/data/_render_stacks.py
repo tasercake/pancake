@@ -15,6 +15,7 @@ from mathutils import Vector
 
 from _focus_sweep import focus_sweep, sensor_filter
 from _nature_scene import compose_nature
+from _photo_capture import compose_photo_capture
 from _photo_scene import Assets, compose
 from _synth_models import NATURE_TYPES
 
@@ -131,7 +132,10 @@ def render(scene, scene_id, spec, style, assets, request, device, output):
     started = perf_counter()
     rng = Random(f"BokehForge capture sampling {spec['seed']}")
     width, height = request["width"], request["height"]
-    if spec["scenario"] in NATURE_TYPES:
+    source = style.get("ingredients", {}).get("photographic-scene")
+    if source is not None:
+        camera, capture = compose_photo_capture(scene, assets.paths[source], spec)
+    elif spec["scenario"] in NATURE_TYPES:
         camera, capture = compose_nature(scene, assets, style, spec)
     else:
         camera, _, aperture, capture = compose(scene, assets, style, rng, width, height)
@@ -141,6 +145,8 @@ def render(scene, scene_id, spec, style, assets, request, device, output):
     camera_data = camera.data
     aperture = float(camera_data.dof.aperture_fstop)
     filter_type, filter_width, airy_fwhm = sensor_filter(width, camera_data.sensor_width, aperture)
+    if source is not None:
+        filter_type, filter_width = "GAUSSIAN", 1.29
     scene.cycles.pixel_filter_type = filter_type
     scene.cycles.filter_width = filter_width
     travel_at = capture.get("travel_at_m")

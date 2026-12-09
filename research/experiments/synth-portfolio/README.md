@@ -47,3 +47,16 @@ uv run --frozen python ../research/experiments/synth-portfolio/paired.py \
 ```
 
 The model review stores the two answer logit margins for each pair. The reported preference uses their difference after reversing image order, with a fixed tie margin. Reports count ties as half a preference and give equal weight to each comparison block so a repeated photograph carries the same weight as one used once. For other panels, use `prepare path/to/pairs.json` with an array of `pairs`, each specifying an `id`, two `images` relative to the JSON file, a comparison `set`, a `block`, and the zero-based `target` image. Include identical-photo pairs and known-weak render versus photo pairs to check the reviewer.
+
+## Photographic reconstruction panel
+
+[`capture-suite.json`](capture-suite.json) pins the creative source and framing aspect for each fixed benchmark seed. The images paired against the renders come from the original portfolio suite. The `automatic` panel uses the same seeds and portfolio references with the generator's default source and frame selection. The `holdout` panel uses fresh seeds with automatic source selection and previously unused portfolio photographs. It also includes a separate fungi group with the original fungal references. The source photographs used for reconstruction are independent of the portfolio.
+
+```sh
+uv run --frozen python ../research/experiments/synth-portfolio/capture_suite.py \
+  ../artifacts/capture-dataset fixed render --device gpu
+uv run --frozen python ../research/experiments/synth-portfolio/capture_suite.py \
+  ../artifacts/capture-dataset fixed prepare --deck ../artifacts/capture-review
+```
+
+Use separate dataset and deck directories for each panel. Pass `--previous` the earlier benchmark directory with completed renders under `after/` for a before-and-after comparison. Pass `--controls` an existing paired review root to reuse its verified calibration pairs. Run the same pinned reviewer on the new `blind/` directory and use `paired.py ... report` to score each panel.

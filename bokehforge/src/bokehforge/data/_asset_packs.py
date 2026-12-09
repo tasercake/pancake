@@ -14,13 +14,20 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from ._files import digest, safe_path
-from ._synth_models import PHOTO_CAPTURE_REVISION, extreme_subject
+from ._synth_models import CAPTURE_DEPTH_EDGE, PHOTO_CAPTURE_REVISION, extreme_subject
 from .download import acquire, save_json
 
 DIRECTORY = Path(__file__).with_name("asset_packs")
 VERSION = 1
 NATURE_CAPTURE_REVISION = 2
 ARTHROPOD_CAPTURE_REVISION = 4
+RECONSTRUCTED_CAPTURE_REVISION = 1
+CAPTURE_ROLES = {
+    "field-macro": "photographic-plant",
+    "fungi": "photographic-fungus",
+    "insects": "photographic-arthropod",
+    "feathers": "photographic-feather",
+}
 SCENE_ROLES = {
     "field-macro": (("field-plant",), ("meadow-ground",)),
     "fungi": (("woodland-ground",), ("fungus-hero", "fungus-form")),
@@ -48,8 +55,34 @@ class AssetPacks:
     records: dict
     roles: dict
 
-    def select(self, scenario, seed, width=3840):
+    def select(self, scenario, seed, width=3840, *, macro_source="authored"):
         """Draw one ingredient from each available role group."""
+        if scenario == "extreme-macro":
+            capture_role = "photographic-wing" if extreme_subject(seed) == "wing-scales" else "photographic-eye"
+        else:
+            capture_role = CAPTURE_ROLES.get(scenario)
+        captures = self.roles.get(capture_role, ())
+        native = self.roles.get("captured-fly", ()) if capture_role == "photographic-eye" else ()
+        if macro_source not in {"auto", "authored"} and macro_source not in captures and macro_source not in native:
+            raise ValueError(f"Macro source {macro_source!r} is unavailable for {scenario}")
+        if macro_source == "auto":
+            choices = [name for name in captures if self.records[name].get("automatic", True)]
+            if choices:
+                rng = Random(f"BokehForge photographic scene {VERSION} {scenario} {seed}")
+                macro_source = rng.choice(choices)
+        if macro_source in captures:
+            from ._asset_refinement import REFINEMENT_REVISION
+
+            record = self.records[macro_source]
+            frame_width, frame_height = record["framing_px"]
+            texture_edge = max(width, round(width * frame_height / frame_width))
+            if texture_edge > CAPTURE_DEPTH_EDGE:
+                record = {**record, "preparation": {**record["preparation"], "texture_edge": texture_edge}}
+            selection = {"version": VERSION, "capture_revision": RECONSTRUCTED_CAPTURE_REVISION,
+                         "refinement_revision": REFINEMENT_REVISION,
+                         "ingredients": {"photographic-scene": macro_source},
+                         "assets": {macro_source: record}}
+            return {**selection, "identity": _identity(selection)}
         ingredients, substitutions = {}, {}
         for options in SCENE_ROLES.get(scenario, ()):
             choices = self.roles.get(options[0], ())
@@ -80,7 +113,9 @@ class AssetPacks:
             if petals:
                 rng = Random(f"BokehForge petal atlas {VERSION} {seed}")
                 ingredients["insect-flower-petals"] = rng.choice(petals)
-        if scenario == "extreme-macro" and extreme_subject(seed) == "wing-scales":
+        if macro_source in native:
+            ingredients["captured-fly"] = macro_source
+        if capture_role == "photographic-wing":
             cuticles = self.roles.get("wing-cuticle", ())
             if cuticles:
                 rng = Random(f"BokehForge measured wing cuticle {VERSION} {seed}")
@@ -191,6 +226,10 @@ def _validate(record):
         raise ValueError("roles may not be repeated")
     if record["kind"] == "recipe" and not record.get("recipe"):
         raise ValueError("recipe assets require a recipe")
+    if record.get("format") == "rgbd-photograph":
+        frame = record.get("framing_px")
+        if not isinstance(frame, list) or len(frame) != 2 or any(type(n) is not int or n < 1 for n in frame):
+            raise ValueError("Photographic assets require positive framing dimensions")
     _validate_files(record)
     for name, options in record.get("variants", {}).items():
         fields = _variant_fields(options)
@@ -207,8 +246,11 @@ def load_packs(directory=DIRECTORY):
         pack = json.loads(path.read_text(encoding="utf-8"))
         if pack.get("version") != VERSION or not isinstance(pack.get("assets"), list):
             raise ValueError(f"Unsupported asset pack manifest: {path}")
+        shared = pack.get("shared_files", {})
         for record in pack["assets"]:
             try:
+                if shared:
+                    record = {**record, "files": {**shared, **record.get("files", {})}}
                 _validate(record)
                 name = record["id"]
                 if name in records:
@@ -335,9 +377,13 @@ def prepare_pack_assets(cache, records, client_factory, *, expected=None):
 
         for name, record in sorted(records.items()):
             files = record.get("files", {})
-            upscale = (record.get("preparation") or {}).get("color_upscale", {})
-            dependencies = ({upscale.get("weights_role", "model"), upscale.get("config_role", "model_config")}
-                            if upscale else set())
+            preparation = record.get("preparation") or {}
+            upscale = preparation.get("color_upscale")
+            dependencies = set()
+            if upscale:
+                dependencies.update((upscale.get("weights_role", "model"), upscale.get("config_role", "model_config")))
+            if preparation.get("photo_depth"):
+                dependencies.update(("depth_config", "depth_processor", "depth_weights"))
             pinned = expected.get(name, {})
             paths, checksums = _install_files(cache, {role: pin for role, pin in files.items() if role not in dependencies},
                                               record.get("revision"), pinned.get("file_sha256", {}), open_client)
