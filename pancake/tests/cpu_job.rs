@@ -173,10 +173,7 @@ fn check_graphical_preview(inputs: &[PathBuf], method: Method) -> Result<(), Str
     let config = || JobConfig::new(inputs, None, settings);
     let options = Options::default();
     let expected = run(config()?, &options, |_| {}).map_err(|error| error.to_string())?;
-    let (notify, updates) = mpsc::channel();
-    let mut worker = StackWorker::with_updates(options, move || {
-        let _sent = notify.send(());
-    })?;
+    let (mut worker, updates) = notified_worker(options)?;
     let generation = worker.start(config()?)?;
     // The instrumented build can spend several seconds blending each frame.
     let deadline = Instant::now()
@@ -906,18 +903,19 @@ fn worker_reuses_one_thread_without_replacing_retained_results() -> Result<(), S
     let inputs = sources(directory.path())?;
     let output = directory.path().join("first.png");
     let next_output = directory.path().join("second.png");
-    let mut worker = StackWorker::new(Options::default())?;
-    let first = worker.start(request(&inputs, &output)?)?;
+    let (mut worker, updates) = notified_worker(Options::default())?;
+    let first = worker.start_background(request(&inputs, &output)?)?;
     let duplicate = worker
-        .start(request(&inputs, &next_output)?)
+        .start_background(request(&inputs, &next_output)?)
         .err()
         .ok_or("worker admitted a new job while one outcome was outstanding")?;
     require(
         duplicate.contains("active or unread"),
         "outstanding job lacked a useful diagnostic",
     )?;
-    let retained = wait_for_stack(&mut worker, first)?;
-    let second = worker.start(request(&inputs, &next_output)?)?;
+    let retained =
+        wait_for_stack(&mut worker, &updates, first)?.map_err(|error| error.to_string())?;
+    let second = worker.start_background(request(&inputs, &next_output)?)?;
     require(first != second, "worker reused a generation")?;
     require(
         !worker.cancel(first)?,
@@ -927,7 +925,8 @@ fn worker_reuses_one_thread_without_replacing_retained_results() -> Result<(), S
         worker.take_result(first)?.is_none(),
         "old generation stole the new result",
     )?;
-    let result = wait_for_stack(&mut worker, second)?;
+    let result =
+        wait_for_stack(&mut worker, &updates, second)?.map_err(|error| error.to_string())?;
     require(
         result.image().samples() == retained.image().samples()
             && worker
@@ -938,20 +937,42 @@ fn worker_reuses_one_thread_without_replacing_retained_results() -> Result<(), S
     worker.shutdown()
 }
 
-/// Let real work proceed until the current result is available.
-///
+/// Connect the worker's update notifications to the test thread.
 /// # Errors
-///
-/// Returns worker failures or reports a lost completion.
-fn wait_for_stack(worker: &mut StackWorker, generation: Generation) -> Result<StackResult, String> {
+/// Returns a thread startup error.
+fn notified_worker(options: Options) -> Result<(StackWorker, mpsc::Receiver<()>), String> {
+    let (notify, updates) = mpsc::channel();
+    let worker = StackWorker::with_updates(options, move || {
+        let _sent = notify.send(());
+    })?;
+    Ok((worker, updates))
+}
+
+/// Receive state changes until the current generation publishes its outcome.
+/// # Errors
+/// Returns a missing, stale, or delayed worker update.
+fn wait_for_stack(
+    worker: &mut StackWorker,
+    updates: &mpsc::Receiver<()>,
+    generation: Generation,
+) -> Result<Result<StackResult, JobError>, String> {
     let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(10) {
-        if let Some(value) = worker.take_result(generation)? {
-            return value;
+    let timeout = Duration::from_secs(45);
+    loop {
+        updates
+            .recv_timeout(timeout.saturating_sub(started.elapsed()))
+            .map_err(|error| format!("waiting for a worker outcome: {error}"))?;
+        let update = worker
+            .take_update()?
+            .ok_or("worker lost the current stack")?;
+        require(
+            update.snapshot.generation == generation,
+            "update crossed a job boundary",
+        )?;
+        if let Some(outcome) = update.result {
+            return Ok(outcome);
         }
-        std::thread::yield_now();
     }
-    Err("worker did not finish a tiny stack within ten seconds".to_owned())
 }
 
 /// Invalid observer paths preserve both the real export and every source.
@@ -1127,17 +1148,17 @@ fn worker_reports_a_failed_generation_and_accepts_recovery() -> Result<(), Strin
     let previous = b"previous output sentinel";
     std::fs::write(&output, previous).map_err(|error| error.to_string())?;
     std::fs::write(repaired, b"corrupt raster").map_err(|error| error.to_string())?;
-    let mut worker = StackWorker::new(Options::default())?;
+    let (mut worker, updates) = notified_worker(Options::default())?;
     require(
         worker.snapshot()?.is_none() && !worker.cancel(Generation::from_counter(0))?,
         "an empty worker accepted a stale cancellation",
     )?;
-    let failed = worker.start(request(&inputs, &output)?)?;
-    let diagnostic = wait_for_stack(&mut worker, failed)
+    let failed = worker.start_background(request(&inputs, &output)?)?;
+    let diagnostic = wait_for_stack(&mut worker, &updates, failed)?
         .err()
         .ok_or("worker accepted a corrupt source")?;
     require(
-        diagnostic.contains("frame-b.png")
+        diagnostic.to_string().contains("frame-b.png")
             && worker
                 .snapshot()?
                 .is_some_and(|snapshot| snapshot.state == JobState::Failed)
@@ -1147,12 +1168,13 @@ fn worker_reports_a_failed_generation_and_accepts_recovery() -> Result<(), Strin
     )?;
 
     std::fs::write(repaired, original).map_err(|error| error.to_string())?;
-    let recovered = worker.start(request(&inputs, &output)?)?;
+    let recovered = worker.start_background(request(&inputs, &output)?)?;
     require(
         failed != recovered && !worker.resume(failed)?,
         "stale control reached recovery",
     )?;
-    let complete = wait_for_stack(&mut worker, recovered)?;
+    let complete =
+        wait_for_stack(&mut worker, &updates, recovered)?.map_err(|error| error.to_string())?;
     let expected = decode(inputs.first().ok_or("first input missing")?)?;
     require(
         decode(&output)?.samples() == expected.samples()

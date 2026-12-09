@@ -270,8 +270,14 @@ case $gate in
     miri)
         python3 scripts/miri_host_policy.py "$root" miri
         # Library tests create temporary TIFFs and construct ICC profiles that read the host clock.
+        # The layout and sanitizer suites run these two tests through CubeCL's native CPU JIT.
+        # The Intel Darwin target uses color-conversion intrinsics that Miri can interpret.
         MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-symbolic-alignment-check -Zmiri-disable-isolation" \
-            cargo +"$PANCAKE_NIGHTLY" miri test --locked --workspace --all-features --lib -- --include-ignored
+            cargo +"$PANCAKE_NIGHTLY" miri test --locked --workspace --all-features --lib \
+                --target x86_64-apple-darwin -- \
+                --include-ignored \
+                --skip job::region::tests::projective_proof_keeps_the_full_warps_absolute_coordinates \
+                --skip registration::estimate::tests::coarse_recovery_returns_to_the_finest_supported_sampling_grid
         ;;
     nightly | nightly-cpu)
         bash scripts/check.sh miri

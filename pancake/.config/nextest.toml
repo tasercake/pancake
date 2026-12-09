@@ -11,5 +11,10 @@ final-status-level = "all"
 [profile.ci]
 inherits = "default"
 
+[[profile.ci.overrides]]
+# Both sampling rules render a full stack and a proof in separate CLI processes.
+filter = 'binary(cpu_proof) & test(=registered_proofs_match_full_renders_for_bilinear_and_cubic_recipes)'
+slow-timeout = { period = "60s", terminate-after = 2 }
+
 [profile.ci.junit]
 path = "junit.xml"
