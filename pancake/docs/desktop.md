@@ -302,6 +302,8 @@ to reduce colored fringes in the transition. Resolved outlines help suppress
 defocused copies in the surrounding background. Nearby texture preserves tone
 in small, smooth areas such as pores. Bright color ramps and nearly black
 shadow skirts receive less weight when there is little resolved detail.
+The blend smooths changes in source weight across soft transitions to reduce
+striping.
 In Advanced settings, **Kernel size**
 adjusts the size of the focus neighborhood.
 

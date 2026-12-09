@@ -13,33 +13,81 @@ mod filter;
 /// Radius of the edge-guided blend-weight filter in each axis.
 pub(super) const WEIGHT_RADIUS: usize = 20;
 
-/// Symmetric triangular taps, with wider intervals in the outer footprint.
-const WEIGHT_TAPS: [(usize, f32); 24] = [
-    (0, 2.0),
-    (2, 6.0),
-    (4, 10.0),
-    (6, 14.0),
-    (8, 18.0),
-    (10, 22.0),
-    (12, 26.0),
-    (14, 30.0),
-    (16, 34.0),
+/// Every offset of the triangular blend filter, excluding its center.
+const WEIGHT_TAPS: [(usize, f32); 40] = [
+    (0, 1.0),
+    (1, 2.0),
+    (2, 3.0),
+    (3, 4.0),
+    (4, 5.0),
+    (5, 6.0),
+    (6, 7.0),
+    (7, 8.0),
+    (8, 9.0),
+    (9, 10.0),
+    (10, 11.0),
+    (11, 12.0),
+    (12, 13.0),
+    (13, 14.0),
+    (14, 15.0),
+    (15, 16.0),
+    (16, 17.0),
     (17, 18.0),
     (18, 19.0),
     (19, 20.0),
     (21, 20.0),
     (22, 19.0),
     (23, 18.0),
-    (24, 34.0),
-    (26, 30.0),
-    (28, 26.0),
-    (30, 22.0),
-    (32, 18.0),
-    (34, 14.0),
-    (36, 10.0),
-    (38, 6.0),
-    (40, 2.0),
+    (24, 17.0),
+    (25, 16.0),
+    (26, 15.0),
+    (27, 14.0),
+    (28, 13.0),
+    (29, 12.0),
+    (30, 11.0),
+    (31, 10.0),
+    (32, 9.0),
+    (33, 8.0),
+    (34, 7.0),
+    (35, 6.0),
+    (36, 5.0),
+    (37, 4.0),
+    (38, 3.0),
+    (39, 2.0),
+    (40, 1.0),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::{WEIGHT_RADIUS, WEIGHT_TAPS};
+
+    /// On a flat guide, the blend filter should nearly cancel alternating
+    /// confidence samples. A symmetric 41-tap triangle has DC gain 441,
+    /// with one extra unit of weight in the phase containing its center.
+    /// # Errors
+    /// Returns the measured weights if either response differs from the triangle.
+    #[test]
+    fn blend_taper_suppresses_alternating_votes() -> Result<(), String> {
+        let center =
+            u16::try_from(WEIGHT_RADIUS.saturating_add(1)).map_err(|error| error.to_string())?;
+        let mut steady = f32::from(center);
+        let mut alternating = steady;
+        for (offset, weight) in WEIGHT_TAPS {
+            steady += weight;
+            alternating += if offset.is_multiple_of(2) {
+                weight
+            } else {
+                -weight
+            };
+        }
+        if (steady - 441.0).abs() > f32::EPSILON || (alternating - 1.0).abs() > f32::EPSILON {
+            return Err(format!(
+                "Blend taper gives steady weight {steady} and alternating weight {alternating}."
+            ));
+        }
+        Ok(())
+    }
+}
 
 /// Coefficients and radius of Parfait's broad evidence footprint.
 #[derive(Debug)]
