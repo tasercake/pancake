@@ -60,12 +60,14 @@ scroll to dolly. **Fly** enables free camera motion and roll. The controls
 below the viewer describe the keyboard shortcuts and restore the frame or
 switch to a saved camera.
 
-**Full detail** loads every Gaussian and all source color bands from the
-original PLY. It uses PlayCanvas GPU sorting when hardware WebGPU is
-available and is the default on those browsers. Full detail also works over
-WebGL 2 with CPU sorting. Opening a large PLY takes more bandwidth and memory
-than opening a streamed view. **Responsive** and **Fine** use adaptive detail
-on large assets. [PlayCanvas Gaussian splat renderers](https://developer.playcanvas.com/user-manual/gaussian-splatting/rendering-architecture/renderers/)
+Stackroom refines each asset to full detail automatically. With a prepared
+stream, a coarse view appears first. You can move the camera as the viewer
+replaces preview Gaussians with their finer children. **Full detail** appears
+when every source Gaussian is available to the renderer at the stream's
+encoded precision, including the source color bands. For an asset without a usable
+stream, Stackroom loads its PLY and uses PlayCanvas GPU sorting when hardware
+WebGPU is available, or Spark over WebGL 2.
+[PlayCanvas Gaussian splat renderers](https://developer.playcanvas.com/user-manual/gaussian-splatting/rendering-architecture/renderers/)
 
 On a Linux NVIDIA host, install the optional FlashGS renderer for large
 binary PLYs. Build it with the BokehForge Python environment, a compatible
@@ -77,8 +79,8 @@ uv sync --frozen
 bash scripts/install-flashgs.sh /path/to/splat-store
 ```
 
-Open Stackroom at `http://127.0.0.1:8765/splats` in Chromium and choose
-**Full detail**. **CUDA** beside the asset means the host is sorting and
+Open Stackroom at `http://127.0.0.1:8765/splats` in Chromium.
+**CUDA** beside the asset means the host is sorting and
 compositing the original Gaussians. Stackroom sends the rendered viewport
 over loopback as lossless RGB video at the viewport's resolution. The
 browser renderers handle remote connections, mesh-backed assets, and
@@ -89,11 +91,13 @@ viewports where the CUDA renderer is unavailable.
 asset, **Show mesh** toggles its GLB backing.
 
 Stackroom can prepare compact, progressively streamed views for binary PLYs
-with at least 800,000 Gaussians. With the Spark 2.4.0 encoder installed, it
+with at least 65,536 Gaussians. With the Spark 2.4.0 encoder installed, it
 prepares them in the background at startup, on library refresh, and as new
 assets finish generating. The viewer opens the PLY directly until its cache
 is ready. Stackroom compresses its browser code and serves streamed pages as
 individually cacheable files so revisiting an asset can reuse those pages.
+For example, the 4,055,040-Gaussian FlashWorld beetle streams in about 152 MB
+from a 616 MB source PLY.
 Stream caches are saved in `viewer-cache/` under the splat store.
 [Spark streaming format and encoder](https://sparkjs.dev/docs/lod-getting-started/)
 

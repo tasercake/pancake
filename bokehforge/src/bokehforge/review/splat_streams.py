@@ -16,7 +16,7 @@ from .stacker_setup import EXE, RunSignal, RunStopped, executable, run_logged
 
 
 SPARK_VERSION = "2.4.0"
-MIN_SPLATS = 800_000
+MIN_SPLATS = 65_536
 SCALARS = {
     "char": "i1", "uchar": "u1", "short": "i2", "ushort": "u2", "int": "i4", "uint": "u4",
     "float": "f4", "double": "f8", "int8": "i1", "uint8": "u1", "int16": "i2", "uint16": "u2",

@@ -5,7 +5,7 @@
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
     "check": "tsc --noEmit && node build.mjs --check",
-    "test": "node --test view-state.test.mjs"
+    "test": "node --test"
   },
   "dependencies": {
     "@sparkjsdev/spark": "2.4.0",

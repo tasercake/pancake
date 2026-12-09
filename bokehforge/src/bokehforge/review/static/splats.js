@@ -15,9 +15,13 @@ let methods;
 let connected = false;
 let libraryVersion;
 let libraryRequest = 0;
-const initialQuery = new URLSearchParams(location.search);
-let selectedId = initialQuery.get("asset");
-let preferredDetail = initialQuery.get("detail");
+const initialURL = new URL(location.href);
+let selectedId = initialURL.searchParams.get("asset");
+if (initialURL.searchParams.has("detail")) {
+  initialURL.searchParams.delete("detail");
+  history.replaceState(null, "", initialURL);
+  rememberURL("stackroom-splat-url", initialURL.pathname + initialURL.search);
+}
 let loadedId;
 let viewer;
 let currentAsset;
@@ -140,17 +144,22 @@ function setViewport(message, percent) {
 
 const cameraControls = { fov: $("camera-fov") };
 
-async function renderAsset(asset, detail, run) {
-  setViewport("Opening Gaussian PLY…", null);
-  const ready = await viewer.load(asset, detail, (percent, message) => {
+async function renderAsset(asset, run) {
+  $("splat-active-meta").textContent = summary(asset);
+  setViewport("Opening Gaussian splats…", null);
+  const ready = await viewer.load(asset, (percent, message) => {
     if (run !== viewing) return;
     setViewport(message ?? (percent === 100 ? "Decoding Gaussian splats…" : "Loading Gaussian splats…"), percent);
+  }, (count) => {
+    if (run !== viewing) return;
+    const detail = count === null ? `Full detail · ${viewer.backend}`
+      : `Refining · ${formatter.format(count)} / ${formatter.format(asset.gaussians)}`;
+    $("splat-active-meta").textContent = `${summary(asset)} · ${detail}`;
   });
-  if (!ready || run !== viewing) return false;
-  const mode = detail === "full" ? ` · Full detail · ${viewer.backend}` : "";
-  $("splat-active-meta").textContent = summary(asset) + mode;
+  if (!ready || run !== viewing) return;
   setViewport("");
-  return true;
+  $("camera-mesh").checked = viewer.meshVisible;
+  $("splat-camera").disabled = false;
 }
 
 async function openAsset(id) {
@@ -178,31 +187,19 @@ async function openAsset(id) {
   download.hidden = false;
   download.href = query("/api/splats/file", { id, download: "1" });
   download.download = preview.filename;
-  setViewport("Opening Gaussian PLY…", null);
+  setViewport("Opening Gaussian splats…", null);
   try {
     const [asset, module] = await Promise.all([
       request(query("/api/splats/asset", { id })), import("./splat-viewer.js"),
     ]);
     if (run !== viewing) return;
     viewer ??= new module.SplatViewer($("splat-viewport"), $("splat-canvas"), $("splat-full-canvas"), $("splat-video"),
-      cameraControls, setViewport, () => loadCurrentDetail("full"));
-    const adaptive = module.supportsAdaptiveDetail(asset);
-    let detail = preferredDetail;
-    if (detail === "fine" && !adaptive) detail = "responsive";
-    if (!["responsive", "fine", "full"].includes(detail)) {
-      const full = module.supportsLocalCuda(asset) || await viewer.supportsWebGPU();
-      detail = full ? "full" : "responsive";
-    }
-    if (run !== viewing) return;
+      cameraControls, setViewport, reloadAsset);
     currentAsset = asset;
-    $("camera-detail").value = detail;
-    $("camera-detail").querySelector('option[value="fine"]').disabled = !adaptive;
-    if (!await renderAsset(asset, detail, run)) return;
     $("camera-views").replaceChildren(...asset.views.map((view, index) => new Option(view.label, String(index))));
     $("camera-views-control").hidden = !asset.views.length;
     $("camera-mesh-control").hidden = !asset.mesh;
-    $("camera-mesh").checked = true;
-    $("splat-camera").disabled = false;
+    await renderAsset(asset, run);
   } catch (error) {
     if (run === viewing) {
       loadedId = undefined;
@@ -234,29 +231,18 @@ $("camera-reset").addEventListener("click", () => {
   viewer?.reset();
 });
 $("camera-views").addEventListener("change", (event) => viewer?.applyView(Number(event.target.value)));
-async function loadCurrentDetail(detail) {
+async function reloadAsset() {
+  if (!currentAsset) return;
   const run = ++viewing;
   try {
-    await renderAsset(currentAsset, detail, run);
+    await renderAsset(currentAsset, run);
   } catch (error) {
-    if (run === viewing) setViewport(error.message || "The browser could not render this Gaussian PLY.");
+    if (run === viewing) {
+      loadedId = undefined;
+      setViewport(error.message || "The browser could not render this Gaussian PLY.");
+    }
   }
 }
-
-$("camera-detail").addEventListener("change", (event) => {
-  if (!currentAsset) return;
-  const detail = event.target.value;
-  preferredDetail = detail;
-  const url = new URL(location.href);
-  url.searchParams.set("detail", detail);
-  history.replaceState(null, "", url);
-  rememberURL("stackroom-splat-url", url.pathname + url.search);
-  if (viewer.backend === "WebGL" && viewer.detail !== "full" && detail !== "full") {
-    viewer.setDetail(detail);
-    return;
-  }
-  loadCurrentDetail(detail);
-});
 $("camera-fov").addEventListener("input", (event) => viewer?.setFov(Number(event.target.value)));
 $("camera-mesh").addEventListener("change", (event) => viewer?.setMeshVisible(event.target.checked));
 $("camera-mode").addEventListener("change", (event) => {

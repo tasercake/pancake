@@ -12,7 +12,7 @@ from threading import Event, Thread
 
 
 RESTART = 75
-WEB_BUILD_FILES = {"build.mjs", "package.json", "package-lock.json", "tsconfig.json", "splat-viewer.js"}
+WEB_BUILD_FILES = {"build.mjs", "package.json", "package-lock.json", "tsconfig.json"}
 
 
 def build_web(web):
@@ -49,7 +49,7 @@ def supervise(argv, static, assets):
             return "assets"
         if path.is_relative_to(package) and path.suffix == ".py":
             return "python"
-        if path.is_relative_to(web) and (path.suffix == ".ts" or path.name in WEB_BUILD_FILES):
+        if path.is_relative_to(web) and (path.suffix in {".js", ".ts"} or path.name in WEB_BUILD_FILES):
             return "web"
         return None
 
