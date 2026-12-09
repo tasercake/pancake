@@ -60,6 +60,14 @@ fn parfait_keeps_a_clear_shadow_beside_a_pin() -> Result<(), String> {
     cases::parfait_shadow_skirt_contract(&cubecl::Device::Cpu(cubecl::cpu::CpuDevice))
 }
 
+/// Preserve the resolved silhouette and suppress its defocused ramp.
+/// # Errors
+/// Returns a runtime error or measurable spill from the defocused ramp.
+#[test]
+fn parfait_rejects_a_diffuse_bright_ramp() -> Result<(), String> {
+    cases::parfait_soft_ramp_contract(&cubecl::Device::Cpu(cubecl::cpu::CpuDevice))
+}
+
 /// Preserve a clear backdrop when most source frames contain a diffuse skirt.
 /// # Errors
 /// Returns a runtime error or a tint outside a resolved edge.
