@@ -58,7 +58,9 @@ Open **Gaussian splats** in the Stackroom command bar. Select a saved Gaussian
 PLY to load it in the WebGL 2 viewer. Drag to orbit, right-drag to pan, and
 scroll to dolly. **Fly** enables free camera motion and roll. The controls
 below the viewer describe the keyboard shortcuts and restore the frame or
-switch to a saved camera. **Save PLY** downloads the source file. For a hybrid
+switch to a saved camera. Large assets use adaptive detail during navigation.
+Choose **Fine** to inspect more detail in the current view.
+**Save PLY** downloads the source file. For a hybrid
 asset, **Show mesh** toggles its GLB backing.
 
 The library lives in `.bokehforge/splats` under the shared data root. Use

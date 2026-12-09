@@ -1,6 +1,6 @@
 import { SparkRenderer, SplatFileType, SplatMesh } from "@sparkjsdev/spark";
 import {
-  Color, DirectionalLight, HemisphereLight, MathUtils, PerspectiveCamera,
+  Box3, Color, DirectionalLight, HemisphereLight, MathUtils, PerspectiveCamera,
   Quaternion, Scene, Vector3, WebGLRenderer,
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -9,6 +9,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 const fileURL = (id, part) => `/api/splats/file?${new URLSearchParams({ id, part })}`;
 const MOVEMENT = new Set(["KeyW", "KeyS", "KeyA", "KeyD", "KeyR", "KeyF", "KeyQ", "KeyE",
   "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Equal", "Minus"]);
+const LOD_THRESHOLD = 800_000;
 
 async function requestFile(id, part, signal) {
   const response = await fetch(fileURL(id, part), { signal });
@@ -65,7 +66,8 @@ export class SplatViewer {
     this.camera = new PerspectiveCamera(50, 1, .001, 1000);
     this.scene = new Scene();
     this.scene.background = new Color("#191919");
-    this.spark = new SparkRenderer({ renderer: this.renderer, onDirty: () => this.invalidate() });
+    this.spark = new SparkRenderer({ renderer: this.renderer, onDirty: () => this.invalidate(),
+      lodSplatCount: 250_000, lodRenderScale: 1.5, minSortIntervalMs: 24 });
     this.scene.add(this.spark, new HemisphereLight(0xffffff, 0xb6b6b6, 1.6));
     const key = new DirectionalLight(0xfff5ea, 2);
     key.position.set(4, 6, 5);
@@ -132,10 +134,12 @@ export class SplatViewer {
     let addedToScene = false;
     try {
       const response = await requestFile(asset.id, "ply", task.signal);
+      const lod = asset.gaussians >= LOD_THRESHOLD;
+      this.adaptiveDetail = lod;
       splats = new SplatMesh({
         stream: decoderStream(response.body, (error) => { streamError = error; }),
         streamLength: asset.bytes, fileType: SplatFileType.PLY,
-        extSplats: true,
+        extSplats: true, lod, nonLod: !lod,
         onProgress: ({ loaded, total }) => {
           if (!task.signal.aborted) onProgress(total ? Math.min(100, Math.round(100 * loaded / total)) : null);
         },
@@ -154,7 +158,14 @@ export class SplatViewer {
       }
       if (task.signal.aborted) return false;
 
-      const bounds = splats.getBoundingBox();
+      let bounds;
+      const detailed = splats.extSplats?.lodSplats;
+      if (detailed) {
+        bounds = new Box3();
+        detailed.forEachSplat((_index, center) => bounds.expandByPoint(center));
+      } else {
+        bounds = splats.getBoundingBox();
+      }
       const size = bounds.getSize(new Vector3());
       if (!Number.isFinite(size.length()) || bounds.isEmpty()) throw new Error("This PLY has no finite Gaussian bounds.");
       bounds.getCenter(this.target);
@@ -179,8 +190,7 @@ export class SplatViewer {
       await this.spark.update({ scene: this.scene, camera: this.camera });
       if (task.signal.aborted) return false;
       this.spark.autoUpdate = true;
-      this.invalidate();
-      return true;
+      return await this.firstFrame(task.signal);
     } catch (error) {
       if (!task.signal.aborted) {
         this.spark.autoUpdate = true;
@@ -200,6 +210,28 @@ export class SplatViewer {
     this.invalidate();
   }
 
+  setDetail(detail) {
+    this.spark.lodSplatCount = detail === "fine" ? 900_000 : 250_000;
+    this.spark.lodRenderScale = detail === "fine" ? 1 : 1.5;
+    this.invalidate();
+  }
+
+  firstFrame(signal) {
+    return new Promise((resolve) => {
+      const finish = () => {
+        clearTimeout(timeout);
+        signal.removeEventListener("abort", finish);
+        this.onFirstFrame = null;
+        resolve(!signal.aborted);
+      };
+      // Let users navigate even if the saved camera initially sees no splats.
+      const timeout = setTimeout(finish, 8000);
+      signal.addEventListener("abort", finish, { once: true });
+      this.onFirstFrame = finish;
+      this.invalidate();
+    });
+  }
+
   setFov(fov) {
     this.camera.fov = fov;
     this.camera.updateProjectionMatrix();
@@ -212,7 +244,6 @@ export class SplatViewer {
     const zUp = this.asset.up === "z";
     const back = new Vector3().fromArray(direction ?? this.asset.direction ?? (zUp ? [1.3, -3.7, 2.4] : [0, 0, 1]));
     if (back.lengthSq() === 0) back.set(0, zUp ? -1 : 0, zUp ? 0 : 1);
-    this.splats.getBoundingBox().getCenter(this.target);
     const halfFov = MathUtils.degToRad(this.camera.fov / 2);
     const limitingFov = Math.min(halfFov, Math.atan(Math.tan(halfFov) * this.camera.aspect));
     this.distance = 1.1 * this.radius / Math.sin(limitingFov);
@@ -344,6 +375,7 @@ export class SplatViewer {
       }
       this.lastTime = time;
       this.renderer.render(this.scene, this.camera);
+      if (this.spark.activeSplats > 0) this.onFirstFrame?.();
     });
   }
 }

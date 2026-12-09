@@ -172,6 +172,7 @@ async function openAsset(id) {
     if (!ready || run !== viewing) return;
     $("camera-views").replaceChildren(...asset.views.map((view, index) => new Option(view.label, String(index))));
     $("camera-views-control").hidden = !asset.views.length;
+    $("camera-detail-control").hidden = !viewer.adaptiveDetail;
     $("camera-mesh-control").hidden = !asset.mesh;
     $("camera-mesh").checked = true;
     $("splat-camera").disabled = false;
@@ -207,6 +208,7 @@ $("camera-reset").addEventListener("click", () => {
   viewer?.reset();
 });
 $("camera-views").addEventListener("change", (event) => viewer?.applyView(Number(event.target.value)));
+$("camera-detail").addEventListener("change", (event) => viewer?.setDetail(event.target.value));
 $("camera-fov").addEventListener("input", (event) => viewer?.setFov(Number(event.target.value)));
 $("camera-mesh").addEventListener("change", (event) => viewer?.setMeshVisible(event.target.checked));
 $("camera-mode").addEventListener("change", (event) => {
@@ -371,7 +373,7 @@ const statusLabels = {
 function renderBatches(jobs) {
   $("splat-batches-empty").hidden = !!jobs.length;
   const list = $("splat-batch-list");
-  for (const job of jobs) {
+  for (const job of [...jobs].reverse()) {
     let parts = batchItems.get(job.id);
     if (!parts) {
       const item = node("li", null, "splat-batch");
