@@ -291,6 +291,10 @@ def verify(pid):
     desktop.key("Escape")
     desktop.wait(lambda: not desktop.control("review.close") and desktop.focused("alignment.preview"),
                  "Escape to close the comparison and return to Preview alignment")
+    desktop.key("Shift+Tab")
+    desktop.wait(lambda: desktop.focused("advanced"), "Shift+Tab to Advanced settings")
+    desktop.key("space")
+    desktop.wait(lambda: not desktop.control("alignment.preview"), "Advanced settings to close")
     start = desktop.entry("stack.start", role.PUSH_BUTTON, "Start stack")
     if not start.grab_focus():
         raise RuntimeError("Start stack should accept accessibility focus")
