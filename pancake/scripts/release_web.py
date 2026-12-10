@@ -22,11 +22,15 @@ RUNTIME_ASSETS = (
     "slint-workspace.js", "slint-workspace_bg.wasm", "local-files.js", "sample-catalog.js", "workspace.json",
     "worker.js", "wiggle-worker.js", "engine.js", "engine_bg.wasm",
 )
-ENTRY_ASSETS = ("slint-host.js", "slint-workspace_bg.wasm")
-REQUIRED_ASSETS = (
-    "index.html", "favicon.png", "LICENSE.txt", "RAWLER-LICENSE.txt", "OCTICONS-LICENSE.txt",
-    "source.html", "dependency-notices.zip", "fonts/IBMPlexMono-OFL.txt", "fonts/SpaceGrotesk-OFL.txt",
+ENTRY_ASSETS = (
+    "slint-host.js", "slint-workspace_bg.wasm", "slint-workspace.js", "workspace.json",
+    "slint-accessibility.js", "slint-files.js", "local-files.js", "sample-catalog.js", "startup-wasm.js",
 )
+REQUIRED_ASSETS = (
+    "index.html", "404.html", "_headers", "favicon.png", "LICENSE.txt", "RAWLER-LICENSE.txt", "OCTICONS-LICENSE.txt",
+    "source.html", "fonts/IBMPlexMono-OFL.txt", "fonts/SpaceGrotesk-OFL.txt",
+)
+IMMUTABLE = "/runtime/*\n  Cache-Control: public, max-age=31536000, immutable\n"
 
 
 def require_asset(directory, name):
@@ -37,12 +41,17 @@ def require_asset(directory, name):
     return asset
 
 
-def prepare_runtime(site):
-    """Give the entry script and its relative imports the same content-based path."""
+def runtime_digest(directory):
+    """Hash every file addressed by the fingerprinted runtime path."""
     digest = hashlib.sha256()
     for name in RUNTIME_ASSETS:
-        digest.update(f"{name}\0{file_sha256(require_asset(site, name))}\n".encode("ascii"))
-    runtime = Path("runtime") / digest.hexdigest()
+        digest.update(f"{name}\0{file_sha256(require_asset(directory, name))}\n".encode("ascii"))
+    return digest.hexdigest()
+
+
+def prepare_runtime(site, release=False):
+    """Fingerprint the runtime and validate the staged browser distribution."""
+    runtime = Path("runtime") / runtime_digest(site)
     index_path = require_asset(site, "index.html")
     index = index_path.read_text(encoding="utf-8")
     for name in ENTRY_ASSETS:
@@ -54,12 +63,21 @@ def prepare_runtime(site):
     for name in RUNTIME_ASSETS:
         (site / name).replace(site / runtime / name)
     index_path.write_text(index, encoding="utf-8")
+    # Cloudflare can reuse the Link header as a 103 Early Hint.
+    (site / "_headers").write_text(
+        f"/\n  Link: </{runtime.as_posix()}/slint-workspace_bg.wasm>; rel=preload; as=fetch; crossorigin=anonymous\n"
+        f"\n{IMMUTABLE}",
+        encoding="utf-8",
+    )
+    validate(site, release)
 
 
-def validate(site):
+def validate(site, release=True):
     """Check the entry points and Cloudflare Pages' per-file upload limit."""
     for name in REQUIRED_ASSETS:
         require_asset(site, name)
+    if release:
+        require_asset(site, "dependency-notices.zip")
     runtimes = list((site / "runtime").glob("*"))
     if len(runtimes) != 1 or not re.fullmatch(r"[0-9a-f]{64}", runtimes[0].name):
         raise ValueError("The browser bundle must contain one fingerprinted runtime directory")
@@ -73,6 +91,10 @@ def validate(site):
     for path in site.rglob("*"):
         if path.is_file() and path.stat().st_size > MAX_ASSET_BYTES:
             raise ValueError(f"{path.relative_to(site)} exceeds the Cloudflare Pages limit of 25 MiB")
+    if runtime.name != runtime_digest(runtime):
+        raise ValueError(f"{runtime.name} does not match the content of the browser runtime")
+    if IMMUTABLE not in (site / "_headers").read_text(encoding="utf-8"):
+        raise ValueError("The browser runtime is missing its immutable cache header")
 
 
 def git(checkout, *args, env=None):
@@ -136,10 +158,11 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prepare-runtime", action="store_true")
     mode.add_argument("--publish", metavar="VERSION")
+    parser.add_argument("--release", action="store_true")
     args = parser.parse_args()
     try:
         if args.prepare_runtime:
-            prepare_runtime(args.site)
+            prepare_runtime(args.site, args.release)
         else:
             validate(args.site)
             if args.publish is not None:

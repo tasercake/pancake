@@ -666,6 +666,50 @@ test("the shared Slint workspace renders in Chromium", { timeout: 40_000 }, asyn
     assert.deepEqual(failures, []);
 });
 
+test("startup discovers Wasm early and unlocks the rendered accessible workspace", { timeout: 40_000 }, async (t) => {
+    const { evaluate, network } = await openBrowser(t, `
+        window.startup = [];
+        window.Worker = class extends Worker {
+            constructor(url, options) {
+                super(url, options);
+                if (new URL(url).pathname.endsWith("/worker.js")) startup.push("worker");
+            }
+        };
+        const instantiateStreaming = WebAssembly.instantiateStreaming;
+        WebAssembly.instantiateStreaming = async (...args) => {
+            const result = await instantiateStreaming(...args);
+            startup.push("workspace Wasm");
+            return result;
+        };
+        const observer = new MutationObserver(() => {
+            const workspace = document.getElementById("workspace");
+            if (workspace && !workspace.inert) {
+                startup.push(document.querySelector('[data-slint-id="import.files"]') ? "accessible" : "unpublished");
+                observer.disconnect();
+            }
+        });
+        observer.observe(document, { subtree: true, attributes: true, attributeFilter: ["inert"] });
+    `);
+    const { stages, preload, preloadedModules } = await evaluate(`({ stages: startup,
+        preload: document.querySelector('link[rel="preload"][as="fetch"][crossorigin]')?.href,
+        preloadedModules: [...document.querySelectorAll('link[rel="modulepreload"]')]
+            .map(link => new URL(link.href).pathname.split("/").at(-1)) })`);
+    assert.deepEqual(stages, ["worker", "workspace Wasm", "accessible"]);
+    assert.ok(preloadedModules.includes("slint-workspace.js"));
+    assert.ok(preloadedModules.includes("slint-files.js"));
+    assert.ok(preloadedModules.includes("startup-wasm.js"));
+    assert.deepEqual(network.filter(({url}) => url.endsWith("/slint-workspace_bg.wasm")).map(({url}) => url), [preload]);
+});
+
+test("About loads its artwork on demand", { timeout: 40_000 }, async (t) => {
+    const { evaluate, network } = await openFixture(t);
+    const artwork = () => network.filter(({url}) => url.endsWith("/pancake-stacker-wordmark.png"));
+    assert.equal(artwork().length, 0);
+    await evaluate('activate("about.open")');
+    await evaluate(`until(() => document.querySelector('[aria-label="Original Pancake Stacker wordmark"]'))`);
+    assert.equal(artwork().length, 1);
+});
+
 test("Chromium exposes the Slint controls to assistive technology", { timeout: 40_000 }, async (t) => {
     const { evaluate, page } = await openBrowser(t);
     const getTree = () => page("Accessibility.getFullAXTree");

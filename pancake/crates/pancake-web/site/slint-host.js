@@ -54,6 +54,7 @@ export async function open(startup) {
         const delivery = (reply) => receive({ type: "delivery", reply });
         const files = mountFiles(workspace, receive);
         worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+        const restored = files.restoreStackSession();
         let settleCompute;
         const computeSettled = new Promise(resolve => { settleCompute = resolve; });
 
@@ -469,8 +470,12 @@ export async function open(startup) {
             bytes => startup.download("workspace", bytes));
         await init({ module_or_path: module });
         startup.preparing("workspace");
-        await files.restoreStackSession();
-        view = await BrowserView.open(publish, dispatch, preference("pancake-theme"), preference("pancake-accent"));
+        await restored;
+        let width = workspace.clientWidth;
+        let height = workspace.clientHeight;
+        const wordmark = new URL("./pancake-stacker-wordmark.png", document.baseURI);
+        view = await BrowserView.open(publish, dispatch, preference("pancake-theme"),
+            preference("pancake-accent"), width, height, wordmark.href);
         delivery({
             stage: "configured",
             preference: preference(exportPreference),
@@ -494,7 +499,14 @@ export async function open(startup) {
                 event.stopPropagation();
             }
         }, { capture: true });
-        const fit = () => view.resize(workspace.clientWidth, workspace.clientHeight);
+        const fit = () => {
+            const nextWidth = workspace.clientWidth;
+            const nextHeight = workspace.clientHeight;
+            if (nextWidth === width && nextHeight === height) return;
+            width = nextWidth;
+            height = nextHeight;
+            view.resize(width, height);
+        };
         const layout = new ResizeObserver(fit);
         layout.observe(workspace);
         fit();

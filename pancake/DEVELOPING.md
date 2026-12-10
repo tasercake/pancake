@@ -48,8 +48,9 @@ python3 -m http.server 8070 --bind 127.0.0.1 --directory target/web
 Open [the local browser app](http://127.0.0.1:8070/) in Chromium with WebGL 2
 and WebGPU enabled. For distribution, run `bash scripts/build-web.sh --release`
 from committed source and serve the contents of `target/web/` from an HTTPS origin.
-Serve `.wasm` as `application/wasm`. The bundle includes the worker, bindings,
-and fonts. The browser fetches the [sample catalog and covers](docs/releases.md#publish-browser-samples)
+Serve `.wasm` as `application/wasm`. The `wasm-release` Cargo profile optimizes
+both modules for download size. The workspace embeds its fonts. The browser
+fetches the [sample catalog and covers](docs/releases.md#publish-browser-samples)
 from the CDN and downloads frames when someone opens a sample.
 The entry page loads scripts and WebAssembly from a fingerprinted
 runtime directory so cached files from different builds cannot mix.

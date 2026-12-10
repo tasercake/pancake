@@ -7,6 +7,7 @@ use slint::Image;
 use slint::fontique_012::{fontique, shared_collection};
 
 /// Unmodified original artwork also used by the repository's release surfaces.
+#[cfg(not(target_family = "wasm"))]
 #[expect(
     clippy::large_include_file,
     reason = "the original wordmark must remain available without installation files"
@@ -57,6 +58,7 @@ pub fn register_fonts() -> Result<(), Box<dyn Error>> {
 /// Render the original artwork on the About pane.
 /// # Errors
 /// Returns a decoder error for invalid embedded art.
+#[cfg(not(target_family = "wasm"))]
 pub fn wordmark() -> Result<Image, Box<dyn Error>> {
     Ok(Image::load_from_data(WORDMARK, Some("png"))?)
 }

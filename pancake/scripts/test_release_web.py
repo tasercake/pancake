@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from release_web import runtime_digest
+
 
 SCRIPT = Path(__file__).with_name("release_web.py").resolve()
 REF = "refs/heads/pancake-web-release"
@@ -30,7 +32,7 @@ class ReleaseWebTests(unittest.TestCase):
         self.git(self.checkout, "push", "--quiet", "origin", "main")
         self.site.mkdir()
         for name in (
-            "index.html", "favicon.png", "startup-wasm.js", "slint-host.js", "slint-files.js", "slint-accessibility.js",
+            "index.html", "404.html", "favicon.png", "startup-wasm.js", "slint-host.js", "slint-files.js", "slint-accessibility.js",
             "slint-workspace.js", "slint-workspace_bg.wasm", "local-files.js", "sample-catalog.js", "workspace.json",
             "worker.js", "wiggle-worker.js", "engine.js", "engine_bg.wasm",
             "LICENSE.txt", "RAWLER-LICENSE.txt", "OCTICONS-LICENSE.txt", "source.html", "dependency-notices.zip",
@@ -40,8 +42,8 @@ class ReleaseWebTests(unittest.TestCase):
             path.parent.mkdir(exist_ok=True)
             path.write_text(name)
         self.index = self.site / "index.html"
-        self.index.write_text('<link rel="preload" href="./slint-workspace_bg.wasm" as="fetch" crossorigin>\n'
-                              '<link id="startup-host" rel="modulepreload" href="./slint-host.js">\n')
+        entry = SCRIPT.parents[1] / "crates/pancake-web/site/index.html"
+        self.index.write_bytes(entry.read_bytes())
         self.run_release("--prepare-runtime")
         (self.runtime,) = (self.site / "runtime").iterdir()
 
@@ -54,6 +56,12 @@ class ReleaseWebTests(unittest.TestCase):
 
     def tip(self):
         return self.git(self.origin, "rev-parse", REF)
+
+    def refresh_fingerprint(self):
+        old = self.runtime.name
+        self.runtime = self.runtime.rename(self.runtime.with_name(runtime_digest(self.runtime)))
+        for path in (self.index, self.site / "_headers"):
+            path.write_text(path.read_text().replace(old, self.runtime.name))
 
     def test_updates_only_the_public_tree_and_removes_retired_files(self):
         old_file = self.site / "fonts" / "retired.ttf"
@@ -97,6 +105,7 @@ class ReleaseWebTests(unittest.TestCase):
         limit = 25 * 1024 ** 2
         with (self.runtime / "engine_bg.wasm").open("wb") as wasm:
             wasm.truncate(limit)
+        self.refresh_fingerprint()
         self.run_release()
         with (self.runtime / "engine_bg.wasm").open("ab") as wasm:
             wasm.write(b"\0")
@@ -144,3 +153,14 @@ class ReleaseWebTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("index.html must reference the fingerprinted slint-host.js", result.stderr)
         self.assertEqual(self.git(self.origin, "branch", "--list", "pancake-web-release"), "")
+
+    def test_replacing_wasm_requires_a_new_runtime_url(self):
+        original = self.runtime.name
+        wasm = self.runtime / "engine_bg.wasm"
+        wasm.write_bytes(wasm.read_bytes() + b"changed")
+        result = self.run_release(check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not match the content", result.stderr)
+        self.refresh_fingerprint()
+        self.assertNotEqual(self.runtime.name, original)
+        self.run_release()
