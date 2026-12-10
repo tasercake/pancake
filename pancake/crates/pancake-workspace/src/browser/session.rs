@@ -440,9 +440,6 @@ impl Session {
             w.set_property("review-open", false.into())?;
             projects::sync(s, w)
         }),
-        ("retry-result-alignment", |s, w, _| {
-            projects::retry_result(s, w)
-        }),
         ("edit-source-order", Self::edit_source_order),
         ("pause", |s, _, _| s.jobs.control(&s.host, "pause")),
         ("resume", |s, _, _| s.jobs.control(&s.host, "resume")),
@@ -1157,7 +1154,7 @@ impl Session {
         )
     }
 
-    /// Show an original from the selected result's alignment warning.
+    /// Show the selected result's original from a stack quality row.
     /// # Errors
     /// Returns a missing original or a preview operation error.
     fn show_alignment_source(&mut self, window: &ComponentInstance, args: &[Value]) -> UiResult {

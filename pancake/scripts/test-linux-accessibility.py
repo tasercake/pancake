@@ -7,7 +7,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-from time import perf_counter
 import zlib
 
 import gi
@@ -204,7 +203,7 @@ def select_alignment_off(desktop):
 
 
 def verify_alignment_warning(desktop):
-    """Find and act on a real failed registration through the Linux accessibility tree."""
+    """Verify the completed stack's alignment status in the accessibility tree."""
     role = Atspi.Role
     model = desktop.entry("alignment", role.COMBO_BOX, "Alignment")
     if not model.grab_focus():
@@ -218,30 +217,11 @@ def verify_alignment_warning(desktop):
     desktop.key("Return")
     warning = desktop.wait(lambda: desktop.control("alignment.warning"),
                            "completed alignment warning", timeout=45)
-    if warning.get_role() != role.PUSH_BUTTON or "Show alignment details" not in warning.get_name():
-        raise RuntimeError("The compact warning must expose its role and action")
+    if (warning.get_role() != role.LABEL or "unaligned" not in warning.get_name()
+            or warning.get_state_set().contains(Atspi.StateType.FOCUSABLE)):
+        raise RuntimeError("The alignment warning must be a readable status label")
     if desktop.control("alignment.review-applied"):
-        raise RuntimeError("Completed results should not offer an applied alignment comparison")
-    begin = perf_counter()
-    if not warning.grab_focus():
-        raise RuntimeError("Alignment warnings must accept accessibility focus")
-    desktop.wait(lambda: desktop.focused("alignment.warning"), "focus on the alignment warning")
-    desktop.key("Return")
-    frame = desktop.wait(lambda: desktop.control("alignment.frame.2"), "details for the flat original")
-    name = frame.get_name()
-    if any(text not in name for text in ("zz-low-detail.png", "Used at its original position", "Too little visible detail")):
-        raise RuntimeError(f"The warning lost its original, placement, or explanation: {name!r}")
-    if desktop.control("alignment.compare.2"):
-        raise RuntimeError("Alignment warnings should not offer an applied alignment comparison")
-    # Reach the second finding through the warning's tab order.
-    desktop.key("Tab", "Tab", "Tab", "Tab")
-    desktop.wait(lambda: desktop.focused("alignment.source.2"), "Tab to the flat original's source action")
-    desktop.entry("alignment.source.2", role.PUSH_BUTTON, "Show source")
-    desktop.key("Escape")
-    desktop.wait(lambda: not desktop.control("alignment.details") and desktop.focused("alignment.warning"),
-                 "Escape to dismiss the alignment warning and restore focus")
-    elapsed = perf_counter() - begin
-    print(f"AT-SPI identified the failed original and reached its source action in {elapsed:.2f} seconds.")
+        raise RuntimeError("Completed stacks should not offer an applied alignment comparison")
 
 
 def verify(pid):
@@ -298,6 +278,10 @@ def verify(pid):
     desktop.key("Escape")
     desktop.wait(lambda: not desktop.control("review.close") and desktop.focused("alignment.preview"),
                  "Escape to close the comparison and return to Preview alignment")
+    desktop.key("Shift+Tab")
+    desktop.wait(lambda: desktop.focused("advanced"), "Shift+Tab to Advanced settings")
+    desktop.key("space")
+    desktop.wait(lambda: not desktop.control("alignment.preview"), "Advanced settings to close")
     start = desktop.entry("stack.start", role.PUSH_BUTTON, "Start stack")
     if not start.grab_focus():
         raise RuntimeError("Start stack should accept accessibility focus")

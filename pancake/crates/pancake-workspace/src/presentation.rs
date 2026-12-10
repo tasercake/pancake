@@ -395,117 +395,41 @@ pub fn frame_review(
     names(window, "review-labels", rows)
 }
 
-/// Publish only the affected frames of the selected immutable result.
+/// Publish the selected result's alignment summary and quality findings.
 ///
 /// # Errors
-/// Returns an invalid ordinal or workspace model binding.
+/// Returns an invalid quality report or workspace binding.
 pub fn alignment(
     window: &ComponentInstance,
     review: Option<&StackReview>,
     name: impl Fn(usize) -> Option<String>,
 ) -> UiResult {
-    crate::quality_review::publish(window, review, false, &name)?;
-    let mut rows = Vec::<Value>::new();
-    let mut hint = String::new();
-    let mut mixed_sizes = false;
-    let crop_limited = review.is_some_and(|review| review.crop_limited);
-    let failures = review.map_or(0, |review| {
-        review
+    crate::quality_review::publish(window, review, false, name)?;
+    let label = review.map_or_else(String::new, |review| {
+        let failures = review
             .frames
             .iter()
             .filter(|frame| frame.fallback_issue().is_some())
-            .count()
+            .count();
+        match failures {
+            0 if review.crop_limited => "Crop limited".to_owned(),
+            0 if review
+                .frames
+                .iter()
+                .any(|frame| frame.size != review.canvas) =>
+            {
+                match review.frame_warning_count() {
+                    1 => "1 frame needs review".to_owned(),
+                    count => format!("{count} frames need review"),
+                }
+            }
+            0 if review.frame_warning_count() > 0 => "Partial coverage".to_owned(),
+            0 => String::new(),
+            1 => "1 frame unaligned".to_owned(),
+            count => format!("{count} frames unaligned"),
+        }
     });
-    for (index, frame, canvas) in review.into_iter().flat_map(|review| {
-        review
-            .frames
-            .iter()
-            .enumerate()
-            .map(move |(index, frame)| (index, frame, review.canvas))
-    }) {
-        let issue = frame.fallback_issue();
-        let coverage = frame.coverage_note(canvas);
-        if !frame.needs_attention(canvas) {
-            continue;
-        }
-        let title = frame_label(&name, index);
-        let mut message = coverage.unwrap_or_default();
-        if let Some(issue) = issue {
-            message = format!(
-                "{} {} {message}",
-                issue.description(),
-                frame.status.fallback_placement()
-            );
-        }
-        if frame.size != canvas {
-            use std::fmt::Write as _;
-            let [width, height] = frame.size;
-            let [base_width, base_height] = canvas;
-            write!(
-                message,
-                " This frame has different dimensions ({width} × {height} px, canvas {base_width} × {base_height} px)."
-            )?;
-            mixed_sizes = true;
-        }
-        let message = message.trim();
-        if hint.is_empty() && (failures == 0 || issue.is_some()) {
-            hint = format!("{title}. {message}");
-        }
-        let reference_text = frame.reference.map_or_else(String::new, |index| {
-            format!("Reference · {}.", frame_label(&name, index))
-        });
-        let fields = [
-            ("frame", i32::try_from(index)?.into()),
-            (
-                "reference",
-                frame.reference.map_or(Ok(-1_i32), i32::try_from)?.into(),
-            ),
-            ("title", SharedString::from(title).into()),
-            ("message", SharedString::from(message).into()),
-            ("reference-text", SharedString::from(reference_text).into()),
-            (
-                "advice",
-                SharedString::from(issue.map_or("", pancake::registration::AlignmentIssue::advice))
-                    .into(),
-            ),
-        ];
-        rows.push(Struct::from_iter(fields.map(|(key, value)| (key.to_owned(), value))).into());
-    }
-    let label = match failures {
-        0 if crop_limited => {
-            "Pancake kept the full frame because a usable common crop could not be found."
-                .clone_into(&mut hint);
-            "Crop limited".to_owned()
-        }
-        0 if mixed_sizes && rows.len() == 1 => "1 frame needs review".to_owned(),
-        0 if mixed_sizes => format!("{} frames need review", rows.len()),
-        0 if !rows.is_empty() => "Partial coverage".to_owned(),
-        0 => String::new(),
-        1 => "1 frame unaligned".to_owned(),
-        count => format!("{count} frames unaligned"),
-    };
-    if rows.len() > 1 {
-        use std::fmt::Write as _;
-        write!(hint, " {} more.", rows.len().saturating_sub(1))?;
-    }
-    text(window, "alignment-warning-label", &label)?;
-    text(window, "alignment-warning-hint", &hint)?;
-    window.set_property("alignment-crop-limited", crop_limited.into())?;
-    window.set_property("alignment-retry-available", (failures > 0).into())?;
-    window.set_property(
-        "alignment-warning-rows",
-        ModelRc::new(VecModel::from(rows)).into(),
-    )?;
-    Ok(())
-}
-
-/// Identify a source within the stack even when two source basenames agree.
-fn frame_label(name: &impl Fn(usize) -> Option<String>, frame: usize) -> String {
-    let number = frame.saturating_add(1);
-    name(frame).map_or_else(
-        || format!("Frame {number}"),
-        |name| format!("Frame {number} · {name}"),
-    )
+    text(window, "alignment-warning-label", &label)
 }
 
 /// Expose the renderer's viewport in physical pixels.

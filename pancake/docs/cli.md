@@ -69,8 +69,10 @@ failed or cancelled artifact, and marks later files as `not_attempted`.
 `--inspect-pixel X Y` returns the dominant source and original coordinates
 for a Parfait stack. Coordinates are zero-based in the reference canvas.
 `--registration-report` adds each source's alignment status and transform to the
-structured result. `--quality-report` includes measured output sharpness and
-the sampled source quality findings in the structured result. The
+structured result.
+
+`--quality-report` includes measured output sharpness and the sampled source
+quality findings in the structured result. The
 `local_brightness_change` advisory identifies a local luminance step with
 preserved spatial structure. `possible_motion` identifies changes with
 evidence of a changed or relocated pattern.
@@ -153,11 +155,10 @@ settings, exclusions, geometry, and named variants as JSON. Look under
 `geometry.review.frames` in a saved variant for per-frame alignment findings
 and applied transforms. Use `project run --variant "Parfait 1"` to verify
 the saved originals, reuse the recorded registration, and check the rebuilt
-pixels and crop before exporting. Relative
-source links resolve beside the workfile. Older variants without source
-identities can still be opened from a retained image. Use the current recipe
-without `--variant` to compute a new render. `--settings-from` copies the
-settings from an existing stack project.
+pixels and crop before exporting. Relative source links resolve beside the
+workfile. Older variants without source identities can still be opened from a
+retained image. Use the current recipe without `--variant` to compute a new
+render. `--settings-from` copies the settings from an existing stack project.
 
 ```sh
 pancake-cli project create --keep-order --input near.tif far.tif --output fern.pancake

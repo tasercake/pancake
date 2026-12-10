@@ -32,10 +32,10 @@ row shows that it was interrupted and it starts again on resume.
 
 **View result** opens that job’s exact render, including when its project tab
 was closed. Use Retouch or Export from there. A job with a failed fit or unusable
-common coverage shows **Needs review**. Inspect the alignment warning before
-exporting. The export sheet asks you to confirm that you reviewed the alignment
-and crop for that particular result. Change **Require delivery review**
-in Advanced settings when submitting a bracket that may use fallback geometry.
+common coverage shows **Needs review**. Inspect the result and its margins
+before exporting. The export sheet asks you to confirm that you reviewed the
+alignment and crop for that result. Change **Require delivery review** in
+Advanced settings when submitting a bracket that may use fallback geometry.
 Results with frame findings show a count beside the bracket. If a file prevents a stack, Batch names it
 and proceeds to the next bracket. Use **Relink originals…** for missing
 photos, then **Retry** to put the stack back in the batch. Click **Resume
@@ -88,9 +88,8 @@ processed. **Start stack** checks that included files open, checks their
 dimensions, and records alignment outcomes as they are processed. If a file
 cannot be read, Pancake names it so you can relink or exclude it and retry.
 When a fit is uncertain, Pancake shows the placement it used. Auto can use a
-nearby verified frame's placement across a short gap. Open the warning on the
-finished result to see the affected frames and their references. Choose
-**Show source** or **Show reference** to open one of those originals.
+nearby verified frame's placement across a short gap. On the finished result,
+the status below the viewer summarizes alignment or coverage findings.
 **Preview through frame** tells you which frames the displayed image
 includes. Click **Hold preview** to freeze the image or click a thumbnail to pin
 that source. Use **Back to live** to catch up or open the finished result.
@@ -338,14 +337,9 @@ When two **Auto** alignment references disagree, Pancake checks both fits
 against the same visible detail in the anchor frame.
 
 If a frame cannot be aligned, Pancake keeps it in the stack at its original
-position or a nearby verified placement. Hover over the warning beside the
-result for a summary, or select it
-to see the affected frames, the references, and what to inspect next. Use
-**Alignment details** under **Advanced settings** to change the reference or
-request higher precision before stacking again. **Partial coverage** shows how
-much of the full canvas each affected frame covers. Choose **Retry this bracket**
-to rerun the saved originals and settings after checking the inputs. The prior
-result stays available for comparison and export.
+position or a nearby verified placement. Use **Alignment details** under
+**Advanced settings** to preview the bracket, change the reference, or request
+higher precision before stacking again.
 
 ## File formats
 

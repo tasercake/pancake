@@ -54,8 +54,6 @@ struct Generation {
     label: SharedString,
     /// Immutable original metadata in processing order.
     originals: Vec<Source>,
-    /// Exact settings used by this generation.
-    settings: JobSettings,
     /// Current catalog ordinals for the sources included in this request.
     indices: Vec<usize>,
     /// Describes the actual mode if this generation was an alignment preview.
@@ -305,7 +303,6 @@ impl Jobs {
             id,
             label: method.label.as_str().into(),
             originals,
-            settings,
             indices,
             review_mode: check_frames.then_some(view::review_mode(settings.alignment)),
             review_policy: settings.review_policy,
@@ -322,38 +319,6 @@ impl Jobs {
         text(window, "error-message", "")?;
         window.set_property("running", true.into())?;
         Ok(())
-    }
-
-    /// Rerun a saved result's exact bracket without editing the open source list.
-    /// # Errors
-    /// Returns a missing result, invalid recipe or worker dispatch error.
-    pub(super) fn retry_result(
-        &mut self,
-        window: &ComponentInstance,
-        host: &Function,
-        sources: &[Source],
-    ) -> UiResult<(u32, u32)> {
-        let index =
-            Self::selection(window, "selected-result")?.ok_or("Choose the result to retry.")?;
-        let result = self
-            .results
-            .get(index)
-            .ok_or("The selected result is unavailable.")?;
-        let settings = result.generation.settings;
-        let previous = result.generation.id;
-        let originals = result.generation.originals.clone();
-        let indices = originals
-            .iter()
-            .map(|original| sources.iter().position(|source| source.id == original.id))
-            .collect::<Option<Vec<_>>>()
-            .unwrap_or_default();
-        self.start_with(window, host, &originals, false, Some((settings, None)))?;
-        let active = self
-            .active
-            .as_mut()
-            .ok_or("The browser worker could not start this retry.")?;
-        active.indices = indices;
-        Ok((previous, active.id))
     }
 
     /// Submit one immutable stack, with live viewer pixels only for foreground work.
@@ -1078,7 +1043,6 @@ impl Jobs {
                 id,
                 label: method.label.as_str().into(),
                 originals,
-                settings: variant.recipe.settings,
                 indices: Vec::new(),
             },
             geometry,
