@@ -62,20 +62,6 @@ struct Generation {
     review_policy: pancake::config::ReviewPolicy,
 }
 
-/// The exact destination of a confirmed manual shift.
-#[derive(Debug)]
-pub(super) enum ShiftAction {
-    /// Update the visible bracket before making its first render.
-    Next(AlignmentCorrection),
-    /// Reuse another result's applied geometry in a new variant.
-    Render {
-        /// Worker generation of the compared result.
-        id: u32,
-        /// Maps for the new variant.
-        report: Box<StackReview>,
-    },
-}
-
 /// A stack whose linear pixels and source geometry remain in the worker.
 #[derive(Debug)]
 pub(super) struct Retained {
@@ -100,7 +86,7 @@ pub(super) struct Jobs {
     active: Option<Generation>,
     /// Active or pinned live preview.
     live: Option<LiveView>,
-    /// Exact report behind the optional alignment comparison.
+    /// Exact report behind the pre-stack alignment preview.
     review: Option<Review<u32>>,
     /// Immutable retained results in insertion order.
     results: Vec<Retained>,
@@ -250,7 +236,7 @@ impl Jobs {
         host: &Function,
         sources: &[Source],
         check_frames: bool,
-        (mut settings, replay): (JobSettings, Option<&pancake::project::RenderReplay>),
+        mut settings: JobSettings,
     ) -> UiResult {
         if self.active.is_some()
             || value::<bool>(window, "batch-busy")?
@@ -295,7 +281,7 @@ impl Jobs {
         self.review = None;
         window.set_property("review-open", false.into())?;
         text(window, "desktop-handoff-note", "")?;
-        Self::dispatch_stack(host, id, &files, settings, false, replay)?;
+        Self::dispatch_stack(host, id, &files, settings, false)?;
         self.active = Some(Generation {
             id,
             label: method.label.as_str().into(),
@@ -327,13 +313,12 @@ impl Jobs {
         files: &[u32],
         settings: JobSettings,
         background: bool,
-        replay: Option<&pancake::project::RenderReplay>,
     ) -> UiResult {
         send(
             host,
             &json!({
                 "type": "stack", "id": id, "files": files, "background": background,
-                "settings": settings, "replay": replay,
+                "settings": settings,
             }),
         )
     }
@@ -529,7 +514,7 @@ impl Jobs {
             .map(|(source, visible)| ReviewSource {
                 name: source.name,
                 file: source.id,
-                visible: Some(visible),
+                visible,
             })
             .collect();
         view::settle(window)?;
@@ -538,7 +523,6 @@ impl Jobs {
             review,
             sources,
             generation.review_mode.unwrap_or("Alignment preview"),
-            None,
         )?);
         self.compare_frame(window, host, preferred)?;
         text(window, "stack-status", "Alignment preview ready")
@@ -581,7 +565,7 @@ impl Jobs {
         Ok(())
     }
 
-    /// Show a corrected frame without changing the retained result.
+    /// Show a draft shift before changing the stack settings.
     /// # Errors
     /// Returns an invalid draft or a preview dispatch error.
     pub(super) fn preview_correction(
@@ -599,34 +583,19 @@ impl Jobs {
         Ok(())
     }
 
-    /// Confirm a corrected report while the reviewed generation still owns the selection.
+    /// Confirm a previewed shift for the current included originals.
     /// # Errors
     /// Returns a stale selection, changed source list, or unconfirmed preview error.
     pub(super) fn confirmed_alignment(
         &self,
         window: &ComponentInstance,
         sources: &[Source],
-    ) -> UiResult<ShiftAction> {
+    ) -> UiResult<AlignmentCorrection> {
         let review = self
             .review
             .as_ref()
             .ok_or("Open an alignment comparison first.")?;
         let correction = review.confirmed_correction(window)?;
-        if let Some(id) = review.result() {
-            let result = Self::selection(window, "selected-result")?
-                .and_then(|index| self.results.get(index))
-                .ok_or("Select the result used for this comparison.")?;
-            if result.generation.id != id {
-                return Err(
-                    "Select the result used for this comparison and preview its shift again."
-                        .into(),
-                );
-            }
-            return Ok(ShiftAction::Render {
-                id,
-                report: Box::new(review.report().with_alignment_correction(correction)?),
-            });
-        }
         if !review.matches_files(
             sources
                 .iter()
@@ -638,44 +607,7 @@ impl Jobs {
                     .into(),
             );
         }
-        Ok(ShiftAction::Next(correction))
-    }
-
-    /// Use the retained result's applied maps and original files for the comparison.
-    /// # Errors
-    /// Returns an unavailable result or a failed preview request.
-    pub(super) fn compare_result(
-        &mut self,
-        window: &ComponentInstance,
-        host: &Function,
-        originals: &[Source],
-        frame: usize,
-    ) -> UiResult {
-        let result = Self::selection(window, "selected-result")?
-            .and_then(|index| self.results.get(index))
-            .ok_or("Choose a stack result.")?;
-        let report = result
-            .review
-            .clone()
-            .ok_or("This result has no alignment report.")?;
-        let sources = result
-            .generation
-            .originals
-            .iter()
-            .map(|source| ReviewSource {
-                file: source.id,
-                name: source.name.clone(),
-                visible: originals.iter().position(|current| current.id == source.id),
-            })
-            .collect();
-        self.review = Some(Review::open(
-            window,
-            report,
-            sources,
-            "Applied alignment",
-            Some(result.generation.id),
-        )?);
-        self.compare_frame(window, host, frame)
+        Ok(correction)
     }
 
     /// Retain a completed result and update the shared viewer.

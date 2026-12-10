@@ -285,22 +285,8 @@ test("Start stack and Batch report frame problems during ordinary renders", { ti
     assert.match(queue[1], /1 frame needs review/);
     assert.deepEqual(queue[2], [[false, "auto"], [false, "auto"], [false, "off"], [false, "auto"]]);
     await evaluate('activate("batch.review.2").then(() => until(() => control("alignment.warning")?.textContent === "1 frame needs review"))');
-    await evaluate('activate("batch.stack_mode").then(() => until(() => control("alignment.review-applied")))');
-    await evaluate('control("alignment.review-applied").focus()');
-    await pressKey(page, "Enter", "Enter", 13);
-    const comparison = await evaluate(`
-        (async () => {
-            await until(() => control("review.frame") && viewerHasImage())
-                .catch(error => { throw new Error("The Batch alignment comparison did not load: " +
-                    JSON.stringify([viewerDescription(), names('[data-slint-id^="review."]'),
-                        control("dialog.error")?.textContent]), { cause: error }); });
-            return [control("review.caption").textContent, viewerHasImage()];
-        })()
-    `);
-    assert.deepEqual(comparison, ["02-smaller.png", true]);
-    await evaluate('control("review.close").focus()');
-    await pressKey(page, "Escape", "Escape", 27);
-    await evaluate(`until(() => !control("review.close") && document.activeElement?.dataset.slintId === "alignment.review-applied")`);
+    await evaluate('activate("batch.stack_mode").then(() => until(() => control("advanced")))');
+    assert.equal(await evaluate('Boolean(control("alignment.review-applied"))'), false);
     assert.equal(await evaluate('control("advanced").getAttribute("aria-expanded")'), "false");
     await evaluate('activate("stack.method").then(() => activate("method.exposure_fusion")).then(() => activate("stack.start"))');
     await evaluate(`statusIs("Stack complete").then(() => until(() =>
@@ -2032,6 +2018,7 @@ test("Completed stacks show alignment warnings as status text for the affected r
     const tree = await page("Accessibility.getFullAXTree");
     assert.ok(tree.nodes.some(node => node.role?.value === "StaticText" && node.name?.value === "1 frame unaligned"));
     assert.ok(!tree.nodes.some(node => node.role?.value === "button" && node.name?.value?.includes("Show alignment details")));
+    assert.equal(await evaluate('Boolean(control("alignment.review-applied"))'), false);
     await evaluate("stack().then(id => complete(id))");
     await evaluate('until(() => !control("alignment.warning"))');
     await evaluate('activate("result.0").then(() => until(() => control("alignment.warning")?.textContent === "1 frame unaligned"))');

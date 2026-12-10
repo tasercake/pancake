@@ -169,14 +169,9 @@ pub(in crate::browser::session) fn acknowledge(
             .settings;
         settings.device = DevicePreference::Gpu;
         settings.gpu_id = None;
-        if let Err(error) = Jobs::dispatch_stack(
-            &session.host,
-            ticket.worker,
-            &ticket.files,
-            settings,
-            true,
-            None,
-        ) {
+        if let Err(error) =
+            Jobs::dispatch_stack(&session.host, ticket.worker, &ticket.files, settings, true)
+        {
             pause_for_error(session, window, &error.to_string())?;
         }
     }

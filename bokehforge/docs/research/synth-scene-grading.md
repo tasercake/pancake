@@ -8,6 +8,9 @@ generator research to identify visible defects and compare scene-generation
 rules. Record file integrity, focus coverage, and repeatability as generator
 diagnostics. Publish every completed stack in production.
 
+Use the [asset-grading rubric](synth-asset-grading.md) to review the visible
+contribution of a single asset across its intended uses in Synth.
+
 ## Prepare the review images
 
 1. Read the generation receipt and dataset manifest for the scene ID, seed,

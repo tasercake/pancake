@@ -799,15 +799,28 @@ fn save(session: &mut Session, window: &ComponentInstance, desktop: bool) -> UiR
 /// Returns invalid or missing originals or worker startup failure.
 pub(super) fn start(session: &mut Session, window: &ComponentInstance) -> UiResult {
     sync(session, window)?;
-    let recipe = session
+    let id = session.projects.active()?;
+    let mut recipe = session
         .projects
         .profile
         .batch
-        .tab(session.projects.active()?)?
+        .tab(id)?
         .document
         .recipe
         .clone();
-    launch(session, window, recipe, None)
+    recipe.validate_stack()?;
+    let sources = source_files(session, id, &recipe)?;
+    recipe.settings.device = DevicePreference::Gpu;
+    recipe.settings.gpu_id = None;
+    session
+        .jobs
+        .start(window, &session.host, &sources, false, recipe.settings)?;
+    let worker = session
+        .jobs
+        .active_id()
+        .ok_or("The browser worker could not start this stack.")?;
+    session.projects.work = Some((worker, recipe));
+    Ok(())
 }
 
 /// Supply a retained render's frozen bracket when first entering Retouch.
@@ -825,35 +838,6 @@ pub(super) fn edit_recipe(session: &Session, worker: u32) -> Option<Project> {
         .clone();
     doc.restore_settings(variant).ok()?;
     Some(doc)
-}
-
-/// Preserve the reviewed render and launch a new variant from its corrected maps.
-/// # Errors
-/// Returns unavailable originals, a missing project variant or a worker error.
-pub(super) fn retry_alignment(
-    session: &mut Session,
-    window: &ComponentInstance,
-    worker: u32,
-    report: pancake::job::StackReview,
-) -> UiResult {
-    let id = session.projects.active()?;
-    let ordinal = result_variant(&session.projects, id, worker)
-        .ok_or("The compared result has no saved recipe.")?;
-    let tab = session.projects.profile.batch.tab(id)?;
-    let variant = tab
-        .document
-        .variants
-        .get(ordinal)
-        .ok_or("The compared result has no saved recipe.")?;
-    let known_sources = variant
-        .geometry
-        .as_ref()
-        .and_then(|geometry| geometry.provenance.as_ref())
-        .map(|provenance| provenance.sources.clone());
-    let mut recipe = variant.recipe.clone();
-    recipe.settings.alignment_correction = None;
-    let replay = pancake::project::RenderReplay::corrected(report, known_sources);
-    launch(session, window, recipe, Some(&replay))
 }
 
 /// Resolve a live worker result to its immutable render in the owning project.
@@ -946,35 +930,6 @@ fn delete_result(session: &mut Session, window: &ComponentInstance, index: usize
     persist(session, window)?;
     session.release_files()?;
     text(window, "stack-status", "Result deleted")
-}
-
-/// Launch a stack using this origin's original files and any corrected registration.
-/// # Errors
-/// Returns unavailable original permissions or an invalid replay.
-fn launch(
-    session: &mut Session,
-    window: &ComponentInstance,
-    mut recipe: Recipe,
-    replay: Option<&pancake::project::RenderReplay>,
-) -> UiResult {
-    recipe.validate_stack()?;
-    let id = session.projects.active()?;
-    let sources = source_files(session, id, &recipe)?;
-    recipe.settings.device = DevicePreference::Gpu;
-    recipe.settings.gpu_id = None;
-    session.jobs.start(
-        window,
-        &session.host,
-        &sources,
-        false,
-        (recipe.settings, replay),
-    )?;
-    let worker = session
-        .jobs
-        .active_id()
-        .ok_or("The browser worker could not start this stack.")?;
-    session.projects.work = Some((worker, recipe));
-    Ok(())
 }
 
 /// Match each frozen source to the file permissions of its owning project.

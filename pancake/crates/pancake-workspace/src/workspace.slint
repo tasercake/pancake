@@ -2979,7 +2979,6 @@ export component Workspace inherits Window {
     in property <int> review-selection: -1;
     in property <int> review-source-index: -1;
     in property <int> review-request;
-    in property <bool> review-from-result;
     in property <bool> review-can-correct;
     in-out property <string> review-shift-x;
     in-out property <string> review-shift-y;
@@ -3253,7 +3252,6 @@ export component Workspace inherits Window {
     callback stack();
     callback preview-alignment();
     callback select-review-frame(int);
-    callback compare-result-alignment(int);
     callback preview-alignment-correction();
     callback apply-alignment-correction();
     callback edit-source-order(string, int);
@@ -3654,12 +3652,12 @@ export component Workspace inherits Window {
 
     function close-review() {
         root.review-open = false;
-        root.focus-return-id = root.review-from-result ? "alignment.review-applied" : "alignment.preview";
+        root.focus-return-id = "alignment.preview";
         root.focus-return-serial += 1;
     }
 
     function invalidate-review() {
-        if root.review-open && !root.review-from-result {
+        if root.review-open {
             root.close-review();
             root.review-stale = true;
         }
@@ -3671,7 +3669,7 @@ export component Workspace inherits Window {
         root.quality-region = -1;
         if root.review-open {
             root.review-stale = false;
-            if !root.review-from-result { root.advanced-visible = true; }
+            root.advanced-visible = true;
             root.show-aligned = true;
             root.show-review-crop = false;
         }
@@ -4880,7 +4878,7 @@ export component Workspace inherits Window {
                                     clicked => { root.preview-alignment-correction(); }
                                 }
                                 if root.review-can-correct: ViewCommand {
-                                    text: root.review-from-result ? "Stack with shift" : "Use shift in next stack";
+                                    text: "Use shift in next stack";
                                     accessible-id: "review.apply-shift";
                                     enabled: root.review-correction-usable;
                                     clicked => { root.apply-alignment-correction(); }
@@ -5076,14 +5074,6 @@ export component Workspace inherits Window {
                                             enabled: root.delivery-available;
                                             clicked => { root.delivery-open(-2); }
                                         }
-                                    }
-                                    if root.selected-result >= 0: ViewCommand {
-                                        init => {
-                                            if root.return-focus-to("alignment.review-applied") { self.focus-command(); }
-                                        }
-                                        text: "Review alignment";
-                                        accessible-id: "alignment.review-applied";
-                                        clicked => { root.compare-result-alignment(1); }
                                     }
                                     for label[index] in root.results: VerticalLayout {
                                         property <string> stable-id: root.result-id(index);

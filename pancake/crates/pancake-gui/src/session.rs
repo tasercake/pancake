@@ -51,7 +51,7 @@ struct Session {
     generation: Option<Generation>,
     /// Visible ordinals of this generation's included captures.
     processing_indices: Vec<usize>,
-    /// Exact report behind the optional alignment comparison.
+    /// Exact report behind the pre-stack alignment preview.
     review: Option<Review<PathBuf>>,
     /// Exact request retained for a recoverable accelerator startup failure.
     cpu_retry: Option<JobConfig>,
@@ -473,14 +473,21 @@ impl Session {
             .sources()
             .iter()
             .zip(self.processing_indices.iter().copied())
-            .map(|(path, visible)| review_source(path, Some(visible)))
+            .map(|(path, visible)| ReviewSource {
+                file: path.clone(),
+                name: path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned(),
+                visible,
+            })
             .collect();
         self.review = Some(Review::open(
             window,
             result.frame_review(),
             sources,
             view::review_mode(result.settings().alignment),
-            None,
         )?);
         self.compare_frame(window, preferred)?;
         view::text(window, "stack-status", "Alignment preview ready")
@@ -905,7 +912,6 @@ fn register_workspace_actions(
         ("stack", start),
         ("preview-alignment", preview_alignment),
         ("select-review-frame", select_review_frame),
-        ("compare-result-alignment", compare_result_alignment),
         ("preview-alignment-correction", preview_alignment_correction),
         ("apply-alignment-correction", apply_alignment_correction),
         ("edit-source-order", edit_source_order),
@@ -1354,44 +1360,6 @@ fn select_review_frame(
     session.compare_frame(window, ordinal(args.first())?)
 }
 
-/// Compare the original against its applied map from the selected result.
-/// # Errors
-/// Returns a stale selection, invalid comparison or worker error.
-fn compare_result_alignment(
-    session: &mut Session,
-    window: &ComponentInstance,
-    args: &[Value],
-) -> UiResult {
-    let result = session
-        .selected
-        .and_then(|index| session.results.get(index))
-        .ok_or("Choose a stack result.")?;
-    let sources = result
-        .stack
-        .sources()
-        .iter()
-        .map(|path| {
-            review_source(
-                path,
-                session
-                    .sources
-                    .paths()
-                    .iter()
-                    .position(|current| current == path),
-            )
-        })
-        .collect();
-    let review = result.stack.frame_review().clone();
-    session.review = Some(Review::open(
-        window,
-        review,
-        sources,
-        "Applied alignment",
-        Some(u32::try_from(result.variant)?),
-    )?);
-    session.compare_frame(window, ordinal(args.first())?)
-}
-
 /// Show a pending manual adjustment in the current comparison without committing it.
 /// # Errors
 /// Returns a stale review, invalid shift, or preview error.
@@ -1412,9 +1380,9 @@ fn preview_alignment_correction(
     Ok(())
 }
 
-/// Apply only an explicitly compared shift to the exact bracket or retained result.
+/// Apply an explicitly previewed shift to the bracket for the next stack.
 /// # Errors
-/// Returns a stale original selection, settings or worker error.
+/// Returns a stale original selection, unconfirmed shift, or settings error.
 fn apply_alignment_correction(
     session: &mut Session,
     window: &ComponentInstance,
@@ -1425,22 +1393,6 @@ fn apply_alignment_correction(
         .as_ref()
         .ok_or("Open an alignment comparison first.")?;
     let correction = review.confirmed_correction(window)?;
-    if let Some(variant) = review.result() {
-        let result = session
-            .selected
-            .and_then(|index| session.results.get(index))
-            .ok_or("Select the result used for this comparison.")?;
-        if u32::try_from(result.variant)? != variant
-            || result.stack.frame_review() != review.report()
-            || !review.matches_files(result.stack.sources())
-        {
-            return Err(
-                "Select the result used for this comparison and preview its shift again.".into(),
-            );
-        }
-        let report = review.report().with_alignment_correction(correction)?;
-        return projects::retry_alignment(session, window, report);
-    }
     let included = session
         .sources
         .paths()
@@ -1455,19 +1407,6 @@ fn apply_alignment_correction(
     view::text(window, "alignment-correction", &correction.to_string())?;
     window.set_property("review-open", false.into())?;
     projects::sync(session, window)
-}
-
-/// Keep the filename and the immutable original path together.
-fn review_source(path: &Path, visible: Option<usize>) -> ReviewSource<PathBuf> {
-    ReviewSource {
-        file: path.to_path_buf(),
-        name: path
-            .file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-            .into_owned(),
-        visible,
-    }
 }
 
 /// Rebind order and inclusion together so the same path keeps its membership.

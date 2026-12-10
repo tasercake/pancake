@@ -427,29 +427,19 @@ impl Session {
         ("stack", |s, w, _| projects::start(s, w)),
         ("preview-alignment", |s, w, _| {
             let settings = projects::settings(s, w, pancake::config::DevicePreference::Gpu)?;
-            s.jobs.start(w, &s.host, &s.sources, true, (settings, None))
+            s.jobs.start(w, &s.host, &s.sources, true, settings)
         }),
         ("select-review-frame", |s, w, args| {
             s.jobs.compare_frame(w, &s.host, ordinal(args.first())?)
-        }),
-        ("compare-result-alignment", |s, w, args| {
-            s.jobs
-                .compare_result(w, &s.host, &s.sources, ordinal(args.first())?)
         }),
         ("preview-alignment-correction", |s, w, _| {
             s.jobs.preview_correction(w, &s.host)
         }),
         ("apply-alignment-correction", |s, w, _| {
-            match s.jobs.confirmed_alignment(w, &s.sources)? {
-                jobs::ShiftAction::Next(correction) => {
-                    text(w, "alignment-correction", &correction.to_string())?;
-                    w.set_property("review-open", false.into())?;
-                    projects::sync(s, w)
-                }
-                jobs::ShiftAction::Render { id, report } => {
-                    projects::retry_alignment(s, w, id, *report)
-                }
-            }
+            let correction = s.jobs.confirmed_alignment(w, &s.sources)?;
+            text(w, "alignment-correction", &correction.to_string())?;
+            w.set_property("review-open", false.into())?;
+            projects::sync(s, w)
         }),
         ("edit-source-order", Self::edit_source_order),
         ("pause", |s, _, _| s.jobs.control(&s.host, "pause")),
