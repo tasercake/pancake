@@ -1,225 +1,139 @@
 # Grading focus stacks without an all-in-focus reference
 
-Use this rubric when you have a focus bracket and one rendered result. Grade
-the image against its intended use and use the bracket to establish what the
-stack preserved, lost, or changed. A result can make good use of a limited
-bracket and still fall short of the intended image. Report both judgments.
+Grade the saved image against its intended use, with the original focus
+bracket as evidence. For each rendered stack, return **one integer from 0
+to 100**. For a batch, return one integer per line in the supplied result
+order. Return the numbers alone.
 
-The unit of evidence is a feature at a location under a stated viewing
-condition. Different source frames can support the location of an edge, the
-texture on either side of it, and the color of the same surface. Two scenes
-that produce indistinguishable brackets can have different hidden or
-unresolved detail. Record uncertainty wherever it matters to the grade.
+## 1. Set the brief from the sources
 
-## 1. Define the target
+Before opening candidates, define the intended use, delivery scale, sharp
+region, allowed background blur, critical features, acceptable view and pose,
+canvas, crop, and rendering. Specify any required detail, count, color,
+or geometric tolerance. For an unbriefed review, assume a macro or general
+photograph with a 1,600 px long edge, extended focus on the identifiable
+subject, a coherent source pose, natural color, unobtrusive background,
+and the original composition. Check native pixels as well. Use the same
+brief for every result from a bracket. If another brief is relevant,
+choose it as a separate review.
 
-Write a short brief from the assignment and the sources before examining the
-result. Use the same brief for every result from the bracket.
+Choose an anchor for composition, coordinates, or pose where the frame
+supports those uses. A rail sweep can change perspective and visibility
+across depth. A sharp region in one source can be incompatible with the
+chosen pose or another depth layer. Specify how layers may coexist for
+transparent subjects or deliberate projections. [Focal stack compositing](https://graphics.stanford.edu/papers/focalstack/), [perspective-consistent multifocus imaging](https://arxiv.org/abs/1912.03005)
 
-| Decision | What to record |
+From the source sweep, choose three or four native-pixel regions spanning
+the important focus depths. Include a difficult boundary or crossing and
+a representative flat or smooth control where available. Cover every
+critical feature, adding focused checks if the default sample misses one.
+Freeze the regions before viewing candidates. Use the same coordinates
+or homologous landmarks for each result.
+
+## 2. Review one shared sheet per bracket
+
+The sheet is working material. Build it once from the bracket and reused
+source views. A linked sheet or coordinated multi-panel view works when
+the delivery and native views need different display scales.
+
+| Panel | Contents |
 | --- | --- |
-| Intended use and scale | For example, web at 1,600 px long edge, print at a stated size and distance, or inspection at native pixels. List any required reading, counting, identification, or measurement task and its tolerance. |
-| Sharp region | Outline the required visible surfaces or depth range. Mark areas where blur should be preserved and areas where either treatment is allowed. A smooth surface may belong in the sharp region even when its interior lacks a measurable focus cue. |
-| Critical features | Name the individual markings, outlines, filament branches, faces, characters, or margins whose loss or alteration changes the task. Specify the smallest required feature or tolerance if the task has one. |
-| View, pose, and layers | Choose a target view and, if relevant, a reference instant or an allowed coherent source pose. For transparency, microscopy, or deliberate projection, specify which layers may coexist and what the composite represents. |
-| Framing and rendering | Set the target canvas or content bounds, allowed crop and resolution loss, and intended color, exposure, blur, cleanup, and export treatment. Specify where clipping, substitution, or reconstruction is allowed if it matters to the use. |
+| Source strip | A small fixed sample spanning the sweep in run order, with stable frame IDs, the anchor, and the selected regions marked. Note gaps, repeated planes, or uncertain order. |
+| Delivery | The complete saved outputs in randomized order under anonymous IDs, using a common color-managed rendering at the brief's delivery scale. Keep the original dimensions, orientation, aspect, crop, and any decode or profile flags visible. |
+| Native comparisons | One row per selected region with the same area of every output and one or two likely source witnesses at 1:1. Label the coordinate or landmark and frame ID. At a depth edge, include witnesses for both sides. |
+| Perimeter | Cover all four edges and corners. Make the original native pixels available where changes in support, geometry, or rendering are suspected. |
 
-For an unbriefed review, use a coherent view anchored to a well-supported
-frame, aim for extended focus across the identifiable subject, preserve
-composition and natural appearance, and record the assumed delivery size.
-Inspect the saved image at native pixels as well. If sharpened background
-detail or a different moment could change the judgment, state the assumption
-and give the affected grades under each plausible brief. A whole-scene target
-includes visible background detail. A subject-only target can require that
-background to stay soft. Both approaches can be intentional. [Jacobs, Baek,
-and Levoy, *Focal Stack Compositing for Depth of Field Control*](https://graphics.stanford.edu/papers/focalstack/)
+Verify decode, channels, orientation and color interpretation from the
+actual files. Document any default for untagged files and use a fixed raw
+development recipe when needed. Use the same display treatment and compare
+tone as delivered. Establish correspondence from the declared geometry or
+stable landmarks across depths. A local transform may help identify a
+source feature. Grade the actual saved geometry, including missing content.
 
-Treat the anchor as a coordinate, appearance, or pose reference only for the
-properties it actually shows. For example, registering a rail sweep to one
-frame can reconcile scale without reconciling perspective at every depth.
-A microscopy projection can show structures at several depths while being
-unsuitable for counting crossings or assigning their axial order. [Li and
-Nguyen, *Perspective-consistent multifocus multiview 3D reconstruction of small objects*](https://arxiv.org/abs/1912.03005)
+Scan the delivery views first for focus, composition, color and larger
+discontinuities. Inspect the native rows and perimeter for structure, seams,
+occlusion and processing traces. Evaluate each output against the brief
+independently. Side-by-side comparisons can point to a missed issue. Check
+the originals before changing a grade when correspondence or origin matters.
 
-## 2. Prepare and inspect
+Use evenly spaced thumbnails, a local focus curve, or source access to
+locate witnesses. Confirm that a witness shows the same feature with
+adequate signal and compatible pose, light, visibility and sampling. Noise,
+sharpening, defocus edges and moving reflections can win a focus metric.
+At a difficult boundary, inspect focused foreground, focused background,
+and the transition when a claim depends on them. An inherited limitation
+and a stacking defect can both reduce the delivered-image score. Use
+origin to test the finding internally. [Noise-robust focus evidence](https://fusiello.github.io/papers/tip13.pdf), [defocus spread at boundaries](https://arxiv.org/abs/2012.14678)
 
-1. **Inventory the data.** Record source IDs and order, result ID, file
-   dimensions, orientation, visible crop, and any uncertain or missing
-   inputs. Verify chronological and focus order independently when possible.
-   Lens return sweeps, repeated planes, unknown EXIF, and focus hunting can
-   separate the two orders. Use the actual saved output. Check decode,
-   channel interpretation, alpha, color profiles, and transfer functions.
-   For raw inputs, fix the development recipe and avoid auto adjustments per
-   frame. Log assumptions for untagged inputs.
-2. **Set up comparable views.** Use a common color-managed display and the
-   same rendering and resampling convention. First view the whole image at
-   delivery size, then use linked native-pixel views and optional magnification
-   to diagnose issues. At high zoom, check whether viewer interpolation creates
-   the apparent defect. When resolutions differ, compare matched scene areas
-   at the same effective sampling for appearance and check the saved result's
-   resolution against the brief. Compare tone as delivered before trying any
-   diagnostic exposure compensation.
-3. **Establish coordinates.** Map the output to the target using declared
-   crop, orientation, and scale, or stable landmarks distributed over the
-   image and across depths. Declare any admissible global correction. Verify
-   the map on landmarks outside the region being tested. Preserve the actual
-   output geometry for grading. Use local registration only as a separately
-   labeled aid to finding source counterparts. Include its uncertainty when
-   measuring an edge shift or texture difference. Grade the missing part of
-   the intended canvas even if it sits outside the overlap.
-4. **Mark the review areas from the sources.** Mark every critical feature,
-   at least one representative and one difficult area from each distinct
-   depth band where they exist, and any important foreground/background
-   crossing. Include plain regions, textured interiors, material changes,
-   source motion, highlights and shadows, and the perimeter where present.
-   For a quick review use a 3 × 3 sweep of the canvas so quiet areas get
-   attention. For comparisons, freeze a grid or stratified sample before
-   seeing candidates and keep the same areas in every review. Log defects
-   found outside the sample as additional findings.
-5. **Alternate the result and its local witnesses.** Survey the sweep for
-   candidate frames. Step through the frames around each local focus peak,
-   check alternative peaks or poses, and use wide context to identify the
-   same feature. At a boundary inspect a focused foreground frame, a focused
-   background frame, and the transition. Use all plausible frames before
-   declaring that a required feature was never adequately recorded. In long
-   brackets, thumbnails or local focus curves can locate candidates quickly.
-   Revisit the originals where a decision depends on a thin edge, small
-   displacement, saturation, or a possible outlier.
-6. **Log extent, origin, and confidence.** Mark each issue where it occurs,
-   give the source witnesses and a possible confounder, and grade its effect
-   at the declared scale. Report which critical features and review areas
-   were assessed. An unvisited critical check makes a review provisional.
+### Escalate a specific check
 
-### Source witnesses
+Expand inspection when a critical feature was missed, a visible defect
+needs diagnosis, or resolving an ambiguity could change a criterion's
+anchor or the total's severity cap. Common triggers include a lost margin,
+a doubled line, incompatible poses, apparent loss of source-supported
+detail, and source-limited softness in a required area.
 
-Classify the support for each claim at the resolution and in the target view
-needed for that claim. A frame can be a strong witness for position while
-clipping a highlight or leaving a surface too soft for texture identification.
+1. Open the area in the saved image at native scale. Inspect likely source
+   peaks and their neighbors, or the alternate pose, depth edge, channel,
+   or margin that tests the ambiguity. Compare matched locations and check
+   context beyond the proposed defect.
+2. If the answer could still change the grade, widen the search to the
+   plausible frames and regions. Use the criterion cards and controls below
+   for the disputed check. Exhaust the plausible correspondence or focus
+   evidence before calling a gap capture-limited.
+3. If evidence remains ambiguous, assign the lower of the plausible anchors
+   supported by the observed saved image and brief. Where only the origin is
+   uncertain, grade the visible impact. A failure of mandatory verification
+   defeats that requirement when the brief explicitly requires verification.
 
-| Support | What the bracket shows | Permitted judgment |
-| --- | --- | --- |
-| Direct | The same feature is visible with adequate focus, signal, and correspondence in a compatible view, pose, and light. One convincing frame can suffice. | Compare the actual feature to the witness. If relevant, report the excess loss beyond the best credible evidence. |
-| Partial | The feature is constrained by adjacent or complementary observations, with blur, veil, motion, clipping, or uncertain correspondence in each relevant sample. | Grade what those observations constrain, such as the side of a silhouette or continuation of a line. Qualify exact shape, texture, or color where ambiguous. |
-| Limited | The bracket has a demonstrated gap at the required scale. Examples include a missed focus interval, a surface outside every usable frame, and detail clipped in every suitable exposure. | Record the practical capture limit. Grade the visible shortfall against the brief and any additional avoidable damage the sources establish. |
-| Indeterminate | The sources conflict, the mapping is uncertain, there is no useful focus cue, or the relevant frames could not be checked. | Describe the observable result and keep unsupported factual judgments open. A plain surface can still be graded for seams, tone, and noise. |
+Keep enough working evidence to repeat the check, such as the location,
+scale, candidate and witness IDs, and plausible causes. A routine review
+ends when the shared sheet covers the critical features and any remaining
+questions cannot change the grade.
 
-Look for identifiable shape and stable spatial phase, such as the same ridge
-ending at the same fork in adjacent frames, before maximizing a local focus
-measure. Defocused bright edges, demosaicing, compression, oversharpening,
-and random noise can all compete with genuine detail in a frequency-based
-measure. The cleanest usable witness may have lower gradient energy than the
-noisiest frame. [Pertuz et al., *Generation of All-in-focus Images by Noise-robust Selective Fusion of Limited Depth-of-field Images*](https://fusiello.github.io/papers/tip13.pdf)
+## 3. Calculate the total
 
-Distinguish local availability from joint feasibility. A leg may be sharp
-only when the subject is in a different pose, or a rail shift may expose
-background absent in the anchor view. Two individually sharp patches can be
-incompatible in the chosen image. A broad foreground blur can also veil
-otherwise focused background in every relevant slice. Judge the extent of the
-veil and the constraints the sources do establish. [Jacobs et al.,
-occlusion analysis](https://graphics.stanford.edu/papers/focalstack/focalstack.pdf#page=5),
-[Xu et al., *Towards Reducing Severe Defocus Spread Effects for Multi-Focus Image Fusion*](https://arxiv.org/abs/2012.14678)
+Assign each relevant criterion its lowest supported anchor. Multiple
+separate defects can raise the impact when their combined extent warrants
+it. Count each defect under its primary criterion. For example, a doubled
+silhouette from misalignment belongs under geometry. An independent veil
+on the same edge belongs under boundaries.
 
-## 3. Score the evidence
+| Anchor | Impact on the intended use | Total cap |
+| ---: | --- | ---: |
+| 100 | Clean at the specified scales and tolerances | 100 |
+| 90 | Minor trace with negligible effect on use | 100 |
+| 75 | Noticeable compromise with essential content still usable | 84 |
+| 50 | Major defect that requires repair for the intended use | 69 |
+| 0 | Unusable because an essential requirement is defeated or the image broadly fails | 0 |
 
-Score each criterion in Section 4 twice, using the same 0–4 scale.
+| Criterion | Weight |
+| --- | ---: |
+| F · Focus coverage and local sharpness | 25 |
+| S · Fine structure and factual fidelity | 15 |
+| B · Boundaries, occlusion, and material layers | 20 |
+| G · Geometry and temporal coherence | 15 |
+| T · Tone, color, illumination, and highlights | 10 |
+| N · Noise, optics, and processing artifacts | 5 |
+| C · Canvas coverage and saved rendering | 10 |
 
-- **Delivered image** measures how well the saved image meets the brief. An
-  inherited blur, visible dust spot, or missing required area can lower this
-  grade when it matters to the use. Record the origin alongside the score.
-- **Stacking contribution** measures loss introduced or avoidably amplified
-  during production of the result, including omitted source-supported
-  content, an avoidable join, excess crop, or a rendering error. Grade the
-  evidenced incremental harm. A sharp alternative counts only within the
-  same target view, pose, visibility, and rendering constraints. If the cause
-  within the pipeline is uncertain, cite the observed difference and the
-  evidence for avoidability.
+Multiply each anchor by its weight, sum, and divide by the sum of applicable
+weights. Exclude a criterion only if all its checks are inapplicable to the
+brief. Apply the lowest total cap among the applicable anchors, then round
+to the nearest integer, rounding halves up. A missing or unreadable result
+scores 0. A single noticeable boundary defect with all other criteria clean
+gives a weighted average of 95 and a final score of 84. A major filled
+border with otherwise clean criteria gives 69. A wrong required serial
+number gives 0.
 
-Assign an origin for each issue using the evidence below. Use the impact
-anchors independently for incremental harm, since the grades are ordinal.
-
-| Origin | Decision rule |
-| --- | --- |
-| Inherited or capture-limited | Relevant sources show the same defect or lack the required information. A blurred label can remain unreadable at delivery with no observable added blur. Record limitations that affect the intended task. |
-| Added or avoidably amplified | The result introduces a pattern absent in compatible sources, discards credible detail, or makes a source defect worse. Check that an alternative representation would satisfy the relevant pose, coverage, and rendering constraints. |
-| Mixed | Both effects are evidenced. A missed focus plane can leave a label soft, with a second edge added by combining misaligned frames. Grade delivery for the combined effect and contribution for the added ghost. |
-| Unresolved | Competing explanations remain plausible, such as a soft occlusion band whose extent varies across all available slices. Record the visible effect, the candidate explanations, and the missing evidence. |
-
-### Impact and grade
-
-Assign impact 1–4 to each defect. Completed checks that meet the brief have
-impact 0. Anchor impact to the brief and record the viewing scale, extent,
-and affected feature. A one-pixel change can be major when it alters a
-required count. A faint wide variation can be major when it breaks a
-product's required finish. Use the higher impact for a recurrence only when
-its cumulative effect meets that anchor.
-
-| Impact | Grade | Anchor |
-| --- | --- | --- |
-| 0 | **4 · Clean** | Relevant checks meet the brief at the declared scales and tolerances. |
-| 1 | **3 · Minor** | A trace or isolated imperfection with negligible effect on the intended use. Often evident only with inspection or blinking. |
-| 2 | **2 · Noticeable** | A clear defect in the intended view or task area. The essential content remains usable, with a visible compromise. |
-| 3 | **1 · Major** | A significant loss of appearance, readability, or fidelity. The image or affected requirement needs repair to be used as intended. |
-| 4 | **0 · Unusable** | A defect defeats an essential requirement or broadly breaks the image. Examples include a wrong required count, an unreadable mandatory identifier, or missing critical subject content. |
-
-For the delivered image, verify the appearance or task failure at the
-specified scale. For the stacking contribution, also verify that the result
-is worse than the bracket supports under the brief. Use **confirmed** when
-the check resolves material alternatives, **probable** when a reasonable
-alternative remains, and **unresolved** when the evidence cannot decide.
-Confidence in the observed defect and confidence in its origin can differ.
-Use probable or unresolved findings to qualify the grade whenever they could
-change it.
-
-### From issues to a grade
-
-1. Give each issue a primary criterion and a single location or grouped
-   extent. Cross-tag effects that matter elsewhere. For example, grade a
-   doubled silhouette caused by misalignment under G, with B as a cross-tag.
-   If the same area also has an independently evidenced broad veil, log that
-   as a second issue. Count overlapping damage once for combined extent.
-2. In each view and criterion, take the highest verified impact and subtract
-   it from 4. Zero impact requires relevant inspection. Grade the combined
-   effect of repeated defects under the impact anchors. For each issue use the
-   appropriate unit, such as area, edge length with halo width, line length,
-   object count, or lost canvas dimensions. Give the denominator or say
-   explicitly that the extent is a local observation.
-3. Use **N/A** when the check is inapplicable under the brief, such as layer
-   ordering in a confirmed homogeneous plane. A row is N/A if all its checks
-   are inapplicable. Use **?** when an applicable check could materially affect
-   the grade and there is no verified defect to cap it. Show **≤g** when
-   verified defects cap the grade at `g` and an open question could lower
-   it further. A verified 0 stays 0.
-   A known capture limitation can yield a numeric contribution grade for the
-   observable degradation even though finer factual claims remain uncertain.
-   Flag any such claim if the brief requires it.
-4. Report both grade vectors and the lowest applicable criterion grade for
-   each view. Use the lowest finite grade or bound as an upper bound if any
-   material question is open. Use `?` when there is no meaningful bound below
-   4, and retain `0` if an essential failure is already verified. The minimum
-   is a gate, so a fault on a critical detail survives any number of clean
-   regions. Read the vector, extent, and coverage to tell apart results with
-   the same overall grade.
-
-A default delivery decision is **pass** at 3–4, **conditional** at 2, and
-**fail** at 0–1. Apply a stricter published brief where one exists. Use
-**inconclusive** if unanswered checks could change the decision. A bound
-of `≤1` still establishes failure. If a run has no usable saved image, log
-**undelivered** as a delivery failure and leave the visual grades open.
-When grading only the supplied files, record missing or unreadable files as
-observed and avoid inferring the reason they are missing.
-
-Keep coverage in the grade record. Report the number of intended critical
-features and sampled areas checked, the support counts for each relevant
-criterion, and the portion of the intended canvas retained if known. Use
-reviewed feature counts or masks as denominators. A crop, an occlusion, a
-capture gap, and an unvisited tile mean different things. If coverage is
-estimated from sparse checks, report the sample counts and the selection
-rule. Pixel-wide coverage claims require pixel-wide evidence.
+If an evaluation needs a delivery decision, 85–100 meets the standard
+brief, 70–84 is conditional, and 0–69 fails. The deliverable remains the
+single total score for each stack.
 
 ## 4. Criterion cards
 
-Use the impact anchors above for both columns. The examples below describe
-typical progression from 4 to 0. Interpret them at the specified viewing
+Use the score anchors in Section 3. The examples below describe
+typical progression from 100 to 0. Interpret them at the specified viewing
 scale and apply the actual brief's task tolerances.
 
 ### F · Focus coverage and local sharpness
@@ -233,10 +147,10 @@ any region meant to stay defocused. Examine neighboring points before
 assigning softness to a smooth patch. Field curvature can move the local
 focus peak across an apparently flat subject.
 
-**4** retains useful sharpness across the required supported range and
-respects the blur policy. **3** has trace softness on an incidental patch.
-**2** has a clear soft band or an unwanted change in background blur while
-essential subject detail remains usable. **1** loses useful focus across a
+**100** retains useful sharpness across the required supported range and
+respects the blur policy. **90** has trace softness on an incidental patch.
+**75** has a clear soft band or an unwanted change in background blur while
+essential subject detail remains usable. **50** loses useful focus across a
 prominent area or several depth bands. **0** leaves an essential part of the
 required range unreadable or unresolvable. For a claimed depth-of-field gain,
 identify at least two locations where complementary frames provide detail
@@ -256,9 +170,9 @@ corroboration or contradiction before assigning a grade to novel detail.
 For an evidentiary brief, an unverifiable claim stays open or fails a
 declared verification requirement.
 
-**4** preserves the relevant identities and topology. **3** slightly changes
-an incidental width or contrast. **2** erases or changes isolated small
-features while the intended reading survives. **1** repeatedly removes or
+**100** preserves the relevant identities and topology. **90** slightly changes
+an incidental width or contrast. **75** erases or changes isolated small
+features while the intended reading survives. **50** repeatedly removes or
 introduces recognizable features, or compromises an important feature.
 **0** changes a required code, count, identity, or other essential factual
 conclusion. Keep ordinary softening under F and give S priority when a
@@ -271,15 +185,15 @@ gaps between fine structures, and concave corners. Compare the source where
 the foreground edge resolves and the source where adjacent background texture
 resolves. Look for a broad bright, dark, or colored veil, loss of background
 detail, opaque interiors leaking background, erased gaps, and conflicting
-layer order. Trace the known contour through the affected section. Report halo
+layer order. Trace the known contour through the affected section. Check halo
 width, affected contour length, and the side of the edge when meaningful.
 Test whether the color or softness follows a real shadow, optical fringe,
 reflection, translucent edge, or the expected bokeh. An opaque layer and a
 translucent layer have different expectations.
 
-**4** preserves recognizable contours and visibility relationships. **3**
-has a faint or short trace on a secondary edge. **2** has a clear but localized
-halo, spill, or boundary blur with legible layering. **1** shows repeated or
+**100** preserves recognizable contours and visibility relationships. **90**
+has a faint or short trace on a secondary edge. **75** has a clear but localized
+halo, spill, or boundary blur with legible layering. **50** shows repeated or
 prominent halos, false transparency, or lost separations. **0** destroys an
 essential silhouette, material distinction, or layer relationship. A clean
 looking boundary achieved by erasing a thin foreground structure still fails
@@ -297,9 +211,9 @@ brief. Check for different moments in reflections, shadows, and nearby
 occluders. For geometric measurement, use only tolerances and coordinates
 that the available calibration and source evidence support.
 
-**4** is coherent in the target view or permitted source pose. **3** has a
-small isolated displacement with negligible impact. **2** has visible local
-jitter, doubling, or warp with the main shapes intact. **1** shows broken
+**100** is coherent in the target view or permitted source pose. **90** has a
+small isolated displacement with negligible impact. **75** has visible local
+jitter, doubling, or warp with the main shapes intact. **50** shows broken
 geometry or incompatible poses where they materially affect use. **0**
 invalidates essential shape, placement, measurement, or moment. When viewpoint
 or subject movement prevents a clean match, record the constraint and judge
@@ -318,12 +232,12 @@ belongs in the target, such as a gradient or a real coherent reflection.
 Brackets with exposure mismatch are a specific stress case for fusion across
 depth. [Li et al., *EDMF*](https://www.mdpi.com/1424-8220/24/22/7287)
 
-**4** shows coherent tone and credible material appearance. **3** has a
-small, low-impact bias. **2** shows a visible seam, cast, or tonal loss in a
-secondary area. **1** has conspicuous patchiness, substantial clipping, or a
+**100** shows coherent tone and credible material appearance. **90** has a
+small, low-impact bias. **75** shows a visible seam, cast, or tonal loss in a
+secondary area. **50** has conspicuous patchiness, substantial clipping, or a
 material change in color or gloss. **0** destroys essential tonal or color
 information or the required appearance. If exposure, light, or view changed,
-grade consistency against the brief and the available witnesses. Report the
+grade consistency against the brief and the available witnesses. Account for the
 limits of color accuracy when the sources provide only uncalibrated renderings.
 
 ### N · Noise, optics, and processing artifacts
@@ -337,9 +251,9 @@ fixed dust or bad pixels that become streaks after registration. Check lens
 fringes and source compression at native scale before blaming fusion. Keep
 the evidence for clean texture and low noise together.
 
-**4** has clean or coherent texture and noise for the intended use. **3**
-has minor native-scale grain or a processing trace. **2** has visible but
-tolerable grit, banding, ringing, or similar artifacts. **1** substantially
+**100** has clean or coherent texture and noise for the intended use. **90**
+has minor native-scale grain or a processing trace. **75** has visible but
+tolerable grit, banding, ringing, or similar artifacts. **50** substantially
 degrades important texture or appearance. **0** makes essential areas
 unusable through corruption, noise, or processing. Score capture damage in
 delivery as appropriate and record how much the result amplified or spread.
@@ -355,9 +269,9 @@ use. Confirm whether the source views contain the excluded content and whether
 that content can coexist in the target framing. Inspect unusual borders against
 real dark or transparent regions before assigning failure.
 
-**4** delivers the required framing, support, and rendering. **3** has a
-negligible difference in a secondary margin or property. **2** has a visible
-but survivable loss such as an incidental border intrusion. **1** withholds a
+**100** delivers the required framing, support, and rendering. **90** has a
+negligible difference in a secondary margin or property. **75** has a visible
+but survivable loss such as an incidental border intrusion. **50** withholds a
 substantial part of usable framing, sampling, or rendering. **0** cuts off
 essential content or fails a mandatory delivery property. Use T for tonal or
 color appearance and C for the saved canvas or file requirement responsible
@@ -389,8 +303,8 @@ before comparing results.
 | --- | --- | --- |
 | Did an isolated edge get softer or move? | In comparable linear luminance or individual channels, take several edge-normal profiles. Record the span from 10% to 90% of the local step, the center displacement, and overshoot or undershoot separately. Compare the same edge in an adequately focused compatible source. | Mixed foreground and background, texture on the plateaus, diagonal sampling, clipping, interpolation, or registration error comparable to the change. |
 | Was local focus coverage extended? | For predeclared features, count how many meet the local detail requirement in the result and in the best single compatible frame. Compare each feature with its own witness. Estimate a focus curve with a robust contrast or band response after accounting for exposure and noise. | Incorrect matches, an outlier selected for peak noise, a required region with no focus cues, or changing material or view. Record source opportunity and supported retention alongside any gain. |
-| How much thin detail survived? | Trace supported lines or count reliably identified markings. Report matched length or count over the supported total and report extra or duplicated structures with locations. | Occlusion or uncertain identity. A width change within registration and sampling uncertainty has weak evidentiary value. |
-| How large is a halo, seam, or ghost? | Report width, affected length or area, and contrast. Inspect both sides of the contour and use unaffected nearby stretches as controls. Report the worst patch as well as typical extent. | Genuine shadow or reflection, inherent defocus spread, inaccurate contour, and candidate-dependent masks. |
+| How much thin detail survived? | Trace supported lines or count reliably identified markings. Check matched length or count over the supported total and report extra or duplicated structures with locations. | Occlusion or uncertain identity. A width change within registration and sampling uncertainty has weak evidentiary value. |
+| How large is a halo, seam, or ghost? | Check width, affected length or area, and contrast. Inspect both sides of the contour and use unaffected nearby stretches as controls. Check the worst patch as well as typical extent. | Genuine shadow or reflection, inherent defocus spread, inaccurate contour, and candidate-dependent masks. |
 | Is the texture rougher, or is there a tone jump? | On homologous patches with comparable illumination, inspect a detrended flat-area residual and record robust spread or spatial pattern. Use matched, unclipped regions to measure luminance or color differences. | Signal-dependent noise, real fine texture, different raw development or transfer curves, and actual changes of light. Treat a single flat-patch residual as a noise proxy. |
 
 Gradient energy, entropy, generic image-quality scores, and max-over-source
@@ -398,67 +312,18 @@ similarity can prioritize inspection. Each is also sensitive to factors such
 as sharpening, grain, composition, crop, exposure, or source pose. PSNR or
 SSIM against a selected frame measures similarity to that frame over the
 chosen region, including its blur and rendering. Use local witnesses and
-verified features to decide fidelity. Report measurement uncertainty and the
-fraction of applicable checks the measurement could address. [Metric
+verified features to decide fidelity. Keep measurement uncertainty and the fraction of applicable checks the
+measurement could address in the working evidence. [Metric
 evidence audit](05-synthesis/metric-evidence-audit.md)
 
-For comparative evaluation, label outputs anonymously, randomize viewing
-order, and give reviewers the same brief, source access, scales, and base
-areas. Score each output independently before comparing the results or
-discussing claims. Then compare the same preselected regions side by side
-at native scale using the same color rendering. Check tone, color, and
-geometry alongside detail. Use source witnesses to establish whether
-stacking introduced or avoidably amplified a difference. Record each
-verified change with its criterion, location, viewing scale, impact, and
-source witnesses, even when both outputs earn the same overall grade.
-Keep any output-only aesthetic preference as a separate observation.
+For calibration, use clean controls, obvious failures, hard source cases,
+and defects with benign lookalikes. Review independently before discussing
+disagreements. Resolve disagreements at the feature and in the original
+frames. Keep any comparisons, timing, and diagnostic notes with the
+experiment. Use the bracket or capture group as the unit of comparison
+and include failed deliveries. [Research validation protocol](03-measurement/validation-protocol.md)
 
-Calibrate with shared practice cases featuring both defects and benign
-lookalikes. Include hard source cases, clean controls, and examples where
-refusing to certify detail is correct.
-
-Resolve disagreements by locating the disputed feature, checking
-the witnesses and scope, and retaining uncertainty when evidence remains
-insufficient. Track disagreement about support, severity, and applicability
-as well as the overall grade. Across a corpus, use independent scenes or
-capture groups as the unit of comparison. Keep all failed deliveries and
-inconclusive cases in cohort accounting. Report per-criterion distributions,
-coverage, and worst cases by scene or capture condition. [Research
-validation protocol](03-measurement/validation-protocol.md)
-
-## 7. Review record
-
-Copy this form for each result. Use original filenames or stable frame IDs.
-Give pixel coordinates or a clearly described feature and, for a contested
-issue, name a competing explanation and the check used to resolve it.
-For numerical locations, use zero-based coordinates from the top left and
-name the canvas. For comparisons, record who reviewed each result and the
-rubric revision used.
-
-```text
-Bracket and result IDs
-Brief, critical features, target view and pose, depth and blur policy
-Target canvas, allowed crop, rendering, judging scales and tolerances
-Source ordering, decode and color assumptions, correspondence method
-Critical features and sample areas checked / intended, by stratum if sampled
-Source support tally by relevant check (direct / partial / limited / indeterminate)
-Retained canvas and sources of missing coverage
-
-Issue | Target location and scale | Required feature | Output observation
-      | Witness frame IDs and what they show | Support and origin confidence
-      | Extent and denominator | Delivered impact | Stacking impact | Open check
-
-Criterion             F   S   B   G   T   N   C   Overall
-Delivered image       _   _   _   _   _   _   _   _
-Stacking contribution _   _   _   _   _   _   _   _
-
-Paired change | Criterion and grades by result | Target location and scale
-              | Impact | Witness frame IDs and what they show
-
-Delivery decision and the evidence or open question that determines it
-```
-
-## 8. Worked examples
+## 7. Worked examples
 
 ### Spot checks on rendered brackets
 
@@ -513,27 +378,3 @@ pancake-cli --input "$HOME/Pictures/pancake-sample-images/beetle-2/*.jpg" \
   discontinuity is added and belongs under T. The cast shadow on the
   cupboard has corresponding shape in the sources and is a control for
   the same check.
-
-### Example grade record
-
-Consider a product photo at its print evaluation scale. The brief requires
-a readable serial number and an intact whole product, with the background
-left soft. The reviewer checks every required feature, the perimeter, and a
-fixed tile sample. A bracket gap leaves a secondary recessed screw visibly
-soft, with the result as legible there as the best credible source (F,
-delivered impact 2, stacking impact 0). The last digit of the required
-serial number is legible in two compatible sources and the result turns it
-into a different digit (S, impact 4 in both views). A short contour has a
-faint added veil (B, impact 1 in both views). The other four criteria pass
-their relevant checks. The vectors in F/S/B/G/T/N/C order are `2/0/3/4/4/4/4`
-for delivery and `4/0/3/4/4/4/4` for contribution. Both overall grades are 0
-because the factual error defeats an essential requirement.
-
-If the digit were clipped in every relevant source, a clean-looking digit
-in the result would have unknown identity. For a brief requiring the correct
-digit, mark delivery inconclusive on identity. If the brief also requires
-source verifiability, grade S at 0 for delivery. The contribution grade can
-still reflect observable damage, with identity unresolved. If the output
-cropped away the serial entirely, grade C at 0 for delivery and also for
-contribution when the target canvas could have included it. The crop stays
-in the denominator for required content.
