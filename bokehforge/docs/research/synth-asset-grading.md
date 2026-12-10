@@ -1,6 +1,6 @@
 # BokehForge Synth asset-grading rubric
 
-Rubric version `synth-asset-realism-v4`.
+Rubric version `synth-asset-realism-v5`.
 
 Score whether an asset's visible contribution can pass for a photograph,
 especially at the closest scale Synth will render. A high score requires
@@ -12,61 +12,122 @@ reviews during development to improve generation rules.
 
 ## Review splats from paths
 
-Give one fresh independent reviewer this rubric and the local Gaussian PLY
-paths in input order. The reviewer analyzes, renders, and grades the batch.
-The paths, existing asset sidecars, and this rubric are sufficient to begin
-the review.
+Use one independent reviewer for the ordered Gaussian PLY paths. Start with
+the path-only protocol, grade table, and score formula here. Other sections
+describe supplemental evidence and panel validation.
 
-1. **Read the asset's intended use.** Read any saved view, scale, support,
-   and subject information beside the PLY or in its Stackroom library entry.
-   Use the documented role and framing. When the asset has no declared use,
-   review a single baked-appearance object, all in focus, at apparent macro
-   scale across the orbit. Record unknown physical scale. Use any existing
-   backing mesh belonging to the asset. For ordinary Stackroom inspection,
-   use all-in-focus stills and use any archived focus recipe for camera
-   calibration. Exercise separate focal planes when the declared use
-   includes a focus sweep.
-2. **Render the batch.** From the repository root, run this command with all
-   the input paths. It uses Stackroom's full-detail still renderer and its
-   usual Chromium and hardware WebGPU prerequisites.
+1. **Open all evidence packets in one call.** From this rubric's checkout,
+   run the command below with the input paths. The helper reads saved
+   sidecars, includes the backing mesh where present, and renders using
+   Stackroom's hardware WebGPU still renderer. The last line lists the
+   ordered packets and any saved use and scale information as JSON. Each
+   packet includes the required orbit or complete saved camera sequence,
+   two native-pixel crops, a larger contextual view, and a pinned labeled
+   diagnostic photograph when the subject matches. Inspect the packets at
+   original resolution. Repeat runs reuse rendered packets when the PLY,
+   saved use and views, and renderer revision match.
 
    ```sh
    uv run --project bokehforge --frozen python \
-     research/experiments/splat-generation/review.py -- \
+     research/experiments/splat-generation/review.py --grade-packets -- \
      /path/to/first.ply /path/to/second.ply
    ```
 
-   The command prints an ignored `artifacts/splat-review.*` directory. Check
-   each input's render status and view scope in `manifest.json`. Start by
-   opening `packet.png` at original resolution. Each numbered directory
-   contains a packet with a fit-to-view overview and two native crops.
-   Full-resolution frames are in `views/` and the lossless crops are
-   `detail-1.png` and `detail-2.png`. The orbit uses
-   oblique and nearby views, opposed sides, low, overhead and underside
-   views, plus closer views. A saved-view review uses the calibrated shot
-   where present and samples the saved camera sequence at its recorded
-   fields of view. Inspect the valid views and use `--all-saved-views`
-   for the remaining saved cameras when they could affect the grade.
-3. **Compare the decisive features.** Use a labeled diagnostic photograph
-   of the same kind of subject or material at a comparable scale. Reuse a
-   suitable reference across the batch. Use related references where
-   natural variation matters. An asset's own conditioning images count as
-   source evidence. Use the overview to find coverage and silhouette
-   failures, then the native crops for details, joins and surface response.
-   Open the relevant native frame or crop it at one display pixel per
-   rendered pixel if a required feature is unclear. For baked splats,
-   judge the realized appearance and view response under the saved light.
-   Exercise relighting, contact, focus, and reuse wherever the declared
-   use requires them.
-   [Jewel beetle anatomy example](https://commons.wikimedia.org/wiki/File:Chrysochroa_baudoni_(31426347240).jpg) ·
-   [Watch movement detail example](https://commons.wikimedia.org/wiki/File:Movement_of_Waltham_Model_1898.jpg)
-4. **Apply the grades and return the scores.** Grade each candidate using
-   the [criterion table](#grade-the-visible-contribution) and
-   [score calculation](#calculate-and-interpret-the-score). Use the score bounds
-   to stop when further inspection cannot change the integer. If essential
-   evidence is missing, try to obtain the specific view or reference it
-   needs. Return one integer per input path, one per line, in input order.
-   Use `-1` for a candidate that remains unscored.
+   A Codex reviewer can render and open the packets in one `functions.exec`
+   call. Set `checkout` to the checkout containing this rubric and fill
+   `paths` from the input list.
+
+   ```javascript
+   const checkout = "/path/to/checkout";
+   const paths = ["/path/to/first.ply", "/path/to/second.ply"];
+   const quote = s => "'" + s.replaceAll("'", "'\\" + "''") + "'";
+   const run = await tools.exec_command({
+     cmd: "uv run --project bokehforge --frozen python research/experiments/splat-generation/review.py --grade-packets -- " +
+       paths.map(quote).join(" "),
+     workdir: checkout, yield_time_ms: 30000, max_output_tokens: 4000,
+   });
+   if (run.exit_code !== 0) { text(run); exit(); }
+   const index = JSON.parse(run.output.trim().split("\n").at(-1));
+   text(index);
+   for (const [code, picture] of await Promise.all(index.packets.filter(p => p.packet)
+     .map(async p => [p.code, await tools.view_image({path:p.packet, detail:"original"})]))) {
+     text(code);
+     image(picture.image_url, "original");
+   }
+   ```
+
+2. **Make the first grading pass from the packets.** Use the declared scene
+   description, scale and camera scope in the packet index. The default
+   for a standalone splat is one baked-appearance
+   object in all-in-focus stills at apparent macro scale. Use recorded
+   physical scale where available. Judge coverage and silhouette across
+   the overview and form, detail, material, and contact in native crops.
+   Exercise additional lighting, focal planes, or reuse when the declared
+   use calls for those conditions. Use a comparable labeled photo at the
+   required scale. A conditioning image is source evidence. When the included
+   photograph is suitable, use it directly.
+3. **Open extra evidence when it could affect the score.** Use the grade
+   bounds below. If they differ or a required feature is unclear, open
+   the decisive native frame under the candidate's `views/` directory or
+   get the missing matching photo. A visible failure in a valid rendered
+   setup earns the corresponding grade. Use `-1` for essential evidence that
+   remains missing.
+4. **Return only the scores.** Use the generated manifest and images as the
+   routine evidence record. Return one bare integer per input PLY path, in
+   input order, one per line.
+
+## Grade the visible contribution
+
+Grade each applicable criterion at its worst supported outcome in the
+required setups. Give the finding a primary criterion. Score a second
+criterion only for a distinct visible consequence. Record the observation
+and location before proposing a cause. Count visible defects inherited from
+source data or introduced by rendering the asset. Use a matched fixture or
+a known-good input to resolve uncertain attribution.
+
+| Criterion | Weight | What to inspect |
+| --- | ---: | --- |
+| Form and scale (`form_scale`) | 15 | Silhouette, anatomy or assembly, thickness, spacing, physical proportions, and placement scale. |
+| Resolved detail (`detail`) | 30 | At native pixels, compare identifiable structure, spatial variation, and edge quality. Check whether pores are discrete, hairs taper and attach, and tool marks follow the cut. Mottling, grain, and sharpening can hide missing structure. Smooth materials earn full credit when the observed surface is consistent with the photographs. |
+| Material and light response (`response`) | 25 | Color, local roughness, moving highlights, shadowing, scattering, transparency, or emission as the role requires. Check whether the change under different lighting agrees with the surface or medium. |
+| View and focus coherence (`consistency`) | 15 | Features stay attached, openings reveal coherent interiors, and boundaries behave across viewpoint and focus. Inspect popping, double silhouettes, halos, and changing layer order. |
+| Contact and integration (`integration`) | 10 | Scale cues, contact, occlusion, cast shadows, and received or reflected light agree with the representative scene. |
+| Variation and reuse (`reuse`) | 5 | Documented variation, repetition, and layering stay plausible under the actual placement rules, including in the closest revealing view. |
+
+Decide applicability from the brief. Where a criterion genuinely falls
+outside the role, record it as inapplicable and renormalize the remaining
+weights. Missing evidence for an applicable criterion leaves the review
+unscored.
+
+| Grade | Worst visible outcome for the criterion | Asset score ceiling |
+| ---: | --- | ---: |
+| 5 | The relevant features or effects are resolved and fall within the variation of comparable photographs throughout the tested uses. | 100 |
+| 4 | The contribution remains photographically plausible in every tested use. Direct comparison reveals a small mismatch in detail or response that could occur in a photograph of this subject. | 100 |
+| 3 | A definite synthetic cue is visible at native scale in a valid use. Examples include fused serrations, a repeated grid of pores, a doubled hair, or texture that smears through a sharp focus plane. | 74 |
+| 2 | A synthetic cue is unmistakable at fit-to-view, or the closest sharp view shows a defining feature missing or materially wrong. Examples include opaque insect wings in a backlit role or relief that reverses direction under raking light. | 49 |
+| 1 | A dominant defect makes a major part of the asset visually implausible in a valid use. Examples include a visibly hollow head with a front-only shell or a highly polished material retaining baked highlights through a light change. | 29 |
+| 0 | The asset fails to deliver its essential visible contribution in a valid use. Examples include coverage collapsing over the intended subject or a lighting-only asset producing no intended lighting effect in a working fixture. | 19 |
+
+## Score the grades
+
+Use an evidence ceiling of **79** for a provisional review. The defect
+ceiling is the lowest ceiling warranted by the applicable grades and
+witnessed defects. Apply the [evidence ceilings](#calculate-and-interpret-the-score)
+for a full panel.
+
+```text
+diagnostic_total = 100 * sum(weight * grade / 5) / sum(applicable_weights)
+score = min(floor(diagnostic_total + 0.5), defect_ceiling, evidence_ceiling)
+```
+
+For a provisional review, record an exact grade or a supported integer
+range for each applicable criterion. Calculate the score once using the
+lower endpoints and once using the upper endpoints, including the defect
+ceiling implied by the grades in each calculation. Apply witnessed ceilings
+in both. An unresolved grade can span 0 to 5. When the same integer follows
+from both endpoints and the essential evidence is readable, return that
+score. Otherwise, inspect the view or feature that can narrow the bounds.
+Use exact grades where both full diagnostic reviews must be reconciled.
 
 ## Define the photographic brief
 
@@ -191,38 +252,6 @@ Withhold generation hypotheses, past scores, and other judgments.
    initial findings independently. Limit the batch to two subagents total,
    including any blind trials.
 
-## Grade the visible contribution
-
-Grade each applicable criterion at its worst supported outcome in the
-required setups. Give the finding a primary criterion. Score a second
-criterion only for a distinct visible consequence. Record the observation
-and location before proposing a cause. Count visible defects inherited from
-source data or introduced by rendering the asset. Use a matched fixture or
-a known-good input to resolve uncertain attribution.
-
-| Criterion | Weight | What to inspect |
-| --- | ---: | --- |
-| Form and scale (`form_scale`) | 15 | Silhouette, anatomy or assembly, thickness, spacing, physical proportions, and placement scale. |
-| Resolved detail (`detail`) | 30 | At native pixels, compare identifiable structure, spatial variation, and edge quality. Check whether pores are discrete, hairs taper and attach, and tool marks follow the cut. Mottling, grain, and sharpening can hide missing structure. Smooth materials earn full credit when the observed surface is consistent with the photographs. |
-| Material and light response (`response`) | 25 | Color, local roughness, moving highlights, shadowing, scattering, transparency, or emission as the role requires. Check whether the change under different lighting agrees with the surface or medium. |
-| View and focus coherence (`consistency`) | 15 | Features stay attached, openings reveal coherent interiors, and boundaries behave across viewpoint and focus. Inspect popping, double silhouettes, halos, and changing layer order. |
-| Contact and integration (`integration`) | 10 | Scale cues, contact, occlusion, cast shadows, and received or reflected light agree with the representative scene. |
-| Variation and reuse (`reuse`) | 5 | Documented variation, repetition, and layering stay plausible under the actual placement rules, including in the closest revealing view. |
-
-Decide applicability from the brief. Where a criterion genuinely falls
-outside the role, record it as inapplicable and renormalize the remaining
-weights. Missing evidence for an applicable criterion leaves the review
-unscored.
-
-| Grade | Worst visible outcome for the criterion | Asset score ceiling |
-| ---: | --- | ---: |
-| 5 | The relevant features or effects are resolved and fall within the variation of comparable photographs throughout the tested uses. | 100 |
-| 4 | The contribution remains photographically plausible in every tested use. Direct comparison reveals a small mismatch in detail or response that could occur in a photograph of this subject. | 100 |
-| 3 | A definite synthetic cue is visible at native scale in a valid use. Examples include fused serrations, a repeated grid of pores, a doubled hair, or texture that smears through a sharp focus plane. | 74 |
-| 2 | A synthetic cue is unmistakable at fit-to-view, or the closest sharp view shows a defining feature missing or materially wrong. Examples include opaque insect wings in a backlit role or relief that reverses direction under raking light. | 49 |
-| 1 | A dominant defect makes a major part of the asset visually implausible in a valid use. Examples include a visibly hollow head with a front-only shell or a highly polished material retaining baked highlights through a light change. | 29 |
-| 0 | The asset fails to deliver its essential visible contribution in a valid use. Examples include coverage collapsing over the intended subject or a lighting-only asset producing no intended lighting effect in a working fixture. | 19 |
-
 ## Verify the upper bands against the frozen collection
 
 Use this test to qualify a score of 90 or above. Run the blind comparisons
@@ -304,19 +333,7 @@ Revisit disputed findings using the cited native crops. Keep the score
 provisional while a disagreement could materially change it, and retain
 both judgments.
 
-```text
-diagnostic_total = 100 * sum(weight * grade / 5) / sum(applicable_weights)
-score = min(floor(diagnostic_total + 0.5), defect_ceiling, evidence_ceiling)
-```
-
-For a provisional review, record an exact grade or a supported integer
-range for each applicable criterion. Calculate the score once using the
-lower endpoints and once using the upper endpoints, including the defect
-ceiling implied by the grades in each calculation. Apply witnessed ceilings
-in both. An unresolved grade can span 0 to 5. When the same integer follows
-from both endpoints and the essential evidence is readable, return that
-score. Otherwise, inspect the view or feature that can narrow the bounds.
-Use exact grades where both full diagnostic reviews must be reconciled.
+Use the [score formula and grade bounds](#score-the-grades).
 
 An otherwise excellent brass part with clearly fused machining marks in its
 required sharp crop earns a 3 for detail. Five grades of 5 and that grade of
@@ -335,9 +352,8 @@ and how many valid setups expose it.
 
 ## Record the review
 
-For routine paths-only reviews, keep the renderer's manifest and images as
-the evidence record. The reviewer can save short private notes or grade
-ranges when they help resolve a score. The numeric reply is the deliverable.
+For routine paths-only reviews, the renderer's manifest and images are
+the evidence record. The numeric reply is the deliverable.
 
 For full diagnostic panels and blind validation, keep an internal record
 keyed by asset ID, revision, and role. Reuse the manifest for the ordered
@@ -370,5 +386,5 @@ assets. The internal record carries the evidence and reasons.
 Keep renders and review records under the repository's ignored `artifacts/`
 directory. Compare revisions with the same brief and matched review set,
 including low-scoring assets and unscored cases. Preserve earlier rubric
-scores as historical records. Regrade under version 4 with the same review
+scores as historical records. Regrade under version 5 with the same review
 plan and reference collection to compare with new scores.

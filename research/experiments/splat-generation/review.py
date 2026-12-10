@@ -1,7 +1,10 @@
 """Render an ordered batch of saved Gaussian PLYs for the Synth asset rubric."""
 
 import argparse
+from errno import EEXIST, ENOTEMPTY
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 import json
 from math import atan, cos, radians, sin, tan
 import os
@@ -9,14 +12,16 @@ from pathlib import Path
 from queue import Empty, Queue
 from secrets import token_urlsafe
 import shutil
-from tempfile import TemporaryDirectory, mkdtemp
+from tempfile import NamedTemporaryFile, TemporaryDirectory, mkdtemp
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
+from urllib.request import Request, urlopen
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 from scipy.spatial.transform import Rotation
 
+from bokehforge.data._config import data_root
 from bokehforge.review import splat_render
 from bokehforge.review.splat_library import (
     PLY_SCALARS, file_revision, load_asset, ply_header, read_object, write_render_ply,
@@ -33,6 +38,92 @@ ORBIT = (
     ("overhead", 0, 90), ("underside", 0, -90),
 )
 CLOSE = (("close-oblique", 0, 38), ("close-side", 90, 8), ("close-overhead", 0, 90))
+DIAGNOSTIC_REFERENCES = {
+    "beetle": {
+        "title": "Jewel beetle dorsal and ventral anatomy",
+        "author": "Ben Sale",
+        "license": "CC BY 2.0",
+        "license_url": "https://creativecommons.org/licenses/by/2.0/",
+        "source": "https://commons.wikimedia.org/wiki/File:Chrysochroa_baudoni_(31426347240).jpg",
+        "download": "https://upload.wikimedia.org/wikipedia/commons/0/0b/Chrysochroa_baudoni_%2831426347240%29.jpg",
+        "sha256": "7ab1e4e3b705bc02fd0f62273003397383c82c1c3d77fce17cfc30d3231729b0",
+        "detail_box": [205, 150, 621, 566],
+    },
+    "watch": {
+        "title": "Waltham pocket-watch movement",
+        "author": "Outwatcher",
+        "license": "CC BY-SA 4.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+        "source": "https://commons.wikimedia.org/wiki/File:Movement_of_Waltham_Model_1898.jpg",
+        "download": "https://upload.wikimedia.org/wikipedia/commons/8/80/Movement_of_Waltham_Model_1898.jpg",
+        "sha256": "d8e4bfc7e14c4fad766147cbe425a985f1d14960f35909a892c4b04178a02033",
+        "detail_box": [1290, 1740, 1706, 2156],
+    },
+}
+
+
+def diagnostic_reference(receipt):
+    subject = receipt.get("subject")
+    if isinstance(subject, str) and subject.casefold() in DIAGNOSTIC_REFERENCES:
+        return DIAGNOSTIC_REFERENCES[subject.casefold()]
+    prompt = receipt.get("prompt")
+    if isinstance(prompt, str) and "jewel beetle" in prompt.casefold():
+        return DIAGNOSTIC_REFERENCES["beetle"]
+    if isinstance(prompt, str) and "watch movement" in prompt.casefold():
+        return DIAGNOSTIC_REFERENCES["watch"]
+    return None
+
+
+def read_reference(reference):
+    cache = data_root() / ".bokehforge" / "splat-diagnostic-photos"
+    expected = reference["sha256"]
+    path = cache / f"{expected}.jpg"
+    if path.is_file():
+        content = path.read_bytes()
+        if sha256(content).hexdigest() == expected:
+            return content
+    request = Request(reference["download"], headers={"User-Agent": "BokehForge/0.1 (diagnostic splat references)"})
+    with urlopen(request, timeout=5) as response:
+        content = response.read(5 * 1024 * 1024)
+    if sha256(content).hexdigest() != expected:
+        raise ValueError("Diagnostic photograph does not match its pinned revision.")
+    cache.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=cache, delete=False) as temporary:
+        pending = Path(temporary.name)
+        try:
+            temporary.write(content)
+            temporary.close()
+            pending.replace(path)
+        finally:
+            pending.unlink(missing_ok=True)
+    return content
+
+
+def add_reference(folder, sheet, reference, context_view):
+    with Image.open(BytesIO(read_reference(reference))) as photo:
+        thumb = ImageOps.exif_transpose(photo).convert("RGB")
+        detail = ImageOps.exif_transpose(photo.crop(reference["detail_box"])).convert("RGB")
+    thumb.thumbnail((416, 340), Image.Resampling.LANCZOS)
+    with Image.open(folder / "views" / f"{context_view}.png") as image:
+        context = image.copy()
+    context.thumbnail((416, 306), Image.Resampling.LANCZOS)
+    width = sheet.width + 440
+    detail_top = 416
+    context_top = detail_top + detail.height + 32
+    panel = Image.new("RGB", (width, max(sheet.height, context_top + context.height + 20)), "#252525")
+    panel.paste(sheet, (0, 0))
+    left = sheet.width + 12
+    draw = ImageDraw.Draw(panel)
+    draw.text((left, 8), "DIAGNOSTIC PHOTOGRAPH", fill="white")
+    draw.text((left, 24), reference["title"], fill="white")
+    draw.text((left, 40), f'{reference["author"]} · {reference["license"]} · crops', fill="white")
+    panel.paste(thumb, (left, 62))
+    panel.paste(detail, (left, detail_top))
+    draw.text((left, detail_top + detail.height + 2), "Photographic detail at native pixels", fill="white")
+    panel.paste(context, (left, context_top))
+    draw.text((left, context_top + context.height + 2), f"Asset in context · {context_view}", fill="white")
+    detail.save(folder / "reference-detail.png", compress_level=1)
+    return panel
 
 
 def descriptor_for(path):
@@ -187,7 +278,9 @@ class RenderHandler(BaseHTTPRequestHandler):
                 size = tuple(view["size"])
                 if len(pixels) != size[0] * size[1] * 4:
                     raise ValueError("The renderer returned an incomplete frame.")
-                Image.frombytes("RGBA", size, pixels).convert("RGB").save(job["views"] / f"{name}.png")
+                Image.frombytes("RGBA", size, pixels).convert("RGB").save(
+                    job["views"] / f"{name}.png", compress_level=1 if job["grade_packets"] else 6
+                )
             job["result"].put(ready["adapter"])
         except Exception as error:
             job["result"].put(error)
@@ -227,7 +320,7 @@ def capture(job, runtime, profile):
             thread.join()
 
 
-def write_packet(folder, frames):
+def write_packet(folder, frames, reference):
     names = list(frames)
     tile_width, tile_height = 256, 198
     strip_height = tile_height * ((len(names) + 3) // 4)
@@ -253,12 +346,56 @@ def write_packet(folder, frames):
             draw.text((i * (tile_width * 2) + 16, strip_height + edge + 4),
                       f"{name} at native pixels", fill="white")
             crops[f"detail-{i + 1}.png"] = {"view": name, "box": box}
-    sheet.save(folder / "packet.png")
-    return crops
+    reference_issue = None
+    if reference is not None:
+        try:
+            context_view = "close-overhead" if "close-overhead" in frames else names[-1]
+            sheet = add_reference(folder, sheet, reference, context_view)
+        except (OSError, ValueError) as error:
+            reference_issue = str(error)
+            reference = None
+    sheet.save(folder / "packet.png", compress_level=1)
+    return {"native_crops": crops, "diagnostic_reference": reference, "reference_issue": reference_issue}
 
 
-def render_asset(source, folder, runtime, all_views):
-    asset = load_asset(source, descriptor_for(source))
+def renderer_revision(runtime):
+    checksum = sha256()
+    for path in (Path(__file__), ROOT / "bokehforge" / "uv.lock",
+                 STATIC / "splat-render.html", STATIC / "splat-render.js"):
+        checksum.update(path.read_bytes())
+    chrome = Path(shutil.which(runtime.chrome, path=runtime.env.get("PATH")) or runtime.chrome)
+    checksum.update(str(chrome).encode())
+    if chrome.is_file():
+        checksum.update(file_revision(chrome.stat()).encode())
+    checksum.update(runtime.env.get("STACKROOM_CHROMIUM_FLAGS", "").encode())
+    checksum.update(runtime.env.get("LD_LIBRARY_PATH", "").encode())
+    return checksum.hexdigest()
+
+
+def verify_sources(asset):
+    if file_revision(asset.path.stat()) != asset.data["ply_version"]:
+        raise ValueError("The input PLY changed during review.")
+    if asset.mesh and file_revision(asset.mesh.stat()) != asset.data["mesh_version"]:
+        raise ValueError("The backing mesh changed during review.")
+
+
+def cache_packet(cache, folder, record):
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=cache.parent, prefix=".packet-") as temporary:
+        staged = Path(temporary) / "evidence"
+        shutil.copytree(folder, staged)
+        (staged / "record.json").write_text(json.dumps(record, allow_nan=False) + "\n")
+        try:
+            staged.rename(cache)
+        except OSError as error:
+            if error.errno not in (EEXIST, ENOTEMPTY):
+                raise
+
+
+def render_asset(source, folder, runtime, all_views, packet_revision):
+    grade_packets = packet_revision is not None
+    descriptor = descriptor_for(source)
+    asset = load_asset(source, descriptor)
     data = asset.data.copy()
     receipt = read_object(source.with_name("generation.json"))
     settings = receipt.get("settings")
@@ -266,6 +403,26 @@ def render_asset(source, folder, runtime, all_views):
     saved = bool(data["views"]) and spherical is not True and (
         data["views"][0]["label"] == "Photographic view" or receipt.get("camera_mode") == "scene"
     )
+    declared_use = receipt.get("prompt")
+    if isinstance(declared_use, str):
+        declared_use = " ".join(declared_use.split())[:600]
+    else:
+        declared_use = None
+    capture_path = descriptor.get("capture") or source.parent / "capture" / "capture.json"
+    scale = read_object(Path(capture_path)).get("positions_to_metres")
+    calibrated = type(scale) in (float, int) and 0 < scale < 1e20
+    reference = diagnostic_reference(receipt) if grade_packets else None
+    cache = None
+    if grade_packets:
+        key = json.dumps([packet_revision, str(source), data, saved, declared_use, calibrated,
+                          receipt.get("subject"), reference], sort_keys=True)
+        cache = ROOT / "artifacts" / "splat-packet-cache" / sha256(key.encode()).hexdigest()
+        record = read_object(cache / "record.json")
+        views_ready = all((cache / "views" / f"{name}.png").is_file() for name in record.get("frames", ()))
+        if record.get("status") == "rendered" and views_ready and (cache / "packet.png").is_file():
+            shutil.copytree(cache, folder, dirs_exist_ok=True, ignore=shutil.ignore_patterns("record.json"))
+            verify_sources(asset)
+            return {**record, "evidence": "reused"}
     views = folder / "views"
     views.mkdir()
     with TemporaryDirectory(prefix="splat-review-") as tmp:
@@ -282,24 +439,47 @@ def render_asset(source, folder, runtime, all_views):
         data["ply_version"] = file_revision(path.stat())
         if asset.mesh:
             files["mesh"] = asset.mesh
-        frames = saved_frames(data, all_views) if saved else orbit_frames(path, header, data)
-        job = dict(token=token_urlsafe(24), asset=data, files=files, frames=frames, views=views, result=Queue())
+        frames = saved_frames(data, all_views or grade_packets) if saved else orbit_frames(path, header, data)
+        job = dict(token=token_urlsafe(24), asset=data, files=files, frames=frames,
+                   views=views, result=Queue(), grade_packets=grade_packets)
         adapter = capture(job, runtime, str(Path(tmp) / "browser"))
-    if file_revision(source.stat()) != asset.data["ply_version"]:
-        raise ValueError("The input PLY changed during review.")
-    if asset.mesh and file_revision(asset.mesh.stat()) != asset.data["mesh_version"]:
-        raise ValueError("The backing mesh changed during review.")
-    return {"status": "rendered", "view_scope": "saved" if saved else "orbit",
-            "subject": receipt.get("subject"), "gaussians": data["gaussians"],
-            "up": data["up"], "mesh": data["mesh"], "adapter": adapter,
-            "source_revision": asset.data["ply_version"], "frames": frames,
-            "native_crops": write_packet(folder, frames)}
+    verify_sources(asset)
+    record = {"status": "rendered", "evidence": "fresh", "view_scope": "saved" if saved else "orbit",
+              "subject": receipt.get("subject"), "gaussians": data["gaussians"],
+              "up": data["up"], "mesh": data["mesh"], "adapter": adapter,
+              "declared_use": declared_use, "calibrated_scale": calibrated,
+              "source_revision": asset.data["ply_version"], "frames": frames,
+              **write_packet(folder, frames, reference)}
+    if cache is not None and record["reference_issue"] is None:
+        try:
+            cache_packet(cache, folder, record)
+        except OSError as error:
+            record["cache_issue"] = str(error)
+    return record
+
+
+def packet_index(output, records):
+    packets = []
+    for entry in records:
+        if entry["status"] != "rendered":
+            packets.append({"code": entry["code"], "error": entry["reason"]})
+            continue
+        reference = entry["diagnostic_reference"]
+        packets.append({
+            "code": entry["code"], "packet": str(output / entry["code"] / "packet.png"),
+            "view_scope": entry["view_scope"], "views": len(entry["frames"]), "mesh": entry["mesh"],
+            "declared_use": entry["declared_use"], "calibrated_scale": entry["calibrated_scale"],
+            "diagnostic_reference": reference["title"] if reference else None,
+        })
+    return {"directory": str(output), "packets": packets}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("splats", nargs="+", type=Path)
     parser.add_argument("--all-saved-views", action="store_true", help="Include every camera in a saved-view review.")
+    parser.add_argument("--grade-packets", action="store_true",
+                        help="Include matched diagnostic photos and print the ordered packet index as JSON.")
     args = parser.parse_args()
     artifacts = ROOT / "artifacts"
     artifacts.mkdir(exist_ok=True)
@@ -310,6 +490,7 @@ def main():
     records = []
     try:
         runtime = ViewerRuntime(_chromium(print), "", env)
+        packet_revision = renderer_revision(runtime) if args.grade_packets else None
         setup_error = None
     except (OSError, ValueError) as error:
         setup_error = str(error)
@@ -321,13 +502,13 @@ def main():
             result = {"status": "unrendered", "reason": setup_error}
         else:
             try:
-                result = render_asset(path, folder, runtime, args.all_saved_views)
+                result = render_asset(path, folder, runtime, args.all_saved_views, packet_revision)
             except (OSError, ValueError) as error:
                 result = {"status": "unrendered", "reason": str(error)}
         records.append({"input": str(path), "code": folder.name, **result})
         print(folder.name, result["status"], flush=True)
     (output / "manifest.json").write_text(json.dumps(records, indent=2, allow_nan=False) + "\n")
-    print(output)
+    print(json.dumps(packet_index(output, records)) if args.grade_packets else output)
 
 
 if __name__ == "__main__":
