@@ -169,14 +169,9 @@ pub(in crate::browser::session) fn acknowledge(
             .settings;
         settings.device = DevicePreference::Gpu;
         settings.gpu_id = None;
-        if let Err(error) = Jobs::dispatch_stack(
-            &session.host,
-            ticket.worker,
-            &ticket.files,
-            settings,
-            true,
-            None,
-        ) {
+        if let Err(error) =
+            Jobs::dispatch_stack(&session.host, ticket.worker, &ticket.files, settings, true)
+        {
             pause_for_error(session, window, &error.to_string())?;
         }
     }
@@ -301,7 +296,7 @@ fn complete(session: &mut Session, window: &ComponentInstance, id: u32, event: &
         return Err("The browser could not retain the full-resolution stack.".into());
     }
     let job = session.projects.profile.batch.job(id)?.clone();
-    let ordinal = record(session, job.project, None, job.recipe, None, event)?;
+    let ordinal = record(session, job.project, None, job.recipe, event)?;
     if session.projects.profile.batch.active() == Some(job.project) {
         if let Some(entry) = register_variant(session, job.project, ordinal)? {
             session.jobs.append_stored(window, &session.host, entry)?;

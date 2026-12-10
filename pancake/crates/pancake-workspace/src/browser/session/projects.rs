@@ -65,7 +65,7 @@ pub(super) struct State {
     /// Selected submission if a relink picker is in progress.
     relink_job: Option<u32>,
     /// Frozen batch or ordinary stack recipe and exact generation.
-    work: Option<(u32, Recipe, Option<usize>)>,
+    work: Option<(u32, Recipe)>,
     /// Last session write requested from the host.
     write: Cell<u32>,
 }
@@ -161,7 +161,8 @@ pub(super) fn command(
         }
         "save" => save(session, window, false),
         "save-desktop" => save(session, window, true),
-        "variant" => variant(session, window, usize::try_from(id)?),
+        "restore-settings" => restore_result(session, window, usize::try_from(id)?),
+        "delete-result" => delete_result(session, window, usize::try_from(id)?),
         action if action.starts_with("batch-") => batch::command(session, window, action, id),
         _ => Err("Unknown stack project command.".into()),
     }
@@ -798,28 +799,35 @@ fn save(session: &mut Session, window: &ComponentInstance, desktop: bool) -> UiR
 /// Returns invalid or missing originals or worker startup failure.
 pub(super) fn start(session: &mut Session, window: &ComponentInstance) -> UiResult {
     sync(session, window)?;
-    let recipe = session
+    let id = session.projects.active()?;
+    let mut recipe = session
         .projects
         .profile
         .batch
-        .tab(session.projects.active()?)?
+        .tab(id)?
         .document
         .recipe
         .clone();
-    launch(session, window, recipe, None)
+    recipe.validate_stack()?;
+    let sources = source_files(session, id, &recipe)?;
+    recipe.settings.device = DevicePreference::Gpu;
+    recipe.settings.gpu_id = None;
+    session
+        .jobs
+        .start(window, &session.host, &sources, false, recipe.settings)?;
+    let worker = session
+        .jobs
+        .active_id()
+        .ok_or("The browser worker could not start this stack.")?;
+    session.projects.work = Some((worker, recipe));
+    Ok(())
 }
 
 /// Supply a retained render's frozen bracket when first entering Retouch.
 #[must_use]
 pub(super) fn edit_recipe(session: &Session, worker: u32) -> Option<Project> {
     let id = session.projects.active().ok()?;
-    let (_, variant) = session
-        .projects
-        .images
-        .iter()
-        .find_map(|(&(owner, variant), &image)| {
-            (owner == id && worker == image).then_some((owner, variant))
-        })?;
+    let variant = result_variant(&session.projects, id, worker)?;
     let mut doc = session
         .projects
         .profile
@@ -828,76 +836,100 @@ pub(super) fn edit_recipe(session: &Session, worker: u32) -> Option<Project> {
         .ok()?
         .document
         .clone();
-    doc.recipe = doc.variants.get(variant)?.recipe.clone();
+    doc.restore_settings(variant).ok()?;
     Some(doc)
 }
 
-/// Reopen a named render, or re-run it if the current origin lacks its backing.
-/// # Errors
-/// Returns an invalid variant or unavailable originals.
-fn variant(session: &mut Session, window: &ComponentInstance, variant: usize) -> UiResult {
-    let id = session.projects.active()?;
-    if let Some(&image) = session.projects.images.get(&(id, variant))
-        && let Some(index) = (0..)
-            .map_while(|index| session.jobs.id_at(index).map(|id| (index, id)))
-            .find_map(|(index, id)| (id == image).then_some(index))
-    {
-        return session.select_result(window, index);
-    }
-    let saved = session
-        .projects
-        .profile
-        .batch
-        .tab(id)?
-        .document
-        .variants
-        .get(variant)
-        .ok_or("Choose a saved render.")?;
-    let recipe = saved.recipe.clone();
-    let replay = saved.frozen_geometry()?.replay()?;
-    launch_verified(session, window, recipe, Some(variant), Some(&replay))
+/// Resolve a live worker result to its immutable render in the owning project.
+fn result_variant(state: &State, project: u32, worker: u32) -> Option<usize> {
+    state.images.iter().find_map(|(&(owner, variant), &image)| {
+        (owner == project && image == worker).then_some(variant)
+    })
 }
 
-/// Resolve each frozen source against this origin's saved File identities.
+/// Apply the saved recipe and restore its original files when still granted.
 /// # Errors
-/// Returns missing source permission or an invalid generation.
-fn launch(
-    session: &mut Session,
-    window: &ComponentInstance,
-    recipe: Recipe,
-    variant: Option<usize>,
-) -> UiResult {
-    launch_verified(session, window, recipe, variant, None)
-}
-
-/// Launch a rebuild with recorded registration, optionally checking the final pixel identity.
-/// # Errors
-/// Returns unavailable original permissions or an invalid replay.
-fn launch_verified(
-    session: &mut Session,
-    window: &ComponentInstance,
-    mut recipe: Recipe,
-    variant: Option<usize>,
-    replay: Option<&pancake::project::RenderReplay>,
-) -> UiResult {
-    recipe.validate_stack()?;
+/// Returns a stale result or a failed workspace update.
+fn restore_result(session: &mut Session, window: &ComponentInstance, index: usize) -> UiResult {
     let id = session.projects.active()?;
-    let sources = source_files(session, id, &recipe)?;
-    recipe.settings.device = DevicePreference::Gpu;
-    recipe.settings.gpu_id = None;
-    session.jobs.start(
-        window,
-        &session.host,
-        &sources,
-        false,
-        (recipe.settings, replay),
-    )?;
     let worker = session
         .jobs
-        .active_id()
-        .ok_or("The browser worker could not start this stack.")?;
-    session.projects.work = Some((worker, recipe, variant));
-    Ok(())
+        .id_at(index)
+        .ok_or("The stack result was removed.")?;
+    let variant =
+        result_variant(&session.projects, id, worker).ok_or("The render recipe is missing.")?;
+    let profile = &mut session.projects.profile;
+    let document = profile.batch.project_mut(id)?;
+    let recipe = &document
+        .variants
+        .get(variant)
+        .ok_or("The render recipe is missing.")?
+        .recipe;
+    let files = profile.sources.get(&id).map_or(&[][..], Vec::as_slice);
+    let sources = recipe
+        .frames
+        .iter()
+        .map(|frame| {
+            let mut source = files
+                .iter()
+                .find(|source| source.link() == frame.path)?
+                .clone();
+            source.excluded = !frame.included;
+            Some(source)
+        })
+        .collect::<Option<Vec<_>>>();
+    let status = if sources.is_some() {
+        "Settings restored"
+    } else {
+        "Settings restored. Relink the stack sources to stack again."
+    };
+    document.restore_settings(variant)?;
+    let settings = document.recipe.settings;
+    session.manual_order = true;
+    session.install_sources(window, sources.unwrap_or_default())?;
+    ui::restore(window, settings)?;
+    session.select_result(window, index)?;
+    persist(session, window)?;
+    text(window, "stack-status", status)
+}
+
+/// Delete the result from its project and release its worker image and editor.
+/// # Errors
+/// Returns a stale result, pending delivery, or a failed workspace update.
+fn delete_result(session: &mut Session, window: &ComponentInstance, index: usize) -> UiResult {
+    let id = session.projects.active()?;
+    let worker = session
+        .jobs
+        .id_at(index)
+        .ok_or("The stack result was removed.")?;
+    let variant =
+        result_variant(&session.projects, id, worker).ok_or("The render recipe is missing.")?;
+    let viewing_result = view::value::<i32>(window, "selected-result")? >= 0_i32;
+    session.projects.profile.batch.remove_result(id, variant)?;
+    session.projects.images = std::mem::take(&mut session.projects.images)
+        .into_iter()
+        .filter_map(|((owner, ordinal), image)| {
+            let next = if owner == id {
+                ui::result_after_delete(ordinal, variant)?
+            } else {
+                ordinal
+            };
+            Some(((owner, next), image))
+        })
+        .collect();
+    session.retouch.forget(worker);
+    session.retouch.notify_unsaved(&session.host)?;
+    session.jobs.remove_result(window, &session.host, index)?;
+    send(
+        &session.host,
+        &json!({ "type": "drop-results", "ids": [worker] }),
+    )?;
+    if viewing_result && session.jobs.id_at(0).is_none() && !session.sources.is_empty() {
+        session.select_source(window, 0, false, false)?;
+    }
+    persist(session, window)?;
+    session.release_files()?;
+    text(window, "stack-status", "Result deleted")
 }
 
 /// Match each frozen source to the file permissions of its owning project.
@@ -932,7 +964,7 @@ pub(super) fn finished(
     window: &ComponentInstance,
     serialized: &str,
 ) -> UiResult {
-    let Some((worker, _, _)) = session.projects.work.as_ref() else {
+    let Some((worker, _)) = session.projects.work.as_ref() else {
         return Ok(());
     };
     let event: Json = serde_json::from_str(serialized)?;
@@ -942,14 +974,14 @@ pub(super) fn finished(
     {
         return Ok(());
     }
-    let (worker, recipe, rerun) = session
+    let (worker, recipe) = session
         .projects
         .work
         .take()
         .ok_or("The stack recipe was lost.")?;
     let id = session.projects.active()?;
     if kind == "result" {
-        let _recorded = record(session, id, Some(worker), recipe, rerun, &event)?;
+        let _recorded = record(session, id, Some(worker), recipe, &event)?;
         persist(session, window)?;
     }
     Ok(())
@@ -963,7 +995,6 @@ fn record(
     id: u32,
     worker: Option<u32>,
     recipe: Recipe,
-    rerun: Option<usize>,
     event: &Json,
 ) -> UiResult<usize> {
     let geometry: view::Geometry = serde_json::from_value(
@@ -994,16 +1025,12 @@ fn record(
         })
         .transpose()?;
     let doc = session.projects.profile.batch.project_mut(id)?;
-    let ordinal = if let Some(index) = rerun {
-        index
-    } else {
-        doc.add_variant(
-            doc.next_render_name(recipe.settings.method),
-            recipe,
-            geometry,
-        )?;
-        doc.variants.len().saturating_sub(1)
-    };
+    doc.add_variant(
+        doc.next_render_name(recipe.settings.method),
+        recipe,
+        geometry,
+    )?;
+    let ordinal = doc.variants.len().saturating_sub(1);
     doc.variants
         .get_mut(ordinal)
         .ok_or("Could not record the finished stack.")?

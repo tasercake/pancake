@@ -280,6 +280,40 @@ impl Project {
         }
     }
 
+    /// Find an immutable render by its unique name within this project.
+    /// # Errors
+    /// Returns an unknown render name.
+    pub fn named_variant(&self, name: &str) -> Result<(usize, &Variant), String> {
+        self.variants
+            .iter()
+            .enumerate()
+            .find(|(_, variant)| variant.name == name)
+            .ok_or_else(|| format!("Saved render {name} was not found."))
+    }
+
+    /// Apply a completed render's frame order, exclusions, and processing settings to the draft.
+    /// # Errors
+    /// Returns an unknown render ordinal.
+    pub fn restore_settings(&mut self, index: usize) -> Result<(), String> {
+        let variant = self
+            .variants
+            .get(index)
+            .ok_or("The stack result was removed.")?;
+        self.recipe.clone_from(&variant.recipe);
+        Ok(())
+    }
+
+    /// Delete the named render record selected by ordinal.
+    /// # Errors
+    /// Returns an unknown render ordinal.
+    pub fn remove_result(&mut self, index: usize) -> Result<(), String> {
+        if self.variants.get(index).is_none() {
+            return Err("The stack result was removed.".into());
+        }
+        let _removed = self.variants.remove(index);
+        Ok(())
+    }
+
     /// Record a render without changing the current stack settings.
     /// # Errors
     /// Returns an invalid recipe, variant limit, or name collision.

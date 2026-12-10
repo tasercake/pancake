@@ -58,8 +58,8 @@ pub(super) struct State {
     background: Option<(u32, Generation)>,
     /// Frozen recipe of the generation currently admitted to the engine.
     work: Option<Recipe>,
-    /// Variant selected for explicit re-running with its recorded recipe.
-    rerun: Option<usize>,
+    /// Next Retouch document for a retained result, independent of result order.
+    next_editor: usize,
 }
 
 impl State {
@@ -80,7 +80,7 @@ impl State {
             desk: ui::BatchView::default(),
             background: None,
             work: None,
-            rerun: None,
+            next_editor: 0,
         })
     }
 
@@ -93,7 +93,7 @@ impl State {
             desk: ui::BatchView::default(),
             background: None,
             work: None,
-            rerun: None,
+            next_editor: 0,
         }
     }
 
@@ -101,13 +101,32 @@ impl State {
     /// # Errors
     /// Returns filesystem, document or binding failures.
     fn persist(&self, window: &ComponentInstance) -> UiResult {
+        self.write_catalog(&self.batch)?;
+        ui::show(window, &self.batch, &self.desk)
+    }
+
+    /// Atomically write the selected catalog before publishing changed result identities.
+    /// # Errors
+    /// Returns a filesystem or document validation failure.
+    fn write_catalog(&self, batch: &Batch) -> UiResult {
         fs::create_dir_all(&self.profile)?;
         write_document(
             &self.profile.join("stack-session.json"),
-            &self.batch.encode()?,
+            &batch.encode()?,
             true,
         )?;
-        ui::show(window, &self.batch, &self.desk)
+        Ok(())
+    }
+
+    /// Allocate a result's editor identity without reusing the standalone workfile sentinel.
+    /// # Errors
+    /// Returns exhaustion of the result identity space.
+    fn next_editor(&mut self) -> Result<usize, String> {
+        let id = self.next_editor;
+        self.next_editor = id
+            .checked_add(1)
+            .ok_or("Result identities are exhausted.")?;
+        Ok(id)
     }
 
     /// Get the selected tab's durable identity.
@@ -141,7 +160,7 @@ pub(super) fn initialize(
     let tab = session.projects.batch.tab(id)?.clone();
     session.retouch = retouch::Jobs::new(window, &journal_directory(&session.projects, id))?;
     session.sources = Sources::from_recipe(&tab.document.recipe);
-    session.results = restored_results(&session.projects, &tab.document)?;
+    session.results = restored_results(&mut session.projects, &tab.document)?;
     session.refresh_lists(window)?;
     set_controls(window, tab.document.recipe.settings)?;
     if let Some(index) = session.results.len().checked_sub(1) {
@@ -181,7 +200,8 @@ pub(super) fn command(
         "import" => session.open_file_panel(window, Picker::Brackets, FileRequest::ImportBrackets),
         "save" => request_save(session, window),
         "relink" => session.open_file_panel(window, Picker::Folder, FileRequest::RelinkProject),
-        "variant" => variant(session, window, usize::try_from(id)?),
+        "restore-settings" => restore_result(session, window, usize::try_from(id)?),
+        "delete-result" => delete_result(session, window, usize::try_from(id)?),
         action if action.starts_with("batch-") => batch_command(session, window, action, id),
         _ => Err("Unknown stack project action.".into()),
     }
@@ -429,7 +449,7 @@ fn activate(
     let next = if let Some(inactive) = inactive {
         inactive
     } else {
-        let results = restored_results(&session.projects, &tab.document)?;
+        let results = restored_results(&mut session.projects, &tab.document)?;
         let selected = results.len().checked_sub(1);
         Inactive {
             results,
@@ -725,6 +745,7 @@ fn retain_batch(
         .backing = Some(key);
     let retained = Retained {
         stack,
+        editor: session.projects.next_editor()?,
         variant: index,
         receipts: delivery::Receipts::default(),
     };
@@ -791,18 +812,14 @@ pub(super) fn retain(session: &mut Session, result: StackResult) -> UiResult<usi
     let result = Arc::new(result);
     let geometry = Geometry::from_stack(&result);
     let (stack, key) = Cached::store(&session.projects.profile.join("stack-results"), &result)?;
+    let editor = session.projects.next_editor()?;
     let document = session.projects.batch.project_mut(id)?;
-    let rerun = session.projects.rerun.take();
-    let variant = if let Some(index) = rerun {
-        index
-    } else {
-        document.add_variant(
-            document.next_render_name(recipe.settings.method),
-            recipe,
-            Some(geometry),
-        )?;
-        document.variants.len().saturating_sub(1)
-    };
+    document.add_variant(
+        document.next_render_name(recipe.settings.method),
+        recipe,
+        Some(geometry),
+    )?;
+    let variant = document.variants.len().saturating_sub(1);
     let stored = document
         .variants
         .get_mut(variant)
@@ -811,6 +828,7 @@ pub(super) fn retain(session: &mut Session, result: StackResult) -> UiResult<usi
     let index = session.results.len();
     session.results.push(Retained {
         stack,
+        editor,
         variant,
         receipts: delivery::Receipts::default(),
     });
@@ -818,44 +836,92 @@ pub(super) fn retain(session: &mut Session, result: StackResult) -> UiResult<usi
     Ok(index)
 }
 
-/// Open a retained render or recreate it using its saved settings and original order.
+/// Copy a retained result's recipe to the active stack controls.
 /// # Errors
-/// Returns an invalid saved variant or a failed re-run.
-fn variant(session: &mut Session, window: &ComponentInstance, index: usize) -> UiResult {
-    if let Some(ordinal) = session
+/// Returns a stale result, persistence error, or failed workspace update.
+fn restore_result(session: &mut Session, window: &ComponentInstance, index: usize) -> UiResult {
+    let variant = session
         .results
-        .iter()
-        .position(|entry| entry.variant == index)
-    {
-        return session.show_result(window, ordinal);
-    }
-    sync(session, window)?;
-    let saved = session
-        .projects
-        .batch
-        .tab(session.projects.active()?)?
-        .document
-        .variants
         .get(index)
-        .ok_or("Choose a saved render.")?;
-    let recipe = saved.recipe.clone();
-    let config = recipe
-        .job(None)?
-        .with_frozen_geometry(saved.frozen_geometry()?)?;
-    launch_recipe_config(session, window, recipe, config)?;
-    session.projects.rerun = Some(index);
-    Ok(())
+        .ok_or("The stack result was removed.")?
+        .variant;
+    let mut batch = session.projects.batch.clone();
+    let document = batch.project_mut(session.projects.active()?)?;
+    document.restore_settings(variant)?;
+    let recipe = document.recipe.clone();
+    session.projects.write_catalog(&batch)?;
+    session.projects.batch = batch;
+    session.sources = Sources::from_recipe(&recipe);
+    session.filmstrip.reset(window)?;
+    session.previews.clear();
+    session.cpu_retry = None;
+    clear_work(session);
+    window.set_property("retry-cpu-available", false.into())?;
+    view::clear_stack_recipe(window)?;
+    session.refresh_lists(window)?;
+    view::source_membership(window, session.sources.membership())?;
+    set_controls(window, recipe.settings)?;
+    session.clear_live_view(window)?;
+    session.show_result(window, index)?;
+    view::text(window, "stack-status", "Settings restored")
+}
+
+/// Delete the selected render record, retaining the identities of surviving editors.
+/// # Errors
+/// Returns a stale result, persistence error, or failed workspace update.
+fn delete_result(session: &mut Session, window: &ComponentInstance, index: usize) -> UiResult {
+    let result = session
+        .results
+        .get(index)
+        .ok_or("The stack result was removed.")?;
+    let variant = result.variant;
+    let editor = result.editor;
+    let mut batch = session.projects.batch.clone();
+    batch.remove_result(session.projects.active()?, variant)?;
+    session.projects.write_catalog(&batch)?;
+    session.projects.batch = batch;
+    let _result = session.results.remove(index);
+    for result in &mut session.results {
+        if result.variant > variant {
+            result.variant = result.variant.saturating_sub(1);
+        }
+    }
+    session.delivery.recent_result = session
+        .delivery
+        .recent_result
+        .and_then(|recent| ui::result_after_delete(recent, index));
+    session.delivery.forget_editor(editor);
+    let forgotten = session.retouch.forget(editor);
+    session.previews.clear();
+    session.resident_result = None;
+    session.review = None;
+    session.clear_effect();
+    session.clear_live_view(window)?;
+    session.refresh_lists(window)?;
+    ui::show(window, &session.projects.batch, &session.projects.desk)?;
+    if let Some(selected) = session.selected.take() {
+        if let Some(next) = ui::selection_after_delete(selected, index, session.results.len()) {
+            session.show_result(window, next)?;
+        } else if session.sources.paths().is_empty() {
+            clear_image(window)?;
+        } else {
+            session.show_first_source(window)?;
+        }
+    }
+    view::text(window, "stack-status", "Result deleted")?;
+    forgotten
 }
 
 /// Rebuild compact rows for locally available full-resolution data.
 /// # Errors
 /// Returns invalid persisted render geometry.
-fn restored_results(state: &State, project: &Project) -> UiResult<Vec<Retained>> {
+fn restored_results(state: &mut State, project: &Project) -> UiResult<Vec<Retained>> {
     let mut results = Vec::new();
     for (index, variant) in project.variants.iter().enumerate() {
         if let Some(stack) = Cached::restore(&state.profile.join("stack-results"), variant)? {
             results.push(Retained {
                 stack,
+                editor: state.next_editor()?,
                 variant: index,
                 receipts: delivery::Receipts::default(),
             });
@@ -981,10 +1047,9 @@ pub(super) fn publish(session: &Session, window: &ComponentInstance) -> UiResult
     session.projects.persist(window)
 }
 
-/// Release the recipe and variant identity of a finished or replaced request.
+/// Release the recipe of a finished or replaced request.
 pub(super) fn clear_work(session: &mut Session) {
     session.projects.work = None;
-    session.projects.rerun = None;
 }
 
 /// Record the device used for a new CPU render without editing the active bracket.
@@ -1009,11 +1074,7 @@ pub(super) fn edit_recipe(session: &Session, index: usize) -> UiResult<Box<Proje
         .tab(session.projects.active()?)?
         .document
         .clone();
-    let variant = document
-        .variants
-        .get(stored.variant)
-        .ok_or("The render recipe is missing.")?;
-    document.recipe = variant.recipe.clone();
+    document.restore_settings(stored.variant)?;
     Ok(Box::new(document))
 }
 

@@ -236,7 +236,7 @@ impl Jobs {
         host: &Function,
         sources: &[Source],
         check_frames: bool,
-        (mut settings, replay): (JobSettings, Option<&pancake::project::RenderReplay>),
+        mut settings: JobSettings,
     ) -> UiResult {
         if self.active.is_some()
             || value::<bool>(window, "batch-busy")?
@@ -281,7 +281,7 @@ impl Jobs {
         self.review = None;
         window.set_property("review-open", false.into())?;
         text(window, "desktop-handoff-note", "")?;
-        Self::dispatch_stack(host, id, &files, settings, false, replay)?;
+        Self::dispatch_stack(host, id, &files, settings, false)?;
         self.active = Some(Generation {
             id,
             label: method.label.as_str().into(),
@@ -313,13 +313,12 @@ impl Jobs {
         files: &[u32],
         settings: JobSettings,
         background: bool,
-        replay: Option<&pancake::project::RenderReplay>,
     ) -> UiResult {
         send(
             host,
             &json!({
                 "type": "stack", "id": id, "files": files, "background": background,
-                "settings": settings, "replay": replay,
+                "settings": settings,
             }),
         )
     }
@@ -639,26 +638,7 @@ impl Jobs {
             receipts: BTreeMap::new(),
         });
         self.display = Some((index, picture));
-        view::names(
-            window,
-            "results",
-            self.results
-                .iter()
-                .enumerate()
-                .map(|(index, entry)| {
-                    SharedString::from(result_label(entry.generation.label.as_str(), index))
-                })
-                .collect(),
-        )?;
-        view::names(
-            window,
-            "result-identities",
-            self.results
-                .iter()
-                .map(|entry| entry.generation.id.to_string().into())
-                .collect(),
-        )?;
-        self.refresh_delivery_receipts(window)?;
+        self.publish_results(window, host)?;
         if !self
             .live
             .as_mut()
@@ -668,7 +648,6 @@ impl Jobs {
             self.show_result(window, host, index)?;
         }
         text(window, "stack-status", "Stack complete")?;
-        self.notify_unsaved(host)?;
         send(host, &json!({ "type": "stack-completed" }))
     }
 
@@ -887,6 +866,11 @@ impl Jobs {
         self.results.get(index).map(|result| result.generation.id)
     }
 
+    /// Whether a worker event still belongs to one of this tab's results.
+    pub(super) fn has_result(&self, id: u32) -> bool {
+        self.results.iter().any(|result| result.generation.id == id)
+    }
+
     /// Resolve one result to its immutable worker image, first capture and geometry.
     pub(super) fn proof_target(&self, index: usize) -> Option<(u32, u32, Geometry)> {
         let result = self.results.get(index)?;
@@ -961,10 +945,53 @@ impl Jobs {
         self.publish_results(window, host)
     }
 
+    /// Close the removed result's preview and rebind the remaining rows.
+    /// # Errors
+    /// Returns a stale result, invalid view binding, or failed worker dispatch.
+    pub(super) fn remove_result(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+        index: usize,
+    ) -> UiResult {
+        if self.results.get(index).is_none() {
+            return Err("The stack result was removed.".into());
+        }
+        let selected = Self::selection(window, "selected-result")?;
+        let _removed = self.results.remove(index);
+        self.preferred_result = self
+            .preferred_result
+            .and_then(|preferred| crate::projects::result_after_delete(preferred, index));
+        self.preview = None;
+        self.display = None;
+        self.live = None;
+        self.clear_effect(host)?;
+        view::live_mode(window, None)?;
+        self.publish_results(window, host)?;
+        if let Some(selected) = selected {
+            if let Some(next) =
+                crate::projects::selection_after_delete(selected, index, self.results.len())
+            {
+                self.show_result(window, host, next)?;
+            } else {
+                view::clear_image(window)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Publish exact output choices and receipts without changing the viewer.
     /// # Errors
     /// Returns a binding or browser notification error.
     fn publish_results(&self, window: &ComponentInstance, host: &Function) -> UiResult {
+        view::names(
+            window,
+            "result-identities",
+            self.results
+                .iter()
+                .map(|entry| entry.generation.id.to_string().into())
+                .collect(),
+        )?;
         view::names(
             window,
             "results",

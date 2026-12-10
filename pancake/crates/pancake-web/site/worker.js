@@ -355,7 +355,7 @@ async function control(action, request) {
     }
 }
 
-async function stack({ id, files, settings, sourceIds, background = false, replay }) {
+async function stack({ id, files, settings, sourceIds, background = false }) {
     const request = { id, task: null, cancelled: false, previewInFlight: false, latestPreview: null };
     active = request;
     try {
@@ -382,7 +382,7 @@ async function stack({ id, files, settings, sourceIds, background = false, repla
         }, background ? undefined : (info, bytes) => {
             request.latestPreview = { ...JSON.parse(info), bytes };
             sendLatestPreview(request);
-        }, background, replay ? JSON.stringify(replay) : undefined);
+        }, background);
         const image = await request.task.done;
         // Commit ownership only after the stack fits and its preview is ready.
         try {

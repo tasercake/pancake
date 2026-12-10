@@ -427,7 +427,7 @@ impl Session {
         ("stack", |s, w, _| projects::start(s, w)),
         ("preview-alignment", |s, w, _| {
             let settings = projects::settings(s, w, pancake::config::DevicePreference::Gpu)?;
-            s.jobs.start(w, &s.host, &s.sources, true, (settings, None))
+            s.jobs.start(w, &s.host, &s.sources, true, settings)
         }),
         ("select-review-frame", |s, w, args| {
             s.jobs.compare_frame(w, &s.host, ordinal(args.first())?)

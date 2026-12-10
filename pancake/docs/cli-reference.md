@@ -722,6 +722,7 @@ Commands:
   create   Save an ordered bracket and processing settings before rendering
   import   Create one editable project per folder containing a bracket
   inspect  Print the saved recipe, named variants, and exact registration as JSON
+  edit     Restore settings or delete a stack result in a new project file
   run      Re-run a saved bracket or one of its named variants
   queue    Add, inspect, or process a queue across separate invocations
   help     Print this message or the help of the given subcommand(s)
@@ -798,6 +799,62 @@ Usage: pancake-cli project inspect <PROJECT>
 Arguments:
   <PROJECT>
           A saved .pancake stack project
+
+Options:
+  -h, --help
+          Print help
+```
+
+## `pancake-cli project edit`
+
+```text
+Restore settings or delete a stack result in a new project file
+
+Usage: pancake-cli project edit --output <OUTPUT> <PROJECT> <COMMAND>
+
+Commands:
+  restore-settings  Restore the exact source order, exclusions, and settings of a saved result
+  delete-result     Remove a saved result from the project
+  help              Print this message or the help of the given subcommand(s)
+
+Arguments:
+  <PROJECT>
+          A saved .pancake stack project
+
+Options:
+      --output <OUTPUT>
+          Destination for the edited stack project
+
+  -h, --help
+          Print help
+```
+
+## `pancake-cli project edit restore-settings`
+
+```text
+Restore the exact source order, exclusions, and settings of a saved result
+
+Usage: pancake-cli project edit --output <OUTPUT> <PROJECT> restore-settings <VARIANT>
+
+Arguments:
+  <VARIANT>
+          Name of the result in the stack project
+
+Options:
+  -h, --help
+          Print help
+```
+
+## `pancake-cli project edit delete-result`
+
+```text
+Remove a saved result from the project
+
+Usage: pancake-cli project edit --output <OUTPUT> <PROJECT> delete-result <VARIANT>
+
+Arguments:
+  <VARIANT>
+          Name of the result in the stack project
 
 Options:
   -h, --help

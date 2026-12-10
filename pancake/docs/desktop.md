@@ -44,19 +44,23 @@ batch** when it is paused.
 
 **File → Save stack project…** saves the editable bracket, including processing
 order, excluded frames, settings, and named render recipes with their measured
-registration. Open it with **File → Open project…**. Use **Saved renders** to
-open a local render or rerun its recipe. Use **Relink stack sources…** when the
-originals have moved. Confirm the folder containing the same original filenames.
+registration. Open it with **File → Open project…**. Use **Relink stack
+sources…** when the originals have moved. Confirm the folder containing the
+same original filenames.
 The browser stores the batch and its imported files on the current origin.
 
 Finished images are cached losslessly on this device and loaded at capture
 resolution for review and export. A stack recipe can move to another device
-with its original images. On a verified rebuild, Pancake checks the original
-file contents, uses the saved alignment, and checks that the resulting pixels
-and crop match. To use edited replacements or different settings, start a new
-render. Older saved variants can still be opened from their retained pixels. Use
-**Save project…** inside Retouch for a workfile containing the editable layers,
-the rendered base, and the stack recipe.
+with its original images. Use [the CLI](cli.md#work-with-stack-projects-and-queues)
+to rebuild an exact saved render from its verified originals and recorded
+alignment. Use **Save project…** inside Retouch for a workfile containing the
+editable layers, the rendered base, and the stack recipe.
+
+Use **Restore** on a row in **Results** to load that result's settings,
+frame order, and exclusions into the Stack controls. Adjust them or use
+**Start stack** to render again. Use the **×** on a row and confirm **Delete**
+to remove that result from the project. Save the stack project to record
+these changes in its workfile.
 
 ## Work with the keyboard
 
