@@ -598,18 +598,6 @@ export class BrowserRetouch {
         return v1;
     }
     /**
-     * Load a durable Pancake project from a user-selected handle.
-     *
-     * # Errors
-     * Rejects an oversized, invalid, inaccessible or unsupported workfile.
-     * @param {File} file
-     * @returns {Promise<BrowserRetouch>}
-     */
-    static open(file) {
-        const ret = wasm.browserretouch_open(file);
-        return ret;
-    }
-    /**
      * Open a project in bounded reads and page large donors from its immutable File.
      * # Errors
      * Returns invalid project bytes or an unavailable file reader.
@@ -625,17 +613,16 @@ export class BrowserRetouch {
         return BrowserRetouch.__wrap(ret[0]);
     }
     /**
-     * Pin an original already admitted by the browser's source loader.
+     * Load a durable Pancake project from a user-selected handle.
      *
      * # Errors
-     * Returns an unavailable donor.
-     * @param {number} donor
+     * Rejects an oversized, invalid, inaccessible or unsupported workfile.
+     * @param {File} file
+     * @returns {Promise<BrowserRetouch>}
      */
-    pin(donor) {
-        const ret = wasm.browserretouch_pin(this.__wbg_ptr, donor);
-        if (ret[1]) {
-            throw takeFromExternrefTable0(ret[0]);
-        }
+    static open(file) {
+        const ret = wasm.browserretouch_open(file);
+        return ret;
     }
     /**
      * Use a second result after the owner verifies the same file identities.
@@ -649,6 +636,19 @@ export class BrowserRetouch {
         _assertClass(base, BrowserImage);
         _assertClass(other, BrowserImage);
         const ret = wasm.browserretouch_pin_alternate(this.__wbg_ptr, base.__wbg_ptr, other.__wbg_ptr);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Pin an original already admitted by the browser's source loader.
+     *
+     * # Errors
+     * Returns an unavailable donor.
+     * @param {number} donor
+     */
+    pin(donor) {
+        const ret = wasm.browserretouch_pin(this.__wbg_ptr, donor);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -668,6 +668,19 @@ export class BrowserRetouch {
         const ptr0 = passArray32ToWasm0(sources, wasm.__wbindgen_malloc_command_export);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.browserretouch_prepare_brush(this.__wbg_ptr, val2, val3, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Preview a background repair from a registered original.
+     *
+     * # Errors
+     * Returns an unavailable original or an unsuitable selection.
+     * @param {number} frame
+     */
+    preview_background(frame) {
+        const ret = wasm.browserretouch_preview_background(this.__wbg_ptr, frame);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -694,19 +707,6 @@ export class BrowserRetouch {
             throw takeFromExternrefTable0(ret[1]);
         }
         return BrowserPreview.__wrap(ret[0]);
-    }
-    /**
-     * Preview a background repair from a registered original.
-     *
-     * # Errors
-     * Returns an unavailable original or an unsuitable selection.
-     * @param {number} frame
-     */
-    preview_background(frame) {
-        const ret = wasm.browserretouch_preview_background(this.__wbg_ptr, frame);
-        if (ret[1]) {
-            throw takeFromExternrefTable0(ret[0]);
-        }
     }
     /**
      * Open a completed local recovery manifest and its immutable image chunks.
