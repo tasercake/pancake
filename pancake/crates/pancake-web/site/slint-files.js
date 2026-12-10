@@ -20,7 +20,7 @@ export function mountFiles(root, receive) {
     let folderMode = "files";
     let stackDatabase;
     let stackWrites = Promise.resolve();
-    let samplePicker;
+    let sampleCatalog;
     let sampleLoad;
     let sampleEntries = [];
     const history = typeof window.showDirectoryPicker === "function"
@@ -189,19 +189,15 @@ export function mountFiles(root, receive) {
         }
     }
 
-    function closeSamples() {
-        samplePicker?.abort();
+    function cancelSample() {
         sampleLoad?.abort();
-        samplePicker = undefined;
         sampleLoad = undefined;
-        sampleEntries = [];
     }
 
-    async function showSampleCover(entry, index, signal) {
-        const blob = await readSampleCover(entry, signal);
+    async function showSampleCover(entry, index) {
+        const blob = await readSampleCover(entry);
         const picture = await createImageBitmap(blob);
         try {
-            signal.throwIfAborted();
             const { width, height } = picture;
             if (!width || !height || Math.max(width, height) > 480) return;
             const context = new OffscreenCanvas(width, height).getContext("2d");
@@ -215,65 +211,45 @@ export function mountFiles(root, receive) {
     }
 
     async function samples() {
-        closeSamples();
-        const picker = new AbortController();
-        samplePicker = picker;
-        // The Slint callback must finish before this adapter publishes an event.
-        await Promise.resolve();
+        if (sampleCatalog) return;
+        const url = document.querySelector('meta[name="pancake-sample-catalog"]')?.content;
+        sampleCatalog = readSampleCatalog(url);
         try {
-            const url = document.querySelector('meta[name="pancake-sample-catalog"]')?.content;
-            const entries = await readSampleCatalog(url, picker.signal);
-            if (samplePicker !== picker) return;
-            sampleEntries = entries;
-            sampleReply({
-                type: "list",
-                entries: entries.map(({ id, title, width, height, downloadBytes, frames }) => ({
-                    id, title,
-                    detail: `${frames.length} frames · ${width} × ${height} · ${(downloadBytes / 1024 ** 2).toFixed(1)} MiB`,
-                })),
-                message: entries.length ? "" : "Online samples are currently unavailable.",
-            });
-            for (const [index, entry] of entries.entries()) {
-                if (picker.signal.aborted) break;
-                try {
-                    await showSampleCover(entry, index, picker.signal);
-                } catch {
-                    // Keep the entry usable with its text while a cover is unavailable.
-                }
-            }
+            sampleEntries = await sampleCatalog;
         } catch {
-            if (samplePicker === picker) {
-                sampleReply({ type: "list", entries: [], message: "Could not load the online samples." });
-            }
+            sampleCatalog = undefined;
+            sampleReply({ type: "list", entries: [], message: "Could not load the sample stacks." });
+            return;
         }
-    }
-
-    async function bundledSample(signal) {
-        return Promise.all(["focus-far.png", "focus-near.png"].map(async name => {
-            const response = await fetch(new URL(`./examples/${name}`, import.meta.url), { signal });
-            if (!response.ok) throw new Error("Could not open the bundled sample frames.");
-            const file = new File([await response.blob()], name, { type: "image/png", lastModified: 0 });
-            return { file, path: name, sample: name };
-        }));
+        if (!sampleEntries.length) sampleCatalog = undefined;
+        sampleReply({
+            type: "list",
+            entries: sampleEntries.map(({ id, title, width, height, downloadBytes, frames }) => ({
+                id, title,
+                detail: `${frames.length} frames · ${width} × ${height}\n${(downloadBytes / 1024 ** 2).toFixed(1)} MiB download`,
+            })),
+            message: sampleEntries.length ? "" : "No sample stacks are currently available.",
+        });
+        // Covers can arrive independently without delaying the cards or each other.
+        await Promise.allSettled(sampleEntries.map(showSampleCover));
     }
 
     async function openSample(id) {
-        if (!samplePicker || sampleLoad) return;
+        if (sampleLoad) return;
         const load = new AbortController();
         sampleLoad = load;
         await Promise.resolve();
         try {
             const entry = sampleEntries.find(sample => sample.id === id);
-            if (id && !entry) throw new Error("This sample is unavailable.");
-            const picked = entry
-                ? (await downloadSample(entry, load.signal, completed => {
-                    sampleReply({ type: "progress", completed, total: entry.frames.length });
-                })).map(file => ({
-                    file, path: entry.id + "/" + file.name, sample: entry.base.href + file.name,
-                }))
-                : await bundledSample(load.signal);
+            if (!entry) throw new Error("This sample is unavailable.");
+            const frames = await downloadSample(entry, load.signal, completed => {
+                if (sampleLoad === load) sampleReply({ type: "progress", completed, total: entry.frames.length });
+            });
             if (sampleLoad === load) {
-                await importFiles(picked, "sample", { title: entry?.title ?? "Sample frames" });
+                const picked = frames.map(file => ({
+                    file, path: entry.id + "/" + file.name, sample: entry.base.href + file.name,
+                }));
+                await importFiles(picked, "sample", { title: entry.title });
             }
         } catch (error) {
             if (sampleLoad === load) {
@@ -436,7 +412,7 @@ export function mountFiles(root, receive) {
 
     return {
         openFiles, openFolder, prepareRecent, forgetPrepared, openPreparedFolder,
-        samples, openSample, closeSamples, clearHistory, file, chooseDestination, protectSources, retain,
+        samples, openSample, cancelSample, clearHistory, file, chooseDestination, protectSources, retain,
         protectRetouchSource, clearRetouchSources: () => retouchSources.clear(),
         restoreStackSession, storeStackSession, optionalFile: id => records.get(id)?.file ?? null,
     };
