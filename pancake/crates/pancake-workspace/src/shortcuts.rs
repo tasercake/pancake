@@ -20,6 +20,8 @@ enum Scope {
     ClosePreferences,
     /// Invoke a command on the active workspace page.
     Workspace,
+    /// Undo a confirmed recipe restore in the active Stack tab.
+    StackHistory,
     /// Close the active project tab, including when a workspace field has focus.
     CloseProject,
     /// Request closure of the desktop window through its unsaved-work checks.
@@ -158,7 +160,10 @@ impl Trigger {
 /// Command bindings, ordered as they appear in Preferences.
 const SHORTCUTS: &[Shortcut] = {
     use Chord::{Plain, Primary, PrimaryShift};
-    use Scope::{ClosePreferences, CloseProject, OpenPreferences, ShortcutHelp, Viewer, Workspace};
+    use Scope::{
+        ClosePreferences, CloseProject, OpenPreferences, ShortcutHelp, StackHistory, Viewer,
+        Workspace,
+    };
     use Trigger::{Character, Named};
 
     &[
@@ -175,6 +180,13 @@ const SHORTCUTS: &[Shortcut] = {
             Workspace,
             Primary,
             &[Named(NamedKey::Enter)],
+        ),
+        Shortcut::new(
+            "undo-stack-settings",
+            "Undo restoring stack settings",
+            StackHistory,
+            Primary,
+            &[Character('z')],
         ),
         Shortcut::new(
             "open-export-options",
@@ -333,6 +345,11 @@ pub fn pressed(
         Scope::ShortcutHelp => can_open_preferences && !is_editing(),
         Scope::ClosePreferences => preferences_active,
         Scope::Workspace => workspace_active() && !is_editing(),
+        Scope::StackHistory => {
+            workspace_active()
+                && !is_editing()
+                && matches!(window.get_property("can-undo-stack"), Ok(Value::Bool(true)))
+        }
         Scope::CloseProject => workspace_active(),
         #[cfg(not(target_family = "wasm"))]
         Scope::CloseWindow => true,

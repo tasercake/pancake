@@ -1266,7 +1266,7 @@ const workerFixture = `
     };
 `;
 
-test("Results restore settings and confirm deletion from the keyboard", { timeout: 55_000 }, async (t) => {
+test("Results confirm and undo restoring settings and confirm deletion from the keyboard", { timeout: 55_000 }, async (t) => {
     const { evaluate, page, failures } = await openBrowser(t, workerFixture);
     await evaluate(controls);
     await evaluate(fixtures);
@@ -1297,7 +1297,19 @@ test("Results restore settings and confirm deletion from the keyboard", { timeou
         })()
     `);
     await pressKey(page, "Enter", "Enter", 13);
-    await evaluate('until(() => control("stack.method")?.getAttribute("aria-valuetext") === "Parfait")');
+    await evaluate('until(() => control("dialog.restore_settings"))');
+    await pressKey(page, "Escape", "Escape", 27);
+    await evaluate('until(() => document.activeElement?.dataset.slintId === firstResult + ".restore")');
+    assert.equal(await evaluate('control("stack.method").getAttribute("aria-valuetext")'), "Exposure fusion");
+    await pressKey(page, "Enter", "Enter", 13);
+    await evaluate('activate("dialog.restore_settings")');
+    await evaluate(`until(() => control("stack.method")?.getAttribute("aria-valuetext") === "Parfait"
+        && document.activeElement?.dataset.slintId === firstResult + ".restore")`);
+    const primary = await evaluate('navigator.platform.startsWith("Mac") ? 4 : 2');
+    await pressKey(page, "z", "KeyZ", 90, primary);
+    await evaluate('until(() => control("stack.method")?.getAttribute("aria-valuetext") === "Exposure fusion")');
+    assert.equal(await evaluate(`resultControl(firstResult + ".delete").closest('[data-slint-id$=".tab"]')?.dataset.slintId`),
+        await evaluate('firstResult + ".tab"'));
     await evaluate('resultControl(firstResult + ".delete").focus()');
     await pressKey(page, " ", "Space", 32);
     await evaluate('until(() => control("confirmation.dialog")?.getAttribute("aria-label")?.includes("Parfait"))');
@@ -1307,10 +1319,60 @@ test("Results restore settings and confirm deletion from the keyboard", { timeou
     await evaluate('activate("dialog.delete_result")');
     await evaluate(`until(() => !resultControl(firstResult) &&
         resultControl(secondResult)?.getAttribute("aria-label")?.includes("Exposure fusion"))`);
-    await evaluate('resultControl(secondResult + ".restore").click()');
+    await evaluate('resultControl(secondResult + ".restore").click(); activate("dialog.restore_settings")');
     await evaluate('until(() => control("stack.method")?.getAttribute("aria-valuetext") === "Exposure fusion")');
     await evaluate('resultControl(secondResult + ".delete").click(); activate("dialog.delete_result")');
     await evaluate('until(() => !resultControl(secondResult) && document.activeElement?.dataset.slintId === "stack.start")');
+    assert.deepEqual(failures, []);
+});
+
+test("A project opened without local pixels can restore and undo a past stack", { timeout: 45_000 }, async (t) => {
+    const { evaluate, page, failures } = await openBrowser(t, workerFixture + `
+        const frames = ["focus-near.png", "focus-far.png"].map(path => ({path, included: true}));
+        const file = new File([JSON.stringify({
+            format: "pancake-stack-project/1",
+            name: "Travel bracket",
+            recipe: {frames: [], settings: {method: "parfait"}},
+            variants: [{
+                name: "Exposure Fusion 1",
+                recipe: {frames: frames.slice().reverse(), settings: {method: "exposure_fusion"}},
+                geometry: null,
+                backing: "render-unavailable-in-this-profile",
+            }],
+        })], "travel.pancake");
+        const other = new File([JSON.stringify({
+            format: "pancake-stack-project/1",
+            name: "Other bracket",
+            recipe: {frames, settings: {method: "parfait"}},
+            variants: [],
+        })], "other.pancake");
+        const workfiles = [file, other];
+        const clickInput = HTMLInputElement.prototype.click;
+        HTMLInputElement.prototype.click = function () {
+            if (this.accept !== ".pancake") return clickInput.call(this);
+            Object.defineProperty(this, "files", { value: [workfiles.shift()] });
+            this.dispatchEvent(new Event("change"));
+        };
+    `);
+    await evaluate(controls);
+    await evaluate('activateFile("retouch.open")');
+    await evaluate('until(() => control("results.count")?.textContent === "1" && control("result.0.restore")?.matches(":enabled"))');
+    assert.equal(await evaluate('Boolean(control("project.variants") || control("result.0.export"))'), false);
+    assert.equal(await evaluate('control("result.0.availability").textContent'), "Image unavailable locally");
+    assert.equal(await evaluate('control("stack.method").getAttribute("aria-valuetext")'), "Parfait");
+    await evaluate('activate("result.0.restore").then(() => activate("dialog.restore_settings"))');
+    await evaluate('until(() => control("stack.method")?.getAttribute("aria-valuetext") === "Exposure fusion")');
+    const primary = await evaluate('navigator.platform.startsWith("Mac") ? 4 : 2');
+    await pressKey(page, "z", "KeyZ", 90, primary);
+    await evaluate('until(() => control("stack.method")?.getAttribute("aria-valuetext") === "Parfait")');
+    assert.equal(await evaluate('requests.some(request => request.type === "stack")'), false);
+    await evaluate('activateFile("retouch.open")');
+    await evaluate(`until(() => names('[data-slint-id^="project.tab."][aria-selected="true"]').includes("Other bracket"))`);
+    const travel = await evaluate(`document.querySelector('[data-slint-id^="project.tab."][aria-label="Travel bracket"]')?.dataset.slintId`);
+    assert.ok(travel, "another project should not replace a tab with uncached results");
+    await evaluate(`activate(${JSON.stringify(travel)})`);
+    await evaluate('activate("result.0.delete").then(() => activate("dialog.delete_result"))');
+    await evaluate('until(() => !control("results.count") && document.activeElement?.dataset.slintId === "file.menu")');
     assert.deepEqual(failures, []);
 });
 

@@ -36,9 +36,11 @@ and windows.
    [Preview alignment](desktop.md#browse-sources-and-adjust-the-workspace)
 3. Use **Fit**, **1:1**, or the zoom buttons to inspect the result.
    Click a thumbnail to inspect a source, or a retained result under **Results**
-   to return to that stack. Use **Restore** to load that result's settings and
-   frame order, or **×** to delete it after confirming. Read alignment and
-   coverage findings below the viewer.
+   to return to that stack. Select the clock icon beside any past stack and
+   confirm **Restore settings** to load its recipe, including when its image is
+   unavailable locally. Use **Ctrl+Z** or **Cmd+Z** in Stack to undo the restore.
+   Use **×** inside a result's tab to delete it after confirming. Read alignment
+   and coverage findings below the viewer.
    [Desktop and browser alignment controls](desktop.md#adjust-a-stack)
 4. Open **Export** for the named result. Review the artifact, filename, and
    effective precision, then export. If your browser offers a save picker,

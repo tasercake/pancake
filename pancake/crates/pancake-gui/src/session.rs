@@ -248,6 +248,7 @@ impl Session {
                 .map(|result| result.stack.identity().into())
                 .collect(),
         )?;
+        projects::show_results(self, window)?;
         delivery::refresh_receipts(self, window)
     }
 

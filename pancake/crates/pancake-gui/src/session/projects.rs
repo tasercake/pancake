@@ -60,6 +60,8 @@ pub(super) struct State {
     work: Option<Recipe>,
     /// Next Retouch document for a retained result, independent of result order.
     next_editor: usize,
+    /// Replaced Stack drafts for the open projects.
+    restore_history: ui::RestoreHistory,
 }
 
 impl State {
@@ -81,6 +83,7 @@ impl State {
             background: None,
             work: None,
             next_editor: 0,
+            restore_history: ui::RestoreHistory::default(),
         })
     }
 
@@ -94,6 +97,7 @@ impl State {
             background: None,
             work: None,
             next_editor: 0,
+            restore_history: ui::RestoreHistory::default(),
         }
     }
 
@@ -201,6 +205,7 @@ pub(super) fn command(
         "save" => request_save(session, window),
         "relink" => session.open_file_panel(window, Picker::Folder, FileRequest::RelinkProject),
         "restore-settings" => restore_result(session, window, usize::try_from(id)?),
+        "undo-settings" => undo_settings(session, window),
         "delete-result" => delete_result(session, window, usize::try_from(id)?),
         action if action.starts_with("batch-") => batch_command(session, window, action, id),
         _ => Err("Unknown stack project action.".into()),
@@ -392,10 +397,12 @@ fn open_many(
 ) -> UiResult<Vec<u32>> {
     sync(session, window)?;
     let old = session.projects.active()?;
+    let current = session.projects.batch.tab(old)?;
     let reuse = session.results.is_empty()
         && session.sources.paths().is_empty()
         && !session.retouch.is_active()
-        && session.projects.batch.tab(old)?.location.is_none()
+        && current.location.is_none()
+        && current.document.variants.is_empty()
         && projects
             .iter()
             .any(|project| !project.recipe.frames.is_empty());
@@ -415,6 +422,9 @@ fn open_many(
         .ok_or("Choose at least one bracket folder.")?;
     batch.select(id)?;
     session.projects.batch = batch;
+    if reuse {
+        session.projects.restore_history.discard(old);
+    }
     activate(session, window, Some(old), id)?;
     session.projects.persist(window)?;
     Ok(opened)
@@ -547,6 +557,7 @@ fn request_close(session: &mut Session, window: &ComponentInstance, id: u32) -> 
         return transition(session, window, Transition::CloseProject(Some(current)));
     }
     session.projects.batch.close(id)?;
+    session.projects.restore_history.discard(id);
     let _closed = session.projects.inactive.remove(&id);
     session.projects.persist(window)
 }
@@ -561,6 +572,7 @@ pub(super) fn close_tab(
 ) -> UiResult {
     let id = session.projects.active()?;
     session.projects.batch.close(id)?;
+    session.projects.restore_history.discard(id);
     if let Some(previous) = previous {
         session.projects.batch.select(previous)?;
     }
@@ -836,22 +848,59 @@ pub(super) fn retain(session: &mut Session, result: StackResult) -> UiResult<usi
     Ok(index)
 }
 
-/// Copy a retained result's recipe to the active stack controls.
+/// Copy a saved result's recipe to the active stack controls.
 /// # Errors
 /// Returns a stale result, persistence error, or failed workspace update.
-fn restore_result(session: &mut Session, window: &ComponentInstance, index: usize) -> UiResult {
-    let variant = session
-        .results
-        .get(index)
-        .ok_or("The stack result was removed.")?
-        .variant;
+fn restore_result(session: &mut Session, window: &ComponentInstance, variant: usize) -> UiResult {
+    let id = session.projects.active()?;
     let mut batch = session.projects.batch.clone();
-    let document = batch.project_mut(session.projects.active()?)?;
+    let document = batch.project_mut(id)?;
+    let previous = capture(session, window).unwrap_or_else(|_| document.recipe.clone());
     document.restore_settings(variant)?;
     let recipe = document.recipe.clone();
     session.projects.write_catalog(&batch)?;
     session.projects.batch = batch;
-    session.sources = Sources::from_recipe(&recipe);
+    session
+        .projects
+        .restore_history
+        .record(id, previous, &recipe);
+    let viewing = session
+        .results
+        .iter()
+        .position(|result| result.variant == variant)
+        .or(session.selected);
+    apply_recipe(session, window, &recipe, viewing)?;
+    view::text(window, "stack-status", "Settings restored")
+}
+
+/// Restore the draft displaced by the last restore in the active project.
+/// # Errors
+/// Returns a persistence error or a failed workspace update.
+fn undo_settings(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    let id = session.projects.active()?;
+    let Some(recipe) = session.projects.restore_history.previous(id).cloned() else {
+        return Ok(());
+    };
+    let mut batch = session.projects.batch.clone();
+    batch.project_mut(id)?.recipe.clone_from(&recipe);
+    session.projects.write_catalog(&batch)?;
+    session.projects.batch = batch;
+    session.projects.restore_history.undo(id);
+    let viewing = session.selected;
+    apply_recipe(session, window, &recipe, viewing)?;
+    view::text(window, "stack-status", "Settings restore undone")
+}
+
+/// Show a restored draft with a cached result, a source preview, or an empty viewer.
+/// # Errors
+/// Returns a failed workspace or preview update.
+fn apply_recipe(
+    session: &mut Session,
+    window: &ComponentInstance,
+    recipe: &Recipe,
+    viewing: Option<usize>,
+) -> UiResult {
+    session.sources = Sources::from_recipe(recipe);
     session.filmstrip.reset(window)?;
     session.previews.clear();
     session.cpu_retry = None;
@@ -862,30 +911,51 @@ fn restore_result(session: &mut Session, window: &ComponentInstance, index: usiz
     view::source_membership(window, session.sources.membership())?;
     set_controls(window, recipe.settings)?;
     session.clear_live_view(window)?;
-    session.show_result(window, index)?;
-    view::text(window, "stack-status", "Settings restored")
+    if let Some(index) = viewing {
+        session.show_result(window, index)
+    } else if session.sources.paths().is_empty() {
+        clear_image(window)
+    } else {
+        session.show_first_source(window)
+    }
 }
 
 /// Delete the selected render record, retaining the identities of surviving editors.
 /// # Errors
 /// Returns a stale result, persistence error, or failed workspace update.
-fn delete_result(session: &mut Session, window: &ComponentInstance, index: usize) -> UiResult {
-    let result = session
+fn delete_result(session: &mut Session, window: &ComponentInstance, variant: usize) -> UiResult {
+    let index = session
         .results
-        .get(index)
-        .ok_or("The stack result was removed.")?;
-    let variant = result.variant;
-    let editor = result.editor;
+        .iter()
+        .position(|result| result.variant == variant);
     let mut batch = session.projects.batch.clone();
     batch.remove_result(session.projects.active()?, variant)?;
     session.projects.write_catalog(&batch)?;
     session.projects.batch = batch;
-    let _result = session.results.remove(index);
+    let removed = index.map(|index| (index, session.results.remove(index).editor));
     for result in &mut session.results {
         if result.variant > variant {
             result.variant = result.variant.saturating_sub(1);
         }
     }
+    let forgotten = removed.map_or(Ok(()), |(index, editor)| {
+        remove_result_view(session, window, index, editor)
+    });
+    session.refresh_lists(window)?;
+    ui::show(window, &session.projects.batch, &session.projects.desk)?;
+    view::text(window, "stack-status", "Result deleted")?;
+    forgotten
+}
+
+/// Release a removed result's editor and rebind the visible selection.
+/// # Errors
+/// Returns a failed editor notification or workspace update.
+fn remove_result_view(
+    session: &mut Session,
+    window: &ComponentInstance,
+    index: usize,
+    editor: usize,
+) -> UiResult {
     session.delivery.recent_result = session
         .delivery
         .recent_result
@@ -897,8 +967,6 @@ fn delete_result(session: &mut Session, window: &ComponentInstance, index: usize
     session.review = None;
     session.clear_effect();
     session.clear_live_view(window)?;
-    session.refresh_lists(window)?;
-    ui::show(window, &session.projects.batch, &session.projects.desk)?;
     if let Some(selected) = session.selected.take() {
         if let Some(next) = ui::selection_after_delete(selected, index, session.results.len()) {
             session.show_result(window, next)?;
@@ -908,7 +976,6 @@ fn delete_result(session: &mut Session, window: &ComponentInstance, index: usize
             session.show_first_source(window)?;
         }
     }
-    view::text(window, "stack-status", "Result deleted")?;
     forgotten
 }
 
@@ -1033,11 +1100,29 @@ fn linked_file(folder: &Path, path: &Path) -> Result<PathBuf, String> {
 pub(super) fn reset_current(session: &mut Session, window: &ComponentInstance) -> UiResult {
     let id = session.projects.active()?;
     session.projects.batch.close(id)?;
+    session.projects.restore_history.discard(id);
     let _id = session.projects.batch.open(Project::new(
         source_title(&session.sources),
         capture(session, window)?,
     ))?;
+    show_results(session, window)?;
     session.projects.persist(window)
+}
+
+/// Publish the active project's saved rows and matched local results.
+/// # Errors
+/// Returns a failed result list binding.
+pub(super) fn show_results(session: &Session, window: &ComponentInstance) -> UiResult {
+    ui::show_results(
+        window,
+        &session.projects.batch,
+        session
+            .results
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.variant, index)),
+        &session.projects.restore_history,
+    )
 }
 
 /// Publish an ordinary completed stack when no persistent queue owns it.
