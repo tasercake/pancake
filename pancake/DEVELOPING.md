@@ -100,7 +100,9 @@ and check roles, names, and focus through UI Automation and AT-SPI.
 
 The desktop and browser instantiate
 [the same Slint workspace](crates/pancake-workspace/src/workspace.slint)
-with the same fonts, presenter and live-view state. Use
+with the same fonts, presenter and live-view state. The workspace crate compiles
+the layout and authored design values in its Cargo build script. Both frontends
+load the embedded layout using the same pinned Slint format. Use
 [shared option definitions](src/config/options.rs) for processing choices,
 ranges, and defaults. Use [workspace.json](workspace.json) for the palette
 and layout data, and [pancake-ui](crates/pancake-ui/) for interface rules.
