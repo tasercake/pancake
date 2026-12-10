@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use js_sys::Function;
-use pancake::config::{AlignmentCorrection, DevicePreference, JobSettings};
+use pancake::config::{AlignmentCorrection, JobSettings};
 use pancake::job::StackReview;
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
@@ -241,29 +241,16 @@ enum Reply {
 }
 
 impl Jobs {
-    /// Start the original job from the same settings model used on desktop.
+    /// Submit an immutable recipe through the normal browser worker.
     /// # Errors
-    /// Returns a Slint binding or browser operation error.
+    /// Returns a rejected setting, unavailable worker or Slint binding error.
     pub(super) fn start(
         &mut self,
         window: &ComponentInstance,
         host: &Function,
         sources: &[Source],
         check_frames: bool,
-    ) -> UiResult {
-        self.start_with(window, host, sources, check_frames, None)
-    }
-
-    /// Submit an immutable recipe through the normal browser worker.
-    /// # Errors
-    /// Returns a rejected setting, unavailable worker or Slint binding error.
-    pub(super) fn start_with(
-        &mut self,
-        window: &ComponentInstance,
-        host: &Function,
-        sources: &[Source],
-        check_frames: bool,
-        frozen: Option<(JobSettings, Option<&pancake::project::RenderReplay>)>,
+        (mut settings, replay): (JobSettings, Option<&pancake::project::RenderReplay>),
     ) -> UiResult {
         if self.active.is_some()
             || value::<bool>(window, "batch-busy")?
@@ -279,10 +266,6 @@ impl Jobs {
         {
             return Ok(());
         }
-        let (mut settings, replay) = frozen.map_or_else(
-            || view::settings(window, DevicePreference::Gpu).map(|settings| (settings, None)),
-            Ok,
-        )?;
         settings.check_frames = check_frames;
         if check_frames {
             settings.alignment_correction = None;

@@ -264,7 +264,7 @@ test("Start stack and Batch report frame problems during ordinary renders", { ti
             await until(() => control("batch.choose.3")?.checked);
             await activate("batch.stack_mode");
             await activate("project.tab.2");
-            await chooseAlignment("Off");
+            await setAlignment(false);
             await activate("project.tab.1");
             await activate("stack.start");
             await statusIs("Stack failed");
@@ -301,7 +301,7 @@ test("Start stack and Batch report frame problems during ordinary renders", { ti
     await evaluate('control("review.close").focus()');
     await pressKey(page, "Escape", "Escape", 27);
     await evaluate(`until(() => !control("review.close") && document.activeElement?.dataset.slintId === "alignment.review-applied")`);
-    assert.equal(await evaluate('control("advanced").checked'), false);
+    assert.equal(await evaluate('control("advanced").getAttribute("aria-expanded")'), "false");
     await evaluate('activate("stack.method").then(() => activate("method.exposure_fusion")).then(() => activate("stack.start"))');
     await evaluate(`statusIs("Stack complete").then(() => until(() =>
         names('[data-slint-id^="result."][aria-pressed="true"]').some(name => name.includes("Exposure fusion"))))`);
@@ -1054,12 +1054,10 @@ const controls = `
         }
         control(name).click();
     };
-    window.chooseAlignment = async mode => {
-        await activate("alignment");
-        const option = () => document.querySelector('[role="radio"][aria-label=' + JSON.stringify(mode) + ']');
-        await until(option);
-        option().click();
-        await until(() => control("alignment")?.getAttribute("aria-valuetext") === mode);
+    window.setAlignment = async enabled => {
+        await until(() => control("alignment")?.matches(":enabled"));
+        if (control("alignment").checked !== enabled) await activate("alignment");
+        await until(() => control("alignment")?.checked === enabled);
     };
     window.viewerDescription = () => control("viewer")?.getAttribute("aria-description") || "";
     window.viewerFit = () => viewerDescription().includes("Fit to window.");
@@ -2036,29 +2034,24 @@ test("Advanced settings reveals alignment details and the preview returns focus 
     await evaluate(controls);
     await evaluate('loadFixtureFrames()');
     await evaluate('control("alignment").focus()');
-    await pressKey(page, "ArrowDown", "ArrowDown", 40);
-    await evaluate(`
-        (async () => {
-            const off = () => document.querySelector('[role="radio"][aria-label="Off"]');
-            await until(off);
-            off().focus();
-        })()
-    `);
-    await pressKey(page, "Enter", "Enter", 13);
-    await evaluate('until(() => control("alignment")?.getAttribute("aria-valuetext") === "Off")');
+    await pressKey(page, " ", "Space", 32);
+    await evaluate('until(() => control("alignment")?.checked === false && control("autocrop")?.disabled)');
+    await pressKey(page, "Tab", "Tab", 9);
+    assert.equal(await evaluate('document.activeElement.dataset.slintId'), "advanced");
     assert.deepEqual(await evaluate(`
-        ["alignment.open", "alignment.settings", "alignment.preview", "autocrop"].filter(name => control(name))
+        ["alignment.settings", "alignment.preview"].filter(name => control(name))
     `), []);
-    await evaluate('activate("advanced").then(() => until(() => control("alignment.settings")))');
+    await pressKey(page, "Enter", "Enter", 13);
+    await evaluate('until(() => control("advanced")?.getAttribute("aria-expanded") === "true" && control("alignment.settings"))');
     const section = await evaluate(`
         (() => {
             const group = control("alignment.settings");
             return [group.getAttribute("role"), group.getAttribute("aria-label"),
                 group.contains(control("alignment.preview")), group.contains(control("autocrop")),
-                group.contains(control("alignment.reference")), group.contains(control("alignment.region"))];
+                ...["alignment.reference", "alignment.region", "alignment.precision"].map(name => Boolean(control(name)))];
         })()
     `);
-    assert.deepEqual(section, ["group", "Alignment details", true, true, true, true]);
+    assert.deepEqual(section, ["group", "Alignment details", true, false, false, false, false]);
     await evaluate('activate("alignment.preview")');
     await evaluate('until(() => control("review.caption") && viewerHasImage())');
     assert.match(await evaluate('control("review.summary").textContent'), /Alignment preview · Stack alignment Off/);
@@ -2080,7 +2073,7 @@ test("Advanced settings reveals alignment details and the preview returns focus 
     await evaluate('until(() => id("canvas").getBoundingClientRect().width === 1170)');
     await evaluate('control("review.aligned").focus()');
     await pressKey(page, "Escape", "Escape", 27);
-    await evaluate('until(() => !control("review.caption") && control("advanced")?.checked && document.activeElement?.dataset.slintId === "alignment.preview")');
+    await evaluate('until(() => !control("review.caption") && control("advanced")?.getAttribute("aria-expanded") === "true" && document.activeElement?.dataset.slintId === "alignment.preview")');
     assert.deepEqual(failures, []);
 });
 
@@ -2119,37 +2112,39 @@ test("bounded alignment pictures render and late pictures cannot replace the sel
     assert.deepEqual(failures, []);
 });
 
-test("Advanced alignment controls reach the shared stack request", { timeout: 40_000 }, async (t) => {
-    const { evaluate, failures } = await openFixture(t);
+test("Alignment and crop checkboxes reach the shared stack request", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, failures } = await openFixture(t);
     await evaluate('loadFixtureFrames()');
-    assert.equal(await evaluate('control("alignment").getAttribute("aria-valuetext")'), "Auto");
-    await evaluate('activate("alignment")');
-    const modes = await evaluate(`
-        until(() => document.querySelector('[role="radio"][aria-label="Auto"]')).then(() =>
-            Array.from(document.querySelectorAll('[role="radio"]'), option =>
-                [option.getAttribute("aria-label"), option.getAttribute("aria-checked")]))
+    const { nodes } = await page("Accessibility.getFullAXTree");
+    const entry = name => nodes.find(node => node.name?.value === name);
+    const property = (node, name) => node?.properties?.find(state => state.name === name)?.value.value;
+    assert.equal(entry("Align images")?.role.value, "checkbox");
+    assert.equal(property(entry("Align images"), "checked"), "true");
+    assert.equal(entry("Crop to alignment margins")?.role.value, "checkbox");
+    assert.equal(property(entry("Crop to alignment margins"), "checked"), "false");
+    assert.equal(entry("Advanced settings")?.role.value, "button");
+    assert.equal(property(entry("Advanced settings"), "expanded"), false);
+    const order = await evaluate(`
+        ["alignment", "autocrop", "advanced"].map(name => control(name).getBoundingClientRect().top)
     `);
-    assert.deepEqual(modes, [["Off", "false"], ["Auto", "true"]]);
+    assert.ok(order[0] < order[1] && order[1] < order[2]);
     const settings = await evaluate(`
         (async () => {
-            document.querySelector('[role="radio"][aria-label="Auto"]').click();
-            await activate("advanced");
-            await until(() => control("alignment.reference"));
-            const reference = control("alignment.reference");
-            reference.value = "previous";
-            reference.dispatchEvent(new Event("input", { bubbles: true }));
-            await activate("alignment.precision");
             await activate("autocrop");
-            await activate("advanced");
-            await until(() => !control("autocrop"));
+            await until(() => control("autocrop")?.checked);
+            await setAlignment(false);
+            await until(() => control("autocrop")?.disabled);
+            await setAlignment(true);
+            await until(() => !control("autocrop").disabled && control("autocrop").checked);
             await stack();
             return last("stack").settings;
         })()
     `);
     assert.equal(settings.alignment, "auto");
-    assert.equal(settings.alignment_reference, "previous");
+    assert.equal(settings.alignment_reference, "auto");
+    assert.equal(settings.alignment_region, null);
     assert.equal(settings.alignment_resampling, "cubic");
-    assert.equal(settings.max_precision, true);
+    assert.equal("max_precision" in settings, false);
     assert.equal(settings.auto_crop, true);
     assert.deepEqual(failures, []);
 });
@@ -2170,7 +2165,7 @@ test("an alignment shift must be previewed for the same source before applying i
                 }));
             });
             await loadFixtureFrames();
-            await chooseAlignment("Off");
+            await setAlignment(false);
             await activate("advanced");
             await activate("alignment.preview");
             const canvas = [192, 128];
@@ -2489,7 +2484,10 @@ test("a stack recipe restores processing order and keeps frame identities", { ti
     await writeFile(recipe, JSON.stringify({
         version: 1,
         inputs: ["focus-near.png", "focus-far.png"],
-        settings: { alignment: "translation", alignment_reference: "2", kernel_size: 5, max_precision: true },
+        settings: {
+            alignment: "translation", alignment_reference: "2", alignment_region: [20, 25, 90, 80],
+            kernel_size: 5, max_precision: false,
+        },
     }));
     await evaluate('loadFixtureFrames()');
     await evaluate('until(() => frameNamed("focus-near.png"))');
@@ -2501,12 +2499,21 @@ test("a stack recipe restores processing order and keeps frame identities", { ti
     await page("DOM.setFileInputFiles", { nodeId: input.nodeId, files: [recipe] });
     await evaluate('until(() => control("recipe.status")?.textContent === "Stack recipe loaded.")');
     assert.equal(await evaluate('frameNamed("focus-near.png").dataset.slintId'), near);
+    await evaluate(`
+        (async () => {
+            await activate("project.new");
+            await until(() => control("project.tab.2")?.getAttribute("aria-selected") === "true");
+            await activate("project.tab.1");
+            await until(() => control("project.tab.1")?.getAttribute("aria-selected") === "true");
+        })()
+    `);
     await evaluate("stack()");
     assert.deepEqual(await evaluate('last("stack").files.map(file => file.name)'), ["focus-near.png", "focus-far.png"]);
     assert.equal(await evaluate('last("stack").settings.alignment'), "auto");
     assert.equal(await evaluate('last("stack").settings.alignment_reference'), "2");
+    assert.deepEqual(await evaluate('last("stack").settings.alignment_region'), [20, 25, 90, 80]);
     assert.equal(await evaluate('last("stack").settings.alignment_resampling'), "bilinear");
-    assert.equal(await evaluate('last("stack").settings.max_precision'), true);
+    assert.equal(await evaluate('"max_precision" in last("stack").settings'), false);
     assert.equal(await evaluate('last("stack").settings.kernel_size'), 5);
     assert.deepEqual(failures, []);
 });

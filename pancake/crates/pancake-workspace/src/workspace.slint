@@ -18,7 +18,7 @@ component Rule inherits Rectangle {
 }
 
 enum Glyph {
-    none, folder, list, inspect, export, chevron, heart, plus, close,
+    none, folder, list, inspect, export, chevron, chevron-right, heart, plus, close,
     hand, brush, clone, heal, eraser, restore, rectangle, lasso, tone,
 }
 
@@ -45,6 +45,7 @@ component ToolIcon inherits Rectangle {
     if root.glyph == Glyph.inspect: IconLine { stroke: root.ink; commands: Desk.icon-inspect; }
     if root.glyph == Glyph.export: IconLine { stroke: root.ink; commands: Desk.icon-export; }
     if root.glyph == Glyph.chevron: IconLine { stroke: root.ink; commands: Desk.icon-chevron; }
+    if root.glyph == Glyph.chevron-right: IconLine { stroke: root.ink; commands: "M9 6 L15 12 L9 18"; }
     if root.glyph == Glyph.plus: IconLine { stroke: root.ink; commands: "M12 5v14M5 12h14"; }
     if root.glyph == Glyph.close: IconLine { stroke: root.ink; commands: "M6 6l12 12M18 6 6 18"; }
     if root.glyph == Glyph.hand: IconLine {
@@ -103,6 +104,7 @@ component ViewCommand inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> primary;
     in property <bool> flat;
+    in property <bool> left-aligned;
     in property <bool> checkable;
     in property <bool> checked;
     in property <string> accessible-name: root.text;
@@ -140,7 +142,7 @@ component ViewCommand inherits Rectangle {
         padding-left: 8px;
         padding-right: 8px;
         spacing: 6px;
-        alignment: center;
+        alignment: root.left-aligned ? start : center;
         if root.glyph != Glyph.none: ToolIcon {
             glyph: root.glyph;
             ink: root.enabled && root.checked ? Desk.accent : root.ink;
@@ -2957,9 +2959,7 @@ export component Workspace inherits Window {
     in property <image> app-icon;
     in-out property <int> device-index: 0;
     in-out property <int> method-index: SharedUi.default-method;
-    in-out property <int> alignment-index: SharedUi.default-alignment;
-    in-out property <string> alignment-reference;
-    in-out property <string> alignment-region;
+    in-out property <bool> alignment-enabled: SharedUi.default-alignment-enabled;
     in-out property <string> alignment-correction;
     in property <[bool]> included-sources;
     in property <int> included-count: -1;
@@ -3027,7 +3027,6 @@ export component Workspace inherits Window {
     private property <bool> show-review-crop: false;
     private property <bool> review-stale;
     private property <bool> showing-alignment: root.review-open && !root.running && !root.retouch-active;
-    in-out property <bool> alignment-precision: false;
     in-out property <bool> crop-enabled: SharedUi.default-auto-crop;
     in-out property <bool> require-delivery-review: true;
     in-out property <string> kernel-size: SharedUi.default-kernel-size;
@@ -3638,11 +3637,8 @@ export component Workspace inherits Window {
             root.show-review-crop = false;
         }
     }
-    changed alignment-index => { root.invalidate-review(); }
-    changed alignment-reference => { root.invalidate-review(); }
-    changed alignment-region => { root.invalidate-review(); }
+    changed alignment-enabled => { root.invalidate-review(); }
     changed alignment-correction => { root.invalidate-review(); }
-    changed alignment-precision => { root.invalidate-review(); }
     changed method-index => { root.invalidate-review(); }
     changed crop-enabled => { root.invalidate-review(); }
     changed slab-size => { root.invalidate-review(); }
@@ -4871,16 +4867,17 @@ export component Workspace inherits Window {
                                         accessible-label: "Stack method";
                                     }
                                 }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    DeskText { text: "Alignment"; width: 80px; }
-                                    DeskChoice {
-                                        model: SharedUi.alignment-labels;
-                                        current-index <=> root.alignment-index;
-                                        enabled: root.actions.edit;
-                                        accessible-id: "alignment";
-                                        accessible-label: "Alignment";
-                                    }
+                                DeskCheck {
+                                    text: "Align images";
+                                    accessible-id: "alignment";
+                                    checked <=> root.alignment-enabled;
+                                    enabled: root.actions.edit;
+                                }
+                                DeskCheck {
+                                    text: "Crop to alignment margins";
+                                    accessible-id: "autocrop";
+                                    checked <=> root.crop-enabled;
+                                    enabled: root.actions.edit && root.alignment-enabled;
                                 }
                                 if root.projects-enabled && root.project-has-recipe && root.frames.length == 0: ViewCommand {
                                     text: "Relink originals…";
@@ -4888,10 +4885,21 @@ export component Workspace inherits Window {
                                     enabled: root.can-switch-project;
                                     clicked => { root.project-command("relink", 0); }
                                 }
-                                DeskCheck {
+                                ViewCommand {
                                     text: "Advanced settings";
+                                    glyph: root.advanced-visible ? Glyph.chevron : Glyph.chevron-right;
+                                    flat: true;
+                                    left-aligned: true;
+                                    font-weight: 600;
+                                    horizontal-stretch: 1;
                                     accessible-id: "advanced";
-                                    checked <=> root.advanced-visible;
+                                    accessible-expandable: true;
+                                    accessible-expanded: root.advanced-visible;
+                                    accessible-description: root.advanced-visible
+                                        ? "Hide alignment and stack options."
+                                        : "Show alignment and stack options.";
+                                    accessible-action-expand => { root.advanced-visible = true; }
+                                    clicked => { root.advanced-visible = !root.advanced-visible; }
                                 }
                                 if root.advanced-visible: VerticalLayout {
                                     spacing: 6px;
@@ -4916,32 +4924,6 @@ export component Workspace inherits Window {
                                         wrap: word-wrap;
                                         accessible-live-region: polite;
                                     }
-                                    DeskCheck {
-                                        text: "Crop aligned margins";
-                                        accessible-id: "autocrop";
-                                        checked <=> root.crop-enabled;
-                                        enabled: root.actions.edit;
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 6px;
-                                        DeskText { text: "Reference"; width: 80px; }
-                                        DeskInput {
-                                            text <=> root.alignment-reference;
-                                            enabled: root.actions.edit;
-                                            accessible-id: "alignment.reference";
-                                            accessible-label: "Reference frame number, auto, first, middle, or previous";
-                                        }
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 6px;
-                                        DeskText { text: "Region (%)"; width: 80px; }
-                                        DeskInput {
-                                            text <=> root.alignment-region;
-                                            enabled: root.actions.edit;
-                                            accessible-id: "alignment.region";
-                                            accessible-label: "Alignment region: left, top, right, bottom percentages";
-                                        }
-                                    }
                                     if root.alignment-correction != "": HorizontalLayout {
                                         spacing: 6px;
                                         DeskText { text: "Frame shift"; width: 80px; }
@@ -4951,12 +4933,6 @@ export component Workspace inherits Window {
                                             accessible-id: "alignment.correction";
                                             accessible-label: "Frame number and horizontal and vertical shifts in pixels";
                                         }
-                                    }
-                                    if root.alignment-index != 0: DeskCheck {
-                                        text: "Higher alignment precision";
-                                        accessible-id: "alignment.precision";
-                                        checked <=> root.alignment-precision;
-                                        enabled: root.actions.edit;
                                     }
                                 }
                                 if root.advanced-visible && SharedUi.kernel-size-methods[root.method-index]: Parameter {

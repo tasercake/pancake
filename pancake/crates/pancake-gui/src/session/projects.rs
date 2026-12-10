@@ -22,8 +22,8 @@ use pancake_workspace::{
 use slint_interpreter::{ComponentInstance, Value};
 
 use super::{
-    FileRequest, Picker, Retained, Session, Sources, Transition, clear_image, delivery,
-    launch_config, retouch, settings, transition,
+    FileRequest, Picker, Retained, Session, Sources, Transition, clear_image, delivery, device,
+    launch_config, retouch, transition,
 };
 
 mod cache;
@@ -261,17 +261,7 @@ pub(super) fn sync(session: &mut Session, window: &ComponentInstance) -> UiResul
 /// # Errors
 /// Returns an unusable inspector value.
 fn capture(session: &Session, window: &ComponentInstance) -> UiResult<Recipe> {
-    let mut existing = session
-        .projects
-        .batch
-        .active()
-        .and_then(|id| session.projects.batch.tab(id).ok())
-        .map_or_else(JobSettings::default, |tab| tab.document.recipe.settings);
-    existing.device = settings(window)?.device;
-    if existing.device == DevicePreference::Cpu {
-        existing.gpu_id = None;
-    }
-    let settings = ui::capture(window, existing)?;
+    let settings = settings(session, window)?;
     let frames = session
         .sources
         .paths()
@@ -283,12 +273,29 @@ fn capture(session: &Session, window: &ComponentInstance) -> UiResult<Recipe> {
     Ok(Recipe { settings, frames })
 }
 
+/// Apply the inspector to the active recipe's settings for a stack, preview, or proof.
+/// # Errors
+/// Returns an unusable inspector value.
+pub(super) fn settings(session: &Session, window: &ComponentInstance) -> UiResult<JobSettings> {
+    let mut existing = session
+        .projects
+        .batch
+        .active()
+        .and_then(|id| session.projects.batch.tab(id).ok())
+        .map_or_else(JobSettings::default, |tab| tab.document.recipe.settings);
+    existing.device = device(window)?;
+    if existing.device == DevicePreference::Cpu {
+        existing.gpu_id = None;
+    }
+    view::settings(window, existing)
+}
+
 /// Open a parent folder as one tab per contained bracket.
 /// # Errors
 /// Returns a traversal, capacity, or workspace error.
 pub(super) fn import(session: &mut Session, window: &ComponentInstance, folder: &Path) -> UiResult {
     let mut report = discover_bracket_report(folder)?;
-    let device = settings(window)?.device;
+    let device = device(window)?;
     for project in &mut report.projects {
         project.recipe.settings.device = device;
     }

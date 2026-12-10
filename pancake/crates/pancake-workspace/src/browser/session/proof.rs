@@ -9,7 +9,7 @@ use slint_interpreter::{ComponentInstance, Value};
 use crate::presentation::{self as view, Geometry, UiResult};
 use crate::proof::{self, Action};
 
-use super::{Session, send};
+use super::{Session, projects, send};
 
 /// Convert a shared proof command into a browser worker request.
 /// # Errors
@@ -36,7 +36,7 @@ fn execute(session: &Session, window: &ComponentInstance, action: UiResult<Actio
             send(&session.host, &json!({ "type": "proof-cancel", "id": id }))
         }
         Action::Render(region) => {
-            let settings = view::settings(window, DevicePreference::Gpu)?;
+            let settings = projects::settings(session, window, DevicePreference::Gpu)?;
             let files: Vec<_> = session
                 .sources
                 .iter()

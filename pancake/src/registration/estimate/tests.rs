@@ -31,7 +31,7 @@ impl Thumbnail {
 /// Returns a missing refinement or a displacement error.
 #[test]
 fn coarse_recovery_returns_to_the_finest_supported_sampling_grid() -> Result<(), String> {
-    use super::{FitOptions, recover_coarse};
+    use super::recover_coarse;
 
     let device = cubecl::Device::cpu().map_err(|error| error.to_string())?;
     let extent = Extent::new(123, 105)?;
@@ -57,10 +57,7 @@ fn coarse_recovery_returns_to_the_finest_supported_sampling_grid() -> Result<(),
         &device,
         &texture(0.0, 0.0),
         &texture(4.25, -2.75),
-        FitOptions {
-            model: Model::Translation,
-            max_precision: true,
-        },
+        Model::Translation,
     ))?
     .ok_or("No bidirectionally supported translation.")?;
     let [[_, _, x], [_, _, y]] = fit.estimate.transform.matrix();

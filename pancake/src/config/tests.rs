@@ -68,12 +68,13 @@ fn automatic_alignment_is_the_default() -> Result<(), String> {
     Ok(())
 }
 
-/// A portable recipe can still read a retired alignment setting and save it as Auto.
+/// A portable recipe can read retired alignment settings and save the current form.
 ///
 /// # Errors
 /// Returns a rejected recipe or an unexpected mode or anchor.
 #[test]
 fn portable_recipes_migrate_retired_alignment() -> Result<(), String> {
+    let region = [20_u8, 20, 80, 80];
     for (stored, current) in [
         ("translation", "auto"),
         ("euclidean", "auto"),
@@ -84,32 +85,38 @@ fn portable_recipes_migrate_retired_alignment() -> Result<(), String> {
         ("auto", "auto"),
         ("off", "off"),
     ] {
-        let bytes = serde_json::to_vec(&serde_json::json!({
-            "version": 1_u8,
-            "inputs": ["near.tif", "far.tif"],
-            "settings": {
-                "alignment": stored,
-                "alignment_reference": "previous",
-                "max_scale_step": 0.05_f64
+        for precision in [false, true] {
+            let bytes = serde_json::to_vec(&serde_json::json!({
+                "version": 1_u8,
+                "inputs": ["near.tif", "far.tif"],
+                "settings": {
+                    "alignment": stored,
+                    "alignment_reference": "previous",
+                    "alignment_region": region,
+                    "max_scale_step": 0.05_f64,
+                    "max_precision": precision
+                }
+            }))
+            .map_err(|error| error.to_string())?;
+            let recipe = super::recipe::StackRecipe::read(&bytes)?;
+            let saved: serde_json::Value =
+                serde_json::from_slice(&recipe.bytes()?).map_err(|error| error.to_string())?;
+            let settings = saved
+                .get("settings")
+                .ok_or("Missing settings in the saved recipe.")?;
+            if settings
+                .get("alignment")
+                .and_then(serde_json::Value::as_str)
+                != Some(current)
+                || recipe.settings.alignment_reference != AlignmentReference::Previous
+                || recipe.settings.alignment_region != Some(region)
+                || settings.get("max_scale_step").is_some()
+                || settings.get("max_precision").is_some()
+            {
+                return Err(format!(
+                    "unexpected settings after migrating {stored}: {saved}"
+                ));
             }
-        }))
-        .map_err(|error| error.to_string())?;
-        let recipe = super::recipe::StackRecipe::read(&bytes)?;
-        let saved: serde_json::Value =
-            serde_json::from_slice(&recipe.bytes()?).map_err(|error| error.to_string())?;
-        let settings = saved
-            .get("settings")
-            .ok_or("Missing settings in the saved recipe.")?;
-        if settings
-            .get("alignment")
-            .and_then(serde_json::Value::as_str)
-            != Some(current)
-            || recipe.settings.alignment_reference != AlignmentReference::Previous
-            || settings.get("max_scale_step").is_some()
-        {
-            return Err(format!(
-                "unexpected settings after migrating {stored}: {saved}"
-            ));
         }
     }
     Ok(())

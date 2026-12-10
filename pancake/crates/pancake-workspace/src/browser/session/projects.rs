@@ -389,7 +389,7 @@ pub(super) fn sync(session: &mut Session, window: &ComponentInstance) -> UiResul
             let _unique = known.insert(source.link().to_path_buf());
         }
     }
-    let settings = ui::capture(window, doc.recipe.settings)?;
+    let settings = view::settings(window, doc.recipe.settings)?;
     doc.recipe = Recipe {
         frames: session
             .sources
@@ -430,6 +430,26 @@ pub(super) fn sync(session: &mut Session, window: &ComponentInstance) -> UiResul
         }
     }
     persist(session, window)
+}
+
+/// Apply the inspector to the current recipe for a preview, proof, or portable save.
+/// # Errors
+/// Returns a missing project or invalid inspector setting.
+pub(super) fn settings(
+    session: &Session,
+    window: &ComponentInstance,
+    device: DevicePreference,
+) -> UiResult<JobSettings> {
+    let projects = &session.projects;
+    let active = projects.profile.batch.tab(projects.active()?)?;
+    view::settings(
+        window,
+        JobSettings {
+            device,
+            gpu_id: None,
+            ..active.document.recipe.settings
+        },
+    )
 }
 
 /// Record an explicit removal, including when the user removed the last original.
@@ -898,12 +918,12 @@ fn launch_verified(
     let sources = source_files(session, id, &recipe)?;
     recipe.settings.device = DevicePreference::Gpu;
     recipe.settings.gpu_id = None;
-    session.jobs.start_with(
+    session.jobs.start(
         window,
         &session.host,
         &sources,
         false,
-        Some((recipe.settings, replay)),
+        (recipe.settings, replay),
     )?;
     let worker = session
         .jobs

@@ -143,7 +143,6 @@ impl Alignment {
             trusted: None,
             fixed: None,
             nearby: None,
-            max_precision: settings.max_precision,
             scale_factor: settings.scale_factor,
             region: settings.alignment_region,
             sampling: settings.alignment_resampling,

@@ -16,7 +16,7 @@ use pancake_workspace::proof::{self, Action};
 use slint::ComponentHandle as _;
 use slint_interpreter::{ComponentInstance, Value};
 
-use super::{Session, settings};
+use super::{Session, projects};
 
 /// One immutable proof operation independent of the current viewer result.
 #[derive(Debug)]
@@ -141,7 +141,7 @@ fn execute(
                 .filter(|(_, included)| *included)
                 .map(|(path, _)| path.clone())
                 .collect::<Vec<_>>();
-            let config = JobConfig::ordered(&paths, None, settings(window)?)?;
+            let config = JobConfig::ordered(&paths, None, projects::settings(session, window)?)?;
             let options = session.proof.options.clone();
             let id = proof::begin(window, "Preparing regional proof…")?;
             let owner = window.as_weak();

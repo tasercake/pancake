@@ -100,10 +100,10 @@ The CLI writes each completed diagnostic path to standard error so progress outp
 - Parfait is the default for focus stacks. Nearby detail stabilizes the blend, and resolved outlines help suppress defocused copies in the surrounding background. Parfait checks color ramps at two distances to distinguish diffuse edges from fine detail. It uses nearby texture to preserve tone in small, smooth areas such as pores. It smooths source weights through gradual ramps to reduce striping near defocused edges. Use `--kernel-size` to adjust its focus neighborhood.
 - Use `--method exposure_fusion` for an exposure bracket shot at the same focus distance. Use `--pyramid-levels` to set the number of pyramid levels.
 - Alignment defaults to `auto`. Pancake selects a geometric model based on
-  shared detail between frames. Use `--alignment-mode off` for frames that
-  already share a pixel grid. Add `--auto-crop` to crop to the usable area.
-  In the app, **Crop aligned margins** is under **Alignment details**
-  in **Advanced settings**. [Desktop alignment settings](desktop.md#browse-sources-and-adjust-the-workspace)
+  shared detail and always refines it at high precision. Use
+  `--alignment-mode off` for frames that already share a pixel grid. Add
+  `--auto-crop` to crop to the usable area. In the app, **Crop to alignment
+  margins** is directly below **Align images**. [Desktop alignment settings](desktop.md#browse-sources-and-adjust-the-workspace)
 - The default reference, `--alignment-ref auto`, selects a fixed anchor using
   shared detail and verifies fits against nearby sources. When two
   independently measured nearby links agree, Auto can resolve a conflict

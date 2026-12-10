@@ -27,6 +27,8 @@ const THUMBNAIL_PIXEL_LIMIT: u32 = 768 * 768;
 const MIN_SIDE: u16 = 12;
 /// Sampled pixel spacing during wide integer translation search.
 const SEARCH_STRIDE: u16 = 4;
+/// Use every pixel in the scoring area for subpixel refinement and validation.
+const REFINEMENT_STRIDE: u16 = 1;
 /// Conservative minimum aligned correlation for structure to agree.
 const MIN_CORRELATION: f32 = 0.75;
 /// Limit the advantage required over an unaligned repeat on rough textures.
@@ -380,15 +382,8 @@ pub fn estimate_pair(
     reference: &Thumbnail,
     source: &Thumbnail,
     model: Model,
-    max_precision: bool,
 ) -> Result<Estimate, String> {
-    cubecl::future::block_on(estimate_pair_async(
-        device,
-        reference,
-        source,
-        model,
-        max_precision,
-    ))
+    cubecl::future::block_on(estimate_pair_async(device, reference, source, model))
 }
 
 /// Estimate the original-canvas transform using asynchronous candidate reductions.
@@ -400,9 +395,8 @@ pub async fn estimate_pair_async(
     reference: &Thumbnail,
     source: &Thumbnail,
     model: Model,
-    max_precision: bool,
 ) -> Result<Estimate, String> {
-    fit_pair(device, reference, source, model, max_precision)
+    fit_pair(device, reference, source, model)
         .await
         .map(|fit| fit.estimate)
 }
@@ -416,18 +410,13 @@ pub async fn fit_pair(
     reference: &Thumbnail,
     source: &Thumbnail,
     model: Model,
-    max_precision: bool,
 ) -> Result<PairFit, String> {
     if reference.extent != source.extent || reference.canvas != source.canvas {
         return Err("registration thumbnails must share the same canvas".to_owned());
     }
-    let options = FitOptions {
-        model,
-        max_precision,
-    };
-    let initial = fit_level(device, reference, source, options, None).await?;
+    let initial = fit_level(device, reference, source, model, None).await?;
     let (mut fit, extent) = if initial.issue == Some(AlignmentIssue::WeakMatch)
-        && let Some(recovered) = recover_coarse(device, reference, source, options).await?
+        && let Some(recovered) = recover_coarse(device, reference, source, model).await?
     {
         recovered
     } else {
@@ -442,15 +431,6 @@ pub async fn fit_pair(
     Ok(fit)
 }
 
-/// Geometric and sampling constraints shared by the levels of a fit.
-#[derive(Clone, Copy)]
-struct FitOptions {
-    /// Geometric model allowed at every resolution.
-    model: Model,
-    /// Evaluate subpixel probes on a denser grid.
-    max_precision: bool,
-}
-
 /// Search and validate a pair in the coordinates of a single proxy level.
 /// # Errors
 /// Returns invalid geometry or a device scoring failure.
@@ -458,10 +438,7 @@ async fn fit_level(
     device: &cubecl::Device,
     reference: &Thumbnail,
     source: &Thumbnail,
-    FitOptions {
-        model,
-        max_precision,
-    }: FitOptions,
+    model: Model,
     initial: Option<Affine>,
 ) -> Result<PairFit, String> {
     let extent = reference.extent;
@@ -472,14 +449,12 @@ async fn fit_level(
         return Ok(PairFit::rejected(AlignmentIssue::LowDetail));
     }
     let pair = Pair::new(device, &reference.pixels, &source.pixels, extent);
-    let stride = if max_precision { 1 } else { 2 };
     let coordinates = Coordinates::new(extent);
     let interior = has_interior_detail(reference) && has_interior_detail(source);
     let mut search = Refiner {
         pair: &pair,
         coordinates,
         model,
-        stride,
         area: if interior {
             ScoreArea::Interior
         } else {
@@ -488,7 +463,7 @@ async fn fit_level(
     };
     let identical = reference.pixels == source.pixels;
     let prior = initial.map(|map| coordinates.parameters(model, map));
-    let mut fit = search.fit(max_precision, identical, prior).await?;
+    let mut fit = search.fit(identical, prior).await?;
     if interior
         && matches!(
             fit.issue,
@@ -496,7 +471,7 @@ async fn fit_level(
         )
     {
         search.area = ScoreArea::Whole;
-        fit = search.fit(max_precision, identical, prior).await?;
+        fit = search.fit(identical, prior).await?;
     }
     Ok(fit)
 }
@@ -508,12 +483,8 @@ async fn recover_coarse(
     device: &cubecl::Device,
     reference: &Thumbnail,
     source: &Thumbnail,
-    options: FitOptions,
+    model: Model,
 ) -> Result<Option<(PairFit, Extent)>, String> {
-    let options = FitOptions {
-        max_precision: true,
-        ..options
-    };
     let mut reduced: Vec<(Thumbnail, Thumbnail)> = Vec::new();
     for _ in 0..MAX_COARSE_LEVELS {
         let (fixed, moving) = reduced.last().map_or((reference, source), |(a, b)| (a, b));
@@ -527,9 +498,9 @@ async fn recover_coarse(
         let extent = Extent::new(usize::from(w), usize::from(h))?;
         let a = fixed.reduce(device, extent).await?;
         let b = moving.reduce(device, extent).await?;
-        let fit = fit_level(device, &a, &b, options, None).await?;
+        let fit = fit_level(device, &a, &b, model, None).await?;
         if fit.estimate.confidence > 0.0 {
-            let reverse = fit_level(device, &b, &a, options, None).await?;
+            let reverse = fit_level(device, &b, &a, model, None).await?;
             if reverse.estimate.confidence > 0.0
                 && consistent_at_corners(
                     fit.estimate.transform,
@@ -542,7 +513,7 @@ async fn recover_coarse(
                     .rev()
                     .map(|(a, b)| (a, b))
                     .chain(std::iter::once((reference, source)));
-                return refine_recovered(device, fit, extent, levels, options)
+                return refine_recovered(device, fit, extent, levels, model)
                     .await
                     .map(Some);
             }
@@ -560,11 +531,11 @@ async fn refine_recovered<'a>(
     mut accepted: PairFit,
     mut extent: Extent,
     levels: impl Iterator<Item = (&'a Thumbnail, &'a Thumbnail)>,
-    options: FitOptions,
+    model: Model,
 ) -> Result<(PairFit, Extent), String> {
     for (fixed, moving) in levels {
         let guess = change_extent(accepted.estimate.transform, extent, fixed.extent)?;
-        let forward = fit_level(device, fixed, moving, options, Some(guess)).await?;
+        let forward = fit_level(device, fixed, moving, model, Some(guess)).await?;
         let reverse_guess = guess.inverse()?;
         if forward.estimate.confidence <= 0.0
             || !within_lattice(
@@ -575,7 +546,7 @@ async fn refine_recovered<'a>(
         {
             continue;
         }
-        let reverse = fit_level(device, moving, fixed, options, Some(reverse_guess)).await?;
+        let reverse = fit_level(device, moving, fixed, model, Some(reverse_guess)).await?;
         if reverse.estimate.confidence > 0.0
             && consistent_at_corners(
                 forward.estimate.transform,
@@ -759,7 +730,6 @@ pub(crate) async fn fit_region(
     reference: &Thumbnail,
     source: &Thumbnail,
     model: Model,
-    max_precision: bool,
     region: [u8; 4],
 ) -> Result<PairFit, String> {
     let [left, top, right, bottom] = region;
@@ -789,14 +759,7 @@ pub(crate) async fn fit_region(
             support: None,
         })
     };
-    let mut fit = fit_pair(
-        device,
-        &crop(reference)?,
-        &crop(source)?,
-        model,
-        max_precision,
-    )
-    .await?;
+    let mut fit = fit_pair(device, &crop(reference)?, &crop(source)?, model).await?;
     if fit.estimate.transform != Affine::IDENTITY {
         let x = f32::from(u16::try_from(x).map_err(|error| error.to_string())?);
         let y = f32::from(u16::try_from(y).map_err(|error| error.to_string())?);
@@ -940,8 +903,6 @@ struct Refiner<'a> {
     coordinates: Coordinates,
     /// Active model coefficients.
     model: Model,
-    /// Pixel sampling rate used for subpixel refinement.
-    stride: u16,
     /// Sampling region to optimize before validating over the whole frame.
     area: ScoreArea,
 }
@@ -950,15 +911,10 @@ impl Refiner<'_> {
     /// Estimate and validate a map in proxy coordinates.
     /// # Errors
     /// Returns a geometry or device scoring failure.
-    async fn fit(
-        &self,
-        max_precision: bool,
-        identical: bool,
-        prior: Option<Parameters>,
-    ) -> Result<PairFit, String> {
+    async fn fit(&self, identical: bool, prior: Option<Parameters>) -> Result<PairFit, String> {
         let baseline = one(&self
             .pair
-            .correlation(&[Affine::IDENTITY], self.stride, self.area)
+            .correlation(&[Affine::IDENTITY], REFINEMENT_STRIDE, self.area)
             .await?)?;
         if baseline >= 0.9998 && identical {
             return Ok(PairFit::UNCHANGED);
@@ -968,9 +924,12 @@ impl Refiner<'_> {
             return Ok(PairFit::rejected(AlignmentIssue::Ambiguous));
         }
         let starting = self.model_seed(prior.unwrap_or(translation)).await?;
-        let parameters = self.run(starting, baseline, max_precision).await?;
+        let parameters = self.run(starting, baseline).await?;
         let chosen = self.coordinates.convert(self.model, parameters)?;
-        let [original, score] = self.pair.compare_on_support(chosen, self.stride).await?;
+        let [original, score] = self
+            .pair
+            .compare_on_support(chosen, REFINEMENT_STRIDE)
+            .await?;
         let improvement = score - original;
         let removed = improvement / (1.0 - original).max(MIN_MEASURABLE_GAIN);
         if score < MIN_CORRELATION
@@ -981,7 +940,7 @@ impl Refiner<'_> {
                 && (chosen == Affine::IDENTITY
                     || one(&self
                         .pair
-                        .correlation(&[Affine::IDENTITY], self.stride, ScoreArea::Whole)
+                        .correlation(&[Affine::IDENTITY], REFINEMENT_STRIDE, ScoreArea::Whole)
                         .await?)?
                         >= 0.9998);
             return Ok(if stationary {
@@ -994,10 +953,10 @@ impl Refiner<'_> {
             return Ok(PairFit::rejected(AlignmentIssue::MotionLimit));
         }
         let Parameters([dx, dy, ..]) = parameters;
-        if dx.abs().max(dy.abs()) >= f32::from(self.stride) {
+        if dx.abs().max(dy.abs()) >= f32::from(REFINEMENT_STRIDE) {
             let repeated = one(&self
                 .pair
-                .reference_correlation(&[chosen], self.stride)
+                .reference_correlation(&[chosen], REFINEMENT_STRIDE)
                 .await?)?;
             let advantage = ((1.0 - repeated) * MIN_ERROR_REDUCTION)
                 .clamp(MIN_MEASURABLE_GAIN, MAX_REPEAT_ADVANTAGE);
@@ -1050,7 +1009,9 @@ impl Refiner<'_> {
             .iter()
             .map(|&p| self.coordinates.convert(self.model, p))
             .collect::<Result<Vec<_>, _>>()?;
-        self.pair.correlation(&maps, self.stride, self.area).await
+        self.pair
+            .correlation(&maps, REFINEMENT_STRIDE, self.area)
+            .await
     }
 
     /// Refine translation and model coefficients at progressively finer steps.
@@ -1058,21 +1019,14 @@ impl Refiner<'_> {
     /// # Errors
     ///
     /// Returns a geometry or device scoring error.
-    async fn run(
-        &self,
-        seed: Parameters,
-        baseline: f32,
-        max_precision: bool,
-    ) -> Result<Parameters, String> {
+    async fn run(&self, seed: Parameters, baseline: f32) -> Result<Parameters, String> {
         let mut score = one(&self.scores(&[seed]).await?)?;
         let mut parameters = seed;
         if score < baseline {
             parameters = Parameters::default();
             score = baseline;
         }
-        let levels = [4.0, 2.0, 1.0, 0.5, 0.25, 0.125];
-        let level_count = if max_precision { 6_usize } else { 5_usize };
-        for step in levels.into_iter().take(level_count) {
+        for step in [4.0, 2.0, 1.0, 0.5, 0.25, 0.125] {
             for _ in 0..7_usize {
                 let Some((next, next_score)) = self.improve(parameters, score, step).await? else {
                     break;
