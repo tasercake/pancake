@@ -2055,7 +2055,7 @@ test("Slint announces acknowledged pause and resume, holds live frames, and rest
 });
 
 test("Alignment warnings stay on their result and allow export", { timeout: 40_000 }, async (t) => {
-    const { evaluate, page, failures } = await openFixture(t);
+    const { evaluate, page, failures } = await openFixture(t, "window.showSaveFilePicker = undefined;");
     const { result, warning } = await evaluate(`
         (async () => {
             await loadFixtureFrames();
