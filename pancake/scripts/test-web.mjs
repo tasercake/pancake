@@ -284,12 +284,12 @@ test("Start stack and Batch report frame problems during ordinary renders", { ti
     assert.match(queue[0], /02-broken\.png/);
     assert.match(queue[1], /1 frame needs review/);
     assert.deepEqual(queue[2], [[false, "auto"], [false, "auto"], [false, "off"], [false, "auto"]]);
-    await evaluate('activate("batch.review.2").then(() => until(() => control("alignment.warning")))');
-    await evaluate('activate("alignment.warning").then(() => until(() => control("alignment.frame.1")))');
-    assert.match(await evaluate('control("alignment.frame.1").getAttribute("aria-label")'), /different dimensions/i);
+    await evaluate('activate("batch.review.2").then(() => until(() => control("alignment.warning")?.textContent === "1 frame needs review"))');
+    await evaluate('activate("batch.stack_mode").then(() => until(() => control("alignment.review-applied")))');
+    await evaluate('control("alignment.review-applied").focus()');
+    await pressKey(page, "Enter", "Enter", 13);
     const comparison = await evaluate(`
         (async () => {
-            await activate("alignment.compare.1");
             await until(() => control("review.frame") && viewerHasImage())
                 .catch(error => { throw new Error("The Batch alignment comparison did not load: " +
                     JSON.stringify([viewerDescription(), names('[data-slint-id^="review."]'),
@@ -300,11 +300,7 @@ test("Start stack and Batch report frame problems during ordinary renders", { ti
     assert.deepEqual(comparison, ["02-smaller.png", true]);
     await evaluate('control("review.close").focus()');
     await pressKey(page, "Escape", "Escape", 27);
-    await evaluate(`until(() => control("batch.review.2") && document.activeElement?.dataset.slintId === "alignment.warning")
-        .catch(error => { throw new Error("The comparison did not restore Batch and the warning focus: " +
-            JSON.stringify([Boolean(control("batch.review.2")), Boolean(control("alignment.warning")),
-                document.activeElement?.dataset.slintId, Boolean(control("review.close"))]), { cause: error }); })`);
-    await evaluate('activate("batch.stack_mode").then(() => until(() => control("advanced")))');
+    await evaluate(`until(() => !control("review.close") && document.activeElement?.dataset.slintId === "alignment.review-applied")`);
     assert.equal(await evaluate('control("advanced").getAttribute("aria-expanded")'), "false");
     await evaluate('activate("stack.method").then(() => activate("method.exposure_fusion")).then(() => activate("stack.start"))');
     await evaluate(`statusIs("Stack complete").then(() => until(() =>
@@ -1962,7 +1958,7 @@ test("Slint announces acknowledged pause and resume, holds live frames, and rest
     assert.deepEqual(failures, []);
 });
 
-test("Completed stacks keep actionable alignment warnings with the affected result", { timeout: 40_000 }, async (t) => {
+test("Completed stacks show alignment warnings as status text for the affected result", { timeout: 40_000 }, async (t) => {
     const { evaluate, page, failures } = await openFixture(t);
     const warning = await evaluate(`
         (async () => {
@@ -1979,65 +1975,18 @@ test("Completed stacks keep actionable alignment warnings with the affected resu
                         reference: 0, issue: "low-detail", covered_pixels: 18432 },
                 ] } });
             await statusIs("Stack complete");
-            await until(() => control("alignment.warning")?.getAttribute("aria-label")?.includes("1 frame unaligned"));
-            return {
-                warnings: names('[data-slint-id^="alignment."]'),
-                expanded: Boolean(control("alignment.details")),
-                caption: control("viewer.live-caption")?.textContent,
-            };
+            await until(() => control("alignment.warning"));
+            const status = control("alignment.warning");
+            return [status.tagName, status.textContent, status.tabIndex];
         })()
     `);
-    assert.equal(warning.expanded, false);
-    assert.ok(warning.warnings.some(name => name.includes("1 frame unaligned")), JSON.stringify(warning));
-    const started = performance.now();
-    await evaluate('control("alignment.warning").focus()');
-    await pressKey(page, "Enter", "Enter", 13);
-    await evaluate('until(() => control("alignment.frame.1"))');
-    const expanded = await evaluate(`
-        [Boolean(control("alignment.details")), names('[data-slint-id^="alignment.frame."]')]
-    `);
-    assert.ok(expanded[0], JSON.stringify(expanded));
-    assert.ok(expanded[1].some(name => name.includes("Used at its original position")), JSON.stringify(expanded));
-    assert.ok(expanded[1].some(name => name.includes("Covers 75.0% of the full canvas")), JSON.stringify(expanded));
-    const expectedName = await evaluate('last("stack").files[1].name');
-    assert.ok(expanded[1].some(name => name.includes(expectedName) && name.includes("Too little visible detail")));
-    await evaluate(`
-        activate("alignment.source.1").then(() => until(() => !control("alignment.details")
-            && (control("viewer.live-caption")?.textContent === "Source · " + last("stack").files[1].name
-                || requests.some(request => request.type === "preview" && request.target === "source"
-                    && request.file.name === last("stack").files[1].name))))
-    `);
-    const opened = await evaluate(`
-        [control("viewer.live-caption")?.textContent, requests.filter(request => request.type === "preview")
-            .map(request => [request.target, request.file.name])]
-    `);
-    assert.ok(opened[0] === `Source · ${expectedName}`
-        || opened[1].some(([target, name]) => target === "source" && name === expectedName), JSON.stringify(opened));
-    t.diagnostic(`Browser keyboard warning recovery took ${(performance.now() - started).toFixed(0)} ms.`);
-    assert.ok(performance.now() - started <= 20_000);
-    await evaluate('activate("result.0").then(() => until(() => control("alignment.warning")))');
-    await evaluate(`
-        (async () => {
-            const original = last("stack");
-            await activate("advanced");
-            await activate("autocrop");
-            await activate("alignment.warning");
-            await activate("alignment.retry");
-            await until(() => last("stack").id !== original.id).catch(error => {
-                throw new Error("Retry did not submit a new generation. " + error.message + " "
-                    + JSON.stringify(requests.slice(-6).map(({ type, id }) => [type, id])));
-            });
-            const retry = last("stack");
-            if (JSON.stringify(retry.sourceIds) !== JSON.stringify(original.sourceIds)
-                || JSON.stringify(retry.settings) !== JSON.stringify(original.settings)) {
-                throw new Error("Retry did not use the original bracket and settings.");
-            }
-            await complete(retry.id);
-        })()
-    `);
+    assert.deepEqual(warning, ["SPAN", "1 frame unaligned", -1]);
+    const tree = await page("Accessibility.getFullAXTree");
+    assert.ok(tree.nodes.some(node => node.role?.value === "StaticText" && node.name?.value === "1 frame unaligned"));
+    assert.ok(!tree.nodes.some(node => node.role?.value === "button" && node.name?.value?.includes("Show alignment details")));
+    await evaluate("stack().then(id => complete(id))");
     await evaluate('until(() => !control("alignment.warning"))');
-    await evaluate('activate("advanced")');
-    await evaluate('activate("result.0").then(() => until(() => control("alignment.warning")))');
+    await evaluate('activate("result.0").then(() => until(() => control("alignment.warning")?.textContent === "1 frame unaligned"))');
     assert.deepEqual(failures, []);
 });
 
