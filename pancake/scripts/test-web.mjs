@@ -350,7 +350,7 @@ test("Start stack and Batch report frame problems during ordinary renders", { ti
     assert.deepEqual(failures, []);
 });
 
-test("Batch exports completed jobs in one folder while keeping an existing file", { timeout: 55_000 }, async (t) => {
+test("Batch exports completed jobs in one folder while keeping an existing file", { timeout: 90_000 }, async (t) => {
     const picker = `
         window.batchFolderPicks = 0;
         window.batchWrites = [];
@@ -395,7 +395,8 @@ test("Batch exports completed jobs in one folder while keeping an existing file"
             await activateFile("project.import");
             await until(() => control("batch.choose.2")?.checked);
             await activate("batch.start");
-            await until(() => control("batch.review.2"));
+            // The first background render also compiles the cold software WebGPU pipelines.
+            await until(() => control("batch.review.2"), 60_000);
             const selectedTab = () => document.querySelector('[data-slint-id^="project.tab."][aria-selected="true"]')?.dataset.slintId;
             await until(selectedTab);
             const tab = selectedTab();
@@ -622,7 +623,7 @@ async function openBrowser(t, setupScript, extraFlags = [], startPath = "/", opt
     assert.ok(entry, "The browser distribution needs a runtime entry point.");
     const helpers = `
         window.runtimeAsset = name => new URL(name, new URL(${JSON.stringify(entry)}, location.origin));
-        window.until = (predicate) => new Promise((resolve, reject) => {
+        window.until = (predicate, timeout = 27_000) => new Promise((resolve, reject) => {
             const observer = new MutationObserver(check);
             observer.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
             const deadline = setTimeout(() => {
@@ -632,7 +633,7 @@ async function openBrowser(t, setupScript, extraFlags = [], startPath = "/", opt
                 )]
                     .map(node => node.textContent).filter(Boolean).join(". ");
                 reject(new Error(details || document.getElementById("status").textContent));
-            }, 27000);
+            }, timeout);
             function check() {
                 if (!predicate()) return;
                 observer.disconnect();
@@ -1793,18 +1794,20 @@ test("folder import skips a confirmed renamed output after a browser restart", {
     await loaded;
     await evaluate(controls + fixtures);
     await evaluate('activate("project.new")');
-    for (const selection of [folder, copy]) {
+    const dropPath = async (selection) => {
         for (const type of ["dragEnter", "dragOver", "drop"]) {
             await page("Input.dispatchDragEvent", { x: 280, y: 140, type, data: { items: [], files: [selection], dragOperationsMask: 1 } });
         }
-        if (selection === folder) {
-            await evaluate('until(() => control("import.status")?.textContent.includes("Skipped one previous export"))');
-            assert.deepEqual(await evaluate('names(\'[data-slint-id^="frame."]\')'), ["original1.png", "original2.png"]);
-        } else {
-            await evaluate('until(() => control("frames.count")?.textContent === "3 frames")');
-            assert.deepEqual(await evaluate('names(\'[data-slint-id^="frame."]\')'), ["original1.png", "original2.png", "renamed edit.tif"]);
-        }
-    }
+    };
+    const frameNames = () => evaluate('names(\'[data-slint-id^="frame."]\')');
+    await dropPath(folder);
+    await evaluate('until(() => control("import.status")?.textContent.includes("Skipped one previous export"))');
+    // Directory enumeration can return the two originals in either order.
+    const originals = await frameNames();
+    assert.deepEqual(originals.toSorted(), ["original1.png", "original2.png"]);
+    await dropPath(copy);
+    await evaluate('until(() => control("frames.count")?.textContent === "3 frames")');
+    assert.deepEqual(await frameNames(), [...originals, "renamed edit.tif"]);
     assert.deepEqual(failures, []);
 });
 
