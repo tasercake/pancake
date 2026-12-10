@@ -1,0 +1,252 @@
+{
+  "version": 1,
+  "assets": {
+    "conch": {
+      "source_file": "lambis_shell/lambis_shell_4k.gltf",
+      "extent_m": 0.1,
+      "settings": [
+        "--count",
+        "640000"
+      ],
+      "mode": "affine",
+      "page": "https://polyhaven.com/a/lambis_shell",
+      "credit": "Kuutti Siitonen",
+      "license": "CC0-1.0",
+      "declared_role": "An empty 100 mm spider conch on a mineral or tabletop support; orbital views can inspect the aperture.",
+      "files": [
+        {
+          "path": "lambis_shell/lambis_shell_4k.gltf",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/lambis_shell/lambis_shell_4k.gltf",
+          "size": 2772,
+          "sha256": "59152a962fbe92711307819003249462af91f891f139e8c10d92f0951f77ee1f"
+        },
+        {
+          "path": "lambis_shell/lambis_shell.bin",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/lambis_shell/lambis_shell.bin",
+          "size": 310540,
+          "sha256": "3129e3a175dbeba8375b21b8f5dec3b559a173f116dc4c402d79afd8751df7aa"
+        },
+        {
+          "path": "lambis_shell/textures/lambis_shell_nor_gl_4k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/lambis_shell/lambis_shell_nor_gl_4k.jpg",
+          "size": 4947734,
+          "sha256": "74b54df39750b0eea505207a3fed41d1b8af87b32bc0dbe6de3e21964c5ae156"
+        },
+        {
+          "path": "lambis_shell/textures/lambis_shell_diff_4k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/lambis_shell/lambis_shell_diff_4k.jpg",
+          "size": 8912579,
+          "sha256": "c2798180961e5c503d1531ef43b3890ce286cd5ad6951a6ca6734cd12d7a6da8"
+        },
+        {
+          "path": "lambis_shell/textures/lambis_shell_arm_4k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/lambis_shell/lambis_shell_arm_4k.jpg",
+          "size": 6059932,
+          "sha256": "836c7670bf6325a71fc4131264872512b31b494ef1ddc4ed0653cbb8b7b0b56a"
+        }
+      ]
+    },
+    "lemon": {
+      "source_file": "lemon/lemon_4k.gltf",
+      "extent_m": 0.098,
+      "settings": [
+        "--count",
+        "460000",
+        "--subdivide",
+        "2",
+        "--normal-gain",
+        ".48",
+        "--roughness-floor",
+        ".40",
+        "--specular-level",
+        ".26",
+        "--rotation",
+        "0",
+        "86",
+        "15"
+      ],
+      "mode": "affine",
+      "page": "https://polyhaven.com/a/lemon",
+      "credit": "Kuutti Siitonen",
+      "license": "CC0-1.0",
+      "declared_role": "A side-resting 98 mm yellow lemon with dry rind, used in whole-object tabletop views and close-ups.",
+      "files": [
+        {
+          "path": "lemon/lemon_4k.gltf",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/lemon/lemon_4k.gltf",
+          "size": 3036,
+          "sha256": "91a9ac5d9414ae4451e0e0a48592ae3c3ad62d8953c44000499c9e784b92baae"
+        },
+        {
+          "path": "lemon/textures/lemon_diff_4k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/lemon/lemon_diff_4k.jpg",
+          "size": 4752400,
+          "sha256": "21b7ae4dbbad00921cf2248a14e0a026eb62191fd2a16ede916c0d0e253c75b8"
+        },
+        {
+          "path": "lemon/textures/lemon_nor_gl_4k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/lemon/lemon_nor_gl_4k.jpg",
+          "size": 8526192,
+          "sha256": "79d075937903b3f852ca8c3a3fbff838e82c4fde66bff890f3b3dcb9547ef67a"
+        },
+        {
+          "path": "lemon/textures/lemon_arm_4k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/lemon/lemon_arm_4k.jpg",
+          "size": 5665816,
+          "sha256": "a3a3565d6d6df9365d67d53e78cc3a76bc0141a33b325b2d34fac43e0c1d972f"
+        },
+        {
+          "path": "lemon/lemon.bin",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/lemon/lemon.bin",
+          "size": 95464,
+          "sha256": "af5a040a7c14cf7d3537ed387ba2d2257feed2dbafb2f922ee566bf01abb859e"
+        }
+      ]
+    },
+    "brass": {
+      "source_file": "brass/brass.glb",
+      "extent_m": 0.0057,
+      "settings": [
+        "--count",
+        "900000",
+        "--sampler",
+        "stratified"
+      ],
+      "mode": "material",
+      "page": "https://cnckitchen.com/s/CNCKitchen_Heat-Set-Insert-Dimensions-and-Design-Guidelines.pdf",
+      "credit": "BokehForge procedural geometry from nominal M3 dimensions",
+      "license": "GPL-3.0-or-later",
+      "declared_role": "A 5.7 mm generic knurled brass M3 threaded insert on a bench or picked up to reveal the bore.",
+      "recipe": "brass-insert",
+      "source_seed": 62614
+    },
+    "rose": {
+      "source_file": "rose/rose.glb",
+      "extent_m": 0.062,
+      "settings": [
+        "--count",
+        "650000",
+        "--sampler",
+        "stratified",
+        "--light-atlas",
+        "--roughness-floor",
+        ".66"
+      ],
+      "mode": "affine",
+      "page": "https://sketchfab.com/3d-models/rose-scan-48bc8f9448184489807301064d5dd538",
+      "credit": "Bandit",
+      "license": "CC-BY-4.0",
+      "declared_role": "A detached 62 mm pink rose head, studio mounted at the stem, with front, sides, and exposed calyx.",
+      "files": [
+        {
+          "path": "rose/rose.glb",
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-125/48bc8f9448184489807301064d5dd538.glb",
+          "size": 13125696,
+          "sha256": "80e785186a285270457bc86893e1da3595274ccccca7d841a996e5e5ba5b0395"
+        }
+      ]
+    },
+    "amanita": {
+      "source_file": "amanita/amanita.glb",
+      "extent_m": 0.093,
+      "settings": [
+        "--count",
+        "650000",
+        "--sampler",
+        "stratified",
+        "--light-atlas",
+        "--roughness-floor",
+        ".72"
+      ],
+      "mode": "affine",
+      "page": "https://sketchfab.com/3d-models/fly-agaric-photogrammetry-scan-46a74e2eddb64b0ea5283c09c8704178",
+      "credit": "luke_gibbs",
+      "license": "CC-BY-4.0",
+      "declared_role": "A 93 mm harvested fly agaric specimen. Test the in-focus cap, gills, stalk, and original bulb on a specimen support.",
+      "files": [
+        {
+          "path": "amanita/amanita.glb",
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-157/46a74e2eddb64b0ea5283c09c8704178.glb",
+          "size": 4602028,
+          "sha256": "b5532cc67dcc8e973519027780f1c653e158f19ff876b7c81d8c20fc84d8c608"
+        }
+      ]
+    },
+    "housefly": {
+      "source_file": "housefly/housefly.glb",
+      "extent_m": 0.008,
+      "settings": [
+        "--count",
+        "690000",
+        "--sampler",
+        "stratified",
+        "--specular-level",
+        ".28"
+      ],
+      "mode": "affine",
+      "page": "https://sketchfab.com/3d-models/musca-domestica-157900941156422fbd9dcdfc38a3be19",
+      "credit": "Digital Archive of Natural History (DiNArDa)",
+      "license": "CC0-1.0",
+      "declared_role": "An 8 mm mounted housefly specimen including wings and legs, used for staged macro views and inspection of the underside.",
+      "files": [
+        {
+          "path": "housefly/housefly.glb",
+          "url": "https://huggingface.co/datasets/allenai/objaverse/resolve/556637099bf4fa79ea7b239d0d9c328b8a2e9ac8/glbs/000-058/157900941156422fbd9dcdfc38a3be19.glb",
+          "size": 4497752,
+          "sha256": "285900b41ce8b4eabb474cc049e7a3871932262e7f61c47f509911ba351ff6b9"
+        }
+      ]
+    },
+    "wrench": {
+      "source_file": "adjustable_wrench/adjustable_wrench_4k.gltf",
+      "extent_m": 0.18,
+      "settings": [
+        "--count",
+        "650000",
+        "--sampler",
+        "stratified",
+        "--rotation",
+        "0",
+        "90",
+        "-8"
+      ],
+      "mode": "affine",
+      "page": "https://polyhaven.com/a/adjustable_wrench",
+      "credit": "Mateusz Sadek",
+      "license": "CC0-1.0",
+      "declared_role": "A 180 mm vintage adjustable wrench resting on a work surface, with close-ups of the adjustment wheel and metal jaws.",
+      "files": [
+        {
+          "path": "adjustable_wrench/adjustable_wrench_4k.gltf",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/adjustable_wrench/adjustable_wrench_4k.gltf",
+          "size": 5659,
+          "sha256": "2506a72ea3dfabc852ae1624c673be2508a716f588ba5db157c5dbb80dd1f20d"
+        },
+        {
+          "path": "adjustable_wrench/textures/adjustable_wrench_nor_gl_4k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/adjustable_wrench/adjustable_wrench_nor_gl_4k.jpg",
+          "size": 11935191,
+          "sha256": "1e65fa15bb5665789b71650a79c1e9be4bb7ca725d62ab85a60e448fbd1d865a"
+        },
+        {
+          "path": "adjustable_wrench/textures/adjustable_wrench_diff_4k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/adjustable_wrench/adjustable_wrench_diff_4k.jpg",
+          "size": 11843571,
+          "sha256": "22ae8bc30545b1f5c48518f715b5797539314ce138e270c738589a9b74422654"
+        },
+        {
+          "path": "adjustable_wrench/textures/adjustable_wrench_arm_4k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/adjustable_wrench/adjustable_wrench_arm_4k.jpg",
+          "size": 12936763,
+          "sha256": "f53c10c028c067dfcdfccdf89d52be0a2744e10165d68a335c8dd6b561103406"
+        },
+        {
+          "path": "adjustable_wrench/adjustable_wrench.bin",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/adjustable_wrench/adjustable_wrench.bin",
+          "size": 189556,
+          "sha256": "6a61050c0eb32f4139c49168fe403f04d255e9ca9255bc293e4cd4f503bd5883"
+        }
+      ]
+    }
+  }
+}
