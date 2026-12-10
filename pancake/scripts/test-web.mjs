@@ -285,13 +285,21 @@ test("Start stack and Batch report frame problems during ordinary renders", { ti
     assert.match(queue[1], /1 frame needs review/);
     assert.deepEqual(queue[2], [[false, "auto"], [false, "auto"], [false, "off"], [false, "auto"]]);
     await evaluate('activate("batch.review.2").then(() => until(() => control("alignment.warning")))');
-    await evaluate('activate("alignment.warning").then(() => until(() => control("alignment.frame.1")))');
+    await evaluate('control("alignment.warning").focus()');
+    await pressKey(page, "Enter", "Enter", 13);
+    await evaluate('until(() => control("alignment.frame.1"))');
     assert.match(await evaluate('control("alignment.frame.1").getAttribute("aria-label")'), /different dimensions/i);
     assert.equal(await evaluate('Boolean(control("alignment.compare.1"))'), false);
     await evaluate('control("alignment.source.1").focus()');
     await pressKey(page, "Escape", "Escape", 27);
     await evaluate(`until(() => !control("alignment.details") && control("batch.review.2")
-        && document.activeElement?.dataset.slintId === "alignment.warning")`);
+        && document.activeElement?.dataset.slintId === "alignment.warning").catch(error => {
+            throw new Error("Escape did not restore the Batch alignment warning. " + JSON.stringify({
+                details: Boolean(control("alignment.details")),
+                batch: Boolean(control("batch.review.2")),
+                focus: document.activeElement?.dataset.slintId,
+            }), { cause: error });
+        })`);
     await evaluate('activate("batch.stack_mode").then(() => until(() => control("advanced")))');
     assert.equal(await evaluate('control("advanced").checked'), false);
     await evaluate('activate("stack.method").then(() => activate("method.exposure_fusion")).then(() => activate("stack.start"))');
