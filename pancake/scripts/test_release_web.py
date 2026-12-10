@@ -6,7 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from release_web import BUNDLE_ASSETS, IMMUTABLE, ROOT_ASSETS, bundle_id
+from release_web import runtime_digest
+
 
 SCRIPT = Path(__file__).with_name("release_web.py").resolve()
 REF = "refs/heads/pancake-web-release"
@@ -30,27 +31,21 @@ class ReleaseWebTests(unittest.TestCase):
         self.git(self.checkout, "remote", "add", "origin", self.origin)
         self.git(self.checkout, "push", "--quiet", "origin", "main")
         self.site.mkdir()
-        (self.site / "bundle").mkdir()
-        self.bundle = self.site / "bundle" / "initial"
-        self.bundle.mkdir()
-        for name in (*ROOT_ASSETS, "dependency-notices.zip"):
+        for name in (
+            "index.html", "404.html", "slint.css", "slint-host.js", "slint-files.js", "slint-accessibility.js",
+            "slint-workspace.js", "slint-workspace_bg.wasm", "local-files.js", "sample-catalog.js", "workspace.json",
+            "worker.js", "wiggle-worker.js", "engine.js", "engine_bg.wasm",
+            "LICENSE.txt", "RAWLER-LICENSE.txt", "OCTICONS-LICENSE.txt", "source.html", "dependency-notices.zip",
+            "fonts/IBMPlexMono-OFL.txt", "fonts/SpaceGrotesk-OFL.txt",
+        ):
             path = self.site / name
             path.parent.mkdir(exist_ok=True)
             path.write_text(name)
-        for name in BUNDLE_ASSETS:
-            (self.bundle / name).write_text(name)
-        (self.site / "_headers").write_text(IMMUTABLE)
-        self.fingerprint_bundle()
-
-    def fingerprint_bundle(self):
-        folder = bundle_id({name: self.bundle / name for name in BUNDLE_ASSETS})
-        self.bundle = self.bundle.rename(self.bundle.with_name(folder))
-        self.write_entry()
-
-    def write_entry(self, text=""):
-        entry = f'{text}<script type="module" src="./bundle/{self.bundle.name}/slint-host.js"></script>'
-        (self.site / "index.html").write_text(entry)
-        return entry
+        self.index = self.site / "index.html"
+        entry = SCRIPT.parents[1] / "crates/pancake-web/site/index.html"
+        self.index.write_bytes(entry.read_bytes())
+        self.run_release("--prepare-runtime")
+        (self.runtime,) = (self.site / "runtime").iterdir()
 
     def git(self, checkout, *args):
         return subprocess.check_output(["git", *args], cwd=checkout, text=True).strip()
@@ -62,24 +57,11 @@ class ReleaseWebTests(unittest.TestCase):
     def tip(self):
         return self.git(self.origin, "rev-parse", REF)
 
-    def test_release_rejects_a_bundle_that_does_not_match_the_entry_point(self):
-        (self.site / "index.html").write_text(
-            '<script type="module" src="./bundle/0123456789abcdef0123456789abcdef/slint-host.js"></script>\n'
-        )
-        result = self.run_release("--publish", "0.9.0", check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.git(self.origin, "branch", "--list", "pancake-web-release"), "")
-
-    def test_replacing_wasm_requires_a_new_bundle_url(self):
-        old = self.bundle.name
-        wasm = self.bundle / "engine_bg.wasm"
-        wasm.write_bytes(wasm.read_bytes() + b"changed")
-        result = self.run_release(check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("does not match the content", result.stderr)
-        self.fingerprint_bundle()
-        self.assertNotEqual(self.bundle.name, old)
-        self.run_release()
+    def refresh_fingerprint(self):
+        old = self.runtime.name
+        self.runtime = self.runtime.rename(self.runtime.with_name(runtime_digest(self.runtime)))
+        for path in (self.index, self.site / "_headers"):
+            path.write_text(path.read_text().replace(old, self.runtime.name))
 
     def test_updates_only_the_public_tree_and_removes_retired_files(self):
         old_file = self.site / "fonts" / "retired.ttf"
@@ -92,11 +74,14 @@ class ReleaseWebTests(unittest.TestCase):
         self.assertEqual(self.git(self.origin, "show", f"{first}:public/fonts/retired.ttf"), "old font")
 
         old_file.unlink()
-        entry = self.write_entry("New browser build")
+        self.index.write_text("New browser build\n" + self.index.read_text())
         self.run_release("--publish", "0.10.0")
         second = self.tip()
         self.assertEqual(self.git(self.origin, "rev-parse", f"{second}^"), first)
-        self.assertEqual(self.git(self.origin, "show", f"{second}:public/index.html"), entry)
+        index = self.git(self.origin, "show", f"{second}:public/index.html")
+        self.assertIn("New browser build", index)
+        self.assertIn(f"./runtime/{self.runtime.name}/slint-host.js", index)
+        self.assertNotIn("public/slint-host.js", self.git(self.origin, "ls-tree", "-r", second))
         self.assertNotIn("public/fonts/retired.ttf", self.git(self.origin, "ls-tree", "-r", second))
         self.assertEqual(self.git(self.origin, "rev-parse", "refs/heads/main"), source)
         self.assertEqual(self.git(self.checkout, "status", "--porcelain"), "")
@@ -107,7 +92,7 @@ class ReleaseWebTests(unittest.TestCase):
         self.run_release("--publish", "0.10.0")
         self.assertEqual(self.tip(), current)
 
-        self.write_entry("Different build")
+        self.index.write_text("Different build\n" + self.index.read_text())
         self.run_release("--publish", "0.9.0")
         self.assertEqual(self.tip(), current)
         result = self.run_release("--publish", "0.10.0", check=False)
@@ -117,11 +102,11 @@ class ReleaseWebTests(unittest.TestCase):
 
     def test_pages_file_size_limit_accepts_the_boundary_and_rejects_larger_assets(self):
         limit = 25 * 1024 ** 2
-        with (self.bundle / "engine_bg.wasm").open("wb") as wasm:
+        with (self.runtime / "engine_bg.wasm").open("wb") as wasm:
             wasm.truncate(limit)
-        self.fingerprint_bundle()
+        self.refresh_fingerprint()
         self.run_release()
-        with (self.bundle / "engine_bg.wasm").open("ab") as wasm:
+        with (self.runtime / "engine_bg.wasm").open("ab") as wasm:
             wasm.write(b"\0")
         result = self.run_release("--publish", "0.9.0", check=False)
         self.assertNotEqual(result.returncode, 0)
@@ -132,7 +117,7 @@ class ReleaseWebTests(unittest.TestCase):
         result = self.run_release("--publish", "0.9.0-rc.1", check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("stable version", result.stderr)
-        (self.bundle / "worker.js").unlink()
+        (self.runtime / "worker.js").unlink()
         result = self.run_release("--publish", "0.9.0", check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("worker.js is missing or empty", result.stderr)
@@ -153,10 +138,28 @@ class ReleaseWebTests(unittest.TestCase):
         for name in ("workspace.json", "wiggle-worker.js", "slint-accessibility.js",
                      "slint-workspace.js", "slint-workspace_bg.wasm"):
             with self.subTest(name=name):
-                path = self.bundle / name
+                path = self.runtime / name
                 path.unlink(missing_ok=True)
                 result = self.run_release("--publish", "0.9.0", check=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"{name} is missing or empty", result.stderr)
                 self.assertEqual(self.git(self.origin, "branch", "--list", "pancake-web-release"), "")
                 path.write_text(name)
+
+    def test_rejects_an_entry_page_that_can_load_the_previous_runtime(self):
+        self.index.write_text(self.index.read_text().replace(f"./runtime/{self.runtime.name}/", "./"))
+        result = self.run_release("--publish", "0.9.0", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("index.html must reference the fingerprinted slint-host.js", result.stderr)
+        self.assertEqual(self.git(self.origin, "branch", "--list", "pancake-web-release"), "")
+
+    def test_replacing_wasm_requires_a_new_runtime_url(self):
+        original = self.runtime.name
+        wasm = self.runtime / "engine_bg.wasm"
+        wasm.write_bytes(wasm.read_bytes() + b"changed")
+        result = self.run_release(check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not match the content", result.stderr)
+        self.refresh_fingerprint()
+        self.assertNotEqual(self.runtime.name, original)
+        self.run_release()

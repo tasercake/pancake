@@ -49,7 +49,7 @@ Open [the local browser app](http://127.0.0.1:8070/) in Chromium with WebGL 2
 and WebGPU enabled. For distribution, run `bash scripts/build-web.sh --release`
 from committed source and serve the contents of `target/web/` from an HTTPS origin.
 Serve `.wasm` as `application/wasm`. Keep the entry point and its
-content-addressed `bundle/` directory together when copying the static site.
+content-addressed `runtime/` directory together when copying the static site.
 The `wasm-release` profile optimizes both modules for download size with the
 same Cargo and wasm-bindgen tools. The workspace embeds its fonts.
 The browser fetches the [sample catalog and covers](docs/releases.md#publish-browser-samples)

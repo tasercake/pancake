@@ -61,13 +61,13 @@ After publishing a stable GitHub Release, the workflow uses GitHub's built-in `G
 
 Subsequent stable releases update the site automatically. If the branch push fails, use **Re-run failed jobs** on the same Actions run. Check the Pages project's **Deployments** tab for the Cloudflare deployment status.
 
-Each build publishes its browser bundle at `/bundle/<content hash>/` with
+Each build publishes its browser runtime at `/runtime/<content hash>/` with
 one-year immutable caching. The entry page keeps Pages' default revalidation
 behavior and points to the current bundle. The generated `_headers` supplies a
 preload header for Early Hints alongside the preload in the HTML.
 
 For zone-level caching on the custom domain, create a Cache Rule that matches
-`http.host eq "pancake.penukonda.me" and starts_with(http.request.uri.path, "/bundle/")`.
+`http.host eq "pancake.penukonda.me" and starts_with(http.request.uri.path, "/runtime/")`.
 Select **Eligible for cache** and respect the asset's cache headers. This rule
 makes `.wasm` eligible at the custom-domain edge and applies to future releases.
 After deployment, check that the Wasm URLs return `application/wasm` and the

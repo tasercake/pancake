@@ -463,7 +463,7 @@ async function open() {
         await restored;
         let width = workspace.clientWidth;
         let height = workspace.clientHeight;
-        const wordmark = new URL("./pancake-stacker-wordmark.png", import.meta.url);
+        const wordmark = new URL("./pancake-stacker-wordmark.png", document.baseURI);
         view = await BrowserView.open(publish, dispatch, preference("pancake-theme"),
             preference("pancake-accent"), width, height, wordmark.href);
         delivery({
