@@ -1,4 +1,5 @@
 from http.client import HTTPConnection
+from importlib.machinery import EXTENSION_SUFFIXES
 import json
 from pathlib import Path
 import sys
@@ -11,6 +12,7 @@ from scipy.spatial.transform import Rotation
 
 from bokehforge.review.events import Events
 from bokehforge.review.server import ReviewServer
+from bokehforge.review.splat_cuda import CudaSplats
 from bokehforge.review.splat_library import GAUSSIAN_PROPERTIES, load_asset, ply_count
 from bokehforge.review.splat_methods import SEED_MODULUS, input_path, seed_at, validate_batch
 from bokehforge.review.splat_models.flashworld_cameras import read_orbit, source_trajectory
@@ -24,6 +26,8 @@ def test_generation_settings_use_research_defaults_and_accept_large_batches():
     assert (flash["settings"]["arc"], flash["settings"]["orbit_elevation"]) == (360, 90)
     assert flash["settings"]["spherical_orbit"] and flash["settings"]["isolate_subject"]
     assert validate_batch({"method": "vist3a"})["settings"]["spherical_orbit"]
+    assert not validate_batch({"method": "vist3a"})["settings"]["sh_dc_only"]
+    assert validate_batch({"method": "vist3a", "settings": {"sh_dc_only": True}})["settings"]["sh_dc_only"]
     assert flash["settings"]["timesteps"] == [0, 250, 500, 750]
     assert seed_at(flash, flash["count"] - 1) == 1_000_075
     assert seed_at({**flash, "seed": SEED_MODULUS - 1}, 1) == 0
@@ -106,6 +110,29 @@ def test_input_templates_stay_inside_input_folder(tmp_path):
         input_path(inputs, "observations", "..", 17)
     with pytest.raises(ValueError, match="Only"):
         input_path(inputs, "image", "{other}.png", 17)
+
+
+@pytest.mark.parametrize(("rest", "degree", "compatible"), [(0, 0, True), (45, 3, True), (72, 4, False)])
+def test_degree_four_plys_bypass_renderers_and_streams_with_lower_sh_limits(tmp_path, monkeypatch, rest, degree, compatible):
+    monkeypatch.setattr("bokehforge.review.splat_cuda.MIN_SPLATS", 1)
+    monkeypatch.setattr("bokehforge.review.splat_streams.MIN_SPLATS", 1)
+    cuda = CudaSplats(tmp_path)
+    cuda.runtime.mkdir(parents=True)
+    (cuda.runtime / "revision").touch()
+    (cuda.runtime / ("flash_gaussian_splatting" + EXTENSION_SUFFIXES[0])).touch()
+    fields = sorted(GAUSSIAN_PROPERTIES) + [f"f_rest_{i}" for i in range(rest)]
+    header = "ply\nformat binary_little_endian 1.0\nelement vertex 1\n"
+    properties = "".join(f"property float {field}\n" for field in fields)
+    path = tmp_path / "source.ply"
+    path.write_bytes((header + properties + "end_header\n").encode() + bytes(4 * len(fields)))
+
+    asset = load_asset(path, {})
+    streams = SplatStreams(tmp_path)
+    assert asset.data["sh_degree"] == degree
+    assert cuda.available(asset) is compatible
+    assert streams.supports(asset) is compatible
+    if not compatible:
+        assert not streams.build(asset)
 
 
 def test_library_excludes_mesh_plys(tmp_path):

@@ -152,8 +152,11 @@ async function renderAsset(asset, run) {
     setViewport(message ?? (percent === 100 ? "Decoding Gaussian splats…" : "Loading Gaussian splats…"), percent);
   }, (count) => {
     if (run !== viewing) return;
-    const detail = count === null ? `Full detail · ${viewer.backend}`
+    let detail = count === null ? `Full detail · ${viewer.backend}`
       : `Refining · ${formatter.format(count)} / ${formatter.format(asset.gaussians)}`;
+    if (count === null && viewer.backend === "WebGL" && asset.sh_degree > 3) {
+      detail = `Full geometry · WebGL · Color through SH degree 3 of ${asset.sh_degree}`;
+    }
     $("splat-active-meta").textContent = `${summary(asset)} · ${detail}`;
   });
   if (!ready || run !== viewing) return;

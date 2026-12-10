@@ -30,6 +30,7 @@ class CudaSplats:
 
     def available(self, asset):
         return (asset.mesh is None and asset.data["gaussians"] >= MIN_SPLATS
+                and asset.data["sh_degree"] in (0, 1, 2, 3)
                 and self.runtime.joinpath("revision").is_file()
                 and any(self.runtime.joinpath("flash_gaussian_splatting" + suffix).is_file()
                         for suffix in EXTENSION_SUFFIXES))

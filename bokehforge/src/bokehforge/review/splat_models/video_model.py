@@ -1,6 +1,7 @@
 """Stitch Wan video latents to AnySplat using VIST3A's pinned weights."""
 
 import gc
+from math import isqrt
 import sys
 from unittest.mock import patch
 
@@ -91,7 +92,8 @@ def load_decoder(runtime, weights, adapter, vae, request):
 
 
 def export(pose, gaussians, output, dc_only):
-    from third_party_model.anysplat.src.model.ply_export import export_ply
+    from third_party_model.anysplat.src.misc.sh_rotation import rotate_sh
+    from third_party_model.anysplat.src.model.ply_export import construct_list_of_attributes
 
     cameras = pose["extrinsic"][0].float().cpu().numpy()
     intrinsic = pose["intrinsic"][0].float().cpu().tolist()
@@ -99,12 +101,30 @@ def export(pose, gaussians, output, dc_only):
     first_basis = cameras[0, :3, :3] @ OPENCV_TO_OPENGL
     change_basis = Rotation.from_matrix(first_basis.T)
     centers = gaussians.means[0].float().cpu().numpy()
-    centers = torch.from_numpy(((centers - origin) @ first_basis).astype(np.float32))
+    centers = (centers - origin) @ first_basis
     orientations = Rotation.from_quat(gaussians.rotations[0].float().cpu().numpy())
-    orientations = torch.from_numpy((change_basis * orientations).as_quat().astype(np.float32))
+    orientations = (change_basis * orientations).as_quat(scalar_first=True)
     alpha_logits = torch.logit(gaussians.opacities[0].float().cpu(), eps=1e-6)
-    export_ply(centers, gaussians.scales[0].float().cpu(), orientations,
-               gaussians.harmonics[0].float().cpu(), alpha_logits, output / "source.ply", save_sh_dc_only=dc_only)
+    coefficients = gaussians.harmonics[0]
+    coefficient_count = 1 if dc_only else coefficients.shape[-1]
+    # Directions in the exported scene use the same basis as its centers.
+    sh_basis = (rotate_sh(torch.eye(coefficient_count), torch.from_numpy(first_basis.T.copy()).float())
+                if coefficient_count > 1 else None)
+    log_scales = gaussians.scales[0].float().cpu().log().numpy()
+    properties = construct_list_of_attributes(3 * (coefficient_count - 1))
+    header = f"ply\nformat binary_little_endian 1.0\nelement vertex {len(centers)}\n"
+    with (output / "source.ply").open("wb") as stream:
+        stream.write((header + "".join(f"property float {name}\n" for name in properties) + "end_header\n").encode())
+        # Keep temporary arrays bounded for multi-million-splat, full-SH exports.
+        for start in range(0, len(centers), 65_536):
+            rows = slice(start, start + 65_536)
+            colors = coefficients[rows, :, :coefficient_count].float().cpu()
+            if sh_basis is not None:
+                colors = colors @ sh_basis
+            dc = colors[..., 0].numpy()
+            rest = colors[..., 1:].flatten(start_dim=1).numpy()
+            np.concatenate((centers[rows], np.zeros_like(dc), dc, rest, alpha_logits[rows, None].numpy(),
+                            log_scales[rows], orientations[rows]), axis=1, dtype="<f4").tofile(stream)
     write_json(output / "trajectory.json", {
         "space": "source", "convention": "OpenGL camera to world",
         "cameras": [{
@@ -116,6 +136,7 @@ def export(pose, gaussians, output, dc_only):
             "intrinsics_normalized": intrinsics,
         } for i, (camera, intrinsics) in enumerate(zip(cameras, intrinsic, strict=True), 1)],
     })
+    return isqrt(coefficient_count) - 1
 
 
 @torch.no_grad()
@@ -137,7 +158,7 @@ def vist3a(runtime, job, output):
     with torch.autocast("cuda", dtype=torch.bfloat16):
         result = decoder.forward_with_latent(latents.to(device), feedforward_image=feedforward.to(device), train=False)
     stage("Writing the posed Gaussian PLY")
-    export(result.pred_context_pose, result.gaussians, output, job["settings"]["sh_dc_only"])
+    sh_degree = export(result.pred_context_pose, result.gaussians, output, job["settings"]["sh_dc_only"])
     return {"gaussians": int(result.gaussians.means.shape[1]), "up": "y", "trajectory": "trajectory.json",
-            "video_prompt": prompt,
+            "video_prompt": prompt, "spherical_harmonics_degree": sh_degree,
             "weights": dict((pin[0], pin[1]) for pin in (VIST, WAN21, ANYSPLAT, WAN22))}

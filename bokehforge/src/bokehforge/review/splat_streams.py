@@ -67,7 +67,13 @@ class SplatStreams:
         base = self.directory / asset.id / asset.data["ply_version"]
         return base.with_suffix(".rad"), base.with_suffix(".json")
 
+    @staticmethod
+    def supports(asset):
+        return asset.data["gaussians"] >= MIN_SPLATS and asset.data["sh_degree"] in (0, 1, 2, 3)
+
     def ready(self, asset):
+        if not self.supports(asset):
+            return None
         path, metadata = self.paths(asset)
         data = read_object(metadata)
         bounds = data.get("bounds")
@@ -88,7 +94,7 @@ class SplatStreams:
         return self.paths(asset)[0]
 
     def build(self, asset):
-        if asset.data["gaussians"] < MIN_SPLATS or self.ready(asset):
+        if not self.supports(asset) or self.ready(asset):
             return False
         if self.tool is None:
             raise ValueError(f"Install Spark {SPARK_VERSION} build-lod or pass --splat-lod-tool")
@@ -133,7 +139,7 @@ class SplatStreams:
                 return
             for asset in assets:
                 key = (asset.id, asset.data["ply_version"])
-                if asset.data["gaussians"] >= MIN_SPLATS and key not in self.pending and self.ready(asset) is None:
+                if self.supports(asset) and key not in self.pending and self.ready(asset) is None:
                     self.queue.append((key, asset))
                     self.pending.add(key)
             if self.queue and self.worker is None:

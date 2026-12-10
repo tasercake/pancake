@@ -21,6 +21,11 @@ class PlyHeader:
     fields: tuple
     vertex_first: bool
 
+    @property
+    def sh_degree(self):
+        fields = sum(name.startswith("f_rest_") for name, _ in self.fields)
+        return {0: 0, 9: 1, 24: 2, 45: 3, 72: 4}.get(fields)
+
 
 def ply_header(path):
     fields = []
@@ -170,14 +175,15 @@ def load_asset(path, descriptor):
     if mesh.suffix.lower() != ".glb" or not mesh.is_file():
         mesh = None
     stat = path.stat()
-    count = ply_count(path)
+    header = ply_header(path)
     views = camera_views(path, metadata, descriptor)
     data = {
         "id": asset_id,
         "label": str(descriptor.get("label", metadata.get("label", path.stem)))[:160],
         "method": str(method)[:120],
         "seed": descriptor.get("seed", metadata.get("seed")),
-        "gaussians": count, "bytes": stat.st_size, "ply_version": file_revision(stat), "mesh": mesh is not None,
+        "gaussians": header.count, "sh_degree": header.sh_degree,
+        "bytes": stat.st_size, "ply_version": file_revision(stat), "mesh": mesh is not None,
         "mesh_version": file_revision(mesh.stat()) if mesh is not None else None,
         "filename": path.name, "views": views,
         "up": descriptor.get("up", metadata.get("up", "y" if method in {"flashworld", "vist3a"} else "z")),
