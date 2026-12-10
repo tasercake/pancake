@@ -7,13 +7,13 @@ use crate::config::{AlignmentCorrection, AlignmentMode, AlignmentReference, JobS
 use crate::image_io::{Original, RgbImage};
 use crate::registration::{
     Affine, AlignmentIssue, Bounds, Coverage, FineDetail, Frame, Model, Resampling, ResidentRgb,
-    Thumbnail, Transform, fit_pair, fit_perspective, fit_region, fit_supported, frame_thumbnail,
-    prefer_reference_map, warp_with_sampling,
+    Thumbnail, Transform, fit_perspective, fit_preferred_models, fit_supported, frame_thumbnail,
+    prefer_reference_map, warp_resident, warp_with_sampling,
 };
 
 use super::{
     Activity, FrameFinding, FrameReview, JobControl, JobError, RegistrationStatus, Stage,
-    stream::Frames,
+    stream::{Frames, StagedOriginals},
 };
 
 mod replay;
@@ -234,6 +234,38 @@ impl Alignment {
         budget: usize,
         control: &JobControl,
     ) -> Result<Self, JobError> {
+        Self::prepare(
+            device,
+            settings,
+            (frames, None, &mut StagedOriginals::default()),
+            canvas,
+            scale_factor,
+            budget,
+            control,
+        )
+        .await
+    }
+
+    /// Prepare the reference with the original already decoded for the canvas, when available.
+    /// # Errors
+    /// Returns cancellation or an unreadable original.
+    #[expect(
+        clippy::future_not_send,
+        reason = "Reference selection uses the job owner's source loader"
+    )]
+    pub(super) async fn prepare(
+        device: &cubecl::Device,
+        settings: &JobSettings,
+        (frames, first, staged): (
+            &mut Frames<impl AsyncFnMut(usize) -> Result<Original, String>>,
+            Option<&RgbImage>,
+            &mut StagedOriginals,
+        ),
+        canvas: Bounds,
+        scale_factor: u32,
+        budget: usize,
+        control: &JobControl,
+    ) -> Result<Self, JobError> {
         let enabled = settings.alignment == AlignmentMode::Auto;
         if settings.alignment_correction.is_some_and(|correction| {
             usize::try_from(correction.frame()).map_or(true, |frame| frame > frames.count)
@@ -242,7 +274,15 @@ impl Alignment {
         }
         let reference = settings.alignment_reference;
         let selected = if enabled && reference == AlignmentReference::Auto {
-            select_anchor(device, frames, canvas, scale_factor, budget, control).await?
+            select_anchor(
+                device,
+                (frames, first, &mut *staged),
+                canvas,
+                scale_factor,
+                budget,
+                control,
+            )
+            .await?
         } else {
             None
         };
@@ -272,7 +312,7 @@ impl Alignment {
                 .await?;
             let image = (frames.load)(anchor).await?.into_rgb()?;
             control.checkpoint_async(Stage::Register).await?;
-            make_proxy(device, &image, canvas, scale_factor, budget, false)
+            let reference = make_proxy(device, &image, canvas, scale_factor, budget, false)
                 .await
                 .ok()
                 .map(|(thumbnail, _)| Reference {
@@ -281,7 +321,9 @@ impl Alignment {
                     detail: native_detail(canvas, &image, settings.alignment_resampling),
                     common: Transform::IDENTITY,
                     same_aspect: matches_canvas_aspect(canvas, &image),
-                })
+                });
+            staged.retain(anchor, image);
+            reference
         };
         Ok(Self {
             enabled,
@@ -403,10 +445,23 @@ impl Alignment {
             candidate.fallback(AlignmentIssue::CoverageUnavailable);
             original = self.original_map(candidate.common, &image)?;
         }
-        if original != Transform::IDENTITY {
-            drop(candidate.resident.take());
-        }
         control.checkpoint_async(stage).await?;
+        if original != Transform::IDENTITY
+            && let Some(reusable) = candidate.resident.take()
+            && self.sampling == Resampling::Cubic
+            && let Ok(Some((pixels, resident))) = warp_resident(
+                device,
+                frame(&image)?,
+                original,
+                self.canvas,
+                admission.budget,
+                reusable,
+            )
+            .await
+        {
+            self.record(candidate, original, size, None);
+            return Ok((pixels, Some(resident)));
+        }
         let pixels = match self
             .render(device, &image, original, admission.budget, corrected)
             .await
@@ -820,17 +875,7 @@ impl Alignment {
                 .map(|fit| (fit.map, fit.confidence))
                 .ok_or(AlignmentIssue::DifferentFraming);
         }
-        let translation = self
-            .pair(device, reference, source, Model::Translation)
-            .await;
-        let simplest = translation.as_ref().is_ok_and(|fit| {
-            fit.issue.is_none() && (fit.estimate.stationary || fit.estimate.confidence >= 0.90)
-        });
-        let fit = if simplest {
-            translation
-        } else {
-            self.pair(device, reference, source, Model::Affine).await
-        };
+        let (fit, simplest) = fit_preferred_models(device, reference, source, self.region).await;
         let seed = fit
             .as_ref()
             .map_or(Affine::IDENTITY, |pair| pair.estimate.transform);
@@ -854,23 +899,6 @@ impl Alignment {
             return Err(reason);
         }
         Ok((fit.estimate.transform.into(), fit.estimate.confidence))
-    }
-
-    /// Fit on the selected review region or the full shared frame.
-    /// # Errors
-    /// Returns invalid geometry or a failed device operation.
-    async fn pair(
-        &self,
-        device: &cubecl::Device,
-        reference: &Thumbnail,
-        source: &Thumbnail,
-        model: Model,
-    ) -> Result<crate::registration::PairFit, String> {
-        if let Some(region) = self.region {
-            fit_region(device, reference, source, model, region).await
-        } else {
-            fit_pair(device, reference, source, model).await
-        }
     }
 
     /// Record original placement and prepare the first-frame reference when needed.
@@ -1010,7 +1038,11 @@ impl Alignment {
 )]
 async fn select_anchor(
     device: &cubecl::Device,
-    frames: &mut Frames<impl AsyncFnMut(usize) -> Result<Original, String>>,
+    (frames, first, staged): (
+        &mut Frames<impl AsyncFnMut(usize) -> Result<Original, String>>,
+        Option<&RgbImage>,
+        &mut StagedOriginals,
+    ),
     canvas: Bounds,
     factor: u32,
     budget: usize,
@@ -1034,12 +1066,18 @@ async fn select_anchor(
                 }),
             )
             .await?;
-        let Ok(image) = (frames.load)(index).await.and_then(Original::into_rgb) else {
-            continue;
+        let mut decoded = None;
+        let image: &RgbImage = if let Some(image) = first.filter(|_| index == 0) {
+            image
+        } else {
+            let Ok(image) = (frames.load)(index).await.and_then(Original::into_rgb) else {
+                continue;
+            };
+            decoded.insert(image)
         };
         let Ok((thumbnail, _)) = make_proxy(
             device,
-            &image,
+            image,
             canvas,
             factor,
             budget.saturating_sub(retained),
@@ -1058,12 +1096,15 @@ async fn select_anchor(
             Reference {
                 index,
                 thumbnail: Arc::new(thumbnail),
-                detail: native_detail(canvas, &image, Resampling::Cubic),
+                detail: native_detail(canvas, image, Resampling::Cubic),
                 common: Transform::IDENTITY,
-                same_aspect: matches_canvas_aspect(canvas, &image),
+                same_aspect: matches_canvas_aspect(canvas, image),
             },
             detail,
         ));
+        if let Some(image) = decoded {
+            staged.retain(index, image);
+        }
     }
     let rank = |cells: &[f32; 30]| {
         probes

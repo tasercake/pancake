@@ -1,26 +1,39 @@
 //! Portable image sampling and registration scoring.
 
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+
 use cubecl::bytes::Bytes;
 use cubecl::prelude::*;
 use cubecl::std::tensor::TensorHandle;
+use cubecl_environment::stream::Stream;
 
 use super::{
     ResidentRgb, Transform,
     geometry::{Affine, Bounds, Extent, Frame},
     resample::{self, Resampling},
+    tiles::{self, PIECE},
 };
 
 /// Limit one warp output allocation to one MiB of f32 samples.
 const WARP_TILE: usize = 262_144;
 /// Number of texture samples contributing to one correlation record.
 const SCORE_BLOCK: usize = 64;
+/// Use one workgroup shape for score batches of every size.
+const SCORE_GROUP: usize = 128;
 /// Number of sufficient statistics produced by each score block.
 const MOMENTS: usize = 6;
 /// Minimum fraction of the reference grid that a candidate must cover.
 const MIN_SCORE_COVERAGE: f64 = 0.6;
 
+#[cfg(target_family = "wasm")]
+thread_local! {
+    /// Keep small WebGPU score mappings out of the full-resolution staging pool.
+    static SCORE_STREAM: Stream = Stream::new();
+}
+
 /// Sampling area used during search and validation.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum ScoreArea {
     /// Keep the optimization grid away from uncertain image boundaries.
     Interior,
@@ -99,14 +112,14 @@ pub(crate) async fn warp_with_sampling(
     let client = device.client();
     let transform = transform.validate_canvas(output)?;
     // Full uploads remain useful for small images, including the legacy rule.
-    let upload_limit = usize::try_from(client.properties().memory.max_page_size)
-        .unwrap_or(usize::MAX)
-        .checked_div(size_of::<f32>())
-        .ok_or("Invalid device page size.")?;
+    let upload_limit = upload_capacity(&client)?;
+    let budget = check_budget(frame.samples.len(), expected, tile, working_budget);
     if sampling == Resampling::Cubic
-        && (frame.samples.len() > upload_limit || frame.samples.len() > 16 * WARP_TILE)
+        && (frame.samples.len() > upload_limit
+            || frame.samples.len() > 16 * WARP_TILE
+            || budget.is_err())
     {
-        return super::tiles::warp(
+        return tiles::warp(
             &client,
             frame,
             transform,
@@ -116,7 +129,7 @@ pub(crate) async fn warp_with_sampling(
         )
         .await;
     }
-    check_budget(frame.samples.len(), expected, tile, working_budget)?;
+    budget?;
     let input = upload(&client, frame.samples);
     let region = Bounds::new(
         0,
@@ -124,54 +137,136 @@ pub(crate) async fn warp_with_sampling(
         usize::from(frame.extent.width),
         usize::from(frame.extent.height),
     )?;
-    render_piece(&client, input, region, transform, output, sampling).await
-}
-
-/// Sample one source subrectangle, using absolute destination pixel centers.
-/// # Errors
-/// Returns invalid geometry or a device readback failure.
-#[expect(
-    clippy::many_single_char_names,
-    reason = "the equations use conventional homogeneous matrix and coordinate notation"
-)]
-pub(super) async fn render_piece(
-    client: &Client,
-    input: TensorHandle,
-    source: Bounds,
-    transform: Transform,
-    output: Bounds,
-    sampling: Resampling,
-) -> Result<Vec<f32>, String> {
-    let expected = output.extent.samples()?;
-    let tile = expected.min(WARP_TILE);
-    let [[a, b, tx], [c, d, ty], [p, q, w]] = transform.rows();
-    let scales = filter_scales([[a, b], [c, d]]);
-    let mapping = upload(
-        client,
-        &[
-            a,
-            b,
-            tx,
-            c,
-            d,
-            ty,
-            p,
-            q,
-            w,
-            f32::from(output.x),
-            f32::from(output.y),
-            scales[0],
-            scales[1],
-            f32::from(source.x),
-            f32::from(source.y),
-            f32::from(u8::from(sampling == Resampling::Bilinear)),
-            f32::from(u8::from(transform.perspective_rows().is_some())),
-        ],
-    );
+    let warp = WarpPiece::new(&client, input, region, transform, output, sampling);
     let mut output_samples = Vec::with_capacity(expected);
-    // A checked nonempty extent guarantees a positive tile size.
     for start in (0..expected).step_by(tile) {
         let count = expected.saturating_sub(start).min(tile);
+        let result = warp.submit(&client, start, count, None);
+        output_samples.extend(read(&client, result, count).await?);
+    }
+    let _frame = Frame::new(output.width(), output.height(), &output_samples)?;
+    Ok(output_samples)
+}
+
+/// Apply the same tiled warp to an original already on this job's compute stream.
+/// Returns no resident result when the device or working budget needs staged tiles.
+/// # Errors
+/// Returns invalid geometry, incompatible device ownership, or a failed readback.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "The stack job shares the resident warp within Pancake"
+)]
+#[expect(
+    clippy::future_not_send,
+    reason = "The original and warped tensors stay on the caller's compute stream"
+)]
+pub(crate) async fn warp_resident(
+    device: &cubecl::Device,
+    frame: Frame<'_>,
+    transform: Transform,
+    output: Bounds,
+    budget: usize,
+    original: ResidentRgb,
+) -> Result<Option<(Vec<f32>, ResidentRgb)>, String> {
+    let expected = output.extent.samples()?;
+    let client = device.client();
+    let upload_limit = upload_capacity(&client)?;
+    let input_count = frame.samples.len();
+    if input_count <= 16 * WARP_TILE
+        || expected > upload_limit
+        || check_budget(
+            input_count,
+            expected,
+            expected,
+            budget.saturating_sub(tiles::layout_bytes(output)),
+        )
+        .is_err()
+    {
+        return Ok(None);
+    }
+    let transform = transform.validate_canvas(output)?;
+    let Some(tiles) =
+        tiles::resident_layout(&client, frame, transform, output, budget, upload_limit)?
+    else {
+        return Ok(None);
+    };
+    let width = usize::from(frame.extent.width);
+    let height = usize::from(frame.extent.height);
+    let source = Bounds::new(0, 0, width, height)?;
+    let input = original.into_tensor(&client, width, height)?;
+    let warp = WarpPiece::new(&client, input, source, transform, output, Resampling::Cubic);
+    let result = warp.submit(&client, 0, expected, Some(tiles));
+    drop(warp);
+    let pixels = read(&client, result.clone(), expected).await?;
+    Ok(Some((pixels, ResidentRgb::new(output.extent, result))))
+}
+
+/// Device input and mapping for a warp in absolute destination coordinates.
+pub(super) struct WarpPiece {
+    /// Original RGB for this rectangle and its filter support.
+    input: TensorHandle,
+    /// Transform, source origin, and absolute destination origin.
+    mapping: TensorHandle,
+    /// Source rectangle represented by the input allocation.
+    source: Bounds,
+    /// Rectangle being resampled.
+    output: Bounds,
+}
+
+impl WarpPiece {
+    /// Prepare the mapping once for all output samples in this rectangle.
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "the equations use conventional homogeneous matrix and coordinate notation"
+    )]
+    pub(super) fn new(
+        client: &Client,
+        input: TensorHandle,
+        source: Bounds,
+        transform: Transform,
+        output: Bounds,
+        sampling: Resampling,
+    ) -> Self {
+        let [[a, b, tx], [c, d, ty], [p, q, w]] = transform.rows();
+        let scales = filter_scales([[a, b], [c, d]]);
+        let mapping = upload(
+            client,
+            &[
+                a,
+                b,
+                tx,
+                c,
+                d,
+                ty,
+                p,
+                q,
+                w,
+                f32::from(output.x),
+                f32::from(output.y),
+                scales[0],
+                scales[1],
+                f32::from(source.x),
+                f32::from(source.y),
+                f32::from(u8::from(sampling == Resampling::Bilinear)),
+                f32::from(u8::from(transform.perspective_rows().is_some())),
+            ],
+        );
+        Self {
+            input,
+            mapping,
+            source,
+            output,
+        }
+    }
+
+    /// Queue one checked output range and return its device buffer.
+    pub(super) fn submit(
+        &self,
+        client: &Client,
+        start: usize,
+        count: usize,
+        tiles: Option<TensorHandle>,
+    ) -> TensorHandle {
         let result = TensorHandle::empty(client, [count], f32::cube_type());
         let dimension = CubeDim::new(client, count);
         let cubes = cubecl::calculate_cube_count_elemwise(client, count, dimension);
@@ -179,18 +274,17 @@ pub(super) async fn render_piece(
             client,
             cubes,
             dimension,
-            input.clone().into_arg(),
-            mapping.clone().into_arg(),
+            self.input.clone().into_arg(),
+            self.mapping.clone().into_arg(),
             result.clone().into_arg(),
-            source.width(),
-            source.height(),
-            output.width(),
+            tiles.map(|table| table.binding().into_buffer_arg()).into(),
+            self.source.width(),
+            self.source.height(),
+            self.output.width(),
             start,
         );
-        output_samples.extend(read(client, result, count).await?);
+        result
     }
-    let _frame = Frame::new(output.width(), output.height(), &output_samples)?;
-    Ok(output_samples)
 }
 
 /// Bound the source-space cutoff, including slanted direction changes.
@@ -225,6 +319,16 @@ fn check_budget(input: usize, output: usize, tile: usize, budget: usize) -> Resu
     crate::validate_working_budget(count, size_of::<f32>(), budget)
 }
 
+/// Maximum packed float32 samples in one device allocation.
+/// # Errors
+/// Returns an invalid device page size.
+fn upload_capacity(client: &Client) -> Result<usize, String> {
+    usize::try_from(client.properties().memory.max_page_size)
+        .unwrap_or(usize::MAX)
+        .checked_div(size_of::<f32>())
+        .ok_or_else(|| "Invalid device page size.".to_owned())
+}
+
 /// Upload packed rows or short affine parameters as one typed device tensor.
 fn upload(client: &Client, data: &[f32]) -> TensorHandle {
     // Establish the native byte alignment before copying the source.
@@ -238,24 +342,60 @@ fn upload(client: &Client, data: &[f32]) -> TensorHandle {
 /// # Errors
 ///
 /// Returns a device error or malformed readback error.
+#[expect(
+    clippy::redundant_closure_for_method_calls,
+    reason = "the closure accepts a Cow with any staging-buffer lifetime"
+)]
 pub(super) async fn read(
     client: &Client,
     handle: TensorHandle,
     count: usize,
 ) -> Result<Vec<f32>, String> {
+    read_with(client, handle, count, |values| values.into_owned()).await
+}
+
+/// Decode contiguous registration data on the mapped bytes when they are aligned.
+/// # Errors
+/// Returns a device fault, a wrong-size readback, or a nonfinite sample.
+async fn read_with<T>(
+    client: &Client,
+    handle: TensorHandle,
+    count: usize,
+    consume: impl Fn(Cow<'_, [f32]>) -> T + Send + Sync,
+) -> Result<T, String> {
+    let consume_bytes = |bytes: &[u8]| registration_samples(bytes, count).map(&consume);
     let buffers = client
         .read_tensor_async(vec![handle.into_copy_descriptor()])
         .await
         .map_err(|error| error.to_string())?;
-    let mut result = Vec::with_capacity(count);
-    for bytes in buffers {
-        result.extend(crate::decode_variance_values(&bytes)?);
+    let [bytes] = buffers.as_slice() else {
+        return Err("registration did not return one device buffer".to_owned());
+    };
+    consume_bytes(bytes)
+}
+
+/// Validate the finite samples and length before consuming a mapped plane.
+/// # Errors
+/// Returns an incomplete, wrong-size, or nonfinite result.
+fn registration_samples(bytes: &[u8], count: usize) -> Result<Cow<'_, [f32]>, String> {
+    let values = registration_values(bytes)?;
+    if values.len() != count {
+        return Err("registration readback did not return the expected sample count".to_owned());
     }
-    if result.len() == count {
-        Ok(result)
-    } else {
-        Err("registration readback did not return the expected sample count".to_owned())
+    Ok(values)
+}
+
+/// Borrow aligned f32 samples and keep the existing checked decoder for other buffers.
+/// # Errors
+/// Returns an incomplete or nonfinite sample error.
+fn registration_values(bytes: &[u8]) -> Result<Cow<'_, [f32]>, String> {
+    let Ok(values) = bytemuck::try_cast_slice::<u8, f32>(bytes) else {
+        return crate::decode_variance_values(bytes).map(Cow::Owned);
+    };
+    if values.iter().any(|sample| !sample.is_finite()) {
+        return Err("device variance result is nonfinite".to_owned());
     }
+    Ok(Cow::Borrowed(values))
 }
 
 /// Prefilter a compact, one-channel registration image in normalized coordinates.
@@ -334,36 +474,90 @@ pub(super) async fn reduce_luma(
     from: Extent,
     to: Extent,
 ) -> Result<Vec<f32>, String> {
+    let [result] = reduce_luma_batch(device, [samples], from, to).await?;
+    Ok(result)
+}
+
+/// Reduce same-sized proxy planes and read them at a single device boundary.
+/// # Errors
+/// Returns invalid dimensions or an incomplete, nonfinite device result.
+pub(super) async fn reduce_luma_batch<const PLANES: usize>(
+    device: &cubecl::Device,
+    samples: [&[f32]; PLANES],
+    from: Extent,
+    to: Extent,
+) -> Result<[Vec<f32>; PLANES], String> {
     let client = device.client();
     let count = to.area()?;
-    let result = TensorHandle::empty(&client, [count], f32::cube_type());
     let dim = CubeDim::new(&client, count);
     let cubes = cubecl::calculate_cube_count_elemwise(&client, count, dim);
-    low_pass_plane::launch(
-        &client,
-        cubes,
-        dim,
-        upload(&client, samples).into_arg(),
-        result.clone().into_arg(),
-        usize::from(from.width),
-        usize::from(from.height),
-        usize::from(to.width),
-        f32::from(from.width) / f32::from(to.width),
-        f32::from(from.height) / f32::from(to.height),
-    );
-    read(&client, result, count).await
+    let sources = samples.map(|plane| upload(&client, plane));
+    let outputs = sources.map(|plane| {
+        let result = TensorHandle::empty(&client, [count], f32::cube_type());
+        low_pass_plane::launch(
+            &client,
+            cubes.clone(),
+            dim,
+            plane.into_arg(),
+            result.clone().into_arg(),
+            usize::from(from.width),
+            usize::from(from.height),
+            usize::from(to.width),
+            f32::from(from.width) / f32::from(to.width),
+            f32::from(from.height) / f32::from(to.height),
+        );
+        result.into_copy_descriptor()
+    });
+    let buffers = client
+        .read_tensor_async(Vec::from(outputs))
+        .await
+        .map_err(|error| error.to_string())?;
+    buffers
+        .into_iter()
+        .map(|bytes| registration_samples(&bytes, count).map(Cow::into_owned))
+        .collect::<Result<Vec<_>, _>>()?
+        .try_into()
+        .map_err(|_| "registration did not return the requested reduced planes".to_owned())
+}
+
+/// One exact map scored on a given sampling lattice.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct ScoreKey {
+    /// Coefficient bits preserve distinctions such as signed zero.
+    map: [[u32; 3]; 2],
+    /// Distance between adjacent score samples.
+    stride: u16,
+    /// Sampling margin convention.
+    area: ScoreArea,
+}
+
+impl ScoreKey {
+    /// Match only an identical map on the same lattice.
+    fn new(map: Affine, stride: u16, area: ScoreArea) -> Self {
+        Self {
+            map: map.matrix().map(|row| row.map(f32::to_bits)),
+            stride,
+            area,
+        }
+    }
 }
 
 /// Device-owned prepared pair reused across all search iterations.
 pub(super) struct Pair {
     /// Client that owns both thumbnails and short score buffers.
     client: Client,
+    /// Submission stream that owns the proxy and score staging.
+    stream: Stream,
     /// Luminance of the reference canvas.
     reference: TensorHandle,
     /// Luminance of the moving source in same-size coordinates.
     source: TensorHandle,
     /// Dimensions common to both thumbnails.
     extent: Extent,
+    /// Candidate scores from the same immutable source, excluding shared-support scores.
+    scores: HashMap<ScoreKey, f32>,
+    /// Coarse peaks do not depend on the score margin or refinement model.
+    peaks: Option<Vec<[f32; 2]>>,
 }
 
 impl Pair {
@@ -375,11 +569,20 @@ impl Pair {
         extent: Extent,
     ) -> Self {
         let client = device.client();
+        #[cfg(target_family = "wasm")]
+        let stream = SCORE_STREAM.with(|stream| *stream);
+        #[cfg(not(target_family = "wasm"))]
+        let stream = Stream::from_id(cubecl_environment::stream::StreamId::current());
+        let (reference, source) =
+            stream.enter(|| (upload(&client, reference), upload(&client, source)));
         Self {
-            reference: upload(&client, reference),
-            source: upload(&client, source),
+            reference,
+            source,
             extent,
             client,
+            stream,
+            scores: HashMap::new(),
+            peaks: None,
         }
     }
 
@@ -388,8 +591,20 @@ impl Pair {
     /// # Errors
     ///
     /// Returns an error for failed FFT readback or a malformed correlation surface.
-    pub(super) async fn spectral_seeds(&self) -> Result<Vec<[f32; 2]>, String> {
-        super::spectral::phase_peaks(&self.client, &self.reference, &self.source, self.extent).await
+    pub(super) async fn spectral_seeds(&mut self) -> Result<&[[f32; 2]], String> {
+        if self.peaks.is_none() {
+            self.peaks = Some(
+                self.stream
+                    .attach(super::spectral::phase_peaks(
+                        &self.client,
+                        &self.reference,
+                        &self.source,
+                        self.extent,
+                    ))
+                    .await?,
+            );
+        }
+        Ok(self.peaks.as_deref().unwrap_or_default())
     }
 
     /// Evaluate correlation for a small batch of candidate maps.
@@ -398,12 +613,37 @@ impl Pair {
     ///
     /// Returns an error for oversized score buffers or failed GPU readback.
     pub(super) async fn correlation(
-        &self,
+        &mut self,
         maps: &[Affine],
         stride: u16,
         area: ScoreArea,
     ) -> Result<Vec<f32>, String> {
-        self.correlate(&self.source, maps, stride, area, None).await
+        let mut queued = HashSet::new();
+        let missing = maps
+            .iter()
+            .copied()
+            .filter(|&map| {
+                let key = ScoreKey::new(map, stride, area);
+                !self.scores.contains_key(&key) && queued.insert(key)
+            })
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            let scores = self
+                .stream
+                .attach(self.correlate(&self.source, &missing, stride, area, None))
+                .await?;
+            for (map, score) in missing.into_iter().zip(scores) {
+                let _previous = self.scores.insert(ScoreKey::new(map, stride, area), score);
+            }
+        }
+        maps.iter()
+            .map(|&map| {
+                self.scores
+                    .get(&ScoreKey::new(map, stride, area))
+                    .copied()
+                    .ok_or_else(|| "Registration did not return a candidate score.".to_owned())
+            })
+            .collect()
     }
 
     /// Score original placement and the fitted map on the same valid pixels.
@@ -414,16 +654,17 @@ impl Pair {
         fit: Affine,
         stride: u16,
     ) -> Result<[f32; 2], String> {
-        self.correlate(
-            &self.source,
-            &[Affine::IDENTITY, fit],
-            stride,
-            ScoreArea::Whole,
-            Some(fit),
-        )
-        .await?
-        .try_into()
-        .map_err(|_| "registration did not return two comparable scores".to_owned())
+        self.stream
+            .attach(self.correlate(
+                &self.source,
+                &[Affine::IDENTITY, fit],
+                stride,
+                ScoreArea::Whole,
+                Some(fit),
+            ))
+            .await?
+            .try_into()
+            .map_err(|_| "registration did not return two comparable scores".to_owned())
     }
 
     /// Evaluate how closely a displaced reference repeats its original texture.
@@ -436,7 +677,8 @@ impl Pair {
         maps: &[Affine],
         stride: u16,
     ) -> Result<Vec<f32>, String> {
-        self.correlate(&self.reference, maps, stride, ScoreArea::Whole, None)
+        self.stream
+            .attach(self.correlate(&self.reference, maps, stride, ScoreArea::Whole, None))
             .await
     }
 
@@ -485,6 +727,7 @@ impl Pair {
             blocks,
             records,
             usize::from(support.is_some()),
+            maps.len(),
         ]
         .map(|entry| u32::try_from(entry).map_err(|error| error.to_string()))
         .into_iter()
@@ -500,7 +743,7 @@ impl Pair {
             u32::cube_type(),
         );
         let output = TensorHandle::empty(&self.client, [output_count], f32::cube_type());
-        let dim = CubeDim::new(&self.client, records);
+        let dim = CubeDim::new(&self.client, SCORE_GROUP);
         let cubes = cubecl::calculate_cube_count_elemwise(&self.client, records, dim);
         correlation_moments::launch(
             &self.client,
@@ -512,15 +755,17 @@ impl Pair {
             metadata.into_arg(),
             output.clone().into_arg(),
         );
-        let moments = read(&self.client, output, output_count).await?;
         let sample_count = u32::try_from(samples).map_err(|error| error.to_string())?;
         let per_candidate = blocks
             .checked_mul(MOMENTS)
             .ok_or("oversize registration result")?;
-        Ok(moments
-            .chunks_exact(per_candidate)
-            .map(|chunks| pearson(chunks, sample_count))
-            .collect())
+        read_with(&self.client, output, output_count, |moments| {
+            moments
+                .chunks_exact(per_candidate)
+                .map(|chunks| pearson(chunks, sample_count))
+                .collect()
+        })
+        .await
     }
 }
 
@@ -590,6 +835,7 @@ fn warp_rgb(
     input: &Tensor<f32>,
     map: &Tensor<f32>,
     output: &mut Tensor<f32>,
+    tiles: ComptimeOption<Box<[u32]>>,
     width: usize,
     height: usize,
     destination_width: usize,
@@ -600,8 +846,33 @@ fn warp_rgb(
     }
     let channel_index = ABSOLUTE_POS + start;
     let pixel = channel_index / 3;
-    let x = f32::cast_from(pixel % destination_width) + map[9];
-    let y = f32::cast_from(pixel / destination_width) + map[10];
+    let column = pixel % destination_width;
+    let row = pixel / destination_width;
+    let mut source_width = width;
+    let mut source_height = height;
+    let mut base = 0_usize.runtime();
+    let mut origin_x = map[13];
+    let mut origin_y = map[14];
+    #[comptime]
+    if let ComptimeOption::Some(tiles) = tiles {
+        let columns = comptime![PIECE[0]];
+        let rows = comptime![PIECE[1]];
+        let tiles_x = (destination_width + columns - 1) / columns;
+        let at = 4 * (row / rows * tiles_x + column / columns);
+        let source_x = usize::cast_from(tiles[at]);
+        let source_y = usize::cast_from(tiles[at + 1]);
+        source_width = usize::cast_from(tiles[at + 2]);
+        source_height = usize::cast_from(tiles[at + 3]);
+        if source_width == 0 {
+            output[ABSOLUTE_POS] = 0.0_f32;
+            terminate!();
+        }
+        base = source_y * width + source_x;
+        origin_x = f32::cast_from(source_x);
+        origin_y = f32::cast_from(source_y);
+    }
+    let x = f32::cast_from(column) + map[9];
+    let y = f32::cast_from(row) + map[10];
     let mut sx = map[0] * x + map[1] * y + map[2];
     let mut sy = map[3] * x + map[4] * y + map[5];
     let mut scale_x = map[11];
@@ -618,22 +889,39 @@ fn warp_rgb(
         scale_x = (a * a + b * b + cross).sqrt().max(1.0_f32);
         scale_y = (c * c + d * d + cross).sqrt().max(1.0_f32);
     }
-    sx -= map[13];
-    sy -= map[14];
+    sx -= origin_x;
+    sy -= origin_y;
     let channel = channel_index % 3;
     if map[15] != 0.0_f32 {
         output[ABSOLUTE_POS] = bilinear(input, sx, sy, width, height, channel, 3);
     } else if sx < 0.0_f32
         || sy < 0.0_f32
-        || sx > f32::cast_from(width - 1)
-        || sy > f32::cast_from(height - 1)
+        || sx > f32::cast_from(source_width - 1)
+        || sy > f32::cast_from(source_height - 1)
     {
         output[ABSOLUTE_POS] = 0.0_f32;
     } else if scale_x > 1.001_f32 || scale_y > 1.001_f32 {
-        output[ABSOLUTE_POS] =
-            resample::low_pass(input, sx, sy, width, height, channel, scale_x, scale_y);
+        output[ABSOLUTE_POS] = resample::low_pass(
+            input,
+            sx,
+            sy,
+            source_width,
+            source_height,
+            (width, base),
+            channel,
+            scale_x,
+            scale_y,
+        );
     } else {
-        output[ABSOLUTE_POS] = resample::interpolate(input, sx, sy, width, height, channel);
+        output[ABSOLUTE_POS] = resample::interpolate(
+            input,
+            sx,
+            sy,
+            source_width,
+            source_height,
+            (width, base),
+            channel,
+        );
     }
 }
 
@@ -764,13 +1052,20 @@ fn low_pass_plane(
     output[ABSOLUTE_POS] = value / 256.0;
 }
 
+/// Load a candidate once before walking its samples.
+#[cube(expand_only)]
+fn affine_rows(maps: &Tensor<f32>, offset: usize) -> ((f32, f32, f32), (f32, f32, f32)) {
+    (
+        (maps[offset], maps[offset + 1], maps[offset + 2]),
+        (maps[offset + 3], maps[offset + 4], maps[offset + 5]),
+    )
+}
+
 /// Evaluate an affine source position for a correlation sample.
 #[cube(expand_only)]
-fn mapped_position(maps: &Tensor<f32>, offset: usize, x: f32, y: f32) -> (f32, f32) {
-    (
-        maps[offset] * x + maps[offset + 1] * y + maps[offset + 2],
-        maps[offset + 3] * x + maps[offset + 4] * y + maps[offset + 5],
-    )
+fn mapped_position(rows: ((f32, f32, f32), (f32, f32, f32)), x: f32, y: f32) -> (f32, f32) {
+    let ((xx, xy, tx), (yx, yy, ty)) = rows;
+    (xx * x + xy * y + tx, yx * x + yy * y + ty)
 }
 
 /// Output independent short reductions over valid pixels, one block per candidate.
@@ -794,8 +1089,16 @@ fn correlation_moments(
     let count = usize::cast_from(layout[6]);
     let blocks = usize::cast_from(layout[7]);
     let shared_support = layout[9] != 0;
-    let block = ABSOLUTE_POS % blocks;
-    let candidate = (ABSOLUTE_POS / blocks + 1) * 6;
+    let candidates = usize::cast_from(layout[10]);
+    // Adjacent lanes read the same part of the reference across candidates.
+    let block = ABSOLUTE_POS / candidates;
+    let candidate = ABSOLUTE_POS % candidates;
+    let map = affine_rows(maps, (candidate + 1) * 6);
+    let validation = if shared_support {
+        affine_rows(maps, 0)
+    } else {
+        ((0.0_f32, 0.0_f32, 0.0_f32), (0.0_f32, 0.0_f32, 0.0_f32))
+    };
     let start = block * SCORE_BLOCK;
     let end = (start + SCORE_BLOCK).min(count);
     let last_x = f32::cast_from(w - 1);
@@ -806,15 +1109,16 @@ fn correlation_moments(
     let mut sum_bb = 0.0_f32;
     let mut sum_ab = 0.0_f32;
     let mut supported_count = 0.0_f32;
-    for pos in start..end {
-        let col = margin_x + (pos % columns) * stride;
-        let row = margin_y + (pos / columns) * stride;
+    let mut col = margin_x + (start % columns) * stride;
+    let mut row = margin_y + (start / columns) * stride;
+    let row_end = margin_x + columns * stride;
+    for _sample in start..end {
         let x = f32::cast_from(col);
         let y = f32::cast_from(row);
-        let (sx, sy) = mapped_position(maps, candidate, x, y);
+        let (sx, sy) = mapped_position(map, x, y);
         let mut supported = sx >= 0.0 && sx <= last_x && sy >= 0.0 && sy <= last_y;
         if shared_support {
-            let (u, v) = mapped_position(maps, 0, x, y);
+            let (u, v) = mapped_position(validation, x, y);
             supported = supported && u >= 0.0 && u <= last_x && v >= 0.0 && v <= last_y;
         }
         if supported {
@@ -827,8 +1131,13 @@ fn correlation_moments(
             sum_ab += a * b;
             supported_count += 1.0;
         }
+        col += stride;
+        if col == row_end {
+            col = margin_x;
+            row += stride;
+        }
     }
-    let record = ABSOLUTE_POS * MOMENTS;
+    let record = (candidate * blocks + block) * MOMENTS;
     output[record] = sum_a;
     output[record + 1] = sum_b;
     output[record + 2] = sum_aa;

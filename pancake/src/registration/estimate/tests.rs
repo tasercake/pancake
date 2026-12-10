@@ -58,6 +58,7 @@ fn coarse_recovery_returns_to_the_finest_supported_sampling_grid() -> Result<(),
         &texture(0.0, 0.0),
         &texture(4.25, -2.75),
         Model::Translation,
+        &mut Vec::new(),
     ))?
     .ok_or("No bidirectionally supported translation.")?;
     let [[_, _, x], [_, _, y]] = fit.estimate.transform.matrix();

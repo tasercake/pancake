@@ -22,6 +22,16 @@ pub(super) fn upload_coverage(client: &Client, coverage: &Coverage) -> Option<Te
     ))
 }
 
+/// Bind an all-covered canvas using the same layout as a partial footprint.
+pub(super) fn upload_full_coverage(client: &Client, area: usize) -> TensorHandle {
+    let words = vec![u32::MAX; area.div_ceil(32)];
+    TensorHandle::new_contiguous(
+        [words.len()],
+        client.create(Bytes::from_elems(words)),
+        u32::cube_type(),
+    )
+}
+
 /// Test a canvas pixel against an optional one-bit-per-pixel mask.
 #[cube(expand_only)]
 pub(super) fn covered(mask: &ComptimeOption<Box<[u32]>>, pixel: usize) -> bool {

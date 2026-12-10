@@ -314,6 +314,33 @@ fn cpu_registration_preserves_partial_final_tile() -> Result<(), String> {
     Ok(())
 }
 
+/// Preserve full-precision registration when the budget requires smaller pieces.
+/// # Errors
+/// Returns an unrenderable warp or a difference between the two staging sizes.
+#[test]
+fn cpu_registration_uses_bounded_pieces_when_whole_warp_exceeds_budget() -> Result<(), String> {
+    let (width, height) = (777, 223);
+    let pixels = (0_u16..=u16::MAX)
+        .cycle()
+        .take(width * height * 3)
+        .map(|value| f32::from(value) / f32::from(u16::MAX))
+        .collect::<Vec<_>>();
+    let frame = Frame::new(width, height, &pixels)?;
+    let bounds = Bounds::new(0, 0, width, height)?;
+    let shift = Affine::from_matrix([[1.0, 0.0, 0.3125], [0.0, 1.0, -0.1875]])?;
+    let device = cubecl::Device::cpu().map_err(|error| error.to_string())?;
+    let whole = warp(&device, frame, shift, bounds, 16 * 1024 * 1024)?;
+    let bounded = warp(&device, frame, shift, bounds, 8 * 1024 * 1024)?;
+    if !whole
+        .iter()
+        .map(|value| value.to_bits())
+        .eq(bounded.iter().map(|value| value.to_bits()))
+    {
+        return Err("Bounded registration changed the warped float32 samples.".to_owned());
+    }
+    Ok(())
+}
+
 /// A real small displacement survives high identity correlation and HDR input.
 ///
 /// # Errors

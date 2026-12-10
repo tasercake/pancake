@@ -101,11 +101,19 @@ fn cubic(
 
 /// Sample four measured centers in one row, with no extrapolated boundary taps.
 #[cube(expand_only)]
-fn row(input: &Tensor<f32>, x: f32, y: usize, width: usize, channel: usize) -> f32 {
+fn row(
+    input: &Tensor<f32>,
+    x: f32,
+    y: usize,
+    width: usize,
+    layout: (usize, usize),
+    channel: usize,
+) -> f32 {
+    let (pitch, base) = layout;
     let column = usize::cast_from(x);
     let t = x - f32::cast_from(column);
     let end = width - 1;
-    let start = y * width;
+    let start = base + y * pitch;
     let a = input[(start + column) * 3 + channel];
     if t == 0.0_f32 {
         a
@@ -125,18 +133,19 @@ pub(super) fn interpolate(
     y: f32,
     width: usize,
     height: usize,
+    layout: (usize, usize),
     channel: usize,
 ) -> f32 {
     let scan = usize::cast_from(y);
     let t = y - f32::cast_from(scan);
     let end = height - 1;
-    let a = row(input, x, scan, width, channel);
+    let a = row(input, x, scan, width, layout, channel);
     if t == 0.0_f32 {
         a
     } else {
-        let b = row(input, x, scan + 1, width, channel);
-        let left = row(input, x, scan.saturating_sub(1), width, channel);
-        let right = row(input, x, (scan + 2).min(end), width, channel);
+        let b = row(input, x, scan + 1, width, layout, channel);
+        let left = row(input, x, scan.saturating_sub(1), width, layout, channel);
+        let right = row(input, x, (scan + 2).min(end), width, layout, channel);
         cubic(left, a, b, right, t, scan == 0, scan + 1 == end)
     }
 }
@@ -346,20 +355,22 @@ pub(super) fn low_pass(
     y: f32,
     width: usize,
     height: usize,
+    layout: (usize, usize),
     channel: usize,
     scale_x: f32,
     scale_y: f32,
 ) -> f32 {
+    let (pitch, base) = layout;
     let (start_y, end_y) = taps(y, scale_y, height);
     let (start_x, end_x) = taps(x, scale_x, width);
     let mut sum = 0.0_f32;
     let mut norm = 0.0_f32;
-    let center = (usize::cast_from(y) * width + usize::cast_from(x)) * 3 + channel;
+    let center = (base + usize::cast_from(y) * pitch + usize::cast_from(x)) * 3 + channel;
     let mut lo = input[center];
     let mut hi = lo;
     for sy in start_y..end_y {
         let wy = lanczos(y - f32::cast_from(sy), scale_y);
-        let start = sy * width;
+        let start = base + sy * pitch;
         for sx in start_x..end_x {
             let weight = wy * lanczos(x - f32::cast_from(sx), scale_x);
             let value = input[(start + sx) * 3 + channel];
@@ -373,6 +384,6 @@ pub(super) fn low_pass(
     if norm > 0.000_01_f32 {
         ((sum / norm) * 4096.0).clamp(lo, hi)
     } else {
-        interpolate(input, x, y, width, height, channel)
+        interpolate(input, x, y, width, height, (pitch, base), channel)
     }
 }

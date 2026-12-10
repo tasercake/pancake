@@ -5,10 +5,12 @@ use cubecl::prelude::*;
 use cubecl::std::tensor::TensorHandle;
 use num_traits::ToPrimitive as _;
 
-use super::{Bounds, Frame, Resampling, Transform, kernels::render_piece, resample};
+use super::{Bounds, Frame, Resampling, Transform, kernels::WarpPiece, resample};
 
 /// Initial upload geometry for a single destination piece.
-const PIECE: [usize; 2] = [768, 96];
+pub(super) const PIECE: [usize; 2] = [768, 96];
+/// Limit how many independent rectangles can await readback together.
+const READBACK_PIECES: usize = 8;
 
 /// Stream filter support rectangles and retain only one packed output raster.
 /// # Errors
@@ -35,35 +37,152 @@ pub(super) async fn warp(
         .try_reserve_exact(samples)
         .map_err(|error| error.to_string())?;
     rendered.resize(samples, 0.0);
-    let mut pieces = Vec::new();
-    for y in (0..output.height()).step_by(PIECE[1]) {
-        for x in (0..output.width()).step_by(PIECE[0]) {
-            pieces.push(Bounds::new(
-                output.x().saturating_add(x),
-                output.y().saturating_add(y),
-                output.width().saturating_sub(x).min(PIECE[0]),
-                output.height().saturating_sub(y).min(PIECE[1]),
-            )?);
-        }
-    }
+    let mut pieces = output_pieces(output).collect::<Result<Vec<_>, _>>()?;
+    let mut pending = Vec::with_capacity(READBACK_PIECES);
+    let mut queued = 0_usize;
     while let Some(piece) = pieces.pop() {
         let Some(source) = taps(transform, piece, frame)? else {
             continue;
         };
         let source_samples = source.extent.samples()?;
-        let working = source_samples
-            .saturating_mul(2)
-            .saturating_add(piece.extent.samples()?.saturating_mul(4))
-            .saturating_add(64);
-        if working > spare || source_samples > upload_limit {
+        let piece_samples = piece.extent.samples()?;
+        let working = piece_working_samples(source_samples, piece_samples);
+        if working > spare || source_samples > upload_limit || piece_samples > upload_limit {
             pieces.extend(split(piece)?);
             continue;
         }
+        if pending.len() == READBACK_PIECES || working > spare.saturating_sub(queued) {
+            read_pieces(client, output, &mut pending, &mut rendered).await?;
+            queued = 0;
+        }
         let input = upload(client, frame, source)?;
-        let rgb = render_piece(client, input, source, transform, piece, Resampling::Cubic).await?;
-        blit(output, piece, &rgb, &mut rendered)?;
+        let warp = WarpPiece::new(client, input, source, transform, piece, Resampling::Cubic);
+        pending.push((piece, warp.submit(client, 0, piece_samples, None)));
+        queued = queued.saturating_add(working);
     }
+    read_pieces(client, output, &mut pending, &mut rendered).await?;
     Ok(rendered)
+}
+
+/// Walk the original output tile grid in row order for either storage path.
+fn output_pieces(output: Bounds) -> impl Iterator<Item = Result<Bounds, String>> {
+    (0..output.height()).step_by(PIECE[1]).flat_map(move |y| {
+        (0..output.width()).step_by(PIECE[0]).map(move |x| {
+            Bounds::new(
+                output.x().saturating_add(x),
+                output.y().saturating_add(y),
+                output.width().saturating_sub(x).min(PIECE[0]),
+                output.height().saturating_sub(y).min(PIECE[1]),
+            )
+        })
+    })
+}
+
+/// Account for input staging, readback, output, and fixed parameters per tile.
+const fn piece_working_samples(source: usize, output: usize) -> usize {
+    source
+        .saturating_mul(2)
+        .saturating_add(output.saturating_mul(4))
+        .saturating_add(64)
+}
+
+/// Number of geometry values in one copy of the rectangle table.
+fn layout_entries(output: Bounds) -> usize {
+    output
+        .width()
+        .div_ceil(PIECE[0])
+        .saturating_mul(output.height().div_ceil(PIECE[1]))
+        .saturating_mul(4)
+}
+
+/// Reserve both host and device copies of the rectangle table.
+pub(super) fn layout_bytes(output: Bounds) -> usize {
+    layout_entries(output).saturating_mul(size_of::<[u32; 2]>())
+}
+
+/// Retain the same source origins and edge taps as the staged path.
+/// Return no table when that path would split a tile to meet a tight budget.
+/// # Errors
+/// Returns invalid image or projected tile geometry.
+pub(super) fn resident_layout(
+    client: &Client,
+    frame: Frame<'_>,
+    transform: Transform,
+    output: Bounds,
+    bytes: usize,
+    upload_limit: usize,
+) -> Result<Option<TensorHandle>, String> {
+    let permanent = output.extent.samples()?.saturating_add(frame.samples.len());
+    let spare = bytes
+        .checked_div(size_of::<f32>())
+        .unwrap_or_default()
+        .saturating_sub(permanent);
+    let mut layout = Vec::new();
+    layout
+        .try_reserve_exact(layout_entries(output))
+        .map_err(|error| error.to_string())?;
+    for piece in output_pieces(output) {
+        let piece = piece?;
+        if let Some(source) = taps(transform, piece, frame)? {
+            let source_samples = source.extent.samples()?;
+            let piece_samples = piece.extent.samples()?;
+            if source_samples > upload_limit
+                || piece_samples > upload_limit
+                || piece_working_samples(source_samples, piece_samples) > spare
+            {
+                return Ok(None);
+            }
+            layout.extend(
+                [
+                    source.x,
+                    source.y,
+                    source.extent.width,
+                    source.extent.height,
+                ]
+                .map(u32::from),
+            );
+        } else {
+            layout.extend([0_u32; 4]);
+        }
+    }
+    Ok(Some(TensorHandle::new_contiguous(
+        [layout.len()],
+        client.create_from_slice(u32::as_bytes(&layout)),
+        u32::cube_type(),
+    )))
+}
+
+/// Read a bounded group of completed output rectangles with one queue submission.
+/// # Errors
+/// Returns an incomplete device readback, invalid samples, or inconsistent geometry.
+async fn read_pieces(
+    client: &Client,
+    output: Bounds,
+    pending: &mut Vec<(Bounds, TensorHandle)>,
+    rendered: &mut [f32],
+) -> Result<(), String> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let reads = pending
+        .iter()
+        .map(|(_, buffer)| buffer.clone().into_copy_descriptor())
+        .collect();
+    let buffers = client
+        .read_tensor_async(reads)
+        .await
+        .map_err(|error| error.to_string())?;
+    if pending.len() != buffers.len() {
+        return Err("Registration device returned an incomplete tile group.".to_owned());
+    }
+    for ((piece, _), buffer) in pending.drain(..).zip(buffers) {
+        let rgb = crate::decode_variance_values(&buffer)?;
+        if rgb.len() != piece.extent.samples()? {
+            return Err("Registration device returned an incomplete tile.".to_owned());
+        }
+        blit(output, piece, &rgb, rendered)?;
+    }
+    Ok(())
 }
 
 /// Cover every original center consulted by a piece's reconstruction kernel.

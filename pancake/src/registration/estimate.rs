@@ -3,7 +3,7 @@
 use super::{
     Bounds, ResidentRgb, frame_thumbnail,
     geometry::{Affine, Extent, Frame},
-    kernels::{Pair, ScoreArea, make_luma, reduce_luma},
+    kernels::{Pair, ScoreArea, make_luma, reduce_luma, reduce_luma_batch},
     warp_async,
 };
 
@@ -411,12 +411,74 @@ pub async fn fit_pair(
     source: &Thumbnail,
     model: Model,
 ) -> Result<PairFit, String> {
+    fit_pair_cached(
+        device,
+        reference,
+        source,
+        model,
+        &mut PairProxies::default(),
+    )
+    .await
+}
+
+/// Prepared full-size fit and its reduced host luma planes.
+#[derive(Default)]
+struct PairProxies {
+    /// Retain the original score cache for both model fits.
+    full: Option<Refiner>,
+    /// Keep the reduced pixels without holding their temporary device allocations.
+    coarse: Vec<(Thumbnail, Thumbnail)>,
+}
+
+/// Try translation before affine motion, retaining the prepared pair between fits.
+/// The flag reports whether translation supplied the accepted fit directly.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "The registration job shares this helper within Pancake"
+)]
+pub(crate) async fn fit_preferred_models(
+    device: &cubecl::Device,
+    reference: &Thumbnail,
+    source: &Thumbnail,
+    region: Option<[u8; 4]>,
+) -> (Result<PairFit, String>, bool) {
+    let mut prepared = PairProxies::default();
+    let mut fit = async |model| {
+        if let Some(region) = region {
+            fit_region(device, reference, source, model, region).await
+        } else {
+            fit_pair_cached(device, reference, source, model, &mut prepared).await
+        }
+    };
+    let translation = fit(Model::Translation).await;
+    let simplest = translation.as_ref().is_ok_and(|fit| {
+        fit.issue.is_none() && (fit.estimate.stationary || fit.estimate.confidence >= 0.90)
+    });
+    if simplest {
+        (translation, true)
+    } else {
+        (fit(Model::Affine).await, false)
+    }
+}
+
+/// Fit motion with reusable state for the same full-size proxy pair.
+/// # Errors
+/// Returns invalid geometry, parameters, or device readback errors.
+async fn fit_pair_cached(
+    device: &cubecl::Device,
+    reference: &Thumbnail,
+    source: &Thumbnail,
+    model: Model,
+    prepared: &mut PairProxies,
+) -> Result<PairFit, String> {
     if reference.extent != source.extent || reference.canvas != source.canvas {
         return Err("registration thumbnails must share the same canvas".to_owned());
     }
-    let initial = fit_level(device, reference, source, model, None).await?;
+    let initial =
+        fit_level_cached(device, reference, source, model, None, &mut prepared.full).await?;
     let (mut fit, extent) = if initial.issue == Some(AlignmentIssue::WeakMatch)
-        && let Some(recovered) = recover_coarse(device, reference, source, model).await?
+        && let Some(recovered) =
+            recover_coarse(device, reference, source, model, &mut prepared.coarse).await?
     {
         recovered
     } else {
@@ -441,37 +503,56 @@ async fn fit_level(
     model: Model,
     initial: Option<Affine>,
 ) -> Result<PairFit, String> {
-    let extent = reference.extent;
-    if extent.width.min(extent.height) < MIN_SIDE
-        || !has_detail(reference.pixels.iter().copied())
-        || !has_detail(source.pixels.iter().copied())
-    {
-        return Ok(PairFit::rejected(AlignmentIssue::LowDetail));
-    }
-    let pair = Pair::new(device, &reference.pixels, &source.pixels, extent);
-    let coordinates = Coordinates::new(extent);
-    let interior = has_interior_detail(reference) && has_interior_detail(source);
-    let mut search = Refiner {
-        pair: &pair,
-        coordinates,
-        model,
-        area: if interior {
-            ScoreArea::Interior
-        } else {
-            ScoreArea::Whole
-        },
+    fit_level_cached(device, reference, source, model, initial, &mut None).await
+}
+
+/// Share the input planes and their measurements between models at the same level.
+/// # Errors
+/// Returns invalid geometry or a device scoring failure.
+async fn fit_level_cached(
+    device: &cubecl::Device,
+    reference: &Thumbnail,
+    source: &Thumbnail,
+    model: Model,
+    initial: Option<Affine>,
+    prepared: &mut Option<Refiner>,
+) -> Result<PairFit, String> {
+    let search = match prepared {
+        Some(search) => search,
+        slot @ None => {
+            let extent = reference.extent;
+            if extent.width.min(extent.height) < MIN_SIDE
+                || !has_detail(reference.pixels.iter().copied())
+                || !has_detail(source.pixels.iter().copied())
+            {
+                return Ok(PairFit::rejected(AlignmentIssue::LowDetail));
+            }
+            slot.insert(Refiner {
+                pair: Pair::new(device, &reference.pixels, &source.pixels, extent),
+                coordinates: Coordinates::new(extent),
+                model,
+                area: ScoreArea::Whole,
+                interior: has_interior_detail(reference) && has_interior_detail(source),
+                identical: reference.pixels == source.pixels,
+            })
+        }
     };
-    let identical = reference.pixels == source.pixels;
-    let prior = initial.map(|map| coordinates.parameters(model, map));
-    let mut fit = search.fit(identical, prior).await?;
-    if interior
+    search.model = model;
+    search.area = if search.interior {
+        ScoreArea::Interior
+    } else {
+        ScoreArea::Whole
+    };
+    let prior = initial.map(|map| search.coordinates.parameters(model, map));
+    let mut fit = search.fit(prior).await?;
+    if search.interior
         && matches!(
             fit.issue,
             Some(AlignmentIssue::WeakMatch | AlignmentIssue::Ambiguous)
         )
     {
         search.area = ScoreArea::Whole;
-        fit = search.fit(identical, prior).await?;
+        fit = search.fit(prior).await?;
     }
     Ok(fit)
 }
@@ -484,23 +565,44 @@ async fn recover_coarse(
     reference: &Thumbnail,
     source: &Thumbnail,
     model: Model,
+    reduced: &mut Vec<(Thumbnail, Thumbnail)>,
 ) -> Result<Option<(PairFit, Extent)>, String> {
-    let mut reduced: Vec<(Thumbnail, Thumbnail)> = Vec::new();
-    for _ in 0..MAX_COARSE_LEVELS {
-        let (fixed, moving) = reduced.last().map_or((reference, source), |(a, b)| (a, b));
-        let [w, h] = [
-            fixed.extent.width.div_ceil(2),
-            fixed.extent.height.div_ceil(2),
-        ];
-        if w.min(h) < MIN_SIDE {
-            break;
+    for index in 0..MAX_COARSE_LEVELS {
+        if index == reduced.len() {
+            let (fixed, moving) = reduced.last().map_or((reference, source), |(a, b)| (a, b));
+            let [width, height] = [
+                fixed.extent.width.div_ceil(2),
+                fixed.extent.height.div_ceil(2),
+            ];
+            if width.min(height) < MIN_SIDE {
+                break;
+            }
+            let extent = Extent::new(usize::from(width), usize::from(height))?;
+            let [fixed_pixels, moving_pixels] = reduce_luma_batch(
+                device,
+                [&fixed.pixels, &moving.pixels],
+                fixed.extent,
+                extent,
+            )
+            .await?;
+            let pair = [(fixed.canvas, fixed_pixels), (moving.canvas, moving_pixels)].map(
+                |(canvas, pixels)| Thumbnail {
+                    extent,
+                    canvas,
+                    pixels,
+                    support: None,
+                },
+            );
+            reduced.push(pair.into());
         }
-        let extent = Extent::new(usize::from(w), usize::from(h))?;
-        let a = fixed.reduce(device, extent).await?;
-        let b = moving.reduce(device, extent).await?;
-        let fit = fit_level(device, &a, &b, model, None).await?;
+        let ((fixed, moving), finer) = reduced
+            .get(..=index)
+            .and_then(<[_]>::split_last)
+            .ok_or("Registration pyramid does not contain the requested proxy.")?;
+        let extent = fixed.extent;
+        let fit = fit_level(device, fixed, moving, model, None).await?;
         if fit.estimate.confidence > 0.0 {
-            let reverse = fit_level(device, &b, &a, model, None).await?;
+            let reverse = fit_level(device, moving, fixed, model, None).await?;
             if reverse.estimate.confidence > 0.0
                 && consistent_at_corners(
                     fit.estimate.transform,
@@ -508,7 +610,7 @@ async fn recover_coarse(
                     extent,
                 )?
             {
-                let levels = reduced
+                let levels = finer
                     .iter()
                     .rev()
                     .map(|(a, b)| (a, b))
@@ -518,7 +620,6 @@ async fn recover_coarse(
                     .map(Some);
             }
         }
-        reduced.push((a, b));
     }
     Ok(None)
 }
@@ -651,18 +752,6 @@ impl Thumbnail {
         let bottom = (lr - ll).mul_add(dx, ll);
         Some((bottom - top).mul_add(dy, top))
     }
-
-    /// Prefilter another level without retaining the original RGB.
-    /// # Errors
-    /// Returns a device or geometry error.
-    async fn reduce(&self, device: &cubecl::Device, extent: Extent) -> Result<Self, String> {
-        Ok(Self {
-            extent,
-            canvas: self.canvas,
-            pixels: reduce_luma(device, &self.pixels, self.extent, extent).await?,
-            support: None,
-        })
-    }
 }
 
 /// Verify both fitted directions agree over the full reduced raster.
@@ -721,11 +810,7 @@ fn has_interior_detail(image: &Thumbnail) -> bool {
 /// Estimate on a photographer-selected rectangle, then lift it to the full canvas.
 /// # Errors
 /// Returns a region with inadequate sampling support or failed registration.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "The shared job uses regional alignment without exposing it as a public API"
-)]
-pub(crate) async fn fit_region(
+async fn fit_region(
     device: &cubecl::Device,
     reference: &Thumbnail,
     source: &Thumbnail,
@@ -853,7 +938,7 @@ impl Coordinates {
 ///
 /// Returns a device error or an empty search result.
 async fn seed(
-    pair: &Pair,
+    pair: &mut Pair,
     coords: Coordinates,
     area: ScoreArea,
 ) -> Result<(Parameters, bool), String> {
@@ -871,7 +956,7 @@ async fn seed(
             ]));
         }
     }
-    for [dx, dy] in pair.spectral_seeds().await? {
+    for &[dx, dy] in pair.spectral_seeds().await? {
         trials.push(Parameters([dx, dy, 0.0, 0.0, 0.0, 0.0]));
     }
     let maps = trials
@@ -895,31 +980,36 @@ async fn seed(
     Ok((chosen, ambiguous))
 }
 
-/// Numeric context shared across refinement levels.
-struct Refiner<'a> {
+/// Numeric context shared by fits on the same proxy level.
+struct Refiner {
     /// Prepared device luma and scoring operations.
-    pair: &'a Pair,
+    pair: Pair,
     /// Center and scale used for geometric constraints.
     coordinates: Coordinates,
     /// Active model coefficients.
     model: Model,
     /// Sampling region to optimize before validating over the whole frame.
     area: ScoreArea,
+    /// Both images have enough detail to try the interior first.
+    interior: bool,
+    /// Both luma planes contain identical samples.
+    identical: bool,
 }
 
-impl Refiner<'_> {
+impl Refiner {
     /// Estimate and validate a map in proxy coordinates.
     /// # Errors
     /// Returns a geometry or device scoring failure.
-    async fn fit(&self, identical: bool, prior: Option<Parameters>) -> Result<PairFit, String> {
+    async fn fit(&mut self, prior: Option<Parameters>) -> Result<PairFit, String> {
         let baseline = one(&self
             .pair
             .correlation(&[Affine::IDENTITY], REFINEMENT_STRIDE, self.area)
             .await?)?;
-        if baseline >= 0.9998 && identical {
+        if baseline >= 0.9998 && self.identical {
             return Ok(PairFit::UNCHANGED);
         }
-        let (translation, ambiguous_peak) = seed(self.pair, self.coordinates, self.area).await?;
+        let (translation, ambiguous_peak) =
+            seed(&mut self.pair, self.coordinates, self.area).await?;
         if ambiguous_peak && prior.is_none() {
             return Ok(PairFit::rejected(AlignmentIssue::Ambiguous));
         }
@@ -981,7 +1071,7 @@ impl Refiner<'_> {
         clippy::many_single_char_names,
         reason = "the candidate parameters are read in coefficient order"
     )]
-    async fn model_seed(&self, start: Parameters) -> Result<Parameters, String> {
+    async fn model_seed(&mut self, start: Parameters) -> Result<(Parameters, f32), String> {
         let Parameters([x, y, a, b, c, d]) = start;
         let mut trials = vec![start];
         if self.model == Model::Affine {
@@ -995,7 +1085,6 @@ impl Refiner<'_> {
             .into_iter()
             .zip(scores)
             .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(map, _)| map)
             .ok_or_else(|| "Input supplied no registration seed.".into())
     }
 
@@ -1004,7 +1093,7 @@ impl Refiner<'_> {
     /// # Errors
     ///
     /// Returns a map error or device scoring failure.
-    async fn scores(&self, candidates: &[Parameters]) -> Result<Vec<f32>, String> {
+    async fn scores(&mut self, candidates: &[Parameters]) -> Result<Vec<f32>, String> {
         let maps = candidates
             .iter()
             .map(|&p| self.coordinates.convert(self.model, p))
@@ -1019,8 +1108,11 @@ impl Refiner<'_> {
     /// # Errors
     ///
     /// Returns a geometry or device scoring error.
-    async fn run(&self, seed: Parameters, baseline: f32) -> Result<Parameters, String> {
-        let mut score = one(&self.scores(&[seed]).await?)?;
+    async fn run(
+        &mut self,
+        (seed, mut score): (Parameters, f32),
+        baseline: f32,
+    ) -> Result<Parameters, String> {
         let mut parameters = seed;
         if score < baseline {
             parameters = Parameters::default();
@@ -1044,7 +1136,7 @@ impl Refiner<'_> {
     ///
     /// Returns a bad-model or device scoring error.
     async fn improve(
-        &self,
+        &mut self,
         current: Parameters,
         score: f32,
         step: f32,

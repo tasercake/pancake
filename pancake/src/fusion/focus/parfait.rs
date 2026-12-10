@@ -227,6 +227,7 @@ impl Context {
                 .as_ref()
                 .is_some_and(|inspect| inspect.records_sources),
             submission.capture_weights,
+            shape.height > WEIGHT_RADIUS,
         );
     }
 
@@ -251,6 +252,7 @@ impl Context {
             coverage().into(),
             shape.width,
             shape.height,
+            shape.width > WEIGHT_RADIUS,
         );
         smooth_corrections::launch(
             client,
@@ -261,6 +263,7 @@ impl Context {
             coverage().into(),
             shape.width,
             shape.height,
+            shape.width > WEIGHT_RADIUS,
         );
     }
 }
@@ -745,6 +748,23 @@ mod kernel {
         coarse_variation, contrast_gate, covered, filter, quiet_weight, reflect, signal,
     };
 
+    /// Reflect a taper tap within an axis. Beyond the taper radius, one fold is sufficient.
+    #[cube(expand_only)]
+    fn weight_site(
+        coordinate: usize,
+        offset: usize,
+        length: usize,
+        #[comptime] single_reflection: bool,
+    ) -> usize {
+        if comptime![single_reflection] {
+            let shifted = coordinate + offset;
+            let index = shifted.max(WEIGHT_RADIUS) - shifted.min(WEIGHT_RADIUS);
+            index.min(2 * (length - 1) - index)
+        } else {
+            reflect(coordinate, offset, WEIGHT_RADIUS, length)
+        }
+    }
+
     /// Capture the logarithm of the focus weight for edge-guided regularization.
     #[cube(launch, expand_only)]
     pub(super) fn measure_weights(
@@ -795,13 +815,21 @@ mod kernel {
         coverage: ComptimeOption<Box<[u32]>>,
         width: usize,
         height: usize,
+        #[comptime] single_reflection: bool,
     ) {
         let pixel = ABSOLUTE_POS;
         if pixel >= output.len() {
             terminate!();
         }
         output[pixel] = if covered(&coverage, pixel) {
-            mean_correction(corrections, &coverage, pixel, width, height, true)
+            mean_correction(
+                corrections,
+                &coverage,
+                pixel,
+                width,
+                height,
+                (true, single_reflection),
+            )
         } else {
             0.0_f32
         };
@@ -815,8 +843,9 @@ mod kernel {
         pixel: usize,
         width: usize,
         height: usize,
-        #[comptime] horizontal: bool,
+        #[comptime] direction: (bool, bool),
     ) -> f32 {
+        let (horizontal, single_reflection) = comptime!(direction);
         let x = pixel % width;
         let y = pixel / width;
         let mut sum = 21.0_f32 * corrections[pixel];
@@ -825,9 +854,9 @@ mod kernel {
         for tap in 0_usize..comptime!(WEIGHT_TAPS.len()) {
             let (offset, taper) = comptime!(WEIGHT_TAPS.get(tap).copied().unwrap_or_default());
             let neighbor = if comptime![horizontal] {
-                y * width + reflect(x, offset, WEIGHT_RADIUS, width)
+                y * width + weight_site(x, offset, width, single_reflection)
             } else {
-                reflect(y, offset, WEIGHT_RADIUS, height) * width + x
+                weight_site(y, offset, height, single_reflection) * width + x
             };
             if covered(coverage, neighbor) {
                 sum += taper * corrections[neighbor];
@@ -846,13 +875,22 @@ mod kernel {
         coverage: ComptimeOption<Box<[u32]>>,
         width: usize,
         height: usize,
+        #[comptime] single_reflection: bool,
     ) {
         let pixel = ABSOLUTE_POS;
         if pixel >= filtered.len() {
             terminate!();
         }
         filtered[pixel] = if covered(&coverage, pixel) {
-            guided_sum(source, logs, &coverage, pixel, width, height, true)
+            guided_sum(
+                source,
+                logs,
+                &coverage,
+                pixel,
+                width,
+                height,
+                (true, single_reflection),
+            )
         } else {
             0.0_f32
         };
@@ -868,8 +906,9 @@ mod kernel {
         pixel: usize,
         width: usize,
         height: usize,
-        #[comptime] horizontal: bool,
+        #[comptime] direction: (bool, bool),
     ) -> f32 {
+        let (horizontal, single_reflection) = comptime!(direction);
         let x = pixel % width;
         let y = pixel / width;
         let center = logs[pixel];
@@ -888,9 +927,9 @@ mod kernel {
         for tap in 0_usize..comptime!(WEIGHT_TAPS.len()) {
             let (offset, taper) = comptime!(WEIGHT_TAPS.get(tap).copied().unwrap_or_default());
             let neighbor = if comptime![horizontal] {
-                y * width + reflect(x, offset, WEIGHT_RADIUS, width)
+                y * width + weight_site(x, offset, width, single_reflection)
             } else {
-                reflect(y, offset, WEIGHT_RADIUS, height) * width + x
+                weight_site(y, offset, height, single_reflection) * width + x
             };
             if covered(coverage, neighbor) {
                 let delta = f32::max(
@@ -926,6 +965,7 @@ mod kernel {
         first: u32,
         #[comptime] record_source: bool,
         #[comptime] capture_weights: bool,
+        #[comptime] single_reflection: bool,
     ) {
         let pixel = ABSOLUTE_POS;
         if pixel >= logs.len() {
@@ -933,8 +973,10 @@ mod kernel {
         }
         let supported = covered(&coverage, pixel);
         let weight = if supported {
-            let base = guided_sum(source, logs, &coverage, pixel, width, height, false);
-            let correction = mean_correction(corrections, &coverage, pixel, width, height, false);
+            let direction = comptime!((false, single_reflection));
+            let base = guided_sum(source, logs, &coverage, pixel, width, height, direction);
+            let correction =
+                mean_correction(corrections, &coverage, pixel, width, height, direction);
             f32::exp(f32::max(f32::ln(f32::MIN_POSITIVE), base + correction))
         } else {
             0.0_f32

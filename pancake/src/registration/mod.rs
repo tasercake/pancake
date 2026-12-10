@@ -24,12 +24,12 @@ pub use estimate::{
     thumbnail_with_scale,
 };
 pub(crate) use estimate::{
-    FineDetail, fit_perspective, fit_region, fit_supported, prefer_reference_map,
+    FineDetail, fit_perspective, fit_preferred_models, fit_supported, prefer_reference_map,
 };
 pub use geometry::{Affine, Bounds, Frame, symmetric_crop};
 pub use kernels::warp;
 pub use kernels::warp_async;
-pub(crate) use kernels::warp_with_sampling;
+pub(crate) use kernels::{warp_resident, warp_with_sampling};
 pub use overlap::overlap_crop;
 pub(crate) use overlap::{Coverage, mapped_crop};
 pub(crate) use resample::sample_cubic;
