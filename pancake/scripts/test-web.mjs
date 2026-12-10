@@ -897,6 +897,7 @@ const controls = `
             const image = await fetch("/fixtures/" + name).then(response => response.blob());
             return new File([image], name, { type: image.type, lastModified: 0 });
         }));
+        await until(() => !id("workspace").inert);
         dropFiles(frames);
         await until(() => control("frames.count")?.textContent === "2 frames");
     };
