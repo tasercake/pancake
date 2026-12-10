@@ -183,6 +183,8 @@ pub(super) struct FrameAdmission {
     pub(super) budget: usize,
     /// Allow the original upload to pass through for unchanged geometry.
     pub(super) retain_input: bool,
+    /// Allow fusion to consume the resident result of a cubic warp.
+    pub(super) warp_resident: bool,
     /// Whether fusion has enough storage for a fitted partial footprint.
     pub(super) allow_partial: bool,
 }
@@ -445,10 +447,13 @@ impl Alignment {
             candidate.fallback(AlignmentIssue::CoverageUnavailable);
             original = self.original_map(candidate.common, &image)?;
         }
+        let reuse_resident_warp = admission.warp_resident && self.sampling == Resampling::Cubic;
+        if original != Transform::IDENTITY && !reuse_resident_warp {
+            drop(candidate.resident.take());
+        }
         control.checkpoint_async(stage).await?;
         if original != Transform::IDENTITY
             && let Some(reusable) = candidate.resident.take()
-            && self.sampling == Resampling::Cubic
             && let Ok(Some((pixels, resident))) = warp_resident(
                 device,
                 frame(&image)?,

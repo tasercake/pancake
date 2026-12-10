@@ -114,10 +114,11 @@ pub(crate) async fn warp_with_sampling(
     // Full uploads remain useful for small images, including the legacy rule.
     let upload_limit = upload_capacity(&client)?;
     let budget = check_budget(frame.samples.len(), expected, tile, working_budget);
+    // Retain the direct budget limit for warps that fit in a single dispatch.
     if sampling == Resampling::Cubic
         && (frame.samples.len() > upload_limit
             || frame.samples.len() > 16 * WARP_TILE
-            || budget.is_err())
+            || (expected > WARP_TILE && budget.is_err()))
     {
         return tiles::warp(
             &client,

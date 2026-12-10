@@ -822,8 +822,8 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
                 self.control,
                 FrameAdmission {
                     budget: self.plan.registration_bytes,
-                    retain_input: self.retain_input
-                        && matches!(accumulator, Accumulator::Parfait(_)),
+                    retain_input: self.retain_input,
+                    warp_resident: matches!(accumulator, Accumulator::Parfait(_)),
                     allow_partial: accumulator.accepts_partial_coverage(),
                 },
             )
