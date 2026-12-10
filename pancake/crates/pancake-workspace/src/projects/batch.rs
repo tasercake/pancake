@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use pancake::project::{Batch, Phase, Recipe, SkippedBracket, Tab};
+use pancake::project::{Batch, Phase, SkippedBracket, Tab};
 use serde_json::Value as Json;
 use slint::{ModelRc, SharedString, VecModel};
 use slint_interpreter::ComponentInstance;
@@ -173,7 +173,7 @@ impl BatchView {
         let mut rows = Vec::new();
         for job in batch.jobs() {
             let tab = batch.tab(job.project)?;
-            let (status, detail, bucket) = match &job.phase {
+            let (status, mut detail, bucket) = match &job.phase {
                 Phase::Waiting if job.interrupted => (
                     "Interrupted",
                     "Starts again when you resume.".into(),
@@ -209,11 +209,22 @@ impl BatchView {
             if let Some(count) = counts.get_mut(bucket) {
                 *count = count.saturating_add(1);
             }
+            if let Some(path) = &job.output {
+                if !detail.is_empty() {
+                    detail.push_str(" · ");
+                }
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy();
+                detail.push_str("Saved ");
+                detail.push_str(&name);
+            }
             rows.push(row([
                 ("id", i32::try_from(job.id)?.into()),
                 (
                     "title",
-                    SharedString::from(tab.document.name.as_str()).into(),
+                    SharedString::from(format!("{} · Job {}", tab.document.name, job.id)).into(),
                 ),
                 ("status", SharedString::from(status).into()),
                 ("detail", SharedString::from(detail).into()),
@@ -236,6 +247,10 @@ impl BatchView {
         .collect::<Vec<_>>()
         .join(" · ");
         window.set_property("batch-jobs", ModelRc::new(VecModel::from(rows)).into())?;
+        window.set_property(
+            "batch-deliverable",
+            i32::try_from(crate::delivery::batch_photos(batch).len())?.into(),
+        )?;
         window.set_property("batch-waiting", i32::try_from(waiting)?.into())?;
         window.set_property("batch-busy", (running > 0).into())?;
         window.set_property("batch-finishing", (running > 0 && !self.continuing).into())?;
@@ -243,33 +258,33 @@ impl BatchView {
     }
 }
 
-/// Surface the stage and source of the owned background job without changing tabs.
+/// Clear the previous job's meter before a new background job begins.
 /// # Errors
 /// Returns a workspace binding error.
-pub fn show_progress(window: &ComponentInstance, recipe: &Recipe, snapshot: &Json) -> UiResult {
+pub fn begin_progress(window: &ComponentInstance) -> UiResult {
+    window.set_property("batch-progress-value", 0_i32.into())?;
+    view::text(window, "batch-progress", "Preparing stack…")
+}
+
+/// Surface the stable phase and acknowledged work of the owned background job.
+/// # Errors
+/// Returns a workspace binding error.
+pub fn show_progress(window: &ComponentInstance, snapshot: &Json) -> UiResult {
     let stage = snapshot
         .get("batch_status")
         .and_then(Json::as_str)
         .unwrap_or("Stacking…");
-    let source = snapshot
-        .get("frame")
+    let completed = snapshot
+        .get("progress_bps")
         .and_then(Json::as_u64)
-        .and_then(|index| usize::try_from(index).ok())
-        .and_then(|index| recipe.included_paths().nth(index))
-        .and_then(std::path::Path::file_name)
-        .map(|name| name.to_string_lossy());
-    let count = snapshot
-        .get("frame_warnings")
-        .and_then(Json::as_u64)
-        .and_then(|count| usize::try_from(count).ok())
-        .unwrap_or_default();
-    let finding = findings(count);
-    let progress = std::iter::once(stage)
-        .chain(source.as_deref())
-        .chain((!finding.is_empty()).then_some(finding.as_str()))
-        .collect::<Vec<_>>()
-        .join(" · ");
-    view::text(window, "batch-progress", &progress)
+        .unwrap_or_default()
+        .min(10_000);
+    let previous: i32 = view::value(window, "batch-progress-value")?;
+    window.set_property(
+        "batch-progress-value",
+        previous.max(i32::try_from(completed)?).into(),
+    )?;
+    view::text(window, "batch-progress", stage)
 }
 
 /// Summarize the affected frames at most once per source.

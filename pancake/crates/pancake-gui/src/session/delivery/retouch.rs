@@ -32,7 +32,7 @@ pub(in crate::session) fn open(
         return Ok(());
     }
     let kind = i32::try_from(ordinal(args.first())?)?;
-    if !matches!(kind, 0_i32 | 4_i32..=8_i32) {
+    if !matches!(kind, 0_i32 | 4_i32..=7_i32) {
         return Err("Choose an available Retouch output.".into());
     }
     let document = session
@@ -55,6 +55,17 @@ pub(in crate::session) fn before_leave(
     let document = super::super::retouch::focus_unsaved(session, window)?;
     super::set_prompt(window, "")?;
     begin(session, window, document, 7_i32, true)
+}
+
+/// Preserve a dirty editor when Save project was invoked from the Stack workspace.
+/// # Errors
+/// Returns an unavailable editor or workspace binding failure.
+pub(in crate::session) fn save_dirty(
+    session: &mut Session,
+    window: &ComponentInstance,
+) -> UiResult {
+    let document = super::super::retouch::focus_unsaved(session, window)?;
+    begin(session, window, document, 7_i32, false)
 }
 
 /// Populate the same delivery sheet from a frozen editor identity.
@@ -116,7 +127,11 @@ fn begin(
         .folder
         .clone()
         .filter(|path| path.is_dir())
-        .or_else(|| source_folder.map(Path::to_path_buf));
+        .or_else(|| {
+            source_folder
+                .filter(|_| kind >= 7_i32)
+                .map(Path::to_path_buf)
+        });
     session.delivery.queue = None;
     session.delivery.editor = Some(draft);
     session.delivery.conflict = None;
@@ -157,7 +172,7 @@ pub(super) fn resolve(
         artifact,
         file_name,
     } = delivery::request_retouch(window, args)?;
-    if draft.continue_transition && !matches!(artifact, Artifact::Project { .. }) {
+    if draft.continue_transition && artifact != Artifact::Project {
         return Err("Save the editable Retouch project before continuing.".into());
     }
     Ok((
@@ -189,11 +204,8 @@ pub(super) fn complete(
         .editor_receipts
         .entry(document)
         .or_default();
-    receipts.retain(|(previous, _)| match (*previous, artifact) {
-        (Artifact::Project { portable: previous }, Artifact::Project { portable: current }) => {
-            previous != current
-        }
-        _ => std::mem::discriminant(previous) != std::mem::discriminant(&artifact),
+    receipts.retain(|(previous, _)| {
+        std::mem::discriminant(previous) != std::mem::discriminant(&artifact)
     });
     if let Some(checkpoint) = project_checkpoint {
         session

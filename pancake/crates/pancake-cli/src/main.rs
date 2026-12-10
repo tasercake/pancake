@@ -10,14 +10,13 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 
 use clap::builder::{PossibleValuesParser, TypedValueParser as _};
 use clap::{ArgGroup, Args, CommandFactory as _, Parser, Subcommand, ValueEnum};
 use pancake::config::{
     AlignmentCorrection, AlignmentMode, AlignmentReference, BitDepth, DevicePreference, JobConfig,
     JobSettings, Method, options,
-    recipe::{RecipeOutput, StackRecipe, portable_name},
 };
 use pancake::image_io::{ExportFormat, PreparedExport};
 use pancake::job::{Generation, JobControl, JobError, JobState, Options, run_controlled};
@@ -35,12 +34,8 @@ use reporting::OutputMode;
     name = "pancake-cli",
     subcommand_negates_reqs = true,
     args_conflicts_with_subcommands = true,
-    after_help = "To stack two images, run\n  pancake-cli --input near.tif far.tif --output stacked.tif\nFor stack recipes and batch jobs, see pancake-cli project --help.\nFor saved edits, see pancake-cli retouch --help.",
+    after_help = "To stack two images, run\n  pancake-cli --input near.tif far.tif --output stacked.tif\nFor projects and batch jobs, see pancake-cli project --help.\nFor saved edits, see pancake-cli retouch --help.",
     group(ArgGroup::new("machine_output").args(["json", "events"])),
-    group(ArgGroup::new("fused_destination").args(["output", "recipe"]).multiple(true)),
-    group(ArgGroup::new("additional_destination")
-        .args(["recipe", "depth_output", "wiggle_output", "source_attribution_output", "project_output"])
-        .multiple(true)),
     group(ArgGroup::new("diagnostic_outputs")
         .args(["depth_output", "wiggle_output", "source_attribution_output", "project_output"])
         .multiple(true))
@@ -54,32 +49,18 @@ struct Arguments {
     #[command(subcommand)]
     command: Option<Command>,
     /// Input files or quoted glob patterns. Repeat to add more inputs.
-    #[arg(long, required_unless_present = "recipe", num_args = 1.., value_name = "PATH", help_heading = "Sources")]
+    #[arg(long, required = true, num_args = 1.., value_name = "PATH", help_heading = "Sources")]
     input: Vec<PathBuf>,
-    /// Run a saved stack recipe with paths relative to its folder.
-    #[arg(
-        long,
-        value_name = "PATH",
-        help_heading = "Sources",
-        conflicts_with_all = [
-            "input", "depth_output", "source_attribution_output", "wiggle_output",
-            "method", "alignment_mode", "alignment_reference", "kernel_size",
-            "pyramid_levels", "scale_factor",
-            "slab_size", "slab_overlap", "auto", "auto_crop", "no_auto_crop", "quality", "bit_depth",
-            "alignment_region", "alignment_correction", "keep_order",
-        ]
-    )]
-    recipe: Option<PathBuf>,
     /// Fused image destination. Its extension selects the format.
     #[arg(
         long,
-        required_unless_present_any = ["diagnostic_outputs", "recipe", "dry_run", "check_frames"],
+        required_unless_present_any = ["diagnostic_outputs", "dry_run", "check_frames"],
         value_name = "PATH",
         help_heading = "Output"
     )]
     output: Option<PathBuf>,
     /// Permit replacing an existing fused image.
-    #[arg(long, requires = "fused_destination", help_heading = "Output")]
+    #[arg(long, requires = "output", help_heading = "Output")]
     replace_output: bool,
     /// Print a standalone frame report as JSON and exit before fusion.
     #[arg(long, conflicts_with_all = ["output", "diagnostic_outputs"], help_heading = "Sources")]
@@ -124,7 +105,7 @@ struct Arguments {
     )]
     wiggle_pivot: Option<f32>,
     /// Permit replacing existing diagnostic files.
-    #[arg(long, requires = "additional_destination", help_heading = "Output")]
+    #[arg(long, requires = "diagnostic_outputs", help_heading = "Output")]
     replace_diagnostics: bool,
     /// Select the processing method.
     #[arg(long, value_name = "METHOD", help_heading = "Stack", help = method_help(), value_parser = PossibleValuesParser::new(options::ids(&Method::CHOICES)).try_map(|id| id.parse::<Method>()))]
@@ -191,12 +172,13 @@ struct Arguments {
     /// Emit a sharpness report for a completed result.
     #[arg(long, help_heading = "Output")]
     quality_report: bool,
-    /// Export 8 or 16 bits per integer color channel where supported.
+    /// Export 8 or 16 bits per channel.
     #[arg(
         long,
         requires = "output",
         value_name = "BITS",
         help_heading = "Output",
+        help = "Export 8 or 16 bits per channel. TIFF and PNG default to 16-bit. JPEG uses 8-bit and OpenEXR uses 32-bit float.",
         value_parser = PossibleValuesParser::new(options::ids(&BitDepth::CHOICES)).try_map(|id| id.parse::<BitDepth>())
     )]
     bit_depth: Option<BitDepth>,
@@ -212,17 +194,9 @@ struct Arguments {
     /// Select a specific GPU.
     #[arg(long, value_name = "INDEX", help_heading = "Compute")]
     gpu_id: Option<usize>,
-    /// Resolve inputs, settings and destinations without running the stack.
+    /// Decode each input and validate settings and destinations without aligning, stacking, or writing an export.
     #[arg(long, help_heading = "Reporting")]
     dry_run: bool,
-    /// Save the checked plan as a portable recipe beside its files.
-    #[arg(
-        long,
-        requires = "dry_run",
-        value_name = "PATH",
-        help_heading = "Reporting"
-    )]
-    save_recipe: Option<PathBuf>,
     /// Write a single versioned JSON result on standard output.
     #[arg(long, conflicts_with = "events", help_heading = "Reporting")]
     json: bool,
@@ -322,9 +296,6 @@ impl Arguments {
     /// # Errors
     /// Returns invalid settings or inaccessible input or output paths.
     fn into_request(mut self) -> Result<Request, String> {
-        if let Some(path) = &self.recipe {
-            return self.replay_recipe(path);
-        }
         let defaults = JobSettings::default();
         let alignment = self.alignment_mode.unwrap_or(defaults.alignment);
         let device = if self.cpu {
@@ -333,6 +304,16 @@ impl Arguments {
             DevicePreference::Gpu
         } else {
             self.device.unwrap_or(defaults.device)
+        };
+        let format = self
+            .output
+            .as_deref()
+            .map(ExportFormat::from_path)
+            .transpose()?;
+        let default_depth = if format == Some(ExportFormat::Jpeg) {
+            BitDepth::Eight
+        } else {
+            BitDepth::PHOTO_DEFAULT
         };
         let settings = JobSettings {
             method: self.method.unwrap_or(defaults.method),
@@ -354,7 +335,7 @@ impl Arguments {
             auto_crop: self.crop.enabled(alignment.default_auto_crop()),
             quality: self.quality.unwrap_or(defaults.quality),
             quality_report: self.quality_report,
-            bit_depth: self.bit_depth.unwrap_or(defaults.bit_depth),
+            bit_depth: self.bit_depth.unwrap_or(default_depth),
             device,
             gpu_id: self.gpu_id,
             ..defaults
@@ -402,87 +383,10 @@ impl Arguments {
         self.finish_request(config, diagnostics, self.project_output.clone())
     }
 
-    /// Resolve literal recipe paths without reordering or expanding them.
+    /// Validate project delivery and diagnostics, decoding originals for a dry run.
     ///
     /// # Errors
-    /// Returns an invalid recipe, unavailable original, or unsafe destination.
-    fn replay_recipe(&self, path: &std::path::Path) -> Result<Request, String> {
-        let recipe = StackRecipe::read_file(path)?;
-        let parent = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
-        let folder = parent.parent().ok_or("Missing stack recipe directory.")?;
-        let files: Vec<_> = recipe.inputs.iter().map(|name| folder.join(name)).collect();
-        let mut settings = recipe.settings;
-        if self.cpu {
-            settings.device = DevicePreference::Cpu;
-            settings.gpu_id = None;
-        } else if self.gpu {
-            settings.device = DevicePreference::Gpu;
-        } else if let Some(device) = self.device {
-            settings.device = device;
-            settings.gpu_id = if device == DevicePreference::Cpu {
-                None
-            } else {
-                settings.gpu_id
-            };
-        }
-        settings.gpu_id = self.gpu_id.or(settings.gpu_id);
-        settings.quality_report |= self.quality_report;
-        settings.check_frames |= self.check_frames;
-        let config = JobConfig::ordered(&files, None, settings)?;
-        let mut outputs: Vec<_> = recipe
-            .outputs
-            .into_iter()
-            .filter(|output| {
-                self.output.is_none() || !matches!(output.artifact, Artifact::Image { .. })
-            })
-            .map(|output| (Some(folder.join(output.path)), output.artifact))
-            .collect();
-        if let Some(destination) = &self.output {
-            outputs.insert(
-                0,
-                (
-                    Some(destination.clone()),
-                    image_artifact(destination, settings)?,
-                ),
-            );
-        }
-        let project = self
-            .project_output
-            .clone()
-            .or_else(|| recipe.project.map(|path| folder.join(path)));
-        if settings.check_frames && (!outputs.is_empty() || project.is_some()) {
-            return Err("Frame review cannot publish a stack or project.".into());
-        }
-        if outputs.is_empty() && project.is_none() && !self.dry_run && !settings.check_frames {
-            return Err(
-                "The stack recipe has no outputs. Add --output to choose a destination.".into(),
-            );
-        }
-        let diagnostics = delivery::preflight(
-            None,
-            config.inputs(),
-            outputs,
-            |artifact| {
-                if matches!(artifact, Artifact::Image { .. }) {
-                    (self.replace_output, "--replace-output")
-                } else {
-                    (self.replace_diagnostics, "--replace-diagnostics")
-                }
-            },
-            Artifact::validate_path,
-        )?;
-        let config = if project.is_some() {
-            config.with_recorded_provenance()
-        } else {
-            config
-        };
-        self.finish_request(config, diagnostics, project)
-    }
-
-    /// Validate independent project delivery and optional diagnostic queries.
-    ///
-    /// # Errors
-    /// Returns overlapping destinations or an unsupported inspection.
+    /// Returns overlapping destinations, an unsupported inspection, or an unreadable dry-run input.
     fn finish_request(
         &self,
         config: JobConfig,
@@ -493,7 +397,7 @@ impl Arguments {
         let project = delivery::preflight(
             None,
             config.inputs(),
-            [(project, RetouchArtifact::Project { portable: false })],
+            [(project, RetouchArtifact::Project)],
             |_| (self.replace_diagnostics, "--replace-diagnostics"),
             RetouchArtifact::validate_path,
         )?
@@ -513,6 +417,11 @@ impl Arguments {
             &[x, y] if config.settings().method.supports_source_attribution() => Some([x, y]),
             _ => return Err("Pixel inspection requires Parfait and a column and row.".into()),
         };
+        if self.dry_run {
+            for path in config.inputs() {
+                let _image = pancake::image_io::decode(path)?;
+            }
+        }
         Ok(Request {
             config,
             diagnostics,
@@ -521,24 +430,6 @@ impl Arguments {
             registration: self.registration_report,
         })
     }
-}
-
-/// Resolve the effective image encoder, including the fixed precision of JPEG.
-///
-/// # Errors
-/// Returns an unsupported destination format.
-fn image_artifact(path: &std::path::Path, settings: JobSettings) -> Result<Artifact, String> {
-    let format = ExportFormat::from_path(path)?;
-    let depth = if format == ExportFormat::Jpeg {
-        BitDepth::Eight
-    } else {
-        settings.bit_depth
-    };
-    Ok(Artifact::Image {
-        format,
-        depth,
-        quality: settings.quality,
-    })
 }
 
 /// Write a status message without unwinding on a disconnected stream.
@@ -580,7 +471,6 @@ fn main() -> ExitCode {
     }
     let mode = OutputMode::new(arguments.json, arguments.events.is_some());
     let dry_run = arguments.dry_run;
-    let save_recipe = arguments.save_recipe.take();
     let mut stdout = io::stdout();
     let request = match arguments.into_request() {
         Ok(request) => request,
@@ -599,24 +489,7 @@ fn main() -> ExitCode {
         }
     };
     if dry_run {
-        let mut plan = request.plan();
-        if let Some(path) = save_recipe {
-            match request.save_recipe(&path) {
-                Ok(path) => {
-                    if let Some(record) = plan.as_object_mut() {
-                        let _previous =
-                            record.insert("recipe".into(), json!(path.display().to_string()));
-                    }
-                }
-                Err(error) => {
-                    return report(
-                        &mut io::stderr().lock(),
-                        format_args!("error: {error}\n"),
-                        bad_arguments,
-                    );
-                }
-            }
-        }
+        let plan = request.plan();
         if let Err(error) = reporting::plan(&mut stdout, mode, &plan) {
             return report(
                 &mut io::stderr().lock(),
@@ -791,16 +664,21 @@ fn execution_control(
     stream_failed: &Arc<AtomicBool>,
 ) -> Result<JobControl, ExecutionError> {
     let failed = Arc::clone(stream_failed);
+    let written_progress = AtomicU16::new(0);
     let control = JobControl::observed(
         Generation::from_counter(1),
         count,
-        Arc::new(move |snapshot| {
+        Arc::new(move |mut snapshot| {
             if mode == OutputMode::Events
                 && !(has_additional_outputs && snapshot.state == JobState::Completed)
                 && !failed.load(Ordering::Relaxed)
-                && reporting::progress(&mut io::stdout().lock(), mode, snapshot).is_err()
             {
-                failed.store(true, Ordering::Relaxed);
+                let mut output = io::stdout().lock();
+                let previous = written_progress.fetch_max(snapshot.progress_bps, Ordering::Relaxed);
+                snapshot.progress_bps = snapshot.progress_bps.max(previous);
+                if reporting::progress(&mut output, mode, snapshot).is_err() {
+                    failed.store(true, Ordering::Relaxed);
+                }
             }
         }),
     )?;
@@ -1011,50 +889,6 @@ impl Request {
             "version": 1, "event": "plan", "status": "planned", "inputs": files,
             "settings": self.config.settings(), "outputs": outputs,
         })
-    }
-
-    /// Save the validated source order and exact encoder choices for replay.
-    ///
-    /// # Errors
-    /// Returns a file outside the recipe directory, invalid plan, or write failure.
-    fn save_recipe(&self, destination: &std::path::Path) -> Result<PathBuf, String> {
-        let destination = result_export::validate_destination(destination, self.config.inputs())?;
-        let folder = destination
-            .parent()
-            .ok_or("Missing stack recipe directory.")?;
-        let relative = |path: &std::path::Path| {
-            let name = path.strip_prefix(folder).map_err(|_| {
-                format!("Save the recipe in a folder containing {}.", path.display())
-            })?;
-            portable_name(name)
-        };
-        let inputs = self
-            .config
-            .inputs()
-            .iter()
-            .map(|path| relative(path))
-            .collect::<Result<_, _>>()?;
-        let mut outputs = Vec::new();
-        if let Some(path) = self.config.output() {
-            let path = result_export::validate_destination(path, self.config.inputs())?;
-            outputs.push(RecipeOutput {
-                artifact: image_artifact(&path, *self.config.settings())?,
-                path: relative(&path)?,
-            });
-        }
-        for output in &self.diagnostics {
-            outputs.push(RecipeOutput {
-                path: relative(output.path())?,
-                artifact: output.artifact(),
-            });
-        }
-        let mut recipe = StackRecipe::new(inputs, *self.config.settings(), outputs)?;
-        recipe.project = self
-            .project
-            .as_ref()
-            .map(|project| relative(project.path()))
-            .transpose()?;
-        recipe.write_file(&destination, self.config.inputs())
     }
 }
 

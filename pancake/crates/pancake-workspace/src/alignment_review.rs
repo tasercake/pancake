@@ -8,7 +8,7 @@ use pancake::preview::AlignmentSample;
 use slint::{Image, SharedString};
 use slint_interpreter::ComponentInstance;
 
-use crate::presentation::{UiResult, names, text, value};
+use crate::presentation::{UiResult, current_correction, names, text, value};
 
 /// One original in the report's processing order.
 #[derive(Debug)]
@@ -24,8 +24,10 @@ pub struct Source<T> {
 /// Frozen report and sources for a deliberate comparison.
 #[derive(Debug)]
 pub struct Review<T> {
-    /// Measurements for the sources below on a shared canvas.
+    /// Baseline measurements used to preview a replacement shift.
     report: StackReview,
+    /// Current stack framing when a shift is configured.
+    configured: Option<StackReview>,
     /// Exact original identities matching the report's processing order.
     sources: Vec<Source<T>>,
     /// Draft that owns the currently requested comparison raster.
@@ -67,22 +69,27 @@ impl<T> Review<T> {
                 })
                 .collect(),
         )?;
-        let count = report.frame_warning_count();
+        let configured = current_correction(window)?
+            .map(|correction| report.with_alignment_correction(correction))
+            .transpose()?;
+        let displayed = configured.as_ref().unwrap_or(&report);
+        let count = displayed.frame_warning_count();
         let summary = match count {
             0 => format!("{} frames checked", sources.len()),
             1 => "1 frame with warnings".to_owned(),
             _ => format!("{count} frames with warnings"),
         };
         text(window, "review-summary", &format!("{mode} · {summary}"))?;
-        publish_crop(window, &report)?;
-        crate::quality_review::publish(window, Some(&report), true, |index| {
+        publish_crop(window, displayed)?;
+        crate::quality_review::publish(window, Some(displayed), true, |index| {
             sources.get(index).map(|source| source.name.clone())
         })?;
-        resources(window, &report)?;
+        resources(window, displayed)?;
         window.set_property("review-selection", (-1_i32).into())?;
         window.set_property("review-open", true.into())?;
         Ok(Self {
             report,
+            configured,
             sources,
             pending: Cell::new(None),
         })
@@ -111,8 +118,9 @@ impl<T> Review<T> {
         self.pending.set(None);
         text(window, "review-shift-x", "")?;
         text(window, "review-shift-y", "")?;
-        publish_crop(window, &self.report)?;
-        self.request(window, index, &self.report, false)
+        let displayed = self.configured.as_ref().unwrap_or(&self.report);
+        publish_crop(window, displayed)?;
+        self.request(window, index, displayed, false)
     }
 
     /// Request a new raster on the same canvas for the exact draft movement.
@@ -124,13 +132,7 @@ impl<T> Review<T> {
     ) -> UiResult<Option<Request<'_, T>>> {
         let correction = draft(window)?;
         let index = usize::try_from(correction.frame().saturating_sub(1))?;
-        let displayed = if value::<bool>(window, "alignment-enabled")? {
-            self.report.with_alignment_correction(correction)?
-        } else {
-            self.report
-                .without_estimated_alignment()?
-                .with_alignment_correction(correction)?
-        };
+        let displayed = self.report.with_alignment_correction(correction)?;
         self.pending.set(Some(correction));
         publish_crop(window, &displayed)?;
         self.request(window, index, &displayed, true)
@@ -270,10 +272,12 @@ fn publish_crop(window: &ComponentInstance, report: &StackReview) -> UiResult {
     ] {
         window.set_property(property, i32::try_from(number)?.into())?;
     }
-    let crop = match report.crop {
-        None => "Shared crop unavailable".to_owned(),
-        Some(crop) if crop == [0, 0, width, height] => "Whole frame usable".to_owned(),
-        Some([_, _, w, h]) => format!("Shared crop · {w} × {h} px"),
+    let crop = match (report.crop, value::<bool>(window, "crop-checked")?) {
+        (None, true) => "No shared crop. Output keeps the full frame.".to_owned(),
+        (Some([cx, cy, w, h]), true) if [cx, cy, w, h] != [0, 0, width, height] => {
+            format!("Output crop · {w} × {h} px")
+        }
+        _ => format!("Output keeps the full frame · {width} × {height} px"),
     };
     text(window, "review-crop-note", &crop)
 }

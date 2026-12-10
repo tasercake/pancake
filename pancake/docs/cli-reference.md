@@ -7,7 +7,7 @@
 ```text
 Stack a series of photos or fuse an exposure bracket
 
-Usage: pancake-cli [OPTIONS]
+Usage: pancake-cli [OPTIONS] --input <PATH>...
        pancake-cli <COMMAND>
 
 Commands:
@@ -27,9 +27,6 @@ Options:
 Sources:
       --input <PATH>...
           Input files or quoted glob patterns. Repeat to add more inputs
-
-      --recipe <PATH>
-          Run a saved stack recipe with paths relative to its folder
 
       --check-frames
           Print a standalone frame report as JSON and exit before fusion
@@ -81,7 +78,7 @@ Output:
           Emit a sharpness report for a completed result
 
       --bit-depth <BITS>
-          Export 8 or 16 bits per integer color channel where supported
+          Export 8 or 16 bits per channel. TIFF and PNG default to 16-bit. JPEG uses 8-bit and OpenEXR uses 32-bit float.
 
           [possible values: 8, 16]
 
@@ -141,10 +138,7 @@ Compute:
 
 Reporting:
       --dry-run
-          Resolve inputs, settings and destinations without running the stack
-
-      --save-recipe <PATH>
-          Save the checked plan as a portable recipe beside its files
+          Decode each input and validate settings and destinations without aligning, stacking, or writing an export
 
       --json
           Write a single versioned JSON result on standard output
@@ -163,7 +157,7 @@ Reporting:
 
 To stack two images, run
   pancake-cli --input near.tif far.tif --output stacked.tif
-For stack recipes and batch jobs, see pancake-cli project --help.
+For projects and batch jobs, see pancake-cli project --help.
 For saved edits, see pancake-cli retouch --help.
 ```
 
@@ -176,7 +170,7 @@ Usage: pancake-cli proof <COMMAND>
 
 Commands:
   render   Render a selected area with unslabbed Parfait
-  compare  Compare the automatic renders sealed in two Retouch snapshots
+  compare  Compare two automatic renders recorded in Retouch projects
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -195,8 +189,8 @@ Options:
       --input <PATH>...
           Files or quoted globs in the source bracket
 
-      --recipe <PATH>
-          Read an ordered stack recipe and use its processing settings
+      --project <PATH>
+          Use a saved project's included files, order, and processing settings
 
       --keep-order
           Use the literal order of explicitly listed inputs
@@ -228,16 +222,16 @@ Options:
 ## `pancake-cli proof compare`
 
 ```text
-Compare the automatic renders sealed in two Retouch snapshots
+Compare two automatic renders recorded in Retouch projects
 
 Usage: pancake-cli proof compare --a <PATH> --b <PATH> --region <COLUMN,ROW,WIDTH,HEIGHT> --output-a <PATH> --output-b <PATH>
 
 Options:
       --a <PATH>
-          Retouch snapshot containing render A
+          Retouch project for render A
 
       --b <PATH>
-          Retouch snapshot containing render B
+          Retouch project for render B
 
       --region <COLUMN,ROW,WIDTH,HEIGHT>
           Absolute rectangle contained in both saved crops
@@ -271,6 +265,9 @@ Options:
       --json
           Write the result and artifact outcomes as JSON
 
+      --originals <FOLDER>
+          Locate moved original photos in this folder
+
   -h, --help
           Print help
 ```
@@ -296,6 +293,9 @@ Options:
       --donor <IMAGE>
           Already aligned donor in the same coordinate system. Repeat to add more
 
+      --originals <FOLDER>
+          Locate moved original photos in this folder
+
   -h, --help
           Print help
 ```
@@ -317,6 +317,9 @@ Options:
 
       --revision <REVISION>
           Revision number or saved name
+
+      --originals <FOLDER>
+          Locate moved original photos in this folder
 
       --region <X> <Y> <WIDTH> <HEIGHT>
           Optional crop in the reference canvas
@@ -361,6 +364,9 @@ Options:
       --output <OUTPUT>
           New workfile containing the changed revision and history
 
+      --originals <FOLDER>
+          Locate moved original photos in this folder
+
       --revision <REVISION>
           Start from a named or numbered revision
 
@@ -379,6 +385,9 @@ Options:
       --json
           Write the result and artifact outcomes as JSON
 
+      --originals <FOLDER>
+          Locate moved original photos in this folder
+
   -h, --help
           Print help
 ```
@@ -393,6 +402,9 @@ Usage: pancake-cli retouch edit --output <OUTPUT> <PROJECT> redo [OPTIONS]
 Options:
       --json
           Write the result and artifact outcomes as JSON
+
+      --originals <FOLDER>
+          Locate moved original photos in this folder
 
   -h, --help
           Print help
@@ -413,6 +425,9 @@ Options:
       --json
           Write the result and artifact outcomes as JSON
 
+      --originals <FOLDER>
+          Locate moved original photos in this folder
+
   -h, --help
           Print help
 ```
@@ -431,6 +446,9 @@ Arguments:
 Options:
       --json
           Write the result and artifact outcomes as JSON
+
+      --originals <FOLDER>
+          Locate moved original photos in this folder
 
   -h, --help
           Print help
@@ -453,6 +471,9 @@ Arguments:
 Options:
       --json
           Write the result and artifact outcomes as JSON
+
+      --originals <FOLDER>
+          Locate moved original photos in this folder
 
   -h, --help
           Print help
@@ -480,6 +501,9 @@ Options:
           Label for the repair layer
 
           [default: "Masked repair"]
+
+      --originals <FOLDER>
+          Locate moved original photos in this folder
 
       --mode <MODE>
           Repair mode such as pixels, lighten, darken, detail, or restore
@@ -510,6 +534,9 @@ Options:
 
       --brush-size <BRUSH_SIZE>
           Brush diameter in image pixels, or in screen pixels with --zoom
+
+      --originals <FOLDER>
+          Locate moved original photos in this folder
 
       --detail-scale <DETAIL_SCALE>
           Texture radius in image pixels, or in screen pixels with --zoom
@@ -554,6 +581,9 @@ Options:
       --name <NAME>
           New layer name
 
+      --originals <FOLDER>
+          Locate moved original photos in this folder
+
       --visible <VISIBLE>
           Include the layer in the rendered result
 
@@ -581,6 +611,9 @@ Options:
       --json
           Write the result and artifact outcomes as JSON
 
+      --originals <FOLDER>
+          Locate moved original photos in this folder
+
   -h, --help
           Print help
 ```
@@ -599,6 +632,9 @@ Arguments:
 Options:
       --json
           Write the result and artifact outcomes as JSON
+
+      --originals <FOLDER>
+          Locate moved original photos in this folder
 
   -h, --help
           Print help
@@ -622,6 +658,9 @@ Options:
       --json
           Write the result and artifact outcomes as JSON
 
+      --originals <FOLDER>
+          Locate moved original photos in this folder
+
   -h, --help
           Print help
 ```
@@ -642,6 +681,9 @@ Options:
 
       --donor <DONOR>
           Donor indices in capture order. Repeat for more frames
+
+      --originals <FOLDER>
+          Locate moved original photos in this folder
 
       --method <METHOD>
           Fusion method
@@ -668,6 +710,9 @@ Options:
       --json
           Write the result and artifact outcomes as JSON
 
+      --originals <FOLDER>
+          Locate moved original photos in this folder
+
   -h, --help
           Print help
 ```
@@ -689,6 +734,9 @@ Options:
 
       --output <PATH>
           Flattened image destination. Its extension selects the format
+
+      --originals <FOLDER>
+          Locate moved original photos in this folder
 
       --replace-output
           Permit replacing an existing flattened image

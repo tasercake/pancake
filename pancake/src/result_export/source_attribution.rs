@@ -164,12 +164,7 @@ impl Attribution<'_> {
                 .get(x..right)
                 .ok_or("Source attribution row is outside the result canvas.")?;
             for &record in cropped {
-                let [frame, weight] = unpack_source_record(record);
-                let pixel = if usize::from(frame) < self.frames.len() {
-                    [frame, weight, u16::MAX]
-                } else {
-                    [0; 3]
-                };
+                let pixel = record_channels(record, self.frames.len());
                 row.extend(pixel.into_iter().flat_map(u16::to_be_bytes));
             }
             stream.write_all(&row).map_err(codec_error)?;
@@ -177,6 +172,16 @@ impl Attribution<'_> {
         }
         stream.finish().map_err(codec_error)?;
         writer.finish().map_err(codec_error)
+    }
+}
+
+/// Resolve the same valid record channels for the encoder and its preview.
+pub(super) fn record_channels(record: u32, sources: usize) -> [u16; 3] {
+    let [frame, weight] = unpack_source_record(record);
+    if usize::from(frame) < sources {
+        [frame, weight, u16::MAX]
+    } else {
+        [0; 3]
     }
 }
 

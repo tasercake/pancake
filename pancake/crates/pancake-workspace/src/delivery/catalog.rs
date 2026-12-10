@@ -21,7 +21,7 @@ impl Availability<'_> {
     /// Check a stable artifact ordinal independently of its visible menu index.
     pub(super) fn includes(&self, kind: usize) -> bool {
         match (self.scope, kind) {
-            ("result", 0) | ("retouch", 0 | 4 | 5) | ("project", 7 | 8) => true,
+            ("result" | "batch", 0) | ("retouch", 0 | 4 | 5) | ("project", 7) => true,
             ("result", 1 | 2) => self.depth,
             ("result", 3) => self.attribution,
             ("retouch", 6) => self.selection,
@@ -60,7 +60,7 @@ const PHOTO: Output = Output {
 };
 
 /// Display data in the stable ordinal order used by host callbacks and draft parsers.
-const OUTPUTS: [Output; 9] = [
+const OUTPUTS: [Output; 8] = [
     PHOTO,
     Output {
         label: "Relative depth map",
@@ -123,16 +123,7 @@ const OUTPUTS: [Output; 9] = [
         suffix: "pancake",
         format: "Pancake project",
         precision: "",
-        caption: "Keeps the editable revision and links to the original captures.",
-    },
-    Output {
-        label: "Portable project",
-        id: "portable",
-        stem_affix: "-portable",
-        suffix: "pancake",
-        format: "Pancake project",
-        precision: "",
-        caption: "Embeds the original captures along with the editable revision.",
+        caption: "Keeps your edits and links to their original photos.",
     },
 ];
 
@@ -229,7 +220,7 @@ mod tests {
             ("result", true, false, false, &[0, 1, 2][..]),
             ("retouch", true, true, false, &[0, 4, 5][..]),
             ("retouch", true, true, true, &[0, 4, 5, 6][..]),
-            ("project", true, true, true, &[7, 8][..]),
+            ("project", true, true, true, &[7][..]),
         ] {
             let available = Availability {
                 scope,

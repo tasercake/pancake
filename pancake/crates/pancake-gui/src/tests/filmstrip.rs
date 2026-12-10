@@ -1032,7 +1032,7 @@ fn exercise_retouch_export_routes(
     until(receive, || {
         Ok(workspace.get_property("retouch-ready")? == Value::Bool(true))
     })?;
-    check_portable_project(workspace, receive, folder)?;
+    check_project_options(workspace, receive, folder)?;
     drop(workspace.invoke("select-source", &[1_i32.into(), false.into(), false.into()])?);
     until(receive, || {
         Ok(workspace.get_property("retouch-busy")? == Value::Bool(false))
@@ -1109,23 +1109,23 @@ fn exercise_retouch_export_routes(
     Ok(())
 }
 
-/// Save a copy independently of the normal project used in a leave sequence.
+/// The retired portable output remains unavailable in a normal editor.
 /// # Errors
-/// Returns a callback, project encoding or publication failure.
-fn check_portable_project(
+/// Returns a callback or stale output option.
+fn check_project_options(
     workspace: &ComponentInstance,
     receive: &Receiver<Event>,
     folder: &Path,
 ) -> Result<(), Box<dyn Error>> {
     drop(workspace.invoke("delivery-open-retouch", &[8_i32.into()])?);
-    write_retouch_output(workspace, 8_i32, "portable")?;
     until(receive, || {
         Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
     })?;
-    if !folder.join("portable.pancake").is_file() {
-        return Err("A portable Retouch project should publish from the project sheet.".into());
+    if folder.join("portable.pancake").exists()
+        || workspace.get_property("delivery-visible")? != Value::Bool(false)
+    {
+        return Err("The removed portable option must not open a project sheet.".into());
     }
-    drop(workspace.invoke("delivery-dismiss", &[])?);
     Ok(())
 }
 

@@ -183,6 +183,10 @@ def select_alignment_off(desktop):
     """Verify the alignment and crop controls through the keyboard."""
     role = Atspi.Role
     state = Atspi.StateType
+    def current_state(identity, flag):
+        control = desktop.control(identity)
+        return None if control is None else control.get_state_set().contains(flag)
+
     alignment = desktop.entry("alignment", role.CHECK_BOX, "Align images")
     crop = desktop.entry("autocrop", role.CHECK_BOX, "Crop to alignment margins")
     if not alignment.get_state_set().contains(state.CHECKED):
@@ -195,14 +199,14 @@ def select_alignment_off(desktop):
     desktop.key("Tab")
     desktop.wait(lambda: desktop.focused("autocrop"), "Tab to Crop to alignment margins")
     desktop.key("space")
-    desktop.wait(lambda: not crop.get_state_set().contains(state.CHECKED), "turn cropping off")
+    desktop.wait(lambda: current_state("autocrop", state.CHECKED) is False, "turn cropping off")
     desktop.key("space")
-    desktop.wait(lambda: crop.get_state_set().contains(state.CHECKED), "turn cropping back on")
+    desktop.wait(lambda: current_state("autocrop", state.CHECKED), "turn cropping back on")
 
     desktop.key("Shift+Tab", "space")
-    desktop.wait(lambda: not alignment.get_state_set().contains(state.CHECKED)
-                 and not crop.get_state_set().contains(state.SENSITIVE)
-                 and not crop.get_state_set().contains(state.CHECKED),
+    desktop.wait(lambda: current_state("alignment", state.CHECKED) is False
+                 and current_state("autocrop", state.SENSITIVE) is False
+                 and current_state("autocrop", state.CHECKED) is False,
                  "switch alignment off and disable its crop control")
 
 
@@ -217,10 +221,10 @@ def verify_alignment_warning(desktop):
         desktop.key("space")
     desktop.wait(lambda: alignment.get_state_set().contains(Atspi.StateType.CHECKED),
                  "automatically align the bracket")
-    start = desktop.entry("stack.start", role.PUSH_BUTTON, "Start stack")
+    start = desktop.entry("stack.start", role.PUSH_BUTTON, "Stack again")
     if not start.grab_focus():
-        raise RuntimeError("Start stack must accept accessibility focus")
-    desktop.wait(lambda: desktop.focused("stack.start"), "focus on Start stack")
+        raise RuntimeError("Stack again must accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("stack.start"), "focus on Stack again")
     desktop.key("Return")
     warning = desktop.wait(lambda: desktop.control("alignment.warning"),
                            "completed alignment warning", timeout=45)
@@ -234,12 +238,13 @@ def verify_alignment_warning(desktop):
         raise RuntimeError("Export must accept accessibility focus")
     desktop.wait(lambda: desktop.focused("export.start"), "focus on Export")
     desktop.key("Return")
-    confirm = desktop.entry("export.confirm", role.PUSH_BUTTON, "Export")
+    desktop.entry("export.sheet", role.PANEL, "Export result")
+    folder = desktop.entry("export.folder", role.PUSH_BUTTON, "Choose folder…")
     if (desktop.control("export.approve_review")
-            or not confirm.get_state_set().contains(Atspi.StateType.SENSITIVE)):
-        raise RuntimeError("The alignment warning must leave Export available")
+            or not folder.get_state_set().contains(Atspi.StateType.SENSITIVE)):
+        raise RuntimeError("The alignment warning must leave destination selection available")
     desktop.key("Escape")
-    desktop.wait(lambda: not desktop.control("export.confirm") and desktop.focused("export.start"),
+    desktop.wait(lambda: not desktop.control("export.sheet") and desktop.focused("export.start"),
                  "close Export and restore toolbar focus")
 
 
@@ -320,6 +325,21 @@ def verify_source_controls(desktop):
                            "Tab from the source row to its Include checkbox")
     if include.get_role() != role.CHECK_BOX:
         raise RuntimeError("Including a source should use a separately named checkbox")
+    desktop.key("space")
+    desktop.entry(source_id, role.TOGGLE_BUTTON, "focus-near.png, excluded")
+    desktop.wait(lambda: (count := desktop.control("frames.count")) and "included" in count.get_name(),
+                 "included count after excluding a source")
+    desktop.wait(lambda: any((node.get_accessible_id() or "").startswith("frame.")
+                             and node.get_name() == "focus-near.png, excluded"
+                             for node in descendants(desktop.app())),
+                 "filmstrip exposes the excluded source by name")
+    add_selected = desktop.entry("frames.include_selected", role.PUSH_BUTTON,
+                                 "Include selected frames in next stack")
+    if not add_selected.grab_focus():
+        raise RuntimeError("Include selected frames should accept focus")
+    desktop.wait(lambda: desktop.focused("frames.include_selected"), "focus on Include selected frames")
+    desktop.key("Return")
+    desktop.entry(source_id, role.TOGGLE_BUTTON, "focus-near.png")
     if not sidebar.grab_focus():
         raise RuntimeError("Source files should accept focus again")
     desktop.wait(lambda: desktop.focused("layout.sidebar"), "return focus to Source files")
@@ -345,27 +365,24 @@ def verify(pid):
     desktop.key("Shift+Tab", "Shift+Tab")
     desktop.wait(lambda: desktop.focused("file.menu"), "Shift+Tab to File")
     desktop.key("Return")
-    desktop.entry("recipe.open", role.PUSH_BUTTON, "Open stack recipe…")
+    desktop.entry("retouch.open", role.PUSH_BUTTON, "Open project…")
+    if desktop.control("recipe.open") or desktop.control("recipe.save"):
+        raise RuntimeError("File should route saved work through projects")
     desktop.key("Escape")
-    desktop.wait(lambda: not desktop.control("recipe.open") and desktop.focused("file.menu"),
+    desktop.wait(lambda: not desktop.control("retouch.open") and desktop.focused("file.menu"),
                  "Escape to dismiss File and restore its focus")
     select_alignment_off(desktop)
     advanced = desktop.entry("advanced", role.PUSH_BUTTON, "Advanced settings")
-    if advanced.get_description() != "Show alignment and stack options." or desktop.control("alignment.preview"):
+    if advanced.get_description() != "Show blending options.":
         raise RuntimeError("Advanced settings should start collapsed")
-    desktop.key("Tab")
-    desktop.wait(lambda: desktop.focused("advanced"), "Tab past disabled crop to Advanced settings")
-    desktop.key("space")
-    desktop.wait(lambda: advanced.get_description() == "Hide alignment and stack options.",
-                 "expand Advanced settings")
-    desktop.entry("alignment.settings", role.PANEL, "Alignment details")
-    desktop.entry("alignment.preview", role.PUSH_BUTTON, "Preview alignment…")
+    desktop.entry("alignment.settings", role.PANEL, "Alignment and framing")
+    desktop.entry("alignment.preview", role.PUSH_BUTTON, "Preview framing…")
     if any(desktop.control(identity) for identity in ("alignment.reference", "alignment.region", "alignment.precision")):
-        raise RuntimeError("Alignment details still exposes removed controls")
+        raise RuntimeError("Framing still exposes removed controls")
     if desktop.control("delivery.require_review"):
         raise RuntimeError("Advanced settings still exposes the delivery review checkbox")
     desktop.key("Tab")
-    desktop.wait(lambda: desktop.focused("alignment.preview"), "Tab to Preview alignment")
+    desktop.wait(lambda: desktop.focused("alignment.preview"), "Tab past disabled crop to Preview framing")
     desktop.key("Return")
     close_preview = desktop.entry("review.close", role.PUSH_BUTTON, "Close alignment preview")
     desktop.entry("review.frame", role.COMBO_BOX, "Frame to compare")
@@ -384,17 +401,25 @@ def verify(pid):
     desktop.wait(lambda: desktop.focused("review.close"), "focus on Close alignment preview")
     desktop.key("Escape")
     desktop.wait(lambda: not desktop.control("review.close") and desktop.focused("alignment.preview"),
-                 "Escape to close the comparison and return to Preview alignment")
-    desktop.key("Shift+Tab")
-    desktop.wait(lambda: desktop.focused("advanced"), "Shift+Tab to Advanced settings")
+                 "Escape to close the comparison and return to Preview framing")
+    desktop.key("Tab")
+    desktop.wait(lambda: desktop.focused("advanced"), "Tab to Advanced settings")
     desktop.key("space")
-    desktop.wait(lambda: not desktop.control("alignment.preview"), "Advanced settings to close")
+    desktop.wait(lambda: (control := desktop.control("advanced"))
+                 and control.get_description() == "Hide blending options.",
+                 "expand Advanced settings")
+    desktop.key("space")
+    desktop.wait(lambda: (control := desktop.control("advanced"))
+                 and control.get_description() == "Show blending options.",
+                 "collapse Advanced settings")
     start = desktop.entry("stack.start", role.PUSH_BUTTON, "Start stack")
     if not start.grab_focus():
         raise RuntimeError("Start stack should accept accessibility focus")
     desktop.wait(lambda: desktop.focused("stack.start"), "focus on Start stack")
     desktop.key("Return")
     desktop.entry("stack.status", role.LABEL, "Stack complete")
+    desktop.entry("stack.export-result", role.PUSH_BUTTON, "Export result…")
+    desktop.entry("stack.start", role.PUSH_BUTTON, "Stack again")
     verify_quality(desktop)
     verify_close_confirmation(desktop, window)
     verify_alignment_warning(desktop)

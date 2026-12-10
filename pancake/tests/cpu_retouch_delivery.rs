@@ -37,14 +37,8 @@ fn validates_exact_retouch_file_contract() -> TestResult {
         ),
         (Artifact::SelectionMask, "Mask.PNG", &["png"], "image/png"),
         (
-            Artifact::Project { portable: false },
+            Artifact::Project,
             "Revision.PANCAKE",
-            &["pancake"],
-            "application/octet-stream",
-        ),
-        (
-            Artifact::Project { portable: true },
-            "Portable.PANCAKE",
             &["pancake"],
             "application/octet-stream",
         ),
@@ -160,31 +154,29 @@ fn encodes_the_retouched_revision_and_current_mask() -> TestResult {
     Ok(())
 }
 
-/// Portable saves require embedded originals and preserve editable revisions.
+/// A project retains editable revisions and the capture catalog.
 /// # Errors
-/// Returns invalid link metadata, a lost revision, or a missing portability guard.
+/// Returns invalid link metadata or a lost revision.
 #[test]
-fn portable_projects_require_linked_assets() -> TestResult {
+fn project_keeps_editable_revisions_and_original_links() -> TestResult {
     let mut document = document()?;
     document.set_capture_catalog(captures(None))?;
     let mut editor = Editor::new(document);
-    let linked = Artifact::Project { portable: false };
-    let portable = Artifact::Project { portable: true };
-    let ordinary = Document::open(&encode(&editor, linked, |_, _| true)?)?;
+    let ordinary = Document::open(&encode(&editor, Artifact::Project, |_, _| true)?)?;
     require(
         ordinary.versions().contains_key("Approved")
             && ordinary.render()?.samples() == editor.document().render()?.samples()
-            && encode(&editor, portable, |_, _| true).is_err(),
-        "A linked project retains its full graph and rejects missing portable originals.",
+            && ordinary.capture_catalog().is_some(),
+        "A project retains its full graph and its external original links.",
     )?;
     editor.set_capture_catalog(captures(Some(1)))?;
-    let portable = Document::open(&encode(&editor, portable, |_, _| true)?)?;
-    let original = portable
+    let reopened = Document::open(&encode(&editor, Artifact::Project, |_, _| true)?)?;
+    let original = reopened
         .capture_catalog()
         .and_then(|catalog| catalog.originals.first());
     require(
         original.and_then(|original| original.embedded) == Some(1),
-        "The portable file keeps the admitted original donor.",
+        "An earlier standalone workfile retains its only copy of a donor.",
     )?;
     Ok(())
 }

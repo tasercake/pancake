@@ -41,10 +41,9 @@ parts that require a file manager, a system picker, or browser file permissions.
    available. A browser download can be acknowledged by the photographer while
    its receipt continues to say that a download was requested.
 7. From Retouch, **Export** identifies the open document and revision. It offers
-   the edited photo and available interchange files. **Save project** offers an
-   editable workfile or a portable copy from the same sheet and says which
-   captures it embeds. Keep the dirty flag tied to that revision and its saved
-   state so a flattened TIFF cannot dismiss an unsaved edit.
+   the edited photo and available interchange files. **Save project** writes an
+   editable workfile with source links and revision history. Keep the dirty flag
+   tied to the saved revision so exporting a flattened TIFF leaves edits guarded.
 
 ## Deliverables and defaults
 
@@ -59,7 +58,7 @@ parts that require a file manager, a system picker, or browser file permissions.
 | Layered TIFF | The active Retouch document | A 16-bit TIFF with the visible revision's named raster layers and masks for external editors. |
 | Patches and masks | The active Retouch document | A TAR with float TIFF patches, 16-bit PNG masks, layer order, and placement in the first-frame canvas. |
 | Selection or layer mask | An active selection or selected repair layer | A 16-bit grayscale PNG. Use the selection when present and the selected layer's mask otherwise. |
-| Editable or portable project | The active Retouch document | A `.pancake` workfile. Editable saves retain history and loaded donors. Fully portable saves embed all original donors and prompt for missing originals before writing. |
+| Editable project | The active bracket or Retouch document | A `.pancake` workfile with source links and settings. Retouch saves keep the revision graph, masks, and authored changes. Originals and rendered base caches stay outside the workfile. |
 
 Source inspection and alignment previews remain available in the viewer.
 Source attribution delivers the exact retained data behind source inspection.
@@ -101,8 +100,8 @@ currently uses a written image and Lightroom Import.
   compatible. The diagnostic path validates its destination before rendering.
 - Retouch's typed delivery contract reuses its existing revision, TIFF, TAR,
   mask, and project encoders. The same contract supplies the sheet options,
-  destination rules, MIME types, and worker dispatch. Complete any capture
-  loading for a portable workfile in the project worker. Keep Retouch render
+  destination rules, MIME types, and worker dispatch. Reopen from verified
+  originals or a matching local render cache in the project worker. Keep Retouch render
   CLI output compatible and add layer, patch, and project destinations that
   use the selected stored revision.
 

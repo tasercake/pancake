@@ -24,7 +24,10 @@ use crate::{
 };
 
 mod batch;
-pub(super) use batch::{acknowledge, pause_for_error, receive as receive_batch, write_failed};
+pub(super) use batch::record_output as record_batch_output;
+pub(super) use batch::{
+    acknowledge, invalidate_outputs, pause_for_error, receive as receive_batch, write_failed,
+};
 
 /// First launch needs an obvious place to import a bracket.
 const UNTITLED: &str = "Untitled stack";
@@ -56,6 +59,8 @@ pub(super) struct State {
     inactive: BTreeMap<u32, Inactive>,
     /// Worker IDs for variants restored or computed in this page.
     images: BTreeMap<(u32, usize), u32>,
+    /// Confirmed file handles associated with completed queue jobs on this page.
+    batch_receipts: BTreeMap<u32, u32>,
     /// Replaced Stack drafts for the open projects.
     restore_history: ui::RestoreHistory,
     /// Shared inspector state.
@@ -67,9 +72,19 @@ pub(super) struct State {
     /// Selected submission if a relink picker is in progress.
     relink_job: Option<u32>,
     /// Frozen batch or ordinary stack recipe and exact generation.
-    work: Option<(u32, Recipe)>,
+    work: Option<SubmittedRender>,
     /// Last session write requested from the host.
     write: Cell<u32>,
+}
+
+/// Identifies the exact browser job and its intended saved result.
+struct SubmittedRender {
+    /// Active worker generation.
+    worker: u32,
+    /// Frozen source order and settings.
+    recipe: Recipe,
+    /// Existing variant receiving rebuilt pixels.
+    rebuilding: Option<usize>,
 }
 
 impl State {
@@ -85,6 +100,7 @@ impl State {
             profile,
             inactive: BTreeMap::new(),
             images: BTreeMap::new(),
+            batch_receipts: BTreeMap::new(),
             restore_history: ui::RestoreHistory::default(),
             desk: ui::BatchView::default(),
             background: None,
@@ -119,6 +135,11 @@ impl State {
     /// Whether a separate tab has numerical or edit data in the worker.
     pub(super) fn has_inactive(&self) -> bool {
         !self.inactive.is_empty() || self.background.is_some()
+    }
+
+    /// Retain confirmed file handles while they still represent a queued output.
+    pub(super) fn batch_receipt_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.batch_receipts.keys().copied()
     }
 
     /// Active project identity for persist and edit routing.
@@ -165,6 +186,7 @@ pub(super) fn command(
         "save" => save(session, window, false),
         "save-desktop" => save(session, window, true),
         "restore-settings" => restore_result(session, window, usize::try_from(id)?),
+        "rebuild-result" => rebuild_result(session, window, usize::try_from(id)?),
         "undo-settings" => undo_settings(session, window),
         "delete-result" => delete_result(session, window, usize::try_from(id)?),
         action if action.starts_with("batch-") => batch::command(session, window, action, id),
@@ -193,7 +215,7 @@ pub(super) fn restore(
     persist(session, window)
 }
 
-/// Open one standalone recipe saved from either graphical host or the CLI.
+/// Open project metadata saved from either graphical host or the CLI.
 /// # Errors
 /// Returns an invalid workfile or a failed tab activation.
 pub(super) fn open_file(session: &mut Session, window: &ComponentInstance, file: &str) -> UiResult {
@@ -202,7 +224,7 @@ pub(super) fn open_file(session: &mut Session, window: &ComponentInstance, file:
     text(
         window,
         "stack-status",
-        "Relink the originals to rerun this saved stack",
+        "Relink originals to continue this project.",
     )
 }
 
@@ -442,7 +464,7 @@ pub(super) fn sync(session: &mut Session, window: &ComponentInstance) -> UiResul
     persist(session, window)
 }
 
-/// Apply the inspector to the current recipe for a preview, proof, or portable save.
+/// Apply the inspector to the current bracket for a preview, proof, or project save.
 /// # Errors
 /// Returns a missing project or invalid inspector setting.
 pub(super) fn settings(
@@ -796,6 +818,11 @@ pub(super) fn reset(session: &mut Session, window: &ComponentInstance) -> UiResu
 /// # Errors
 /// Returns an invalid project or browser dispatch error.
 fn save(session: &mut Session, window: &ComponentInstance, desktop: bool) -> UiResult {
+    if !desktop && let Some(dirty) = session.retouch.delivery_snapshot(true) {
+        return session
+            .jobs
+            .open_retouch_delivery(window, dirty, 7_i32, false);
+    }
     sync(session, window)?;
     let project = &session
         .projects
@@ -820,7 +847,7 @@ fn save(session: &mut Session, window: &ComponentInstance, desktop: bool) -> UiR
     };
     send(
         &session.host,
-        &json!({ "type": "save-stack-project", "name": name, "state": serialized }),
+        &json!({ "type": "save-project", "name": name, "state": serialized }),
     )
 }
 
@@ -844,12 +871,60 @@ pub(super) fn start(session: &mut Session, window: &ComponentInstance) -> UiResu
     recipe.settings.gpu_id = None;
     session
         .jobs
-        .start(window, &session.host, &sources, false, recipe.settings)?;
+        .start(window, &session.host, &sources, recipe.settings, None)?;
     let worker = session
         .jobs
         .active_id()
         .ok_or("The browser worker could not start this stack.")?;
-    session.projects.work = Some((worker, recipe));
+    session.projects.work = Some(SubmittedRender {
+        worker,
+        recipe,
+        rebuilding: None,
+    });
+    Ok(())
+}
+
+/// Rebuild a missing result from that variant's own file grants and frozen geometry.
+/// # Errors
+/// Returns a stale variant, changed or ungranted original, or unavailable worker.
+fn rebuild_result(session: &mut Session, window: &ComponentInstance, index: usize) -> UiResult {
+    let id = session.projects.active()?;
+    if session
+        .projects
+        .images
+        .get(&(id, index))
+        .is_some_and(|worker| session.jobs.index_of(*worker).is_some())
+    {
+        return Ok(());
+    }
+    let variant = session
+        .projects
+        .profile
+        .batch
+        .tab(id)?
+        .document
+        .variants
+        .get(index)
+        .ok_or("This result is no longer available.")?;
+    let replay = variant.frozen_geometry()?.replay()?;
+    let recipe = variant.recipe.clone();
+    let sources = source_files(session, id, &recipe)?;
+    session.jobs.start(
+        window,
+        &session.host,
+        &sources,
+        recipe.settings,
+        Some(&replay),
+    )?;
+    let worker = session
+        .jobs
+        .active_id()
+        .ok_or("The browser worker could not rebuild this result.")?;
+    session.projects.work = Some(SubmittedRender {
+        worker,
+        recipe,
+        rebuilding: Some(index),
+    });
     Ok(())
 }
 
@@ -1045,24 +1120,40 @@ pub(super) fn finished(
     window: &ComponentInstance,
     serialized: &str,
 ) -> UiResult {
-    let Some((worker, _)) = session.projects.work.as_ref() else {
+    let Some(work) = session.projects.work.as_ref() else {
         return Ok(());
     };
     let event: Json = serde_json::from_str(serialized)?;
     let kind = event.get("type").and_then(Json::as_str).unwrap_or_default();
-    if event.get("id").and_then(Json::as_u64) != Some(u64::from(*worker))
+    if event.get("id").and_then(Json::as_u64) != Some(u64::from(work.worker))
         || !matches!(kind, "result" | "cancelled" | "stack-error")
     {
         return Ok(());
     }
-    let (worker, recipe) = session
+    let work = session
         .projects
         .work
         .take()
         .ok_or("The stack recipe was lost.")?;
     let id = session.projects.active()?;
     if kind == "result" {
-        let _recorded = record(session, id, Some(worker), recipe, &event)?;
+        if let Some(index) = work.rebuilding {
+            let variant = session
+                .projects
+                .profile
+                .batch
+                .project_mut(id)?
+                .variants
+                .get_mut(index)
+                .ok_or("This result is no longer available.")?;
+            variant.backing = event
+                .get("backing")
+                .and_then(Json::as_str)
+                .map(str::to_owned);
+            let _previous = session.projects.images.insert((id, index), work.worker);
+        } else {
+            let _recorded = record(session, id, Some(work.worker), work.recipe, &event)?;
+        }
         persist(session, window)?;
     }
     Ok(())

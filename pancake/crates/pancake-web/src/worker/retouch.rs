@@ -5,15 +5,17 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use js_sys::{Function, Promise, Reflect, Uint8Array};
+use js_sys::{Array, Function, Promise, Reflect, Uint8Array};
 
-use pancake::config::{AlignmentMode, BitDepth, JobSettings, Method};
+use pancake::config::{AlignmentMode, BitDepth, DevicePreference, JobSettings, Method};
 use pancake::image_io::{ExportFormat, MAX_ENCODED_BYTES, RgbImage, decode_bytes};
+use pancake::job::{Generation, JobControl, StackResult, run_browser_replay};
 use pancake::registration::{Affine, Sampling};
 use pancake::retouch::delivery::{self, Artifact};
 use pancake::retouch::{
-    CaptureCatalog, DONOR_RESIDENT_LIMIT, Document, Editor, Encoding, Input, MAX_PROJECT_BYTES,
-    OriginalCapture, RasterBacking, Update, fingerprint, resize_original, stack_brush_frames,
+    CaptureCatalog, DONOR_RESIDENT_LIMIT, Document, Editor, Encoding, Input, LinkedProject,
+    MAX_PROJECT_BYTES, OriginalCapture, RasterBacking, Update, fingerprint, resize_original,
+    stack_brush_frames,
 };
 use serde::Deserialize;
 use wasm_bindgen::{JsCast as _, prelude::*};
@@ -21,6 +23,103 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::File;
 
 use super::{BrowserImage, BrowserPreview, BrowserStacker, js_error};
+
+/// Resubmit the exact archived registration and check both its source and output identity.
+/// # Errors
+/// Returns missing or changed originals, unsupported settings, or a failed WebGPU render.
+#[expect(
+    clippy::future_not_send,
+    reason = "Browser replay owns browser File handles"
+)]
+async fn rebuild_linked_render(
+    stacker: &BrowserStacker,
+    render: &pancake::project::Variant,
+    files: &[File],
+) -> Result<StackResult, JsValue> {
+    let replay = render
+        .frozen_geometry()
+        .and_then(pancake::project::Geometry::replay)
+        .map_err(js_error)?;
+    let expected = replay
+        .expected
+        .as_ref()
+        .ok_or_else(|| js_error("Missing render identity."))?;
+    let paths: Vec<_> = render.recipe.included_paths().collect();
+    let settings = JobSettings {
+        device: DevicePreference::Gpu,
+        gpu_id: None,
+        ..render.recipe.settings
+    };
+    let control = JobControl::new(Generation::from_counter(1), paths.len()).map_err(js_error)?;
+    let failed_original = Cell::new(false);
+    let mut result = run_browser_replay(
+        (&settings, Some(&replay.review)),
+        paths.len(),
+        &stacker.runtime,
+        &control,
+        async |index| {
+            let path = paths.get(index).ok_or("Missing source path.")?;
+            let identity = expected
+                .provenance
+                .sources
+                .get(index)
+                .ok_or("Missing original identity.")?;
+            let loaded = linked_pixels(files, path, *identity).await;
+            if loaded.is_err() {
+                failed_original.set(true);
+            }
+            loaded
+        },
+        |_| {},
+        None,
+    )
+    .await
+    .map_err(|error| {
+        if failed_original.get() {
+            missing_originals(&error.to_string())
+        } else {
+            js_error(error)
+        }
+    })?;
+    result
+        .record_provenance(expected.provenance.sources.clone(), Some(&replay))
+        .map_err(js_error)?;
+    Ok(result)
+}
+
+/// Verify the selected file by content, using its recorded name only to locate candidates.
+/// # Errors
+/// Returns a missing, changed, inaccessible or undecodable capture.
+#[expect(
+    clippy::future_not_send,
+    reason = "A worker File is never sent across Rust threads"
+)]
+async fn linked_pixels(
+    files: &[File],
+    path: &Path,
+    identity: [u8; 32],
+) -> Result<RgbImage, String> {
+    let path = path.to_string_lossy();
+    let name = path
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .ok_or("The saved source has no file name.")?;
+    for file in files.iter().filter(|file| file.name() == name) {
+        let bytes = super::read_encoded_file(file).await?;
+        if fingerprint(&bytes) == identity {
+            return decode_bytes(name, bytes);
+        }
+    }
+    Err(format!("Choose the folder containing the original {name}."))
+}
+
+/// Signal that the user can fix the failure by granting the original project files.
+fn missing_originals(message: &str) -> JsValue {
+    let error = js_sys::Error::new(message);
+    error.set_name("MissingProjectOriginals");
+    error.into()
+}
 
 /// Retouch data owned by the dedicated compute worker.
 #[wasm_bindgen]
@@ -57,11 +156,8 @@ enum ExportRequest {
     PatchBundle,
     /// Current temporary selection or layer mask as PNG.
     SelectionMask,
-    /// Editable workfile with optional embedded captures.
-    Project {
-        /// Whether all original captures must be embedded.
-        portable: bool,
-    },
+    /// Editable workfile with verified image references.
+    Project,
 }
 
 impl ExportRequest {
@@ -82,7 +178,7 @@ impl ExportRequest {
             Self::LayeredTiff => Artifact::LayeredTiff,
             Self::PatchBundle => Artifact::PatchBundle,
             Self::SelectionMask => Artifact::SelectionMask,
-            Self::Project { portable } => Artifact::Project { portable },
+            Self::Project => Artifact::Project,
         })
     }
 }
@@ -181,6 +277,70 @@ impl BrowserRetouch {
         Ok(Self::new(document))
     }
 
+    /// Rebuild a linked project from user-granted original files and saved registration.
+    /// # Errors
+    /// Returns a missing original, changed capture, failed reconstruction or invalid edit graph.
+    #[expect(
+        clippy::future_not_send,
+        reason = "The workfile stream, media handles and compute device belong to the worker"
+    )]
+    pub async fn open_linked(
+        stacker: &BrowserStacker,
+        source: Function,
+        files: &Array,
+        cached: Option<BrowserImage>,
+    ) -> Result<Self, JsValue> {
+        let project = LinkedProject::read(super::backing::Source(source)).map_err(js_error)?;
+        let files = files
+            .iter()
+            .map(|file| {
+                file.dyn_into::<File>()
+                    .map_err(|_| js_error("Expected an original file."))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let rebuilt = if cached
+            .as_ref()
+            .is_some_and(|image| project.matches_base(&image.result))
+        {
+            None
+        } else if let Some(render) = project.render() {
+            Some(rebuild_linked_render(stacker, render, &files).await?)
+        } else {
+            None
+        };
+        let base = rebuilt
+            .as_ref()
+            .or_else(|| cached.as_ref().map(|image| &image.result));
+        let mut originals = BTreeMap::new();
+        for (index, source) in project.sources() {
+            let mut image = linked_pixels(&files, &source.path, source.fingerprint)
+                .await
+                .map_err(|message| missing_originals(&message))?;
+            if let Some(bounds) = source.bounds().map_err(js_error)?
+                && project.source_size(index) != Some([image.width(), image.height()])
+            {
+                image = resize_original(stacker.runtime.device(), image, bounds, 768 * 1024 * 1024)
+                    .await
+                    .map_err(js_error)?;
+            }
+            let _previous = originals.insert(index, Arc::new(image));
+        }
+        Ok(Self::new(
+            project.finish(base, originals).map_err(js_error)?,
+        ))
+    }
+
+    /// Read the cache key embedded as a hint in a normal editable project.
+    /// # Errors
+    /// Returns invalid project metadata or an unsafe cache key.
+    pub fn linked_cache_hint(source: Function) -> Result<Option<String>, JsValue> {
+        LinkedProject::cache_hint(super::backing::Source(source))
+            .map_err(js_error)?
+            .map(|hint| serde_json::to_string(&hint))
+            .transpose()
+            .map_err(js_error)
+    }
+
     /// Attach a frozen ordered bracket to the editable workfile.
     /// # Errors
     /// Returns invalid stack-project metadata.
@@ -205,7 +365,7 @@ impl BrowserRetouch {
     ///
     /// # Errors
     /// Returns failure if a manifest, chunk, or checksum is unavailable.
-    pub fn recover(header: &[u8], readers: &js_sys::Array) -> Result<Self, JsValue> {
+    pub fn recover(header: &[u8], readers: &Array) -> Result<Self, JsValue> {
         let document = Document::read_checkpoint(header, |index| {
             let index = u32::try_from(index).map_err(|error| error.to_string())?;
             let read = readers
@@ -441,29 +601,6 @@ impl BrowserRetouch {
             .map_or(0, |catalog| catalog.originals.len())
     }
 
-    /// Check that all source files have been admitted before a portable publication.
-    ///
-    /// # Errors
-    /// Reports unavailable capture assets.
-    pub fn check_portable(&self) -> Result<(), JsValue> {
-        if self
-            .editor
-            .document()
-            .capture_catalog()
-            .is_some_and(|catalog| {
-                catalog
-                    .originals
-                    .iter()
-                    .any(|capture| capture.embedded.is_none())
-            })
-        {
-            return Err(js_error(
-                "Relink all original captures before saving a portable project.",
-            ));
-        }
-        Ok(())
-    }
-
     /// Check a relocated original and apply the recorded normalization to its immutable pixels.
     ///
     /// # Errors
@@ -488,8 +625,16 @@ impl BrowserRetouch {
         let bytes =
             file_bytes(&file, usize::try_from(MAX_ENCODED_BYTES).map_err(js_error)?).await?;
         let capture = catalog.match_original(index, &bytes).map_err(js_error)?;
-        if capture.embedded.is_some() {
-            return Ok(());
+        let source = pancake::retouch::ProjectSource {
+            path: file.name().into(),
+            fingerprint: fingerprint(&bytes),
+            resize: catalog.resize_unregistered.then_some(catalog.canvas),
+        };
+        if let Some(donor) = capture.embedded {
+            self.editor
+                .relink_capture_path(index, &source.path)
+                .map_err(js_error)?;
+            return self.editor.link_asset(donor, source).map_err(js_error);
         }
         let image = decode_bytes(&capture.name, bytes).map_err(js_error)?;
         let canvas = catalog.canvas_bounds().map_err(js_error)?;
@@ -509,6 +654,10 @@ impl BrowserRetouch {
         let donor = self
             .admit(&capture.name, Arc::new(image), transform, storage)
             .await?;
+        self.editor
+            .relink_capture_path(index, &source.path)
+            .map_err(js_error)?;
+        self.editor.link_asset(donor, source).map_err(js_error)?;
         catalog
             .originals
             .get_mut(index)

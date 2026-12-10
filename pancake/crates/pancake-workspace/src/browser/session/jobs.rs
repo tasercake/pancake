@@ -6,9 +6,10 @@ use std::time::Duration;
 use js_sys::Function;
 use pancake::config::{AlignmentCorrection, JobSettings};
 use pancake::job::StackReview;
+use pancake::project::RenderReplay;
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
-use slint::{Image, SharedString};
+use slint::{Image, Model as _, ModelRc, SharedString};
 use slint_interpreter::ComponentInstance;
 use web_time::Instant;
 
@@ -22,8 +23,8 @@ use crate::live::{Frame, LiveView, Navigation, PreviousView};
 use crate::presentation::{self as view, Geometry, UiResult, text, value, viewport};
 
 mod delivery;
+pub(super) use delivery::{BatchDeliveryItem, BatchDeliverySettled, DeliveryOutcome, Next};
 use delivery::{Delivery, Kind, Receipt};
-pub(super) use delivery::{DeliveryOutcome, Next};
 
 /// Bind a browser raster reply to the exact current alignment request.
 /// # Errors
@@ -183,6 +184,22 @@ enum Reply {
         /// Height of the diagnostic raster.
         height: u32,
     },
+    /// Bounded pixels for the exact artifact in a frozen export draft.
+    ExportPreview {
+        /// Independent worker request identity.
+        id: u32,
+        /// Sample raster width.
+        width: u32,
+        /// Sample raster height.
+        height: u32,
+    },
+    /// The selected artifact's preview could not be produced.
+    ExportPreviewError {
+        /// Independent worker request identity.
+        id: u32,
+        /// Diagnostic shown in place of preview pixels.
+        message: String,
+    },
     /// The worker could not resample a retained stack.
     ResultPreviewError {
         /// Identity of the worker request or generation.
@@ -233,8 +250,8 @@ impl Jobs {
         window: &ComponentInstance,
         host: &Function,
         sources: &[Source],
-        check_frames: bool,
-        mut settings: JobSettings,
+        settings: JobSettings,
+        replay: Option<&RenderReplay>,
     ) -> UiResult {
         if self.active.is_some()
             || value::<bool>(window, "batch-busy")?
@@ -250,10 +267,7 @@ impl Jobs {
         {
             return Ok(());
         }
-        settings.check_frames = check_frames;
-        if check_frames {
-            settings.alignment_correction = None;
-        }
+        let check_frames = settings.check_frames;
         settings.validate()?;
         let contract = contract::load()?;
         let method = contract.method(settings.method)?;
@@ -262,12 +276,21 @@ impl Jobs {
             self.show_result(window, host, finished)?;
         }
         let id = self.request_id()?;
-        let (indices, originals): (Vec<_>, Vec<_>) = sources
+        let visible = value::<ModelRc<SharedString>>(window, "frame-identities")?;
+        let source_rows = visible
             .iter()
             .enumerate()
-            .filter(|(_, source)| !source.excluded)
-            .map(|(index, source)| (index, source.clone()))
-            .unzip();
+            .filter_map(|(index, id)| id.parse::<u32>().ok().map(|id| (id, index)))
+            .collect::<BTreeMap<_, _>>();
+        let originals = sources
+            .iter()
+            .filter(|source| !source.excluded)
+            .cloned()
+            .collect::<Vec<_>>();
+        let indices = originals
+            .iter()
+            .map(|source| source_rows.get(&source.id).copied().unwrap_or(usize::MAX))
+            .collect();
         let files: Vec<_> = originals.iter().map(|source| source.id).collect();
         let previous = if let Some(index) = Self::selection(window, "selected-result")? {
             PreviousView::Result(index)
@@ -279,7 +302,7 @@ impl Jobs {
         self.review = None;
         window.set_property("review-open", false.into())?;
         text(window, "desktop-handoff-note", "")?;
-        Self::dispatch_stack(host, id, &files, settings, false)?;
+        Self::dispatch_stack(host, id, &files, settings, false, replay)?;
         self.active = Some(Generation {
             id,
             label: method.label.as_str().into(),
@@ -293,7 +316,7 @@ impl Jobs {
         }
         view::job_status(
             window,
-            &json!({"status": "Preparing stack…", "total": sources.len(), "can_cancel": true}),
+            &json!({"status": "Preparing stack…", "total": files.len(), "can_cancel": true}),
             Duration::ZERO,
         )?;
         text(window, "error-message", "")?;
@@ -310,12 +333,13 @@ impl Jobs {
         files: &[u32],
         settings: JobSettings,
         background: bool,
+        replay: Option<&RenderReplay>,
     ) -> UiResult {
         send(
             host,
             &json!({
                 "type": "stack", "id": id, "files": files, "background": background,
-                "settings": settings,
+                "settings": settings, "replay": replay,
             }),
         )
     }
@@ -398,7 +422,7 @@ impl Jobs {
             }
             Reply::Cancelled { id } if self.is_active(id) => {
                 let label = if value::<bool>(window, "review-running")? {
-                    "Alignment preview cancelled"
+                    "Framing preview cancelled"
                 } else {
                     "Stack cancelled"
                 };
@@ -462,6 +486,12 @@ impl Jobs {
                 self.preview = None;
                 text(window, "error-message", &message)?;
             }
+            Reply::ExportPreview { id, width, height } => {
+                self.receive_export_preview(window, host, id, rgba(bytes, width, height))?;
+            }
+            Reply::ExportPreviewError { id, message } => {
+                self.receive_export_preview(window, host, id, Err(message.into()))?;
+            }
             Reply::ResultEffect { id, width, height }
                 if self.effect.is_some_and(|request| request.0 == id) =>
             {
@@ -522,7 +552,7 @@ impl Jobs {
             generation.review_mode.unwrap_or("Alignment preview"),
         )?);
         self.compare_frame(window, host, preferred)?;
-        text(window, "stack-status", "Alignment preview ready")
+        text(window, "stack-status", "Framing preview ready")
     }
 
     /// Resolve a filmstrip click by original identity.
@@ -657,7 +687,7 @@ impl Jobs {
         message: &str,
     ) -> UiResult<Option<PreviousView>> {
         let label = if value::<bool>(window, "review-running")? {
-            "Alignment preview failed"
+            "Framing preview failed"
         } else {
             "Stack failed"
         };

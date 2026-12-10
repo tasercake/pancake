@@ -198,6 +198,24 @@ impl Editor {
         self.document.set_capture_catalog(catalog)
     }
 
+    /// Attach the verified original instead of publishing a cached donor copy.
+    /// # Errors
+    /// Returns an invalid source, donor index, or catalog version.
+    pub fn link_asset(&mut self, donor: Donor, source: super::ProjectSource) -> Result<(), String> {
+        self.document.link_asset(donor, source)
+    }
+
+    /// Point the archived base to the newly verified copy of a capture.
+    /// # Errors
+    /// Returns an invalid capture or conflicting source link.
+    pub fn relink_capture_path(
+        &mut self,
+        index: usize,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        self.document.relink_capture_path(index, path)
+    }
+
     /// Source selected for the next repair.
     #[must_use]
     pub const fn selected_donor(&self) -> Donor {

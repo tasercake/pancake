@@ -141,6 +141,7 @@ self.addEventListener("message", ({ data }) => {
             } else if (active?.id === data.id) control(data.type, active);
             break;
         case "export":
+        case "export-preview":
         case "result-preview":
             enqueueResult(() => deliver(data));
             break;
@@ -182,6 +183,8 @@ self.addEventListener("message", ({ data }) => {
             retouchTail = retouchTail.then(() => edit(data)).catch(error => {
                 if (data.type === "retouch-export") {
                     postMessage({ type: "operation-error", id: data.id, message: diagnostic(error) });
+                } else if (error?.name === "MissingProjectOriginals") {
+                    postMessage({ type: "retouch-needs-originals", document: data.document, message: diagnostic(error) });
                 } else {
                     postMessage({ type: "retouch-error", document: data.document, message: diagnostic(error) });
                 }
@@ -355,7 +358,7 @@ async function control(action, request) {
     }
 }
 
-async function stack({ id, files, settings, sourceIds, background = false }) {
+async function stack({ id, files, settings, sourceIds, background = false, replay }) {
     const request = { id, task: null, cancelled: false, previewInFlight: false, latestPreview: null };
     active = request;
     try {
@@ -382,7 +385,7 @@ async function stack({ id, files, settings, sourceIds, background = false }) {
         }, background ? undefined : (info, bytes) => {
             request.latestPreview = { ...JSON.parse(info), bytes };
             sendLatestPreview(request);
-        }, background);
+        }, background, replay ? JSON.stringify(replay) : undefined);
         const image = await request.task.done;
         // Commit ownership only after the stack fits and its preview is ready.
         try {
@@ -524,18 +527,22 @@ async function cachedResult(id, keep = []) {
     } catch {
         throw new Error("This render is missing from local storage. Rerun it from its saved recipe.");
     }
+    const image = await readResultCache(file, backing.names);
+    retained.set(id, { image, size: backing.size });
+    retainedBytes += backing.size;
+    return image;
+}
+
+async function readResultCache(file, names) {
     const handle = await file.createSyncAccessHandle();
     let offset = 0;
     try {
-        const image = BrowserImage.read_cache(limit => {
+        return BrowserImage.read_cache(limit => {
             const bytes = new Uint8Array(limit);
             const read = handle.read(bytes, { at: offset });
             offset += read;
             return bytes.subarray(0, read);
-        }, backing.names);
-        retained.set(id, { image, size: backing.size });
-        retainedBytes += backing.size;
-        return image;
+        }, names);
     } finally {
         handle.close();
     }
@@ -621,6 +628,10 @@ async function deliver({ type, id, result, artifact, name, viewport: size = view
         if (!image) throw new Error("Select a retained result first.");
         if (type === "result-preview") {
             sendRaster({ type, id, result, viewport: size, geometry: JSON.parse(image.geometry()) }, image.preview_raster(...size));
+        } else if (type === "export-preview") {
+            const preview = image.export_preview(JSON.stringify(artifact));
+            const [width, height] = preview.raster_dimensions();
+            sendRaster({ type, id, width, height }, preview);
         } else {
             let lastPercent = -1;
             const progress = (completed, total) => {
@@ -635,7 +646,7 @@ async function deliver({ type, id, result, artifact, name, viewport: size = view
         }
     } catch (error) {
         postMessage({
-            type: type === "result-preview" ? "result-preview-error" : "operation-error",
+            type: type === "export" ? "operation-error" : `${type}-error`,
             id, message: diagnostic(error),
         });
     }
@@ -656,7 +667,7 @@ async function edit(command) {
     }
     if (type === "retouch-project" && command.operation === "open") {
         if (editor?.dirty()) throw new Error("Save the open Retouch project before opening another workspace.");
-        const opened = openRetouchFile(file);
+        const opened = await openRetouchFile(file, command.originals || []);
         releaseCheckpoint(document);
         editor?.free();
         retouch.set(document, opened);
@@ -773,8 +784,7 @@ async function edit(command) {
                 try {
                     const stack = await cachedResult(result);
                     const files = retainedFiles.get(result);
-                    if (stack && files) await linkCaptures(editor, stack, files, artifact.portable);
-                    if (artifact.portable) editor.check_portable();
+                    if (stack && files) await linkCaptures(editor, stack, files);
                 } finally {
                     prepared = Array.from(editor.save_point());
                     if (prepared.some((point, index) => point !== actual[index])) {
@@ -822,10 +832,9 @@ function retouchState(editor, { type, document, operation, detail }) {
     };
 }
 
-async function linkCaptures(editor, stack, files, portable) {
+async function linkCaptures(editor, stack, files) {
     const links = [];
     for (const [index, file] of files.entries()) {
-        if (portable) await editor.admit_frame(stack, await engine, index, file, scratchBacking);
         let digest = editor.known_fingerprint(index);
         if (!digest.length) {
             try {
@@ -839,15 +848,28 @@ async function linkCaptures(editor, stack, files, portable) {
     editor.catalog(stack, JSON.stringify(links));
 }
 
-function openRetouchFile(file) {
+async function openRetouchFile(file, originals) {
     if (file.size > 1024 * 1024 * 1024) throw new Error("The workfile exceeds this browser's supported size.");
     const reader = new FileReaderSync();
     let offset = 0;
-    return BrowserRetouch.open_backed(limit => {
+    const read = limit => {
         const bytes = new Uint8Array(reader.readAsArrayBuffer(file.slice(offset, offset + limit)));
         offset += bytes.length;
         return bytes;
-    }, (start, size) => ({
+    };
+    const header = new Uint8Array(reader.readAsArrayBuffer(file.slice(0, 8)));
+    if (header[6] === 3) {
+        const hint = BrowserRetouch.linked_cache_hint(read);
+        offset = 0;
+        let cached;
+        if (hint) {
+            const [key, names] = JSON.parse(hint);
+            try { cached = await readResultCache(await resultFile(key, false), names); }
+            catch { /* A missing or stale cache is rebuilt from the linked originals. */ }
+        }
+        return BrowserRetouch.open_linked(await engine, read, originals, cached);
+    }
+    return BrowserRetouch.open_backed(read, (start, size) => ({
         read(at, count) {
             if (at < 0 || at + count > size) throw new Error("Retouch storage page is outside the original donor.");
             return new Uint8Array(reader.readAsArrayBuffer(file.slice(start + at, start + at + count)));

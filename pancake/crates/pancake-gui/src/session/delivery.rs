@@ -21,7 +21,7 @@ use slint::{ComponentHandle as _, SharedString, Weak};
 use slint_interpreter::{ComponentInstance, Value};
 
 use super::{
-    Action, FileRequest, Picker, Session, apply_transition, contract, desktop_menu,
+    Action, FileRequest, Picker, Session, apply_transition, contract, desktop_menu, projects,
     publish_desktop_action, set_prompt,
 };
 
@@ -30,8 +30,13 @@ const PREFERENCES: &str = "export-preferences.json";
 /// Cancellation is acknowledged after the staged file has been discarded.
 const CANCELLED: &str = "Export cancelled.";
 
+pub(in crate::session) mod batch;
+mod preview;
 mod retouch;
-pub(super) use retouch::{before_leave as before_leave_retouch, open as open_retouch};
+pub(super) use batch::open as open_batch;
+pub(super) use retouch::{
+    before_leave as before_leave_retouch, open as open_retouch, save_dirty as save_dirty_retouch,
+};
 
 /// One sequence of result ordinals fixed for the lifetime of the sheet.
 #[derive(Debug)]
@@ -106,14 +111,14 @@ impl Receipts {
     }
 
     /// Drop receipts for a path replaced by a later confirmed write.
-    fn invalidate(&mut self, path: &Path) -> bool {
+    pub(in crate::session) fn invalidate(&mut self, path: &Path) -> bool {
         let previous = self.files.len();
         self.files.retain(|(_, written)| written != path);
         self.files.len() != previous
     }
 
     /// Record one written artifact independently of the other outputs.
-    fn record(&mut self, artifact: Artifact, path: PathBuf) {
+    pub(in crate::session) fn record(&mut self, artifact: Artifact, path: PathBuf) {
         self.files.retain(|(previous, _)| {
             std::mem::discriminant(previous) != std::mem::discriminant(&artifact)
         });
@@ -305,6 +310,12 @@ pub(super) struct State {
     conflict: Option<WritePlan>,
     /// Only one operation owns a worker and output at a time.
     work: Option<Work>,
+    /// Completed submissions selected for one shared folder and photo recipe.
+    batch: Option<batch::Draft>,
+    /// Cancellable publication of that snapshot, acquiring one image at a time.
+    batch_work: Option<batch::Work>,
+    /// Reusable background preview renderer for the currently frozen export target.
+    preview: Option<std::sync::mpsc::Sender<preview::Request>>,
     /// Result displayed before the user navigated to source or live previews.
     pub(super) recent_result: Option<usize>,
 }
@@ -321,13 +332,16 @@ impl State {
             folder: None,
             conflict: None,
             work: None,
+            batch: None,
+            batch_work: None,
+            preview: None,
             recent_result: None,
         }
     }
 
     /// Whether an active atomic write needs to settle before a window change.
     pub(super) const fn writing(&self) -> bool {
-        self.work.is_some()
+        self.work.is_some() || self.batch_work.is_some()
     }
 
     /// Whether a Retouch revision is held for delivery.
@@ -356,6 +370,7 @@ pub(super) fn configure(window: &ComponentInstance, session: &Rc<RefCell<Session
         ("delivery-open", open),
         ("delivery-open-retouch", retouch::open),
         ("delivery-save", save),
+        ("delivery-preview-request", preview::request),
         ("delivery-choose-folder", choose_folder),
         ("delivery-dismiss", dismiss),
         ("delivery-collision", choose_collision),
@@ -420,6 +435,7 @@ fn present(session: &Session, window: &ComponentInstance) -> UiResult {
         .results
         .get(index)
         .ok_or("Result is no longer available.")?;
+    text(window, "delivery-preview-target", entry.stack.identity())?;
     let method = &contract::load()?
         .method(entry.stack.settings().method)?
         .label;
@@ -481,6 +497,10 @@ fn present(session: &Session, window: &ComponentInstance) -> UiResult {
 /// # Errors
 /// Returns a dynamic binding error.
 fn present_folder(session: &Session, window: &ComponentInstance) -> UiResult {
+    window.set_property(
+        "delivery-destination-ready",
+        session.delivery.folder.is_some().into(),
+    )?;
     let Some(folder) = &session.delivery.folder else {
         return text(
             window,
@@ -529,25 +549,17 @@ pub(super) fn begin(
         .first()
         .copied()
         .ok_or("No finished result is available.")?;
-    let result = session
-        .results
-        .get(first)
-        .ok_or("Result is no longer available.")?;
+    if session.results.get(first).is_none() {
+        return Err("Result is no longer available.".into());
+    }
     session.delivery.folder = session
         .delivery
         .defaults
         .folder
         .clone()
-        .filter(|folder| folder.is_dir())
-        .or_else(|| {
-            result
-                .stack
-                .sources()
-                .first()?
-                .parent()
-                .map(Path::to_path_buf)
-        });
+        .filter(|folder| folder.is_dir());
     session.delivery.queue = Some(Queue::new(indices, leave));
+    session.delivery.batch = None;
     session.delivery.editor = None;
     session.delivery.conflict = None;
     show_recipe(session, window)?;
@@ -572,7 +584,10 @@ fn show_recipe(session: &Session, window: &ComponentInstance) -> UiResult {
             .position(|format| format.id == "tiff")
             .ok_or("TIFF is unavailable.")?;
         window.set_property("delivery-format", i32::try_from(format)?.into())?;
-        window.set_property("delivery-depth", 1_i32.into())?;
+        window.set_property(
+            "delivery-depth",
+            i32::from(BitDepth::PHOTO_DEFAULT == BitDepth::Sixteen).into(),
+        )?;
         window.set_property("delivery-quality", 95_i32.into())?;
     }
     Ok(())
@@ -640,7 +655,9 @@ pub(super) fn choose_folder(
     _: &[Value],
 ) -> UiResult {
     if session.delivery.writing()
-        || (session.delivery.queue.is_none() && session.delivery.editor.is_none())
+        || (session.delivery.queue.is_none()
+            && session.delivery.editor.is_none()
+            && session.delivery.batch.is_none())
         || session.file_panel.is_some()
     {
         return Ok(());
@@ -660,7 +677,10 @@ pub(super) fn folder_result(
     window: &ComponentInstance,
     paths: Result<Vec<PathBuf>, String>,
 ) -> UiResult {
-    if session.delivery.queue.is_none() && session.delivery.editor.is_none() {
+    if session.delivery.queue.is_none()
+        && session.delivery.editor.is_none()
+        && session.delivery.batch.is_none()
+    {
         return Ok(());
     }
     let paths = match paths {
@@ -693,6 +713,12 @@ pub(super) fn save(session: &mut Session, window: &ComponentInstance, args: &[Va
         return Ok(());
     }
     window.set_property("delivery-revealable", false.into())?;
+    if session.delivery.batch.is_some() {
+        return match batch::start(session, window, args) {
+            Ok(()) => Ok(()),
+            Err(error) => fail(window, &error.to_string()),
+        };
+    }
     match save_impl(session, window, args) {
         Ok(()) => Ok(()),
         Err(error) => fail(window, &error.to_string()),
@@ -886,6 +912,7 @@ fn receipt_paths(session: &Session) -> Vec<PathBuf> {
         .cloned()
         .collect::<BTreeSet<_>>()
         .into_iter()
+        .chain(projects::batch_output_paths(session))
         .collect()
 }
 
@@ -996,6 +1023,9 @@ impl Publication {
                 self.defaults.photo = Some(photo);
             }
             let profile_error = self.defaults.store(&self.profile).err();
+            if !matches!(self.output, Output::Retouch(_, _, RetouchArtifact::Project)) {
+                let _recorded = crate::sources::remember_export(&self.profile, &path);
+            }
             let displaced = if self.replace {
                 replaced_receipts(self.receipts, &path)
             } else {
@@ -1017,6 +1047,9 @@ impl Publication {
 /// # Errors
 /// Returns a dynamic binding or an authorized transition error.
 pub(super) fn advance(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    if session.delivery.batch_work.is_some() {
+        return batch::advance(session, window);
+    }
     let update = session
         .delivery
         .work
@@ -1067,6 +1100,7 @@ fn complete(
             let _invalidated = result.receipts.invalidate(path);
         }
     }
+    projects::forget_replaced_batch_outputs(session, window, &written.displaced)?;
     for receipts in session.delivery.editor_receipts.values_mut() {
         receipts.retain(|(_, path)| !written.displaced.contains(path));
     }
@@ -1173,6 +1207,10 @@ fn fail(window: &ComponentInstance, message: &str) -> UiResult {
 /// # Errors
 /// Returns a dynamic binding error.
 pub(super) fn dismiss(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
+    if let Some(work) = &session.delivery.batch_work {
+        work.cancel();
+        return text(window, "delivery-status", "Cancelling export…");
+    }
     if let Some(work) = &session.delivery.work {
         work.cancelled.store(true, Ordering::Release);
         if let Some(queue) = &mut session.delivery.queue {
@@ -1209,6 +1247,7 @@ pub(super) fn dismiss(session: &mut Session, window: &ComponentInstance, _: &[Va
 /// Returns an invalid shared sheet binding.
 pub(super) fn close_sheet(session: &mut Session, window: &ComponentInstance) -> UiResult {
     session.delivery.queue = None;
+    session.delivery.batch = None;
     session.delivery.editor = None;
     session.delivery.conflict = None;
     window.set_property("delivery-visible", false.into())?;

@@ -350,6 +350,72 @@ test("Start stack and Batch report frame problems during ordinary renders", { ti
     assert.deepEqual(failures, []);
 });
 
+test("Batch exports completed jobs in one folder while keeping an existing file", { timeout: 55_000 }, async (t) => {
+    const picker = `
+        window.batchFolderPicks = 0;
+        window.batchWrites = [];
+        window.showSaveFilePicker = async () => { throw new Error("Batch opened an individual file picker."); };
+        const occupied = new Blob(["existing thumbnail"], { type: "image/tiff" });
+        const outputs = new Map([["fern-job-01.tif", occupied]]);
+        const output = {
+            name: "Photos",
+            async getFileHandle(name, options) {
+                if (!outputs.has(name) && !options?.create) throw new DOMException("missing", "NotFoundError");
+                if (!outputs.has(name)) outputs.set(name, new Blob());
+                return {
+                    name,
+                    getFile: async () => new File([outputs.get(name)], name, { lastModified: 1000 }),
+                    createWritable: async () => {
+                        let staged = null;
+                        return {
+                            write: async (bytes) => { staged = bytes; },
+                            close: async () => { outputs.set(name, staged); batchWrites.push([name, staged.size]); },
+                            abort: async () => {},
+                        };
+                    },
+                };
+            },
+        };
+        window.showDirectoryPicker = async ({ mode } = {}) => {
+            if (mode === "readwrite") { batchFolderPicks++; return output; }
+            const folder = (name, children) => ({ name, kind: "directory", async *values() { yield* children; } });
+            const capture = async (name, image) => {
+                const blob = await fetch("/fixtures/" + image).then((response) => response.blob());
+                return { name, kind: "file", getFile: async () => new File([blob], name) };
+            };
+            return folder("Specimens", await Promise.all(["Fern", "Moss"].map(async (name) =>
+                folder(name, [await capture("01.png", "focus-far.png"), await capture("02.png", "focus-near.png")]))));
+        };
+        window.occupiedFile = () => outputs.get("fern-job-01.tif") === occupied;
+    `;
+    const { evaluate, failures } = await openBrowser(t, picker, softwareWebGpu);
+    await evaluate(controls);
+    const result = await evaluate(`
+        (async () => {
+            await activateFile("project.import");
+            await until(() => control("batch.choose.2")?.checked);
+            await activate("batch.start");
+            await until(() => control("batch.review.2"));
+            const selectedTab = () => document.querySelector('[data-slint-id^="project.tab."][aria-selected="true"]')?.dataset.slintId;
+            await until(selectedTab);
+            const tab = selectedTab();
+            await activate("batch.export");
+            await activate("export.confirm");
+            await until(() => control("export.error") || (batchWrites.length === 2 && control("export.status")?.textContent?.startsWith("Saved 2")))
+                .catch(() => { throw new Error(JSON.stringify([batchFolderPicks, batchWrites,
+                    control("export.destination")?.textContent, control("export.status")?.textContent])); });
+            if (control("export.error")) throw new Error(control("export.error").textContent);
+            await activate("export.cancel");
+            await until(selectedTab);
+            return [batchFolderPicks, occupiedFile(), batchWrites, tab === selectedTab()];
+        })()
+    `);
+    assert.deepEqual([result[0], result[1], result[3]], [1, true, true]);
+    assert.deepEqual(result[2].map(([name]) => name), ["fern-job-01 (2).tif", "moss-job-02.tif"]);
+    assert.ok(result[2].every(([, bytes]) => bytes > 0));
+    assert.deepEqual(failures, []);
+});
+
 class DevTools {
     constructor(browser) {
         this.browser = browser;
@@ -1406,7 +1472,7 @@ test("A project opened without local pixels can restore and undo a past stack", 
         const workfiles = [file, other];
         const clickInput = HTMLInputElement.prototype.click;
         HTMLInputElement.prototype.click = function () {
-            if (this.accept !== ".pancake") return clickInput.call(this);
+            if (!this.accept.split(",").includes(".pancake")) return clickInput.call(this);
             Object.defineProperty(this, "files", { value: [workfiles.shift()] });
             this.dispatchEvent(new Event("change"));
         };
@@ -1415,7 +1481,7 @@ test("A project opened without local pixels can restore and undo a past stack", 
     await evaluate('activateFile("retouch.open")');
     await evaluate('until(() => control("results.count")?.textContent === "1" && control("result.0.restore")?.matches(":enabled"))');
     assert.equal(await evaluate('Boolean(control("project.variants") || control("result.0.export"))'), false);
-    assert.equal(await evaluate('control("result.0.availability").textContent'), "Image unavailable locally");
+    assert.equal(await evaluate('control("result.0.availability").textContent'), "Restore settings to render again");
     assert.equal(await evaluate('control("stack.method").getAttribute("aria-valuetext")'), "Parfait");
     await evaluate('activate("result.0.restore").then(() => activate("dialog.restore_settings"))');
     await evaluate('until(() => control("stack.method")?.getAttribute("aria-valuetext") === "Exposure fusion")');
@@ -1602,7 +1668,7 @@ test("browser files follow native capture order and retain different files with 
     assert.deepEqual(failures, []);
 });
 
-test("the browser imports a dropped folder recursively without opening a picker", { timeout: 40_000 }, async (t) => {
+test("dropping one folder skips subfolders without opening a picker", { timeout: 40_000 }, async (t) => {
     const { evaluate, page, profile, failures } = await openFixture(t, `
         window.showDirectoryPicker = () => { throw new Error("The directory picker ran during a drop."); };
     `);
@@ -1612,6 +1678,7 @@ test("the browser imports a dropped folder recursively without opening a picker"
     const image = await readFile(join(fixtureFrames, "focus-far.png"));
     await Promise.all([
         writeFile(join(folder, "photo-0001.png"), image),
+        writeFile(join(folder, "photo-0003.png"), image),
         writeFile(join(nested, "photo-0002.png"), image),
         writeFile(join(folder, ".excluded.png"), image),
         writeFile(join(folder, "notes.txt"), "notes"),
@@ -1624,7 +1691,119 @@ test("the browser imports a dropped folder recursively without opening a picker"
         await page("Input.dispatchDragEvent", { ...position, type, data: { items: [], files: [folder], dragOperationsMask: 1 } });
     }
     await evaluate('until(() => control("frames.count")?.textContent === "2 frames")');
-    assert.deepEqual(await evaluate('names(\'[data-slint-id^="frame."]\')'), ["photo-0002.png", "photo-0001.png"]);
+    assert.deepEqual(await evaluate('names(\'[data-slint-id^="frame."]\')'), ["photo-0001.png", "photo-0003.png"]);
+    assert.match(await evaluate('control("import.status")?.textContent || ""'), /subfolder skipped/);
+    assert.deepEqual(failures, []);
+});
+
+test("source membership and bulk edits stay clear and usable in a narrow window", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, failures } = await openFixture(t);
+    await evaluate('loadFixtureFrames()');
+    await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 640, deviceScaleFactor: 1, mobile: true });
+    await evaluate(`
+        (async () => {
+            await until(() => id("canvas").getBoundingClientRect().width === 390);
+            await activate("layout.sidebar");
+            await activate("frames.include.0");
+            await until(() => control("frames.count")?.textContent === "1 of 2 included");
+            const panel = control("frames.include.1").closest('[aria-label="Source files"]');
+            if (!panel || panel.getBoundingClientRect().width < 360) throw new Error("Source files did not get a full-width pane.");
+            control("frames.close").focus();
+        })()
+    `);
+    await pressKey(page, "Enter", "Enter", 13);
+    await evaluate('until(() => document.activeElement?.dataset.slintId === "layout.sidebar" && control("stack.admission"))');
+    assert.match(await evaluate('control("stack.admission").textContent'), /Include at least two/);
+    assert.equal(await evaluate('control("stack.start").disabled'), true);
+    assert.deepEqual(await evaluate('names(\'[data-slint-id^="frame."]\')'), ["focus-far.png, excluded", "focus-near.png"]);
+    await evaluate(`
+        (async () => {
+            await activate("layout.sidebar");
+            await activate("frames.select_all");
+            await activate("frames.exclude_selected");
+            await until(() => control("frames.count")?.textContent === "0 of 2 included");
+            control("frames.include_selected").focus();
+        })()
+    `);
+    await pressKey(page, "Enter", "Enter", 13);
+    await evaluate(`
+        (async () => {
+            await until(() => control("frames.count")?.textContent === "2 frames");
+            await activate("source-list.1");
+            await until(() => control("frames.move_first")?.matches(":enabled"));
+            control("frames.move_first").focus();
+        })()
+    `);
+    await pressKey(page, "Enter", "Enter", 13);
+    await evaluate('until(() => names(\'[data-slint-id^="frame."]\').join(",") === "focus-near.png,focus-far.png")');
+    assert.equal(await evaluate('control("source-list.0").getAttribute("aria-pressed")'), "true");
+    assert.deepEqual(failures, []);
+});
+
+test("an empty folder explains why nothing was added", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, profile, failures } = await openFixture(t);
+    await evaluate('loadFixtureFrames()');
+    const folder = join(profile, "empty");
+    await mkdir(folder);
+    for (const type of ["dragEnter", "dragOver", "drop"]) {
+        await page("Input.dispatchDragEvent", { x: 280, y: 140, type, data: { items: [], files: [folder], dragOperationsMask: 1 } });
+    }
+    await evaluate('until(() => control("dialog.error")?.textContent.includes("No supported source images"))');
+    assert.equal(await evaluate('control("frames.count").textContent'), "2 frames");
+    assert.deepEqual(failures, []);
+});
+
+test("folder import skips a confirmed renamed output after a browser restart", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, tools, profile, failures } = await openFixture(t, `
+        window.showSaveFilePicker = async () => ({
+            name: "my edit.tif",
+            createWritable: async () => ({
+                write: async bytes => { window.writtenImage = bytes; },
+                close: async () => {},
+            }),
+        });
+    `);
+    const output = await evaluate(`
+        (async () => {
+            await loadFixtureFrames();
+            await complete(await stack());
+            await activate("export.start");
+            await until(() => control("export.name"));
+            const name = control("export.name");
+            name.value = "my edit";
+            name.dispatchEvent(new Event("input", { bubbles: true }));
+            await activate("export.confirm");
+            await until(() => last("export"));
+            reply({ type: "export", id: last("export").id, bytes: new Uint8Array([1, 2, 3, 4]) });
+            await until(() => control("export.status")?.textContent.includes("my edit.tif"));
+            return Array.from(new Uint8Array(await writtenImage.arrayBuffer()));
+        })()
+    `);
+    const folder = join(profile, "reopen");
+    const copy = join(folder, "renamed edit.tif");
+    await mkdir(folder);
+    await Promise.all([
+        writeFile(copy, Buffer.from(output)),
+        writeFile(join(folder, "original1.png"), await readFile(join(fixtureFrames, "focus-near.png"))),
+        writeFile(join(folder, "original2.png"), await readFile(join(fixtureFrames, "focus-far.png"))),
+    ]);
+    const loaded = tools.event("Page.loadEventFired");
+    await page("Page.reload");
+    await loaded;
+    await evaluate(controls + fixtures);
+    await evaluate('activate("project.new")');
+    for (const selection of [folder, copy]) {
+        for (const type of ["dragEnter", "dragOver", "drop"]) {
+            await page("Input.dispatchDragEvent", { x: 280, y: 140, type, data: { items: [], files: [selection], dragOperationsMask: 1 } });
+        }
+        if (selection === folder) {
+            await evaluate('until(() => control("import.status")?.textContent.includes("Skipped one previous export"))');
+            assert.deepEqual(await evaluate('names(\'[data-slint-id^="frame."]\')'), ["original1.png", "original2.png"]);
+        } else {
+            await evaluate('until(() => control("frames.count")?.textContent === "3 frames")');
+            assert.deepEqual(await evaluate('names(\'[data-slint-id^="frame."]\')'), ["original1.png", "original2.png", "renamed edit.tif"]);
+        }
+    }
     assert.deepEqual(failures, []);
 });
 
@@ -1839,7 +2018,7 @@ test("File opens an anchored menu that closes with File, an outside click, or Es
     assert.ok(first.left >= file.left && first.left < file.right);
     assert.ok(first.top >= file.bottom && first.top - file.bottom < 12);
     assert.ok(first.bottom <= (await bounds("file.import.files")).top);
-    assert.ok(await evaluate('control("retouch.open") && control("retouch.save").disabled'));
+    assert.ok(await evaluate('control("retouch.open") && control("project.save").disabled'));
     assert.equal(await evaluate('Boolean(control("recent.empty"))'), false);
     const recent = await bounds("recent.open");
     await page("Input.dispatchMouseEvent", { type: "mouseMoved", x: recent.left + recent.width / 2, y: recent.top + recent.height / 2 });
@@ -2092,18 +2271,29 @@ test("Slint announces acknowledged pause and resume, holds live frames, and rest
                 geometry, bytes: new Uint8Array(192 * 128 * 4).fill(255), caption });
             const report = snapshot => reply({ type: "job-state", id: generation, snapshot });
             await statusIs("Preparing stack…");
-            report({ status: "Blending frame 2 of 2", completed: 1, total: 2, frame: 1, can_pause: true, can_cancel: true });
+            const inProgress = { status: "Stacking…", total: 2, frame: 0, can_pause: true, can_cancel: true };
+            report({ ...inProgress, stage: "Register", completed: 0, progress_bps: 2125 });
+            await until(() => control("stack.progress")?.getAttribute("aria-valuenow") === "2125");
+            report({ ...inProgress, stage: "Fuse", completed: 0, progress_bps: 3725 });
+            await until(() => control("stack.progress")?.getAttribute("aria-valuenow") === "3725");
+            report({ ...inProgress, stage: "Register", completed: 0, progress_bps: 2125 });
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            if (control("stack.progress")?.getAttribute("aria-valuenow") !== "3725"
+                || control("stack.status")?.textContent !== "Stacking…") {
+                throw new Error("A late checkpoint moved or relabeled the progress meter.");
+            }
+            report({ ...inProgress, stage: "Decode", completed: 1, frame: 1, progress_bps: 5000 });
             send("Frame one");
             await activate("viewer.live-action");
             await until(() => control("viewer.live-caption")?.textContent === "Held · Frame one");
             send("Frame two");
             await activate("stack.pause");
             if (last("pause").id !== generation) throw new Error("Pause used the wrong generation.");
-            report({ status: "Paused", completed: 1, total: 2, can_resume: true, can_cancel: true });
+            report({ status: "Paused", completed: 1, total: 2, progress_bps: 5000, can_resume: true, can_cancel: true });
             await statusIs("Paused");
             window.resumeJob = async () => {
                 await activate("stack.resume");
-                report({ status: "Blending frame 2 of 2", completed: 1, total: 2, can_pause: true, can_cancel: true });
+                report({ ...inProgress, stage: "Fuse", completed: 1, progress_bps: 8700 });
                 await activate("viewer.live-action");
                 await until(() => control("viewer.live-caption")?.textContent === "Frame two");
                 await activate("frame.0");
@@ -2116,7 +2306,7 @@ test("Slint announces acknowledged pause and resume, holds live frames, and rest
         })()
     `);
     const tree = await page("Accessibility.getFullAXTree");
-    assert.ok(tree.nodes.some(node => node.role?.value === "progressbar" && node.name?.value === "Frames blended"));
+    assert.ok(tree.nodes.some(node => node.role?.value === "progressbar" && node.name?.value === "Stack progress"));
     assert.ok(tree.nodes.some(node => node.properties?.some(property => property.name === "live" && property.value.value === "polite")));
     assert.ok(await evaluate("resumeJob()"));
     assert.deepEqual(failures, []);
@@ -2130,8 +2320,10 @@ test("Alignment warnings stay on their result and allow export", { timeout: 40_0
             const id = await stack();
             reply({ type: "job-state", id, snapshot: { status: "Blending frame 2 of 2", completed: 2, total: 2,
                 frame: 1, frame_warnings: 1, frame_finding: "Frame 2 · Too little common detail" } });
-            await until(() => control("stack.frame_warnings")?.textContent === "1 frame with warnings"
-                && control("stack.frame_finding")?.textContent === "Frame 2 · Too little common detail");
+            await until(() => control("stack.progress"));
+            if (control("stack.frame_warnings") || control("stack.frame_finding")) {
+                throw new Error("A fallback alignment interrupted the progress display.");
+            }
             reply({ type: "result", id, ...await samplePixels(), geometry,
                 review: { canvas: [192, 128], crop: [0, 0, 192, 128], frames: [
                     { size: [192, 128], status: "reference", confidence: 0, transform: [[1, 0, 0], [0, 1, 0]], error: null },
@@ -2203,7 +2395,58 @@ test("Quality findings stay on their result and open the exact Retouch region", 
     assert.deepEqual(failures, []);
 });
 
-test("Advanced settings reveals alignment details and the preview returns focus on Escape", { timeout: 40_000 }, async (t) => {
+test("completed stacks make exporting the selected result the next inspector action", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t);
+    await evaluate('loadFixtureFrames().then(stack).then(id => complete(id))');
+    assert.equal(await evaluate('control("stack.export-result")?.getAttribute("aria-label")'), "Export result…");
+    assert.equal(await evaluate('control("stack.start")?.getAttribute("aria-label")'), "Stack again");
+    await evaluate('activate("stack.export-result").then(() => until(() => control("export.confirm")))');
+    assert.deepEqual(failures, []);
+});
+
+test("invalid method settings stay beside the active field without blocking another method", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t);
+    await evaluate('loadFixtureFrames().then(() => activate("advanced"))');
+    await evaluate('until(() => control("kernel-size"))');
+    await evaluate(`(() => {
+        const field = control("kernel-size");
+        field.value = "invalid";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    assert.equal(await evaluate('control("stack.start").disabled'), true);
+    assert.match(await evaluate('control("kernel-size").getAttribute("aria-description")'), /1 to 63/);
+    await evaluate('activate("stack.method").then(() => activate("method.exposure_fusion"))');
+    await evaluate('until(() => control("pyramid-levels") && !control("kernel-size"))');
+    await evaluate('stack()');
+    assert.equal(await evaluate('last("stack").settings.method'), "exposure_fusion");
+    assert.deepEqual(failures, []);
+});
+
+test("framing preview shows the active crop as soon as its raster is ready", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t);
+    const preview = await evaluate(`(async () => {
+        await loadFixtureFrames();
+        await activate("alignment.preview");
+        const frame = { size: [192, 128], status: "aligned", confidence: 1,
+            transform: [[1, 0, 0], [0, 1, 0]], error: null };
+        reply({ type: "frame-review", id: last("stack").id,
+            review: { canvas: [192, 128], crop: [8, 6, 176, 116], frames: [frame, frame] } });
+        await until(() => last("alignment-preview"));
+        const { bytes, previewWidth, previewHeight } = await samplePixels();
+        const pair = new Uint8Array(bytes.length * 2);
+        pair.set(bytes);
+        pair.set(bytes, bytes.length);
+        reply({ type: "alignment-preview", id: last("alignment-preview").id,
+            bytes: pair, previewWidth, previewHeight });
+        await until(() => control("review.crop")?.matches(":enabled"));
+        return [control("review.crop").checked, control("review.crop-note")?.textContent];
+    })()`);
+    assert.deepEqual(preview, [true, "Output crop · 176 × 116 px"]);
+    assert.deepEqual(failures, []);
+});
+
+test("framing preview is beside crop and returns focus on Escape", { timeout: 40_000 }, async (t) => {
     const { evaluate, page, failures } = await openBrowser(t, undefined, softwareWebGpu);
     await evaluate(controls);
     await evaluate('loadFixtureFrames()');
@@ -2211,22 +2454,17 @@ test("Advanced settings reveals alignment details and the preview returns focus 
     await pressKey(page, " ", "Space", 32);
     await evaluate('until(() => control("alignment")?.checked === false && control("autocrop")?.disabled)');
     await pressKey(page, "Tab", "Tab", 9);
-    assert.equal(await evaluate('document.activeElement.dataset.slintId'), "advanced");
-    assert.deepEqual(await evaluate(`
-        ["alignment.settings", "alignment.preview"].filter(name => control(name))
-    `), []);
-    await pressKey(page, "Enter", "Enter", 13);
-    await evaluate('until(() => control("advanced")?.getAttribute("aria-expanded") === "true" && control("alignment.settings"))');
+    assert.equal(await evaluate('document.activeElement.dataset.slintId'), "alignment.preview");
     const section = await evaluate(`
         (() => {
             const group = control("alignment.settings");
             return [group.getAttribute("role"), group.getAttribute("aria-label"),
                 group.contains(control("alignment.preview")), group.contains(control("autocrop")),
-                ...["alignment.reference", "alignment.region", "alignment.precision"].map(name => Boolean(control(name)))];
+                control("advanced").getAttribute("aria-expanded")];
         })()
     `);
-    assert.deepEqual(section, ["group", "Alignment details", true, false, false, false, false]);
-    await evaluate('activate("alignment.preview")');
+    assert.deepEqual(section, ["group", "Alignment and framing", true, true, "false"]);
+    await pressKey(page, "Enter", "Enter", 13);
     await evaluate('until(() => control("review.caption") && viewerHasImage())');
     assert.match(await evaluate('control("review.summary").textContent'), /Alignment preview · Stack alignment Off/);
     await evaluate('activate("frame.1").then(() => until(() => control("review.caption")?.textContent.startsWith("focus-near.png") && viewerHasImage()))');
@@ -2247,7 +2485,7 @@ test("Advanced settings reveals alignment details and the preview returns focus 
     await evaluate('until(() => id("canvas").getBoundingClientRect().width === 1170)');
     await evaluate('control("review.aligned").focus()');
     await pressKey(page, "Escape", "Escape", 27);
-    await evaluate('until(() => !control("review.caption") && control("advanced")?.getAttribute("aria-expanded") === "true" && document.activeElement?.dataset.slintId === "alignment.preview")');
+    await evaluate('until(() => !control("review.caption") && control("advanced")?.getAttribute("aria-expanded") === "false" && document.activeElement?.dataset.slintId === "alignment.preview")');
     assert.deepEqual(failures, []);
 });
 
@@ -2346,6 +2584,11 @@ test("an alignment shift must be previewed for the same source before applying i
                     shift: shift?.value, preview: preview?.disabled, apply: apply?.disabled,
                     caption: control("review.caption")?.textContent,
                     note: control("review.finding")?.textContent,
+                    stale: control("alignment.stale")?.textContent,
+                    advanced: control("advanced")?.getAttribute("aria-expanded"),
+                    kernel: control("kernel-size")?.value,
+                    inspector: [...document.querySelectorAll('[data-slint-id^="review."]')].map(node =>
+                        [node.dataset.slintId, node.textContent]),
                     requests: requests.filter(entry => entry.type === "alignment-preview").map(entry => entry.sample.transform),
                 }));
             });
@@ -2355,12 +2598,19 @@ test("an alignment shift must be previewed for the same source before applying i
             await activate("alignment.preview");
             const canvas = [192, 128];
             const frame = { size: canvas, status: "stationary", confidence: 0, transform: [[1, 0, 0], [0, 1, 0]], error: null };
-            const advisory = { ...frame, status: "aligned", transform: [[1, 0, 4], [0, 1, 0]] };
+            const advisory = { ...frame, status: "off" };
             reply({type: "frame-review", id: last("stack").id,
                 review: { canvas, crop: [0, 0, ...canvas], frames: [frame, advisory] }});
-            await ready("open shift controls", () => control("review.shift-x") && last("alignment-preview"));
+            await ready("request the first comparison", () => last("alignment-preview"));
+            const { bytes, previewWidth, previewHeight } = await samplePixels();
+            const pair = new Uint8Array(bytes.length * 2);
+            pair.set(bytes);
+            pair.set(bytes, bytes.length);
+            const show = id => reply({type: "alignment-preview", id, bytes: pair, previewWidth, previewHeight});
+            show(last("alignment-preview").id);
+            await ready("open shift controls", () => control("review.shift-x") && viewerHasImage());
             await activate("frame.1");
-            await ready("select the advisory frame", () => last("alignment-preview").sample.transform[0][2] === 4);
+            await ready("select the second frame", () => control("review.caption")?.textContent?.startsWith("focus-near.png"));
             const earlier = last("alignment-preview").id;
             const input = control("review.shift-x");
             input.value = "3.5";
@@ -2368,12 +2618,8 @@ test("an alignment shift must be previewed for the same source before applying i
             await activate("review.preview-shift");
             await ready("submit adjusted comparison", () => last("alignment-preview").id !== earlier);
             const request = last("alignment-preview");
-            const { bytes, previewWidth, previewHeight } = await samplePixels();
-            const pair = new Uint8Array(bytes.length * 2);
-            pair.set(bytes);
-            pair.set(bytes, bytes.length);
             const priorDisabled = control("review.apply-shift").disabled;
-            reply({type: "alignment-preview", id: request.id, bytes: pair, previewWidth, previewHeight});
+            show(request.id);
             await ready("enable the confirmed shift", () => control("review.apply-shift")?.disabled === false);
             const updateShift = value => {
                 const field = control("review.shift-x");
@@ -2386,10 +2632,26 @@ test("an alignment shift must be previewed for the same source before applying i
             await ready("allow the same previewed shift", () => control("review.apply-shift")?.disabled === false);
             await activate("review.apply-shift");
             await ready("return to the updated bracket", () => control("alignment.correction"));
-            return [request.sample.transform, priorDisabled, control("alignment.correction").value];
+            const configured = control("alignment.correction").value;
+            const previous = last("alignment-preview").id;
+            await activate("alignment.preview");
+            reply({type: "frame-review", id: last("stack").id,
+                review: { canvas, crop: [0, 0, ...canvas], frames: [frame, advisory] }});
+            await ready("request the configured framing", () => last("alignment-preview").id !== previous);
+            show(last("alignment-preview").id);
+            await ready("open the configured framing", () => control("review.summary"));
+            await activate("frame.1");
+            await ready("show the saved shift", () => last("alignment-preview").sample.transform[0][2] === -3.5);
+            const reopened = last("alignment-preview");
+            show(reopened.id);
+            await ready("show the saved source", () => viewerHasImage());
+            updateShift("5");
+            await activate("review.preview-shift");
+            await ready("replace the saved shift", () => last("alignment-preview").id !== reopened.id);
+            return [request.sample.transform, priorDisabled, configured, last("alignment-preview").sample.transform];
         })()
     `);
-    assert.deepEqual(outcome, [[[1, 0, -3.5], [0, 1, 0]], true, "2,3.5,0"]);
+    assert.deepEqual(outcome, [[[1, 0, -3.5], [0, 1, 0]], true, "2,3.5,0", [[1, 0, -5], [0, 1, 0]]]);
     assert.deepEqual(failures, []);
 });
 
@@ -2661,8 +2923,10 @@ test("source inspection coordinates can be entered and invoked from the keyboard
     assert.deepEqual(failures, []);
 });
 
-test("a stack recipe restores processing order and keeps frame identities", { timeout: 40_000 }, async (t) => {
-    const { page, evaluate, failures } = await openFixture(t);
+test("Open project restores an older settings file through the normal originals workflow", { timeout: 40_000 }, async (t) => {
+    const { page, evaluate, failures } = await openFixture(t, `
+        window.showDirectoryPicker = async () => window.linkedOriginals;
+    `);
     const files = await mkdtemp(join(tmpdir(), "pancake-recipe-"));
     t.after(() => rm(files, { recursive: true, force: true }));
     const recipe = join(files, "stack.json");
@@ -2674,24 +2938,27 @@ test("a stack recipe restores processing order and keeps frame identities", { ti
             kernel_size: 5, max_precision: false, auto_crop: false,
         },
     }));
-    await evaluate('loadFixtureFrames()');
-    await evaluate('until(() => frameNamed("focus-near.png"))');
-    const near = await evaluate('frameNamed("focus-near.png").dataset.slintId');
-    await page("Page.setInterceptFileChooserDialog", { enabled: true });
-    await evaluate('activateFile("recipe.open")');
-    const { root: { nodeId } } = await page("DOM.getDocument");
-    const input = await page("DOM.querySelector", { nodeId, selector: 'input[type="file"][accept*="application/json"]' });
-    await page("DOM.setFileInputFiles", { nodeId: input.nodeId, files: [recipe] });
-    await evaluate('until(() => control("recipe.status")?.textContent === "Stack recipe loaded.")');
-    assert.equal(await evaluate('frameNamed("focus-near.png").dataset.slintId'), near);
     await evaluate(`
         (async () => {
-            await activate("project.new");
-            await until(() => control("project.tab.2")?.getAttribute("aria-selected") === "true");
-            await activate("project.tab.1");
-            await until(() => control("project.tab.1")?.getAttribute("aria-selected") === "true");
+            const root = await navigator.storage.getDirectory();
+            window.linkedOriginals = await root.getDirectoryHandle("originals", { create: true });
+            for (const name of ["focus-far.png", "focus-near.png"]) {
+                const handle = await linkedOriginals.getFileHandle(name, { create: true });
+                const writer = await handle.createWritable();
+                await writer.write(await fetch("/fixtures/" + name).then(response => response.blob()));
+                await writer.close();
+            }
         })()
     `);
+    await page("Page.setInterceptFileChooserDialog", { enabled: true });
+    await evaluate('activate("file.menu")');
+    assert.equal(await evaluate('Boolean(control("recipe.open") || control("recipe.save"))'), false);
+    await evaluate('activate("retouch.open")');
+    const { root: { nodeId } } = await page("DOM.getDocument");
+    const input = await page("DOM.querySelector", { nodeId, selector: 'input[type="file"][accept*=".pancake"]' });
+    await page("DOM.setFileInputFiles", { nodeId: input.nodeId, files: [recipe] });
+    await evaluate('activate("project.relink_missing")');
+    await evaluate('until(() => control("stack.start")?.matches(":enabled"))');
     await evaluate("stack()");
     assert.deepEqual(await evaluate('last("stack").files.map(file => file.name)'), ["focus-near.png", "focus-far.png"]);
     assert.equal(await evaluate('last("stack").settings.alignment'), "auto");
@@ -2701,6 +2968,62 @@ test("a stack recipe restores processing order and keeps frame identities", { ti
     assert.equal(await evaluate('last("stack").settings.auto_crop'), false);
     assert.equal(await evaluate('"max_precision" in last("stack").settings'), false);
     assert.equal(await evaluate('last("stack").settings.kernel_size'), 5);
+    assert.deepEqual(failures, []);
+});
+
+test("a missing project render rebuilds its verified variant without creating a second result", { timeout: 40_000 }, async (t) => {
+    const { page, evaluate, failures } = await openFixture(t, `
+        window.showDirectoryPicker = async () => window.linkedOriginals;
+    `);
+    const directory = await mkdtemp(join(tmpdir(), "pancake-rebuild-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const projectFile = join(directory, "rebuild.pancake");
+    const inputs = ["focus-near.png", "focus-far.png"];
+    const recipe = {
+        frames: inputs.map(path => ({ path, included: true })),
+        settings: { alignment: "off", auto_crop: false },
+    };
+    const crop = [0, 0, 192, 128];
+    const provenance = {
+        sources: inputs.map((_, i) => Array(32).fill(i)),
+        pixels: Array(32).fill(7),
+    };
+    const review = {
+        canvas: [192, 128], crop, frames: inputs.map((_, i) => ({
+            size: [192, 128], status: i === 0 ? "reference" : "stationary", confidence: 1,
+            transform: [[1, 0, 0], [0, 1, 0]], error: null,
+        })),
+    };
+    await writeFile(projectFile, JSON.stringify({
+        format: "pancake-stack-project/1", name: "Rebuild", recipe,
+        variants: [{ name: "Recorded render", recipe, geometry: { crop, review, provenance } }],
+    }));
+    await evaluate(`
+        (async () => {
+            const root = await navigator.storage.getDirectory();
+            window.linkedOriginals = await root.getDirectoryHandle("originals", { create: true });
+            for (const name of ${JSON.stringify(inputs)}) {
+                const handle = await linkedOriginals.getFileHandle(name, { create: true });
+                const writer = await handle.createWritable();
+                await writer.write(await fetch("/fixtures/" + name).then(response => response.blob()));
+                await writer.close();
+            }
+        })()
+    `);
+    await page("Page.setInterceptFileChooserDialog", { enabled: true });
+    await evaluate('activateFile("retouch.open")');
+    const { root: { nodeId } } = await page("DOM.getDocument");
+    const input = await page("DOM.querySelector", { nodeId, selector: 'input[type="file"][accept*=".pancake"]' });
+    await page("DOM.setFileInputFiles", { nodeId: input.nodeId, files: [projectFile] });
+    await evaluate('activate("project.relink_missing")');
+    await evaluate('until(() => control("stack.start")?.matches(":enabled"))');
+    await evaluate('activate("result.saved-0.rebuild")');
+    await evaluate('until(() => last("stack"))');
+    assert.deepEqual(await evaluate('last("stack").replay.expected'), { crop, provenance });
+    assert.deepEqual(await evaluate('last("stack").files.map(file => file.name)'), inputs);
+    await evaluate('complete(last("stack").id)');
+    await evaluate('until(() => control("export.start")?.matches(":enabled"))');
+    assert.equal(await evaluate('control("results.count").textContent'), "1");
     assert.deepEqual(failures, []);
 });
 
@@ -2730,12 +3053,41 @@ test("a WebGPU capacity refusal saves the current project for desktop CPU", { ti
     `);
     const tree = await page("Accessibility.getFullAXTree");
     assert.ok(tree.nodes.some(node => node.role?.value === "button" &&
-        node.name?.value === "Save desktop project…"));
+        node.name?.value === "Save project…"));
     await pressKey(page, "Enter", "Enter", 13);
     const project = await evaluate('until(() => desktopProject).then(() => desktopProject)');
     assert.deepEqual(project.recipe.frames.map(frame => [frame.path, frame.included]),
         [["focus-far.png", true], ["focus-near.png", true]]);
     assert.equal(project.recipe.settings.device, "cpu");
+    assert.deepEqual(failures, []);
+});
+
+test("unavailable WebGPU explains the failure and hands the same bracket to desktop", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t, `
+        window.desktopProject = null;
+        window.showSaveFilePicker = async ({ suggestedName }) => ({
+            name: suggestedName,
+            async createWritable() {
+                return {
+                    async write(data) { window.desktopProject = JSON.parse(data); },
+                    async close() {}, async abort() {},
+                };
+            },
+        });
+    `);
+    await evaluate(`reply({ type: "unavailable", message: "No suitable graphics adapter found." })`);
+    await evaluate('until(() => control("stack.retry-device") && control("dialog.error"))');
+    assert.match(await evaluate('control("dialog.error").textContent'), /couldn’t start WebGPU/);
+    assert.equal(await evaluate('Boolean(control("stack.desktop_project"))'), false);
+    await evaluate('loadFixtureFrames()');
+    await evaluate('activate("stack.desktop_project")');
+    const project = await evaluate('until(() => desktopProject).then(() => desktopProject)');
+    assert.deepEqual(project.recipe.frames.map(frame => frame.path), ["focus-far.png", "focus-near.png"]);
+    assert.equal(project.recipe.settings.device, "cpu");
+    await evaluate('activate("stack.retry-device")');
+    await evaluate('until(() => last("retry-device"))');
+    await evaluate(`reply({ type: "ready", maxBufferBytes: 268435456 })`);
+    await evaluate('until(() => control("stack.start")?.matches(":enabled") && !control("stack.desktop_project"))');
     assert.deepEqual(failures, []);
 });
 
@@ -2906,6 +3258,42 @@ test("the export picker also protects a matching original brought in without a h
     assert.deepEqual(failures, []);
 });
 
+test("the export preview follows the frozen result and artifact from a source view", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, failures } = await openFixture(t);
+    const observed = await evaluate(`
+        (async () => {
+            await loadFixtureFrames();
+            const earlier = await stack();
+            await complete(earlier);
+            await complete(await stack());
+            await activate("frame.0");
+            await until(() => control("viewer.live-caption")?.textContent?.startsWith("Source"));
+            await activate("result.0.export");
+            await until(() => last("export-preview")?.artifact.kind === "image");
+            const photo = last("export-preview");
+            await activate("export.artifact");
+            await activate("export.artifact.depth");
+            const first = await samplePixels();
+            const display = id => reply({ type: "export-preview", id, bytes: first.bytes,
+                width: first.previewWidth, height: first.previewHeight });
+            display(photo.id);
+            await until(() => last("export-preview")?.artifact.kind === "depth");
+            const depth = last("export-preview");
+            const acceptedStale = Boolean(control("export.preview"));
+            display(depth.id);
+            await until(() => control("export.preview"));
+            return [photo.result === earlier, depth.result === earlier, acceptedStale,
+                control("export.preview").getAttribute("aria-label")];
+        })()
+    `);
+    assert.deepEqual(observed, [true, true, false, "Preview of Relative depth map"]);
+    await pressKey(page, "Escape", "Escape", 27);
+    await evaluate(`until(() => !control("export.preview") &&
+        control("viewer.live-caption")?.textContent?.startsWith("Source") &&
+        document.activeElement === control("result.0.export"))`);
+    assert.deepEqual(failures, []);
+});
+
 test("single-result export defaults to its active viewer tab", { timeout: 40_000 }, async (t) => {
     const { evaluate, failures } = await openFixture(t);
     const [photo, depth, wiggle, currentRow, otherRow, stacked] = await evaluate(`
@@ -2915,7 +3303,9 @@ test("single-result export defaults to its active viewer tab", { timeout: 40_000
             await complete(await stack());
             const draft = async (entry) => {
                 await activate(entry);
-                await until(() => control("export.name")?.value && control("export.artifact"));
+                await until(() => control("export.name")?.value && control("export.artifact"))
+                    .catch(() => { throw new Error(entry + ": " + JSON.stringify([control("export.result")?.textContent,
+                        control("export.name")?.value, control("export.artifact")?.getAttribute("aria-valuetext")])); });
                 const opened = [control("export.artifact").getAttribute("aria-valuetext"), control("export.name").value];
                 await activate("export.cancel");
                 await until(() => !control("export.sheet"));
@@ -3174,16 +3564,16 @@ test("Retouch opens to a comparison and keeps its project commands in File", { t
             const workspace = [
                 projectBeforeRetouch, Boolean(control("retouch.original")),
                 Boolean(control("retouch.tool.clone")), Boolean(control("retouch.view")),
-                Boolean(control("retouch.save")), Boolean(control("retouch.donor")),
+                Boolean(control("project.save")), Boolean(control("retouch.donor")),
                 Boolean(control("retouch.depth")), Boolean(control("retouch.split")),
                 Boolean(control("retouch.rebuild")), Boolean(control("retouch.frame_range")),
                 Boolean(control("frames.count")),
             ];
             await activate("file.menu");
-            await until(() => control("retouch.save"));
-            return [...workspace, !control("retouch.save").disabled, !control("retouch.portable").disabled];
+            await until(() => control("project.save"));
+            return [...workspace, !control("project.save").disabled, Boolean(control("retouch.portable"))];
         })()
-    `), [false, true, true, true, false, false, false, false, true, true, false, true, true]);
+    `), [false, true, true, true, false, false, false, false, true, true, false, true, false]);
     assert.deepEqual(failures, []);
 });
 
@@ -3332,7 +3722,7 @@ test("File opens a verified workfile and relinks the chosen original", { timeout
     const { evaluate, failures } = await openFixture(t, `
         const clickInput = HTMLInputElement.prototype.click;
         HTMLInputElement.prototype.click = function () {
-            const name = this.accept === ".pancake" ? "repair.pancake"
+            const name = this.accept.split(",").includes(".pancake") ? "repair.pancake"
                 : this.accept.startsWith("image/") ? "original-b.png" : null;
             if (name === null) return clickInput.call(this);
             Object.defineProperty(this, "files", { value: [new File([new Uint8Array([1])], name)] });
@@ -3350,8 +3740,8 @@ test("File opens a verified workfile and relinks the chosen original", { timeout
             reply({ ...fixture, opening: true });
             await until(() => control("retouch.toolbar") && control("retouch.original"));
             await activate("file.menu");
-            await until(() => control("retouch.save"));
-            const canSave = !control("retouch.save").disabled;
+            await until(() => control("project.save"));
+            const canSave = !control("project.save").disabled;
             await activate("retouch.relink");
             await activate("retouch.capture.1");
             await until(() => last("retouch-project")?.operation === "relink");
@@ -3465,7 +3855,10 @@ test("acknowledging an ordinary project download leaves newer edits protected", 
             const standalone = 0xffffffff;
             reply({ ...await retouchState(standalone, 4, [4, 1], true),
                 opening: true, projectName: "Specimen study.pancake" });
-            await activateFile("retouch.save");
+            await until(() => control("retouch.status")?.textContent === "Retouch revision");
+            await activate("mode.retouch");
+            await until(() => !control("retouch.status"));
+            await activateFile("project.save");
             await until(() => control("export.result")?.textContent === "Specimen study.pancake · Retouch revision 4");
             await activate("export.confirm");
             await until(() => last("retouch-export")?.artifact.kind === "project");
@@ -3961,8 +4354,14 @@ test("the Retouch worker paints, undoes, saves and reopens the same revision", {
                 };
                 const files = [await frame("near.png", "#000000"), await frame("far.png", "#ffffff")];
                 const bounds = { document: 7, result: 7, viewport: [32, 32] };
-                await request({ type: "stack", id: 7, settings: { method: "parfait" }, files }, "result");
-                const started = await request({ type: "retouch-start", ...bounds }, "retouch-state");
+                const settings = { method: "parfait" };
+                const stack = await request({ type: "stack", id: 7, settings, files }, "result");
+                const recipe = { settings, frames: files.map(file => ({ path: file.name, included: true })) };
+                const geometry = { crop: [stack.geometry.x || 0, stack.geometry.y || 0, stack.geometry.width, stack.geometry.height],
+                    review: stack.review, provenance: stack.provenance, depth_bytes: stack.geometry.depthBytes };
+                const project = { format: "pancake-stack-project/1", name: "Repairs", recipe,
+                    variants: [{ name: "Parfait", recipe, geometry }] };
+                const started = await request({ type: "retouch-start", project, ...bounds }, "retouch-state");
                 const edit = (action, text, numbers = [16, 16, 1]) =>
                     ({ type: "retouch-input", ...bounds, input: { action, text, numbers } });
                 const draft = await request(edit("down", ""), "retouch-state");
@@ -3976,11 +4375,20 @@ test("the Retouch worker paints, undoes, saves and reopens the same revision", {
                 const redone = await request(edit("history", "redo"), "retouch-state");
                 const deliver = (artifact, name, savePoint, id, target = bounds) =>
                     request({ type: "retouch-export", ...target, artifact, name, savePoint, id }, "retouch-file");
-                const file = await deliver({ kind: "project", portable: false }, "repairs.pancake", redone.savePoint, 9);
-                const reopened = await request({
+                const file = await deliver({ kind: "project" }, "repairs.pancake", redone.savePoint, 9);
+                const header = new DataView(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength);
+                const manifestEnd = 44 + header.getUint32(8, true);
+                if (file.bytes[6] !== 3 || file.bytes.length !== manifestEnd) {
+                    throw new Error("A project containing only a source-brush mask has an unexpected image payload. " +
+                        [file.bytes[6], file.bytes.length, manifestEnd].join(" / "));
+                }
+                const open = {
                     type: "retouch-project", document: 8, operation: "open", viewport: [32, 32],
                     file: new File([file.bytes], "repairs.pancake"),
-                }, "retouch-state");
+                };
+                const missing = await request(open, "retouch-needs-originals");
+                if (!missing.message.includes("original")) throw new Error("Open did not ask for its originals.");
+                const reopened = await request({ ...open, originals: files }, "retouch-state");
                 const relink = {
                     type: "retouch-project", document: 8, operation: "relink",
                     frame: 1 - frameIndex, viewport: [32, 32],
@@ -3988,14 +4396,6 @@ test("the Retouch worker paints, undoes, saves and reopens the same revision", {
                 const refused = await request({ ...relink, file: files[frameIndex] }, "retouch-error");
                 const moved = new File([files[1 - frameIndex]], "relocated.png");
                 const linked = await request({ ...relink, file: moved }, "retouch-state");
-                const portable = await deliver(
-                    { kind: "project", portable: true }, "portable.pancake", linked.savePoint, 11,
-                    { document: 8, viewport: [32, 32] },
-                );
-                const embedded = await request({
-                    type: "retouch-project", document: 9, operation: "open", viewport: [32, 32],
-                    file: new File([portable.bytes], "portable.pancake"),
-                }, "retouch-state");
                 const comparison = await request({
                     type: "retouch-view", ...bounds, detail: [8, 8, 16, 16],
                 }, event => event.type === "retouch-comparison" && event.document === bounds.document && event.detailed);
@@ -4019,7 +4419,7 @@ test("the Retouch worker paints, undoes, saves and reopens the same revision", {
                     comparison.previewWidth, comparison.previewHeight, comparison.bytes[0] === started.bytes[0],
                     new TextDecoder().decode(bundle.bytes.slice(257, 262)), reopened.state.captures.length,
                     refused.message.includes("differs"), linked.state.donors.length,
-                    embedded.state.donors.length, embedded.dirty, reopened.projectName,
+                    reopened.projectName,
                     Array.from(mask.bytes.slice(0, 8)), Array.from(image.bytes.slice(0, 4)),
                     Array.from(layers.bytes.slice(0, 4))];
             } finally {
@@ -4027,7 +4427,7 @@ test("the Retouch worker paints, undoes, saves and reopens the same revision", {
             }
         })()
     `);
-    assert.deepEqual(result, [1, true, true, true, false, 16, 16, true, "ustar", 2, true, 3, 3, false, "repairs.pancake",
+    assert.deepEqual(result, [1, true, true, true, false, 16, 16, true, "ustar", 2, true, 3, "repairs.pancake",
         [137, 80, 78, 71, 13, 10, 26, 10], [73, 73, 42, 0], [73, 73, 42, 0]]);
 });
 

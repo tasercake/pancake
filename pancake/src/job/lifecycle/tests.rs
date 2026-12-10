@@ -307,6 +307,7 @@ fn last_boundary_observes_cancellation() -> Result<(), String> {
 #[test]
 fn workspace_keeps_one_label_across_frame_stages() -> Result<(), String> {
     let control = JobControl::new(Generation::from_counter(1), 3)?;
+    control.plan_work(3)?;
     let position = Some(Activity {
         frame: Some(1),
         slab: None,
@@ -328,4 +329,35 @@ fn workspace_keeps_one_label_across_frame_stages() -> Result<(), String> {
         return Err("Pausing work still advertised an active thumbnail.".to_owned());
     }
     Ok(())
+}
+
+/// A job that stops after preparation never advertises a finished result.
+/// # Errors
+/// Returns a lifecycle failure or meter outside the admitted work.
+#[test]
+fn cancellation_preserves_acknowledged_progress() -> Result<(), String> {
+    let control = JobControl::new(Generation::from_counter(1), 2)?;
+    control.record_identified_sources(1, 2)?;
+    require(
+        control.snapshot()?.progress_bps == 250,
+        "source preparation did not advance",
+    )?;
+    control.record_canvas()?;
+    control.plan_work(3)?;
+    control.complete_work()?;
+    let progress = control.snapshot()?.progress_bps;
+    require(
+        progress > 1_000 && control.snapshot()?.completed == 0,
+        "a repeated source or merge was counted as a new source",
+    )?;
+    require(control.cancel()?, "accepted work denied cancellation")?;
+    require(
+        control.checkpoint(Stage::Decode) == Err(Stop::Cancelled),
+        "cancelled work entered a decode",
+    )?;
+    control.settle_cancelled()?;
+    require(
+        control.snapshot()?.progress_bps == progress && progress < 10_000,
+        "cancelled work reported new or completed progress",
+    )
 }

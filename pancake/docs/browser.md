@@ -19,9 +19,11 @@ Use **File → Close project tab** or the close button on a project tab.
 Chromium reserves Ctrl+W and Ctrl+Shift+W (Cmd on macOS) for its own tabs
 and windows.
 
-1. Click **Open files…** or **Open folder…**, or drop images or
-   folders into the viewer. A folder drop imports supported images from its
-   subfolders too. The empty viewer shows a gallery of sample focus stacks
+1. Click **Open files…** or **Open folder…**, or drop images or one folder
+   into the viewer. Folder imports skip subfolders and exports recognized by
+   this browser profile. Use **Import bracket folders…** to load subfolders
+   as separate stacks. Pick or drop an image directly to include it even if
+   you exported it earlier. The empty viewer shows a gallery of sample focus stacks
    with a photo, frame count, and resolution for each. Select a card to
    download the frames and open the stack in capture order. To open another
    sample while working on a project, choose **File → Open samples…**.
@@ -30,22 +32,28 @@ and windows.
    **Crop to alignment margins** are checked by default. Clear the crop
    checkbox to keep the full canvas. For a focus bracket you can also
    [configure slabbing](desktop.md#adjust-a-stack) in **Advanced settings**.
-   Click **Start stack**. Pancake checks included files and reports alignment
-   findings as it renders. For a comparison before stacking, open **Advanced
-   settings** and choose **Preview alignment…** under **Alignment details**.
-   [Preview alignment](desktop.md#browse-sources-and-adjust-the-workspace)
+   Choose **Preview framing…** beside the crop setting to check the output
+   boundaries before stacking. **Start stack** checks included files and
+   advances the progress meter as it produces the image.
+   [Preview framing](desktop.md#browse-sources-and-adjust-the-workspace)
 3. Use **Fit**, **1:1**, or the zoom buttons to inspect the result.
    Click a thumbnail to inspect a source, or a retained result under **Results**
-   to return to that stack. Select the clock icon beside any past stack and
-   confirm **Restore settings** to load its recipe, including when its image is
-   unavailable locally. Use **Ctrl+Z** or **Cmd+Z** in Stack to undo the restore.
+   to return to that stack. Choose **Rebuild result** when a saved render is
+   missing from local storage. The clock icon restores a past stack's settings,
+   frame order, and exclusions. Use **Ctrl+Z** or **Cmd+Z** in Stack to undo the restore.
    Use **×** inside a result's tab to delete it after confirming. Read alignment
    and coverage findings below the viewer.
    [Desktop and browser alignment controls](desktop.md#adjust-a-stack)
-4. Open **Export** for the named result. Review the artifact, filename, and
+4. Open **Export** for the named result. Review the artifact preview, filename, and
    effective precision, then export. If your browser offers a save picker,
    choose the destination there. Otherwise Pancake requests a download with
    the proposed filename.
+
+In **Batch**, choose **Export finished stacks…** to send completed jobs with
+the same format and precision. When the browser can grant access to a writable
+folder, choose it once for the whole batch. Pancake numbers new copies when a
+name is taken. Browsers without folder access deliver each file through the
+save picker or Downloads, keeping the batch recipe between files.
 
 With a **Parfait** result selected, **Inspect source** opens
 the same hover-driven source viewer as the desktop app. [Inspect a stack](desktop.md#inspect-result-depth-and-motion).
@@ -62,10 +70,17 @@ when the worker is idle.
 
 Shift-click to select a range. Ctrl-click (Command-click on macOS) adds or
 removes one frame. To deselect a block, toggle off one end and Shift-click
-the other. Open **Source files** to remove the selected frames.
+the other. Open **Source files** to include, exclude, remove, or reorder
+selected frames. The filmstrip marks exclusions and counts the included
+frames. On a narrow screen, select **Done** to return from the file list.
 
 Use **Settings** to change the theme or accent. **File → Recent folders** can
 reopen a folder when the browser supports persistent directory handles and grants access.
+
+Use **File → Save project…** to keep your settings and edits with references
+to your photos. The browser remembers its own imported files and finished
+images locally. On another browser or device, reopen the project and use
+**Relink originals…** to grant access to the original photos.
 
 The browser build opens JPEG, PNG, TIFF, BMP, OpenEXR, NumPy arrays, and
 supported DNG and Canon CR3 files. It uses the same [export formats and result
@@ -81,9 +96,10 @@ on the adapter's buffer limits, the chosen method, and working memory. The works
 can retain up to 512 MiB of full-resolution results. Export results you want to
 keep before choosing **New**.
 
-Pancake checks supported image headers against the browser's limits before
-it starts blending. If a bracket is too large, choose **Save desktop
-project…** in the Stack inspector. The project keeps the source order,
-exclusions, and processing settings, with CPU selected for desktop rendering.
-Keep the project with the original photos or relink them in Pancake Stacker.
+Pancake checks image headers against the browser's limits before blending. If
+WebGPU fails to start or the bracket is too large, open your photos and choose
+**Save project…** in the Stack inspector. This handoff keeps the source order,
+exclusions, and settings and selects CPU processing. Keep the project with the
+original photos or relink them in Pancake Stacker. Use **Download desktop app**
+if you need to install it.
 [Work at capture resolution](desktop.md#work-at-capture-resolution)

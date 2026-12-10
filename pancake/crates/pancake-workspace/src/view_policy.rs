@@ -5,6 +5,8 @@ use std::error::Error;
 use slint::{ComponentHandle as _, LogicalPosition, platform::WindowEvent};
 use slint_interpreter::{ComponentInstance, Struct, Value};
 
+use crate::{contract, presentation};
+
 /// Install the functions used in declarative workspace bindings.
 /// # Errors
 /// Reports a callback missing from the bundled view.
@@ -14,6 +16,9 @@ pub(super) fn connect(window: &ComponentInstance) -> Result<(), Box<dyn Error>> 
     window.set_global_callback("WorkspacePolicy", "fit", fit)?;
     window.set_global_callback("WorkspacePolicy", "source-step", step)?;
     window.set_global_callback("WorkspacePolicy", "follow-start", follow)?;
+    window.set_global_callback("WorkspacePolicy", "integer-error", integer_error)?;
+    window.set_global_callback("WorkspacePolicy", "slab-overlap-error", slab_overlap_error)?;
+    window.set_global_callback("WorkspacePolicy", "correction-error", correction_error)?;
     let owner = window.as_weak();
     window.set_callback("refresh-viewer-pointer", move |args| {
         if let [x, y] = args
@@ -30,6 +35,47 @@ pub(super) fn connect(window: &ComponentInstance) -> Result<(), Box<dyn Error>> 
         Value::Void
     })?;
     Ok(())
+}
+
+/// Report the engine's integer bounds beside an active field in either host.
+fn integer_error(args: &[Value]) -> Value {
+    let [Value::String(id), Value::String(source)] = args else {
+        return Value::default();
+    };
+    let result = contract::load()
+        .map_err(ToString::to_string)
+        .and_then(|contract| contract.number(id, source));
+    slint::SharedString::from(result.err().unwrap_or_default()).into()
+}
+
+/// Validate overlap against the parsed active slab size when both fields are numeric.
+fn slab_overlap_error(args: &[Value]) -> Value {
+    let [Value::String(size), Value::String(overlap)] = args else {
+        return Value::default();
+    };
+    let result = contract::load()
+        .map_err(ToString::to_string)
+        .and_then(|contract| {
+            let overlap = contract.number("slab_overlap", overlap)?;
+            if let Ok(size) = contract.number("slab_size", size) {
+                presentation::validate_slab_overlap(size, overlap)?;
+            }
+            Ok(())
+        });
+    slint::SharedString::from(result.err().unwrap_or_default()).into()
+}
+
+/// Validate the optional manual shift while editing its source and coordinates.
+fn correction_error(args: &[Value]) -> Value {
+    let [Value::String(input)] = args else {
+        return Value::default();
+    };
+    slint::SharedString::from(
+        presentation::parse_correction(input)
+            .err()
+            .unwrap_or_default(),
+    )
+    .into()
 }
 
 /// Publish the common command booleans as Slint's `WorkspaceActions` value.

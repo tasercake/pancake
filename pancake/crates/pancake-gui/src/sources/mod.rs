@@ -6,9 +6,14 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use pancake::config::order_source_paths;
+use pancake_ui::move_sources;
+use pancake_workspace::presentation::FolderSkips;
 
+mod exports;
 #[cfg(test)]
 mod tests;
+
+pub use exports::{ExportedFiles, remember_export};
 
 /// Canonical source paths in processing order.
 #[derive(Debug, Default)]
@@ -152,98 +157,105 @@ impl Sources {
             .collect()
     }
 
-    /// Apply the recorded bracket while retaining the other imported files.
+    /// Toggle an original's inclusion in the next stack.
     /// # Errors
-    /// Returns an ungranted or ambiguous original.
-    pub fn apply_recipe(
-        &mut self,
-        recipe: &pancake::config::recipe::StackRecipe,
-    ) -> Result<(), String> {
-        let order = recipe.input_order(self.files.iter().map(PathBuf::as_path))?;
-        let mut files = Vec::with_capacity(self.files.len());
-        let mut excluded = BTreeSet::new();
-        for (index, included) in
-            pancake_workspace::presentation::ordered_membership(self.files.len(), order)
-        {
-            let path = self
-                .files
-                .get(index)
-                .ok_or("The original list changed.")?
-                .clone();
-            if !included {
-                let _new = excluded.insert(path.clone());
-            }
-            files.push(path);
+    /// Returns a stale source.
+    pub fn toggle(&mut self, index: usize) -> Result<(), String> {
+        let path = self
+            .files
+            .get(index)
+            .ok_or("The source selection changed.")?;
+        if !self.excluded.remove(path) {
+            let _new = self.excluded.insert(path.clone());
         }
-        self.files = files;
-        self.excluded = excluded;
-        self.manual_order = true;
         Ok(())
     }
 
-    /// Toggle a source or change its processing ordinal in place.
+    /// Include or exclude all selected originals without changing their order.
+    /// # Errors
+    /// Returns a stale source before changing any inclusion flags.
+    pub fn set_included(&mut self, indices: &BTreeSet<usize>, include: bool) -> Result<(), String> {
+        if indices
+            .last()
+            .is_some_and(|&index| index >= self.files.len())
+        {
+            return Err("The source selection changed.".into());
+        }
+        for path in indices.iter().filter_map(|&index| self.files.get(index)) {
+            if include {
+                let _removed = self.excluded.remove(path);
+            } else {
+                let _inserted = self.excluded.insert(path.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// Change the processing order while preserving the viewed source and selection.
     /// # Errors
     /// Returns an invalid command or stale source.
-    pub fn edit(&mut self, action: &str, index: usize) -> Result<usize, String> {
-        if action == "toggle" {
-            let path = self
-                .files
-                .get(index)
-                .ok_or("The source selection changed.")?;
-            if !self.excluded.remove(path) {
-                let _new = self.excluded.insert(path.clone());
-            }
-            return Ok(index);
-        }
-        let adjusted =
-            pancake_workspace::presentation::move_source(&mut self.files, action, index)?;
+    pub fn reorder(
+        &mut self,
+        action: &str,
+        index: usize,
+        selected: &BTreeSet<usize>,
+    ) -> Result<(usize, BTreeSet<usize>), String> {
+        let adjusted = move_sources(&mut self.files, action, index, selected)?;
         self.manual_order = true;
         Ok(adjusted)
     }
 }
 
-/// List regular supported files in a user's selected folder.
+/// Files selected by one folder import with its skipped-entry summary.
+#[derive(Debug)]
+pub(super) struct FolderImport {
+    /// Regular supported files in capture order, excluding known exports.
+    pub(super) files: Vec<PathBuf>,
+    /// Counts for the workspace's import feedback.
+    pub(super) skipped: FolderSkips,
+}
+
+/// List originals directly inside the chosen folder.
 ///
-/// Nested folders are accepted up to the traversal limit. Skip hidden entries
-/// and symlink traversal. Use the same capture order as the stacking job.
+/// Leave neighboring brackets to the explicit bracket-folder import.
 ///
 /// # Errors
 ///
 /// Returns an inaccessible folder or entry, or an exceeded traversal limit.
-pub fn folder_files(folder: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut pending = vec![folder.to_path_buf()];
-    let mut files = BTreeSet::new();
+pub(super) fn folder_files(folder: &Path, profile: &Path) -> Result<FolderImport, String> {
+    let folder = folder
+        .canonicalize()
+        .map_err(|error| describe(folder, &error))?;
+    let mut files = Vec::new();
+    let mut skipped = FolderSkips::default();
+    let known_exports = ExportedFiles::read(profile);
     let contract = crate::contract::load().map_err(ToString::to_string)?;
     let mut budget = std::iter::repeat_n((), contract.import_limit);
-    while let Some(path) = pending.pop() {
-        for child in fs::read_dir(&path).map_err(|error| describe(&path, &error))? {
-            budget
-                .next()
-                .ok_or("Too many entries in the selected folder.")?;
-            let child = child.map_err(|error| describe(&path, &error))?;
-            if child.file_name().as_encoded_bytes().starts_with(b".") {
-                continue;
-            }
-            let kind = child
-                .file_type()
-                .map_err(|error| describe(&child.path(), &error))?;
-            let path = child.path();
-            if kind.is_dir() {
-                pending.push(path);
-            } else if !kind.is_symlink()
-                && supported(&path, &contract.source_extensions)
-                && child
-                    .metadata()
-                    .map_err(|error| describe(&path, &error))?
-                    .is_file()
-            {
-                let _inserted = files.insert(path);
+    for child in fs::read_dir(&folder).map_err(|error| describe(&folder, &error))? {
+        budget
+            .next()
+            .ok_or("Too many entries in the selected folder.")?;
+        let child = child.map_err(|error| describe(&folder, &error))?;
+        if child.file_name().as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
+        let path = child.path();
+        let kind = child.file_type().map_err(|error| describe(&path, &error))?;
+        if kind.is_dir() {
+            skipped.subfolders = skipped.subfolders.saturating_add(1);
+        } else if !kind.is_symlink() && supported(&path, &contract.source_extensions) {
+            let metadata = child.metadata().map_err(|error| describe(&path, &error))?;
+            if metadata.is_file() {
+                if known_exports.contains(&path, &metadata) {
+                    skipped.exports = skipped.exports.saturating_add(1);
+                } else {
+                    files.push(path);
+                }
             }
         }
     }
-    let mut files = files.into_iter().collect::<Vec<_>>();
     order_source_paths(&mut files);
-    Ok(files)
+    Ok(FolderImport { files, skipped })
 }
 
 /// Recognize app-supported source suffixes in a directory import.

@@ -6,9 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
 
-use pancake::config::{
-    AlignmentCorrection, BitDepth, DevicePreference, JobSettings, recipe::StackRecipe,
-};
+use pancake::config::{AlignmentCorrection, BitDepth, DevicePreference, JobSettings};
 use pancake::image_io::{RgbImage, decode};
 use pancake::registration::{Bounds, Resampling};
 use pancake::retouch::Document;
@@ -110,23 +108,24 @@ fn registered_proofs_match_full_renders_for_bilinear_and_cubic_recipes()
             auto_crop: false,
             ..JobSettings::default()
         };
-        let recipe = folder.path().join(format!("{name}.json"));
-        let document = StackRecipe::new(names.map(str::to_owned).to_vec(), settings, Vec::new())?;
-        let _written = document.write_file(&recipe, &originals)?;
+        let project = folder.path().join(format!("{name}.pancake"));
+        let recipe = pancake::project::Recipe::new(names.map(PathBuf::from), settings);
+        let document = pancake::project::Project::new(name, recipe);
+        fs::write(&project, document.encode()?)?;
         let full = folder.path().join(format!("{name}.tif"));
         let proof = folder.path().join(format!("{name}-proof.tif"));
         success(
             &cli()
-                .arg("--recipe")
-                .arg(&recipe)
+                .args(["project", "run"])
+                .arg(&project)
                 .arg("--output")
                 .arg(&full)
                 .output()?,
         )?;
         success(
             &cli()
-                .args(["proof", "render", "--recipe"])
-                .arg(&recipe)
+                .args(["proof", "render", "--project"])
+                .arg(&project)
                 .args(["--region", "85,32,70,52", "--output"])
                 .arg(&proof)
                 .output()?,

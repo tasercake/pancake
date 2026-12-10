@@ -12,6 +12,7 @@ use pancake::job::{
     Generation, JobControl, JobSnapshot, LivePreview, StackResult, run_browser_replay,
 };
 use pancake::preview::{AlignmentSample, Quality, Raster, viewport_size};
+use pancake::project::RenderReplay;
 use pancake::registration::Bounds;
 use pancake::result_export::{self, Artifact};
 use pancake::result_view::{DepthMap, Scene, Wiggle, scene_colors};
@@ -182,6 +183,7 @@ impl BrowserStacker {
         on_progress: Function,
         on_preview: Option<Function>,
         observe_state: Option<bool>,
+        replay_json: Option<String>,
     ) -> Result<StackTask, JsValue> {
         let files = files
             .iter()
@@ -192,6 +194,10 @@ impl BrowserStacker {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let mut settings: JobSettings = serde_json::from_str(settings_json).map_err(js_error)?;
+        let replay = replay_json
+            .map(|encoded| serde_json::from_str::<RenderReplay>(&encoded))
+            .transpose()
+            .map_err(js_error)?;
         settings.device = DevicePreference::Gpu;
         settings.gpu_id = None;
         settings.validate().map_err(js_error)?;
@@ -217,11 +223,19 @@ impl BrowserStacker {
         let runtime = self.runtime.clone();
         let done = future_to_promise(async move {
             let mut fingerprints = vec![None; files.len()];
+            let replay = replay.as_ref();
             let load = async |index: usize| {
                 let file = files
                     .get(index)
                     .ok_or("source frame index is out of range")?;
-                read_stack_file(file, index, settings.check_frames, &mut fingerprints).await
+                read_stack_file(
+                    file,
+                    index,
+                    settings.check_frames,
+                    &mut fingerprints,
+                    replay,
+                )
+                .await
             };
             let mut publish_preview = |preview| {
                 if let Some(notify) = &on_preview {
@@ -229,7 +243,7 @@ impl BrowserStacker {
                 }
             };
             let mut result = run_browser_replay(
-                (&settings, None),
+                (&settings, replay.map(|replay| &replay.review)),
                 files.len(),
                 &runtime,
                 &job_control,
@@ -250,7 +264,9 @@ impl BrowserStacker {
                     .into_iter()
                     .collect::<Option<_>>()
                     .ok_or_else(|| js_error("The render is missing a capture identity."))?;
-                result.record_provenance(sources, None).map_err(js_error)?;
+                result
+                    .record_provenance(sources, replay)
+                    .map_err(js_error)?;
             }
             let source_labels = if result.source_inspection_bytes() == 0 {
                 Vec::new()
@@ -568,6 +584,22 @@ impl BrowserImage {
             .map_err(js_error)
     }
 
+    /// Sample the exact artifact bound to the export sheet.
+    /// # Errors
+    /// Returns invalid encoding options, missing diagnostics, or a display allocation error.
+    pub fn export_preview(&self, recipe: &str) -> Result<BrowserPreview, JsValue> {
+        let request: ExportRequest = serde_json::from_str(recipe).map_err(js_error)?;
+        let artifact = request.resolve().map_err(js_error)?;
+        let raster = result_export::preview(&self.result, artifact).map_err(js_error)?;
+        let [width, height] = raster.size;
+        Ok(BrowserPreview {
+            width,
+            height,
+            sample_size: [width, height],
+            bytes: raster.pixels.into_flattened(),
+        })
+    }
+
     /// Encode the selected artifact and verify the picker name against its encoder.
     ///
     /// # Errors
@@ -840,6 +872,7 @@ async fn read_stack_file(
     index: usize,
     check_frames: bool,
     fingerprints: &mut [Option<[u8; 32]>],
+    replay: Option<&RenderReplay>,
 ) -> Result<RgbImage, String> {
     let name = file.name();
     let bytes = read_encoded_file(file)
@@ -847,6 +880,9 @@ async fn read_stack_file(
         .map_err(|detail| pancake::job::input_failure(&name, &detail))?;
     if !check_frames {
         let identity = pancake::retouch::fingerprint(&bytes);
+        if let Some(replay) = replay {
+            replay.verify_source(index, identity, &name)?;
+        }
         let previous = fingerprints
             .get_mut(index)
             .ok_or("Missing source identity.")?;

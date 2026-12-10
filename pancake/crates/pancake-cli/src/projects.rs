@@ -273,10 +273,16 @@ impl Operation {
                 )?;
                 let result = render(recipe, variant, cpu, alignment_correction)?;
                 print_warnings(diagnostics, result.warnings())?;
+                let format = pancake::image_io::ExportFormat::from_path(&output)?;
+                let settings = result.settings();
                 let artifact = pancake::result_export::Artifact::Image {
-                    format: pancake::image_io::ExportFormat::from_path(&output)?,
-                    depth: result.settings().bit_depth,
-                    quality: result.settings().quality,
+                    format,
+                    depth: if format.has_integer_precision() {
+                        settings.bit_depth
+                    } else {
+                        pancake::config::BitDepth::Eight
+                    },
+                    quality: settings.quality,
                 };
                 let encoded =
                     pancake::result_export::prepare(&result, artifact, &output, |_, _| true)?;
@@ -576,7 +582,7 @@ fn read(path: &Path) -> Result<Project, String> {
         file.rewind().map_err(message)?;
         return pancake::retouch::Document::read_stack_project(file)?
             .map(|project| (*project).clone())
-            .ok_or_else(|| "This older Retouch workfile has no saved stack recipe.".into());
+            .ok_or_else(|| "This older project has no saved bracket or render settings.".into());
     }
     Project::decode(&read_document(path)?)
 }
@@ -584,7 +590,7 @@ fn read(path: &Path) -> Result<Project, String> {
 /// Resolve relative paths without changing the saved stack recipe on disk.
 /// # Errors
 /// Returns an unreadable workfile or an invalid containing directory.
-fn read_resolved(path: &Path) -> Result<Project, String> {
+pub(super) fn read_resolved(path: &Path) -> Result<Project, String> {
     let mut project = read(path)?;
     let canonical = path.canonicalize().map_err(message)?;
     let folder = canonical

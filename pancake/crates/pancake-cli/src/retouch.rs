@@ -21,6 +21,9 @@ pub struct RetouchArgs {
     /// Write the result and artifact outcomes as JSON.
     #[arg(long, global = true)]
     json: bool,
+    /// Locate moved original photos in this folder.
+    #[arg(long, global = true, value_name = "FOLDER")]
+    originals: Option<PathBuf>,
     /// Select project validation or publication.
     #[command(subcommand)]
     command: Command,
@@ -91,7 +94,12 @@ struct DiagnosticPaths {
 /// Parse and execute headless Retouch using the usual output streams.
 pub fn run(arguments: RetouchArgs) -> ExitCode {
     let mut receipts = Vec::new();
-    let outcome = execute(arguments.command, &mut io::stderr().lock(), &mut receipts);
+    let outcome = execute(
+        arguments.command,
+        arguments.originals.as_deref(),
+        &mut io::stderr().lock(),
+        &mut receipts,
+    );
     let mut output = io::stdout().lock();
     match outcome {
         Ok(summary) if arguments.json => {
@@ -136,24 +144,24 @@ pub fn run(arguments: RetouchArgs) -> ExitCode {
 /// Returns malformed project, revision, encoding, or output errors.
 fn execute(
     command: Command,
+    originals: Option<&Path>,
     diagnostics: &mut impl Write,
     receipts: &mut Vec<Value>,
 ) -> Result<Value, String> {
     match command {
         Command::New(request) => request.run(receipts),
-        Command::Inspect(request) => request.run(receipts),
-        Command::Edit(request) => request.run(receipts),
-        Command::Validate { project } => Ok(edit::summary(&open_project(&project)?)),
-        Command::Render(request) => request.deliver(diagnostics, receipts),
+        Command::Inspect(request) => request.run(originals, receipts),
+        Command::Edit(request) => request.run(originals, receipts),
+        Command::Validate { project } => Ok(edit::summary(&open_project(&project, originals)?)),
+        Command::Render(request) => request.deliver(originals, diagnostics, receipts),
     }
 }
 
 /// Read a complete workfile with the shared Retouch decoder.
 /// # Errors
 /// Returns a file access or project validation error.
-fn open_project(project: &Path) -> Result<Document, String> {
-    let input = std::fs::File::open(project).map_err(|error| error.to_string())?;
-    Document::read_project(input)
+fn open_project(project: &Path, originals: Option<&Path>) -> Result<Document, String> {
+    Document::open_path_with_sources(project, originals, None)
 }
 
 /// Keep the same immutable stack and registered capture catalog as the editor.
@@ -226,10 +234,17 @@ impl Render {
     /// Returns an invalid project, recipe, destination, or publication error.
     fn deliver(
         self,
+        originals: Option<&Path>,
         diagnostics: &mut impl Write,
         receipts: &mut Vec<Value>,
     ) -> Result<Value, String> {
-        let sources = std::slice::from_ref(&self.project);
+        let editor = Editor::new(revision(
+            open_project(&self.project, originals)?,
+            self.revision.as_deref(),
+        )?);
+        let sources: Vec<_> = std::iter::once(self.project.clone())
+            .chain(editor.document().source_paths().map(Path::to_path_buf))
+            .collect();
         let image = self
             .output
             .map(|path| {
@@ -251,14 +266,11 @@ impl Render {
             .transpose()?;
         let files = delivery::preflight(
             None,
-            sources,
+            &sources,
             image.into_iter().chain([
                 (self.diagnostics.layered_tiff, Artifact::LayeredTiff),
                 (self.diagnostics.patch_bundle, Artifact::PatchBundle),
-                (
-                    self.diagnostics.project_copy,
-                    Artifact::Project { portable: false },
-                ),
+                (self.diagnostics.project_copy, Artifact::Project),
             ]),
             |artifact| match artifact {
                 Artifact::Image { .. } => (self.replace_output, "--replace-output"),
@@ -266,10 +278,6 @@ impl Render {
             },
             Artifact::validate_path,
         )?;
-        let editor = Editor::new(revision(
-            open_project(&self.project)?,
-            self.revision.as_deref(),
-        )?);
         let first = receipts.len();
         receipts.extend(
             files
@@ -280,7 +288,7 @@ impl Render {
         for (file, receipt) in files.into_iter().zip(receipts.iter_mut().skip(first)) {
             let artifact = file.artifact();
             let publication = file.publish(|artifact, path| {
-                retouch_delivery::prepare(&editor, artifact, path, sources, |_, _| true)
+                retouch_delivery::prepare(&editor, artifact, path, &sources, |_, _| true)
             });
             let path = reporting::delivered(receipt, publication, false)?;
             if !matches!(artifact, Artifact::Image { .. }) {
@@ -298,7 +306,7 @@ fn retouch_receipt(artifact: Artifact, path: &Path) -> Value {
     let (name, depth) = match artifact {
         Artifact::LayeredTiff => ("layered_tiff", Some(16)),
         Artifact::PatchBundle => ("patch_bundle", None),
-        Artifact::Project { .. } => ("project", None),
+        Artifact::Project => ("project", None),
         Artifact::SelectionMask => ("selection_mask", Some(16)),
         Artifact::Image { format, depth, .. } => {
             ("image", Some(reporting::precision(format, depth)))

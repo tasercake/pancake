@@ -349,6 +349,7 @@ async fn render_frames(
     .await?;
     let mut initial = Some(initial);
     let mut grayscale = true;
+    control.plan_work(frames.count)?;
     for index in 0..frames.count {
         control
             .checkpoint_at_async(

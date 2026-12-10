@@ -142,6 +142,19 @@ impl DepthRefinement {
             interpolate(rgb, horizontal, vertical, &self.guide, columns)
         })
     }
+
+    /// Interpolate one selected native sample for the bounded export preview.
+    pub(crate) fn point(&self, x: usize, y: usize, color: [u8; 4]) -> Option<f32> {
+        let [columns, rows] = self.size;
+        let vertical = Axis::new(self.top.saturating_add(y), self.canvas_height, rows);
+        Some(interpolate(
+            color,
+            *self.columns.get(x)?,
+            vertical,
+            &self.guide,
+            columns,
+        ))
+    }
 }
 
 /// Refine depth once when preparing a scene.

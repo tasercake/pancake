@@ -7,7 +7,7 @@ use std::{borrow::Cow, ops::Range};
 #[cfg(target_family = "wasm")]
 use web_time::Instant;
 
-use crate::config::{AlignmentMode, JobSettings, Method};
+use crate::config::{JobSettings, Method};
 use crate::fusion::exposure::ExposureAccumulator;
 use crate::fusion::{
     FocusTracking, ParfaitAccumulator, automatic_parameters, sharpness_async, slab_ranges,
@@ -422,6 +422,12 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
         let mut merge = (plan.slabs.len() > 1)
             .then(|| SlabMerge::new(self.device, plan))
             .transpose()?;
+        let operations = plan.slabs.iter().fold(0_usize, |count, slab| {
+            count
+                .saturating_add(slab.len())
+                .saturating_add(usize::from(merge.is_some()))
+        });
+        control.plan_work(operations)?;
         let mut single_slab_result = None;
         let mut previous_end = 0;
         for (group, slab) in plan.slabs.iter().enumerate() {
@@ -460,6 +466,7 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
             if let Some(merge) = &mut merge {
                 let coverage = self.alignment.coverage(slab.clone())?;
                 merge.add(accumulator, weights, &coverage, control).await?;
+                control.complete_work()?;
                 updates
                     .capture(
                         &merge.accumulator,
@@ -563,6 +570,8 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
                         )
                         .await;
                 }
+            } else {
+                self.control.complete_work()?;
             }
         }
         Ok(())
@@ -869,15 +878,10 @@ async fn preflight(
     mut progress: impl FnMut(JobSnapshot),
 ) -> Result<Product, JobError> {
     let canvas = Bounds::new(0, 0, first.width(), first.height())?;
-    // Preview automatic alignment even if the stack will use unregistered frames.
-    let review_settings = JobSettings {
-        alignment: AlignmentMode::Auto,
-        ..*settings
-    };
     let color = crate::color::WorkingColor::new(&first)?;
     let mut alignment = Alignment::new(
         device,
-        &review_settings,
+        settings,
         frames,
         canvas,
         settings.scale_factor,
@@ -890,6 +894,7 @@ async fn preflight(
         .and_then(|frame| usize::try_from(frame).ok());
     let mut review_preview = None;
     let mut quality = Quality::new(canvas, frames.count, settings.method);
+    control.plan_work(frames.count)?;
     for index in 0..frames.count {
         control
             .checkpoint_at_async(
@@ -914,7 +919,7 @@ async fn preflight(
             .check(device, index, image.clone(), budget, control)
             .await?;
         let map = alignment.last_transform();
-        let sampling = map.map(|map| (map, review_settings.alignment_resampling).into());
+        let sampling = map.map(|map| (map, settings.alignment_resampling).into());
         quality.preflight(
             index,
             image.as_ref().ok().copied().zip(sampling),

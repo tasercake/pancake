@@ -24,6 +24,16 @@ pub fn discover_brackets(root: &Path) -> Result<Vec<Project>, String> {
 /// # Errors
 /// Returns a filesystem problem or an over-budget folder selection.
 pub fn discover_bracket_report(root: &Path) -> Result<BracketImport, String> {
+    discover_bracket_report_excluding(root, |_, _| false)
+}
+
+/// Discover brackets while leaving out previously generated files known to the caller.
+/// # Errors
+/// Returns a filesystem problem or an over-budget folder selection.
+pub fn discover_bracket_report_excluding(
+    root: &Path,
+    skip: impl Fn(&Path, &fs::Metadata) -> bool,
+) -> Result<BracketImport, String> {
     #[derive(serde::Deserialize)]
     /// Import policy shared with the graphical workspace.
     struct Sources {
@@ -54,10 +64,6 @@ pub fn discover_bracket_report(root: &Path) -> Result<BracketImport, String> {
                 has_children = true;
                 folders.push(path);
             } else if !kind.is_symlink()
-                && entry
-                    .metadata()
-                    .map_err(|error| message(&path, &error))?
-                    .is_file()
                 && path
                     .extension()
                     .and_then(std::ffi::OsStr::to_str)
@@ -68,10 +74,13 @@ pub fn discover_bracket_report(root: &Path) -> Result<BracketImport, String> {
                             .any(|known| known.eq_ignore_ascii_case(suffix))
                     })
             {
-                paths.push(
-                    path.canonicalize()
-                        .map_err(|error| message(&path, &error))?,
-                );
+                let metadata = entry.metadata().map_err(|error| message(&path, &error))?;
+                if metadata.is_file() && !skip(&path, &metadata) {
+                    paths.push(
+                        path.canonicalize()
+                            .map_err(|error| message(&path, &error))?,
+                    );
+                }
             }
         }
         if !has_children {

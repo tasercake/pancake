@@ -14,6 +14,7 @@ use crate::registration::Bounds;
 mod batch;
 #[cfg(not(target_family = "wasm"))]
 mod files;
+mod legacy;
 mod replay;
 
 pub use batch::{Batch, Entry, PendingDelivery, Phase, Tab};
@@ -22,8 +23,9 @@ pub use replay::{ExpectedRender, Provenance, RenderReplay};
 pub(crate) const QUEUE_STAGE_PREFIX: &str = ".pancake-queue-";
 #[cfg(not(target_family = "wasm"))]
 pub use files::{
-    discard_delivery, discover_bracket_report, discover_brackets, missing_replacements,
-    publish_delivery, read_document, stage_delivery, write_document,
+    discard_delivery, discover_bracket_report, discover_bracket_report_excluding,
+    discover_brackets, missing_replacements, publish_delivery, read_document, stage_delivery,
+    write_document,
 };
 
 /// Largest recipe document the app accepts, excluding pixel caches.
@@ -367,7 +369,7 @@ impl Project {
     /// # Errors
     /// Returns an invalid, unsupported or oversized workfile.
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let project: Self = decode(bytes)?;
+        let project: Self = decode(bytes).or_else(|error| legacy::import(bytes).ok_or(error))?;
         project.validate()?;
         Ok(project)
     }

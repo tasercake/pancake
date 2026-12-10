@@ -345,7 +345,7 @@ struct FileMenuEntry {
 }
 
 struct ProjectTab { id: int, title: string, selected: bool }
-struct ProjectResult { name: string, image: int }
+struct ProjectResult { name: string, image: int, can-rebuild: bool }
 struct SampleOption { id: string, title: string, detail: string, cover: image }
 
 // The whole cover and caption open the same project by pointer or keyboard.
@@ -1237,15 +1237,38 @@ component DeskCheck inherits Rectangle {
     Tooltip { text: @markdown("\{root.accessible-label}"); }
 }
 
+component WorkProgress inherits Rectangle {
+    in property <int> completed;
+    in property <string> label;
+
+    accessible-role: progress-indicator;
+    accessible-label: root.label;
+    accessible-value: root.completed;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 10000;
+    height: 4px;
+    background: Desk.divider;
+    Rectangle {
+        x: 0px;
+        width: parent.width * root.completed / 10000;
+        background: Desk.accent;
+        animate width { duration: 150ms; easing: linear; }
+    }
+}
+
 component BatchInspector inherits VerticalLayout {
     in property <[BatchCandidate]> candidates;
     in property <[BatchJob]> jobs;
     in property <[string]> skipped;
     in property <string> summary;
     in property <string> progress;
+    in property <int> progress-value;
     in property <string> save-status;
     in property <int> selected;
     in property <int> waiting;
+    in property <int> deliverable;
+    in property <int> focus-return-serial;
+    in property <string> focus-return-id;
     in property <bool> choosing;
     in property <bool> busy;
     in property <bool> finishing;
@@ -1363,6 +1386,11 @@ component BatchInspector inherits VerticalLayout {
                         accessible-live-region: polite;
                         color: Desk.secondary;
                     }
+                    if job.running: WorkProgress {
+                        completed: root.progress-value;
+                        label: "Stack progress for \{job.title}";
+                        accessible-id: "batch.progress-meter.\{job.id}";
+                    }
                     if job.detail != "": DeskText {
                         text: job.detail;
                         wrap: word-wrap;
@@ -1435,6 +1463,15 @@ component BatchInspector inherits VerticalLayout {
         }
         if !root.choosing: VerticalLayout {
             spacing: 4px;
+            if root.deliverable > 0: ViewCommand {
+                text: root.deliverable == 1 ? "Export finished stack…" : "Export \{root.deliverable} finished stacks…";
+                accessible-id: "batch.export";
+                primary: !root.busy && root.waiting == 0;
+                enabled: root.editable && !root.busy;
+                property <int> return-focus: root.focus-return-serial;
+                changed return-focus => { if root.focus-return-id == self.accessible-id { self.focus-command(); } }
+                clicked => { root.command("batch-export", 0); }
+            }
             if !root.busy && root.waiting > 0: ViewCommand {
                 text: "Resume batch";
                 accessible-id: "batch.resume";
@@ -1459,19 +1496,33 @@ component BatchInspector inherits VerticalLayout {
 }
 
 
-component Parameter inherits HorizontalLayout {
+component Parameter inherits VerticalLayout {
     in property <string> label;
     in property <string> identifier;
+    in property <string> guidance;
+    in property <string> error;
+    in property <bool> enabled;
     in-out property <string> value;
 
-    height: 32px;
-    spacing: 8px;
-    DeskText { text: root.label; horizontal-stretch: 1; }
-    DeskInput {
-        text <=> root.value;
-        width: 60px;
-        accessible-id: root.identifier;
-        accessible-label: root.label;
+    spacing: 3px;
+    HorizontalLayout {
+        spacing: 8px;
+        min-height: 32px;
+        DeskText { text: root.label; horizontal-stretch: 1; }
+        DeskInput {
+            text <=> root.value;
+            width: 60px;
+            enabled: root.enabled;
+            accessible-id: root.identifier;
+            accessible-label: root.label;
+            accessible-description: feedback.text;
+        }
+    }
+    feedback := DeskText {
+        text: root.error == "" ? root.guidance : root.error;
+        color: root.error == "" ? Desk.secondary : Desk.foreground;
+        wrap: word-wrap;
+        accessible-live-region: polite;
     }
 }
 
@@ -1520,6 +1571,9 @@ export global WorkspacePolicy {
     pure callback covers-raster(int, int, int, int, int, int) -> bool;
     pure callback fit(float, float, float, float, float, float) -> float;
     pure callback source-step(int, int, int) -> int;
+    pure callback integer-error(string, string) -> string;
+    pure callback slab-overlap-error(string, string) -> string;
+    pure callback correction-error(string) -> string;
 }
 
 struct DeliveryOutputs {
@@ -1626,6 +1680,7 @@ component FrameTile inherits Rectangle {
     in property <string> number;
     in property <bool> current;
     in property <bool> selected;
+    in property <bool> included;
     in property <bool> working;
     in property <length> tile-width;
     in property <length> left-target;
@@ -1637,7 +1692,7 @@ component FrameTile inherits Rectangle {
     width: root.left-target + root.tile-width + root.right-target;
     height: SharedUi.filmstrip-tile-height * 1px;
     accessible-role: button;
-    accessible-label: root.working ? "\{root.filename}, working" : root.filename;
+    accessible-label: !root.included ? "\{root.filename}, excluded" : root.working ? "\{root.filename}, working" : root.filename;
     accessible-checkable: true;
     accessible-checked: root.selected;
     accessible-action-default => { root.activate(false, false); }
@@ -1659,6 +1714,7 @@ component FrameTile inherits Rectangle {
             height: parent.height - 6px;
             source: root.photo;
             image-fit: contain;
+            opacity: root.included ? 1 : 0.45;
             accessible-role: none;
         }
         if root.photo.width == 0: Text {
@@ -1698,10 +1754,11 @@ component FrameTile inherits Rectangle {
         y: 74px;
         height: 18px;
         width: root.tile-width;
-        text: root.working ? "\{root.number}  Working" : root.number;
+        text: !root.included ? "\{root.number} Excluded" : root.working ? "\{root.number}  Working" : root.number;
         font-weight: root.current || root.working ? 600 : 400;
         color: root.working ? Desk.accent : root.current ? Desk.foreground : Desk.secondary;
         horizontal-alignment: center;
+        accessible-role: none;
     }
     SourcePointer {
         activate(shift, toggle) => { root.activate(shift, toggle); }
@@ -1717,6 +1774,8 @@ component SourceStrip inherits Rectangle {
     in property <[SourcePhoto]> thumbnails;
     in property <int> selected-index;
     in property <[bool]> selected-frames;
+    in property <[bool]> included-sources;
+    in property <int> included-count;
     in property <bool> comparing;
     in property <int> working-index: -1;
     in property <bool> follow-working;
@@ -1775,6 +1834,10 @@ component SourceStrip inherits Rectangle {
         }
     }
 
+    public function focus-files() {
+        files-button.focus-command();
+    }
+
     Rule { width: parent.width; y: 0px; }
     HorizontalLayout {
         padding: 12px;
@@ -1783,25 +1846,30 @@ component SourceStrip inherits Rectangle {
             width: 104px;
             spacing: 2px;
             alignment: start;
-            SectionLabel { text: "Sources"; }
+            files-button := ViewCommand {
+                text: "Files";
+                glyph: Glyph.list;
+                flat: true;
+                left-aligned: true;
+                checkable: true;
+                checked: root.list-open;
+                accessible-id: "layout.sidebar";
+                accessible-label: "Source files";
+                clicked => { root.toggle-list(); }
+            }
             DeskText {
-                text: root.frames.length == 1 ? "1 frame" : "\{root.frames.length} frames";
+                text: root.included-count >= 0 && root.included-count < root.frames.length
+                    ? "\{root.included-count} of \{root.frames.length} included"
+                    : root.frames.length == 1 ? "1 frame" : "\{root.frames.length} frames";
                 color: Desk.secondary;
                 accessible-id: "frames.count";
-                height: 20px;
+                accessible-live-region: polite;
+                wrap: word-wrap;
+                min-height: 20px;
             }
             HorizontalLayout {
                 alignment: start;
                 spacing: 4px;
-                ViewCommand {
-                    glyph: Glyph.list;
-                    flat: true;
-                    checkable: true;
-                    checked: root.list-open;
-                    accessible-id: "layout.sidebar";
-                    accessible-label: "Source files";
-                    clicked => { root.toggle-list(); }
-                }
                 ViewCommand {
                     text: "‹";
                     accessible-id: "viewer.previous";
@@ -1856,6 +1924,7 @@ component SourceStrip inherits Rectangle {
                         current: root.selected-index == index;
                         selected: root.comparing ? self.current
                             : index < root.selected-frames.length && root.selected-frames[index];
+                        included: index >= root.included-sources.length || root.included-sources[index];
                         working: root.working-index == index;
                         accessible-id: "frame.\{index < root.frame-identities.length ? root.frame-identities[index] : "\{index}"}";
                         activate(shift, toggle) => { strip-keys.focus(); root.select-frame(index, shift, toggle); }
@@ -2931,6 +3000,37 @@ component RetouchInspector inherits Rectangle {
     }
 }
 
+component ExportPreview inherits Rectangle {
+    in property <image> picture;
+    in property <string> artifact;
+    in property <string> status;
+    in property <string> caption;
+
+    background: Desk.matte;
+    VerticalLayout {
+        spacing: 8px;
+        padding: 12px;
+        SectionLabel { text: root.artifact; }
+        if root.picture.width > 0: Image {
+            source: root.picture;
+            image-fit: contain;
+            accessible-role: image;
+            accessible-id: "export.preview";
+            accessible-label: "Preview of \{root.artifact}";
+        }
+        if root.picture.width == 0: DeskText {
+            text: root.status;
+            color: Desk.secondary;
+            vertical-stretch: 1;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            accessible-id: "export.preview-status";
+        }
+        if root.caption != "": DeskText { text: root.caption; color: Desk.secondary; }
+    }
+}
+
 export component Workspace inherits Window {
     title: "Pancake Stacker";
     icon: app-icon;
@@ -2959,6 +3059,7 @@ export component Workspace inherits Window {
     in property <bool> compute-ready: true;
     in property <bool> retry-device-available;
     callback retry-device();
+    callback open-desktop-downloads();
     callback open-source-notices();
     callback load-about-wordmark();
     in property <bool> host-busy;
@@ -2974,6 +3075,11 @@ export component Workspace inherits Window {
     in-out property <string> alignment-correction;
     in property <[bool]> included-sources;
     in property <int> included-count: -1;
+    in property <bool> selection-can-move-earlier;
+    in property <bool> selection-can-move-later;
+    in-out property <string> source-import-status;
+    private property <string> source-admission-hint: root.compute-ready && !root.running && root.included-count < 2
+        ? (root.frames.length >= 2 ? "Include at least two source frames." : "Open two or more photos to start a stack.") : "";
     out property <int> frame-count: root.frames.length;
     in property <[string]> review-labels;
     in property <string> review-status;
@@ -3035,6 +3141,12 @@ export component Workspace inherits Window {
     in property <int> review-crop-height;
     private property <bool> show-aligned: true;
     private property <bool> show-review-crop: false;
+    // Ignore delayed property notifications for values already captured by the request.
+    private property <string> framing-settings:
+        "\{root.method-index}|\{root.alignment-correction}|\{root.kernel-size}|\{root.pyramid-levels}|\{root.slab-size}|\{root.slab-overlap}"
+        + (root.alignment-enabled ? "|align" : "") + (root.crop-checked ? "|crop" : "")
+        + (root.slab-enabled ? "|slabs" : "");
+    private property <string> requested-framing-settings;
     private property <bool> review-stale;
     private property <bool> showing-alignment: root.review-open && !root.running && !root.retouch-active;
     in-out property <bool> crop-enabled: SharedUi.default-auto-crop;
@@ -3086,23 +3198,17 @@ export component Workspace inherits Window {
     in property <bool> can-resume;
     in property <bool> can-cancel;
     in property <string> stack-status: "Idle";
-    in property <string> stack-operation;
     in property <string> stack-details: "{}";
     in property <string> blend-count;
+    in property <int> stack-progress-value;
     in property <string> elapsed-time;
     in property <bool> retry-cpu-available;
     in property <string> desktop-handoff-note;
     in property <string> error-details;
+    in-out property <bool> project-sources-needed;
     private property <bool> error-expanded;
     changed error-message => { root.error-expanded = false; }
     callback retry-cpu();
-    in property <int> frames-blended;
-    in property <int> frame-warnings;
-    in property <string> frame-finding;
-    private property <string> working-frame-label: root.working-frame >= 0 && root.working-frame < root.frames.length
-        ? (root.stack-operation == "" ? "" : "\{root.stack-operation} · ")
-            + "Frame \{root.working-frame + 1} · \{root.frames[root.working-frame]}" : "";
-    in property <int> frames-total;
     in property <int> working-frame: -1;
     in property <string> live-mode;
     in property <string> live-caption;
@@ -3212,10 +3318,6 @@ export component Workspace inherits Window {
     callback retry-samples();
     callback load-sample(string);
     callback close-samples();
-    callback open-stack-recipe();
-    callback save-stack-recipe();
-    in property <string> stack-recipe;
-    in property <string> stack-recipe-status;
     callback open-recent(int);
     callback clear-recent();
     callback source-menu(int);
@@ -3231,6 +3333,8 @@ export component Workspace inherits Window {
         && !root.retouch-active && !root.proof-open;
     in property <int> selected-project-tab: -1;
     changed selected-project-tab => {
+        root.source-import-status = "";
+        root.project-sources-needed = false;
         if root.proof-open {
             root.proof-open = false;
             root.choosing-proof-region = false;
@@ -3241,12 +3345,14 @@ export component Workspace inherits Window {
     in property <[BatchJob]> batch-jobs;
     in property <[string]> batch-skipped;
     in property <int> batch-waiting;
+    in property <int> batch-deliverable;
     in property <int> batch-selected;
     in property <bool> batch-choosing;
     in property <bool> batch-busy;
     in property <bool> batch-finishing;
     in property <string> batch-summary;
     in property <string> batch-progress;
+    in property <int> batch-progress-value;
     in property <string> batch-save-status;
     in-out property <bool> batch-visible;
     private property <bool> showing-batch: root.batch-visible && !root.showing-alignment;
@@ -3302,10 +3408,24 @@ export component Workspace inherits Window {
     in property <bool> delivery-can-acknowledge;
     in property <bool> delivery-conflict;
     in property <bool> delivery-can-choose-folder;
+    in property <bool> delivery-destination-ready: true;
+    in property <[string]> delivery-batch-names;
     in property <[string]> delivery-receipts;
+    in property <string> delivery-preview-target;
+    in property <image> delivery-preview-image;
+    in property <string> delivery-preview-status;
+    out property <int> delivery-preview-serial;
+    private property <string> delivery-invoker;
+    private property <string> delivery-preview-key: root.delivery-visible && root.delivery-scope == "result"
+        ? "\{root.delivery-preview-target}/\{root.delivery-kind}" + (root.delivery-kind == 2
+            ? "/\{root.delivery-magnitude}/\{root.delivery-pivot}" : "") : "";
+    private property <bool> delivery-preview-inline: root.width < 720px;
+    private property <length> delivery-sheet-width: min(440px, root.width - 24px);
+    private property <length> delivery-sheet-height: min(488px, root.height - 24px);
     callback delivery-open(int);
     callback delivery-open-retouch(int);
     callback delivery-save(int, int, int, int, string);
+    callback delivery-preview-request();
     callback show-alignment-source(int);
     callback delivery-dismiss();
     callback delivery-collision(bool);
@@ -3339,7 +3459,8 @@ export component Workspace inherits Window {
         : SharedUi.output-fixed-precision[root.delivery-format];
     private property <bool> delivery-jpeg: root.delivery-kind == 0
         && SharedUi.output-extensions[root.delivery-format] == "jpg";
-    private property <bool> delivery-can-save: root.delivery-editable && root.delivery-name != "";
+    private property <bool> delivery-can-save: root.delivery-editable && root.delivery-destination-ready
+        && (root.delivery-scope == "batch" ? root.delivery-batch-names.length > 0 : root.delivery-name != "");
     private property <bool> delivery-project: root.delivery-scope == "project";
 
     in property <bool> retouch-active;
@@ -3400,13 +3521,11 @@ export component Workspace inherits Window {
         { label: root.import-brackets-label, identifier: "project.import", enabled: root.can-switch-project, hidden: !root.projects-enabled },
         { label: "Open samples…", identifier: "import.samples", enabled: root.can-switch-project, hidden: !root.browser-host },
         { label: "Recent folders", identifier: "recent.open", enabled: root.actions.edit, section: FileMenuSection.recent },
-        { label: "Open stack recipe…", identifier: "recipe.open", enabled: root.actions.edit && root.frames.length >= 2 },
-        { label: "Save stack recipe…", identifier: "recipe.save", enabled: root.actions.edit && root.frames.length >= 2 },
         { label: "Open project…", identifier: "retouch.open", enabled: root.project-file-enabled, divider: true },
-        { label: "Save stack project…", identifier: "project.save", enabled: root.can-switch-project && root.project-tabs.length > 0, hidden: !root.projects-enabled },
-        { label: "Relink stack sources…", identifier: "project.relink", enabled: root.can-switch-project && root.project-has-recipe, hidden: !root.projects-enabled },
-        { label: "Save project…", identifier: "retouch.save", enabled: root.project-save-enabled },
-        { label: "Save portable project…", identifier: "retouch.portable", enabled: root.project-save-enabled },
+        { label: "Save project…", identifier: "project.save", enabled: root.retouch-active ? root.project-save-enabled
+            : root.can-switch-project && (root.frames.length > 0 || root.project-has-recipe || root.results.length > 0) },
+        { label: "Relink originals…", identifier: "project.relink", enabled: root.can-switch-project && root.project-has-recipe,
+            hidden: !root.projects-enabled || root.retouch-active },
         { label: "Recover edits", identifier: "retouch.recover", enabled: root.project-file-enabled },
         { label: "Relink original", identifier: "retouch.relink", enabled: root.project-save-enabled && root.retouch-captures.length > 0,
             section: FileMenuSection.originals },
@@ -3432,6 +3551,22 @@ export component Workspace inherits Window {
     private property <int> shortcut-help-request;
     in-out property <bool> sidebar-visible: false;
     property <bool> advanced-visible: false;
+    private property <string> kernel-error: SharedUi.kernel-size-methods[root.method-index]
+        ? WorkspacePolicy.integer-error("kernel_size", root.kernel-size) : "";
+    private property <string> pyramid-error: SharedUi.pyramid-levels-methods[root.method-index]
+        ? WorkspacePolicy.integer-error("pyramid_levels", root.pyramid-levels) : "";
+    private property <bool> slabs-active: SharedUi.slab-size-methods[root.method-index] && root.slab-enabled;
+    private property <string> slab-size-error: root.slabs-active
+        ? WorkspacePolicy.integer-error("slab_size", root.slab-size) : "";
+    private property <string> slab-overlap-error: root.slabs-active
+        ? WorkspacePolicy.slab-overlap-error(root.slab-size, root.slab-overlap) : "";
+    private property <string> frame-shift-error: WorkspacePolicy.correction-error(root.alignment-correction);
+    private property <bool> stack-settings-valid: root.kernel-error == "" && root.pyramid-error == ""
+        && root.slab-size-error == "" && root.slab-overlap-error == "" && root.frame-shift-error == "";
+    private property <bool> can-start-stack: !root.proof-open && !root.batch-busy && root.actions.start
+        && root.included-count >= 2 && root.compute-ready && root.stack-settings-valid;
+    private property <bool> stack-export-next: root.delivery-enabled && root.selected-result >= 0
+        && !root.showing-alignment && !root.live-finished && !root.running;
     private property <WorkspaceActions> actions: WorkspacePolicy.command-state(
         root.frames.length, root.selection-count, root.selected-result >= 0,
         root.running || root.host-busy, root.live-mode != "");
@@ -3473,7 +3608,19 @@ export component Workspace inherits Window {
             root.delivery-speed = root.wiggle-speed;
             root.delivery-pivot = root.wiggle-pivot;
             delivery-popup.show();
-        } else { delivery-popup.close(); }
+        } else {
+            delivery-popup.close();
+            if root.delivery-invoker != "" {
+                root.focus-return-id = root.delivery-invoker;
+                root.focus-return-serial += 1;
+                root.delivery-invoker = "";
+            }
+        }
+    }
+
+    changed delivery-preview-key => {
+        root.delivery-preview-serial += 1;
+        if root.delivery-preview-key != "" { root.delivery-preview-request(); }
     }
 
     function suggest-delivery-name() {
@@ -3515,7 +3662,7 @@ export component Workspace inherits Window {
     }
 
     public function start-stack() {
-        if root.prompt == "" && !root.proof-open && !root.batch-busy && root.actions.start && root.included-count != 0 && root.included-count != 1 && root.compute-ready { root.stack(); }
+        if root.prompt == "" && root.can-start-stack { root.stack(); }
     }
 
     public function undo-stack-settings() {
@@ -3523,15 +3670,21 @@ export component Workspace inherits Window {
     }
 
     public function open-export-options() {
+        root.open-export-options-from("export.start");
+    }
+
+    function open-export-options-from(invoker: string) {
+        root.delivery-invoker = invoker;
         if root.retouch-active && root.delivery-retouch-enabled {
             if root.retouch-delivery-available { root.delivery-open-retouch(0); }
         } else if root.retouch-active || !root.delivery-enabled {
             if root.legacy-export-available { root.page = "export"; }
-        } else if root.delivery-available { root.open-result-export(-1); }
+        } else if root.delivery-available { root.open-result-export(-1, invoker); }
     }
 
-    function open-result-export(index: int) {
+    function open-result-export(index: int, invoker: string) {
         let follows-view = root.result-controls-visible && (index == -1 || index == root.selected-result);
+        root.delivery-invoker = invoker;
         root.delivery-open(index);
         if follows-view && root.delivery-visible && root.delivery-has-depth {
             // The viewer tabs and the first three artifacts share the same order.
@@ -3542,7 +3695,7 @@ export component Workspace inherits Window {
     function open-retouch-file(operation: string) {
         let kind = operation == "layered" ? 4 : operation == "bundle" ? 5
             : operation == "export-mask" ? 6 : operation == "save" ? 7
-            : operation == "portable" ? 8 : -1;
+            : -1;
         if root.delivery-retouch-enabled && kind >= 0 {
             if root.retouch-delivery-available { root.delivery-open-retouch(kind); }
         } else { root.retouch-file(operation); }
@@ -3553,17 +3706,16 @@ export component Workspace inherits Window {
         else if identifier == "file.import.files" { root.open-images(); }
         else if identifier == "import.folder" { root.import-folder(); }
         else if identifier == "project.import" { root.project-command("import", 0); }
-        else if identifier == "project.save" { root.project-command("save", 0); }
+        else if identifier == "project.save" {
+            if root.retouch-active { root.open-retouch-file("save"); }
+            else { root.project-command("save", 0); }
+        }
         else if identifier == "project.relink" { root.project-command("relink", 0); }
         else if identifier == "import.samples" { root.import-samples(); }
-        else if identifier == "recipe.open" { root.open-stack-recipe(); }
-        else if identifier == "recipe.save" { root.save-stack-recipe(); }
         else if identifier == "retouch.open" { root.open-retouch-file("open"); }
-        else if identifier == "retouch.save" { root.open-retouch-file("save"); }
-        else if identifier == "retouch.portable" { root.open-retouch-file("portable"); }
         else if identifier == "retouch.recover" { root.open-retouch-file("recover"); }
-        else if identifier == "file.export" { root.open-export-options(); }
-        else if identifier == "file.export_all" { root.delivery-open(-2); }
+        else if identifier == "file.export" { root.open-export-options-from("file.menu"); }
+        else if identifier == "file.export_all" { root.open-result-export(-2, "file.menu"); }
         else if identifier == "project.close" { root.close-project-tab(); }
         else if identifier == "window.close" { root.close-request(); }
     }
@@ -3701,7 +3853,7 @@ export component Workspace inherits Window {
     }
 
     function invalidate-review() {
-        if root.review-open {
+        if root.review-open && root.framing-settings != root.requested-framing-settings {
             root.close-review();
             root.review-stale = true;
         }
@@ -3713,20 +3865,11 @@ export component Workspace inherits Window {
         root.quality-region = -1;
         if root.review-open {
             root.review-stale = false;
-            root.advanced-visible = true;
             root.show-aligned = true;
-            root.show-review-crop = false;
+            root.show-review-crop = root.crop-checked;
         }
     }
-    changed alignment-enabled => { root.invalidate-review(); }
-    changed alignment-correction => { root.invalidate-review(); }
-    changed method-index => { root.invalidate-review(); }
-    changed crop-checked => { root.invalidate-review(); }
-    changed slab-size => { root.invalidate-review(); }
-    changed slab-overlap => { root.invalidate-review(); }
-    changed slab-enabled => { root.invalidate-review(); }
-    changed kernel-size => { root.invalidate-review(); }
-    changed pyramid-levels => { root.invalidate-review(); }
+    changed framing-settings => { root.invalidate-review(); }
 
     init => {
         root.update-theme();
@@ -3883,6 +4026,8 @@ export component Workspace inherits Window {
                         flat: true;
                         glyph: root.compact ? Glyph.none : Glyph.export;
                         accessible-id: "export.start";
+                        property <int> return-focus: root.focus-return-serial;
+                        changed return-focus => { if root.return-focus-to(self.accessible-id) { self.focus-command(); } }
                         accessible-description: ShortcutBindings.description("open-export-options");
                         enabled: root.toolbar-export-available;
                         clicked => { root.open-export-options(); }
@@ -4024,8 +4169,10 @@ export component Workspace inherits Window {
                         clicked => { root.show-aligned = false; }
                     }
                     ViewCommand {
-                        text: "With alignment";
+                        text: "Stack framing";
+                        accessible-label: "Framing with current stack settings";
                         accessible-id: "review.aligned";
+                        init => { self.focus-command(); }
                         checkable: true;
                         checked: root.show-aligned;
                         clicked => { root.show-aligned = true; }
@@ -4059,11 +4206,12 @@ export component Workspace inherits Window {
             }
             work-area := Rectangle {
                 vertical-stretch: 1;
+                property <bool> compact-files: root.compact && root.sidebar-visible && !root.retouch-active;
                 property <length> source-width: (root.sidebar-visible && !root.retouch-active)
-                    ? (root.compact ? 180px : SharedUi.source-panel-width * 1px) : 0px;
+                    ? (self.compact-files ? self.width : SharedUi.source-panel-width * 1px) : 0px;
                 property <length> inspector-width: root.compact ? self.width
                     : root.retouch-active ? 288px : SharedUi.inspector-width * 1px;
-                property <length> viewer-height: !root.compact ? self.height
+                property <length> viewer-height: !root.compact || self.compact-files ? self.height
                     : self.height * (root.show-samples-in-viewer ? 0.62 : 0.47);
                 if (root.sidebar-visible && !root.retouch-active): Rectangle {
                     x: 0px;
@@ -4076,7 +4224,21 @@ export component Workspace inherits Window {
                     VerticalLayout {
                         padding: 12px;
                         spacing: 8px;
-                        SectionLabel { text: "Source files"; }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            SectionLabel { text: "Source files"; horizontal-stretch: 1; }
+                            if work-area.compact-files: ViewCommand {
+                                text: "Done";
+                                accessible-id: "frames.close";
+                                accessible-label: "Close source files";
+                                clicked => {
+                                    root.sidebar-visible = false;
+                                    root.focus-return-id = "layout.sidebar";
+                                    root.focus-return-serial += 1;
+                                    source-strip.focus-files();
+                                }
+                            }
+                        }
                         if root.review-status != "" && root.review-labels.length > 0: DeskText {
                             text: root.review-status;
                             wrap: word-wrap;
@@ -4092,18 +4254,32 @@ export component Workspace inherits Window {
                         HorizontalLayout {
                             spacing: 4px;
                             ViewCommand {
+                                text: "⇈";
+                                accessible-id: "frames.move_first";
+                                accessible-label: "Move selected frames to the start";
+                                enabled: root.actions.edit && root.selection-can-move-earlier;
+                                clicked => { root.edit-source-order("first", max(0, root.selected-source)); }
+                            }
+                            ViewCommand {
                                 text: "↑";
                                 accessible-id: "frames.move_earlier";
-                                accessible-label: "Move source earlier";
-                                enabled: root.actions.edit && root.selected-source > 0;
-                                clicked => { root.edit-source-order("earlier", root.selected-source); }
+                                accessible-label: "Move selected frames earlier";
+                                enabled: root.actions.edit && root.selection-can-move-earlier;
+                                clicked => { root.edit-source-order("earlier", max(0, root.selected-source)); }
                             }
                             ViewCommand {
                                 text: "↓";
                                 accessible-id: "frames.move_later";
-                                accessible-label: "Move source later";
-                                enabled: root.actions.edit && root.selected-source >= 0 && root.selected-source + 1 < root.frames.length;
-                                clicked => { root.edit-source-order("later", root.selected-source); }
+                                accessible-label: "Move selected frames later";
+                                enabled: root.actions.edit && root.selection-can-move-later;
+                                clicked => { root.edit-source-order("later", max(0, root.selected-source)); }
+                            }
+                            ViewCommand {
+                                text: "⇊";
+                                accessible-id: "frames.move_last";
+                                accessible-label: "Move selected frames to the end";
+                                enabled: root.actions.edit && root.selection-can-move-later;
+                                clicked => { root.edit-source-order("last", max(0, root.selected-source)); }
                             }
                             ViewCommand {
                                 text: "Reverse";
@@ -4129,6 +4305,23 @@ export component Workspace inherits Window {
                                 clicked => { root.remove-selected-sources(); }
                             }
                         }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ViewCommand {
+                                text: "Include";
+                                accessible-id: "frames.include_selected";
+                                accessible-label: "Include selected frames in next stack";
+                                enabled: root.actions.edit && root.selection-count > 0;
+                                clicked => { root.edit-source-order("include-selected", max(0, root.selected-source)); }
+                            }
+                            ViewCommand {
+                                text: "Exclude";
+                                accessible-id: "frames.exclude_selected";
+                                accessible-label: "Exclude selected frames from next stack";
+                                enabled: root.actions.edit && root.selection-count > 0;
+                                clicked => { root.edit-source-order("exclude-selected", max(0, root.selected-source)); }
+                            }
+                        }
                         ScrollView {
                             horizontal-scrollbar-policy: always-off;
                             VerticalLayout {
@@ -4148,10 +4341,12 @@ export component Workspace inherits Window {
                                         width: parent.width;
                                         height: parent.height;
                                         property <bool> chosen: parent.chosen;
+                                        property <bool> included: parent.included;
                                         property <string> review-note: parent.review-note;
                                         accessible-id: "source-list.\{index < root.frame-identities.length ? root.frame-identities[index] : "\{index}"}";
                                         accessible-role: button;
-                                        accessible-label: self.review-note == "" ? name : "\{name}, \{self.review-note}";
+                                        accessible-label: (self.included ? name : "\{name}, excluded")
+                                            + (self.review-note == "" ? "" : ", \{self.review-note}");
                                         accessible-checkable: true;
                                         accessible-checked: self.chosen;
                                         accessible-action-default => { root.select-source(index, false, false); }
@@ -4367,13 +4562,26 @@ export component Workspace inherits Window {
                         }
                         if root.showing-alignment && root.show-aligned && root.show-review-crop
                             && root.review-loading == "" && root.review-crop-width > 0: Rectangle {
-                            x: canvas.picture-x + root.review-crop-x * canvas.zoom * 1px;
-                            y: canvas.picture-y + root.review-crop-y * canvas.zoom * 1px;
-                            width: root.review-crop-width * canvas.zoom * 1px;
-                            height: root.review-crop-height * canvas.zoom * 1px;
-                            background: transparent;
-                            border-color: Desk.accent;
-                            border-width: 1phx;
+                            x: canvas.picture-x;
+                            y: canvas.picture-y;
+                            width: root.review-width * canvas.zoom * 1px;
+                            height: root.review-height * canvas.zoom * 1px;
+                            private property <length> crop-left: root.review-crop-x * canvas.zoom * 1px;
+                            private property <length> crop-top: root.review-crop-y * canvas.zoom * 1px;
+                            private property <length> crop-width: root.review-crop-width * canvas.zoom * 1px;
+                            private property <length> crop-height: root.review-crop-height * canvas.zoom * 1px;
+                            Rectangle { x: 0; y: 0; width: parent.width; height: parent.crop-top; background: #000a; }
+                            Rectangle { x: 0; y: parent.crop-top + parent.crop-height; width: parent.width; height: parent.height - self.y; background: #000a; }
+                            Rectangle { x: 0; y: parent.crop-top; width: parent.crop-left; height: parent.crop-height; background: #000a; }
+                            Rectangle { x: parent.crop-left + parent.crop-width; y: parent.crop-top; width: parent.width - self.x; height: parent.crop-height; background: #000a; }
+                            Rectangle {
+                                x: parent.crop-left;
+                                y: parent.crop-top;
+                                width: parent.crop-width;
+                                height: parent.crop-height;
+                                border-color: Desk.accent;
+                                border-width: 1phx;
+                            }
                         }
                         if root.showing-quality-region: Rectangle {
                             x: canvas.picture-x + root.quality-highlight.x * canvas.zoom * 1px;
@@ -4684,6 +4892,7 @@ export component Workspace inherits Window {
                     }
                 }
                 Rectangle {
+                    visible: !work-area.compact-files;
                     x: root.compact ? 0px : parent.width - work-area.inspector-width - 1px;
                     y: root.compact ? work-area.viewer-height - 1px : 0px;
                     width: root.compact ? parent.width : 1px;
@@ -4691,6 +4900,7 @@ export component Workspace inherits Window {
                     background: Desk.divider;
                 }
                 Rectangle {
+                    visible: !work-area.compact-files;
                     x: root.compact ? 0px : parent.width - work-area.inspector-width;
                     y: root.compact ? work-area.viewer-height : 0px;
                     width: work-area.inspector-width;
@@ -4734,15 +4944,22 @@ export component Workspace inherits Window {
                             skipped: root.batch-skipped;
                             summary: root.batch-summary;
                             progress: root.batch-progress;
+                            progress-value: root.batch-progress-value;
                             selected: root.batch-selected;
                             waiting: root.batch-waiting;
+                            deliverable: root.batch-deliverable;
+                            focus-return-id: root.focus-return-id;
+                            focus-return-serial: root.focus-return-serial;
                             choosing: root.batch-choosing;
                             busy: root.batch-busy;
                             finishing: root.batch-finishing;
                             save-status: root.batch-save-status;
                             editable: root.can-switch-project;
                             can-start: root.can-switch-project && root.compute-ready;
-                            command(action, id) => { root.project-command(action, id); }
+                            command(action, id) => {
+                                if action == "batch-export" { root.delivery-invoker = "batch.export"; }
+                                root.project-command(action, id);
+                            }
                         }
                     if !root.showing-batch && root.retouch-active: RetouchInspector {
                         ready: root.retouch-ready;
@@ -4910,10 +5127,10 @@ export component Workspace inherits Window {
                                     wrap: word-wrap;
                                     accessible-id: "review.finding";
                                 }
-                                DeskText { text: root.review-crop-note; wrap: word-wrap; }
+                                DeskText { text: root.review-crop-note; wrap: word-wrap; accessible-id: "review.crop-note"; }
                                 if root.review-crop-width > 0 && (root.review-crop-width < root.review-width
                                     || root.review-crop-height < root.review-height): DeskCheck {
-                                    text: "Show shared crop";
+                                    text: "Show crop boundary";
                                     accessible-id: "review.crop";
                                     enabled: root.show-aligned && root.review-loading == "";
                                     checked <=> root.show-review-crop;
@@ -4967,18 +5184,52 @@ export component Workspace inherits Window {
                                         accessible-label: "Stack method";
                                     }
                                 }
-                                DeskCheck {
-                                    text: "Align images";
-                                    accessible-id: "alignment";
-                                    checked <=> root.alignment-enabled;
-                                    enabled: root.actions.edit;
-                                }
-                                DeskCheck {
-                                    text: "Crop to alignment margins";
-                                    accessible-id: "autocrop";
-                                    checked <=> root.crop-enabled;
-                                    displayed-checked: root.crop-checked;
-                                    enabled: root.actions.edit && root.alignment-enabled;
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    accessible-role: groupbox;
+                                    accessible-id: "alignment.settings";
+                                    accessible-label: "Alignment and framing";
+                                    DeskCheck {
+                                        text: "Align images";
+                                        accessible-id: "alignment";
+                                        checked <=> root.alignment-enabled;
+                                        enabled: root.actions.edit;
+                                    }
+                                    DeskCheck {
+                                        text: "Crop to alignment margins";
+                                        accessible-id: "autocrop";
+                                        checked <=> root.crop-enabled;
+                                        displayed-checked: root.crop-checked;
+                                        enabled: root.actions.edit && root.alignment-enabled;
+                                    }
+                                    ViewCommand {
+                                        init => {
+                                            if root.return-focus-to("alignment.preview") { self.focus-command(); }
+                                        }
+                                        text: "Preview framing…";
+                                        accessible-id: "alignment.preview";
+                                        accessible-description: "Compare an original with the current alignment and crop settings.";
+                                        enabled: root.can-start-stack;
+                                        clicked => {
+                                            root.review-stale = false;
+                                            root.requested-framing-settings = root.framing-settings;
+                                            root.preview-alignment();
+                                        }
+                                    }
+                                    if root.review-stale: DeskText {
+                                        text: "Settings changed. Preview framing again.";
+                                        accessible-id: "alignment.stale";
+                                        wrap: word-wrap;
+                                        accessible-live-region: polite;
+                                    }
+                                    if root.alignment-correction != "": Parameter {
+                                        label: "Frame shift";
+                                        identifier: "alignment.correction";
+                                        guidance: "Frame number, horizontal shift, vertical shift in pixels.";
+                                        value <=> root.alignment-correction;
+                                        error: root.frame-shift-error;
+                                        enabled: root.actions.edit;
+                                    }
                                 }
                                 if root.projects-enabled && root.project-has-recipe && root.frames.length == 0: ViewCommand {
                                     text: "Relink originals…";
@@ -4997,54 +5248,26 @@ export component Workspace inherits Window {
                                     accessible-expandable: true;
                                     accessible-expanded: root.advanced-visible;
                                     accessible-description: root.advanced-visible
-                                        ? "Hide alignment and stack options."
-                                        : "Show alignment and stack options.";
+                                        ? "Hide blending options."
+                                        : "Show blending options.";
                                     accessible-action-expand => { root.advanced-visible = true; }
                                     clicked => { root.advanced-visible = !root.advanced-visible; }
-                                }
-                                if root.advanced-visible: VerticalLayout {
-                                    spacing: 6px;
-                                    accessible-role: groupbox;
-                                    accessible-id: "alignment.settings";
-                                    accessible-label: alignment-title.text;
-                                    alignment-title := SectionLabel {
-                                        text: "Alignment details";
-                                        accessible-role: none;
-                                    }
-                                    ViewCommand {
-                                        init => {
-                                            if root.return-focus-to("alignment.preview") { self.focus-command(); }
-                                        }
-                                        text: "Preview alignment…";
-                                        accessible-id: "alignment.preview";
-                                        enabled: !root.batch-busy && root.actions.start && root.compute-ready && root.included-count >= 2;
-                                        clicked => { root.review-stale = false; root.preview-alignment(); }
-                                    }
-                                    if root.review-stale: DeskText {
-                                        text: "Settings changed. Preview alignment again.";
-                                        wrap: word-wrap;
-                                        accessible-live-region: polite;
-                                    }
-                                    if root.alignment-correction != "": HorizontalLayout {
-                                        spacing: 6px;
-                                        DeskText { text: "Frame shift"; width: 80px; }
-                                        DeskInput {
-                                            text <=> root.alignment-correction;
-                                            enabled: root.actions.edit;
-                                            accessible-id: "alignment.correction";
-                                            accessible-label: "Frame number and horizontal and vertical shifts in pixels";
-                                        }
-                                    }
                                 }
                                 if root.advanced-visible && SharedUi.kernel-size-methods[root.method-index]: Parameter {
                                     label: SharedUi.label-kernel-size;
                                     identifier: "kernel-size";
                                     value <=> root.kernel-size;
+                                    guidance: SharedUi.help-kernel-size;
+                                    error: root.kernel-error;
+                                    enabled: root.actions.edit;
                                 }
                                 if root.advanced-visible && SharedUi.pyramid-levels-methods[root.method-index]: Parameter {
                                     label: SharedUi.label-pyramid-levels;
                                     identifier: "pyramid-levels";
                                     value <=> root.pyramid-levels;
+                                    guidance: SharedUi.help-pyramid-levels;
+                                    error: root.pyramid-error;
+                                    enabled: root.actions.edit;
                                 }
                                 if root.advanced-visible && SharedUi.slab-size-methods[root.method-index]: VerticalLayout {
                                     spacing: 6px;
@@ -5058,11 +5281,17 @@ export component Workspace inherits Window {
                                         label: SharedUi.label-slab-size;
                                         identifier: "slab-size";
                                         value <=> root.slab-size;
+                                        guidance: SharedUi.help-slab-size;
+                                        error: root.slab-size-error;
+                                        enabled: root.actions.edit;
                                     }
                                     if root.slab-enabled && SharedUi.slab-overlap-methods[root.method-index]: Parameter {
                                         label: SharedUi.label-slab-overlap;
                                         identifier: "slab-overlap";
                                         value <=> root.slab-overlap;
+                                        guidance: SharedUi.help-slab-overlap;
+                                        error: root.slab-overlap-error;
+                                        enabled: root.actions.edit;
                                     }
                                 }
                                 if !root.delivery-enabled: VerticalLayout {
@@ -5092,20 +5321,11 @@ export component Workspace inherits Window {
                                     }
                                 }
                                 Rule { }
-                                if root.delivery-enabled: HorizontalLayout {
-                                    spacing: 6px;
-                                    SectionLabel { text: "Output"; }
-                                    ViewCommand {
-                                        text: "Export…";
-                                        glyph: Glyph.export;
-                                        enabled: root.delivery-available;
-                                        clicked => { root.open-export-options(); }
-                                    }
-                                }
                                 if root.result-cropped: DeskText {
-                                    text: "Cropped";
+                                    text: "Cropped to \{root.preview-width} × \{root.preview-height} px";
                                     accessible-id: "result.crop.state";
                                     color: Desk.secondary;
+                                    wrap: word-wrap;
                                 }
                                 Rule {}
                                 SectionLabel { text: root.showing-hover ? "Hover preview" : "Source"; }
@@ -5130,7 +5350,9 @@ export component Workspace inherits Window {
                                             flat: true;
                                             accessible-id: "export.all";
                                             enabled: root.delivery-available;
-                                            clicked => { root.delivery-open(-2); }
+                                            property <int> return-focus: root.focus-return-serial;
+                                            changed return-focus => { if root.return-focus-to(self.accessible-id) { self.focus-command(); } }
+                                            clicked => { root.open-result-export(-2, self.accessible-id); }
                                         }
                                     }
                                     for result[index] in root.project-results: VerticalLayout {
@@ -5196,13 +5418,24 @@ export component Workspace inherits Window {
                                                 accessible-id: "\{stable-id}.export";
                                                 accessible-label: "Export \{label}";
                                                 enabled: root.delivery-available;
-                                                clicked => { root.open-result-export(result.image); }
+                                                property <int> return-focus: root.focus-return-serial;
+                                                changed return-focus => { if root.return-focus-to(self.accessible-id) { self.focus-command(); } }
+                                                clicked => { root.open-result-export(result.image, self.accessible-id); }
                                             }
                                         }
                                         if result.image < 0: DeskText {
-                                            text: "Image unavailable locally";
+                                            text: result.can-rebuild ? "Image unavailable locally" : "Restore settings to render again";
+                                            wrap: word-wrap;
                                             color: Desk.secondary;
                                             accessible-id: "\{stable-id}.availability";
+                                        }
+                                        if result.image < 0 && result.can-rebuild: ViewCommand {
+                                            text: "Rebuild result";
+                                            flat: true;
+                                            enabled: root.can-switch-project && !root.batch-busy && root.compute-ready;
+                                            accessible-id: "\{stable-id}.rebuild";
+                                            accessible-label: "Rebuild \{label} from its originals";
+                                            clicked => { root.project-command("rebuild-result", index); }
                                         }
                                         if root.delivery-enabled && result.image >= 0
                                             && result.image < root.delivery-receipts.length
@@ -5230,63 +5463,35 @@ export component Workspace inherits Window {
                                     text: root.stack-status;
                                     accessible-id: "stack.status";
                                     accessible-label: root.stack-status;
-                                    accessible-description: root.blend-count;
                                     accessible-live-region: polite;
                                     overflow: elide;
                                 }
-                                if root.running: DeskText {
+                                if root.running && !root.review-running: DeskText {
                                     text: root.elapsed-time;
                                     color: Desk.secondary;
                                     accessible-label: "Elapsed \{root.elapsed-time}";
                                 }
                             }
-                            if root.stack-recipe-status != "": DeskText {
-                                text: root.stack-recipe-status;
-                                accessible-id: "recipe.status";
-                                accessible-live-region: polite;
-                                wrap: word-wrap;
-                            }
-                            if root.running: DeskText {
-                                height: 18px;
-                                text: root.working-frame-label == "" ? root.blend-count : root.working-frame-label;
-                                accessible-id: "stack.active-source";
-                                accessible-label: self.text;
-                                overflow: elide;
-                                color: Desk.secondary;
-                            }
-                            if root.running: Rectangle {
+                            if root.running: WorkProgress {
                                 accessible-id: "stack.progress";
-                                accessible-role: progress-indicator;
-                                accessible-label: root.review-running ? "Frames checked" : "Frames blended";
-                                accessible-value: root.frames-blended;
-                                accessible-value-minimum: 0;
-                                accessible-value-maximum: root.frames-total;
-                                height: 4px;
-                                background: Desk.divider;
-                                Rectangle {
-                                    x: 0px;
-                                    width: parent.width * root.frames-blended / max(1, root.frames-total);
-                                    background: Desk.accent;
-                                }
+                                label: root.review-running ? "Framing preview progress" : "Stack progress";
+                                completed: root.stack-progress-value;
+                                accessible-description: root.blend-count;
                             }
-                            if root.running: DeskText {
-                                height: 18px;
-                                text: root.working-frame >= 0 ? root.blend-count : "";
-                                color: Desk.secondary;
-                                overflow: elide;
-                            }
-                            if root.running && !root.review-running && root.frame-warnings > 0: DeskText {
-                                text: root.frame-warnings == 1 ? "1 frame with warnings" : "\{root.frame-warnings} frames with warnings";
-                                accessible-id: "stack.frame_warnings";
-                                accessible-description: root.frame-finding;
+                            if root.source-admission-hint != "": DeskText {
+                                text: root.source-admission-hint;
+                                accessible-id: "stack.admission";
                                 accessible-live-region: polite;
-                                color: Desk.secondary;
-                            }
-                            if root.running && !root.review-running && root.frame-finding != "": DeskText {
-                                text: root.frame-finding;
                                 wrap: word-wrap;
                                 color: Desk.secondary;
-                                accessible-id: "stack.frame_finding";
+                            }
+                            if !root.running && !root.stack-settings-valid: DeskText {
+                                text: root.advanced-visible || root.frame-shift-error != ""
+                                    ? "Review the highlighted settings to stack."
+                                    : "Open Advanced settings to review the highlighted input.";
+                                accessible-id: "stack.settings-error";
+                                accessible-live-region: polite;
+                                wrap: word-wrap;
                             }
                             if root.running: HorizontalLayout {
                                 height: 30px;
@@ -5301,12 +5506,21 @@ export component Workspace inherits Window {
                                     property <int> return-focus: root.focus-return-serial;
                                     init => { if root.return-focus-to("stack.start") { self.focus-command(); } }
                                     changed return-focus => { if root.return-focus-to("stack.start") { self.focus-command(); } }
-                                    text: root.batch-busy ? "Batch is running" : SharedUi.text-start-stack;
-                                    primary: !root.live-finished;
+                                    text: root.batch-busy ? "Batch is running" : root.stack-export-next ? "Stack again" : SharedUi.text-start-stack;
+                                    primary: !root.live-finished && !root.stack-export-next;
                                     accessible-id: "stack.start";
                                     accessible-description: ShortcutBindings.description("start-stack");
-                                    enabled: !root.batch-busy && root.actions.start && root.included-count >= 2 && root.compute-ready;
+                                    enabled: root.can-start-stack;
                                     clicked => { root.start-stack(); }
+                                }
+                                if root.stack-export-next: ViewCommand {
+                                    text: "Export result…";
+                                    primary: true;
+                                    accessible-id: "stack.export-result";
+                                    enabled: root.toolbar-export-available;
+                                    property <int> return-focus: root.focus-return-serial;
+                                    changed return-focus => { if root.return-focus-to(self.accessible-id) { self.focus-command(); } }
+                                    clicked => { root.open-export-options-from(self.accessible-id); }
                                 }
                             }
                             if root.desktop-handoff-note != "" && !root.running: DeskText {
@@ -5315,10 +5529,16 @@ export component Workspace inherits Window {
                                 accessible-live-region: polite;
                                 wrap: word-wrap;
                             }
-                            if root.desktop-handoff-note != "" && !root.running: ViewCommand {
-                                text: "Save desktop project…";
+                            if root.retry-device-available && root.included-count < 2: DeskText {
+                                text: "Open two or more photos to save a project for Pancake Stacker on desktop.";
+                                wrap: word-wrap;
+                                color: Desk.secondary;
+                            }
+                            if !root.running && root.included-count >= 2
+                                && (root.desktop-handoff-note != "" || root.retry-device-available): ViewCommand {
+                                text: "Save project…";
                                 accessible-id: "stack.desktop_project";
-                                accessible-description: "Save the ordered frames and settings for CPU stacking in the desktop app.";
+                                accessible-description: "Save a project for CPU stacking in the desktop app. Keep it with the original photos.";
                                 enabled: root.can-switch-project;
                                 clicked => { root.project-command("save-desktop", 0); }
                             }
@@ -5326,6 +5546,12 @@ export component Workspace inherits Window {
                                 text: "Retry WebGPU";
                                 accessible-id: "stack.retry-device";
                                 clicked => { root.retry-device(); }
+                            }
+                            if root.retry-device-available: ViewCommand {
+                                text: "Download desktop app";
+                                accessible-id: "stack.desktop_downloads";
+                                flat: true;
+                                clicked => { root.open-desktop-downloads(); }
                             }
                             if root.sponsor-available && !root.running && !root.live-finished: ViewCommand {
                                 text: SharedUi.text-sponsor-notice;
@@ -5360,6 +5586,13 @@ export component Workspace inherits Window {
                             accessible-id: "stack.retry-cpu";
                             clicked => { root.retry-cpu(); }
                         }
+                        if root.project-sources-needed: ViewCommand {
+                            text: "Relink originals…";
+                            accessible-id: "project.relink_for_open";
+                            primary: true;
+                            enabled: !root.retouch-busy;
+                            clicked => { root.open-retouch-file("linked-originals"); }
+                        }
                         if root.error-details != "": ViewCommand {
                             text: root.error-expanded ? "Hide details" : "Details";
                             accessible-id: "dialog.error-details";
@@ -5379,6 +5612,23 @@ export component Workspace inherits Window {
                 }
             }
         }
+        if root.show-source-strip && root.source-import-status != "" && !root.running: HorizontalLayout {
+            padding: 8px;
+            spacing: 8px;
+            DeskText {
+                text: root.source-import-status;
+                horizontal-stretch: 1;
+                wrap: word-wrap;
+                color: Desk.secondary;
+                accessible-id: "import.status";
+                accessible-live-region: polite;
+            }
+            ViewCommand {
+                text: "Dismiss";
+                accessible-label: "Dismiss import summary";
+                clicked => { root.source-import-status = ""; }
+            }
+        }
         // Keep the scroll position when Retouch or another page hides the rail.
         source-strip := SourceStrip {
             visible: root.show-source-strip;
@@ -5387,6 +5637,8 @@ export component Workspace inherits Window {
             thumbnails: root.thumbnails;
             selected-index: root.showing-alignment ? root.review-source-index : root.selected-source;
             selected-frames: root.selected-frames;
+            included-sources: root.included-sources;
+            included-count: root.included-count;
             comparing: root.showing-alignment;
             working-index: root.working-frame;
             follow-working: root.live-mode == "follow";
@@ -5827,9 +6079,10 @@ export component Workspace inherits Window {
     if delivery-popup.is-open: Rectangle { background: #0005; }
 
     delivery-popup := PopupWindow {
-        width: min(440px, root.width - 24px);
+        width: root.delivery-preview-key != "" && !root.delivery-preview-inline
+            ? root.width - 24px : root.delivery-sheet-width;
         // Keep the popup geometry stable while options and feedback change.
-        height: min(488px, root.height - 24px);
+        height: root.delivery-sheet-height;
         x: root.width - self.width - 12px;
         y: (root.height - self.height) / 2;
         close-policy: no-auto-close;
@@ -5845,14 +6098,27 @@ export component Workspace inherits Window {
                 return reject;
             }
 
+            if root.delivery-preview-key != "" && !root.delivery-preview-inline: ExportPreview {
+                x: 0px;
+                width: parent.width - root.delivery-sheet-width - 12px;
+                height: parent.height;
+                picture: root.delivery-preview-image;
+                status: root.delivery-preview-status;
+                artifact: root.delivery-output.labels[root.delivery-output.selected];
+                caption: root.delivery-kind == 2 ? "First frame of animation" : "";
+            }
+
             Rectangle {
+                width: root.delivery-sheet-width;
+                x: parent.width - self.width;
                 border-width: 1px;
                 border-color: Desk.boundary;
                 border-radius: 4px;
                 background: Desk.pane;
                 accessible-role: groupbox;
                 accessible-label: root.delivery-project ? "Save Retouch project"
-                    : root.delivery-scope == "retouch" ? "Export Retouch revision" : "Export result";
+                    : root.delivery-scope == "retouch" ? "Export Retouch revision"
+                    : root.delivery-scope == "batch" ? "Export finished stacks" : "Export result";
                 accessible-id: "export.sheet";
 
                 VerticalLayout {
@@ -5877,6 +6143,13 @@ export component Workspace inherits Window {
                         delivery-content := VerticalLayout {
                             alignment: start;
                             spacing: 8px;
+                            if root.delivery-preview-key != "" && root.delivery-preview-inline: ExportPreview {
+                                height: 140px;
+                                picture: root.delivery-preview-image;
+                                status: root.delivery-preview-status;
+                                artifact: root.delivery-output.labels[root.delivery-output.selected];
+                                caption: root.delivery-kind == 2 ? "First frame of animation" : "";
+                            }
                             if root.delivery-summary != "": DeskText {
                                 text: root.delivery-summary;
                                 color: Desk.secondary;
@@ -5912,12 +6185,13 @@ export component Workspace inherits Window {
                                 }
                             }
                             HorizontalLayout {
+                                visible: root.delivery-scope != "batch";
                                 spacing: 8px;
                                 DeskText { text: "Filename"; width: 90px; }
                                 delivery-stem := DeskInput {
                                     text <=> root.delivery-name;
                                     horizontal-stretch: 1;
-                                    enabled: root.delivery-editable;
+                                    enabled: root.delivery-editable && root.delivery-scope != "batch";
                                     accessible-id: "export.name";
                                     accessible-label: root.delivery-project ? "Project filename" : "Export filename";
                                     accepted => { root.save-delivery(); }
@@ -5925,6 +6199,14 @@ export component Workspace inherits Window {
                                 if root.delivery-suffix != "": DeskText {
                                     text: root.delivery-suffix;
                                     color: Desk.secondary;
+                                }
+                            }
+                            if root.delivery-scope == "batch": VerticalLayout {
+                                spacing: 3px;
+                                SectionLabel { text: "Output filenames"; }
+                                for stem in root.delivery-batch-names: DeskText {
+                                    text: stem.starts-with("and ") ? stem : "\{stem}\{root.delivery-suffix}";
+                                    wrap: word-wrap;
                                 }
                             }
                             VerticalLayout {

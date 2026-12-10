@@ -142,6 +142,7 @@ async fn execute(
             )
             .await?;
         let first = (frames.load)(0).await?.into_rgb()?;
+        control.record_canvas()?;
         let resources = stream::Resources {
             bytes: BROWSER_WORKING_BYTES,
             preview_depth: true,

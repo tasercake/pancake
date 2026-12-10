@@ -136,7 +136,7 @@ Select a single case with `--profile 61mp` or `--profile 102mp`. Use a fresh
 output directory. The native planner admits large brackets under a checked
 24 GiB logical working budget, including the selected alignment and slab
 configuration. For browser verification, check that an oversized raster
-is reported before blending and that **Save desktop project…** carries the
+is reported before blending and that **Save project…** in the desktop handoff carries the
 same bracket to the desktop CPU.
 
 ### CLI documentation and accessibility checks
