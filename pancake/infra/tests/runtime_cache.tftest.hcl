@@ -1,7 +1,8 @@
 mock_provider "cloudflare" {}
 
 variables {
-  zone_id = "0123456789abcdef0123456789abcdef"
+  account_id = "fedcba9876543210fedcba9876543210"
+  zone_id    = "0123456789abcdef0123456789abcdef"
 }
 
 run "cache_only_the_production_runtime" {
