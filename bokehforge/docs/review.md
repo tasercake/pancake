@@ -68,26 +68,26 @@ the viewport in device pixels, up to the server's viewport limits. On a slow
 connection it can display a sharper preview while the lossless image arrives.
 **Show mesh** toggles the backing mesh. **Save PLY** downloads the original.
 
-### Set up the server renderer
+### Server renderer setup
 
-Install Chrome or Chromium with hardware WebGPU and GStreamer with WebRTC, libnice,
-`rtpgccbwe`, `capssetter`, and the platform's hardware H.264 encoder. On Linux and Windows,
-use an NVIDIA GPU with NVENC and the `nvh264enc` plugin. On Linux, also
-install Xvfb and xauth for Chromium’s private virtual display. On macOS, Chromium
-uses Metal for rendering and GStreamer uses the `vtenc_h264_hw` VideoToolbox
-encoder. The media worker needs a Python interpreter with PyGObject and the
-GStreamer, GstRtp, GstSdp, and GstWebRTC introspection bindings. The viewer
-browser uses its ordinary H.264 video and WebP image support.
+Run `uv sync --frozen` in BokehForge, start Stackroom, and select a saved splat.
+On Windows x64 and macOS, the sync installs GStreamer and its Python bindings.
+On Ubuntu and Debian, Stackroom checks the system runtime on the first view and
+downloads any missing packages into the server user's cache using the host's
+APT repositories. Releases without the packaged Rust RTP plugin build it with
+the Rust toolchain used for the BokehForge source install.
 
-Check the plugins on the server with `gst-inspect-1.0 webrtcbin`,
-`gst-inspect-1.0 rtpgccbwe`, and `gst-inspect-1.0 nvh264enc` (or
-`gst-inspect-1.0 vtenc_h264_hw` on macOS). Some distributions package
-`rtpgccbwe` separately in the Rust RTP plugins.
+Stackroom uses an existing Chrome or Chromium or downloads Chromium on first
+use. First-time downloads need internet access on the server. Progress appears in
+the viewport, and later views reuse the browser and runtime on disk. The server
+GPU needs hardware WebGPU and working drivers with NVIDIA NVENC on Linux and
+Windows or Metal and VideoToolbox on macOS. The viewer runs in a browser with
+H.264 video and WebP image support.
 
-Use `--splat-media-python PATH` if the GStreamer bindings are in a different
-Python environment. For example, on Ubuntu with the distribution's PyGObject
-packages, pass `--splat-media-python /usr/bin/python3`. Set `STACKROOM_CHROMIUM`
-if Chrome or Chromium is installed at a custom location. Set
+Other Linux distributions can use an existing GStreamer installation with
+PyGObject, WebRTC, libnice, `rtpgccbwe`, `capssetter`, `nvh264enc`, and Xvfb
+with xauth. Use `--splat-media-python PATH` for custom GStreamer bindings.
+Set `STACKROOM_CHROMIUM` if Chrome or Chromium is installed at a custom location. Set
 `STACKROOM_CHROMIUM_FLAGS` to a JSON array of additional launch flags when the
 host needs different GPU configuration. To reach a viewer outside your local
 network, configure `--splat-stun-server` or `--splat-turn-server` when the

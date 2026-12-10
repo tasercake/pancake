@@ -1,7 +1,10 @@
+from pathlib import Path
 from struct import pack
+from subprocess import CompletedProcess
 
 import pytest
 
+from bokehforge.review import splat_runtime
 from bokehforge.review.splat_library import GAUSSIAN_PROPERTIES, read_ply_header, write_render_ply
 from bokehforge.review.splat_media import video_offer
 from bokehforge.review.splat_render import motion_size, parse_pose, viewport_size
@@ -55,3 +58,34 @@ def test_signaling_finds_negotiated_h264_and_bandwidth_feedback():
     assert video_offer(offer) == (108, 4)
     with pytest.raises(ValueError, match="Constrained Baseline"):
         video_offer(offer.replace("profile-level-id=42e01f", "profile-level-id=64001f"))
+
+
+@pytest.mark.skipif(splat_runtime.sys.platform != "linux", reason="uses the APT runtime path")
+def test_splat_runtime_prepares_missing_linux_plugins_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    plugin_path = "usr/lib/test-linux-gnu/gstreamer-1.0"
+
+    def probe(python, env):
+        plugins = env.get("GST_PLUGIN_PATH")
+        return [] if plugins and (Path(plugins) / "libgstrsrtp.so").is_file() else ["rtpgccbwe"]
+
+    def install(names, prefix, work):
+        (prefix / plugin_path).mkdir(parents=True)
+
+    def build(prefix, multiarch, work, progress):
+        (prefix / plugin_path / "libgstrsrtp.so").touch()
+
+    monkeypatch.setattr(splat_runtime.shutil, "which", lambda name, **_: name)
+    monkeypatch.setattr(splat_runtime.subprocess, "run", lambda *_, **__: CompletedProcess([], 100))
+    monkeypatch.setattr(splat_runtime, "_run_setup", lambda *_, **__: "test-linux-gnu")
+    monkeypatch.setattr(splat_runtime, "_media_probe", probe)
+    monkeypatch.setattr(splat_runtime, "_apt_packages", install)
+    monkeypatch.setattr(splat_runtime, "_build_rtp", build)
+
+    progress = []
+    python, prepared = splat_runtime._linux_media(None, {}, progress.append)
+    assert python == "/usr/bin/python3"
+    assert progress == ["Installing the Stackroom media runtime…"]
+    assert Path(prepared["GST_PLUGIN_PATH"]).joinpath("libgstrsrtp.so").is_file()
+    assert ".setup-" not in prepared["GST_PLUGIN_PATH"]
+    assert splat_runtime._linux_media(None, {}, pytest.fail) == (python, prepared)

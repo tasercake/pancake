@@ -27,7 +27,7 @@ def video_offer(sdp):
     raise ValueError("The browser must offer H.264 Constrained Baseline for the Stackroom viewport.")
 
 
-def main():
+def gstreamer():
     try:
         import gi
 
@@ -35,9 +35,31 @@ def main():
             gi.require_version(typelib, "1.0")
         from gi.repository import GLib, Gst, GstRtp, GstSdp, GstVideo, GstWebRTC
     except (ImportError, ValueError) as error:
-        raise RuntimeError("Install GStreamer and its Python bindings for the Stackroom media worker.") from error
+        raise RuntimeError("The Stackroom media worker could not load the GStreamer Python bindings.") from error
 
     Gst.init(None)
+    return GLib, Gst, GstRtp, GstSdp, GstVideo, GstWebRTC
+
+
+def encoder_factory():
+    return "vtenc_h264_hw" if sys.platform == "darwin" else "nvh264enc"
+
+
+def probe():
+    try:
+        _, gst, *_ = gstreamer()
+    except RuntimeError as error:
+        print(json.dumps({"error": str(error)}))
+        return
+    factories = (
+        "appsrc", "videoconvert", "capsfilter", "h264parse", "rtph264pay", "capssetter",
+        "webrtcbin", "nicesrc", "nicesink", "rtpgccbwe", encoder_factory(),
+    )
+    print(json.dumps({"missing": [name for name in factories if gst.ElementFactory.find(name) is None]}))
+
+
+def main():
+    GLib, Gst, GstRtp, GstSdp, GstVideo, GstWebRTC = gstreamer()
     output_lock = Lock()
 
     def send(op, **fields):
@@ -47,7 +69,7 @@ def main():
     def element(factory, name):
         obj = Gst.ElementFactory.make(factory, name)
         if obj is None:
-            raise RuntimeError(f"Install the GStreamer {factory} element on the Stackroom host.")
+            raise RuntimeError(f"The Stackroom media worker could not load the GStreamer {factory} element.")
         return obj
 
     loop = GLib.MainLoop()
@@ -61,7 +83,7 @@ def main():
     convert = element("videoconvert", "rgb-to-yuv")
     raw = element("capsfilter", "encoder-input")
     raw.set_property("caps", Gst.Caps.from_string("video/x-raw,format=NV12,colorimetry=bt709"))
-    factory = "vtenc_h264_hw" if sys.platform == "darwin" else "nvh264enc"
+    factory = encoder_factory()
     encoder = element(factory, "encoder")
     encoder.set_property("bitrate", START_BITRATE // 1000)
     if factory == "vtenc_h264_hw":
@@ -331,7 +353,10 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        if sys.argv[1:] == ["--probe"]:
+            probe()
+        else:
+            main()
     except Exception as error:
         print(json.dumps({"op": "error", "message": str(error)}), flush=True)
         sys.exit(1)

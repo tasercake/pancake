@@ -7,7 +7,6 @@ from ipaddress import ip_address
 import json
 import logging
 import os
-from pathlib import Path
 from secrets import token_urlsafe
 import shutil
 import signal
@@ -23,6 +22,7 @@ from wsproto.events import BytesMessage, CloseConnection, Ping, TextMessage
 from wsproto.utilities import RemoteProtocolError
 
 from .splat_media import HEADER, START_BITRATE
+from .splat_runtime import MEDIA_WORKER, RuntimeSetup
 from .websocket import accept_websocket
 
 
@@ -31,7 +31,6 @@ MAX_VIEW_EDGE = 4096
 MAX_FRAME = 4 * MAX_VIEW_PIXELS
 MAX_SIGNAL = 65_536
 LOG = logging.getLogger(__name__)
-WORKER = Path(__file__).with_name("splat_media.py")
 
 
 def viewport_size(width, height):
@@ -128,31 +127,14 @@ class ViewSocket:
             self.connection.shutdown(SHUT_RDWR)
 
 
-def chrome_binary():
-    if path := os.environ.get("STACKROOM_CHROMIUM"):
-        return path
-    names = ("chromium", "chromium-browser", "google-chrome", "chrome", "chrome.exe")
-    for name in names:
-        if path := shutil.which(name):
-            return path
-    paths = [Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")]
-    for environment in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
-        if root := os.environ.get(environment):
-            paths.append(Path(root) / "Google/Chrome/Application/chrome.exe")
-    for path in paths:
-        if path.is_file():
-            return str(path)
-    raise ValueError("Install Chrome or Chromium on the Stackroom host, or set STACKROOM_CHROMIUM.")
-
-
-def start_browser(binary, profile, url):
-    command = [binary]
+def start_browser(runtime, profile, url):
+    command = [runtime.chrome]
     options = ["--enable-gpu", "--no-first-run", "--disable-background-networking",
                "--disable-background-timer-throttling", "--disable-renderer-backgrounding"]
     if sys.platform.startswith("linux"):
-        xvfb = shutil.which("xvfb-run")
+        xvfb = shutil.which("xvfb-run", path=runtime.env.get("PATH"))
         if xvfb is None:
-            raise ValueError("Install Xvfb and xauth to run Stackroom's private Chromium display on Linux.")
+            raise ValueError("Stackroom could not find the private Chromium display.")
         # Headless Chromium can disable GPU compositing on Linux. A private X
         # display lets the normal Vulkan window use hardware without a desktop.
         command[:0] = [xvfb, "-a", "-s", "-screen 0 1280x720x24 -nolisten tcp"]
@@ -164,7 +146,7 @@ def start_browser(binary, profile, url):
     if not isinstance(extra, list) or not all(isinstance(arg, str) and arg.startswith("--") for arg in extra):
         raise ValueError("STACKROOM_CHROMIUM_FLAGS must be a JSON array of Chromium flags.")
     return subprocess.Popen([*command, f"--user-data-dir={profile}", *options, *extra, url],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env=runtime.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             start_new_session=os.name == "posix")
 
 
@@ -190,14 +172,13 @@ def stop_process(process, *, group=False):
 
 class SplatViews:
     def __init__(self, media_python=None, stun_server=None, turn_server=None):
-        self.python = str(media_python or sys.executable)
+        self.runtime = RuntimeSetup(media_python)
         self.ice = {"stun-server": stun_server, "turn-server": turn_server}
         self.lock = Lock()
         self.sessions = {}
         self.closed = False
 
     def serve(self, handler, asset):
-        chrome = chrome_binary()
         with self.lock:
             if self.closed or len(self.sessions) >= 4:
                 handler.json(503, {"error": "All Stackroom splat viewports are in use."})
@@ -205,7 +186,7 @@ class SplatViews:
             session = SplatView(asset, handler, self.ice)
             self.sessions[session.token] = session
         try:
-            session.serve(chrome, self.python)
+            session.serve(self.runtime)
         finally:
             session.close()
             with self.lock:
@@ -273,6 +254,12 @@ class SplatView:
         if self.viewer is not None:
             self.viewer.close()
 
+    def setup_progress(self, message):
+        # Runtime preparation can finish and serve other viewers even if the
+        # tab that started it disconnects.
+        with suppress(OSError, RemoteProtocolError):
+            self.send("progress", message=message)
+
     def close(self):
         with self.lock:
             if self.closed:
@@ -307,7 +294,7 @@ class SplatView:
                 pipe.write(pixels)
             pipe.flush()
 
-    def serve(self, chrome, media_python):
+    def serve(self, setup):
         ws = accept_websocket(self.handler)
         if ws is None:
             return
@@ -316,13 +303,18 @@ class SplatView:
                 if self.closed:
                     return
                 self.viewer = ViewSocket(self.handler, ws)
-                self.media = subprocess.Popen([media_python, str(WORKER)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            runtime = setup.prepare(self.setup_progress)
+            with self.lock:
+                if self.closed:
+                    return
+                self.media = subprocess.Popen([runtime.python, str(MEDIA_WORKER)], env=runtime.env,
+                                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)
                 Thread(target=self.read_media, name="splat-media", daemon=True).start()
                 self.profile = TemporaryDirectory(prefix="stackroom-render-")
                 host, port = self.handler.server.server_address
                 if host == "0.0.0.0":
                     host = "127.0.0.1"
-                self.browser = start_browser(chrome, self.profile.name,
+                self.browser = start_browser(runtime, self.profile.name,
                                              f"http://{host}:{port}/splat-render.html#{self.token}")
                 self.start_timeout = Timer(45, self.fail, ("The server GPU or WebRTC viewport did not start.",))
                 self.start_timeout.daemon = True

@@ -855,7 +855,8 @@ def main(argv=None, *, reload_worker=None):
     splats.add_argument("--splat-inputs", type=Path, help="Directory containing generation inputs")
     splats.add_argument("--splat-model-archive", type=Path, help="Root containing the pinned macro-splat model checkouts and snapshots")
     splats.add_argument("--splat-model-python", type=Path, help="Python executable in the CUDA model environment")
-    splats.add_argument("--splat-media-python", type=Path, help="Python with PyGObject and GStreamer for splat video")
+    splats.add_argument("--splat-media-python", type=Path,
+                        help="Override the automatically selected Python for splat video")
     splats.add_argument("--splat-stun-server", help="Optional STUN server URI for WebRTC viewport connections")
     splats.add_argument("--splat-turn-server", help="Optional TURN server URI for WebRTC viewport connections")
     args = parser.parse_args(argv)
