@@ -736,7 +736,8 @@ impl Session {
                         pancake::config::recipe::portable_name(relative)
                     })
                     .collect::<Result<_, String>>()?;
-                let recipe = view::capture_stack_recipe(window, inputs, settings(window)?.device)?;
+                let settings = projects::settings(self, window)?;
+                let recipe = view::capture_stack_recipe(window, inputs, settings)?;
                 let written = recipe.write_file(&destination, sources)?;
                 view::text(
                     window,
@@ -1311,21 +1312,20 @@ fn after_source_removal(session: &mut Session, window: &ComponentInstance) -> Ui
     projects::sync(session, window)
 }
 
-/// Capture a validated snapshot of the current native processing controls.
+/// Read the selected processing device.
 ///
 /// # Errors
 ///
-/// Returns invalid fields and explicitly unrecognized default device settings.
-pub(super) fn settings(window: &ComponentInstance) -> UiResult<JobSettings> {
-    let device = match value::<i32>(window, "device-index")? {
-        0_i32 => std::env::var("PANCAKE_DEFAULT_DEVICE")
+/// Returns an invalid selection or an unrecognized default device name.
+fn device(window: &ComponentInstance) -> UiResult<DevicePreference> {
+    match value::<i32>(window, "device-index")? {
+        0_i32 => Ok(std::env::var("PANCAKE_DEFAULT_DEVICE")
             .ok()
-            .map_or(Ok(DevicePreference::Auto), |name| name.parse())?,
-        1_i32 => DevicePreference::Cpu,
-        2_i32 => DevicePreference::Gpu,
-        _ => return Err("Invalid processing device preference.".into()),
-    };
-    view::settings(window, device)
+            .map_or(Ok(DevicePreference::Auto), |name| name.parse())?),
+        1_i32 => Ok(DevicePreference::Cpu),
+        2_i32 => Ok(DevicePreference::Gpu),
+        _ => Err("Invalid processing device preference.".into()),
+    }
 }
 
 /// Submit the same validated immutable stack performed by the headless CLI.
@@ -1341,7 +1341,7 @@ fn start(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiRe
 /// # Errors
 /// Returns an invalid order, view binding, or worker request.
 fn preview_alignment(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
-    let mut settings = settings(window)?;
+    let mut settings = projects::settings(session, window)?;
     settings.alignment_correction = None;
     settings.check_frames = true;
     launch(session, window, settings)

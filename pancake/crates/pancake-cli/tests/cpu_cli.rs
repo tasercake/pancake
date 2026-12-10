@@ -58,7 +58,6 @@ fn help_is_headless() -> Result<(), Box<dyn Error>> {
         "--kernel-size",
         "--pyramid-levels",
         "--scale-factor",
-        "--max-precision",
         "--slab-size",
         "--slab-overlap",
         "--auto",
@@ -105,6 +104,10 @@ fn help_is_headless() -> Result<(), Box<dyn Error>> {
         stdout.contains("Align automatically (default)")
             && stdout.contains("possible values: off, auto"),
         "help must document the available alignment modes and default",
+    )?;
+    require(
+        !stdout.contains("--max-precision"),
+        "help must omit the retired alignment precision flag",
     )?;
     require(output.stderr.is_empty(), "help must write to stdout")?;
     Ok(())

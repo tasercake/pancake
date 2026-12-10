@@ -69,10 +69,10 @@ preload header for Early Hints alongside the preload in the HTML.
 ## Manage browser infrastructure
 
 Use the [Pancake infrastructure workflow](../../.github/workflows/pancake-infrastructure.yml)
-for OpenTofu. Pull requests validate the stacks without production credentials.
-Dispatch the workflow on `main` to plan or apply changes. Select the stack,
-run `plan`, and review the job log before dispatching `apply` on the same
-revision. The apply run saves a fresh plan and applies it in the same job.
+for OpenTofu. Pull requests validate the configuration without production
+credentials. Dispatch the workflow on `main` to run `plan`. Review the job log
+before dispatching `apply` on the same revision. The apply run saves a
+fresh plan and applies it in the same job.
 
 Configure the `pancake-infrastructure` GitHub environment with a private R2
 state bucket and the following variables and secrets.
@@ -86,26 +86,25 @@ state bucket and the following variables and secrets.
 | Secret | `OPENTOFU_STATE_SECRET_ACCESS_KEY` | Matching R2 S3 secret with object read and write access |
 | Secret | `CLOUDFLARE_API_TOKEN` | Token with **Zone → Cache Rules → Edit** for the runtime cache and permission to manage the sample R2 bucket, CORS, and custom domain |
 
-The stacks use distinct state objects in that bucket.
+The browser cache and sample bucket share `pancake/browser.tfstate` in that bucket.
 [R2 credentials](https://developers.cloudflare.com/r2/api/tokens/) · [Cloudflare token permissions](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)
 
 ### Transfer the existing browser sample state
 
-Before planning changes to the deployed sample bucket, set the temporary
+Before planning browser infrastructure changes, set the temporary
 environment secret `OPENTOFU_BROWSER_SAMPLES_STATE` to the existing state
-snapshot. Dispatch `migrate-sample-state` for `browser-samples` on `main`.
-The job transfers the bucket, CORS, and domain state into an empty remote
-state. Once the transfer succeeds, remove the temporary secret and run
+snapshot. Dispatch `migrate-sample-state` on `main`. The job transfers the
+bucket, CORS, and domain entries into the shared state. Once the transfer
+succeeds, remove the temporary secret and run
 `plan` to check the adoption. The pinned provider requires the original
 state for CORS because it lacks import support.
 [R2 bucket CORS resource](https://github.com/cloudflare/terraform-provider-cloudflare/blob/v5.30.0/docs/resources/r2_bucket_cors.md#import)
 
 ### Provision the browser runtime cache
 
-[OpenTofu](../infra/browser-cache/main.tf) makes `/runtime/` on
+[OpenTofu](../infra/browser-cache.tf) makes `/runtime/` on
 `pancake.penukonda.me` eligible for edge caching. It follows the Pages cache
-headers for each release and keeps HTTP errors out of the edge cache. Select
-`browser-cache` in the infrastructure workflow to update the rule.
+headers for each release and keeps HTTP errors out of the edge cache.
 
 Check the zone's `http_request_cache_settings` entry point before the first
 apply. Each zone has one ruleset for that phase, and the resource owns the
@@ -127,7 +126,7 @@ The browser opens the [sample catalog](https://pancake-demos.penukonda.me/pancak
 from a dedicated public R2 bucket. The browser entry point names the catalog
 URL and allows its hostname in the content security policy. The bucket and
 hostname are managed by the [infrastructure workflow](#manage-browser-infrastructure)
-using the [browser-samples stack](../infra/browser-samples/main.tf).
+using the [browser sample configuration](../infra/browser-samples.tf).
 
 To add a bracket, give it an ID and title in
 [`sources.json`](../infra/browser-samples/sources.json). Put the developed

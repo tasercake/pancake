@@ -89,9 +89,8 @@ impl Design {
             "}\nexport global SharedUi {\n\
              in property <[string]> method-labels;\n\
              in property <[string]> method-ids;\n\
-             in property <[string]> alignment-labels;\n\
              in property <int> default-method;\n\
-             in property <int> default-alignment;\n\
+             in property <bool> default-alignment-enabled;\n\
              in property <bool> default-auto-crop;\n\
              in property <[string]> output-formats;\n\
              in property <[string]> output-extensions;\n\

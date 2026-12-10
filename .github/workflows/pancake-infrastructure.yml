@@ -4,18 +4,11 @@ on:
   pull_request:
     paths:
       - .github/workflows/pancake-infrastructure.yml
-      - pancake/infra/**/*.tf
+      - pancake/infra/*.tf
       - pancake/infra/**/*.tftest.hcl
-      - pancake/infra/**/.terraform.lock.hcl
+      - pancake/infra/.terraform.lock.hcl
   workflow_dispatch:
     inputs:
-      stack:
-        description: Infrastructure stack
-        required: true
-        type: choice
-        options:
-          - browser-cache
-          - browser-samples
       operation:
         description: OpenTofu operation
         required: true
@@ -29,22 +22,20 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+    working-directory: pancake/infra
+
 env:
   TF_IN_AUTOMATION: "true"
   OPENTOFU_VERSION: "1.10.10"
 
 jobs:
   validate:
-    name: Validate ${{ matrix.stack }}
+    name: Validate browser infrastructure
     runs-on: ubuntu-24.04
     timeout-minutes: 8
-    strategy:
-      matrix:
-        stack: [browser-cache, browser-samples]
-    defaults:
-      run:
-        shell: bash
-        working-directory: pancake/infra/${{ matrix.stack }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,11 +48,10 @@ jobs:
           tofu fmt -check -recursive
           tofu init -backend=false -input=false -lockfile=readonly
           tofu validate -no-color
-      - if: matrix.stack == 'browser-cache'
-        run: tofu test -no-color
+          tofu test -no-color
 
   manage:
-    name: ${{ inputs.operation }} ${{ inputs.stack }}
+    name: Manage browser infrastructure
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: validate
     runs-on: ubuntu-24.04
@@ -70,12 +60,7 @@ jobs:
     concurrency:
       group: pancake-infrastructure
       cancel-in-progress: false
-    defaults:
-      run:
-        shell: bash
-        working-directory: pancake/infra/${{ inputs.stack }}
     env:
-      STACK: ${{ inputs.stack }}
       STATE_BUCKET: ${{ vars.OPENTOFU_STATE_BUCKET }}
       TF_VAR_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       TF_VAR_zone_id: ${{ vars.CLOUDFLARE_ZONE_ID }}
@@ -102,14 +87,10 @@ jobs:
         env:
           SAMPLE_STATE: ${{ secrets.OPENTOFU_BROWSER_SAMPLES_STATE }}
         run: |
-          if [[ "$STACK" != browser-samples ]]; then
-            echo "::error::Select browser-samples to transfer the sample bucket state."
-            exit 1
-          fi
           : "${SAMPLE_STATE:?Set OPENTOFU_BROWSER_SAMPLES_STATE to the previous sample state}"
           remote_state=$(tofu state pull)
           if [[ -n "$remote_state" ]]; then
-            echo "::error::The sample stack already has remote state."
+            echo "::error::Pancake browser infrastructure already has remote state."
             exit 1
           fi
           jq -e '
@@ -128,10 +109,8 @@ jobs:
         run: |
           : "${TF_VAR_zone_id:?Set CLOUDFLARE_ZONE_ID in the GitHub environment}"
           : "${CLOUDFLARE_API_TOKEN:?Set CLOUDFLARE_API_TOKEN in the GitHub environment}"
-          if [[ "$STACK" == browser-samples ]] &&
-            ! tofu state list cloudflare_r2_bucket.samples | grep -Fxq cloudflare_r2_bucket.samples
-          then
-            echo "::error::Transfer the deployed sample bucket's state before planning its changes."
+          if ! tofu state list cloudflare_r2_bucket.samples | grep -Fxq cloudflare_r2_bucket.samples; then
+            echo "::error::Transfer the deployed sample bucket's state before planning browser infrastructure changes."
             exit 1
           fi
           plan="$RUNNER_TEMP/pancake.tfplan"

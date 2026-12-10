@@ -34,7 +34,7 @@ impl Method {
 }
 
 impl AlignmentMode {
-    /// Registration modes in workspace order.
+    /// Registration modes accepted by the CLI and stored settings.
     pub const CHOICES: [Choice<Self>; 2] = [
         choice("off", "Off", Self::Off),
         choice("auto", "Auto", Self::Auto),

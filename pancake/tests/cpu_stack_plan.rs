@@ -45,7 +45,6 @@ fn perspective_recovers_a_well_constrained_plane() -> Result<(), String> {
     let settings = JobSettings {
         alignment_reference: AlignmentReference::First,
         device: DevicePreference::Cpu,
-        max_precision: true,
         ..JobSettings::default()
     };
     let result = run(
@@ -103,7 +102,6 @@ fn mixed_aspect_registration_uses_the_shared_scene() -> Result<(), String> {
     let settings = JobSettings {
         alignment_reference: AlignmentReference::First,
         device: DevicePreference::Cpu,
-        max_precision: true,
         ..JobSettings::default()
     };
     let result = run(
@@ -170,7 +168,6 @@ fn auto_recovers_from_occlusion_using_independent_patches() -> Result<(), String
         alignment: AlignmentMode::Auto,
         alignment_reference: AlignmentReference::First,
         device: DevicePreference::Cpu,
-        max_precision: true,
         ..JobSettings::default()
     };
     let result = run(
@@ -258,7 +255,6 @@ fn auto_resolves_a_conflicting_occlusion_link_on_shared_anchor_detail() -> Resul
     let settings = JobSettings {
         alignment: AlignmentMode::Auto,
         alignment_reference: AlignmentReference::First,
-        max_precision: true,
         device: DevicePreference::Cpu,
         ..JobSettings::default()
     };
@@ -383,7 +379,6 @@ fn slab_reuses_the_warp_of_the_shared_frame() -> Result<(), String> {
     let settings = JobSettings {
         alignment: AlignmentMode::Auto,
         device: DevicePreference::Cpu,
-        max_precision: true,
         slab_size: 2,
         slab_overlap: 1,
         ..JobSettings::default()
@@ -522,7 +517,6 @@ fn registration_preserves_all_reference_conventions_and_crop() -> Result<(), Str
             bit_depth: BitDepth::Sixteen,
             device: DevicePreference::Cpu,
             auto_crop: true,
-            max_precision: true,
             ..JobSettings::default()
         };
         let previous = reference == AlignmentReference::Previous;
@@ -649,7 +643,6 @@ fn previous_reference_reports_a_flat_frame_and_recovers_after_it() -> Result<(),
         alignment_reference: AlignmentReference::Previous,
         review_policy: pancake::config::ReviewPolicy::AllowWarnings,
         device: DevicePreference::Cpu,
-        max_precision: true,
         ..JobSettings::default()
     };
     let result = run(
@@ -829,7 +822,6 @@ fn bounded_warp_failure_keeps_both_frames_in_fusion() -> Result<(), String> {
     let settings = JobSettings {
         alignment: AlignmentMode::Auto,
         device: DevicePreference::Cpu,
-        max_precision: true,
         ..JobSettings::default()
     };
     // Both thumbnails and the working fusion accumulator fit within their
@@ -924,7 +916,6 @@ fn registered_margins_preserve_the_only_covering_source() -> Result<(), String> 
             method,
             alignment: AlignmentMode::Auto,
             device: DevicePreference::Cpu,
-            max_precision: true,
             ..JobSettings::default()
         };
         let options = Options {
@@ -978,7 +969,6 @@ fn exposure_coverage_budget_preserves_nonblocking_alignment() -> Result<(), Stri
         method: Method::ExposureFusion,
         device: DevicePreference::Cpu,
         pyramid_levels: 3,
-        max_precision: true,
         ..JobSettings::default()
     };
     let compute = |alignment| {
@@ -1241,7 +1231,6 @@ fn manual_and_automatic_crop_preserve_the_same_pixels() -> Result<(), String> {
         method: Method::Parfait,
         alignment: AlignmentMode::Auto,
         device: DevicePreference::Cpu,
-        max_precision: true,
         ..JobSettings::default()
     };
     let options = Options::default();

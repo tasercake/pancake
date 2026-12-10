@@ -124,7 +124,7 @@ impl<T> Review<T> {
     ) -> UiResult<Option<Request<'_, T>>> {
         let correction = draft(window)?;
         let index = usize::try_from(correction.frame().saturating_sub(1))?;
-        let displayed = if value::<i32>(window, "alignment-index")? == 0_i32 {
+        let displayed = if !value::<bool>(window, "alignment-enabled")? {
             self.report
                 .without_estimated_alignment()?
                 .with_alignment_correction(correction)?

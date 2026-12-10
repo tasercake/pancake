@@ -10,7 +10,7 @@
 4. Click **1:1** to check fine detail and **Fit** to see the whole image.
 5. Open **Export** for the finished result. Confirm its filename and destination and export a **16-bit TIFF** for editing. Choose **JPEG** for a smaller file to share.
 
-If you have no stack handy, save both sample frames ([near focus](../../assets/quickstart/focus-near.png) and [far focus](../../assets/quickstart/focus-far.png)) and open them together. The sample frames already share a pixel grid. Set **Alignment** to **Off** before stacking them.
+If you have no stack handy, save both sample frames ([near focus](../../assets/quickstart/focus-near.png) and [far focus](../../assets/quickstart/focus-far.png)) and open them together. The sample frames already share a pixel grid, so you can clear **Align images** before stacking them.
 
 ## Work on several brackets
 
@@ -184,9 +184,11 @@ In **Files**, clear a frame’s checkbox to exclude it from the next stack. Chec
 it again to include it. Select a source to move it earlier or later, or use
 **Reverse** to flip the whole focus sweep. This changes the processing order.
 
-**Alignment** defaults to **Auto**. Pancake uses shared detail to choose a
-geometric model for each frame. Choose **Off** to stack frames as captured.
-Recipes saved with a retired alignment mode open with **Auto** selected.
+**Align images** is checked by default. Pancake uses shared detail to choose a
+geometric model for each frame and refines the fit at high precision. Clear
+**Align images** to stack without automatic registration. **Crop to alignment
+margins** sits directly below it and is available while **Align images** is
+checked.
 
 In the Stack inspector, open **Advanced settings** and choose **Preview
 alignment…** under **Alignment details** to inspect a bracket before stacking.
@@ -194,15 +196,12 @@ Choose an included photo in the filmstrip or the frame picker. Switch
 between **Original** and **With alignment** at the same zoom and turn on
 **Show shared crop** when the comparison has usable margins. The details also
 show decoded image size and minimum fusion memory for large originals.
-With **Alignment Off**, the comparison still previews automatic alignment.
+With **Align images** cleared, the comparison still previews automatic
+alignment.
 
-Under **Alignment details**, enter a one-based reference frame number in the
-included processing order. You can also enter `auto`, `first`, `middle`, or
-`previous`.
-To align on a textured part of the subject, enter the region as four percentages
-in left, top, right, bottom order, such as `20,20,80,80`. Leave the region
-blank to use the whole image. Leave the reference blank to let Pancake choose
-an anchor based on shared detail.
+Pancake chooses the reference automatically and uses the whole image. A loaded
+recipe can supply a reference or constrain alignment to a smaller region.
+[CLI alignment settings](cli.md#choose-settings)
 
 In the alignment comparison, enter horizontal and vertical pixel shifts and
 choose **Preview shift**. Positive values move the photo right and down. Pan or
@@ -322,24 +321,24 @@ Pancake starts with slabbing off.
 
 | If you see… | Try… |
 | --- | --- |
-| A shift, focus breathing, or a small change in viewpoint | Use **Auto** alignment and preview the fit in **Alignment details**. |
-| Uneven edges after alignment | Open **Advanced settings** and enable **Crop aligned margins** under **Alignment details** before stacking. |
+| A shift, focus breathing, or a small change in viewpoint | Check **Align images** and preview the fit in **Alignment details**. |
+| Uneven edges after alignment | Check **Crop to alignment margins** before stacking. |
 | Different brightness across a bracket with the same focus | Choose **Exposure fusion** to blend the bracket. |
 | A GPU processing error | Open **Preferences**, set **Processing device** to **CPU**, and try again. |
 
 Both methods blend only the pixels each frame covers. Pancake centers frames
 with different aspect ratios and preserves their shape. When a single frame
 covers a pixel, the stack uses that frame's color. Areas with no source
-coverage appear black. Use **Crop aligned margins** under **Alignment details**
-to keep the area shared by every frame.
+coverage appear black. Use **Crop to alignment margins** to keep the area
+shared by every frame.
 
 When two **Auto** alignment references disagree, Pancake checks both fits
 against the same visible detail in the anchor frame.
 
 If a frame cannot be aligned, Pancake keeps it in the stack at its original
-position or a nearby verified placement. Use **Alignment details** under
-**Advanced settings** to preview the bracket, change the reference, or request
-higher precision before stacking again.
+position or a nearby verified placement. Open **Advanced settings** and choose
+**Preview alignment…** to inspect the fit or preview a manual frame shift before
+stacking again.
 
 ## File formats
 

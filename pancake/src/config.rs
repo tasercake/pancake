@@ -308,8 +308,10 @@ pub struct JobSettings {
     #[doc(hidden)]
     #[serde(rename = "max_scale_step", skip_serializing)]
     pub retired_scale_step: serde::de::IgnoredAny,
-    /// Request high-precision registration.
-    pub max_precision: bool,
+    /// Accept the retired precision switch when reading older saved settings.
+    #[doc(hidden)]
+    #[serde(rename = "max_precision", skip_serializing)]
+    pub retired_alignment_precision: serde::de::IgnoredAny,
     /// Frames per slab, or zero for whole-stack processing.
     pub slab_size: u32,
     /// Shared frames in consecutive slabs.
@@ -347,7 +349,7 @@ impl Default for JobSettings {
             pyramid_levels: options::PYRAMID_LEVELS.default,
             scale_factor: options::SCALE_FACTOR.default,
             retired_scale_step: serde::de::IgnoredAny,
-            max_precision: false,
+            retired_alignment_precision: serde::de::IgnoredAny,
             slab_size: options::SLAB_SIZE.default,
             slab_overlap: options::SLAB_OVERLAP.default,
             auto: false,
