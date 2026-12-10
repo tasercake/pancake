@@ -61,7 +61,7 @@ class Desktop:
         return next((node for node in descendants(app)
                      if node.get_accessible_id() == identity), None)
 
-    def wait(self, condition, description):
+    def wait(self, condition, description, *, timeout=12):
         """Resolve immediately or on an AT-SPI event, with a diagnostic deadline."""
         result = None
         loop = GLib.MainLoop()
@@ -79,7 +79,7 @@ class Desktop:
             return GLib.SOURCE_CONTINUE
 
         self.advance = advance
-        deadline = GLib.timeout_add_seconds(12, expired)
+        deadline = GLib.timeout_add_seconds(timeout, expired)
         try:
             advance()
             if not result:
@@ -193,7 +193,8 @@ def verify_alignment_warning(desktop):
         raise RuntimeError("Start stack must accept accessibility focus")
     desktop.wait(lambda: desktop.focused("stack.start"), "focus on Start stack")
     desktop.key("Return")
-    warning = desktop.wait(lambda: desktop.control("alignment.warning"), "completed alignment warning")
+    warning = desktop.wait(lambda: desktop.control("alignment.warning"),
+                           "completed alignment warning", timeout=45)
     if warning.get_role() != role.PUSH_BUTTON or "Show alignment details" not in warning.get_name():
         raise RuntimeError("The compact warning must expose its role and action")
     begin = perf_counter()

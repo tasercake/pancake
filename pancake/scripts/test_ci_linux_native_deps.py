@@ -64,7 +64,8 @@ if os.environ["PANCAKE_FIXTURE_FAIL_ON"] in args:
                 self.assertEqual(update[update_index + 1:],
                                  ["--error-on=any", "--no-list-cleanup"])
                 options = install[1:install.index("install")]
-                self.assertEqual(options, update[3:update_index])
+                self.assertEqual(update[3:update_index],
+                                 options + ["-o", "Acquire::https::No-Cache=true"])
                 self.assertIn("Dir::Etc::sourceparts=-", options)
                 sources = calls[0]["sources"]
                 self.assertTrue(all(call["sources"] == sources for call in calls))

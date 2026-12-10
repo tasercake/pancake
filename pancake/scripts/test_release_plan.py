@@ -1,4 +1,4 @@
-"""Release history, version allocation, and Copilot input/output contracts."""
+"""Release history, version allocation, and candidate preparation."""
 
 import hashlib
 import json
@@ -12,7 +12,7 @@ from unittest.mock import patch
 from miri_host_policy import validate
 from release_plan import (
     Change, PublishedRelease, allocate_version, baseline, inventory, notes,
-    read_advice, release_prompt, prepare_source, update_manifests,
+    prepare, prepare_source, update_manifests,
 )
 
 
@@ -26,7 +26,7 @@ def dependency_table(name):
 
 
 class ReleasePlanTests(unittest.TestCase):
-    """Check release behavior without publishing or invoking Copilot."""
+    """Check release behavior using local Git fixtures."""
 
     def test_stable_changelog_includes_prereleases_and_ignores_draft(self):
         stable = PublishedRelease("v0.1.0", "base", False)
@@ -52,37 +52,49 @@ class ReleasePlanTests(unittest.TestCase):
         self.assertEqual(allocate_version([initial], set(), "major", "stable"), "0.4.0")
         self.assertEqual(allocate_version([stable], set(), "major", "stable"), "2.0.0")
 
-    def test_copilot_advice_cannot_invent_references_or_include_markup(self):
-        first = Change("a" * 40, "Fix reading (#14)", "", True)
-        self.assertIsNone(read_advice('{"bump":"0.9.0","highlights":[]}', [first]))
-        for revision, summary in (
-            ("z" * 12, "Read images"), ("a" * 12, "[link](https://bad.example)"), ("a" * 12, "Read\nimages"),
-        ):
-            result = json.dumps({"bump": "minor", "highlights": [{"change": revision, "summary": summary}]})
-            self.assertIsNone(read_advice(result, [first]))
-        advice = read_advice('{"bump":"patch","highlights":[{"change":"aaaaaaaaaaaa","summary":"Read images"}]}',
-                             [first])
-        self.assertEqual(advice, ("patch", [(first, "Read images")]))
+    def test_prepare_uses_git_history_for_the_version_and_candidate(self):
+        base = Change("a" * 40, "Previous release", "", True)
+        feature = Change("b" * 40, "Add browser demo stacks (#129)", "", True)
+        stable = PublishedRelease("v0.3.0", base.revision, False)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "candidate"
+            manifest = root / "Cargo.toml"
+            with patch("release_plan.SOURCE", root), patch(
+                "release_plan.inventory", return_value=([feature, base], [stable], {"v0.3.0"}),
+            ), patch("release_plan.prepare_source", return_value=(manifest,)) as stage:
+                version = prepare(output, feature.revision, "stable", [], "owner/repo")
 
-    def test_notes_include_every_change_even_if_copilot_skips_it(self):
+            self.assertEqual(version, "0.4.0")
+            stage.assert_called_once_with(root, version)
+            self.assertEqual((output / "candidate-files.txt").read_text(), "Cargo.toml\n")
+            changelog = (output / "changelog.md").read_text()
+            self.assertIn("Add browser demo stacks", changelog)
+            self.assertIn("https://github.com/owner/repo/pull/129", changelog)
+            self.assertNotIn("Previous release", changelog)
+
+    def test_prepare_skips_a_source_already_published_as_stable(self):
+        source = Change("a" * 40, "Published source", "", True)
+        stable = PublishedRelease("v0.4.0", source.revision, False)
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "candidate"
+            with patch(
+                "release_plan.inventory", return_value=([source], [stable], {"v0.4.0"}),
+            ), patch("release_plan.prepare_source") as stage:
+                self.assertIsNone(prepare(output, source.revision, "stable", [], "owner/repo"))
+            stage.assert_not_called()
+            self.assertFalse(output.exists())
+
+    def test_notes_link_every_change(self):
         product = Change("a" * 40, "Fix reading (#14)", "", True)
         companion = Change("b" * 40, "BokehForge [maintenance] @someone", "", False)
-        result = notes("owner/repo", "a" * 40, None, [product, companion], [(product, "Read images")])
-        self.assertIn("Read images", result)
+        result = notes("owner/repo", "a" * 40, None, [product, companion])
+        self.assertIn("Fix reading", result)
         self.assertIn("https://github.com/owner/repo/pull/14", result)
         self.assertIn("https://github.com/owner/repo/commit/" + "b" * 40, result)
         self.assertIn("Other repository changes", result)
         self.assertIn("&#64;someone", result)
         self.assertIn("## Full changelog", result)
-
-    def test_prompt_is_bounded_but_uses_product_history_for_the_bump(self):
-        product = Change("a" * 40, "Fix reading", "details", True)
-        old = Change("b" * 40, "Add stacking", "", True)
-        companion = Change("c" * 40, "BokehForge", "huge " * 9000, False)
-        result = release_prompt([product, companion] * 100 + [old], [product])
-        self.assertLess(len(result), 16_000)
-        self.assertIn('"version_scope": true', result)
-        self.assertIn("details", result)
 
     def test_inventory_uses_first_parent_and_resolves_release_commit_to_its_source(self):
         with tempfile.TemporaryDirectory() as temporary:
