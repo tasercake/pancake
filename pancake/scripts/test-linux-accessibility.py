@@ -202,7 +202,7 @@ def select_alignment_off(desktop):
 
 
 def verify_alignment_warning(desktop):
-    """Read a completed warning and inspect the applied alignment by keyboard."""
+    """Verify the completed stack's alignment status in the accessibility tree."""
     role = Atspi.Role
     alignment = desktop.entry("alignment", role.CHECK_BOX, "Align images")
     if not alignment.grab_focus():
@@ -222,21 +222,8 @@ def verify_alignment_warning(desktop):
     if (warning.get_role() != role.LABEL or "unaligned" not in warning.get_name()
             or warning.get_state_set().contains(Atspi.StateType.FOCUSABLE)):
         raise RuntimeError("The alignment warning must be a readable status label")
-    review = desktop.entry("alignment.review-applied", role.PUSH_BUTTON, "Review alignment")
-    if not review.grab_focus():
-        raise RuntimeError("Review alignment must accept accessibility focus")
-    desktop.wait(lambda: desktop.focused("alignment.review-applied"), "focus on Review alignment")
-    desktop.key("Return")
-    frame = desktop.entry("review.frame", role.COMBO_BOX, "Frame to compare")
-    if not frame.grab_focus():
-        raise RuntimeError("Frame to compare must accept accessibility focus")
-    desktop.wait(lambda: desktop.focused("review.frame"), "focus on Frame to compare")
-    desktop.key("Down")
-    desktop.wait(lambda: (caption := desktop.control("review.caption"))
-                 and caption.get_name().startswith("zz-low-detail.png"), "comparison for the flat original")
-    desktop.key("Escape")
-    desktop.wait(lambda: not desktop.control("review.close") and desktop.focused("alignment.review-applied"),
-                 "Escape to close the comparison and return to Review alignment")
+    if desktop.control("alignment.review-applied"):
+        raise RuntimeError("Completed stacks should not offer an applied alignment comparison")
 
 
 def verify(pid):

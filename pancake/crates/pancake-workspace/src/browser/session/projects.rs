@@ -832,39 +832,6 @@ pub(super) fn edit_recipe(session: &Session, worker: u32) -> Option<Project> {
     Some(doc)
 }
 
-/// Preserve the reviewed render and launch a new variant from its corrected maps.
-/// # Errors
-/// Returns unavailable originals, a missing project variant or a worker error.
-pub(super) fn retry_alignment(
-    session: &mut Session,
-    window: &ComponentInstance,
-    worker: u32,
-    report: pancake::job::StackReview,
-) -> UiResult {
-    let id = session.projects.active()?;
-    let ordinal = session
-        .projects
-        .images
-        .iter()
-        .find_map(|(&(owner, variant), &image)| (owner == id && image == worker).then_some(variant))
-        .ok_or("The compared result has no saved recipe.")?;
-    let tab = session.projects.profile.batch.tab(id)?;
-    let variant = tab
-        .document
-        .variants
-        .get(ordinal)
-        .ok_or("The compared result has no saved recipe.")?;
-    let known_sources = variant
-        .geometry
-        .as_ref()
-        .and_then(|geometry| geometry.provenance.as_ref())
-        .map(|provenance| provenance.sources.clone());
-    let mut recipe = variant.recipe.clone();
-    recipe.settings.alignment_correction = None;
-    let replay = pancake::project::RenderReplay::corrected(report, known_sources);
-    launch_verified(session, window, recipe, None, Some(&replay))
-}
-
 /// Reopen a named render, or re-run it if the current origin lacks its backing.
 /// # Errors
 /// Returns an invalid variant or unavailable originals.
