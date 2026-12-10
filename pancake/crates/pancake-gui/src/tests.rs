@@ -10,6 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use num_traits::ToPrimitive as _;
+use pancake::config::JobSettings;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{
     Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
@@ -181,11 +182,10 @@ fn exercise_slab_settings() -> Result<(), Box<dyn Error>> {
     let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Offscreen(Rc::downgrade(&adapter), None)))?;
     let workspace = super::create_workspace()?;
-    workspace.set_property("device-index", 1_i32.into())?;
-    let settings = || super::session::settings(&workspace);
+    let settings = || pancake_workspace::presentation::settings(&workspace, JobSettings::default());
     let slabs = || settings().map(|job| (job.slab_size, job.slab_overlap));
     let initial = settings()?;
-    let engine = pancake::config::JobSettings::default();
+    let engine = JobSettings::default();
     if initial.method != engine.method
         || initial.alignment != engine.alignment
         || initial.kernel_size != engine.kernel_size
@@ -751,7 +751,9 @@ fn toolbar_click_keeps_the_stack_inspector_visible() -> Result<(), Box<dyn Error
     run_offscreen_test(|| {
         exercise_viewer(|workspace, adapter| {
             workspace.set_property("device-index", 1_i32.into())?;
-            if super::session::settings(workspace)?.method != pancake::config::Method::Parfait {
+            if pancake_workspace::presentation::settings(workspace, JobSettings::default())?.method
+                != pancake::config::Method::Parfait
+            {
                 return Err("The stacking inspector did not select Parfait.".into());
             }
             let _shown = render(adapter)?;

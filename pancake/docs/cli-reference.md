@@ -110,7 +110,7 @@ Stack:
 
 Alignment:
       --alignment-mode <MODE>
-          Align automatically (default) or leave frames unregistered
+          Align automatically (default) or leave frames unregistered. Auto uses high-precision refinement
 
           [possible values: off, auto]
 
@@ -125,9 +125,6 @@ Alignment:
 
       --scale-factor <FACTOR>
           Registration downsampling factor. Range: 1–128. Default: 6.
-
-      --max-precision
-          Request high-precision registration
 
 Compute:
       --cpu

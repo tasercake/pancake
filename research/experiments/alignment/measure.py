@@ -115,7 +115,7 @@ def fixture(seed, kind, folder, dataset):
 def read_pancake(cli, files, folder, model, *, reference="1"):
     """Read the checked source maps from the same entry point as the CLI report."""
     args = [cli, "--check-frames", "--keep-order", "--cpu", "--alignment-mode", model,
-            "--alignment-ref", reference, "--max-precision", "--input", *map(str, files)]
+            "--alignment-ref", reference, "--input", *map(str, files)]
     complete = subprocess.run(args, check=True, text=True, capture_output=True)
     (folder / f"pancake-{model}.json").write_text(complete.stdout)
     report = json.loads(complete.stdout)

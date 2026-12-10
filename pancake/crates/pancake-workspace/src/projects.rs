@@ -1,13 +1,13 @@
 //! Shared project-tab, queue, and stack recipe presentation.
 
-use pancake::config::JobSettings;
+use pancake::config::{AlignmentMode, JobSettings};
 use pancake::project::Batch;
 use slint::{ModelRc, SharedString, VecModel};
 use slint_interpreter::{ComponentInstance, Struct, Value};
 
 use crate::{
     contract,
-    presentation::{UiResult, settings_with_base, text, value},
+    presentation::{UiResult, text, value},
 };
 
 mod batch;
@@ -51,15 +51,7 @@ pub fn show(window: &ComponentInstance, batch: &Batch, inspector: &BatchView) ->
     inspector.show(window, batch)
 }
 
-/// Take editable controls from the inspector while retaining advanced parameters
-/// that are present in the saved recipe but have no graphical controls.
-/// # Errors
-/// Returns an invalid inspector field.
-pub fn capture(window: &ComponentInstance, previous: JobSettings) -> UiResult<JobSettings> {
-    settings_with_base(window, previous)
-}
-
-/// Restore visible numerical controls from the exact recipe.
+/// Restore the inspector controls from the exact recipe.
 /// # Errors
 /// Returns an unknown contract setting or invalid Slint binding.
 pub fn restore(window: &ComponentInstance, recipe: JobSettings) -> UiResult {
@@ -69,19 +61,16 @@ pub fn restore(window: &ComponentInstance, recipe: JobSettings) -> UiResult {
         .iter()
         .position(|choice| choice.id.parse() == Ok(recipe.method))
         .ok_or("Unknown stack method in the project.")?;
-    let alignment = contract
-        .alignments
-        .iter()
-        .position(|choice| choice.id.parse() == Ok(recipe.alignment))
-        .ok_or("Unknown alignment mode in the project.")?;
     window.set_property("method-index", i32::try_from(method)?.into())?;
-    window.set_property("alignment-index", i32::try_from(alignment)?.into())?;
+    window.set_property(
+        "alignment-enabled",
+        (recipe.alignment == AlignmentMode::Auto).into(),
+    )?;
     window.set_property("crop-enabled", recipe.auto_crop.into())?;
     window.set_property(
         "require-delivery-review",
         (recipe.review_policy == pancake::config::ReviewPolicy::RequireReview).into(),
     )?;
-    window.set_property("alignment-precision", recipe.max_precision.into())?;
     window.set_property("slab-enabled", (recipe.slab_size > 0).into())?;
     for (property, number) in [
         ("kernel-size", recipe.kernel_size),
@@ -91,17 +80,6 @@ pub fn restore(window: &ComponentInstance, recipe: JobSettings) -> UiResult {
     ] {
         text(window, property, &number.to_string())?;
     }
-    text(
-        window,
-        "alignment-reference",
-        &recipe.alignment_reference.to_string(),
-    )?;
-    let region = recipe
-        .alignment_region
-        .map_or_else(String::new, |[left, top, right, bottom]| {
-            format!("{left},{top},{right},{bottom}")
-        });
-    text(window, "alignment-region", &region)?;
     text(
         window,
         "alignment-correction",

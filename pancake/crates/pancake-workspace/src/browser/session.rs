@@ -426,7 +426,8 @@ impl Session {
         ("toggle-all-sources", |s, w, _| s.selection.toggle_all(w)),
         ("stack", |s, w, _| projects::start(s, w)),
         ("preview-alignment", |s, w, _| {
-            s.jobs.start(w, &s.host, &s.sources, true)
+            let settings = projects::settings(s, w, pancake::config::DevicePreference::Gpu)?;
+            s.jobs.start(w, &s.host, &s.sources, true, (settings, None))
         }),
         ("select-review-frame", |s, w, args| {
             s.jobs.compare_frame(w, &s.host, ordinal(args.first())?)
@@ -898,8 +899,8 @@ impl Session {
             .filter(|file| !file.excluded)
             .map(|file| pancake::config::recipe::portable_name(&file.path))
             .collect::<Result<Vec<_>, _>>()?;
-        let recipe =
-            view::capture_stack_recipe(window, inputs, pancake::config::DevicePreference::Auto)?;
+        let settings = projects::settings(self, window, pancake::config::DevicePreference::Auto)?;
+        let recipe = view::capture_stack_recipe(window, inputs, settings)?;
         let recipe = String::from_utf8(recipe.bytes()?)?;
         send(
             &self.host,

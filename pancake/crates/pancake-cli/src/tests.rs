@@ -71,6 +71,7 @@ fn argument_device_and_alignment_mapping() -> Result<(), Box<dyn std::error::Err
         &["--align"][..],
         &["--rotation-scale"][..],
         &["--max-scale-step", "0.05"][..],
+        &["--max-precision"][..],
         &["--alignment-mode", "translation"][..],
         &["--alignment-mode", "euclidean"][..],
         &["--alignment-mode", "similarity"][..],

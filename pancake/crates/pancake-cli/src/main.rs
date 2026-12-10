@@ -64,7 +64,7 @@ struct Arguments {
         conflicts_with_all = [
             "input", "depth_output", "source_attribution_output", "wiggle_output",
             "method", "alignment_mode", "alignment_reference", "kernel_size",
-            "pyramid_levels", "scale_factor", "max_precision",
+            "pyramid_levels", "scale_factor",
             "slab_size", "slab_overlap", "auto", "auto_crop", "quality", "bit_depth",
             "alignment_region", "alignment_correction", "keep_order",
         ]
@@ -132,7 +132,7 @@ struct Arguments {
     /// Select the processing method.
     #[arg(long, value_name = "METHOD", help_heading = "Stack", help = method_help(), value_parser = PossibleValuesParser::new(options::ids(&Method::CHOICES)).try_map(|id| id.parse::<Method>()))]
     method: Option<Method>,
-    /// Align automatically (default) or leave frames unregistered.
+    /// Align automatically (default) or leave frames unregistered. Auto uses high-precision refinement.
     #[arg(long, value_name = "MODE", help_heading = "Alignment", value_parser = alignment_mode_parser())]
     alignment_mode: Option<AlignmentMode>,
     /// Select the registration reference.
@@ -158,9 +158,6 @@ struct Arguments {
     /// Registration downsampling factor.
     #[arg(long, value_name = "FACTOR", help_heading = "Alignment", help = options::SCALE_FACTOR.description())]
     scale_factor: Option<u32>,
-    /// Request high-precision registration.
-    #[arg(long, help_heading = "Alignment")]
-    max_precision: bool,
     /// Process the requested number of inputs per slab; zero uses the whole stack.
     #[arg(
         long,
@@ -335,7 +332,6 @@ impl Arguments {
             kernel_size: self.kernel_size.unwrap_or(defaults.kernel_size),
             pyramid_levels: self.pyramid_levels.unwrap_or(defaults.pyramid_levels),
             scale_factor: self.scale_factor.unwrap_or(defaults.scale_factor),
-            max_precision: self.max_precision,
             slab_size: self.slab_size.unwrap_or(defaults.slab_size),
             slab_overlap: self.slab_overlap.unwrap_or(defaults.slab_overlap),
             auto: self.auto,
