@@ -63,6 +63,15 @@ actions across successful saves. See the
   mechanism such as callbacks, notifications, Server-Sent Events, or WebSockets.
   On reconnect, send the current state over the event channel.
 
+## Infrastructure
+
+- Run infrastructure-as-code commands only through GitHub Actions. This
+  includes OpenTofu initialization, formatting, validation, tests, plans,
+  imports, state commands, and applies.
+- Local operational exceptions include adding data to existing databases
+  or buckets, such as uploading Pancake sample images to R2, and manually
+  purging caches. Manage the infrastructure configuration in OpenTofu.
+
 ## Bootstrap and verify
 
 - For Pancake, read [`pancake/AGENTS.md`](pancake/AGENTS.md) before changing
