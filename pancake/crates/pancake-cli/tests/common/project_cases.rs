@@ -53,7 +53,7 @@ fn project_edit_restores_settings_and_removes_the_named_result()
         ],
     )?;
     let restored = Project::decode(&std::fs::read(root.path().join("restored.pancake"))?)?;
-    prior.resolve_sources_from(&sources);
+    prior.resolve_sources_from(&sources.canonicalize()?);
     if restored.recipe != prior || restored.variants.len() != 1 {
         return Err("Restore must copy the complete recipe into the new workfile.".into());
     }
