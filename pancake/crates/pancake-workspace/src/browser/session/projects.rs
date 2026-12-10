@@ -920,7 +920,7 @@ fn delete_result(session: &mut Session, window: &ComponentInstance, index: usize
         .ok_or("The stack result was removed.")?;
     let variant =
         result_variant(&session.projects, id, worker).ok_or("The render recipe is missing.")?;
-    let viewing_result = view::value::<i32>(window, "selected-result")? >= 0;
+    let viewing_result = view::value::<i32>(window, "selected-result")? >= 0_i32;
     session.projects.profile.batch.remove_result(id, variant)?;
     session.projects.images = std::mem::take(&mut session.projects.images)
         .into_iter()
@@ -936,7 +936,6 @@ fn delete_result(session: &mut Session, window: &ComponentInstance, index: usize
     session.retouch.forget(worker);
     session.retouch.notify_unsaved(&session.host)?;
     session.jobs.remove_result(window, &session.host, index)?;
-    session.retain_delivery_receipts()?;
     send(
         &session.host,
         &json!({ "type": "drop-results", "ids": [worker] }),

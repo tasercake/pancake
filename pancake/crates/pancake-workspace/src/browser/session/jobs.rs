@@ -706,26 +706,7 @@ impl Jobs {
             receipts: BTreeMap::new(),
         });
         self.display = Some((index, picture));
-        view::names(
-            window,
-            "results",
-            self.results
-                .iter()
-                .enumerate()
-                .map(|(index, entry)| {
-                    SharedString::from(result_label(entry.generation.label.as_str(), index))
-                })
-                .collect(),
-        )?;
-        view::names(
-            window,
-            "result-identities",
-            self.results
-                .iter()
-                .map(|entry| entry.generation.id.to_string().into())
-                .collect(),
-        )?;
-        self.refresh_delivery_receipts(window)?;
+        self.publish_results(window, host)?;
         if !self
             .live
             .as_mut()
@@ -735,7 +716,6 @@ impl Jobs {
             self.show_result(window, host, index)?;
         }
         text(window, "stack-status", "Stack complete")?;
-        self.notify_unsaved(host)?;
         send(host, &json!({ "type": "stack-completed" }))
     }
 
@@ -1072,6 +1052,14 @@ impl Jobs {
     /// # Errors
     /// Returns a binding or browser notification error.
     fn publish_results(&self, window: &ComponentInstance, host: &Function) -> UiResult {
+        view::names(
+            window,
+            "result-identities",
+            self.results
+                .iter()
+                .map(|entry| entry.generation.id.to_string().into())
+                .collect(),
+        )?;
         view::names(
             window,
             "results",

@@ -254,16 +254,9 @@ def verify_result_actions(desktop):
     desktop.wait(lambda: desktop.focused(restore_id), "focus on Restore settings")
     desktop.key("Return")
     desktop.entry("stack.status", role.LABEL, "Settings restored")
-    alignment = desktop.entry("alignment", role.COMBO_BOX, "Alignment")
-    if not alignment.grab_focus():
-        raise RuntimeError("Alignment should accept focus after restoring settings")
-    desktop.wait(lambda: desktop.focused("alignment"), "focus on the restored alignment")
-    desktop.key("Return")
-    desktop.wait(lambda: any(node.get_name() == "Off" and
-                             node.get_state_set().contains(Atspi.StateType.CHECKED)
-                             for node in descendants(desktop.app())),
-                 "restored Off alignment")
-    desktop.key("Escape")
+    alignment = desktop.entry("alignment", role.CHECK_BOX, "Align images")
+    desktop.wait(lambda: not alignment.get_state_set().contains(Atspi.StateType.CHECKED),
+                 "alignment is off after restoring the first result")
 
     identity = restore_id.removesuffix(".restore") + ".delete"
     delete = desktop.entry(identity, role.PUSH_BUTTON, "Delete Parfait · 01")

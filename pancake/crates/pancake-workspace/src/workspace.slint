@@ -98,6 +98,7 @@ component ToolIcon inherits Rectangle {
 // Commands update directly from input. The filled action is reserved for a decision.
 component ViewCommand inherits Rectangle {
     in property <string> text;
+    in property <bool> elide-text;
     in property <string> font-family: root.primary ? Desk.action-face : Desk.workspace-face;
     in property <int> font-weight: root.primary ? 600 : 400;
     in property <Glyph> glyph;
@@ -150,6 +151,7 @@ component ViewCommand inherits Rectangle {
         }
         if root.text != "": DeskText {
             text: root.text;
+            overflow: root.elide-text ? elide : clip;
             font-family: root.font-family;
             font-weight: root.font-weight;
             color: root.ink;
@@ -5093,6 +5095,7 @@ export component Workspace inherits Window {
                                                 init => { if root.return-focus-to(stable-id) { self.focus-command(); } }
                                                 changed return-focus => { if root.return-focus-to(stable-id) { self.focus-command(); } }
                                                 text: label;
+                                                elide-text: true;
                                                 checkable: true;
                                                 checked: root.selected-result == index;
                                                 horizontal-stretch: 1;

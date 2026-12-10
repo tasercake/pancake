@@ -1287,30 +1287,44 @@ test("Results restore settings and confirm deletion from the keyboard", { timeou
     await evaluate(`
         (async () => {
             await loadFixtureFrames();
-            await complete(await stack());
+            const first = await stack();
+            window.firstResult = "result." + first;
+            window.resultControl = name => document.querySelector('[data-slint-id="' + name + '"]');
+            await complete(first);
             await activate("stack.method");
             await activate("method.exposure_fusion");
-            await complete(await stack());
+            const second = await stack();
+            window.secondResult = "result." + second;
+            await complete(second);
             if (control("project.variants")) throw new Error("The old Saved renders menu is still visible.");
-            await until(() => control("result.0.restore")?.getAttribute("aria-label")?.startsWith("Restore settings for Parfait"));
-            control("result.0.restore").focus();
+            await until(() => resultControl(firstResult + ".restore")?.getAttribute("aria-label")?.startsWith("Restore settings for Parfait"));
+            for (const result of [firstResult, secondResult]) {
+                for (const action of [".restore", ".export", ".delete"]) {
+                    await until(() => resultControl(result + action));
+                    const button = resultControl(result + action);
+                    if (button.getBoundingClientRect().right > id("canvas").getBoundingClientRect().right) {
+                        throw new Error(button.getAttribute("aria-label") + " is clipped out of the inspector.");
+                    }
+                }
+            }
+            resultControl(firstResult + ".restore").focus();
         })()
     `);
     await pressKey(page, "Enter", "Enter", 13);
     await evaluate('until(() => control("stack.method")?.getAttribute("aria-valuetext") === "Parfait")');
-    await evaluate('control("result.0.delete").focus()');
+    await evaluate('resultControl(firstResult + ".delete").focus()');
     await pressKey(page, " ", "Space", 32);
     await evaluate('until(() => control("confirmation.dialog")?.getAttribute("aria-label")?.includes("Parfait"))');
     await pressKey(page, "Escape", "Escape", 27);
-    await evaluate('until(() => control("result.1") && document.activeElement?.dataset.slintId === "result.0.delete")');
+    await evaluate('until(() => resultControl(secondResult) && document.activeElement?.dataset.slintId === firstResult + ".delete")');
     await pressKey(page, "Enter", "Enter", 13);
     await evaluate('activate("dialog.delete_result")');
-    await evaluate(`until(() => !control("result.1") &&
-        control("result.0")?.getAttribute("aria-label")?.includes("Exposure Fusion"))`);
-    await evaluate('activate("result.0.restore")');
-    await evaluate('until(() => control("stack.method")?.getAttribute("aria-valuetext") === "Exposure Fusion")');
-    await evaluate('activate("result.0.delete").then(() => activate("dialog.delete_result"))');
-    await evaluate('until(() => !control("result.0") && document.activeElement?.dataset.slintId === "stack.start")');
+    await evaluate(`until(() => !resultControl(firstResult) &&
+        resultControl(secondResult)?.getAttribute("aria-label")?.includes("Exposure fusion"))`);
+    await evaluate('resultControl(secondResult + ".restore").click()');
+    await evaluate('until(() => control("stack.method")?.getAttribute("aria-valuetext") === "Exposure fusion")');
+    await evaluate('resultControl(secondResult + ".delete").click(); activate("dialog.delete_result")');
+    await evaluate('until(() => !resultControl(secondResult) && document.activeElement?.dataset.slintId === "stack.start")');
     assert.deepEqual(failures, []);
 });
 
