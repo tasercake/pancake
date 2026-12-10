@@ -18,13 +18,13 @@ REF = f"refs/heads/{BRANCH}"
 SUBJECT = "Deploy Pancake v"
 MAX_ASSET_BYTES = 25 * 1024 ** 2
 RUNTIME_ASSETS = (
-    "slint.css", "slint-host.js", "slint-files.js", "slint-accessibility.js",
+    "startup-wasm.js", "slint-host.js", "slint-files.js", "slint-accessibility.js",
     "slint-workspace.js", "slint-workspace_bg.wasm", "local-files.js", "sample-catalog.js", "workspace.json",
     "worker.js", "wiggle-worker.js", "engine.js", "engine_bg.wasm",
 )
-ENTRY_ASSETS = ("slint-host.js", "slint.css")
+ENTRY_ASSETS = ("slint-host.js", "slint-workspace_bg.wasm")
 REQUIRED_ASSETS = (
-    "index.html", "LICENSE.txt", "RAWLER-LICENSE.txt", "OCTICONS-LICENSE.txt",
+    "index.html", "favicon.png", "LICENSE.txt", "RAWLER-LICENSE.txt", "OCTICONS-LICENSE.txt",
     "source.html", "dependency-notices.zip", "fonts/IBMPlexMono-OFL.txt", "fonts/SpaceGrotesk-OFL.txt",
 )
 
@@ -44,7 +44,7 @@ def prepare_runtime(site):
         digest.update(f"{name}\0{file_sha256(require_asset(site, name))}\n".encode("ascii"))
     runtime = Path("runtime") / digest.hexdigest()
     index_path = require_asset(site, "index.html")
-    index = index_path.read_text()
+    index = index_path.read_text(encoding="utf-8")
     for name in ENTRY_ASSETS:
         original = f'"./{name}"'
         if original not in index:
@@ -53,7 +53,7 @@ def prepare_runtime(site):
     (site / runtime).mkdir(parents=True)
     for name in RUNTIME_ASSETS:
         (site / name).replace(site / runtime / name)
-    index_path.write_text(index)
+    index_path.write_text(index, encoding="utf-8")
 
 
 def validate(site):
@@ -66,7 +66,7 @@ def validate(site):
     runtime = runtimes[0]
     for name in RUNTIME_ASSETS:
         require_asset(runtime, name)
-    index = (site / "index.html").read_text()
+    index = (site / "index.html").read_text(encoding="utf-8")
     for name in ENTRY_ASSETS:
         if f'"./{runtime.relative_to(site).as_posix()}/{name}"' not in index:
             raise ValueError(f"index.html must reference the fingerprinted {name}")

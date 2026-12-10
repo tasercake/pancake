@@ -376,7 +376,7 @@ class DevTools {
     }
 }
 
-async function serve() {
+async function serve(respond) {
     let seedPreviousRuntime = false;
     const server = createServer(async (request, response) => {
         const pathname = new URL(request.url, "http://localhost").pathname;
@@ -403,8 +403,10 @@ async function serve() {
         }
         try {
             const data = await readFile(path);
-            response.writeHead(200, { "Content-Type": contentTypes[extname(path)] || "application/octet-stream" });
-            response.end(data);
+            const contentType = contentTypes[extname(path)] || "application/octet-stream";
+            if (!await respond?.(pathname, response, data, contentType)) {
+                response.writeHead(200, { "Content-Type": contentType }).end(data);
+            }
         } catch {
             response.writeHead(404).end();
         }
@@ -445,9 +447,9 @@ function tiff16Contents(bytes) {
     return { width, height, samples };
 }
 
-async function openBrowser(t, setupScript, extraFlags = [], startPath = "/") {
+async function openBrowser(t, setupScript, extraFlags = [], startPath = "/", options = {}) {
     const profile = await mkdtemp(join(tmpdir(), "pancake-chrome-"));
-    const server = await serve();
+    const server = await serve(options.respond);
     const browser = spawn(process.env.PANCAKE_CHROME || "google-chrome", [
         ...(process.env.PANCAKE_CHROME_VISIBLE ? [] : ["--headless=new"]),
         "--no-first-run", "--disable-background-networking",
@@ -484,6 +486,8 @@ async function openBrowser(t, setupScript, extraFlags = [], startPath = "/") {
     await page("Runtime.enable");
     await page("Log.enable");
     await page("Page.enable");
+    if (options.viewport) await page("Emulation.setDeviceMetricsOverride", options.viewport);
+    if (options.inspectStartup) await page("Page.setLifecycleEventsEnabled", { enabled: true });
     await tools.call("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: profile, eventsEnabled: true });
     const origin = `http://127.0.0.1:${server.address().port}`;
     const offlineCatalog = `
@@ -496,7 +500,9 @@ async function openBrowser(t, setupScript, extraFlags = [], startPath = "/") {
         })();
     `;
     await page("Page.addScriptToEvaluateOnNewDocument", { source: offlineCatalog + (setupScript ?? "") });
-    const loaded = tools.event("Page.loadEventFired");
+    const loaded = options.inspectStartup
+        ? tools.event("Page.lifecycleEvent", ({ name }) => name === "firstContentfulPaint")
+        : tools.event("Page.loadEventFired");
     await page("Page.navigate", { url: origin + startPath });
     await loaded;
 
@@ -510,7 +516,7 @@ async function openBrowser(t, setupScript, extraFlags = [], startPath = "/") {
         return result.result.value;
     };
     const index = await readFile(join(distribution, "index.html"), "utf8");
-    const entry = /src="([^"]*\/slint-host\.js)"/.exec(index)?.[1];
+    const entry = /href="([^"]*\/slint-host\.js)"/.exec(index)?.[1];
     assert.ok(entry, "The browser distribution needs a runtime entry point.");
     const helpers = `
         window.runtimeAsset = name => new URL(name, new URL(${JSON.stringify(entry)}, location.origin));
@@ -538,12 +544,119 @@ async function openBrowser(t, setupScript, extraFlags = [], startPath = "/") {
     await page("Page.addScriptToEvaluateOnNewDocument", { source: helpers });
     await evaluate(helpers);
     try {
-        if (startPath === "/") await evaluate('until(() => !id("workspace").inert)');
+        if (startPath === "/" && !options.inspectStartup) {
+            await evaluate(`(async () => {
+                await until(() => !id("workspace").inert || id("startup-continue")?.hidden === false);
+                if (id("workspace").inert) id("startup-continue").click();
+                await until(() => id("startup").hidden);
+            })()`);
+        }
     } catch (error) {
         throw new Error([error.message, ...failures, ...resourceErrors, stderr].join("\n"), { cause: error });
     }
     return { profile, tools, page, origin, evaluate, failures, network, diagnostics: () => stderr };
 }
+
+test("browser startup paints early and publishes progress until WebGPU is ready", { timeout: 40_000 }, async (t) => {
+    const code = Promise.withResolvers();
+    const workspace = Promise.withResolvers();
+    const engine = Promise.withResolvers();
+    t.after(() => {
+        code.resolve();
+        workspace.resolve();
+        engine.resolve();
+    });
+    const respond = async (path, response, data, contentType) => {
+        if (path.endsWith("/slint-host.js")) await code.promise;
+        const rest = {
+            "slint-workspace_bg.wasm": workspace.promise,
+            "engine_bg.wasm": engine.promise,
+        }[path.split("/").at(-1)];
+        if (!rest) return false;
+        response.writeHead(200, { "Content-Type": contentType });
+        response.write(data.subarray(0, 1024 ** 2));
+        await rest;
+        response.end(data.subarray(1024 ** 2));
+        return true;
+    };
+    const setup = `
+        window.Worker = class extends Worker {
+            addEventListener(type, listener, options) {
+                if (type !== "message") return super.addEventListener(type, listener, options);
+                super.addEventListener(type, event => {
+                    if (event.data.type !== "ready") return listener(event);
+                    window.releaseComputeReady = () => listener(event);
+                    document.body.dataset.workerQualified = "true";
+                }, options);
+            }
+        }
+    `;
+    const { evaluate, page, failures, network } = await openBrowser(t, setup, softwareWebGpu, "/", {
+        inspectStartup: true, respond,
+    });
+    assert.equal(await evaluate(`(() => {
+        const cover = id("startup");
+        return cover && !cover.hidden && getComputedStyle(cover).position === "fixed"
+            && id("startup-progress").value === 0 && id("workspace").inert;
+    })()`), true, "the styled startup screen is available while the app module is held");
+    await evaluate('document.querySelector(".startup-wordmark").decode()');
+    const tree = await page("Accessibility.getFullAXTree");
+    assert.ok(tree.nodes.some(node => node.role?.value === "progressbar" && node.name?.value === "Startup progress"));
+    assert.ok(!tree.nodes.some(node => node.name?.value === "Open files…"));
+
+    code.resolve();
+    await evaluate('until(() => id("startup-progress").value > 0)');
+    assert.ok(await evaluate('id("startup-progress").value < 10 && id("workspace").inert'),
+        "partial Wasm responses move the bar before either module can instantiate");
+    workspace.resolve();
+    await evaluate('until(() => id("startup-progress").value > 40)');
+    assert.ok(await evaluate('id("startup-progress").value < 90 && id("workspace").inert'),
+        "the remaining engine download keeps the cover in place");
+    engine.resolve();
+    await evaluate('until(() => document.body.dataset.workerQualified)');
+    assert.ok(await evaluate('id("startup-progress").value < 100 && id("workspace").inert'),
+        "engine bytes alone cannot complete startup");
+    await evaluate('releaseComputeReady()');
+    await evaluate('until(() => !id("workspace").inert && id("startup").hidden)');
+    assert.equal(await evaluate('id("startup-progress").value'), 100);
+    assert.equal(network.filter(request => request.url.endsWith("/slint-workspace_bg.wasm")).length, 1);
+    assert.deepEqual(failures, []);
+});
+
+test("browser startup offers a keyboard exit when the engine cannot load", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, failures } = await openBrowser(t, undefined, softwareWebGpu, "/", {
+        inspectStartup: true,
+        respond(path, response) {
+            if (!path.endsWith("/engine_bg.wasm")) return false;
+            response.writeHead(503).end();
+            return true;
+        },
+    });
+    await evaluate('until(() => id("startup-continue")?.hidden === false)');
+    assert.ok(await evaluate('id("workspace").inert && id("startup-progress").value < 100'));
+    assert.match(await evaluate('id("startup-error").textContent'), /503/);
+    await evaluate('id("startup-continue").focus()');
+    await pressKey(page, "Enter", "Enter", 13);
+    await evaluate('until(() => !id("workspace").inert && id("startup").hidden)');
+    assert.ok(await evaluate('id("startup-progress").value < 100'));
+    assert.deepEqual(failures, []);
+});
+
+test("browser startup offers reload when the workspace cannot load", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openBrowser(t, undefined, softwareWebGpu, "/", {
+        inspectStartup: true,
+        respond(path, response) {
+            if (!path.endsWith("/slint-workspace_bg.wasm")) return false;
+            response.writeHead(503).end();
+            return true;
+        },
+    });
+    await evaluate('until(() => !id("startup-error").hidden)');
+    assert.match(await evaluate('id("startup-error").textContent'), /503/);
+    assert.ok(await evaluate(`id("workspace").inert && id("startup-progress").value < 100
+        && id("startup-continue").hidden && id("startup-reload").getClientRects().length > 0`));
+    assert.deepEqual(failures, []);
+});
 
 test("the shared Slint workspace renders in Chromium", { timeout: 40_000 }, async (t) => {
     const { evaluate, page, failures } = await openBrowser(t);
@@ -573,9 +686,10 @@ test("Chromium exposes the Slint controls to assistive technology", { timeout: 4
 });
 
 test("Slint keeps the import, stack, and export commands inside a narrow browser", { timeout: 40_000 }, async (t) => {
-    const { page, evaluate, failures } = await openBrowser(t);
-    await page("Emulation.setDeviceMetricsOverride", { width: 350, height: 780, deviceScaleFactor: 2, mobile: true });
-    await evaluate(`until(() => id("canvas").getBoundingClientRect().width === 350)`);
+    const { evaluate, failures } = await openBrowser(t, undefined, [], "/", {
+        viewport: { width: 350, height: 780, deviceScaleFactor: 2, mobile: true },
+    });
+    assert.equal(await evaluate('id("canvas").getBoundingClientRect().width'), 350);
     const commands = await evaluate(`
         ["import.files", "toolbar.import.folder", "stack.start", "export.start", "settings.open"].map(id => {
             const button = document.querySelector('[data-slint-id="' + id + '"]');
@@ -1019,7 +1133,7 @@ test("the browser's empty viewer offers every sample with a cover and opens orde
     assert.ok(nodes.some(node => node.role?.value === "button" && node.name?.value === "Open Fern demo"
         && node.description?.value.includes("2 frames · 16 × 16")));
 
-    await page("Emulation.setDeviceMetricsOverride", { width: 350, height: 700, deviceScaleFactor: 2, mobile: true });
+    await page("Emulation.setDeviceMetricsOverride", { width: 350, height: 700, deviceScaleFactor: 1, mobile: true });
     await evaluate(`(async () => {
         await until(() => control("viewer").getBoundingClientRect().width === 350
             && control("sample.next")?.matches(":enabled") && control("sample.open.moss"));

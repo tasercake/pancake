@@ -98,6 +98,8 @@ pub(super) struct Bridge {
     publish: Function,
     /// The render callback has scheduled a delivery to the browser.
     pending: Cell<bool>,
+    /// The startup callback for the first frame the host is ready to reveal.
+    frame_ready: Cell<Option<Function>>,
 }
 
 impl Bridge {
@@ -113,6 +115,7 @@ impl Bridge {
             items: RefCell::default(),
             publish,
             pending: Cell::new(false),
+            frame_ready: Cell::new(None),
         });
         let weak_view = window.as_weak();
         let weak_bridge = Rc::downgrade(&bridge);
@@ -122,20 +125,31 @@ impl Bridge {
                 if !matches!(state, RenderingState::AfterRendering) {
                     return;
                 }
-                if let Some(access) = weak_bridge.upgrade()
-                    && access.tracker.is_dirty()
-                    && !access.pending.replace(true)
-                {
-                    let weak_view = weak_view.clone();
-                    Timer::single_shot(Duration::ZERO, move || {
-                        access.pending.set(false);
-                        if let Some(view) = weak_view.upgrade() {
-                            access.refresh(&view);
-                        }
-                    });
+                if let Some(access) = weak_bridge.upgrade() {
+                    let publish = access.tracker.is_dirty() && !access.pending.replace(true);
+                    let frame_ready = access.frame_ready.take();
+                    if publish || frame_ready.is_some() {
+                        let weak_view = weak_view.clone();
+                        Timer::single_shot(Duration::ZERO, move || {
+                            if publish {
+                                access.pending.set(false);
+                                if let Some(view) = weak_view.upgrade() {
+                                    access.refresh(&view);
+                                }
+                            }
+                            if let Some(notify) = frame_ready {
+                                let _notification = notify.call0(&JsValue::UNDEFINED);
+                            }
+                        });
+                    }
                 }
             })?;
         Ok(bridge)
+    }
+
+    /// Deliver a one-shot callback after the next rendered frame.
+    pub(super) fn notify_after_frame(&self, notify: Function) {
+        self.frame_ready.set(Some(notify));
     }
 
     /// Read a fresh accessibility tree only when Slint signals a relevant change.

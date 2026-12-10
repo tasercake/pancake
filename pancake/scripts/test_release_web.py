@@ -30,7 +30,7 @@ class ReleaseWebTests(unittest.TestCase):
         self.git(self.checkout, "push", "--quiet", "origin", "main")
         self.site.mkdir()
         for name in (
-            "index.html", "slint.css", "slint-host.js", "slint-files.js", "slint-accessibility.js",
+            "index.html", "favicon.png", "startup-wasm.js", "slint-host.js", "slint-files.js", "slint-accessibility.js",
             "slint-workspace.js", "slint-workspace_bg.wasm", "local-files.js", "sample-catalog.js", "workspace.json",
             "worker.js", "wiggle-worker.js", "engine.js", "engine_bg.wasm",
             "LICENSE.txt", "RAWLER-LICENSE.txt", "OCTICONS-LICENSE.txt", "source.html", "dependency-notices.zip",
@@ -40,8 +40,8 @@ class ReleaseWebTests(unittest.TestCase):
             path.parent.mkdir(exist_ok=True)
             path.write_text(name)
         self.index = self.site / "index.html"
-        self.index.write_text('<link rel="stylesheet" href="./slint.css">\n'
-                              '<script type="module" src="./slint-host.js"></script>\n')
+        self.index.write_text('<link rel="preload" href="./slint-workspace_bg.wasm" as="fetch" crossorigin>\n'
+                              '<link id="startup-host" rel="modulepreload" href="./slint-host.js">\n')
         self.run_release("--prepare-runtime")
         (self.runtime,) = (self.site / "runtime").iterdir()
 
@@ -73,6 +73,7 @@ class ReleaseWebTests(unittest.TestCase):
         index = self.git(self.origin, "show", f"{second}:public/index.html")
         self.assertIn("New browser build", index)
         self.assertIn(f"./runtime/{self.runtime.name}/slint-host.js", index)
+        self.assertIn(f"./runtime/{self.runtime.name}/slint-workspace_bg.wasm", index)
         self.assertNotIn("public/slint-host.js", self.git(self.origin, "ls-tree", "-r", second))
         self.assertNotIn("public/fonts/retired.ttf", self.git(self.origin, "ls-tree", "-r", second))
         self.assertEqual(self.git(self.origin, "rev-parse", "refs/heads/main"), source)
@@ -115,7 +116,7 @@ class ReleaseWebTests(unittest.TestCase):
         self.assertEqual(self.git(self.origin, "branch", "--list", "pancake-web-release"), "")
 
     def test_browser_release_requires_source_and_notices(self):
-        for name in ("source.html", "dependency-notices.zip"):
+        for name in ("favicon.png", "source.html", "dependency-notices.zip"):
             with self.subTest(name=name):
                 path = self.site / name
                 path.unlink()
@@ -126,7 +127,7 @@ class ReleaseWebTests(unittest.TestCase):
         self.assertEqual(self.git(self.origin, "branch", "--list", "pancake-web-release"), "")
 
     def test_incomplete_workspace_contract_cannot_be_published(self):
-        for name in ("workspace.json", "wiggle-worker.js", "slint-accessibility.js",
+        for name in ("workspace.json", "wiggle-worker.js", "slint-accessibility.js", "startup-wasm.js",
                      "slint-workspace.js", "slint-workspace_bg.wasm"):
             with self.subTest(name=name):
                 path = self.runtime / name
