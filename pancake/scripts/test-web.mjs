@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 
 const workspace = fileURLToPath(new URL("../", import.meta.url));
 const distribution = join(workspace, "target", "web");
+const fixtureFrames = join(workspace, "..", "assets", "quickstart");
 const contentTypes = {
     ".html": "text/html", ".js": "text/javascript", ".css": "text/css",
     ".wasm": "application/wasm", ".png": "image/png", ".ttf": "font/ttf", ".json": "application/json",
@@ -83,7 +84,7 @@ test("Batch imports, selects, pauses, resumes and reopens exact renders", { time
             const folder = (name, children) => ({ name, kind: "directory", async *values() { yield* children; } });
             const capture = (name, filename) => ({
                 name: name + "-" + filename, kind: "file",
-                getFile: async () => new File([await (await fetch("/examples/" + filename)).blob()], name + "-" + filename),
+                getFile: async () => new File([await (await fetch("/fixtures/" + filename)).blob()], name + "-" + filename),
             });
             const bracket = name => folder(name, ["focus-near.png", "focus-far.png"].map(filename => capture(name, filename)));
             return folder("Specimens", [
@@ -241,7 +242,7 @@ test("Start stack and Batch report frame problems during ordinary renders", { ti
         window.showDirectoryPicker = async () => {
             const folder = (name, children) => ({ name, kind: "directory", async *values() { yield* children; } });
             const file = (name, blob) => ({ name, kind: "file", getFile: async () => new File([blob], name) });
-            const picture = await fetch("/examples/focus-far.png").then(response => response.blob());
+            const picture = await fetch("/fixtures/focus-far.png").then(response => response.blob());
             const resized = await createImageBitmap(picture, { resizeWidth: 144, resizeHeight: 96 });
             const canvas = new OffscreenCanvas(resized.width, resized.height);
             canvas.getContext("2d").drawImage(resized, 0, 0);
@@ -378,8 +379,10 @@ class DevTools {
 async function serve() {
     const server = createServer(async (request, response) => {
         const pathname = new URL(request.url, "http://localhost").pathname;
-        const path = resolve(distribution, `.${pathname === "/" ? "/index.html" : pathname}`);
-        if (request.method !== "GET" || !path.startsWith(distribution + sep)) {
+        const fixture = /^\/fixtures\/(focus-(?:far|near)\.png)$/.exec(pathname);
+        const path = fixture ? join(fixtureFrames, fixture[1])
+            : resolve(distribution, `.${pathname === "/" ? "/index.html" : pathname}`);
+        if (request.method !== "GET" || (!fixture && !path.startsWith(distribution + sep))) {
             response.writeHead(404).end();
             return;
         }
@@ -468,9 +471,16 @@ async function openBrowser(t, setupScript, extraFlags = [], startPath = "/") {
     await page("Page.enable");
     await tools.call("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: profile, eventsEnabled: true });
     const origin = `http://127.0.0.1:${server.address().port}`;
-    if (setupScript) {
-        await page("Page.addScriptToEvaluateOnNewDocument", { source: setupScript });
-    }
+    const offlineCatalog = `
+        (() => {
+            const fetchLocal = window.fetch.bind(window);
+            window.fetch = (input, options) => new URL(input, location.href).href
+                === "https://pancake-demos.penukonda.me/pancake/v1/catalog.json"
+                ? Promise.resolve(Response.json({ schemaVersion: 1, stacks: [] }))
+                : fetchLocal(input, options);
+        })();
+    `;
+    await page("Page.addScriptToEvaluateOnNewDocument", { source: offlineCatalog + (setupScript ?? "") });
     const loaded = tools.event("Page.loadEventFired");
     await page("Page.navigate", { url: origin + startPath });
     await loaded;
@@ -570,7 +580,7 @@ const softwareWebGpu = [
 ];
 
 test("the worker rejects an oversized capture from its header before blending", { timeout: 40_000 }, async (t) => {
-    const { evaluate } = await openBrowser(t, undefined, softwareWebGpu, "/examples/focus-far.png");
+    const { evaluate } = await openBrowser(t, undefined, softwareWebGpu, "/fixtures/focus-far.png");
     const result = await evaluate(`
         (async () => {
             const worker = new Worker("/worker.js", { type: "module" });
@@ -581,7 +591,7 @@ test("the worker rejects an oversized capture from its header before blending", 
                         if (data.type === "unavailable") reject(new Error(data.message));
                     };
                 });
-                const sample = await fetch("/examples/focus-far.png").then(response => response.arrayBuffer());
+                const sample = await fetch("/fixtures/focus-far.png").then(response => response.arrayBuffer());
                 const png = new Uint8Array(sample);
                 const header = new DataView(sample);
                 header.setUint32(16, 9504);
@@ -882,9 +892,13 @@ const controls = `
         await activate("file.menu");
         await activate(name);
     };
-    window.loadSamples = async () => {
-        await activateFile("import.samples");
-        await activate("sample.bundled");
+    window.loadFixtureFrames = async () => {
+        const frames = await Promise.all(["focus-far.png", "focus-near.png"].map(async name => {
+            const image = await fetch("/fixtures/" + name).then(response => response.blob());
+            return new File([image], name, { type: image.type, lastModified: 0 });
+        }));
+        await until(() => !id("workspace").inert);
+        dropFiles(frames);
         await until(() => control("frames.count")?.textContent === "2 frames");
     };
     window.dropFiles = files => {
@@ -894,12 +908,13 @@ const controls = `
     };
 `;
 
-test("browser samples open ordered project tabs and preserve the current tab on download failure", { timeout: 50_000 }, async t => {
-    const { evaluate, failures } = await openFixture(t, `
+test("the browser's empty viewer offers every sample with a cover and opens ordered project tabs", { timeout: 50_000 }, async t => {
+    const { evaluate, page, failures } = await openFixture(t, `
         const fetchLocal = window.fetch.bind(window);
         const canvas = new OffscreenCanvas(16, 16);
         canvas.getContext("2d").fillRect(0, 0, 16, 16);
         const sampleJpeg = canvas.convertToBlob({ type: "image/jpeg" });
+        const titles = { fern: "Fern demo", moss: "Moss demo", broken: "Broken demo" };
         window.sampleRequests = [];
         window.fetch = async (input, options) => {
             const url = new URL(input, location.href);
@@ -909,8 +924,8 @@ test("browser samples open ordered project tabs and preserve the current tab on 
             if (url.pathname.endsWith("/catalog.json")) {
                 return Response.json({
                     schemaVersion: 1,
-                    stacks: ["fern", "broken"].map(id => ({
-                        id, title: id === "fern" ? "Fern demo" : "Broken demo",
+                    stacks: Object.entries(titles).map(([id, title]) => ({
+                        id, title,
                         path: "stacks/" + id + "/r-0123456789abcdef/",
                         cover: "cover.jpg", width: 16, height: 16, downloadBytes: picture.size * 2,
                         frames: ["frames/002.jpg", "frames/001.jpg"],
@@ -925,23 +940,61 @@ test("browser samples open ordered project tabs and preserve the current tab on 
     `);
 
     await evaluate(`(async () => {
-        if (sampleRequests.length) throw new Error("The catalog loaded before the sample picker was opened.");
-        await loadSamples();
-        await activateFile("import.samples");
-        await until(() => control("sample.open.fern") && control("sample.open.broken"));
+        await until(() => ["fern", "moss", "broken"].every(id => control("sample.open." + id)));
+        if (control("sample.picker") || control("sample.bundled")) {
+            throw new Error("The empty viewer should show the online gallery directly.");
+        }
+        const viewer = control("viewer").getBoundingClientRect();
+        const card = control("sample.open.fern");
+        const bounds = card.getBoundingClientRect();
+        if (bounds.width < 140 || bounds.height < 100 || bounds.left < viewer.left || bounds.right > viewer.right) {
+            throw new Error("Sample cards should fit inside the viewer with room for their photos.");
+        }
+        if (!card.getAttribute("aria-description")?.includes("2 frames · 16 × 16")) {
+            throw new Error("Sample cards should describe their frame count and resolution.");
+        }
         if (sampleRequests.some(path => path.includes("/frames/"))) throw new Error("A bracket downloaded before selection.");
+        if (sampleRequests.filter(path => path.endsWith("/cover.jpg")).length !== 3) {
+            throw new Error("The gallery should load a cover for every stack.");
+        }
+    })()`);
+    const { nodes } = await page("Accessibility.getFullAXTree");
+    assert.ok(nodes.some(node => node.role?.value === "button" && node.name?.value === "Open Fern demo"
+        && node.description?.value.includes("2 frames · 16 × 16")));
+
+    await page("Emulation.setDeviceMetricsOverride", { width: 350, height: 700, deviceScaleFactor: 2, mobile: true });
+    await evaluate(`(async () => {
+        await until(() => control("viewer").getBoundingClientRect().width === 350
+            && control("sample.next")?.matches(":enabled") && control("sample.open.moss"));
+        control("sample.next").focus();
+    })()`);
+    await pressKey(page, "Enter", "Enter", 13);
+    await evaluate(`until(() => control("sample.open.broken")?.getBoundingClientRect().bottom
+        < control("viewer").getBoundingClientRect().bottom)`);
+    await page("Emulation.clearDeviceMetricsOverride");
+    await evaluate(`(async () => {
         await activate("sample.open.broken");
         await until(() => control("sample.status")?.textContent.includes("Could not download sample frame"));
-        await activate("sample.open.fern");
-        await until(() => control("project.tab.2")?.getAttribute("aria-selected") === "true");
+        if (control("project.tab.2") || control("frames.count")?.textContent === "2 frames") {
+            throw new Error("A failed download changed the project.");
+        }
+        control("sample.open.fern").focus();
+    })()`);
+    await pressKey(page, "Enter", "Enter", 13);
+    await evaluate(`(async () => {
+        await until(() => control("project.tab.1")?.getAttribute("aria-label") === "Fern demo");
         await until(() => control("frame.0") && control("frame.1"));
         if (!control("frame.0").getAttribute("aria-label").includes("002.jpg")
             || !control("frame.1").getAttribute("aria-label").includes("001.jpg")) {
             throw new Error("The demo did not preserve the catalog's frame order.");
         }
-        if (!control("project.tab.1").getAttribute("aria-label").includes("Sample frames")
-            || !control("project.tab.2").getAttribute("aria-label").includes("Fern demo")) {
-            throw new Error("The demo did not open in its own tab.");
+        await activateFile("import.samples");
+        await until(() => control("sample.picker") && control("sample.open.moss"));
+        await activate("sample.open.moss");
+        await until(() => control("project.tab.2")?.getAttribute("aria-selected") === "true"
+            && control("project.tab.2")?.getAttribute("aria-label") === "Moss demo");
+        if (control("project.tab.1").getAttribute("aria-label") !== "Fern demo") {
+            throw new Error("Opening a second sample replaced the current project.");
         }
     })()`);
     assert.deepEqual(failures, []);
@@ -965,7 +1018,7 @@ test("regional proof and saved A/B share an accessible stable viewport", { timeo
     await evaluate(controls);
     await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             await activate("proof.open");
             await until(() => control("proof.column"));
             for (const [field, value] of [["column","11"],["row","17"],["width","21"],["height","19"]]) {
@@ -1012,7 +1065,7 @@ const workerFixture = `
 const fixtures = `
     window.last = type => requests.findLast(request => request.type === type);
     window.geometry = { width: 192, height: 128, baseWidth: 192, baseHeight: 128, x: 0, y: 0 };
-    window.pixels = async () => new Uint8Array(await fetch("./examples/focus-far.png").then(response => response.arrayBuffer()));
+    window.pixels = async () => new Uint8Array(await fetch("./fixtures/focus-far.png").then(response => response.arrayBuffer()));
     window.samplePixels = async () => {
         const blob = new Blob([await pixels()], { type: "image/png" });
         const image = await createImageBitmap(blob);
@@ -1176,7 +1229,7 @@ test("the browser imports a dropped folder recursively without opening a picker"
     const folder = join(profile, "take");
     const nested = join(folder, "nested");
     await mkdir(nested, { recursive: true });
-    const image = await readFile(join(distribution, "examples", "focus-far.png"));
+    const image = await readFile(join(fixtureFrames, "focus-far.png"));
     await Promise.all([
         writeFile(join(folder, "photo-0001.png"), image),
         writeFile(join(nested, "photo-0002.png"), image),
@@ -1302,7 +1355,7 @@ test("workspace transition confirmations cover the app and safely dismiss in Chr
     const { evaluate, page, failures } = await openFixture(t);
     await page("Emulation.setDeviceMetricsOverride", { width: 350, height: 780, deviceScaleFactor: 1, mobile: true });
     await evaluate(`(async () => {
-        await loadSamples();
+        await loadFixtureFrames();
         await complete(await stack());
         await until(() => id("canvas").width === 350 && control("export.start")?.matches(":enabled"));
     })()`);
@@ -1534,7 +1587,7 @@ test("advanced slabbing settings reach the browser worker only when enabled", { 
     await evaluate(controls);
     await evaluate(`
         (async () => {
-            const image = await fetch("./examples/focus-far.png").then(response => response.blob());
+            const image = await fetch("./fixtures/focus-far.png").then(response => response.blob());
             dropFiles(["near.png", "middle.png", "far.png"].map(name => new File([image], name, { type: "image/png" })));
             await until(() => control("frames.count")?.textContent === "3 frames");
         })()
@@ -1572,7 +1625,7 @@ test("advanced slabbing settings reach the browser worker only when enabled", { 
 
 test("focused image viewer shortcuts restore fit and actual pixels", { timeout: 40_000 }, async (t) => {
     const { evaluate, page, failures } = await openFixture(t);
-    await evaluate('(async () => { await loadSamples(); await complete(await stack()); })()');
+    await evaluate('(async () => { await loadFixtureFrames(); await complete(await stack()); })()');
 
     const [x, y] = await evaluate(`(() => {
         const { x, y, width, height } = control("viewer").getBoundingClientRect();
@@ -1650,7 +1703,7 @@ test("Slint announces acknowledged pause and resume, holds live frames, and rest
     const { evaluate, page, failures } = await openFixture(t);
     await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             const generation = await stack();
             const send = caption => reply({ type: "live-preview", id: generation, previewWidth: 192, previewHeight: 128,
                 geometry, bytes: new Uint8Array(192 * 128 * 4).fill(255), caption });
@@ -1690,7 +1743,7 @@ test("Completed stacks keep actionable alignment warnings with the affected resu
     const { evaluate, page, failures } = await openFixture(t);
     const warning = await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             const id = await stack();
             reply({ type: "job-state", id, snapshot: { status: "Blending frame 2 of 2", completed: 2, total: 2,
                 frame: 1, frame_warnings: 1, frame_finding: "Frame 2 · Too little common detail" } });
@@ -1769,7 +1822,7 @@ test("Quality findings stay on their result and open the exact Retouch region", 
     const { evaluate, page, failures } = await openFixture(t);
     await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             const id = await stack();
             const frame = { size: [192, 128], status: "off", confidence: 0,
                 transform: [[1, 0, 0], [0, 1, 0]], error: null };
@@ -1807,7 +1860,7 @@ test("Quality findings stay on their result and open the exact Retouch region", 
 test("Advanced settings reveals alignment details and the preview returns focus on Escape", { timeout: 40_000 }, async (t) => {
     const { evaluate, page, failures } = await openBrowser(t, undefined, softwareWebGpu);
     await evaluate(controls);
-    await evaluate('loadSamples()');
+    await evaluate('loadFixtureFrames()');
     assert.deepEqual(await evaluate(`
         ["alignment.open", "alignment.settings", "alignment.preview", "autocrop"].filter(name => control(name))
     `), []);
@@ -1850,7 +1903,7 @@ test("bounded alignment pictures render and late pictures cannot replace the sel
     const { evaluate, failures } = await openFixture(t);
     const shown = await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             await activate("advanced");
             await activate("alignment.preview");
             const id = last("stack").id;
@@ -1885,7 +1938,7 @@ test("Advanced alignment controls reach the shared stack request", { timeout: 40
     const { evaluate, failures } = await openFixture(t);
     const settings = await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             await activate("alignment");
             await until(() => document.querySelector('[role="radio"][aria-label="Translation"]'));
             document.querySelector('[role="radio"][aria-label="Translation"]').click();
@@ -1925,7 +1978,7 @@ test("an alignment shift must be previewed for the same source before applying i
                     requests: requests.filter(entry => entry.type === "alignment-preview").map(entry => entry.sample.transform),
                 }));
             });
-            await loadSamples();
+            await loadFixtureFrames();
             await activate("advanced");
             await activate("alignment.preview");
             const canvas = [192, 128];
@@ -2138,7 +2191,7 @@ test("Inspect source follows the latest hover and previews the original behind t
     const { page, evaluate, failures } = await openFixture(t);
     const [x, y, modes] = await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             const id = await stack();
             reply({ type: "result", id, ...await samplePixels(), geometry: { ...geometry, inspectionBytes: 98304 } });
             await statusIs("Stack complete");
@@ -2208,7 +2261,7 @@ test("source inspection coordinates can be entered and invoked from the keyboard
     const { page, evaluate, failures } = await openFixture(t);
     await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             const id = await stack();
             reply({ type: "result", id, ...await samplePixels(), geometry: { ...geometry, inspectionBytes: 98304 } });
             await statusIs("Stack complete");
@@ -2246,7 +2299,7 @@ test("a stack recipe restores processing order and keeps frame identities", { ti
         inputs: ["focus-near.png", "focus-far.png"],
         settings: { alignment: "translation", alignment_reference: "2", kernel_size: 5, max_precision: true },
     }));
-    await evaluate('loadSamples()');
+    await evaluate('loadFixtureFrames()');
     await evaluate('until(() => frameNamed("focus-near.png"))');
     const near = await evaluate('frameNamed("focus-near.png").dataset.slintId');
     await page("Page.setInterceptFileChooserDialog", { enabled: true });
@@ -2281,7 +2334,7 @@ test("a WebGPU capacity refusal saves the current project for desktop CPU", { ti
     const { page, evaluate, failures } = await openFixture(t, setup);
     await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             const id = await stack();
             reply({ type: "stack-error", id, needsDesktop: true,
                 message: "capture.tif exceeds this WebGPU adapter’s buffer limit." });
@@ -2305,7 +2358,7 @@ test("keyboard Retouch submits an exact stroke through the normal editor", { tim
     await page("Page.bringToFront");
     await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             const id = await stack();
             await complete(id);
             await activate("mode.retouch");
@@ -2332,7 +2385,7 @@ test("an unconfirmed or denied download leaves its retained result unsaved", { t
     await tools.call("Browser.setDownloadBehavior", { behavior: "deny" });
     assert.equal(await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             await complete(await stack());
             await startExport();
             const request = last("export");
@@ -2353,7 +2406,7 @@ test("the export save picker constrains TIFF and rejects a mismatched destinatio
     `);
     assert.deepEqual(await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             await complete(await stack());
             await activate("export.start");
             await activate("export.confirm");
@@ -2379,7 +2432,7 @@ test("a failed write aborts the staging stream without replacing the stack statu
     `);
     assert.deepEqual(await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             await complete(await stack());
             await activate("export.start");
             await activate("export.confirm");
@@ -2408,7 +2461,7 @@ test("export clears the unload guard only after the destination confirms a file 
     `);
     assert.deepEqual(await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             await complete(await stack());
             await startExport();
             const request = last("export");
@@ -2471,7 +2524,7 @@ test("single-result export defaults to its active viewer tab", { timeout: 40_000
     const { evaluate, failures } = await openFixture(t);
     const [photo, depth, wiggle, currentRow, otherRow, stacked] = await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             await complete(await stack());
             await complete(await stack());
             const draft = async (entry) => {
@@ -2516,7 +2569,7 @@ test("a row exports its own specialist artifact and Export all keeps the retaine
     `);
     const labels = await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             const first = await stack();
             await complete(first);
             const second = await stack();
@@ -2558,7 +2611,7 @@ test("Source attribution appears only for the retained result that has it", { ti
     `);
     const [correctResult, name, secondHasAttribution] = await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             const first = await stack();
             await complete(first, { inspectionBytes: 96, depthBytes: 0 });
             await complete(await stack());
@@ -2595,7 +2648,7 @@ test("export and continue resumes the original New action after every retained r
     `);
     const saved = await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             const first = await stack();
             await complete(first);
             const second = await stack();
@@ -2634,7 +2687,7 @@ test("replacing an earlier file removes its receipt and keeps New waiting for th
     `);
     assert.equal(await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             const first = await stack();
             await complete(first);
             const second = await stack();
@@ -2717,7 +2770,7 @@ test("Retouch opens to a comparison and keeps its project commands in File", { t
     const { evaluate, failures } = await openFixture(t);
     assert.deepEqual(await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             const generation = await stack();
             await complete(generation);
             const projectBeforeRetouch = Boolean(control("retouch.open"));
@@ -2752,7 +2805,7 @@ test("Retouch allows space-drag in either pane and shows actions for the chosen 
     const { evaluate, page, failures } = await openFixture(t);
     const [edited, original] = await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             const id = await stack();
             await complete(id);
             await activate("mode.retouch");
@@ -2816,7 +2869,7 @@ test("Retouch keeps the chosen tool settings in its toolbar on a narrow browser"
     await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 780, deviceScaleFactor: 2, mobile: true });
     assert.deepEqual(await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             const id = await stack();
             await complete(id);
             await activate("mode.retouch");
@@ -2888,7 +2941,7 @@ test("leaving a workspace saves the exact Retouch project revision before its fu
     `);
     assert.deepEqual(await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             const generation = await stack();
             await complete(generation);
             await activate("mode.retouch");
@@ -2928,7 +2981,7 @@ test("replacing a confirmed workfile keeps the other Retouch project in the leav
     `);
     assert.equal(await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             const first = await stack();
             await complete(first);
             const second = await stack();
@@ -2967,7 +3020,7 @@ test("acknowledging an ordinary project download leaves newer edits protected", 
     `);
     assert.deepEqual(await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             const generation = await stack();
             await complete(generation);
             await startExport();
@@ -3004,7 +3057,7 @@ test("a transition waits for explicit acknowledgement of an unconfirmed download
     await tools.call("Browser.setDownloadBehavior", { behavior: "deny" });
     assert.equal(await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             await complete(await stack());
             await activateFile("workspace.new");
             await activate("export.before-transition");
@@ -3030,7 +3083,7 @@ test("cancelling an export ignores the stale encoder reply and preserves the dra
     `);
     assert.deepEqual(await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             await complete(await stack());
             await startExport();
             const request = last("export");
@@ -3049,7 +3102,7 @@ test("sponsor prompts count retained successes and honor an opt-out across reloa
     const key = "pancake-prompt:sponsor-after-five-stacks";
     await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             const failed = await stack();
             reply({ type: "stack-error", id: failed, message: "Fixture stack failed" });
             await statusIs("Stack failed");
@@ -3069,7 +3122,7 @@ test("sponsor prompts count retained successes and honor an opt-out across reloa
     await evaluate(controls + fixtures);
     await evaluate(`
         (async () => {
-            await loadSamples();
+            await loadFixtureFrames();
             for (let n = 0; n < 5; n++) await complete(await stack());
             await navigator.locks.request("${key}", () => {});
         })()
@@ -3115,7 +3168,7 @@ test("the real Wasm worker supplies separate thumbnail and high-DPI viewer raste
         (async () => {
             const worker = new Worker("./worker.js?sources", { type: "module" });
             try {
-                const fileBlob = await fetch("./examples/focus-far.png").then(response => response.blob());
+                const fileBlob = await fetch("./fixtures/focus-far.png").then(response => response.blob());
                 const file = new File([fileBlob], "frame.png");
                 const images = new Map();
                 const result = new Promise((resolve, reject) => {
@@ -3179,7 +3232,7 @@ test("the packaged worker preserves methods, checkpoints, crops, and precise cod
                 }
             };
             const png = async name => {
-                const blob = await fetch("./examples/" + name).then(response => response.blob());
+                const blob = await fetch("./fixtures/" + name).then(response => response.blob());
                 return new File([blob], name);
             };
             let serial = 0;
@@ -3262,10 +3315,10 @@ test("the packaged worker preserves methods, checkpoints, crops, and precise cod
     assert.ok(report.developed.width >= 16 && report.developed.height >= 16);
     if (process.env.PANCAKE_NATIVE_CLI) {
         const reference = join(profile, "reference.tiff");
-        const examples = ["focus-far.png", "focus-near.png"].map(name => join(distribution, "examples", name));
+        const originals = ["focus-far.png", "focus-near.png"].map(name => join(fixtureFrames, name));
         await promisify(execFile)(process.env.PANCAKE_NATIVE_CLI, [
             "--device", "cpu", "--method", "parfait", "--alignment-mode", "off", "--bit-depth", "16",
-            "--output", reference, "--input", ...examples,
+            "--output", reference, "--input", ...originals,
         ]);
         const expected = tiff16Contents(await readFile(reference));
         assert.deepEqual([raster.width, raster.height], [expected.width, expected.height]);
@@ -3565,7 +3618,7 @@ test("frame review and deliberate repair sources run in the shared browser worke
             try {
                 await wait("ready");
                 const files = await Promise.all(["focus-near.png", "focus-far.png"].map(async name =>
-                    new File([await (await fetch("./examples/" + name)).blob()], name)));
+                    new File([await (await fetch("./fixtures/" + name)).blob()], name)));
                 const sourceIds = [100, 101];
                 const stack = { type: "stack", files, sourceIds };
                 const preflight = await request({

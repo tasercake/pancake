@@ -471,6 +471,181 @@ struct FileMenuEntry {
 
 struct ProjectTab { id: int, title: string, selected: bool }
 struct SampleOption { id: string, title: string, detail: string, cover: image }
+
+// The whole cover and caption open the same project by pointer or keyboard.
+component SampleCard inherits FocusScope {
+    in property <SampleOption> option;
+    in property <length> cover-height;
+    callback open();
+    callback reveal();
+
+    accessible-role: button;
+    accessible-id: "sample.open." + root.option.id;
+    accessible-label: "Open " + root.option.title;
+    accessible-description: root.option.detail;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.open(); } }
+    changed has-focus => { if self.has-focus { root.reveal(); } }
+    key-pressed(event) => {
+        if event.text == Key.Return || event.text == Key.Space {
+            root.open();
+            return accept;
+        }
+        return reject;
+    }
+
+    Rectangle {
+        border-radius: 4px;
+        clip: true;
+        border-width: root.has-focus ? 2px : 1px;
+        border-color: root.has-focus || (root.enabled && hit.has-hover) ? Desk.accent : Desk.boundary;
+        background: root.enabled && hit.has-hover ? Desk.field : Desk.pane;
+        VerticalLayout {
+            padding: 2px;
+            Rectangle {
+                height: root.cover-height;
+                background: Desk.matte;
+                if root.option.cover.width > 0: Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.option.cover;
+                    image-fit: contain;
+                    accessible-role: none;
+                }
+            }
+            VerticalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 3px;
+                alignment: center;
+                DeskText {
+                    text: root.option.title;
+                    font-family: Desk.action-face;
+                    font-size: 16px;
+                    font-weight: 600;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                DeskText {
+                    text: root.option.detail;
+                    color: Desk.secondary;
+                    font-size: root.width < 184px ? 10px : 11px;
+                    wrap: word-wrap;
+                    accessible-role: none;
+                }
+            }
+        }
+    }
+    hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.open(); }
+    }
+}
+
+component SampleGallery inherits VerticalLayout {
+    in property <[SampleOption]> options;
+    in property <string> catalog-status;
+    in property <string> download-status;
+    in property <bool> catalog-loading;
+    in property <bool> enabled;
+    in property <length> cover-height-limit: 210px;
+    callback open(string);
+    callback retry();
+
+    private property <length> gap: 12px;
+    private property <int> columns: max(1, min(root.options.length, root.width >= 640px ? 3 : root.width >= 300px ? 2 : 1));
+    private property <length> card-width: min(280px, max(0px, (covers.visible-width - (root.columns - 1) * root.gap) / root.columns));
+    private property <length> cover-height: min(root.cover-height-limit, max(0px, (root.card-width - 4px) * 0.75));
+    private property <length> card-height: root.cover-height + 68px;
+    private property <int> rows: ceil(root.options.length / root.columns);
+    private property <length> visible-content: max(0px, root.rows * (root.card-height + root.gap) - root.gap);
+    private property <length> scroll-distance: max(0px, root.visible-content - covers.visible-height);
+
+    spacing: 12px;
+    accessible-role: groupbox;
+    accessible-id: "sample.gallery";
+    accessible-label: "Sample stacks";
+
+    Rectangle {
+        height: 30px;
+        Text {
+            width: parent.width - (root.scroll-distance > 1px ? 68px : 0px);
+            height: parent.height;
+            text: "Open a sample stack";
+            color: Desk.foreground;
+            font-family: Desk.action-face;
+            font-size: root.width < 380px ? 18px : 22px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        if root.scroll-distance > 1px: HorizontalLayout {
+            width: 64px;
+            x: parent.width - self.width;
+            spacing: 4px;
+            ViewCommand {
+                text: "↑";
+                accessible-id: "sample.previous";
+                accessible-label: "Scroll to previous sample row";
+                enabled: covers.content-y < 0px;
+                clicked => { covers.content-y = min(0px, covers.content-y + root.card-height + root.gap); }
+            }
+            ViewCommand {
+                text: "↓";
+                accessible-id: "sample.next";
+                accessible-label: "Scroll to next sample row";
+                enabled: covers.content-y > -root.scroll-distance;
+                clicked => {
+                    covers.content-y = max(-root.scroll-distance, covers.content-y - root.card-height - root.gap);
+                }
+            }
+        }
+    }
+    covers := ScrollView {
+        visible: root.options.length > 0;
+        min-height: 0px;
+        preferred-height: root.visible-content;
+        vertical-stretch: 1;
+        content-width: self.visible-width;
+        content-height: root.visible-content;
+        horizontal-scrollbar-policy: always-off;
+        mouse-drag-pan-enabled: true;
+
+        for option[index] in root.options: SampleCard {
+            width: root.card-width;
+            height: root.card-height;
+            x: (covers.visible-width - root.columns * (self.width + root.gap) + root.gap) / 2
+                + mod(index, root.columns) * (self.width + root.gap);
+            y: floor(index / root.columns) * (self.height + root.gap);
+            option: option;
+            cover-height: root.cover-height;
+            enabled: root.enabled;
+            open => { root.open(option.id); }
+            reveal => {
+                let offset = -covers.content-y;
+                covers.content-y = -clamp(offset, min(self.y, self.y + self.height - covers.visible-height), self.y);
+            }
+        }
+    }
+    if root.catalog-status != "" || root.download-status != "": DeskText {
+        text: root.options.length == 0 ? root.catalog-status : root.download-status;
+        color: Desk.secondary;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+        accessible-id: "sample.status";
+        accessible-live-region: polite;
+    }
+    if root.options.length == 0 && !root.catalog-loading: HorizontalLayout {
+        alignment: center;
+        ViewCommand {
+            text: "Try again";
+            accessible-id: "sample.retry";
+            accessible-label: "Reload sample stacks";
+            clicked => { root.retry(); }
+        }
+    }
+}
 struct BatchCandidate { id: int, title: string, detail: string, checked: bool, enabled: bool }
 struct BatchJob { id: int, title: string, status: string, detail: string, running: bool, review: bool, retry: bool, relink: bool }
 
@@ -1933,6 +2108,7 @@ component ViewCanvas inherits Rectangle {
     in property <image> primary-image;
     in property <bool> source-open;
     in property <string> loading-label: SharedUi.text-no-preview;
+    in property <bool> empty-hint: true;
     in property <bool> fit-only;
     in property <bool> live-preview;
     in property <int> image-width;
@@ -2123,7 +2299,7 @@ component ViewCanvas inherits Rectangle {
         image-fit: fill;
         accessible-role: none;
     }
-    if !root.has-image: Text {
+    if !root.has-image && root.empty-hint: Text {
         width: parent.width;
         y: (parent.height - self.height) / 2;
         text: root.source-open ? root.loading-label : "Open files to start a stack";
@@ -2896,6 +3072,8 @@ export component Workspace inherits Window {
     in property <bool> sample-downloading;
     in property <[SampleOption]> sample-options;
     in property <string> sample-status;
+    in property <bool> sample-catalog-loading: true;
+    in property <string> sample-catalog-status: "Loading samples…";
     private property <bool> compact: root.browser-host && root.width < 850px;
     in property <bool> compute-ready: true;
     in property <bool> retry-device-available;
@@ -3153,6 +3331,7 @@ export component Workspace inherits Window {
     callback render-wiggle();
     callback import-files();
     callback import-samples();
+    callback retry-samples();
     callback load-sample(string);
     callback close-samples();
     callback open-stack-recipe();
@@ -3336,6 +3515,8 @@ export component Workspace inherits Window {
     private property <bool> toolbar-export-available:
         root.proof-open ? false : root.retouch-active && root.delivery-retouch-enabled ? root.retouch-delivery-available
         : root.retouch-active || !root.delivery-enabled ? root.legacy-export-available : root.delivery-available;
+    private property <bool> show-samples-in-viewer: root.browser-host && root.frames.length == 0
+        && !root.running && !root.retouch-active && !root.project-has-recipe && root.selected-result < 0;
     private property <string> import-brackets-label: "Import bracket folders…";
     private property <[FileMenuEntry]> file-entries: [
         { label: SharedUi.text-new, identifier: "workspace.new", enabled: root.actions.edit },
@@ -3528,7 +3709,7 @@ export component Workspace inherits Window {
 
     public function dismiss-active() -> bool {
         if root.delivery-visible { root.delivery-dismiss(); return true; }
-        if root.samples-visible { root.close-samples(); return true; }
+        if root.samples-visible || root.sample-downloading { root.close-samples(); return true; }
         if root.prompt != "" { root.cancel-transition(); return true; }
         if root.proof-open { root.leave-proof(); return true; }
         if root.quality-region >= 0 && !root.retouch-active { root.quality-region = -1; return true; }
@@ -3939,7 +4120,8 @@ export component Workspace inherits Window {
                     ? (root.compact ? 180px : SharedUi.source-panel-width * 1px) : 0px;
                 property <length> inspector-width: root.compact ? self.width
                     : root.retouch-active ? 288px : SharedUi.inspector-width * 1px;
-                property <length> viewer-height: root.compact ? self.height * 0.47 : self.height;
+                property <length> viewer-height: !root.compact ? self.height
+                    : self.height * (root.show-samples-in-viewer ? 0.62 : 0.47);
                 if (root.sidebar-visible && !root.retouch-active): Rectangle {
                     x: 0px;
                     y: 0px;
@@ -4085,6 +4267,7 @@ export component Workspace inherits Window {
                             height: parent.height;
                             alignment-preview: root.showing-alignment || root.showing-proof;
                             proof-preview: root.showing-proof;
+                            empty-hint: !root.show-samples-in-viewer;
                             shortcuts-enabled: root.workspace-shortcuts-active;
                             init => {
                                 root.preview-viewport = self.viewport;
@@ -4146,6 +4329,40 @@ export component Workspace inherits Window {
                                 return false;
                             }
                             inspect-pixel(x, y) => { root.inspect-pixel(x, y); }
+                        }
+                        if root.show-samples-in-viewer && !root.samples-visible: welcome := Rectangle {
+                            background: Desk.frame;
+                            VerticalLayout {
+                                width: min(744px, max(0px, parent.width - 32px));
+                                height: min(max(0px, parent.height - 24px), self.preferred-height);
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                spacing: 12px;
+                                SampleGallery {
+                                    vertical-stretch: 1;
+                                    options: root.sample-options;
+                                    catalog-status: root.sample-catalog-status;
+                                    catalog-loading: root.sample-catalog-loading;
+                                    download-status: root.sample-status;
+                                    enabled: root.can-switch-project;
+                                    cover-height-limit: root.compact ? max(60px, welcome.height - 134px) : 210px;
+                                    open(id) => { root.load-sample(id); }
+                                    retry => { root.retry-samples(); }
+                                }
+                                if !root.compact || root.sample-downloading: HorizontalLayout {
+                                    alignment: center;
+                                    ViewCommand {
+                                        text: root.sample-downloading ? "Cancel download" : SharedUi.text-open-files;
+                                        glyph: root.sample-downloading ? Glyph.none : Glyph.folder;
+                                        enabled: root.sample-downloading || root.actions.edit;
+                                        accessible-id: root.sample-downloading ? "sample.cancel" : "viewer.open_files";
+                                        clicked => {
+                                            if root.sample-downloading { root.close-samples(); }
+                                            else { root.open-images(); }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         if root.proof-open && !root.showing-proof && root.proof-selection.width > 0: Rectangle {
                             x: canvas.picture-x + root.proof-selection.x * canvas.zoom * 1px;
@@ -5507,8 +5724,8 @@ export component Workspace inherits Window {
             }
 
             Rectangle {
-                width: min(480px, parent.width - 24px);
-                height: sample-content.preferred-height;
+                width: min(664px, max(0px, parent.width - 24px));
+                height: min(max(0px, parent.height - 24px), sample-content.preferred-height);
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 background: Desk.pane;
@@ -5522,63 +5739,21 @@ export component Workspace inherits Window {
                 TouchArea {}
                 sample-content := VerticalLayout {
                     padding: 16px;
-                    spacing: 10px;
-                    SectionLabel { text: "Open samples"; font-family: Desk.action-face; }
-                    if root.sample-options.length > 0: ScrollView {
-                        height: min(272px, sample-gallery.preferred-height);
-                        horizontal-scrollbar-policy: always-off;
-                        content-width: self.visible-width;
-                        sample-gallery := VerticalLayout {
-                            spacing: 8px;
-                            for option in root.sample-options: HorizontalLayout {
-                                min-height: 54px;
-                                spacing: 10px;
-                                Rectangle {
-                                    width: 72px;
-                                    height: 54px;
-                                    background: Desk.matte;
-                                    if option.cover.width > 0: Image {
-                                        source: option.cover;
-                                        image-fit: contain;
-                                        accessible-role: none;
-                                    }
-                                }
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    alignment: center;
-                                    spacing: 3px;
-                                    DeskText { text: option.title; overflow: elide; }
-                                    DeskText { text: option.detail; color: Desk.secondary; wrap: word-wrap; }
-                                }
-                                ViewCommand {
-                                    text: "Open";
-                                    accessible-label: "Open " + option.title;
-                                    accessible-id: "sample.open." + option.id;
-                                    primary: true;
-                                    enabled: !root.sample-downloading;
-                                    clicked => { root.load-sample(option.id); }
-                                }
-                            }
-                        }
-                    }
-                    if root.sample-status != "": DeskText {
-                        text: root.sample-status;
-                        color: Desk.secondary;
-                        wrap: word-wrap;
-                        accessible-id: "sample.status";
+                    spacing: 12px;
+                    SampleGallery {
+                        vertical-stretch: 1;
+                        options: root.sample-options;
+                        catalog-status: root.sample-catalog-status;
+                        catalog-loading: root.sample-catalog-loading;
+                        download-status: root.sample-status;
+                        enabled: !root.sample-downloading;
+                        open(id) => { root.load-sample(id); }
+                        retry => { root.retry-samples(); }
                     }
                     HorizontalLayout {
-                        spacing: 8px;
-                        ViewCommand {
-                            text: "Bundled sample";
-                            accessible-label: "Open bundled sample";
-                            accessible-id: "sample.bundled";
-                            enabled: !root.sample-downloading;
-                            clicked => { root.load-sample(""); }
-                        }
-                        Rectangle { horizontal-stretch: 1; }
+                        alignment: end;
                         sample-close := ViewCommand {
-                            text: root.sample-downloading ? "Cancel" : "Close";
+                            text: root.sample-downloading ? "Cancel download" : "Close";
                             accessible-id: "sample.close";
                             clicked => { root.close-samples(); }
                         }

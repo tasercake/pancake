@@ -18,6 +18,9 @@ export function mountAccessibility(root, perform, key) {
             return perform(node.key, action, value);
         };
         if (node.activate) element.addEventListener("click", () => forward("activate"));
+        if (node.id?.startsWith("sample.open.")) {
+            element.addEventListener("focus", () => forward("focus"));
+        }
         if (node.set_value) bindValue(element, node.key);
         if (node.role === "combobox") {
             element.setAttribute("aria-haspopup", "dialog");

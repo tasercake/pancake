@@ -21,9 +21,10 @@ and windows.
 
 1. Click **Open files…** or **Open folder…**, or drop images or
    folders into the viewer. A folder drop imports supported images from its
-   subfolders too. Choose **File → Open samples…** for a real focus bracket
-   or the bundled two-frame sample. Each sample opens in a project tab with
-   its frames in capture order.
+   subfolders too. The empty viewer shows a gallery of sample focus stacks
+   with a photo, frame count, and resolution for each. Select a card to
+   download the frames and open the stack in capture order. To open another
+   sample while working on a project, choose **File → Open samples…**.
 2. In the **Stack** inspector, leave **Parfait** selected for focus stacking or
    choose **Exposure fusion** for an exposure bracket. Use **Alignment** when
    frames shift between shots. For a focus bracket you can also

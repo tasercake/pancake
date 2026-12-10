@@ -1,4 +1,4 @@
-//! Browser sample picker bindings for the shared workspace.
+//! Bind the browser's hosted samples to the shared gallery.
 
 use serde::Deserialize;
 use serde_json::json;
@@ -16,7 +16,7 @@ use crate::{
 pub(super) struct Entry {
     /// Catalog identifier passed back when the user chooses the entry.
     id: String,
-    /// Project tab and picker title.
+    /// Project tab and card title.
     title: String,
     /// Frame count, resolution and compressed download size.
     detail: String,
@@ -63,7 +63,7 @@ pub(super) enum Reply {
     },
 }
 
-/// Display picker feedback or admit a complete sample as one project.
+/// Publish catalog images and feedback or admit a complete sample as one project.
 ///
 /// # Errors
 /// Returns an invalid display raster or missing workspace binding.
@@ -73,9 +73,6 @@ pub(super) fn receive(
     reply: Reply,
     pixels: &[u8],
 ) -> UiResult<bool> {
-    if !value::<bool>(window, "samples-visible")? {
-        return Ok(false);
-    }
     match reply {
         Reply::List { entries, message } => list(window, entries, &message)?,
         Reply::Cover {
@@ -83,24 +80,26 @@ pub(super) fn receive(
             width,
             height,
         } => cover(window, index, width, height, pixels)?,
+        _ if !value::<bool>(window, "sample-downloading")? => return Ok(false),
         Reply::Progress { completed, total } => text(
             window,
             "sample-status",
             &format!("Downloading {completed} of {total} frames…"),
         )?,
-        Reply::Error { message } => feedback(window, &message)?,
+        Reply::Error { message } => feedback(session, window, &message)?,
         Reply::Files { title, sources } => {
             if let Err(error) = projects::open_sample(session, window, title, sources) {
-                feedback(window, &error.to_string())?;
+                feedback(session, window, &error.to_string())?;
                 return Ok(false);
             }
-            close(session, window, &[])?;
+            window.set_property("samples-visible", false.into())?;
+            feedback(session, window, "")?;
         }
     }
     Ok(true)
 }
 
-/// Fetch the catalog and show the bundled fallback immediately.
+/// Open the same gallery from the File menu.
 ///
 /// # Errors
 /// Returns a failed browser dispatch or missing workspace binding.
@@ -108,10 +107,19 @@ pub(super) fn open(session: &mut Session, window: &ComponentInstance, _: &[Value
     if value::<bool>(window, "running")? || value::<bool>(window, "host-busy")? {
         return Ok(());
     }
-    list(window, Vec::new(), "Loading samples…")?;
     session.open(window, "open-samples", None)?;
     window.set_property("samples-visible", true.into())?;
     Ok(())
+}
+
+/// Retry the catalog without blocking local imports.
+///
+/// # Errors
+/// Returns a failed browser dispatch or missing workspace binding.
+pub(super) fn retry(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
+    text(window, "sample-catalog-status", "Loading samples…")?;
+    window.set_property("sample-catalog-loading", true.into())?;
+    send(&session.host, &json!({ "type": "open-samples" }))
 }
 
 /// Download only the source frames for the selected entry.
@@ -119,31 +127,33 @@ pub(super) fn open(session: &mut Session, window: &ComponentInstance, _: &[Value
 /// # Errors
 /// Returns a failed browser dispatch or malformed selector.
 pub(super) fn load(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
-    if !value::<bool>(window, "samples-visible")? || value::<bool>(window, "sample-downloading")? {
+    let modal = value::<bool>(window, "samples-visible")?;
+    if value::<bool>(window, "sample-downloading")?
+        || (!modal && (value::<bool>(window, "host-busy")? || value::<bool>(window, "running")?))
+    {
         return Ok(());
     }
     let [id] = args else {
         return Err("Choose a sample to open.".into());
     };
     let id = SharedString::try_from(id.clone()).map_err(|_| "Choose a sample to open.")?;
-    window.set_property("sample-downloading", true.into())?;
-    text(window, "sample-status", "Opening sample…")?;
     send(
         &session.host,
         &json!({ "type": "load-sample", "id": id.as_str() }),
-    )
+    )?;
+    window.set_property("host-busy", true.into())?;
+    window.set_property("sample-downloading", true.into())?;
+    text(window, "sample-status", "Opening sample…")
 }
 
-/// Release pending fetches and return focus to the File menu.
+/// Cancel the download and dismiss the modal if one is open.
 ///
 /// # Errors
 /// Returns a failed browser dispatch or missing workspace binding.
 pub(super) fn close(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
-    send(&session.host, &json!({ "type": "close-samples" }))?;
-    session.finish_picker(window)?;
+    send(&session.host, &json!({ "type": "cancel-sample" }))?;
     window.set_property("samples-visible", false.into())?;
-    feedback(window, "")?;
-    list(window, Vec::new(), "")
+    feedback(session, window, "")
 }
 
 /// Install rows without waiting for any of their independent cover downloads.
@@ -164,9 +174,8 @@ fn list(window: &ComponentInstance, entries: Vec<Entry>, message: &str) -> UiRes
         })
         .collect::<Vec<Value>>();
     window.set_property("sample-options", ModelRc::new(VecModel::from(rows)).into())?;
-    if !value::<bool>(window, "sample-downloading")? {
-        text(window, "sample-status", message)?;
-    }
+    text(window, "sample-catalog-status", message)?;
+    window.set_property("sample-catalog-loading", false.into())?;
     Ok(())
 }
 
@@ -190,11 +199,14 @@ fn cover(
     Ok(())
 }
 
-/// Re-enable the picker and show an error or clear the previous download state.
+/// Release the download and restore the controls when no modal is holding focus.
 ///
 /// # Errors
 /// Returns a missing workspace binding.
-fn feedback(window: &ComponentInstance, message: &str) -> UiResult {
+fn feedback(session: &mut Session, window: &ComponentInstance, message: &str) -> UiResult {
     window.set_property("sample-downloading", false.into())?;
+    if !value::<bool>(window, "samples-visible")? {
+        session.finish_picker(window)?;
+    }
     text(window, "sample-status", message)
 }

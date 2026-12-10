@@ -371,6 +371,7 @@ impl Session {
         ("import-folder", |s, w, _| s.open(w, "open-folder", None)),
         ("project-command", projects::command),
         ("import-samples", samples::open),
+        ("retry-samples", samples::retry),
         ("load-sample", samples::load),
         ("close-samples", samples::close),
         ("open-stack-recipe", |session, window, _| {
