@@ -1,6 +1,6 @@
 # BokehForge Synth asset-grading rubric
 
-Rubric version `synth-asset-realism-v3`.
+Rubric version `synth-asset-realism-v4`.
 
 Score whether an asset's visible contribution can pass for a photograph,
 especially at the closest scale Synth will render. A high score requires
@@ -9,6 +9,64 @@ held-out photographic references. Grade the rendered contribution, including
 any geometry, materials, or layers the generator places as one unit. Use the
 [scene-grading rubric](synth-scene-grading.md) for the whole scene. Use asset
 reviews during development to improve generation rules.
+
+## Review splats from paths
+
+Give one fresh independent reviewer this rubric and the local Gaussian PLY
+paths in input order. The reviewer analyzes, renders, and grades the batch.
+The paths, existing asset sidecars, and this rubric are sufficient to begin
+the review.
+
+1. **Read the asset's intended use.** Read any saved view, scale, support,
+   and subject information beside the PLY or in its Stackroom library entry.
+   Use the documented role and framing. When the asset has no declared use,
+   review a single baked-appearance object, all in focus, at apparent macro
+   scale across the orbit. Record unknown physical scale. Use any existing
+   backing mesh belonging to the asset. For ordinary Stackroom inspection,
+   use all-in-focus stills and use any archived focus recipe for camera
+   calibration. Exercise separate focal planes when the declared use
+   includes a focus sweep.
+2. **Render the batch.** From the repository root, run this command with all
+   the input paths. It uses Stackroom's full-detail still renderer and its
+   usual Chromium and hardware WebGPU prerequisites.
+
+   ```sh
+   uv run --project bokehforge --frozen python \
+     research/experiments/splat-generation/review.py -- \
+     /path/to/first.ply /path/to/second.ply
+   ```
+
+   The command prints an ignored `artifacts/splat-review.*` directory. Check
+   each input's render status and view scope in `manifest.json`. Start by
+   opening `packet.png` at original resolution. Each numbered directory
+   contains a packet with a fit-to-view overview and two native crops.
+   Full-resolution frames are in `views/` and the lossless crops are
+   `detail-1.png` and `detail-2.png`. The orbit uses
+   oblique and nearby views, opposed sides, low, overhead and underside
+   views, plus closer views. A saved-view review uses the calibrated shot
+   where present and samples the saved camera sequence at its recorded
+   fields of view. Inspect the valid views and use `--all-saved-views`
+   for the remaining saved cameras when they could affect the grade.
+3. **Compare the decisive features.** Use a labeled diagnostic photograph
+   of the same kind of subject or material at a comparable scale. Reuse a
+   suitable reference across the batch. Use related references where
+   natural variation matters. An asset's own conditioning images count as
+   source evidence. Use the overview to find coverage and silhouette
+   failures, then the native crops for details, joins and surface response.
+   Open the relevant native frame or crop it at one display pixel per
+   rendered pixel if a required feature is unclear. For baked splats,
+   judge the realized appearance and view response under the saved light.
+   Exercise relighting, contact, focus, and reuse wherever the declared
+   use requires them.
+   [Jewel beetle anatomy example](https://commons.wikimedia.org/wiki/File:Chrysochroa_baudoni_(31426347240).jpg) ·
+   [Watch movement detail example](https://commons.wikimedia.org/wiki/File:Movement_of_Waltham_Model_1898.jpg)
+4. **Apply the grades and return the scores.** Grade each candidate using
+   the [criterion table](#grade-the-visible-contribution) and
+   [score calculation](#calculate-and-interpret-the-score). Use the score bounds
+   to stop when further inspection cannot change the integer. If essential
+   evidence is missing, try to obtain the specific view or reference it
+   needs. Return one integer per input path, one per line, in input order.
+   Use `-1` for a candidate that remains unscored.
 
 ## Define the photographic brief
 
@@ -111,11 +169,11 @@ low grade.
 ## Review candidates in batches
 
 Use this rubric to review candidates in batches. A candidate is one asset
-revision in its declared role. Lock the candidate list, briefs, and review
-plan before the batch. Use the same fixtures for comparable candidates and
-grade each against its own brief. Give reviewers coded candidates, the rubric,
-and only the evidence for their assigned stage. Withhold generation
-hypotheses, past scores, and other judgments.
+revision in its declared role. Fix the candidate list before review and use
+the same fixtures for comparable candidates. For splats, send the ordered
+paths and rubric to each independent diagnostic reviewer. Each reviewer
+derives the brief, obtains the evidence, and grades the assigned candidates.
+Withhold generation hypotheses, past scores, and other judgments.
 
 1. **Nominate candidates for blind validation.** Choose finalists from
    earlier provisional reviews or development evidence and declare them in
@@ -123,14 +181,15 @@ hypotheses, past scores, and other judgments.
    independent contexts. Lock both sets of votes before starting labeled
    diagnostic review with those reviewers. A promising candidate discovered
    during grading can enter a later batch with fresh reviewers.
-2. **Have one fresh independent subagent grade the full batch.** The reviewer
-   reports a separate score or unscored reason for each candidate, with
-   supporting native-pixel evidence.
+2. **Have one fresh independent subagent grade the full batch.** Use the
+   paths-only workflow for splats. Keep the rendered evidence and return
+   one numeric result per candidate.
 3. **Use a second independent subagent for targeted confirmation.** Share
    this reviewer across the batch. Assign a full diagnostic review to
-   finalists needing a score above 79, or the relevant crops for an isolated
-   score-changing cue. Collect both initial findings independently. Limit the
-   batch to two subagents total, including any blind trials.
+   finalists needing a score above 79 or a review of a score-changing cue.
+   Give the second splat reviewer the same paths and rubric. Collect both
+   initial findings independently. Limit the batch to two subagents total,
+   including any blind trials.
 
 ## Grade the visible contribution
 
@@ -250,6 +309,15 @@ diagnostic_total = 100 * sum(weight * grade / 5) / sum(applicable_weights)
 score = min(floor(diagnostic_total + 0.5), defect_ceiling, evidence_ceiling)
 ```
 
+For a provisional review, record an exact grade or a supported integer
+range for each applicable criterion. Calculate the score once using the
+lower endpoints and once using the upper endpoints, including the defect
+ceiling implied by the grades in each calculation. Apply witnessed ceilings
+in both. An unresolved grade can span 0 to 5. When the same integer follows
+from both endpoints and the essential evidence is readable, return that
+score. Otherwise, inspect the view or feature that can narrow the bounds.
+Use exact grades where both full diagnostic reviews must be reconciled.
+
 An otherwise excellent brass part with clearly fused machining marks in its
 required sharp crop earns a 3 for detail. Five grades of 5 and that grade of
 3 yield a diagnostic total of 88. The native defect limits the asset score
@@ -267,8 +335,13 @@ and how many valid setups expose it.
 
 ## Record the review
 
-Keep a readable report and a machine-readable record keyed by asset ID,
-revision, and role.
+For routine paths-only reviews, keep the renderer's manifest and images as
+the evidence record. The reviewer can save short private notes or grade
+ranges when they help resolve a score. The numeric reply is the deliverable.
+
+For full diagnostic panels and blind validation, keep an internal record
+keyed by asset ID, revision, and role. Reuse the manifest for the ordered
+inputs, camera poses, and crop coordinates.
 
 - **Asset and brief.** Record the rubric version, batch ID, asset and
   generator revisions, role, physical or angular extent, closest framing
@@ -278,19 +351,24 @@ revision, and role.
   placement, and scene seeds as decimal strings. Cite the named image and a
   half-open native pixel box `[left, top, right, bottom]` for each significant
   finding. Include the sharp view that exposes each limiting defect.
-- **Judgment.** Retain individual and corroborated grades, applicability,
-  unrounded diagnostic total, both ceilings and their evidence, and the
-  score or unscored reason. Record reviewer identities or model versions,
-  the collection version, matching plan, and randomization seed.
+- **Judgment.** Retain applicable grades or grade ranges, the diagnostic
+  total or bounds, both ceilings and their evidence, and the score or
+  unscored reason. For panel reviews, retain the corroborated grades. Record
+  reviewer identities or model versions. For blind trials, retain the
+  collection version, matching plan, and randomization seed.
   Keep assigned reference and render setup IDs, votes, intervals, and
   control results by candidate, condition, and reviewer in the evaluation
   record. State evidence limitations.
-- **Findings.** Name the strongest photographic cue, the defect that most
-  limits the score, and the first visual change to test. Note the setups
-  where it appears so another reviewer can reproduce it.
+- **Findings.** Cite the decisive view or crop and a short description of
+  the visible cue. The image and its native-pixel box identify the finding
+  for a later review.
 
-Keep renders and review reports under the repository's ignored `artifacts/`
+The reviewer's final reply consists of one bare integer per input, on
+separate lines in input order. Use 0–100 for scores and `-1` for unscored
+assets. The internal record carries the evidence and reasons.
+
+Keep renders and review records under the repository's ignored `artifacts/`
 directory. Compare revisions with the same brief and matched review set,
 including low-scoring assets and unscored cases. Preserve earlier rubric
-scores as historical records. Regrade under version 3 with the same review
+scores as historical records. Regrade under version 4 with the same review
 plan and reference collection to compare with new scores.
