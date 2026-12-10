@@ -86,7 +86,7 @@ variables and secrets.
 | Secret | `CLOUDFLARE_API_TOKEN` | Cloudflare user API token with Pages and R2 Storage edit access in the account and DNS and Cache Rules edit access for `penukonda.me` |
 
 The workflow derives its R2 S3 credentials from the same API token.
-All Pancake web-serving resources use `pancake/browser.tfstate` in the
+All Pancake web-serving resources use `pancake.tfstate` in the
 private `pancake-infrastructure-state` bucket. Plans start from the existing
 sample bucket, CORS, and hostname records in that state. The first plan
 includes imports for the existing Pages project, hostname, and DNS record.

@@ -10,7 +10,7 @@ terraform {
 
   backend "s3" {
     bucket = "pancake-infrastructure-state"
-    key    = "pancake/browser.tfstate"
+    key    = "pancake.tfstate"
     region = "auto"
 
     use_lockfile   = true
