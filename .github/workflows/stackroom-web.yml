@@ -5,7 +5,7 @@ on:
     paths:
       - bokehforge/web/**
       - bokehforge/src/bokehforge/review/static/view-state.js
-      - bokehforge/src/bokehforge/review/static/splat-viewer.js
+      - bokehforge/src/bokehforge/review/static/splat-*.js
       - .github/workflows/stackroom-web.yml
 
 permissions:

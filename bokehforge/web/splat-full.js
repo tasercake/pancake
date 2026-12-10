@@ -1,47 +1,43 @@
 import {
-  AppBase, AppOptions, Asset, CameraComponentSystem, Color, ContainerHandler, Entity, FILLMODE_NONE,
-  GSplatComponentSystem, GSplatHandler, GSPLATDATA_LARGE, GSPLAT_RENDERER_RASTER_CPU_SORT,
-  GSPLAT_RENDERER_RASTER_GPU_SORT, LightComponentSystem, RenderComponentSystem, RESOLUTION_FIXED,
-  TextureHandler, WebglGraphicsDevice, WebgpuGraphicsDevice,
+  AppBase, AppOptions, ASPECT_MANUAL, Asset, CameraComponentSystem, Color, ContainerHandler, Entity,
+  FILLMODE_NONE, GSplatComponentSystem, GSplatHandler, GSPLATDATA_LARGE, GSPLAT_RENDERER_RASTER_GPU_SORT,
+  LightComponentSystem, PIXELFORMAT_RGBA8, RenderComponentSystem, RenderTarget, RESOLUTION_FIXED,
+  Texture, TextureHandler, WebgpuGraphicsDevice,
 } from "playcanvas";
 
 export class FullSplatRenderer {
-  static async create(canvas, webgpu, onError, onDirty) {
-    const Device = webgpu ? WebgpuGraphicsDevice : WebglGraphicsDevice;
-    const device = new Device(canvas, { alpha: false, antialias: false, powerPreference: "high-performance" });
+  static async create(canvas, onError) {
+    const adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
+    if (!adapter || adapter.info.isFallbackAdapter) throw new Error("Stackroom needs hardware WebGPU on the renderer host.");
+    const device = new WebgpuGraphicsDevice(canvas, { alpha: false, antialias: false, powerPreference: "high-performance" });
     try {
-      if (webgpu) await device.initWebGpu();
+      await device.initWebGpu();
     } catch (error) {
       device.destroy();
       throw error;
     }
-
     const app = new AppBase(canvas);
     const options = new AppOptions();
-    options.devtools = false;
     options.graphicsDevice = device;
     options.componentSystems = [CameraComponentSystem, LightComponentSystem, RenderComponentSystem, GSplatComponentSystem];
     options.resourceHandlers = [ContainerHandler, GSplatHandler, TextureHandler];
     app.init(options);
     device.on("devicelost", onError);
-    return new FullSplatRenderer(app, canvas, webgpu, onDirty);
+    const renderer = new FullSplatRenderer(app);
+    renderer.adapter = {
+      vendor: adapter.info.vendor, description: adapter.info.description,
+      backend: adapter.info.backend ?? "WebGPU",
+    };
+    return renderer;
   }
 
-  constructor(app, canvas, webgpu, onDirty) {
+  constructor(app) {
     this.app = app;
-    this.canvas = canvas;
-    this.webgpu = webgpu;
-    this.readyToDraw = webgpu;
     this.fileNumber = 0;
     app.setCanvasFillMode(FILLMODE_NONE);
-    app.setCanvasResolution(RESOLUTION_FIXED);
-    app.graphicsDevice.maxPixelRatio = Math.min(devicePixelRatio || 1, 2);
+    app.setCanvasResolution(RESOLUTION_FIXED, 1, 1);
     const params = app.scene.gsplat;
-    params.renderer = webgpu ? GSPLAT_RENDERER_RASTER_GPU_SORT : GSPLAT_RENDERER_RASTER_CPU_SORT;
-    if (!webgpu) app.scene.on("gsplat:sorted", () => {
-      this.readyToDraw = true;
-      onDirty();
-    });
+    params.renderer = GSPLAT_RENDERER_RASTER_GPU_SORT;
     params.dataFormat = GSPLATDATA_LARGE;
     params.splatBudget = 0;
     params.minPixelSize = 0;
@@ -49,6 +45,7 @@ export class FullSplatRenderer {
     params.foveationStrength = 0;
     this.camera = new Entity("View");
     this.camera.addComponent("camera", { clearColor: new Color(25 / 255, 25 / 255, 25 / 255) });
+    this.camera.camera.aspectRatioMode = ASPECT_MANUAL;
     app.root.addChild(this.camera);
     app.scene.ambientLight.set(.55, .55, .55);
     const key = new Entity("Key light");
@@ -58,9 +55,7 @@ export class FullSplatRenderer {
   }
 
   fitsProjectionBuffer(count) {
-    if (!this.webgpu) return count <= this.app.graphicsDevice.maxTextureSize ** 2;
-    // PlayCanvas 2.24.4 uses eight 32-bit words per splat in its GPU
-    // projection cache. Use the full WebGL path when this binding is too small.
+    // PlayCanvas 2.24.4 uses 32 bytes of projection storage per Gaussian.
     return count * 32 <= this.app.graphicsDevice.wgpu.limits.maxStorageBufferBindingSize;
   }
 
@@ -114,7 +109,7 @@ export class FullSplatRenderer {
         files.push(glb);
         mesh = glb.resource.instantiateRenderEntity();
         const { translation = [0, 0, 0], rotation = [0, 0, 0], scale = 1 } = asset.mesh_transform ?? {};
-        // Match the Three.js XYZ local rotation used by the responsive renderer.
+        // Match the XYZ local rotation used by saved mesh transforms.
         const [x, y, z] = rotation;
         mesh.rotateLocal(x, 0, 0);
         mesh.rotateLocal(0, y, 0);
@@ -124,7 +119,6 @@ export class FullSplatRenderer {
         group.addChild(mesh);
       }
       signal.throwIfAborted();
-      this.readyToDraw = this.webgpu;
       this.app.root.addChild(group);
       this.loaded = { group, files, mesh };
       const { aabb } = file.resource;
@@ -153,32 +147,31 @@ export class FullSplatRenderer {
     files.forEach((file) => this.release(file));
   }
 
-  resize(width, height) {
-    this.app.setCanvasResolution(RESOLUTION_FIXED, width, height);
-  }
-
-  setMeshVisible(visible) {
-    if (this.loaded?.mesh) this.loaded.mesh.enabled = visible;
-  }
-
-  render(view) {
-    this.camera.setPosition(view.position.x, view.position.y, view.position.z);
-    this.camera.setRotation(view.quaternion.x, view.quaternion.y, view.quaternion.z, view.quaternion.w);
+  async capture(view) {
+    const { width, height } = view;
+    if (this.target?.width !== width || this.target?.height !== height) {
+      this.target?.destroyTextureBuffers();
+      this.target?.destroy();
+      const colorBuffer = new Texture(this.app.graphicsDevice, {
+        name: "Stackroom viewport", width, height, format: PIXELFORMAT_RGBA8, mipmaps: false,
+      });
+      this.target = new RenderTarget({ name: "Stackroom viewport", colorBuffer, depth: true });
+      this.camera.camera.renderTarget = this.target;
+    }
+    this.camera.setPosition(...view.position);
+    this.camera.setRotation(...view.quaternion);
+    this.camera.camera.aspectRatio = view.size[0] / view.size[1];
     this.camera.camera.fov = view.fov;
-    this.camera.camera.nearClip = view.near;
-    this.camera.camera.farClip = view.far;
+    [this.camera.camera.nearClip, this.camera.camera.farClip] = view.clip;
+    if (this.loaded.mesh) this.loaded.mesh.enabled = view.mesh;
     this.draw();
+    return this.target.colorBuffer.read(0, 0, width, height, { immediate: true });
   }
 
   draw() {
     this.app.update(0);
-    // Advance PlayCanvas' splat updates in the viewport's on-demand frame loop.
     this.app.fire("framerender");
     this.app.render();
     this.app.fire("frameend");
-  }
-
-  finishFrame() {
-    return this.webgpu ? this.app.graphicsDevice.wgpu.queue.onSubmittedWorkDone() : Promise.resolve();
   }
 }

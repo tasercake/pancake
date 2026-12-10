@@ -17,8 +17,7 @@ from filelock import FileLock, Timeout
 from .splat_library import SplatLibrary, file_revision, ply_count, read_object
 from .splat_methods import DEFAULT_METHOD, METHODS, input_path, seed_at, validate_batch
 from .splat_models.runtime import ModelRuntime
-from .splat_cuda import CudaSplats
-from .splat_streams import SplatStreams
+from .splat_render import SplatViews
 
 
 WORKER = Path(__file__).with_name("splat_models") / "worker.py"
@@ -41,8 +40,8 @@ class Splats:
                                     getattr(args, "splat_model_python", None))
         paths = [path.expanduser().resolve() for path in getattr(args, "splat_root", None) or []]
         self.library = SplatLibrary(self.store, paths)
-        self.streams = SplatStreams(self.store, getattr(args, "splat_lod_tool", None))
-        self.cuda = CudaSplats(self.store)
+        self.views = SplatViews(getattr(args, "splat_media_python", None),
+                                getattr(args, "splat_stun_server", None), getattr(args, "splat_turn_server", None))
         self.lock = RLock()
         self.jobs = {}
         self.queue = deque()
@@ -54,7 +53,6 @@ class Splats:
         self.serial = 0
         self.last_asset = None
         self.library.scan()
-        self.streams.prepare(self.library.assets.values())
         self._restore()
         self._publish()
 
@@ -111,22 +109,17 @@ class Splats:
             mesh_version = file_revision(asset.mesh.stat()) if asset.mesh else None
         except FileNotFoundError as exc:
             raise KeyError("Splat asset file unavailable") from exc
-        return {**asset.data, "bytes": state.st_size, "ply_version": file_revision(state), "mesh_version": mesh_version,
-                "stream": self.streams.ready(asset), "cuda": self.cuda.available(asset)}
+        return {**asset.data, "bytes": state.st_size, "ply_version": file_revision(state), "mesh_version": mesh_version}
 
-    def render_cuda(self, handler, asset_id, version):
-        with self.lock:
-            asset = self.library.get(asset_id)
-        if not self.cuda.available(asset) or version != file_revision(asset.path.stat()):
-            raise KeyError("This CUDA splat view is unavailable.")
-        self.cuda.serve(handler, asset)
+    def render(self, handler, asset_id, version, mesh_version):
+        asset = self.detail(asset_id)
+        if version != asset["ply_version"] or mesh_version != asset["mesh_version"]:
+            raise KeyError("The Gaussian asset changed. Refresh the library.")
+        self.views.serve(handler, asset)
 
-    def file(self, asset_id, part, version=None):
+    def file(self, asset_id, part):
         with self.lock:
-            asset = self.library.get(asset_id)
-        if part == "stream":
-            return self.streams.file(asset, version)
-        return asset.file(part)
+            return self.library.get(asset_id).file(part)
 
     def log(self, batch_id):
         with self.lock:
@@ -143,7 +136,6 @@ class Splats:
     def refresh(self):
         with self.lock:
             self.library.scan()
-            self.streams.prepare(self.library.assets.values())
             self.revision = token_hex(8)
             self.serial = 0
             self.last_asset = None
@@ -284,7 +276,6 @@ class Splats:
                 finished = destination / f"{index + 1:08d}"
                 output.replace(finished)
                 asset_id = self.library.add_generated(finished / "source.ply")
-                self.streams.prepare([self.library.get(asset_id)])
                 self.serial += 1
                 self.last_asset = asset_id
                 self._state(job, completed=index + 1, last_asset=asset_id, stage="Asset saved")
@@ -336,6 +327,6 @@ class Splats:
                         self._state(job, status="stopping", stage="Stackroom is stopping generation")
                     self._terminate()
             worker = self.worker
-        self.streams.close()
+        self.views.close()
         if worker is not None:
             worker.join()

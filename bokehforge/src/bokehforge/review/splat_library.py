@@ -6,6 +6,8 @@ import json
 from math import atan, degrees, isfinite
 from pathlib import Path
 
+import numpy as np
+
 
 GAUSSIAN_PROPERTIES = {
     "x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity",
@@ -28,39 +30,77 @@ class PlyHeader:
 
 
 def ply_header(path):
+    with path.open("rb") as source:
+        return read_ply_header(source)
+
+
+def read_ply_header(source):
     fields = []
     count = 0
     occupied = False
     vertex_first = False
     vertex = False
     encoding = ""
-    with path.open("rb") as source:
-        if source.readline(128).strip() != b"ply":
-            raise ValueError("Expected a PLY file")
-        remaining = 128 * 1024
-        while remaining > 0:
-            line = source.readline(remaining)
-            remaining -= len(line)
-            parts = line.decode("ascii").split()
-            if parts == ["end_header"]:
-                break
-            if not line:
-                raise ValueError("Missing PLY header terminator")
-            if len(parts) == 3 and parts[0] == "format":
-                encoding = parts[1]
-            if len(parts) == 3 and parts[0] == "element":
-                vertex = parts[1] == "vertex"
-                if vertex:
-                    count = int(parts[2])
-                    vertex_first = not occupied
-                occupied |= int(parts[2]) > 0
-            if vertex and len(parts) >= 3 and parts[0] == "property":
-                fields.append((parts[-1], parts[1]))
+    if source.readline(128).strip() != b"ply":
+        raise ValueError("Expected a PLY file")
+    remaining = 128 * 1024
+    while remaining > 0:
+        line = source.readline(remaining)
+        remaining -= len(line)
+        parts = line.decode("ascii").split()
+        if parts == ["end_header"]:
+            break
+        if not line:
+            raise ValueError("Missing PLY header terminator")
+        if len(parts) == 3 and parts[0] == "format":
+            encoding = parts[1]
+        if len(parts) == 3 and parts[0] == "element":
+            vertex = parts[1] == "vertex"
+            if vertex:
+                count = int(parts[2])
+                vertex_first = not occupied
+            occupied |= int(parts[2]) > 0
+        if vertex and len(parts) >= 3 and parts[0] == "property":
+            fields.append((parts[-1], parts[1]))
+    else:
+        raise ValueError("PLY header is too large")
+    if count <= 0 or not GAUSSIAN_PROPERTIES <= {name for name, kind in fields if kind != "list"}:
+        raise ValueError("Expected a 3D Gaussian PLY with colors, opacities, scales and rotations")
+    return PlyHeader(count, encoding, source.tell(), tuple(fields), vertex_first)
+
+
+PLY_SCALARS = {
+    "char": "i1", "uchar": "u1", "short": "i2", "ushort": "u2", "int": "i4", "uint": "u4",
+    "float": "f4", "double": "f8", "int8": "i1", "uint8": "u1", "int16": "i2", "uint16": "u2",
+    "int32": "i4", "uint32": "u4", "float32": "f4", "float64": "f8",
+}
+
+
+def write_render_ply(source, output, header):
+    """Convert vertex-first PLYs to the little-endian format PlayCanvas reads."""
+    if (header.encoding not in {"ascii", "binary_big_endian"} or not header.vertex_first
+            or any(kind not in PLY_SCALARS for _, kind in header.fields)):
+        raise ValueError("The GPU renderer needs a scalar, vertex-first Gaussian PLY.")
+    source.seek(0)
+    comments = [line for line in source.read(header.offset).splitlines() if line.startswith(b"comment ")]
+    output.write(b"ply\nformat binary_little_endian 1.0\n")
+    for comment in comments:
+        output.write(comment + b"\n")
+    output.write(f"element vertex {header.count}\n".encode())
+    for name, kind in header.fields:
+        output.write(f"property {kind} {name}\n".encode())
+    output.write(b"end_header\n")
+    target_type = np.dtype([(name, "<" + PLY_SCALARS[kind]) for name, kind in header.fields])
+    source_type = target_type.newbyteorder(">") if header.encoding != "ascii" else target_type
+    for offset in range(0, header.count, 65_536):
+        count = min(65_536, header.count - offset)
+        if header.encoding == "ascii":
+            rows = np.loadtxt(source, dtype=source_type, max_rows=count, ndmin=1)
         else:
-            raise ValueError("PLY header is too large")
-        if count <= 0 or not GAUSSIAN_PROPERTIES <= {name for name, kind in fields if kind != "list"}:
-            raise ValueError("Expected a 3D Gaussian PLY with colors, opacities, scales and rotations")
-        return PlyHeader(count, encoding, source.tell(), tuple(fields), vertex_first)
+            rows = np.fromfile(source, dtype=source_type, count=count)
+        if len(rows) != count:
+            raise ValueError("Truncated Gaussian PLY.")
+        rows.astype(target_type, copy=False).tofile(output)
 
 
 def ply_count(path):

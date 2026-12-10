@@ -150,11 +150,8 @@ async function renderAsset(asset, run) {
   const ready = await viewer.load(asset, (percent, message) => {
     if (run !== viewing) return;
     setViewport(message ?? (percent === 100 ? "Decoding Gaussian splats…" : "Loading Gaussian splats…"), percent);
-  }, (count) => {
-    if (run !== viewing) return;
-    const detail = count === null ? `Full detail · ${viewer.backend}`
-      : `Refining · ${formatter.format(count)} / ${formatter.format(asset.gaussians)}`;
-    $("splat-active-meta").textContent = `${summary(asset)} · ${detail}`;
+  }, (mode) => {
+    if (run === viewing) $("splat-active-meta").textContent = `${summary(asset)} · ${mode}`;
   });
   if (!ready || run !== viewing) return;
   setViewport("");
@@ -193,8 +190,11 @@ async function openAsset(id) {
       request(query("/api/splats/asset", { id })), import("./splat-viewer.js"),
     ]);
     if (run !== viewing) return;
-    viewer ??= new module.SplatViewer($("splat-viewport"), $("splat-canvas"), $("splat-full-canvas"), $("splat-video"),
-      cameraControls, setViewport, reloadAsset);
+    viewer ??= new module.SplatViewer($("splat-viewport"), $("splat-video"), $("splat-still"), cameraControls, (message) => {
+      loadedId = undefined;
+      $("splat-camera").disabled = true;
+      setViewport(message);
+    });
     currentAsset = asset;
     const views = $("camera-views");
     const assetViews = node("optgroup");
@@ -242,18 +242,6 @@ $("camera-views").addEventListener("change", (event) => {
   if (value === "overhead" || value === "underside") viewer?.showPole(value === "overhead" ? 1 : -1);
   else if (value) viewer?.applyView(Number(value));
 });
-async function reloadAsset() {
-  if (!currentAsset) return;
-  const run = ++viewing;
-  try {
-    await renderAsset(currentAsset, run);
-  } catch (error) {
-    if (run === viewing) {
-      loadedId = undefined;
-      setViewport(error.message || "The browser could not render this Gaussian PLY.");
-    }
-  }
-}
 $("camera-fov").addEventListener("input", (event) => viewer?.setFov(Number(event.target.value)));
 $("camera-mesh").addEventListener("change", (event) => viewer?.setMeshVisible(event.target.checked));
 $("camera-mode").addEventListener("change", (event) => {

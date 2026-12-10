@@ -1,5 +1,4 @@
 from http.client import HTTPConnection
-from importlib.machinery import EXTENSION_SUFFIXES
 import json
 from pathlib import Path
 import sys
@@ -12,11 +11,9 @@ from scipy.spatial.transform import Rotation
 
 from bokehforge.review.events import Events
 from bokehforge.review.server import ReviewServer
-from bokehforge.review.splat_cuda import CudaSplats
 from bokehforge.review.splat_library import GAUSSIAN_PROPERTIES, load_asset, ply_count
 from bokehforge.review.splat_methods import SEED_MODULUS, input_path, seed_at, validate_batch
 from bokehforge.review.splat_models.flashworld_cameras import read_orbit, source_trajectory
-from bokehforge.review.splat_streams import SplatStreams
 from bokehforge.review.splats import Splats, WORKER
 
 
@@ -115,27 +112,14 @@ def test_input_templates_stay_inside_input_folder(tmp_path):
         input_path(inputs, "image", "{other}.png", 17)
 
 
-@pytest.mark.parametrize(("rest", "degree", "compatible"), [(0, 0, True), (45, 3, True), (72, 4, False)])
-def test_degree_four_plys_bypass_renderers_and_streams_with_lower_sh_limits(tmp_path, monkeypatch, rest, degree, compatible):
-    monkeypatch.setattr("bokehforge.review.splat_cuda.MIN_SPLATS", 1)
-    monkeypatch.setattr("bokehforge.review.splat_streams.MIN_SPLATS", 1)
-    cuda = CudaSplats(tmp_path)
-    cuda.runtime.mkdir(parents=True)
-    (cuda.runtime / "revision").touch()
-    (cuda.runtime / ("flash_gaussian_splatting" + EXTENSION_SUFFIXES[0])).touch()
+@pytest.mark.parametrize(("rest", "degree"), [(0, 0), (45, 3), (72, 4)])
+def test_library_preserves_directional_color_degree(tmp_path, rest, degree):
     fields = sorted(GAUSSIAN_PROPERTIES) + [f"f_rest_{i}" for i in range(rest)]
     header = "ply\nformat binary_little_endian 1.0\nelement vertex 1\n"
     properties = "".join(f"property float {field}\n" for field in fields)
     path = tmp_path / "source.ply"
     path.write_bytes((header + properties + "end_header\n").encode() + bytes(4 * len(fields)))
-
-    asset = load_asset(path, {})
-    streams = SplatStreams(tmp_path)
-    assert asset.data["sh_degree"] == degree
-    assert cuda.available(asset) is compatible
-    assert streams.supports(asset) is compatible
-    if not compatible:
-        assert not streams.build(asset)
+    assert load_asset(path, {}).data["sh_degree"] == degree
 
 
 def test_library_excludes_mesh_plys(tmp_path):
@@ -145,72 +129,41 @@ def test_library_excludes_mesh_plys(tmp_path):
         ply_count(file)
 
 
-def test_stream_ranges_reuse_a_prepared_asset_and_reject_a_stale_revision(tmp_path, monkeypatch):
+def test_splat_source_download_and_renderer_bind_to_asset_revision(tmp_path, monkeypatch):
     source = tmp_path / "sample.ply"
     fields = sorted(GAUSSIAN_PROPERTIES)
-    rows = np.zeros(3, dtype=[(name, "<f4") for name in fields])
-    rows["x"] = [-2, 4, np.nan]
-    rows["y"] = [1, 3, 100]
-    rows["z"] = [5, -1, 100]
     properties = "".join(f"property float {field}\n" for field in fields)
-    original = f"ply\nformat binary_little_endian 1.0\nelement vertex 3\n{properties}end_header\n".encode() + rows.tobytes()
+    original = f"ply\nformat binary_little_endian 1.0\nelement vertex 1\n{properties}end_header\n".encode()
+    original += bytes(len(fields) * 4)
     source.write_bytes(original)
-    encoded = b"RAD0" + b"0123456789"
-
-    def encode(command, cwd, log, stop, action):
-        assert Path(command[-1]).read_bytes() == original
-        (cwd / "source-lod.rad").write_bytes(encoded)
-
-    monkeypatch.setattr("bokehforge.review.splat_streams.MIN_SPLATS", 1)
-    monkeypatch.setattr("bokehforge.review.splat_streams.run_logged", encode)
-    store = tmp_path / "store"
     asset = load_asset(source, {})
-    streams = SplatStreams(store, Path(sys.executable))
-    assert streams.build(asset)
-    assert not streams.build(asset)
-    record = streams.ready(asset)
-    assert record["bounds"] == [[-2, 1, -1], [4, 3, 5]]
-
     events = Events()
-    app = Splats(SimpleNamespace(root=tmp_path, splat_store=store, splat_root=[source]), events)
+    app = Splats(SimpleNamespace(root=tmp_path, splat_root=[source]), events)
+    monkeypatch.setattr(app.views, "serve", lambda handler, _asset: handler.json(200, {"ok": True}))
     with ReviewServer(("127.0.0.1", 0)) as server:
         server.app = SimpleNamespace(splats=app, events=events, scores=SimpleNamespace(close=lambda: None))
         worker = Thread(target=server.serve_forever, kwargs={"poll_interval": .02})
         worker.start()
-        url = f"/api/splats/file?id={asset.id}&part=stream&v={record['version']}"
 
         def request(path, **headers):
             connection = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
             try:
                 connection.request("GET", path, headers=headers)
                 response = connection.getresponse()
-                return response.status, dict(response.getheaders()), response.read()
+                return response.status, response.read()
             finally:
                 connection.close()
 
         try:
-            render_url = f"/api/splats/render?id={asset.id}&v={asset.data['ply_version']}"
-            assert request(render_url)[0] == 403
-            assert request(render_url, Origin=f"http://127.0.0.1:{server.server_port}")[0] == 404
-            status, headers, body = request(url, Range="bytes=0-65535")
-            assert (status, headers["Content-Range"], body) == (206, "bytes 0-13/14", encoded)
-            assert "immutable" in headers["Cache-Control"]
-            assert request(url, **{"If-None-Match": headers["ETag"]})[0] == 304
-            assert request(url, Range="bytes=-2")[2] == b"89"
-            assert request(url, Range="bytes=14-")[0] == 416
-            page = url + "&segment=4-7"
-            status, headers, body = request(page)
-            assert (status, body) == (200, b"0123")
-            assert "Content-Range" not in headers
-            assert "immutable" in headers["Cache-Control"]
-            assert request(page, **{"If-None-Match": headers["ETag"]})[0] == 304
-            assert request(url + "&segment=8-11", **{"If-None-Match": headers["ETag"]})[2] == b"4567"
-            assert request(url + "&segment=999-1000")[0] == 400
-            assert request(f"/api/splats/file?id={asset.id}&download=1")[2] == original
+            origin = f"http://127.0.0.1:{server.server_port}"
+            view = f"/api/splats/render?id={asset.id}&v={asset.data['ply_version']}"
+            assert request(view)[0] == 403
+            assert request(view, Origin="http://elsewhere.test")[0] == 403
+            assert request(view, Origin=origin)[0] == 200
+            assert request(f"/api/splats/file?id={asset.id}&download=1") == (200, original)
+            assert request(f"/api/splats/file?id={asset.id}&part=stream")[0] == 404
             source.write_bytes(original + b"updated")
-            assert app.detail(asset.id)["stream"] is None
-            assert request(url)[0] == 404
-            assert request(page)[0] == 404
+            assert request(view, Origin=origin)[0] == 404
         finally:
             server.shutdown()
             worker.join()
