@@ -471,7 +471,12 @@ async function openBrowser(t, setupScript, extraFlags = [], startPath = "/") {
     await page("Page.enable");
     await tools.call("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: profile, eventsEnabled: true });
     const origin = `http://127.0.0.1:${server.address().port}`;
+    const index = await readFile(join(distribution, "index.html"), "utf8");
+    const entry = /<script type="module" src="([^"]+)"/.exec(index);
+    assert.ok(entry, "browser build has a module entry point");
+    const entryUrl = new URL(entry[1], origin + "/");
     const offlineCatalog = `
+        window.browserAsset = name => new URL(name, ${JSON.stringify(entryUrl.href)}).href;
         (() => {
             const fetchLocal = window.fetch.bind(window);
             window.fetch = (input, options) => new URL(input, location.href).href
@@ -534,6 +539,49 @@ test("the shared Slint workspace renders in Chromium", { timeout: 40_000 }, asyn
     assert.deepEqual(failures, []);
 });
 
+test("startup discovers Wasm early and unlocks the rendered accessible workspace", { timeout: 40_000 }, async (t) => {
+    const { evaluate, network } = await openBrowser(t, `
+        window.startup = [];
+        window.Worker = class extends Worker {
+            constructor(url, options) {
+                super(url, options);
+                if (new URL(url).pathname.endsWith("/worker.js")) startup.push("worker");
+            }
+            postMessage(message, ...rest) {
+                if (message.type === "initialize") startup.push("compute");
+                return super.postMessage(message, ...rest);
+            }
+        };
+        const instantiateStreaming = WebAssembly.instantiateStreaming;
+        WebAssembly.instantiateStreaming = async (...args) => {
+            const result = await instantiateStreaming(...args);
+            startup.push("workspace Wasm");
+            return result;
+        };
+        const observer = new MutationObserver(() => {
+            const workspace = document.getElementById("workspace");
+            if (workspace && !workspace.inert) {
+                startup.push(document.querySelector('[data-slint-id="import.files"]') ? "accessible" : "unpublished");
+                observer.disconnect();
+            }
+        });
+        observer.observe(document, { subtree: true, attributes: true, attributeFilter: ["inert"] });
+    `);
+    const { stages, preload } = await evaluate(`({ stages: startup,
+        preload: document.querySelector('link[rel="preload"][as="fetch"][crossorigin]')?.href })`);
+    assert.deepEqual(stages, ["worker", "workspace Wasm", "compute", "accessible"]);
+    assert.deepEqual(network.filter(({url}) => url.endsWith("/slint-workspace_bg.wasm")).map(({url}) => url), [preload]);
+});
+
+test("About loads its artwork on demand", { timeout: 40_000 }, async (t) => {
+    const { evaluate, network } = await openFixture(t);
+    const artwork = () => network.filter(({url}) => url.endsWith("/pancake-stacker-wordmark.png"));
+    assert.equal(artwork().length, 0);
+    await evaluate('activate("about.open")');
+    await evaluate(`until(() => document.querySelector('[aria-label="Original Pancake Stacker wordmark"]'))`);
+    assert.equal(artwork().length, 1);
+});
+
 test("Chromium exposes the Slint controls to assistive technology", { timeout: 40_000 }, async (t) => {
     const { evaluate, page } = await openBrowser(t);
     const getTree = () => page("Accessibility.getFullAXTree");
@@ -556,7 +604,8 @@ test("Chromium exposes the Slint controls to assistive technology", { timeout: 4
 test("Slint keeps the import, stack, and export commands inside a narrow browser", { timeout: 40_000 }, async (t) => {
     const { page, evaluate, failures } = await openBrowser(t);
     await page("Emulation.setDeviceMetricsOverride", { width: 350, height: 780, deviceScaleFactor: 2, mobile: true });
-    await evaluate(`until(() => id("canvas").getBoundingClientRect().width === 350)`);
+    await evaluate(`until(() => id("canvas").getBoundingClientRect().width === 350 &&
+        document.querySelector('[data-slint-id="stack.start"]').getBoundingClientRect().right <= 350)`);
     const commands = await evaluate(`
         ["import.files", "toolbar.import.folder", "stack.start", "export.start", "settings.open"].map(id => {
             const button = document.querySelector('[data-slint-id="' + id + '"]');
@@ -564,8 +613,9 @@ test("Slint keeps the import, stack, and export commands inside a narrow browser
             return { id, x, y, right, bottom };
         })
     `);
-    for (const { id, x, y, right, bottom } of commands) {
-        assert.ok(x >= 0 && y >= 0 && right <= 350 && bottom <= 780, `${id} is outside the compact workspace`);
+    for (const bounds of commands) {
+        const { x, y, right, bottom } = bounds;
+        assert.ok(x >= 0 && y >= 0 && right <= 350 && bottom <= 780, JSON.stringify(bounds));
     }
     await evaluate(controls);
     await evaluate('activateFile("recent.open")');
@@ -583,7 +633,7 @@ test("the worker rejects an oversized capture from its header before blending", 
     const { evaluate } = await openBrowser(t, undefined, softwareWebGpu, "/fixtures/focus-far.png");
     const result = await evaluate(`
         (async () => {
-            const worker = new Worker("/worker.js", { type: "module" });
+            const worker = new Worker(browserAsset("worker.js"), { type: "module" });
             try {
                 await new Promise((resolve, reject) => {
                     worker.onmessage = ({ data }) => {
@@ -657,7 +707,7 @@ test("the packaged worker qualifies software WebGPU, reports provenance, and exp
         (async () => {
             const adapter = await navigator.gpu?.requestAdapter();
             if (!adapter?.info.isFallbackAdapter) throw new Error("Chromium must expose software WebGPU.");
-            const worker = new Worker("./worker.js", { type: "module" });
+            const worker = new Worker(browserAsset("worker.js"), { type: "module" });
             try {
                 const wait = (...types) => new Promise((resolve, reject) => {
                     worker.onmessage = ({ data }) => { if (types.includes(data.type)) resolve(data); };
@@ -819,7 +869,7 @@ test("the browser codec keeps native preview samples for an image wider than the
             context.fillStyle = "#ff0000";
             for (let x = 0; x < source.width; x += 2) context.fillRect(x, 0, 1, source.height);
             const image = await new Promise(resolve => source.toBlob(resolve, "image/png"));
-            const { default: init, preview_file } = await import("./engine.js");
+            const { default: init, preview_file } = await import(browserAsset("engine.js"));
             await init();
             const raster = await preview_file(new File([image], "striped.png"), false, 0, 0);
             const picture = await createImageBitmap(new Blob([raster.take_bytes()], { type: "image/png" }));
@@ -836,7 +886,7 @@ test("the Wiggle worker renders the native-sized crop independently of WebGPU", 
     const { evaluate } = await openBrowser(t);
     const actual = await evaluate(`
         (async () => {
-            const worker = new Worker("./wiggle-worker.js", { type: "module" });
+            const worker = new Worker(browserAsset("wiggle-worker.js"), { type: "module" });
             try {
                 const response = new Promise((resolve, reject) => {
                     worker.addEventListener("message", ({ data }) => resolve(data), { once: true });
@@ -2025,7 +2075,7 @@ test("the browser engine keeps a failed frame and aligns peripheral detail after
     const { evaluate } = await openBrowser(t, undefined, softwareWebGpu);
     const outcomes = await evaluate(`
         (async () => {
-            const worker = new Worker("./worker.js", { type: "module" });
+            const worker = new Worker(browserAsset("worker.js"), { type: "module" });
             const wait = (type) => new Promise((resolve, reject) => {
                 worker.onmessage = ({ data }) => {
                     if (data.type === type) resolve(data);
@@ -2081,7 +2131,7 @@ test("software WebGPU suppresses stripe aliases during aligned reduction", { tim
     const { evaluate } = await openBrowser(t, undefined, softwareWebGpu);
     const [legacy, cubic] = await evaluate(`
         (async () => {
-            const worker = new Worker("./worker.js", { type: "module" });
+            const worker = new Worker(browserAsset("worker.js"), { type: "module" });
             const wait = type => new Promise((resolve, reject) => {
                 worker.onmessage = ({ data }) => {
                     if (data.type === type) resolve(data);
@@ -2133,7 +2183,7 @@ test("software WebGPU preserves sole coverage across focus slabs and exposure ba
     const { evaluate } = await openBrowser(t, undefined, softwareWebGpu);
     const results = await evaluate(`
         (async () => {
-            const worker = new Worker("./worker.js", { type: "module" });
+            const worker = new Worker(browserAsset("worker.js"), { type: "module" });
             const wait = (type) => new Promise((resolve, reject) => {
                 worker.onmessage = ({ data }) => {
                     if (data.type === type) resolve(data);
@@ -3166,7 +3216,7 @@ test("the real Wasm worker supplies separate thumbnail and high-DPI viewer raste
     const { evaluate, failures } = await openBrowser(t);
     const sizes = await evaluate(`
         (async () => {
-            const worker = new Worker("./worker.js?sources", { type: "module" });
+            const worker = new Worker(browserAsset("worker.js?sources"), { type: "module" });
             try {
                 const fileBlob = await fetch("./fixtures/focus-far.png").then(response => response.blob());
                 const file = new File([fileBlob], "frame.png");
@@ -3211,7 +3261,7 @@ test("the packaged worker preserves methods, checkpoints, crops, and precise cod
         (async () => {
             const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
             if (!adapter || adapter.info.isFallbackAdapter) throw new Error("Chromium needs a hardware WebGPU adapter.");
-            const worker = new Worker("./worker.js", { type: "module" });
+            const worker = new Worker(browserAsset("worker.js"), { type: "module" });
             const queue = [];
             let notify;
             worker.onmessage = ({ data }) => {
@@ -3367,7 +3417,7 @@ test("a 40-frame Auto stack publishes live results and checkpoints on a hardware
             }
             const files = Array.from({ length: total }, (_, index) =>
                 new File([originals[index === 19 ? 0 : 1 + index % 7]], "frame-" + index + ".png"));
-            const worker = new Worker("./worker.js", { type: "module" });
+            const worker = new Worker(browserAsset("worker.js"), { type: "module" });
             const queue = [];
             let notify;
             worker.onmessage = ({ data }) => { queue.push(data); notify?.(); };
@@ -3458,7 +3508,7 @@ test("Retouch rejects changed files before their first admission", { timeout: 45
     const { evaluate } = await openBrowser(t, undefined, softwareWebGpu);
     const actual = await evaluate(`
         (async () => {
-            const { default: init, BrowserStacker } = await import("./engine.js");
+            const { default: init, BrowserStacker } = await import(browserAsset("engine.js"));
             await init();
             const frame = async (name, color) => {
                 const canvas = new OffscreenCanvas(32, 32);
@@ -3503,7 +3553,7 @@ test("the Retouch worker paints, undoes, saves and reopens the same revision", {
     ]);
     const result = await evaluate(`
         (async () => {
-            const worker = new Worker("./worker.js", { type: "module" });
+            const worker = new Worker(browserAsset("worker.js"), { type: "module" });
             try {
                 const wait = (...types) => new Promise((resolve, reject) => {
                     worker.onmessage = ({ data }) => {
@@ -3602,7 +3652,7 @@ test("frame review and deliberate repair sources run in the shared browser worke
     const { evaluate } = await openBrowser(t, undefined, softwareWebGpu);
     assert.deepEqual(await evaluate(`
         (async () => {
-            const worker = new Worker("./worker.js", { type: "module" });
+            const worker = new Worker(browserAsset("worker.js"), { type: "module" });
             const wait = (expected) => new Promise((resolve, reject) => {
                 worker.onmessage = ({ data }) => {
                     if (data.type === expected) resolve(data);

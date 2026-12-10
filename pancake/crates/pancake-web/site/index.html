@@ -7,9 +7,16 @@
         <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob:; connect-src 'self' https://pancake-demos.penukonda.me; object-src 'none'; base-uri 'none'">
         <meta name="pancake-sample-catalog" content="https://pancake-demos.penukonda.me/pancake/v1/catalog.json">
         <title>Pancake Stacker</title>
-        <link rel="icon" href="./pancake-stacker-icon.png">
-        <link rel="stylesheet" href="./slint.css">
-        <script type="module" src="./slint-host.js"></script>
+        <link rel="icon" href="./bundle/pancake-stacker-icon.png">
+        <link rel="preload" href="./bundle/slint-workspace_bg.wasm" as="fetch" crossorigin fetchpriority="high">
+        <link rel="stylesheet" href="./bundle/slint.css">
+        <link rel="modulepreload" href="./bundle/slint-workspace.js">
+        <link rel="modulepreload" href="./bundle/workspace.json" as="json">
+        <link rel="modulepreload" href="./bundle/slint-accessibility.js">
+        <link rel="modulepreload" href="./bundle/slint-files.js">
+        <link rel="modulepreload" href="./bundle/local-files.js">
+        <link rel="modulepreload" href="./bundle/sample-catalog.js">
+        <script type="module" src="./bundle/slint-host.js"></script>
     </head>
     <body>
         <main id="workspace" aria-label="Pancake Stacker" inert>

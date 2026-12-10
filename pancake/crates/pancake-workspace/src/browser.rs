@@ -7,7 +7,7 @@ use i_slint_core::window::WindowInner;
 use js_sys::Function;
 use slint::platform::{Key, WindowEvent, WindowEventDispatchResult};
 use slint::{ComponentHandle, LogicalSize};
-use slint_interpreter::ComponentInstance;
+use slint_interpreter::{ComponentInstance, Value};
 use wasm_bindgen::prelude::*;
 // The async BrowserView::open export uses this crate through the wasm-bindgen macro.
 use wasm_bindgen_futures as _;
@@ -52,6 +52,9 @@ impl BrowserView {
         dispatch: Function,
         stored_theme: &str,
         stored_accent: &str,
+        width: f32,
+        height: f32,
+        wordmark_url: String,
     ) -> Result<Self, JsValue> {
         let platform = i_slint_backend_winit::Backend::builder()
             .with_renderer_name("femtovg")
@@ -64,16 +67,22 @@ impl BrowserView {
         window
             .set_property("native-menu-bar", false.into())
             .map_err(js_error)?;
+        let view = window.as_weak();
         window
-            .set_property(
-                "wordmark",
-                crate::branding::wordmark().map_err(js_error)?.into(),
-            )
+            .set_callback("load-about-wordmark", move |_| {
+                if let Some(window) = view.upgrade()
+                    && let Ok(image) = i_slint_core::graphics::load_as_html_image(&wordmark_url)
+                {
+                    let _installed = window.set_property("wordmark", image.into());
+                }
+                Value::Void
+            })
             .map_err(js_error)?;
         let session = session::Session::attach(&window, dispatch, stored_theme, stored_accent)
             .map_err(js_error)?;
         let access =
             accessibility::Bridge::attach(&window, publish_accessibility).map_err(js_error)?;
+        window.window().set_size(LogicalSize::new(width, height));
         window.show().map_err(js_error)?;
         slint::run_event_loop().map_err(js_error)?;
         Ok(Self {

@@ -25,8 +25,8 @@ function sameSavePoint(left, right) {
 }
 
 async function open() {
+    let worker;
     try {
-        await init();
         let view;
         let unsaved = false;
         let unsavedRetouch = false;
@@ -53,7 +53,9 @@ async function open() {
         };
         const delivery = (reply) => receive({ type: "delivery", reply });
         const files = mountFiles(workspace, receive);
-        const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+        // Load the worker scripts early and defer the engine download until the UI Wasm arrives.
+        worker = new Worker(new URL("./worker.js?defer", import.meta.url), { type: "module" });
+        const restored = files.restoreStackSession();
 
         function finish(current, outcome, detail = "", replaced = []) {
             if (publication !== current) return;
@@ -448,11 +450,22 @@ async function open() {
                 event.returnValue = "";
             }
         });
-        const publish = mountAccessibility(document.getElementById("accessibility"),
+        const publishAccessibility = mountAccessibility(document.getElementById("accessibility"),
             (node, action, value) => view?.accessibility_action(node, action, value),
             (key) => view?.accessibility_key(key));
-        await files.restoreStackSession();
-        view = await BrowserView.open(publish, dispatch, preference("pancake-theme"), preference("pancake-accent"));
+        const firstFrame = Promise.withResolvers();
+        const publish = (snapshot) => {
+            publishAccessibility(snapshot);
+            firstFrame.resolve();
+        };
+        await init();
+        worker.postMessage({ type: "initialize" });
+        await restored;
+        let width = workspace.clientWidth;
+        let height = workspace.clientHeight;
+        const wordmark = new URL("./pancake-stacker-wordmark.png", import.meta.url);
+        view = await BrowserView.open(publish, dispatch, preference("pancake-theme"),
+            preference("pancake-accent"), width, height, wordmark.href);
         delivery({
             stage: "configured",
             preference: preference(exportPreference),
@@ -475,17 +488,28 @@ async function open() {
                 event.stopPropagation();
             }
         }, { capture: true });
-        const fit = () => view.resize(workspace.clientWidth, workspace.clientHeight);
+        const fit = () => {
+            const nextWidth = workspace.clientWidth;
+            const nextHeight = workspace.clientHeight;
+            if (nextWidth === width && nextHeight === height) return;
+            width = nextWidth;
+            height = nextHeight;
+            view.resize(width, height);
+        };
         const layout = new ResizeObserver(fit);
         layout.observe(workspace);
         fit();
         for (const [event, bytes] of pending) receive(event, bytes);
         pending.length = 0;
+        // Slint publishes accessibility after drawing. Reveal at the next browser paint.
+        await firstFrame.promise;
+        await new Promise(requestAnimationFrame);
         status.hidden = true;
         workspace.inert = false;
         void files.samples();
         return view;
     } catch (error) {
+        worker?.terminate();
         status.textContent = String(error);
         throw error;
     }

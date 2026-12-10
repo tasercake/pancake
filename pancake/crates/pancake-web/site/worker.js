@@ -26,8 +26,10 @@ const thumbnails = new Map();
 const nearby = new Map();
 
 // Source inspection can decode on a separate worker while this one owns a stack.
-const sourceOnly = new URL(import.meta.url).searchParams.has("sources");
-const wasm = init().then(() => {
+const options = new URL(import.meta.url).searchParams;
+const sourceOnly = options.has("sources");
+const start = options.has("defer") ? Promise.withResolvers() : null;
+const wasm = (start ? start.promise.then(() => init()) : init()).then(() => {
     if (!sourceOnly) postMessage({ type: "version", version: app_version() });
 });
 let engine = sourceOnly ? null : openDevice();
@@ -43,6 +45,9 @@ function openDevice() {
 
 self.addEventListener("message", ({ data }) => {
     switch (data.type) {
+        case "initialize":
+            start?.resolve();
+            break;
         case "order-sources":
             void wasm.then(() => {
                 const indices = source_order(data.paths);

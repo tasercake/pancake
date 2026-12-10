@@ -180,6 +180,15 @@ opt-level = 1
 [profile.release.package.windows]
 opt-level = 1
 
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+
+# Browser startup runs these compiler passes inside WebAssembly.
+[profile.wasm-release.package.i-slint-compiler]
+opt-level = "s"
+
 [profile.test]
 overflow-checks = true
 debug-assertions = true

@@ -3079,6 +3079,7 @@ export component Workspace inherits Window {
     in property <bool> retry-device-available;
     callback retry-device();
     callback open-source-notices();
+    callback load-about-wordmark();
     in property <bool> host-busy;
     in-out property <int> theme-index: 1;
     in-out property <string> accent-value: "#ffffff";
@@ -4026,7 +4027,10 @@ export component Workspace inherits Window {
                         text: SharedUi.text-about;
                         flat: true;
                         accessible-id: "about.open";
-                        clicked => { root.page = "about"; }
+                        clicked => {
+                            root.page = "about";
+                            if root.browser-host { root.load-about-wordmark(); }
+                        }
                     }
                 }
             }
