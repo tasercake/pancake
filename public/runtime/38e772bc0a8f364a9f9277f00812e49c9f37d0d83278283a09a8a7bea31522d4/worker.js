@@ -1,4 +1,5 @@
 import init, { BrowserImage, BrowserRetouch, BrowserStacker, app_version, preview_alignment_file, preview_file, source_order } from "./engine.js";
+import { fetchStartupWasm } from "./startup-wasm.js";
 
 // Leave room for the shared stack working set, preview conversion and exports.
 const maxRetainedBytes = 512 * 1024 * 1024;
@@ -27,7 +28,12 @@ const nearby = new Map();
 
 // Source inspection can decode on a separate worker while this one owns a stack.
 const sourceOnly = new URL(import.meta.url).searchParams.has("sources");
-const wasm = init().then(() => {
+const bindings = sourceOnly ? init() : init({
+    // Let the workspace preload lead while both modules are downloading.
+    module_or_path: fetchStartupWasm(new URL("./engine_bg.wasm", import.meta.url),
+        received => postMessage({ type: "startup-download", received }), "low"),
+});
+const wasm = bindings.then(() => {
     if (!sourceOnly) postMessage({ type: "version", version: app_version() });
 });
 let engine = sourceOnly ? null : openDevice();
