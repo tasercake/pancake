@@ -9,7 +9,6 @@ from pathlib import Path
 from secrets import token_hex
 import signal
 import subprocess
-import sys
 from tempfile import TemporaryDirectory
 from threading import RLock, Thread
 
@@ -62,7 +61,8 @@ class Splats:
     def _restore(self):
         for path in sorted((self.store / "jobs").glob("*.json")):
             job = read_object(path)
-            if not job or job.get("id") != path.stem:
+            method = job.get("method")
+            if job.get("id") != path.stem or not isinstance(method, str) or method not in METHODS:
                 continue
             if job["status"] in ACTIVE:
                 finished = sum(1 for _ in (self.store / "generated" / job["id"]).glob("[0-9]*/source.ply"))
@@ -87,14 +87,12 @@ class Splats:
             iris_missing = self.runtime.missing(key, iris=True) if key in {"triposplat", "idol"} else []
             result[key] = {**method, "missing": missing, "iris_missing": iris_missing}
         inputs = sorted(self.inputs.iterdir()) if self.inputs.is_dir() else []
-        choices = {"observations": [], "image": [], "mesh": [], "trajectory": []}
+        choices = {"image": [], "mesh": [], "trajectory": []}
         kinds = {".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image", ".glb": "mesh", ".json": "trajectory"}
         for path in inputs:
             if not path.resolve().is_relative_to(self.inputs):
                 continue
-            if path.is_dir() and next(path.glob("*/depth.npy"), None) is not None:
-                choices["observations"].append(path.name)
-            elif path.is_file() and path.suffix.lower() in kinds:
+            if path.is_file() and path.suffix.lower() in kinds:
                 choices[kinds[path.suffix.lower()]].append(path.name)
         return {"default": DEFAULT_METHOD, "methods": result, "inputs": str(self.inputs), "choices": choices}
 
@@ -242,7 +240,6 @@ class Splats:
         seed = seed_at(job, index)
         method = job["method"]
         label = job["label"] if job["count"] == 1 else f"{job['label']} · {index + 1}"
-        python = sys.executable if method in {"rgbd", "rgbd-mesh"} else self.runtime.python
         log.write(f"\nAsset {index + 1} / {job['count']} · {method} · seed {seed}\n")
         with TemporaryDirectory(prefix=".building-", dir=destination) as staging:
             output = Path(staging)
@@ -254,7 +251,7 @@ class Splats:
                 if job["status"] != "running":
                     return
                 process = subprocess.Popen(
-                    [str(python), str(WORKER), str(request)], cwd=output, stdout=subprocess.PIPE,
+                    [str(self.runtime.python), str(WORKER), str(request)], cwd=output, stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                     env=self.runtime.environment(), start_new_session=os.name == "posix",
                 )

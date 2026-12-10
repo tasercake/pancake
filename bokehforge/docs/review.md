@@ -129,8 +129,7 @@ fields. Place `generation.json`, `trajectory.json`, and optionally `backing.glb`
 beside a PLY to supply its recipe, OpenGL camera-to-world poses, and mesh.
 
 In **Generate splats**, select FlashWorld, TRELLIS-text-xlarge, VIST3A-1.3B,
-TripoSplat, Idol, or calibrated RGB-D reconstruction with optional mesh
-backing. Use an editable research preset or enter your own prompt. For
+TripoSplat, or Idol. Use an editable research preset or enter your own prompt. For
 TripoSplat or Idol, choose an image relative to the input folder or leave the
 image blank to use Iris. **Model settings** exposes the method-specific
 dimensions, samplers, and conditioning controls. You can also attach a
@@ -158,32 +157,13 @@ Cancel a batch to stop it and keep the completed assets. The batch log shows
 setup, inference, and failures. Generated files live under `generated/` in
 the splat store.
 
-### Supply calibrated observations
+### Supply generation inputs
 
-Use `.bokehforge/splats/inputs` in the shared data root or set
-`--splat-inputs DIRECTORY`. For a calibrated project, put each observation
-in its own subdirectory. Use names such as `-16`, `overhead`, and `underside`.
-Both RGB-D methods use every calibrated observation by default. Enter numeric
-observation angles in **Model settings** to use a subset of the numeric
-folders. Include `camera.json`, `depth.npy`, and `color.npy` or `linear.exr`
-in each observation. Depth
-is positive axial camera-space distance in the same units as the pose.
-The registered color array is linear Rec.709 RGB, with the first row at the
-top. A camera record looks like this.
-
-```json
-{
-  "camera_to_world": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
-  "perspective_window": [-0.4, 0.4, -0.3, 0.3]
-}
-```
-
-The perspective window contains left, right, bottom, and top coordinates at
-unit depth in the OpenGL camera convention. Supply an optional `camera.json`
-at the project root to identify the reference pose. For a mesh-backed
-reconstruction, supply a binary glTF mesh in the same world space or set its
-scale, rotation, and translation in **Model settings**. Paths may contain
-`{seed}` to choose different observations, images, or poses for each asset.
+Put conditioning images, FlashWorld camera trajectories, and staging meshes
+under `.bokehforge/splats/inputs` in the shared data root or set
+`--splat-inputs DIRECTORY`. Enter filenames relative to that directory. Use
+`{seed}` in a filename to select a different input for each asset in a batch.
+Set the scale, rotation, and translation of a staging GLB in **Model settings**.
 
 ## Set up the stackers
 

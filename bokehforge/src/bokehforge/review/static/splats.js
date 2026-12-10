@@ -285,8 +285,7 @@ function renderField(key, spec) {
   input.id = `splat-setting-${key}`;
   input.name = key;
   label.htmlFor = input.id;
-  input.required = !!spec.required || ["integer", "number"].includes(spec.kind)
-    || (spec.kind === "list" && !spec.allow_empty);
+  input.required = !!spec.required || ["integer", "number", "list"].includes(spec.kind);
   if (spec.kind === "boolean") {
     input.checked = spec.default;
     setting.append(input, label);
@@ -368,7 +367,6 @@ function readSetting(spec, input) {
   if (spec.kind === "choice") return typeof spec.default === "number" ? Number(input.value) : input.value;
   const value = input.value.trim();
   if (spec.kind === "list") {
-    if (!value && spec.allow_empty) return [];
     const numbers = value.split(/[\s,]+/).filter(Boolean).map(Number);
     if (!numbers.length || numbers.some((number) => !Number.isFinite(number))) {
       throw new Error(`Enter a comma-separated list of numbers for ${spec.label.toLowerCase()}.`);

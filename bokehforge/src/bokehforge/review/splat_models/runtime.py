@@ -81,8 +81,6 @@ class ModelRuntime:
         return paths
 
     def missing(self, method, *, iris=False):
-        if method in {"rgbd", "rgbd-mesh"}:
-            return []
         return [str(path) for path in (self.python, *self.files(method, iris=iris)) if not path.exists()]
 
     def job_settings(self):

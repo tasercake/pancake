@@ -39,9 +39,7 @@ set the elevation limit to 32° for the previous raised orbit. Use an 18° arc
 with a photographic prompt for the narrow capture. The beetle preset starts at seed 73.
 TripoSplat and Idol default to the shared BiRefNet, DINOv3 and FLUX.2
 conditioning, 50 steps, guidance 3 and flow shift 3. The 262,144-splat Idol
-default scored higher than the tested 1,048,576-splat beetle. Calibrated
-reconstruction defaults to four views, with a separate recipe for combining a
-mesh backing with the lower-opacity, surface-aligned splats.
+default scored higher than the tested 1,048,576-splat beetle.
 
 The tested methods and their conditioning contracts come from the upstream
 projects. [FlashWorld](https://github.com/imlixinyang/FlashWorld),

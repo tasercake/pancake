@@ -104,35 +104,12 @@ IMAGE_FIELDS = {
     "iris_height": integer("Iris height in pixels", 896, 256, 2048),
     "iris_sigmas": field("Iris sigma schedule", "list", [1, .938, .833, .625], min=0, max=1),
 }
-RGBD_FIELDS = {
-    "observations": text("RGB-D project folder", kind="path", required=True,
-                         hint="Relative input path. Use {seed} to select a different project for each asset."),
-    "views": field("Observation angles in degrees", "list", [], min=-360, max=360, allow_empty=True,
-                   hint="Leave blank to use every calibrated observation, including overhead and underside views."),
-    "stride": integer("Pixel sampling stride", 2, 1, 32),
-    "vary_sampling": field("Vary pixel sampling with seed", "boolean", False),
-    "voxel": number("Voxel size multiplier", 1.42, .1, 10),
-    "continuity": number("Depth discontinuity limit", 8, .1, 50),
-    "view_weight": number("Reference camera weight", .65, 0, 1),
-    "footprint": number("Tangent scale multiplier", 1.18, .01, 10),
-    "thickness": number("Normal scale multiplier", .2, .01, 10),
-    "opacity": number("Opacity logit", 1.96, -12, 12),
-}
-MESH_TRANSFORM = {
-    "mesh_scale": number("Mesh scale", 1, .001, 1000),
-    "mesh_translation": field("Mesh translation (X, Y, Z)", "list", [0, 0, 0], length=3),
-    "mesh_rotation": field("Mesh rotation in degrees (X, Y, Z)", "list", [0, 0, 0], length=3),
-}
 COMPANION_MESH = {
     "mesh": text("Staging mesh (GLB)", kind="path",
                  hint="Optional GLB for the generated splats. Use the mesh transform to align it with the subject."),
-    **MESH_TRANSFORM,
-}
-BACKING_MESH = {
-    "mesh": text("Backing mesh (GLB)", kind="path", required=True,
-                 hint="Relative input path. Use a GLB in the same coordinate system as the observations."),
-    "mesh_offset": number("Splat offset above surface", .16, 0, 2),
-    **MESH_TRANSFORM,
+    "mesh_scale": number("Mesh scale", 1, .001, 1000),
+    "mesh_translation": field("Mesh translation (X, Y, Z)", "list", [0, 0, 0], length=3),
+    "mesh_rotation": field("Mesh rotation in degrees (X, Y, Z)", "list", [0, 0, 0], length=3),
 }
 METHODS = {
     "flashworld": {
@@ -195,13 +172,6 @@ METHODS = {
         "fields": {**IMAGE_FIELDS, "gaussians": field("Gaussians", "choice", 262144, choices=[262144, 1048576]),
                    **COMPANION_MESH},
     },
-    "rgbd": {
-        "label": "Calibrated RGB-D · Surface splats", "presets": {}, "fields": RGBD_FIELDS,
-    },
-    "rgbd-mesh": {
-        "label": "Calibrated RGB-D · Mesh and splats", "presets": {},
-        "fields": {**RGBD_FIELDS, **BACKING_MESH, "opacity": number("Opacity logit", -.84, -12, 12)},
-    },
 }
 
 
@@ -220,8 +190,7 @@ def value_for(spec, value):
             raise ValueError(f"Choose a supported value for {label.lower()}")
     else:
         if kind == "list":
-            minimum = 0 if spec.get("allow_empty") else 1
-            if not isinstance(value, list) or not minimum <= len(value) <= 96:
+            if not isinstance(value, list) or not 1 <= len(value) <= 96:
                 raise ValueError(f"{label} needs a list of numbers")
             if "length" in spec and len(value) != spec["length"]:
                 raise ValueError(f"{label} needs {spec['length']} values")
@@ -272,8 +241,6 @@ def validate_batch(form):
     if method == "trellis" and any(settings[f"{group}_interval"] != sorted(settings[f"{group}_interval"])
                                    for group in ("sparse", "latent")):
         raise ValueError("Guidance intervals must be ascending")
-    if "views" in settings and isinstance(settings["views"], list) and len(set(settings["views"])) != len(settings["views"]):
-        raise ValueError("Choose distinct observation angles")
     count = value_for(integer("Asset count", 1, 1, MAX_SAFE_INTEGER), form.get("count", 1))
     seed = value_for(integer("Starting seed", preset["seed"], 0, SEED_MODULUS - 1), form.get("seed", preset["seed"]))
     step = value_for(integer("Seed step", 1, 0, SEED_MODULUS - 1), form.get("seed_step", 1))
@@ -293,7 +260,6 @@ def input_path(root, key, value, seed):
     path = (root / value.replace("{seed}", str(seed))).resolve()
     if not path.is_relative_to(root) or path == root:
         raise ValueError(f"{key} must be inside the configured input folder")
-    exists = path.is_dir() if key == "observations" else path.is_file()
-    if exists:
+    if path.is_file():
         return path
     raise ValueError(f"Input is unavailable: {value}")
