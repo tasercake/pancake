@@ -13,7 +13,7 @@ use super::super::previews::rgba;
 use super::super::send;
 use super::Session;
 
-/// Reserved routing identifier for a portable workfile opened outside a stack.
+/// Reserved routing identifier for opening a workfile outside a stack.
 const PROJECT: u32 = u32::MAX;
 /// Exact worker state an export draft can address.
 #[derive(Clone, Debug)]
@@ -87,7 +87,7 @@ impl Retouch {
 
     /// Worker editor handles that belong to this tab.
     pub(super) fn document_ids(&self) -> Vec<u32> {
-        self.snapshots.keys().copied().collect()
+        self.snapshots.keys().copied().chain(self.opening).collect()
     }
 
     /// Forget the editor belonging to one deleted stack result.
@@ -330,6 +330,14 @@ enum Reply {
         /// Diagnostic to display on the inspector.
         message: String,
     },
+    /// A linked project can be reconstructed after the user grants its originals.
+    #[serde(rename = "retouch-needs-originals")]
+    NeedsOriginals {
+        /// Pending editor associated with this picker.
+        document: u32,
+        /// Explanation that identifies the required photo.
+        message: String,
+    },
     /// Successful or cancelled publication.
     #[serde(rename = "retouch-status")]
     Status {
@@ -431,22 +439,43 @@ pub(super) fn receive(
                 )?;
             }
         }
-        Reply::Error { document, message } | Reply::Status { document, message } => {
-            if session.retouch.active == Some(document)
-                || ((document == PROJECT || session.retouch.opening == Some(document))
-                    && value::<bool>(window, "retouch-busy")?)
-            {
+        Reply::NeedsOriginals { document, message } => {
+            if session.retouch.opening == Some(document) {
                 window.set_property("retouch-busy", false.into())?;
-                let label = if failure && !value::<bool>(window, "retouch-active")? {
-                    "error-message"
-                } else {
-                    "retouch-status"
-                };
-                text(window, label, &message)?;
+                window.set_property("project-sources-needed", true.into())?;
+                text(window, "error-message", &message)?;
             }
+        }
+        Reply::Error { document, message } | Reply::Status { document, message } => {
+            present_file_feedback(&session.retouch, window, document, &message, failure)?;
         }
     }
     Ok(true)
+}
+
+/// Update the visible open or edit without routing another tab's diagnostic into it.
+/// # Errors
+/// Returns failed Retouch status or window property bindings.
+fn present_file_feedback(
+    retouch: &Retouch,
+    window: &ComponentInstance,
+    document: u32,
+    message: &str,
+    failure: bool,
+) -> UiResult {
+    if retouch.active == Some(document)
+        || ((document == PROJECT || retouch.opening == Some(document))
+            && value::<bool>(window, "retouch-busy")?)
+    {
+        window.set_property("retouch-busy", false.into())?;
+        let label = if failure && !value::<bool>(window, "retouch-active")? {
+            "error-message"
+        } else {
+            "retouch-status"
+        };
+        text(window, label, message)?;
+    }
+    Ok(())
 }
 
 /// Adopt a successfully opened workfile and replace stale delivery receipts.
@@ -460,6 +489,8 @@ fn opened_workfile(
 ) -> UiResult {
     session.retouch.standalone = Some(document);
     session.retouch.opening = None;
+    window.set_property("project-sources-needed", false.into())?;
+    text(window, "error-message", "")?;
     if session.retouch.workfiles.remove(&document).is_some() {
         session.retain_delivery_receipts()?;
     }
@@ -598,6 +629,19 @@ pub(super) fn file(session: &mut Session, window: &ComponentInstance, args: &[Va
         .and_then(|arg| slint::SharedString::try_from(arg.clone()).ok())
         .ok_or("Invalid file action.")?;
     match operation.as_str() {
+        "linked-originals" => {
+            let document = session
+                .retouch
+                .opening
+                .ok_or("Open the project to relink its originals.")?;
+            window.set_property("retouch-busy", true.into())?;
+            send(
+                &session.host,
+                &json!({
+                    "type": "relink-edit-project", "document": document, "viewport": viewport(window)?,
+                }),
+            )
+        }
         "recover" | "open" => {
             if operation == "recover"
                 && (session.retouch.dirty.contains(&PROJECT)

@@ -4,6 +4,7 @@ use std::path::Path;
 
 use pancake::config::BitDepth;
 use pancake::image_io::ExportFormat;
+use pancake::project::Batch;
 use pancake::result_export::Artifact;
 use pancake::retouch::delivery::Artifact as RetouchArtifact;
 use slint::SharedString;
@@ -29,6 +30,83 @@ pub struct Draft<Output = Artifact> {
 /// One validated delivery choice from the Retouch or project sheet.
 pub type RetouchDraft = Draft<RetouchArtifact>;
 
+/// One finished queue entry frozen to its retained project variant.
+#[derive(Clone, Debug)]
+pub struct BatchPhoto {
+    /// Durable queue entry.
+    pub job: u32,
+    /// Project owning this render, including closed tabs.
+    pub project: u32,
+    /// Exact successfully rendered variant.
+    pub variant: usize,
+    /// Accessible queue name with its unique job number.
+    pub label: String,
+    /// Destination name without the selected encoder suffix.
+    pub stem: String,
+}
+
+/// Snapshot the retained photos available for delivery from the queue in submission order.
+#[must_use]
+pub fn batch_photos(batch: &Batch) -> Vec<BatchPhoto> {
+    batch
+        .jobs()
+        .iter()
+        .filter_map(|entry| {
+            if entry.output.is_some() {
+                return None;
+            }
+            let variant = entry.result?;
+            let project = &batch.tab(entry.project).ok()?.document;
+            let result = project.variants.get(variant)?;
+            let _backing = result.backing.as_ref()?;
+            let name = segment(&project.name.to_lowercase(), 128);
+            let stem = if name.is_empty() { "stack" } else { &name };
+            Some(BatchPhoto {
+                job: entry.id,
+                project: entry.project,
+                variant,
+                label: format!("{} · Job {}", project.name, entry.id),
+                stem: format!("{stem}-job-{:02}", entry.id),
+            })
+        })
+        .collect()
+}
+
+/// Resolve the one photographic recipe applied to the selected batch.
+/// # Errors
+/// Returns invalid or inapplicable encoding options.
+pub fn batch_artifact(window: &ComponentInstance, args: &[Value]) -> UiResult<Artifact> {
+    let [kind, format, depth, quality, _] = args else {
+        return Err("Batch export options are incomplete.".into());
+    };
+    let _selected = output_kind(window, kind, &["batch"])?;
+    let (format, depth, quality) = photo_options(format, depth, quality)?;
+    Ok(Artifact::Image {
+        format,
+        depth,
+        quality,
+    })
+}
+
+/// Describe the planned names without expanding a large queue inside the export sheet.
+/// # Errors
+/// Returns a dynamic sheet binding error.
+pub fn batch_names(
+    window: &ComponentInstance,
+    photos: impl ExactSizeIterator<Item = String>,
+) -> UiResult {
+    const VISIBLE: usize = 5;
+    let hidden = photos.len().saturating_sub(VISIBLE);
+    let mut names = photos
+        .take(VISIBLE)
+        .map(SharedString::from)
+        .collect::<Vec<_>>();
+    if hidden > 0 {
+        names.push(SharedString::from(format!("and {hidden} more")));
+    }
+    crate::presentation::names(window, "delivery-batch-names", names)
+}
+
 /// Install the artifact catalog used in declarative workspace bindings.
 /// # Errors
 /// Returns a missing workspace callback binding.
@@ -44,7 +122,34 @@ pub fn request(window: &ComponentInstance, args: &[Value]) -> UiResult<Draft> {
     let [kind, format, depth, quality, stem] = args else {
         return Err("Export options are incomplete.".into());
     };
-    let artifact = match output_kind(window, kind, &["result"])? {
+    let artifact = stack_artifact(window, kind, format, depth, quality)?;
+    build_draft(artifact, &edited_stem(stem)?)
+}
+
+/// Resolve the artifact shown in the sheet without depending on an editable filename.
+/// # Errors
+/// Returns a result or incorrectly selected option.
+pub fn preview_artifact(window: &ComponentInstance) -> UiResult<Artifact> {
+    stack_artifact(
+        window,
+        &window.get_property("delivery-kind")?,
+        &window.get_property("delivery-format")?,
+        &window.get_property("delivery-depth")?,
+        &window.get_property("delivery-quality")?,
+    )
+}
+
+/// Capture the same artifact for a displayed preview or a named file.
+/// # Errors
+/// Returns an unavailable artifact or invalid encoding option.
+fn stack_artifact(
+    window: &ComponentInstance,
+    kind: &Value,
+    format: &Value,
+    depth: &Value,
+    quality: &Value,
+) -> UiResult<Artifact> {
+    Ok(match output_kind(window, kind, &["result"])? {
         0 => {
             let (format, depth, quality) = photo_options(format, depth, quality)?;
             Artifact::Image {
@@ -61,8 +166,7 @@ pub fn request(window: &ComponentInstance, args: &[Value]) -> UiResult<Draft> {
         },
         3 => Artifact::SourceAttribution,
         _ => return Err("This result does not support the selected output.".into()),
-    };
-    build_draft(artifact, &edited_stem(stem)?)
+    })
 }
 
 /// Capture one file requested from the active Retouch revision or editable project.
@@ -84,8 +188,7 @@ pub fn request_retouch(window: &ComponentInstance, args: &[Value]) -> UiResult<R
         4 => RetouchArtifact::LayeredTiff,
         5 => RetouchArtifact::PatchBundle,
         6 => RetouchArtifact::SelectionMask,
-        7 => RetouchArtifact::Project { portable: false },
-        8 => RetouchArtifact::Project { portable: true },
+        7 => RetouchArtifact::Project,
         9 => RetouchArtifact::LayerMask {
             index: u16::try_from(value::<i32>(window, "delivery-layer-index")?)?,
         },
@@ -318,18 +421,14 @@ mod tests {
             (RetouchArtifact::LayeredTiff, "edit.TIFF", "edit.TIFF"),
             (RetouchArtifact::PatchBundle, "edit", "edit.tar"),
             (RetouchArtifact::SelectionMask, "edit", "edit.png"),
-            (
-                RetouchArtifact::Project { portable: true },
-                "work.PANCAKE",
-                "work.PANCAKE",
-            ),
+            (RetouchArtifact::Project, "work.PANCAKE", "work.PANCAKE"),
         ] {
             if build_retouch_draft(artifact, stem)?.file_name != expected {
                 return Err(format!("Expected {expected} for {artifact:?}.").into());
             }
         }
         if build_retouch_draft(RetouchArtifact::PatchBundle, "edit.png").is_ok()
-            || build_retouch_draft(RetouchArtifact::Project { portable: false }, "edit.tar").is_ok()
+            || build_retouch_draft(RetouchArtifact::Project, "edit.tar").is_ok()
         {
             return Err("Accepted a Retouch artifact under a different output type.".into());
         }

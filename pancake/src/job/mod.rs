@@ -584,9 +584,19 @@ fn execute(
                 .iter()
                 .enumerate()
                 .map(|(index, path)| {
-                    source_identity::SourceIdentity::capture(index, path, config.replay(), control)
+                    let identity = source_identity::SourceIdentity::capture(
+                        index,
+                        path,
+                        config.replay(),
+                        control,
+                    )?;
+                    control.record_identified_sources(
+                        index.saturating_add(1),
+                        config.inputs().len(),
+                    )?;
+                    Ok(identity)
                 })
-                .collect::<Result<Vec<_>, _>>()
+                .collect::<Result<Vec<_>, JobError>>()
         })
         .transpose()?;
     let initial = config
@@ -597,6 +607,7 @@ fn execute(
     let first = decode_original(initial, &mut initial_strip)
         .and_then(crate::image_io::Original::into_rgb)
         .map_err(|detail| original_failure(initial, &detail))?;
+    control.record_canvas()?;
     let strip_input = !initial_strip.is_empty();
     drop(initial_strip);
     control.checkpoint_position(Stage::Prepare, Some(Activity::default()))?;

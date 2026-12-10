@@ -193,6 +193,14 @@ impl Contract {
                 &format!("label-{key}"),
                 SharedString::from(field.label).into(),
             )?;
+            set(
+                &format!("help-{key}"),
+                SharedString::from(format!(
+                    "{} {}–{}.",
+                    field.help, field.minimum, field.maximum
+                ))
+                .into(),
+            )?;
             set(&format!("{key}-methods"), model(enabled).into())?;
         }
         let formats = self

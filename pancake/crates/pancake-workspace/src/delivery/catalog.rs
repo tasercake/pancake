@@ -29,7 +29,7 @@ impl Availability<'_> {
     /// Check a stable artifact ordinal independently of its visible menu index.
     pub(super) fn includes(&self, kind: usize) -> bool {
         match (self.scope, kind) {
-            ("result", 0) | ("retouch", 0 | 4 | 5) | ("project", 7 | 8) => true,
+            ("result" | "batch", 0) | ("retouch", 0 | 4 | 5) | ("project", 7) => true,
             ("result", 1 | 2) => self.depth,
             ("result", 3) => self.attribution,
             ("retouch", 6) => self.masks.selection,
@@ -41,6 +41,8 @@ impl Availability<'_> {
 
 /// The fixed presentation for one artifact. Photos get encoder details from the selected format.
 struct Output {
+    /// Stable identifier shared with the export callbacks.
+    kind: usize,
     /// The accessible and visible artifact name.
     label: &'static str,
     /// The last segment of the accessibility identifier.
@@ -59,6 +61,7 @@ struct Output {
 
 /// Shared photo delivery has independent settings for its variable encoder.
 const PHOTO: Output = Output {
+    kind: 0,
     label: "Fused image",
     id: "photo",
     stem_affix: "",
@@ -68,10 +71,11 @@ const PHOTO: Output = Output {
     caption: "",
 };
 
-/// Display data in the stable ordinal order used by host callbacks and draft parsers.
-const OUTPUTS: [Output; 10] = [
+/// Display data in menu order, with stable identifiers for host callbacks.
+const OUTPUTS: [Output; 9] = [
     PHOTO,
     Output {
+        kind: 1,
         label: "Relative depth map",
         id: "depth",
         stem_affix: "-depth",
@@ -81,6 +85,7 @@ const OUTPUTS: [Output; 10] = [
         caption: "White represents the first focus plane.",
     },
     Output {
+        kind: 2,
         label: "Wiggle animation",
         id: "wiggle",
         stem_affix: "-wiggle",
@@ -90,6 +95,7 @@ const OUTPUTS: [Output; 10] = [
         caption: "",
     },
     Output {
+        kind: 3,
         label: "Source attribution",
         id: "attribution",
         stem_affix: "-sources",
@@ -99,6 +105,7 @@ const OUTPUTS: [Output; 10] = [
         caption: "Records the dominant source-frame index and its contribution for each result pixel.",
     },
     Output {
+        kind: 4,
         label: "Layered TIFF",
         id: "layered",
         stem_affix: "-layers",
@@ -108,6 +115,7 @@ const OUTPUTS: [Output; 10] = [
         caption: "Includes the rendered revision and editable Photoshop layer and mask records.",
     },
     Output {
+        kind: 5,
         label: "Patches and masks",
         id: "bundle",
         stem_affix: "-patches",
@@ -117,6 +125,7 @@ const OUTPUTS: [Output; 10] = [
         caption: "Contains raster patches and masks in stacking order.",
     },
     Output {
+        kind: 6,
         label: "Selection mask",
         id: "mask",
         stem_affix: "-selection",
@@ -126,24 +135,17 @@ const OUTPUTS: [Output; 10] = [
         caption: "Exports the current area selection in first-frame coordinates.",
     },
     Output {
+        kind: 7,
         label: "Editable project",
         id: "project",
         stem_affix: "",
         suffix: "pancake",
         format: "Pancake project",
         precision: "",
-        caption: "Keeps the editable revision and links to the original captures.",
+        caption: "Keeps your edits and links to their original photos.",
     },
     Output {
-        label: "Portable project",
-        id: "portable",
-        stem_affix: "-portable",
-        suffix: "pancake",
-        format: "Pancake project",
-        precision: "",
-        caption: "Embeds the original captures along with the editable revision.",
-    },
-    Output {
+        kind: 9,
         label: "Layer mask",
         id: "layer-mask",
         stem_affix: "-layer-mask",
@@ -178,19 +180,16 @@ pub(super) fn outputs(args: &[Value]) -> Value {
     };
     let available: Vec<_> = OUTPUTS
         .iter()
-        .enumerate()
-        .filter(|(kind, _)| availability.includes(*kind))
+        .filter(|output| availability.includes(output.kind))
         .collect();
     let kind = ordinal(Some(kind)).unwrap_or_default();
     let selected = available
         .iter()
-        .position(|(ordinal, _)| *ordinal == kind)
+        .position(|output| output.kind == kind)
         .unwrap_or_default();
-    let choice = available
-        .get(selected)
-        .map_or(&PHOTO, |(_, choice)| *choice);
-    let labels = available.iter().map(|(ordinal, output)| {
-        string(if *ordinal == 0 && availability.scope == "retouch" {
+    let choice = available.get(selected).copied().unwrap_or(&PHOTO);
+    let labels = available.iter().map(|output| {
+        string(if output.kind == 0 && availability.scope == "retouch" {
             "Flattened photo"
         } else {
             output.label
@@ -198,10 +197,10 @@ pub(super) fn outputs(args: &[Value]) -> Value {
     });
     let ids = available
         .iter()
-        .map(|(_, output)| string(format!("export.artifact.{}", output.id)));
+        .map(|output| string(format!("export.artifact.{}", output.id)));
     let kinds = available
         .iter()
-        .filter_map(|(ordinal, _)| i32::try_from(*ordinal).ok().map(Value::from));
+        .filter_map(|output| i32::try_from(output.kind).ok().map(Value::from));
     [
         ("labels", model(labels)),
         ("ids", model(ids)),
@@ -253,7 +252,8 @@ mod tests {
             ("retouch", true, true, true, false, &[0, 4, 5, 6][..]),
             ("retouch", true, true, false, true, &[0, 4, 5, 9][..]),
             ("retouch", true, true, true, true, &[0, 4, 5, 6, 9][..]),
-            ("project", true, true, true, true, &[7, 8][..]),
+            ("project", true, true, true, true, &[7][..]),
+            ("batch", true, true, true, true, &[0][..]),
         ] {
             let available = Availability {
                 scope,
@@ -261,10 +261,12 @@ mod tests {
                 attribution,
                 masks: Masks { selection, layer },
             };
-            let kinds: Vec<_> = (0..OUTPUTS.len())
+            let kinds: Vec<_> = OUTPUTS
+                .iter()
+                .map(|output| output.kind)
                 .filter(|kind| available.includes(*kind))
                 .collect();
-            if kinds != expected {
+            if kinds != expected || available.includes(8) {
                 return Err(format!("Wrong output choices for {scope}: {kinds:?}.").into());
             }
         }

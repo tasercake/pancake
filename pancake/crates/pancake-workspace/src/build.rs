@@ -102,6 +102,7 @@ impl Design {
         for field in ["kernel-size", "pyramid-levels", "slab-size", "slab-overlap"] {
             writeln!(source, "    in property <string> default-{field};")?;
             writeln!(source, "    in property <string> label-{field};")?;
+            writeln!(source, "    in property <string> help-{field};")?;
             writeln!(source, "    in property <[bool]> {field}-methods;")?;
         }
         for (name, value) in self.viewer {

@@ -16,7 +16,7 @@ use crate::{
 };
 
 mod batch;
-pub use batch::{BatchView, show_progress};
+pub use batch::{BatchView, begin_progress, show_progress};
 
 /// Upper bound on the saved drafts retained for undo in one open project.
 const MAX_RESTORE_HISTORY: usize = 32;
@@ -129,6 +129,7 @@ pub fn show_results(
             Ok(row([
                 ("name", SharedString::from(variant.name.as_str()).into()),
                 ("image", image.into()),
+                ("can-rebuild", variant.frozen_geometry().is_ok().into()),
             ]))
         })
         .collect::<UiResult<Vec<_>>>()?;

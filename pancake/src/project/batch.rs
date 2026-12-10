@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
@@ -91,7 +91,7 @@ pub struct Entry {
     /// Exact immutable variant produced by this submission.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<usize>,
-    /// Confirmed rendered file for headless submissions.
+    /// Confirmed rendered file, or a browser-confirmed filename.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<PathBuf>,
     /// Sealed delivery that can be resumed without the original frames.
@@ -521,6 +521,35 @@ impl Batch {
         job.output = output;
         job.delivery = None;
         Ok(())
+    }
+
+    /// Record the committed delivery of this exact completed submission.
+    /// # Errors
+    /// Returns a stale or mismatched batch result.
+    pub fn record_output(&mut self, id: u32, variant: usize, path: PathBuf) -> Result<(), String> {
+        let job = self.job_mut(id)?;
+        if job.result != Some(variant) {
+            return Err("The exported result no longer matches this batch job.".into());
+        }
+        job.output = Some(path);
+        Ok(())
+    }
+
+    /// Clear a receipt only when its output is the file just replaced.
+    pub fn invalidate_output(&mut self, path: &Path) {
+        for job in &mut self.jobs {
+            if job.output.as_deref() == Some(path) {
+                job.output = None;
+            }
+        }
+    }
+
+    /// Remove a queue receipt whose browser handle is known to have been replaced.
+    pub fn invalidate_job_output(&mut self, id: u32) -> bool {
+        self.jobs
+            .iter_mut()
+            .find(|job| job.id == id)
+            .is_some_and(|job| job.output.take().is_some())
     }
 
     /// Encode a consistent session before publishing it to profile storage.

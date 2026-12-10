@@ -95,6 +95,8 @@ pub struct JobSnapshot {
     pub activity: Activity,
     /// Number of original frames successfully accumulated.
     pub completed: usize,
+    /// Monotone completed work in basis points, including preparation and publication.
+    pub progress_bps: u16,
     /// Number of completed originals with a frame finding.
     pub frame_warnings: usize,
     /// Most recent affected frame, delivered with the same generation and progress.
@@ -174,10 +176,15 @@ impl JobSnapshot {
     /// Continue showing finalization until the frontend has received the outcome.
     #[must_use]
     pub fn workspace_label(self) -> String {
-        if matches!(self.state, JobState::Completed | JobState::Failed) {
+        if self.state == JobState::Completed {
             "Finalizing stack…".to_owned()
-        } else if self.active_frame().is_some() {
-            "Stacking…".to_owned()
+        } else if self.state == JobState::Running && !self.stop_requested {
+            match self.progress_bps {
+                0..PREPARATION_COMPLETE => "Preparing stack…",
+                PREPARATION_COMPLETE..PROCESSING_COMPLETE => "Stacking…",
+                _ => "Finalizing stack…",
+            }
+            .to_owned()
         } else {
             self.progress_label()
         }
@@ -215,6 +222,7 @@ impl JobSnapshot {
             "state": format!("{:?}", self.state),
             "stage": format!("{:?}", self.stage),
             "completed": self.completed,
+            "progress_bps": self.progress_bps,
             "frame_warnings": self.frame_warnings,
             "frame_finding": self.frame_finding.map(FrameFinding::label),
             "total": self.total,
@@ -238,7 +246,7 @@ impl JobSnapshot {
         if self.state == JobState::Completed {
             "Saving result…".into()
         } else {
-            self.progress_label()
+            self.workspace_label()
         }
     }
 
@@ -285,14 +293,6 @@ impl JobSnapshot {
             _ => action.to_owned(),
         }
     }
-
-    /// Change the stage while preserving implicit checkpoints within one frame.
-    const fn admit(&mut self, stage: Stage, activity: Option<Activity>) {
-        self.stage = stage;
-        if let Some(activity) = activity {
-            self.activity = activity;
-        }
-    }
 }
 
 /// Reason a worker cannot submit through a lifecycle boundary.
@@ -324,6 +324,8 @@ impl std::error::Error for Stop {}
 struct State {
     /// Externally observable state protected by the lifecycle mutex.
     snapshot: JobSnapshot,
+    /// Work items in the current plan, including repeated frames and slab merges.
+    work: Option<PlannedWork>,
     /// Whether one executor has acquired this one-use job controller.
     claimed: bool,
     /// Browser execution suspended at an acknowledged pause boundary.
@@ -332,6 +334,89 @@ struct State {
     /// Browser observer waiting for acknowledgement or a terminal state.
     #[cfg(target_family = "wasm")]
     pause_observer: Option<Waker>,
+}
+
+/// The first ten percent covers identities, reference selection, and planning.
+const PREPARATION_COMPLETE: u16 = 1_000;
+/// Reserve progress for raster finalization and successful publication.
+const PROCESSING_COMPLETE: u16 = 9_400;
+
+/// Ordered accumulation work across every pass of the accepted job.
+#[derive(Debug)]
+struct PlannedWork {
+    /// Frame and slab-merge operations in the frozen plan.
+    total: usize,
+    /// Operations confirmed so far, including repeated sources.
+    completed: usize,
+}
+
+impl PlannedWork {
+    /// Map the current operation's observed stage to its share of the work meter.
+    fn progress(&self, operation_percent: usize) -> u16 {
+        let units = self
+            .completed
+            .saturating_mul(100)
+            .saturating_add(operation_percent);
+        PREPARATION_COMPLETE.saturating_add(progress_ratio(
+            units,
+            self.total.saturating_mul(100),
+            PROCESSING_COMPLETE.saturating_sub(PREPARATION_COMPLETE),
+        ))
+    }
+}
+
+/// Scale acknowledged work into an interval, including on 32-bit browser workers.
+fn progress_ratio(completed: usize, total: usize, limit: u16) -> u16 {
+    let completed = u64::try_from(completed.min(total)).unwrap_or(u64::MAX);
+    let total = u64::try_from(total).unwrap_or(u64::MAX);
+    let scaled = completed
+        .saturating_mul(u64::from(limit))
+        .checked_div(total)
+        .unwrap_or_default();
+    u16::try_from(scaled).unwrap_or(limit)
+}
+
+impl State {
+    /// Admit a stage and count work drained at its boundary.
+    fn enter_stage(&mut self, stage: Stage, activity: Option<Activity>) {
+        self.snapshot.stage = stage;
+        if let Some(activity) = activity {
+            self.snapshot.activity = activity;
+        }
+        if stage == Stage::Encode {
+            self.advance_progress(9_700);
+        } else if let Some(work) = &self.work
+            && self.snapshot.activity.frame.is_some()
+        {
+            let operation_percent = match stage {
+                Stage::Register => 25,
+                Stage::Fuse => 65,
+                _ => 0,
+            };
+            self.advance_progress(work.progress(operation_percent));
+        }
+    }
+
+    /// Keep the current generation's meter monotone across repeated checkpoints.
+    fn advance_progress(&mut self, observed: u16) {
+        self.snapshot.progress_bps = self.snapshot.progress_bps.max(observed);
+    }
+
+    /// Count a confirmed frame or merge in the work plan.
+    /// # Errors
+    /// Returns an over-counted plan.
+    fn complete_operation(&mut self) -> Result<(), String> {
+        if let Some(work) = &mut self.work {
+            work.completed = work
+                .completed
+                .checked_add(1)
+                .filter(|&completed| completed <= work.total)
+                .ok_or("Completed work exceeds the stack plan.")?;
+            let observed = work.progress(0);
+            self.advance_progress(observed);
+        }
+        Ok(())
+    }
 }
 
 /// State and notification for the UI controller and the job worker.
@@ -413,6 +498,7 @@ impl JobControl {
                         stage: Stage::Prepare,
                         activity: Activity::default(),
                         completed: 0,
+                        progress_bps: 0,
                         frame_warnings: 0,
                         frame_finding: None,
                         total,
@@ -421,6 +507,7 @@ impl JobControl {
                         stop_requested: false,
                         committed: false,
                     },
+                    work: None,
                     claimed: false,
                     #[cfg(target_family = "wasm")]
                     execution: None,
@@ -560,7 +647,7 @@ impl JobControl {
     ) -> Result<(), Stop> {
         let mut locked = self.admit()?;
         let before = locked.snapshot;
-        locked.snapshot.admit(stage, activity);
+        locked.enter_stage(stage, activity);
         let snapshot = locked.snapshot;
         drop(locked);
         if snapshot != before {
@@ -610,7 +697,7 @@ impl JobControl {
             let mut observer = None;
             let result = match Self::running(&mut locked) {
                 Ok(true) => {
-                    locked.snapshot.admit(stage, activity);
+                    locked.enter_stage(stage, activity);
                     Poll::Ready(Ok(()))
                 }
                 Ok(false) => {
@@ -676,28 +763,95 @@ impl JobControl {
         &self,
         finding: Option<FrameFinding>,
     ) -> Result<(), String> {
+        self.record_progress(|state| {
+            let completed = state
+                .snapshot
+                .completed
+                .checked_add(1)
+                .filter(|&completed| completed <= state.snapshot.total)
+                .ok_or("completed frames exceed the stack total")?;
+            state.complete_operation()?;
+            state.snapshot.completed = completed;
+            state.snapshot.frame_warnings = state
+                .snapshot
+                .frame_warnings
+                .saturating_add(usize::from(finding.is_some()));
+            if finding.is_some() {
+                state.snapshot.frame_finding = finding;
+            }
+            Ok(())
+        })
+    }
+
+    /// Advance the meter as source identities are verified before the first decode.
+    /// # Errors
+    /// Returns a closed job or synchronization error.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn record_identified_sources(
+        &self,
+        completed: usize,
+        total: usize,
+    ) -> Result<(), String> {
+        self.record_progress(|state| {
+            state.advance_progress(progress_ratio(completed, total, 500));
+            Ok(())
+        })
+    }
+
+    /// The first original is available and establishes the working canvas.
+    /// # Errors
+    /// Returns a closed job or synchronization error.
+    pub(super) fn record_canvas(&self) -> Result<(), String> {
+        self.record_progress(|state| {
+            state.advance_progress(700);
+            Ok(())
+        })
+    }
+
+    /// Use the actual frame-pass and merge counts from the accepted plan.
+    /// # Errors
+    /// Returns a duplicate, empty, or inactive plan.
+    pub(super) fn plan_work(&self, total: usize) -> Result<(), String> {
+        self.record_progress(|state| {
+            if state.work.is_some() || total == 0 {
+                return Err("Cannot replace the accepted stack work plan.".to_owned());
+            }
+            state.work = Some(PlannedWork {
+                total,
+                completed: 0,
+            });
+            state.advance_progress(PREPARATION_COMPLETE);
+            Ok(())
+        })
+    }
+
+    /// Count repeated originals and slab merges without incrementing unique frames blended.
+    /// # Errors
+    /// Returns a closed job or an over-counted plan.
+    pub(super) fn complete_work(&self) -> Result<(), String> {
+        self.record_progress(State::complete_operation)
+    }
+
+    /// Publish confirmed work only when something has advanced.
+    /// # Errors
+    /// Returns a closed job, synchronization error, or invalid progress transition.
+    fn record_progress(
+        &self,
+        change: impl FnOnce(&mut State) -> Result<(), String>,
+    ) -> Result<(), String> {
         let mut state = self.lock()?;
         if !matches!(state.snapshot.state, JobState::Running | JobState::Pausing)
             || state.snapshot.committed
         {
             return Err("stack cannot report frames in the current state".to_owned());
         }
-        state.snapshot.completed = state
-            .snapshot
-            .completed
-            .checked_add(1)
-            .filter(|&completed| completed <= state.snapshot.total)
-            .ok_or("completed frames exceed the stack total")?;
-        state.snapshot.frame_warnings = state
-            .snapshot
-            .frame_warnings
-            .saturating_add(usize::from(finding.is_some()));
-        if finding.is_some() {
-            state.snapshot.frame_finding = finding;
-        }
+        let before = state.snapshot;
+        change(&mut state)?;
         let snapshot = state.snapshot;
         drop(state);
-        self.publish(snapshot);
+        if snapshot != before {
+            self.publish(snapshot);
+        }
         Ok(())
     }
 
@@ -715,9 +869,15 @@ impl JobControl {
         if state.snapshot.completed != state.snapshot.total {
             return Err(Stop::InvalidState);
         }
-        state
-            .snapshot
-            .admit(Stage::Publish, Some(Activity::default()));
+        if state
+            .work
+            .as_ref()
+            .is_some_and(|work| work.completed != work.total)
+        {
+            return Err(Stop::InvalidState);
+        }
+        state.enter_stage(Stage::Publish, Some(Activity::default()));
+        state.advance_progress(9_900);
         state.snapshot.committed = true;
         let snapshot = state.snapshot;
         drop(state);
@@ -735,6 +895,7 @@ impl JobControl {
         if success && state.snapshot.committed {
             state.snapshot.state = JobState::Completed;
             state.snapshot.committed = false;
+            state.advance_progress(10_000);
         } else if !success
             && matches!(
                 state.snapshot.state,

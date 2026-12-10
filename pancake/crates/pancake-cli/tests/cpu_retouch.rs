@@ -8,6 +8,94 @@ use pancake::image_io::RgbImage;
 use pancake::registration::{Affine, Bounds};
 use pancake::retouch::{Brush, Dab, Document, Mode};
 
+/// A normal stack project retains exact editability without carrying its rendered base.
+/// # Errors
+/// Returns a failed stack, project write or replay, or changed pixels after reopening.
+#[test]
+fn stack_project_reopens_without_embedded_base() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let captures = [
+        folder.path().join("near.png"),
+        folder.path().join("far.png"),
+    ];
+    let project = folder.path().join("edit.pancake");
+    let automatic = folder.path().join("automatic.tif");
+    let reopened = folder.path().join("reopened.tif");
+    for (index, path) in captures.iter().enumerate() {
+        let image = RgbImage::new(
+            64,
+            48,
+            vec![0.1_f32.mul_add(f32::from(u8::try_from(index)?), 0.4); 9216],
+        )?;
+        let bytes = pancake::image_io::encode_bytes(
+            &image,
+            pancake::image_io::ExportFormat::Png,
+            pancake::config::BitDepth::Sixteen,
+            95,
+        )?;
+        std::fs::write(path, bytes)?;
+    }
+    let cli = || Command::new(env!("CARGO_BIN_EXE_pancake-cli"));
+    let output = cli()
+        .args(["--cpu", "--alignment-mode", "off", "--input"])
+        .args(&captures)
+        .arg("--output")
+        .arg(&automatic)
+        .args(["--bit-depth", "16", "--project-output"])
+        .arg(&project)
+        .output()?;
+    if !output.status.success() {
+        return Err(format!("Project save failed: {:?}", output.stderr).into());
+    }
+    let data = std::fs::read(&project)?;
+    if data.len() >= 64 * 48 * 12 {
+        return Err("Project publication contains a rendered RGB base.".into());
+    }
+    let output = cli()
+        .args(["retouch", "render"])
+        .arg(&project)
+        .args(["--bit-depth", "16", "--output"])
+        .arg(&reopened)
+        .output()?;
+    if !output.status.success() {
+        return Err(format!("Project replay failed: {:?}", output.stderr).into());
+    }
+    if pancake::image_io::decode(&automatic)?.samples()
+        != pancake::image_io::decode(&reopened)?.samples()
+    {
+        return Err("Reopening the project changed the rendered photo.".into());
+    }
+    let relocated = folder.path().join("moved");
+    std::fs::create_dir(&relocated)?;
+    for path in &captures {
+        std::fs::rename(
+            path,
+            relocated.join(path.file_name().ok_or("Missing filename.")?),
+        )?;
+    }
+    let relinked = cli()
+        .args(["retouch", "validate"])
+        .arg(&project)
+        .arg("--originals")
+        .arg(&relocated)
+        .output()?;
+    if !relinked.status.success() {
+        return Err(format!("Moved originals did not reopen: {:?}", relinked.stderr).into());
+    }
+    let edited_capture = relocated.join("near.png");
+    let _copied = std::fs::copy(relocated.join("far.png"), &edited_capture)?;
+    let changed = cli()
+        .args(["retouch", "validate"])
+        .arg(&project)
+        .arg("--originals")
+        .arg(&relocated)
+        .output()?;
+    if changed.status.success() || !String::from_utf8(changed.stderr)?.contains("differs") {
+        return Err("The linked workfile accepted a substituted original.".into());
+    }
+    Ok(())
+}
+
 /// Verify a named revision can be validated and exported through the normal process.
 ///
 /// # Errors

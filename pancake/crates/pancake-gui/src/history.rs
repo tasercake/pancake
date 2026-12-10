@@ -37,6 +37,11 @@ impl RecentFolders {
         &self.entries
     }
 
+    /// Current profile for recognizing previous exports in a reopened folder.
+    pub(super) fn profile(&self) -> &Path {
+        &self.profile
+    }
+
     /// Remember a directory that supplied successfully opened source images.
     ///
     /// # Errors

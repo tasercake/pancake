@@ -70,14 +70,16 @@ export async function filesFromDrop(transfer, supported) {
             if (file) files.push(file);
         }
     }
-    if (!folders.length) return plainFiles(transfer.files);
-    if (folders.length + files.length > contract.import_limit) throw new Error("The selection has too many files.");
-    const records = plainFiles(files).concat(await filesInFolders(folders, supported));
-    if (!records.length) throw new Error("No supported images in the dropped selection.");
-    return records;
+    if (!folders.length) return { picked: plainFiles(transfer.files) };
+    if (folders.length !== 1 || files.length) {
+        throw new Error("Drop one folder at a time, or use Import bracket folders.");
+    }
+    const skipped = { subfolders: 0, exports: 0 };
+    const picked = await filesInFolders(folders, supported, { skipped });
+    return { picked, skipped };
 }
 
-export async function filesInFolders(folders, supported, leaves) {
+export async function filesInFolders(folders, supported, { leaves, skipped } = {}) {
     const files = [];
     const pending = folders.map((folder) => ({ folder, prefix: folder.name }));
     let examined = 0;
@@ -90,7 +92,8 @@ export async function filesInFolders(folders, supported, leaves) {
             const path = `${prefix}/${child.name}`;
             if (child.kind === "directory") {
                 hasChildren = true;
-                pending.push({ folder: child, prefix: path });
+                if (skipped) skipped.subfolders++;
+                else pending.push({ folder: child, prefix: path });
             } else if (supported(child.name)) {
                 const handle = typeof child.isSameEntry === "function" ? child : null;
                 files.push({ file: await child.getFile(), path, handle });
@@ -99,4 +102,56 @@ export async function filesInFolders(folders, supported, leaves) {
         if (!hasChildren) leaves?.push(prefix);
     }
     return files;
+}
+
+const exportHistoryKey = "pancake-exported-images";
+const exportHistoryLimit = 2048;
+
+function exportedImages() {
+    try {
+        const saved = localStorage.getItem(exportHistoryKey) || "[]";
+        if (saved.length > 200_000) return [];
+        const records = JSON.parse(saved);
+        if (!Array.isArray(records)) return [];
+        return records.slice(0, exportHistoryLimit)
+            .filter(record => typeof record === "string" && /^[1-9][0-9]*:[a-f0-9]{64}$/.test(record));
+    } catch { return []; }
+}
+
+// Compare bytes from three separated regions without loading entire large TIFF files.
+async function imageSignature(image) {
+    const span = Math.min(image.size, 8192);
+    const last = image.size - span;
+    const offsets = [...new Set([0, Math.floor(last / 2), last])];
+    const pieces = await Promise.all(offsets.map(offset => image.slice(offset, offset + span).arrayBuffer()));
+    const bytes = new Uint8Array(span * pieces.length);
+    pieces.forEach((piece, index) => bytes.set(new Uint8Array(piece), index * span));
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    return `${image.size}:${[...digest].map(byte => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
+// Keep source protection independent of the result tab or suggested download name.
+export async function rememberExport(image) {
+    if (!image.type.startsWith("image/") || !image.size) return;
+    try {
+        const signature = await imageSignature(image);
+        const record = () => {
+            const previous = exportedImages().filter(value => value !== signature);
+            localStorage.setItem(exportHistoryKey, JSON.stringify([signature, ...previous].slice(0, exportHistoryLimit)));
+        };
+        if (navigator.locks) await navigator.locks.request(exportHistoryKey, record);
+        else record();
+    } catch { /* Export still succeeds when browser storage is unavailable. */ }
+}
+
+export async function skipExports(picked, skipped) {
+    const signatures = new Set(exportedImages());
+    const sizes = new Set([...signatures].map(signature => Number(signature.split(":", 1)[0])));
+    const admitted = [];
+    for (const record of picked) {
+        if (sizes.has(record.file.size) && signatures.has(await imageSignature(record.file).catch(() => ""))) {
+            skipped.exports++;
+        } else admitted.push(record);
+    }
+    return admitted;
 }

@@ -1,17 +1,17 @@
-//! Verify imported aliases and a real recursive filesystem layout.
+//! Verify imported aliases and boundaries between neighboring brackets.
 
 use std::error::Error;
 use std::fs;
 
-use super::{Sources, folder_files};
+use super::{Sources, folder_files, remember_export};
 
-/// Preserve recognized nested files, excluding hidden or unsupported items.
+/// Open one folder without silently adding originals from another bracket.
 ///
 /// # Errors
 ///
 /// Returns setup failures or unexpected source paths.
 #[test]
-fn imports_nested_source_files_once() -> Result<(), Box<dyn Error>> {
+fn imports_only_the_chosen_folder() -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let folder = root.path();
     let nested = folder.join("raw");
@@ -28,10 +28,45 @@ fn imports_nested_source_files_once() -> Result<(), Box<dyn Error>> {
 
     let mut sources = Sources::default();
     sources.add(&[first.clone(), folder.join(".").join("tête 焦点.PNG")])?;
-    sources.add(&folder_files(folder)?)?;
-    let expected = [second.canonicalize()?, first.canonicalize()?];
-    if sources.paths() != expected {
+    let profile = tempfile::tempdir()?;
+    let imported = folder_files(folder, profile.path())?;
+    sources.add(&imported.files)?;
+    let expected = [first.canonicalize()?];
+    if sources.paths() != expected || imported.skipped.subfolders != 1 {
         return Err(format!("expected {expected:?}, found {:?}", sources.paths()).into());
+    }
+    Ok(())
+}
+
+/// A published TIFF is skipped after reopening, with explicit inclusion still available.
+/// # Errors
+/// Returns a filesystem failure or an unexpected automatic admission.
+#[test]
+fn recognizes_previous_exports_without_reserving_names() -> Result<(), Box<dyn Error>> {
+    let profile = tempfile::tempdir()?;
+    let folder = tempfile::tempdir()?;
+    let output = folder.path().join("my selected filename.tif");
+    let original = folder.path().join("photo-parfait-01.tif");
+    fs::write(&output, [10, 20, 30])?;
+    fs::write(&original, [40, 50, 60])?;
+    remember_export(profile.path(), &output)?;
+    let imported = folder_files(folder.path(), profile.path())?;
+    if imported.files != [original.canonicalize()?] || imported.skipped.exports != 1 {
+        return Err(
+            "Folder must skip the recorded export and retain the unrecorded original.".into(),
+        );
+    }
+
+    let mut picked = Sources::default();
+    picked.add(std::slice::from_ref(&output))?;
+    if picked.paths() != [output.canonicalize()?] {
+        return Err("The explicit file picker must accept a prior export.".into());
+    }
+
+    fs::write(&output, [10, 20, 30, 40])?;
+    let replaced = folder_files(folder.path(), profile.path())?;
+    if replaced.files.len() != 2 || replaced.skipped.exports != 0 {
+        return Err("A different image at an old output path must be admitted.".into());
     }
     Ok(())
 }

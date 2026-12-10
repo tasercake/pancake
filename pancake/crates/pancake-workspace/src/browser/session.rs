@@ -147,21 +147,13 @@ enum Event {
     Files {
         /// File metadata from the browser picker or drop.
         sources: Vec<Source>,
+        /// Why an automatic folder scan omitted other directory entries.
+        folder: Option<view::FolderSkips>,
     },
     /// A catalog or download event from the browser sample picker.
     Sample {
         /// Picker-specific response for the current request.
         reply: samples::Reply,
-    },
-    /// Recipe read from the user-selected file.
-    StackRecipeRead {
-        /// Bounded UTF-8 recipe.
-        recipe: String,
-    },
-    /// A recipe operation reached a user-visible disposition.
-    StackRecipeStatus {
-        /// Confirmed write or download request.
-        message: String,
     },
     /// One containing folder selected for multi-bracket import.
     BracketFiles {
@@ -193,9 +185,9 @@ enum Event {
         /// Storage or permission error.
         message: String,
     },
-    /// A standalone stack recipe was selected.
+    /// A saved bracket project was selected.
     StackProjectFile {
-        /// Versioned recipe data.
+        /// Versioned project data.
         state: String,
     },
     /// A binary Retouch workfile needs its own document ID.
@@ -203,7 +195,7 @@ enum Event {
         /// Original workfile display name.
         name: String,
     },
-    /// A stack project file write or download completed.
+    /// A project file write or download completed.
     StackProjectSaved {
         /// Confirmed write or download status.
         message: String,
@@ -277,6 +269,9 @@ enum DeliveryEvent {
         /// Interactive file delivery is available through the system picker.
         #[serde(rename = "canPick")]
         can_pick: bool,
+        /// A directory can be authorized once for a batch.
+        #[serde(default, rename = "canPickFolder")]
+        can_pick_folder: bool,
     },
     /// Progress from a file chooser, worker, or pending writable stream.
     Status {
@@ -374,10 +369,6 @@ impl Session {
         ("retry-samples", samples::retry),
         ("load-sample", samples::load),
         ("close-samples", samples::close),
-        ("open-stack-recipe", |session, window, _| {
-            session.open(window, "open-stack-recipe", None)
-        }),
-        ("save-stack-recipe", Self::save_stack_recipe),
         ("new-request", |s, w, _| {
             s.request_transition(w, Transition::New)
         }),
@@ -388,6 +379,9 @@ impl Session {
             send(&s.host, &json!({ "type": "clear-recent" }))
         }),
         ("retry-device", Self::retry_device),
+        ("open-desktop-downloads", |session, _, _| {
+            send(&session.host, &json!({ "type": "open-desktop-downloads" }))
+        }),
         ("open-source-notices", |s, _, _| {
             send(&s.host, &json!({ "type": "open-source-notices" }))
         }),
@@ -430,8 +424,10 @@ impl Session {
         ("toggle-all-sources", |s, w, _| s.selection.toggle_all(w)),
         ("stack", |s, w, _| projects::start(s, w)),
         ("preview-alignment", |s, w, _| {
-            let settings = projects::settings(s, w, pancake::config::DevicePreference::Gpu)?;
-            s.jobs.start(w, &s.host, &s.sources, true, settings)
+            let mut settings = projects::settings(s, w, pancake::config::DevicePreference::Gpu)?;
+            settings.check_frames = true;
+            settings.alignment_correction = None;
+            s.jobs.start(w, &s.host, &s.sources, settings, None)
         }),
         ("select-review-frame", |s, w, args| {
             s.jobs.compare_frame(w, &s.host, ordinal(args.first())?)
@@ -464,6 +460,9 @@ impl Session {
         ("delivery-open", Self::open_delivery),
         ("delivery-open-retouch", Self::open_retouch_delivery),
         ("delivery-save", Self::save_delivery),
+        ("delivery-preview-request", |s, w, _| {
+            s.jobs.request_export_preview(w, &s.host)
+        }),
         ("delivery-dismiss", Self::dismiss_delivery),
         ("delivery-acknowledge", Self::acknowledge_delivery),
         ("save-preferences", Self::save_preferences),
@@ -592,24 +591,25 @@ impl Session {
                 self.finish_picker(window)?;
                 text(window, "error-message", &message)?;
             }
-            Event::Files { sources } => {
+            Event::Files { sources, folder } => {
                 let replacing = self.replacing;
                 self.finish_picker(window)?;
-                if sources.is_empty() || value::<bool>(window, "running")? {
+                if value::<bool>(window, "running")? {
+                    return Ok(false);
+                }
+                if sources.is_empty() {
+                    if let Some(folder) = folder {
+                        text(window, "error-message", &folder.message(true))?;
+                    }
                     return Ok(false);
                 }
                 self.import(window, sources, replacing)?;
+                text(window, "error-message", "")?;
+                let message = folder.map_or_else(String::new, |note| note.message(false));
+                text(window, "source-import-status", &message)?;
                 projects::sync(self, window)?;
             }
             Event::Sample { reply } => return samples::receive(self, window, reply, pixels),
-            Event::StackRecipeRead { recipe } => {
-                self.finish_picker(window)?;
-                self.load_stack_recipe(window, recipe.as_bytes())?;
-            }
-            Event::StackRecipeStatus { message } => {
-                self.finish_picker(window)?;
-                text(window, "stack-recipe-status", &message)?;
-            }
             event @ (Event::BracketFiles { .. }
             | Event::RelinkFiles { .. }
             | Event::StackSession { .. }
@@ -759,9 +759,10 @@ impl Session {
             DeliveryEvent::Configured {
                 preference,
                 can_pick,
+                can_pick_folder,
             } => {
                 self.jobs
-                    .configure_delivery(window, &preference, can_pick)?;
+                    .configure_delivery(window, &preference, can_pick, can_pick_folder)?;
             }
             DeliveryEvent::Status { id, message } => {
                 self.jobs.delivery_status(window, id, &message)?;
@@ -780,6 +781,7 @@ impl Session {
                 replaced,
             } => {
                 self.retouch.replace_project_files(&self.host, &replaced)?;
+                projects::invalidate_outputs(self, window, &replaced)?;
                 let next = self
                     .jobs
                     .settle_delivery(window, &self.host, id, outcome, &detail, &replaced)?;
@@ -810,9 +812,12 @@ impl Session {
             self.restore(window, previous)?;
         }
         text(window, "stack-status", "WebGPU unavailable")?;
-        text(window, "error-message", "Pancake couldn’t start WebGPU.")?;
+        text(
+            window,
+            "error-message",
+            "Pancake couldn’t start WebGPU. Retry or continue in Pancake Stacker on desktop.",
+        )?;
         text(window, "error-details", message)?;
-        window.set_property("error-expanded", false.into())?;
         if value::<bool>(window, "batch-busy")? {
             projects::pause_for_error(
                 self,
@@ -861,13 +866,7 @@ impl Session {
             return Ok(());
         }
         text(window, "error-message", "")?;
-        send(
-            &self.host,
-            &json!({
-                "type": kind, "recent": recent,
-                "recipeLimit": pancake::config::recipe::MAX_BYTES,
-            }),
-        )?;
+        send(&self.host, &json!({ "type": kind, "recent": recent }))?;
         window.set_property("host-busy", true.into())?;
         self.replacing = recent.is_some();
         Ok(())
@@ -880,52 +879,6 @@ impl Session {
         self.replacing = false;
         window.set_property("host-busy", false.into())?;
         Ok(())
-    }
-
-    /// Capture the browser's current originals and submit a normal file save.
-    ///
-    /// # Errors
-    /// Returns incompatible paths, invalid settings, or a host dispatch error.
-    fn save_stack_recipe(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
-        let inputs = self
-            .sources
-            .iter()
-            .filter(|file| !file.excluded)
-            .map(|file| pancake::config::recipe::portable_name(&file.path))
-            .collect::<Result<Vec<_>, _>>()?;
-        let settings = projects::settings(self, window, pancake::config::DevicePreference::Auto)?;
-        let recipe = view::capture_stack_recipe(window, inputs, settings)?;
-        let recipe = String::from_utf8(recipe.bytes()?)?;
-        send(
-            &self.host,
-            &json!({ "type": "save-stack-recipe", "recipe": recipe }),
-        )?;
-        window.set_property("host-busy", true.into())?;
-        Ok(())
-    }
-
-    /// Restore a portable bracket using file handles the browser already has.
-    /// # Errors
-    /// Returns an invalid recipe, ungranted original, or failed view binding.
-    fn load_stack_recipe(&mut self, window: &ComponentInstance, bytes: &[u8]) -> UiResult {
-        let recipe = pancake::config::recipe::StackRecipe::read(bytes)?;
-        let order = recipe.input_order(self.sources.iter().map(|file| file.path.as_path()))?;
-        let sources = view::ordered_membership(self.sources.len(), order)
-            .into_iter()
-            .map(|(index, included)| {
-                let mut source = self
-                    .sources
-                    .get(index)
-                    .ok_or("The original list changed.")?
-                    .clone();
-                source.excluded = !included;
-                Ok(source)
-            })
-            .collect::<Result<_, String>>()?;
-        self.manual_order = true;
-        self.install_sources(window, sources)?;
-        view::apply_stack_recipe(window, &recipe)?;
-        projects::sync(self, window)
     }
 
     /// Validate the entire import before publishing capture order or clearing results.
@@ -997,7 +950,6 @@ impl Session {
             &json!({ "type": "drop-thumbnails", "ids": dropped }),
         )?;
         self.previews.clear();
-        view::clear_stack_recipe(window)?;
         text(window, "desktop-handoff-note", "")?;
         self.sources = sources;
         self.bands = [0..0, 0..0];
@@ -1057,11 +1009,31 @@ impl Session {
             )?;
             return projects::sync(self, window);
         }
+        let selected = self.selection.indices();
+        if matches!(action.as_str(), "include-selected" | "exclude-selected") {
+            if selected
+                .last()
+                .is_some_and(|&index| index >= self.sources.len())
+            {
+                return Err("The source selection changed.".into());
+            }
+            for (index, source) in self.sources.iter_mut().enumerate() {
+                if selected.contains(&index) {
+                    source.excluded = action == "exclude-selected";
+                }
+            }
+            view::source_membership(
+                window,
+                self.sources.iter().map(|file| !file.excluded).collect(),
+            )?;
+            return projects::sync(self, window);
+        }
         let mut sources = self.sources.clone();
-        let index = view::move_source(&mut sources, &action, index)?;
+        let (focus, selected) = pancake_ui::move_sources(&mut sources, &action, index, selected)?;
         self.manual_order = true;
         self.install_sources(window, sources)?;
-        self.select_source(window, index, false, false)?;
+        self.selection.replace(window, selected)?;
+        self.focus_source(window, focus)?;
         projects::sync(self, window)
     }
 
@@ -1705,6 +1677,7 @@ impl Session {
             .jobs
             .delivery_receipt_ids()
             .chain(self.retouch.delivery_receipt_ids())
+            .chain(self.projects.batch_receipt_ids())
             .collect();
         send(
             &self.host,
@@ -1718,6 +1691,13 @@ impl Session {
     fn continue_delivery(&mut self, window: &ComponentInstance, next: Next) -> UiResult {
         match next {
             Next::Stay => {}
+            Next::Batch(settled) => {
+                projects::record_batch_output(self, window, &settled)?;
+                if let Some(artifact) = settled.next {
+                    self.jobs
+                        .continue_batch_delivery(window, &self.host, artifact)?;
+                }
+            }
             Next::Leave => {
                 self.leave_photos_complete = true;
                 self.resume_transition(window)?;

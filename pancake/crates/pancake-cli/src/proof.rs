@@ -1,6 +1,5 @@
 //! Headless access to the same regional proof and absolute-coordinate A/B crops.
 
-use std::fs::File;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -8,7 +7,6 @@ use std::process::ExitCode;
 use clap::{Args, Subcommand};
 use pancake::config::{
     AlignmentMode, AlignmentReference, BitDepth, DevicePreference, JobConfig, JobSettings, options,
-    recipe::StackRecipe,
 };
 use pancake::image_io::{ExportFormat, PreparedExport, RgbImage, prepare_export};
 use pancake::job::region::{ProofRegion, render_files};
@@ -28,7 +26,7 @@ pub struct ProofArgs {
 enum Command {
     /// Render a selected area with unslabbed Parfait.
     Render(Render),
-    /// Compare the automatic renders sealed in two Retouch snapshots.
+    /// Compare two automatic renders recorded in Retouch projects.
     Compare(Compare),
 }
 
@@ -36,11 +34,11 @@ enum Command {
 #[derive(Args, Debug)]
 struct Render {
     /// Files or quoted globs in the source bracket.
-    #[arg(long, required_unless_present = "recipe", num_args = 1.., value_name = "PATH")]
+    #[arg(long, required_unless_present = "project", num_args = 1.., value_name = "PATH")]
     input: Vec<PathBuf>,
-    /// Read an ordered stack recipe and use its processing settings.
+    /// Use a saved project's included files, order, and processing settings.
     #[arg(long, conflicts_with_all = ["input", "keep_order", "kernel_size", "alignment_mode", "alignment_reference"], value_name = "PATH")]
-    recipe: Option<PathBuf>,
+    project: Option<PathBuf>,
     /// Use the literal order of explicitly listed inputs.
     #[arg(long)]
     keep_order: bool,
@@ -67,10 +65,10 @@ struct Render {
 /// Compare the same window inside two saved automatic renders.
 #[derive(Args, Debug)]
 struct Compare {
-    /// Retouch snapshot containing render A.
+    /// Retouch project for render A.
     #[arg(long, value_name = "PATH")]
     a: PathBuf,
-    /// Retouch snapshot containing render B.
+    /// Retouch project for render B.
     #[arg(long, value_name = "PATH")]
     b: PathBuf,
     /// Absolute rectangle contained in both saved crops.
@@ -104,17 +102,20 @@ pub fn dispatch(arguments: ProofArgs) -> ExitCode {
 impl Render {
     /// Create the normal ordered admission without a whole-stack output.
     /// # Errors
-    /// Returns an unresolvable original, recipe or processing option.
+    /// Returns an unresolvable original, project, or processing option.
     fn config(&self) -> Result<JobConfig, String> {
         let defaults = JobSettings::default();
         let build = self
-            .recipe
-            .as_ref()
+            .project
+            .as_deref()
             .map(|path| {
-                let recipe = StackRecipe::read_file(path)?;
-                let folder = path.parent().unwrap_or_else(|| Path::new("."));
-                let input = recipe.inputs.iter().map(|name| folder.join(name)).collect();
-                Ok::<_, String>((input, recipe.settings))
+                let project = super::projects::read_resolved(path)?;
+                let input = project
+                    .recipe
+                    .included_paths()
+                    .map(Path::to_path_buf)
+                    .collect();
+                Ok::<_, String>((input, project.recipe.settings))
             })
             .transpose()?;
         let (inputs, mut settings) = build.unwrap_or_else(|| {
@@ -134,7 +135,7 @@ impl Render {
             settings.device = DevicePreference::Cpu;
             settings.gpu_id = None;
         }
-        if self.keep_order || self.recipe.is_some() {
+        if self.keep_order || self.project.is_some() {
             JobConfig::ordered(&inputs, None, settings)
         } else {
             JobConfig::new(&inputs, None, settings)
@@ -162,7 +163,7 @@ impl Render {
 }
 
 impl Compare {
-    /// Read the two sealed originals, then publish separate exact crops.
+    /// Open the two automatic renders, then publish separate exact crops.
     /// # Errors
     /// Returns a snapshot, geometry, conflicting path, encoding or publication error.
     fn compare(&self) -> Result<(), String> {
@@ -181,11 +182,11 @@ impl Compare {
     }
 }
 
-/// Open one sealed automatic render and retain only the requested pixels.
+/// Open one automatic render and retain only the requested pixels.
 /// # Errors
 /// Returns an inaccessible or malformed snapshot or out-of-crop coordinates.
 fn load_snapshot(path: &Path, region: ProofRegion) -> Result<RgbImage, String> {
-    let snapshot = Document::read_project(File::open(path).map_err(message)?)?;
+    let snapshot = Document::open_path(path)?;
     region.copy_pixels(snapshot.base()?, snapshot.crop())
 }
 

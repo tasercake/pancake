@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use clap::{Args, Subcommand};
 use pancake::config::{BitDepth, DevicePreference, JobSettings, Method};
-use pancake::image_io::{ExportFormat, PreparedExport, decode, encode_bytes};
+use pancake::image_io::{ExportFormat, PreparedExport, encode_bytes};
 use pancake::registration::{Affine, Bounds};
 use pancake::retouch::delivery::{self, Artifact};
-use pancake::retouch::{Document, Editor, Input, Mask, Mode, Settings, View};
+use pancake::retouch::{Document, Editor, Input, Mask, Mode, ProjectSource, Settings, View};
 use serde_json::{Value, json};
 
 use crate::reporting;
@@ -35,9 +35,13 @@ impl Inspect {
     ///
     /// # Errors
     /// Returns a missing revision, invalid region, or file error.
-    pub(super) fn run(self, receipts: &mut Vec<Value>) -> Result<Value, String> {
+    pub(super) fn run(
+        self,
+        originals: Option<&Path>,
+        receipts: &mut Vec<Value>,
+    ) -> Result<Value, String> {
         let document = super::revision(
-            super::open_project(&self.project)?,
+            super::open_project(&self.project, originals)?,
             self.revision.as_deref(),
         )?;
         if let Some(path) = self.output {
@@ -83,9 +87,10 @@ impl New {
     /// # Errors
     /// Returns an unreadable image, invalid geometry, or unwritable destination.
     pub(super) fn run(self, receipts: &mut Vec<Value>) -> Result<Value, String> {
-        let image = decode(&self.base)?;
+        let (image, reference) = linked_image(&self.base)?;
         let bounds = Bounds::new(0, 0, image.width(), image.height())?;
         let mut document = Document::new(Arc::new(image), bounds)?;
+        document.link_asset(0, reference)?;
         for path in &self.donor {
             add_donor(&mut document, path)?;
         }
@@ -293,12 +298,17 @@ impl Edit {
     ///
     /// # Errors
     /// Returns an invalid edit, inaccessible donor, or unwritable destination.
-    pub(super) fn run(self, receipts: &mut Vec<Value>) -> Result<Value, String> {
+    pub(super) fn run(
+        self,
+        originals: Option<&Path>,
+        receipts: &mut Vec<Value>,
+    ) -> Result<Value, String> {
         let mut document = super::revision(
-            super::open_project(&self.project)?,
+            super::open_project(&self.project, originals)?,
             self.revision.as_deref(),
         )?;
         let mut protected = vec![self.project];
+        protected.extend(document.source_paths().map(Path::to_path_buf));
         match self.change {
             Change::Undo => {
                 if !document.undo() {
@@ -410,8 +420,29 @@ fn add_donor(document: &mut Document, path: &Path) -> Result<(), String> {
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
         .ok_or("The donor needs a filename.")?;
-    let _donor = document.add_donor(name, Arc::new(decode(path)?), Affine::IDENTITY)?;
-    Ok(())
+    let (image, reference) = linked_image(path)?;
+    let donor = document.add_donor(name, Arc::new(image), Affine::IDENTITY)?;
+    document.link_asset(donor, reference)
+}
+
+/// Decode the source and record the identity of the exact bytes used by the decoder.
+/// # Errors
+/// Returns an inaccessible or invalid original.
+fn linked_image(path: &Path) -> Result<(pancake::image_io::RgbImage, ProjectSource), String> {
+    let path = path.canonicalize().map_err(|error| error.to_string())?;
+    let name = path
+        .file_name()
+        .ok_or("The source needs a filename.")?
+        .to_string_lossy();
+    let (image, fingerprint) = pancake::retouch::decode_capture_file(&path, &name, |_| Ok(()))?;
+    Ok((
+        image,
+        ProjectSource {
+            path,
+            fingerprint,
+            resize: None,
+        },
+    ))
 }
 
 /// Check the exact original before using its stored alignment transform.
@@ -424,8 +455,19 @@ fn relink(document: &mut Document, index: usize, path: &Path) -> Result<(), Stri
         .cloned()
         .ok_or("The project has no capture catalog.")?;
     let (original, image) = catalog.open_original(index, path)?;
+    let source = ProjectSource {
+        path: path.canonicalize().map_err(|error| error.to_string())?,
+        fingerprint: original
+            .fingerprint
+            .ok_or("The original has no recorded identity.")?,
+        resize: catalog.resize_unregistered.then_some(catalog.canvas),
+    };
+    document.relink_capture_path(index, &source.path)?;
     let Some(mut image) = image else {
-        return Ok(());
+        let donor = original
+            .embedded
+            .ok_or("The original donor is unavailable.")?;
+        return document.link_asset(donor, source);
     };
     let mut transform = original.source_sampling()?;
     let canvas = catalog.canvas_bounds()?;
@@ -436,6 +478,7 @@ fn relink(document: &mut Document, index: usize, path: &Path) -> Result<(), Stri
         transform = Affine::IDENTITY.into();
     }
     let donor = document.add_donor(&original.name, Arc::new(image), transform)?;
+    document.link_asset(donor, source)?;
     catalog
         .originals
         .get_mut(index)
@@ -471,14 +514,8 @@ fn save(
     protected: &[PathBuf],
     receipts: &mut Vec<Value>,
 ) -> Result<Value, String> {
-    let path = delivery::prepare(
-        editor,
-        Artifact::Project { portable: false },
-        path,
-        protected,
-        |_, _| true,
-    )?
-    .publish_no_replace()?;
+    let path = delivery::prepare(editor, Artifact::Project, path, protected, |_, _| true)?
+        .publish_no_replace()?;
     receipts.push(reporting::project_receipt(&path));
     Ok(summary(editor.document()))
 }

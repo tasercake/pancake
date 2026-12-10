@@ -29,7 +29,7 @@ pub use captures::{CaptureCatalog, OriginalCapture, fingerprint};
 pub use captures::{decode_capture_file, fingerprint_file};
 pub use editor::{Editor, Input, Update};
 pub use mask::{Brush, Dab, Mask, OPAQUE, Refinement};
-pub use project::MAX_PROJECT_BYTES;
+pub use project::{LinkedProject, MAX_PROJECT_BYTES, ProjectSource};
 pub use render::{Region, View};
 pub use restack::Variant;
 pub use storage::{DONOR_RESIDENT_LIMIT, PAGE_PIXELS, RasterBacking};
@@ -308,6 +308,8 @@ struct Asset {
     sampling: Resampling,
     /// Encoding used when compositing and exporting.
     encoding: Encoding,
+    /// Verified media file that supplies these source pixels when reopening.
+    file: Option<ProjectSource>,
 }
 
 /// A repair layer with an editable mask and source settings.
@@ -436,6 +438,7 @@ impl Document {
                 map: map.into(),
                 sampling: Resampling::Bilinear,
                 encoding,
+                file: None,
             }],
             revisions: vec![Revision {
                 parent: None,
@@ -534,6 +537,26 @@ impl Document {
         self.assets.iter().map(|donor| donor.name.as_str())
     }
 
+    /// Original files and external donor links protected during delivery.
+    pub fn source_paths(&self) -> impl Iterator<Item = &std::path::Path> {
+        self.assets
+            .iter()
+            .filter_map(|asset| asset.file.as_ref().map(|file| file.path.as_path()))
+            .chain(self.stack_project.iter().flat_map(|project| {
+                project
+                    .recipe
+                    .frames
+                    .iter()
+                    .chain(
+                        project
+                            .variants
+                            .iter()
+                            .flat_map(|variant| &variant.recipe.frames),
+                    )
+                    .map(|capture| capture.path.as_path())
+            }))
+    }
+
     /// Saved versions and their revision numbers.
     #[must_use]
     pub const fn versions(&self) -> &BTreeMap<String, usize> {
@@ -583,6 +606,7 @@ impl Document {
             map: transform,
             sampling: filter,
             encoding,
+            file: None,
         })
     }
 
@@ -606,7 +630,66 @@ impl Document {
             sampling: filter,
             encoding,
             data: RasterData::paged(size, profile, backing)?,
+            file: None,
         })
+    }
+
+    /// Bind admitted source pixels to a verified media file for future project saves.
+    /// # Errors
+    /// Returns a missing asset, invalid path, or exhausted catalog version.
+    pub fn link_asset(&mut self, index: Donor, file: ProjectSource) -> Result<(), String> {
+        file.validate()?;
+        let asset = self
+            .assets
+            .get_mut(index)
+            .ok_or("Unknown project source.")?;
+        if asset.file.as_ref() != Some(&file) {
+            self.capture_version = self
+                .capture_version
+                .checked_add(1)
+                .ok_or("The project reached its source history limit.")?;
+            asset.file = Some(file);
+        }
+        Ok(())
+    }
+
+    /// Repoint verified render references to the newly located copy of an original.
+    /// # Errors
+    /// Returns an invalid source path, conflicting links, or exhausted catalog version.
+    pub fn relink_capture_path(
+        &mut self,
+        index: usize,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        let Some(project) = self.stack_project.as_deref() else {
+            return Ok(());
+        };
+        let previous = project
+            .recipe
+            .included_paths()
+            .nth(index)
+            .ok_or("Unknown project capture.")?;
+        if previous == path {
+            return Ok(());
+        }
+        let mut updated = project.clone();
+        for capture in updated.recipe.frames.iter_mut().chain(
+            updated
+                .variants
+                .iter_mut()
+                .flat_map(|variant| &mut variant.recipe.frames),
+        ) {
+            if capture.path == previous {
+                capture.path = path.to_path_buf();
+            }
+        }
+        let next = self
+            .capture_version
+            .checked_add(1)
+            .ok_or("The project reached its source history limit.")?;
+        self.set_stack_project(updated)?;
+        self.capture_version = next;
+        Ok(())
     }
 
     /// Keep the currently rendered composite for clone and heal sampling.

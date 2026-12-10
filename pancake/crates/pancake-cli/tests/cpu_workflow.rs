@@ -88,6 +88,38 @@ fn preflight_reports_a_plan_without_rendering() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// A valid filename and image signature cannot make a truncated capture ready.
+///
+/// # Errors
+/// Returns an I/O error or a plan that accepts an unreadable capture.
+#[test]
+fn preflight_names_an_unreadable_capture() -> Result<(), Box<dyn Error>> {
+    let folder = tempfile::tempdir()?;
+    let corrupt = folder.path().join("truncated-capture.png");
+    let [near, far] = frames();
+    let bytes = std::fs::read(near)?;
+    std::fs::write(&corrupt, bytes.get(..64).ok_or("Short fixture")?)?;
+    let destination = folder.path().join("result.tif");
+    let output = cli()
+        .args(["--dry-run", "--json", "--input"])
+        .args([far, corrupt])
+        .arg("--output")
+        .arg(&destination)
+        .output()?;
+    let record: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    if output.status.code() != Some(2_i32)
+        || destination.exists()
+        || record
+            .pointer("/error/code")
+            .and_then(serde_json::Value::as_str)
+            != Some("invalid_request")
+        || !String::from_utf8_lossy(&output.stderr).contains("truncated-capture.png")
+    {
+        return Err(format!("Incorrect corrupt-input preflight: {output:?}").into());
+    }
+    Ok(())
+}
+
 /// The event stream confirms an artifact only when it can be opened.
 ///
 /// # Errors
@@ -108,7 +140,6 @@ fn events_confirm_a_written_tiff() -> Result<(), Box<dyn Error>> {
             .args(frames())
             .arg("--output")
             .arg(&destination)
-            .args(["--bit-depth", "16"])
             .output()?,
     )?;
     let events = String::from_utf8(output)?;
@@ -117,9 +148,46 @@ fn events_confirm_a_written_tiff() -> Result<(), Box<dyn Error>> {
         .any(|line| line.contains(r#""event":"progress""#))
         || !events.contains(r#""status":"saved""#)
         || !events.contains(r#""bit_depth":16"#)
-        || std::fs::metadata(destination)?.len() == 0
+        || pancake::image_io::decode(&destination)?.sample_encoding()
+            != pancake::image_io::SampleEncoding::U16
     {
         return Err(format!("Incomplete delivery evidence: {events}").into());
+    }
+    Ok(())
+}
+
+/// A new project's photograph uses the same full-precision default as an immediate stack.
+///
+/// # Errors
+/// Returns a project command failure or a raster of incorrect precision.
+#[test]
+fn project_render_matches_photo_format_defaults() -> Result<(), Box<dyn Error>> {
+    let folder = tempfile::tempdir()?;
+    let project = folder.path().join("subject.pancake");
+    let _created = success(
+        cli()
+            .args(["project", "create", "--alignment-mode", "off", "--input"])
+            .args(frames())
+            .arg("--output")
+            .arg(&project)
+            .output()?,
+    )?;
+    for (file, precision) in [
+        ("subject.tif", pancake::image_io::SampleEncoding::U16),
+        ("subject.jpg", pancake::image_io::SampleEncoding::U8),
+    ] {
+        let path = folder.path().join(file);
+        let _rendered = success(
+            cli()
+                .args(["project", "run"])
+                .arg(&project)
+                .args(["--cpu", "--output"])
+                .arg(&path)
+                .output()?,
+        )?;
+        if pancake::image_io::decode(&path)?.sample_encoding() != precision {
+            return Err(format!("{file} does not use {precision:?}.").into());
+        }
     }
     Ok(())
 }
@@ -249,12 +317,12 @@ fn partial_delivery_reports_each_artifact() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// A saved recipe can be moved with its inputs and replayed without changing their order.
+/// Older settings and relative originals can be opened through the project workflow.
 ///
 /// # Errors
-/// Returns a failed portable stack or a changed preflight plan.
+/// Returns an obsolete save command, failed project render, or unprotected output.
 #[test]
-fn recipe_round_trips_as_project_relative_paths() -> Result<(), Box<dyn Error>> {
+fn older_settings_open_as_a_project_with_relative_paths() -> Result<(), Box<dyn Error>> {
     let base = tempfile::tempdir()?;
     let original = base.path().join("original");
     let moved = base.path().join("moved");
@@ -262,51 +330,32 @@ fn recipe_round_trips_as_project_relative_paths() -> Result<(), Box<dyn Error>> 
     for (frame, name) in frames().into_iter().zip(["near.png", "far.png"]) {
         let _bytes = std::fs::copy(frame, original.join(name))?;
     }
-    let _record = success(
-        cli()
-            .current_dir(&original)
-            .args([
-                "--cpu",
-                "--alignment-mode",
-                "off",
-                "--input",
-                "*.png",
-                "--output",
-                "stack.tif",
-                "--bit-depth",
-                "16",
-                "--dry-run",
-                "--save-recipe",
-                "stack.json",
-            ])
-            .output()?,
+    std::fs::write(
+        original.join("stack.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "version": 1_i32, "inputs": ["near.png", "far.png"],
+            "settings": {"alignment": "off", "bit_depth": "16"},
+        }))?,
     )?;
     std::fs::rename(&original, &moved)?;
-    let finished = success(
-        cli()
-            .arg("--recipe")
-            .arg(moved.join("stack.json"))
-            .arg("--json")
-            .output()?,
-    )?;
-    let finished = String::from_utf8(finished)?;
-    if !moved.join("stack.tif").is_file() || !finished.contains(r#""bit_depth":16"#) {
-        return Err(format!("The moved stack recipe failed: {finished}").into());
+    let help = String::from_utf8(success(cli().arg("--help").output()?)?)?;
+    if help.contains("--recipe") || help.contains("--save-recipe") {
+        return Err("The CLI should use projects for saving settings.".into());
     }
-    let collision = cli()
-        .arg("--recipe")
-        .arg(moved.join("stack.json"))
-        .output()?;
-    if collision.status.success() {
-        return Err("A portable recipe must protect existing outputs.".into());
-    }
-    let _replaced = success(
-        cli()
-            .arg("--recipe")
+    let run = || {
+        let mut command = cli();
+        let _arguments = command
+            .args(["project", "run", "--cpu"])
             .arg(moved.join("stack.json"))
-            .args(["--replace-output", "--json"])
-            .output()?,
-    )?;
+            .arg("--output")
+            .arg(moved.join("stack.tif"));
+        command
+    };
+    let _result = success(run().output()?)?;
+    if !moved.join("stack.tif").is_file() || run().output()?.status.success() {
+        return Err("The opened project must render and protect the existing output.".into());
+    }
+    let _replaced = success(run().arg("--replace-output").output()?)?;
     Ok(())
 }
 

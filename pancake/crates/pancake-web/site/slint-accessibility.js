@@ -1,7 +1,8 @@
 // The DOM mirrors Slint's semantics. Slint owns the labels, layout, values and actions.
 export function mountAccessibility(root, perform, key) {
     const entries = new Map();
-    const restore = [];
+    let restore = [];
+    let pageFocus = null;
     let popup = false;
     let actionFocus = null;
     let focusSerial = 0;
@@ -166,8 +167,20 @@ export function mountAccessibility(root, perform, key) {
         const priorFocus = root.contains(activeElement) ? activeElement : actionFocus;
         actionFocus = null;
         const tree = JSON.parse(snapshot);
+        const popupOpened = !popup && tree.popup;
+        const popupClosed = popup && !tree.popup;
+        let returnId;
+        // Controls that disappear while a popup scrolls have their own focus history.
+        if (popupOpened) {
+            pageFocus = { id: priorFocus?.dataset.slintId, restore };
+            restore = [];
+        } else if (popupClosed) {
+            returnId = pageFocus.id;
+            restore = pageFocus.restore;
+            pageFocus = null;
+        }
         // A backdrop click can move DOM focus to the canvas before the popup closes.
-        const returnFromCanvas = popup && !tree.popup && activeElement?.tagName === "CANVAS" && restore.length > 0;
+        const returnFromCanvas = popupClosed && activeElement?.tagName === "CANVAS" && restore.length > 0;
         popup = tree.popup;
         attribute(root, "role", popup ? "dialog" : null);
         attribute(root, "aria-modal", popup ? true : null);
@@ -187,12 +200,13 @@ export function mountAccessibility(root, perform, key) {
             requested.focus({ preventScroll: true });
             // The returning control can arrive in a later accessibility snapshot.
             if (document.activeElement === requested) focusSerial = nextFocusSerial;
-        } else if (returnFromCanvas || (priorFocus && !priorFocus.isConnected)) {
+        } else if (returnId || returnFromCanvas || (priorFocus && !priorFocus.isConnected)) {
             const controls = tabbable();
             const returning = controls.find(element => element.dataset.slintId
-                && element.dataset.slintId === restore.at(-1));
-            if (returning) restore.pop();
-            else if (priorFocus?.dataset.slintId && restore.at(-1) !== priorFocus.dataset.slintId) {
+                && element.dataset.slintId === (returnId ?? restore.at(-1)));
+            if (returning && !returnId) restore.pop();
+            else if (!returning && !popupOpened && !popupClosed
+                && priorFocus?.dataset.slintId && restore.at(-1) !== priorFocus.dataset.slintId) {
                 restore.push(priorFocus.dataset.slintId);
             }
             (returning || controls[0])?.focus({ preventScroll: true });

@@ -61,16 +61,16 @@ enum Operation {
         #[arg(long)]
         output_directory: PathBuf,
     },
-    /// Print the saved recipe, named variants, and exact registration as JSON.
+    /// Print the saved bracket, named variants, and exact registration as JSON.
     Inspect {
-        /// A saved .pancake stack project.
+        /// A saved .pancake project with a bracket.
         project: PathBuf,
     },
     /// Restore settings or delete a stack result in a new project file.
     Edit {
-        /// A saved .pancake stack project.
+        /// A saved .pancake project with a bracket.
         project: PathBuf,
-        /// Destination for the edited stack project.
+        /// Destination for the edited project.
         #[arg(long)]
         output: PathBuf,
         /// Edit to apply to one named result.
@@ -79,12 +79,12 @@ enum Operation {
     },
     /// Re-run a saved bracket or one of its named variants.
     Run {
-        /// A saved .pancake stack project.
+        /// A saved .pancake project with a bracket.
         project: PathBuf,
         /// Destination of the full-resolution fused image.
         #[arg(long)]
         output: PathBuf,
-        /// Name of a saved render recipe.
+        /// Name of a saved result to rebuild.
         #[arg(long)]
         variant: Option<String>,
         /// Move one included source in the variant's saved geometry.
@@ -113,12 +113,12 @@ enum Operation {
 enum ResultEdit {
     /// Restore the exact source order, exclusions, and settings of a saved result.
     RestoreSettings {
-        /// Name of the result in the stack project.
+        /// Name of the result in the project.
         variant: String,
     },
     /// Remove a saved result from the project.
     DeleteResult {
-        /// Name of the result in the stack project.
+        /// Name of the result in the project.
         variant: String,
     },
 }
@@ -273,10 +273,16 @@ impl Operation {
                 )?;
                 let result = render(recipe, variant, cpu, alignment_correction)?;
                 print_warnings(diagnostics, result.warnings())?;
+                let format = pancake::image_io::ExportFormat::from_path(&output)?;
+                let settings = result.settings();
                 let artifact = pancake::result_export::Artifact::Image {
-                    format: pancake::image_io::ExportFormat::from_path(&output)?,
-                    depth: result.settings().bit_depth,
-                    quality: result.settings().quality,
+                    format,
+                    depth: if format.has_integer_precision() {
+                        settings.bit_depth
+                    } else {
+                        pancake::config::BitDepth::Eight
+                    },
+                    quality: settings.quality,
                 };
                 let encoded =
                     pancake::result_export::prepare(&result, artifact, &output, |_, _| true)?;
@@ -576,7 +582,7 @@ fn read(path: &Path) -> Result<Project, String> {
         file.rewind().map_err(message)?;
         return pancake::retouch::Document::read_stack_project(file)?
             .map(|project| (*project).clone())
-            .ok_or_else(|| "This older Retouch workfile has no saved stack recipe.".into());
+            .ok_or_else(|| "This older project has no saved bracket or render settings.".into());
     }
     Project::decode(&read_document(path)?)
 }
@@ -584,7 +590,7 @@ fn read(path: &Path) -> Result<Project, String> {
 /// Resolve relative paths without changing the saved stack recipe on disk.
 /// # Errors
 /// Returns an unreadable workfile or an invalid containing directory.
-fn read_resolved(path: &Path) -> Result<Project, String> {
+pub(super) fn read_resolved(path: &Path) -> Result<Project, String> {
     let mut project = read(path)?;
     let canonical = path.canonicalize().map_err(message)?;
     let folder = canonical

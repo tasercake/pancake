@@ -24,10 +24,6 @@ pub enum Picker {
     SaveProject(String),
     /// Destination folder, initially focused on the current export location.
     ExportFolder(Option<PathBuf>),
-    /// One JSON stack recipe to open.
-    OpenRecipe,
-    /// Destination for a JSON stack recipe.
-    SaveRecipe,
 }
 
 /// Present the native Linux file panel on the GTK event thread.
@@ -95,7 +91,7 @@ pub fn open(
             .into_iter()
             .collect(),
         Picker::SaveProject(name) => panel
-            .set_title("Save stack project")
+            .set_title("Save project")
             .set_file_name(name)
             .add_filter("Pancake project", &["pancake"])
             .save_file()
@@ -110,19 +106,6 @@ pub fn open(
             };
             panel.pick_folder().into_iter().collect()
         }
-        Picker::OpenRecipe => panel
-            .set_title("Open stack recipe")
-            .add_filter("Stack recipe", &["json"])
-            .pick_file()
-            .into_iter()
-            .collect(),
-        Picker::SaveRecipe => panel
-            .set_title("Save stack recipe")
-            .add_filter("Stack recipe", &["json"])
-            .set_file_name("stack.json")
-            .save_file()
-            .into_iter()
-            .collect(),
     };
     completion(Ok(selected));
     Ok(())

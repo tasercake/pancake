@@ -67,6 +67,9 @@ impl DevicePreference {
 }
 
 impl BitDepth {
+    /// Default for finished photos in formats with selectable precision.
+    pub const PHOTO_DEFAULT: Self = Self::Sixteen;
+
     /// Supported integer precisions.
     pub const CHOICES: [Choice<Self>; 2] = [
         choice("8", "8-bit", Self::Eight),

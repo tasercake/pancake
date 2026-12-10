@@ -5,7 +5,7 @@
 ## Make a focus stack
 
 1. Shoot the same composition at several focus distances so every part you want sharp is in focus in at least one frame. For a first stack, use a stationary subject, consistent lighting and exposure, and a tripod if you have one.
-2. Click **Open files…** and select two or more frames, or click **Open folder…** to load a folder of frames. Start with JPEGs or TIFFs of the same dimensions. Use **File → Recent folders** to reopen a folder.
+2. Click **Open files…** and select two or more frames, or use **Open folder…** to add the originals directly inside one folder. Start with JPEGs or TIFFs of the same dimensions. Use **File → Recent folders** to reopen a folder.
 3. In the **Stack** inspector, leave **Parfait** selected and click **Start stack**. The result appears in the viewer when processing finishes.
 4. Click **1:1** to check fine detail and **Fit** to see the whole image.
 5. Open **Export** for the finished result. Confirm its filename and destination and export a **16-bit TIFF** for editing. Choose **JPEG** for a smaller file to share.
@@ -13,6 +13,11 @@
 If you have no stack handy, save both sample frames ([near focus](../../assets/quickstart/focus-near.png) and [far focus](../../assets/quickstart/focus-far.png)) and open them together. The sample frames already share a pixel grid, so you can clear **Align images** before stacking them.
 
 ## Work on several brackets
+
+**Open folder…** skips subfolders and images recognized as earlier Pancake
+exports in this profile. Open subfolders individually or use **Import bracket
+folders…** to group them as separate stacks. Choose **Open files…** to
+intentionally add a previous export.
 
 Use **+** beside the project tabs to start another stack in the same window.
 Each tab has one bracket, its own settings, and its own results. Use **×**
@@ -31,27 +36,29 @@ Click **Resume batch** to continue. If you close Pancake during a stack, its
 row shows that it was interrupted and it starts again on resume.
 
 **View result** opens that job’s exact render, including when its project tab
-was closed. Use Retouch or Export from there. A completed stack is available
+was closed. Use **Export finished stacks…** in Batch to choose one folder,
+format, and precision for the finished jobs awaiting delivery. File names
+include the project name and job number. Pancake numbers new copies when a
+name is taken and records each successful write on its job. Cancelling leaves
+the files already saved in place. A completed stack is available
 to export even if it used fallback alignment or could not find a common crop.
 Batch shows those warnings beside the bracket. If a file prevents a stack,
 Batch names it and proceeds to the next bracket. Use **Relink originals…**
 for missing photos, then **Retry** to put the stack back in the batch.
 Click **Resume batch** when it is paused.
-[CLI batch commands](cli.md#work-with-stack-projects-and-queues)
+[CLI batch commands](cli.md#work-with-projects-and-queues)
 
-**File → Save stack project…** saves the editable bracket, including processing
-order, excluded frames, settings, and named render recipes with their measured
-registration. Open it with **File → Open project…**. Use **Relink stack
-sources…** when the originals have moved. Confirm the folder containing the
-same original filenames.
-The browser stores the batch and its imported files on the current origin.
+Use **File → Save project…** for the editable bracket and **File → Open
+project…** to resume it. The project keeps source links, processing order,
+exclusions, settings, saved renders, and the edit history when saved from
+Retouch. Keep the project and its original photos together when you move your
+work. Use **Relink originals…** and choose the folder containing the originals
+if Pancake needs their new location.
 
-Finished images are cached losslessly on this device and loaded at capture
-resolution for review and export. A stack recipe can move to another device
-with its original images. Use [the CLI](cli.md#work-with-stack-projects-and-queues)
-to rebuild an exact saved render from its verified originals and recorded
-alignment. Use **Save edits…** inside Retouch for a workfile containing the
-editable layers, the rendered base, and the stack recipe.
+Finished images are cached locally at capture resolution. If a saved image
+is missing from the cache, choose **Rebuild result** to recover it using the
+verified originals and recorded alignment. For older results without recorded
+source identities, choose **Restore settings to render again**.
 
 **Results** lists the project's past stacks, including results whose images are
 unavailable on this device. Select the clock icon beside a result and confirm
@@ -60,7 +67,7 @@ unavailable on this device. Select the clock icon beside a result and confirm
 return to the settings you were using before the restore.
 
 Use the **×** inside a result's tab and confirm **Delete** to remove that result
-from the project. Save the stack project to record these changes in its workfile.
+from the project. Save the project to record these changes in its workfile.
 
 ## Work with the keyboard
 
@@ -81,16 +88,15 @@ enter the points as column and row pairs, with a comma between points.
 Activate **Apply points**, or **Set sample** for Clone and Heal. Coordinates
 use the zero-based reference canvas.
 
-Use **File → Save stack recipe…** to record the ordered originals and stack
-settings. Use **File → Open stack recipe…** to reuse them. Keep the recipe
-with its original frames and load those frames first when using it in the
-workspace. Run the same recipe using the [command line](cli.md#preview-and-replay-a-stack).
+**Open project…** also opens older settings saved as JSON. Use
+**Save project…** to save the opened bracket as a Pancake project.
 
 ## Watch a stack build
 
 The viewer shows the live composite while the filmstrip marks the source being
-processed. **Start stack** checks that included files open, checks their
-dimensions, and records alignment outcomes as they are processed. If a file
+processed. The progress meter advances as Pancake prepares the bracket,
+processes each source, and finalizes the image. **Start stack** checks that
+included files open, checks their dimensions, and records alignment outcomes. If a file
 cannot be read, Pancake names it so you can relink or exclude it and retry.
 When a fit is uncertain, Pancake shows the placement it used. Auto can use a
 nearby verified frame's placement across a short gap. On the finished result,
@@ -98,13 +104,17 @@ the status below the viewer summarizes alignment or coverage findings.
 **Preview through frame** tells you which frames the displayed image
 includes. Click **Hold preview** to freeze the image or click a thumbnail to pin
 that source. Use **Back to live** to catch up or open the finished result.
-**Pause** pauses processing at the next safe boundary.
+**Pause** pauses processing at the next safe boundary. When the finished stack
+is selected, use **Export result…** or **Stack again** in the Stack inspector.
 
 ## Export results
 
 Select a named result under **Results** and open **Export**. The export sheet
-shows which result you are delivering and keeps it in view. Enter a filename,
-choose a destination, and review the format and effective precision. For a
+shows the selected artifact even if the workspace was showing an original.
+Wiggle shows the first frame of the exported animation. Closing the sheet
+returns to the previous workspace view. Enter a filename, choose an export
+folder for the first delivery, and review the format and effective precision.
+Pancake remembers the last successful destination. For a
 fused image, TIFF and PNG offer 8-bit and 16-bit output, JPEG offers adjustable
 quality at 8-bit, and OpenEXR writes 32-bit float linear sRGB. The first included
 frame determines the stack’s RGB space. Pancake converts frames with a different
@@ -116,7 +126,8 @@ Previews convert tagged images to sRGB for display. Rendered PNG, TIFF, and JPEG
 carry supported capture and attribution fields from the first included JPEG,
 PNG, or TIFF, including camera, date, artist, and copyright when present.
 Pancake omits GPS, raw-development instructions, and source XMP/IPTC packets from
-the new image. Retouch workfiles preserve these supported fields with the base.
+the new image. Retouched exports use the supported fields from the stack’s base
+image.
 
 A result with depth also offers **Relative depth map** and **Wiggle animation**.
 The depth PNG uses the fused image to guide interpolation near visible edges.
@@ -145,9 +156,9 @@ before replacing the current source frames from **Recent folders**. Choose
 **Keep working**, press Escape, or click outside the dialog to cancel the action.
 
 **Export and continue** delivers the remaining fused images before carrying out
-the requested action. For unsaved Retouch work, **Save Retouch edits only…**
-saves the editable workfiles and continues. **Save and export…** saves the
-workfiles and then offers the remaining fused images.
+the requested action. For unsaved Retouch work, **Save project only…** saves the
+editable projects and continues. **Save and export…** saves the projects and
+then offers the remaining fused images.
 
 ## Inspect result depth and motion
 
@@ -186,9 +197,14 @@ toward the anchor to shorten a range. To deselect a block, toggle off one end
 and Shift-click the other. Use **Files** to see the full list and remove the
 selected frames.
 
-In **Files**, clear a frame’s checkbox to exclude it from the next stack. Check
-it again to include it. Select a source to move it earlier or later, or use
-**Reverse** to flip the whole focus sweep. This changes the processing order.
+The filmstrip names excluded frames and shows how many of the loaded frames
+will be stacked. In **Source files**, clear a frame’s checkbox to exclude it.
+Use **Include** or **Exclude** to change the next stack for all selected frames
+at once. Two included frames are required to start.
+
+Move selected frames earlier or later as a group, or move them to either end
+of the focus sweep. Their relative order and selection carry over. Use
+**Reverse** to flip the whole sweep. These commands change processing order.
 
 **Align images** is checked by default. Pancake uses shared detail to choose a
 geometric model for each frame and refines the fit at high precision. **Crop to
@@ -196,14 +212,13 @@ alignment margins** is also checked by default and keeps the largest rectangle
 shared by the frames. Clear it to keep the full canvas. Clear **Align images**
 to stack without automatic registration or its default crop.
 
-In the Stack inspector, open **Advanced settings** and choose **Preview
-alignment…** under **Alignment details** to inspect a bracket before stacking.
-Choose an included photo in the filmstrip or the frame picker. Switch
-between **Original** and **With alignment** at the same zoom and turn on
-**Show shared crop** when the comparison has usable margins. The details also
-show decoded image size and minimum fusion memory for large originals.
-With **Align images** cleared, the comparison still previews automatic
-alignment.
+Choose **Preview framing…** beside the crop setting to inspect the bracket
+before stacking. Select an included photo and switch between **Original** and
+**Stack framing** at the same zoom. The comparison uses the current alignment
+settings. When cropping is enabled, it dims the area outside the output crop
+and shows the final dimensions. Use **Show crop boundary** to toggle the guide
+when a smaller shared area exists. The details show decoded image size and
+minimum fusion memory for large originals.
 
 Pancake chooses the reference automatically and uses the whole image. A loaded
 recipe can supply a reference or constrain alignment to a smaller region.
@@ -211,9 +226,9 @@ recipe can supply a reference or constrain alignment to a smaller region.
 
 In the alignment comparison, enter horizontal and vertical pixel shifts and
 choose **Preview shift**. Positive values move the photo right and down. Pan or
-zoom in and switch between **Original** and **With alignment** to inspect the
+zoom in and switch between **Original** and **Stack framing** to inspect the
 same detail. **Use shift in next stack** sets a shift for one included frame.
-Clear **Frame shift** under **Alignment details** to remove it.
+Clear **Frame shift** beside the framing controls to remove it.
 
 Pancake Stacker starts in the graphite theme. In **Preferences**, you can choose the
 light theme or enter an accent as a six-digit color such as `#dabb91`. Pancake Stacker
@@ -222,7 +237,7 @@ default accent is white.
 
 ## Review bracket and stack quality
 
-Open **Quality…** below the viewer after **Preview alignment…** or on a
+Open **Quality…** below the viewer after **Preview framing…** or on a
 finished stack. The frame rows show sampled sharpness and isolated brightness
 changes within a focus sweep. For a finished Parfait stack with source
 attribution, they also show each frame's sampled share of the pixels where it
@@ -302,13 +317,18 @@ return to the committed image. To smooth a background, select it, review the
 listed source, and click **Preview smoother background**. Pin a different
 source to preview its effect.
 
-Use **File → Open project…** to open a workfile. Click **Save edits…** or press
-Ctrl+S (Cmd+S on macOS) to preserve the editable revision. The toolbar shows
-**Unsaved edits** until the project is saved. **File → Recover edits** opens the
-latest local checkpoint. Choose **File → Save portable Retouch project…** to
-include all originals. Use **File → Relink multiple originals…** to find moved
-files by their recorded content in one selection. **Relink original** lets you
-choose a single missing frame by name.
+Use **File → Save project…**, **Save project…** in the Retouch toolbar, or Ctrl+S
+(Cmd+S on macOS) to keep the layers, masks, undo history, and saved versions.
+The toolbar shows **Unsaved edits** until the project is saved. The project
+links to the original photos and records the changes. When you use
+**File → Open project…**, Pancake uses its local cache or reconstructs the base
+from the verified originals. **File → Recover edits** opens the latest local
+checkpoint.
+
+Use **Relink originals…** if a project cannot open because its photos moved.
+While editing, use **File → Relink multiple originals…** to match a group of
+moved files by their recorded content. **File → Relink original** lets you
+choose one frame by name and verifies the replacement file.
 
 The **Export** sheet names the current Retouch revision and offers the flattened
 photo, 16-bit layered TIFF, a patch and mask archive, and separate **Selection
@@ -317,7 +337,7 @@ named target. Use layered TIFF to hand off named raster layers and masks.
 The TAR archive holds floating-point TIFF patches, 16-bit PNG masks, and a
 manifest with first-frame placement. For a rendered handoff, composite the
 visible patches bottom to top where their masks are nonzero. The patch colors
-already account for mask coverage and opacity. Use **Save edits…** to preserve
+already account for mask coverage and opacity. Use **Save project…** to preserve
 editable history after exporting any of these files.
 
 Retouch is available in the browser build with the same editing tools.
@@ -348,7 +368,7 @@ Pancake starts with slabbing off.
 
 | If you see… | Try… |
 | --- | --- |
-| A shift, focus breathing, or a small change in viewpoint | Check **Align images** and preview the fit in **Alignment details**. |
+| A shift, focus breathing, or a small change in viewpoint | Check **Align images** and use **Preview framing…**. |
 | Uneven edges after alignment | Check **Crop to alignment margins** before stacking. |
 | Different brightness across a bracket with the same focus | Choose **Exposure fusion** to blend the bracket. |
 | A GPU processing error | Open **Preferences**, set **Processing device** to **CPU**, and try again. |
@@ -363,9 +383,8 @@ When two **Auto** alignment references disagree, Pancake checks both fits
 against the same visible detail in the anchor frame.
 
 If a frame cannot be aligned, Pancake keeps it in the stack at its original
-position or a nearby verified placement. Open **Advanced settings** and choose
-**Preview alignment…** to inspect the fit or preview a manual frame shift before
-stacking again.
+position or a nearby verified placement. **Preview framing…** shows the
+placement and lets you preview a manual frame shift before stacking again.
 
 ## File formats
 
@@ -377,7 +396,7 @@ See [Export results](#export-results) for supported deliverables and precision.
 
 Desktop accepts frames up to 110 megapixels and 32,768 pixels on either
 axis. A bracket still needs enough working memory for its selected method,
-alignment, and slabs. In **Preview alignment**, the dimensions and memory
+alignment, and slabs. In **Preview framing…**, the dimensions and memory
 estimates can help diagnose a refused job. If your GPU cannot allocate the
 original-size image, set **Processing device** in **Preferences** to **CPU**
 and run the same bracket. Pancake preserves the capture size, subject to the
@@ -385,8 +404,8 @@ alignment crop you choose.
 
 Open a browser handoff with **File → Open project…**. Keep the original
 files beside the project in their original relative folders, or choose
-**Relink stack sources…** to point Pancake to their location. For
-Retouch on large images, save the editable workfile to disk and choose
+**Relink originals…** to point Pancake to their location. For
+Retouch on large images, save the editable project to disk and choose
 **Flattened image → 16-bit TIFF** for a full-resolution rendered copy.
 
 ## Lightroom Classic on macOS

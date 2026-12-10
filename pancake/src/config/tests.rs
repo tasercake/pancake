@@ -69,12 +69,12 @@ fn automatic_alignment_is_the_default() -> Result<(), String> {
     Ok(())
 }
 
-/// A portable recipe can read retired alignment settings and save the current form.
+/// Opening saved settings from an older file produces an ordinary project.
 ///
 /// # Errors
-/// Returns a rejected recipe or an unexpected mode or anchor.
+/// Returns a rejected file or an unexpected mode, anchor, or frame order.
 #[test]
-fn portable_recipes_migrate_retired_alignment() -> Result<(), String> {
+fn older_settings_migrate_to_an_editable_project() -> Result<(), String> {
     let region = [20_u8, 20, 80, 80];
     for (stored, current) in [
         ("translation", "auto"),
@@ -99,21 +99,27 @@ fn portable_recipes_migrate_retired_alignment() -> Result<(), String> {
                 }
             }))
             .map_err(|error| error.to_string())?;
-            let recipe = super::recipe::StackRecipe::read(&bytes)?;
-            if recipe.settings.auto_crop {
-                return Err("a legacy recipe without a crop choice should keep its canvas".into());
+            let project = crate::project::Project::decode(&bytes)?;
+            if project.recipe.settings.auto_crop {
+                return Err("a legacy project without a crop choice should keep its canvas".into());
             }
-            let saved: serde_json::Value =
-                serde_json::from_slice(&recipe.bytes()?).map_err(|error| error.to_string())?;
+            let exported = project.encode()?;
+            let reopened = crate::project::Project::decode(&exported)?;
+            let saved =
+                serde_json::to_value(&reopened.recipe).map_err(|error| error.to_string())?;
             let settings = saved
                 .get("settings")
-                .ok_or("Missing settings in the saved recipe.")?;
+                .ok_or("Missing settings in the saved project.")?;
             if settings
                 .get("alignment")
                 .and_then(serde_json::Value::as_str)
                 != Some(current)
-                || recipe.settings.alignment_reference != AlignmentReference::Previous
-                || recipe.settings.alignment_region != Some(region)
+                || reopened.recipe.settings.alignment_reference != AlignmentReference::Previous
+                || reopened.recipe.settings.alignment_region != Some(region)
+                || !reopened
+                    .recipe
+                    .included_paths()
+                    .eq(["near.tif", "far.tif"].map(std::path::Path::new))
                 || settings.get("max_scale_step").is_some()
                 || settings.get("max_precision").is_some()
             {

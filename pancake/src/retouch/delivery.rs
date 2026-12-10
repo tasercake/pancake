@@ -37,11 +37,8 @@ pub enum Artifact {
         /// Ordinal of the layer within the addressed revision.
         index: u16,
     },
-    /// The editable revision graph and the project's lossless assets.
-    Project {
-        /// Require all cataloged originals to have embedded donor assets.
-        portable: bool,
-    },
+    /// The editable revision graph and verified source links.
+    Project,
 }
 
 impl Artifact {
@@ -52,7 +49,7 @@ impl Artifact {
             Self::LayeredTiff => ExportFormat::Tiff.file_type(),
             Self::PatchBundle => ("tar", &["tar"], "application/x-tar"),
             Self::SelectionMask | Self::LayerMask { .. } => ExportFormat::Png.file_type(),
-            Self::Project { .. } => ("pancake", &["pancake"], "application/octet-stream"),
+            Self::Project => ("pancake", &["pancake"], "application/octet-stream"),
         }
     }
 
@@ -117,7 +114,7 @@ impl Artifact {
 
     /// Apply the shared browser export cap while preserving the workfile format limit.
     const fn encoded_limit(self) -> usize {
-        if matches!(self, Self::Project { .. }) {
+        if matches!(self, Self::Project) {
             MAX_PROJECT_BYTES
         } else {
             MAX_ENCODED_BYTES
@@ -128,7 +125,6 @@ impl Artifact {
 /// Encode a Retouch artifact into bounded bytes for delivery by the host.
 ///
 /// Progress reports encoding boundaries and returning false cancels the operation.
-/// Link all original captures before requesting a portable project.
 /// # Errors
 /// Returns invalid format options, unavailable data, a resource limit,
 /// cancellation, or an encoder failure.
@@ -146,7 +142,6 @@ pub fn encode(
 /// Stage an artifact beside its destination without modifying an existing file.
 ///
 /// The caller chooses no-clobber or explicit replacement at publication time.
-/// Link all original captures before requesting a portable project.
 /// # Errors
 /// Returns a mismatched name, invalid destination, protected alias, invalid
 /// artifact, missing original or mask, cancellation, or encoding error.
@@ -166,7 +161,7 @@ pub fn prepare(
 
 /// Write one complete immutable revision through the chosen Retouch codec.
 /// # Errors
-/// Returns cancellation, incomplete portable capture links, or a codec failure.
+/// Returns cancellation, invalid source links, or a codec failure.
 fn encode_into(
     output: &mut (impl Write + Seek),
     editor: &Editor,
@@ -193,21 +188,7 @@ fn encode_into(
             .ok_or("This revision has no matching layer mask.")?
             .mask
             .write_png(output)?,
-        Artifact::Project { portable } => {
-            if portable
-                && document.capture_catalog().is_some_and(|catalog| {
-                    catalog
-                        .originals
-                        .iter()
-                        .any(|capture| capture.embedded.is_none())
-                })
-            {
-                return Err(
-                    "Relink all original captures before saving a portable project.".into(),
-                );
-            }
-            document.write_project(output)?;
-        }
+        Artifact::Project => document.write_linked_project(output)?,
     }
     checkpoint(&mut progress, 1)
 }

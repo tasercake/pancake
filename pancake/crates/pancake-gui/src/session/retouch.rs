@@ -84,6 +84,15 @@ enum Work {
     },
     /// Import or publish an explicitly chosen file.
     File(Operation, PathBuf),
+    /// Open an editable project using the permitted originals and profile-local cache.
+    Open {
+        /// Saved project path.
+        path: PathBuf,
+        /// Newly selected folder for moved originals.
+        originals: Option<PathBuf>,
+        /// Directory retaining this profile's automatic results.
+        cache: PathBuf,
+    },
     /// Match and admit an entire batch of chosen originals.
     RelinkAll(Vec<PathBuf>),
     /// Encode and publish a document through the native delivery sheet.
@@ -280,21 +289,32 @@ impl Project {
     ///
     /// # Errors
     /// Returns unreadable or invalid workfile data.
-    fn open(path: &Path) -> Result<Self, String> {
-        let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
-        let document = Document::read_project(file)?;
+    fn open(path: &Path, originals: Option<&Path>, cache: &Path) -> Result<Self, String> {
+        let document = Document::open_path_with_sources(path, originals, Some(cache))?;
         let mut project = Self::new(document, None);
         project.workfile = Some(path.into());
         if let Some(folder) = path.parent() {
             project.folder = Some(folder.to_path_buf());
-            project.original_paths = project
-                .editor
-                .document()
-                .capture_catalog()
-                .into_iter()
-                .flat_map(|catalog| catalog.originals.iter())
-                .map(|capture| folder.join(&capture.name))
-                .collect();
+            let document = project.editor.document();
+            let mut sources: Vec<_> = document.stack_project().map_or_else(
+                || {
+                    document
+                        .capture_catalog()
+                        .into_iter()
+                        .flat_map(|catalog| &catalog.originals)
+                        .map(|capture| folder.join(&capture.name))
+                        .collect()
+                },
+                |project| {
+                    project
+                        .recipe
+                        .included_paths()
+                        .map(|path| folder.join(path))
+                        .collect()
+                },
+            );
+            sources.extend(document.source_paths().map(Path::to_path_buf));
+            project.original_paths = sources.into();
         }
         Ok(project)
     }
@@ -318,9 +338,14 @@ impl Project {
                 return Ok(id);
             }
             let path = self
-                .folder
-                .as_ref()
-                .map(|folder| folder.join(&original.name))
+                .original_paths
+                .get(index)
+                .cloned()
+                .or_else(|| {
+                    self.folder
+                        .as_ref()
+                        .map(|folder| folder.join(&original.name))
+                })
                 .filter(|path| path.is_file())
                 .ok_or("Relink this original before using it as a donor.")?;
             self.relink(index, &path)?;
@@ -383,35 +408,14 @@ impl Project {
             .or_else(|| self.fingerprints.get(&index).copied())
     }
 
-    /// Collect original links and optionally materialize every registered donor.
+    /// Collect original links without copying the source rasters into the workfile.
     ///
     /// # Errors
-    /// Returns failed registration, portable admission or invalid capture data.
-    fn save_captures(&mut self, portable: bool) -> Result<(), String> {
+    /// Returns failed registration or invalid capture data.
+    fn save_captures(&mut self) -> Result<(), String> {
         let Some(stack) = self.base.clone() else {
-            if portable
-                && self
-                    .editor
-                    .document()
-                    .capture_catalog()
-                    .is_some_and(|catalog| {
-                        catalog
-                            .originals
-                            .iter()
-                            .any(|capture| capture.embedded.is_none())
-                    })
-            {
-                return Err(
-                    "Relink all original captures before saving a portable project.".into(),
-                );
-            }
             return Ok(());
         };
-        if portable {
-            for index in 0..stack.sources().len() {
-                let _donor = self.frame(index)?;
-            }
-        }
         let canvas = stack.canvas();
         let originals = stack
             .sources()
@@ -458,6 +462,12 @@ impl Project {
             .cloned()
             .ok_or("Save the project before relinking its originals.")?;
         let (capture, image) = catalog.open_original(index, path)?;
+        let path = path.canonicalize().map_err(|error| error.to_string())?;
+        let fingerprint = capture
+            .fingerprint
+            .ok_or("The original has no recorded identity.")?;
+        let resize = catalog.resize_unregistered.then_some(catalog.canvas);
+        let existing = capture.embedded;
         if let Some(image) = image {
             let canvas = catalog.canvas_bounds()?;
             let (image, transform) =
@@ -474,6 +484,14 @@ impl Project {
             let id =
                 self.editor
                     .admit_source(&capture.name, Arc::new(image), transform, encoding)?;
+            self.editor.link_asset(
+                id,
+                pancake::retouch::ProjectSource {
+                    path: path.clone(),
+                    fingerprint,
+                    resize,
+                },
+            )?;
             catalog
                 .originals
                 .get_mut(index)
@@ -481,8 +499,22 @@ impl Project {
                 .embedded = Some(id);
             let _prior = self.linked.insert(index, id);
             self.editor.set_capture_catalog(catalog)?;
+        } else if let Some(id) = existing {
+            self.editor.link_asset(
+                id,
+                pancake::retouch::ProjectSource {
+                    path: path.clone(),
+                    fingerprint,
+                    resize,
+                },
+            )?;
         }
-        self.protect_original(path);
+        self.editor.relink_capture_path(index, &path)?;
+        if let Some(original) = Arc::make_mut(&mut self.original_paths).get_mut(index) {
+            *original = path;
+        } else {
+            self.protect_original(&path);
+        }
         Ok(())
     }
 
@@ -550,9 +582,12 @@ impl Project {
                 Ok(true)
             }
             Work::View => Ok(true),
-            Work::Start(..) | Work::Clear | Work::Forget | Work::Recover | Work::Deliver { .. } => {
-                Err("Invalid editor command order.".into())
-            }
+            Work::Start(..)
+            | Work::Clear
+            | Work::Forget
+            | Work::Recover
+            | Work::Open { .. }
+            | Work::Deliver { .. } => Err("Invalid editor command order.".into()),
         }
     }
 
@@ -569,17 +604,15 @@ impl Project {
         if self.editor.document().revision() != revision {
             return Err("The Retouch revision changed. Reopen the export sheet.".into());
         }
-        if let Artifact::Project { portable } = artifact {
-            self.save_captures(portable)?;
+        if artifact == Artifact::Project {
+            self.save_captures()?;
         }
         let path = delivery.stage(|path, progress| {
             encoding::prepare(&self.editor, artifact, path, &self.original_paths, progress)
         })?;
-        if let Artifact::Project { portable } = artifact {
+        if artifact == Artifact::Project {
             self.saved = self.editor.document().save_point();
-            if !portable {
-                self.workfile = Some(path.as_path().into());
-            }
+            self.workfile = Some(path.as_path().into());
         }
         Ok(path)
     }
@@ -650,7 +683,7 @@ impl Project {
     /// Returns an unavailable capture catalog or failure to link any new original.
     fn relink_all(&mut self, paths: &[PathBuf]) -> Result<(), String> {
         if self.editor.document().capture_catalog().is_none() {
-            self.save_captures(false)?;
+            self.save_captures()?;
         }
         let mut linked = 0_usize;
         for path in paths {
@@ -935,25 +968,40 @@ impl Jobs {
         document: Option<usize>,
         path: &Path,
     ) -> UiResult {
-        let document = if matches!(operation, Operation::Open) {
-            if self.needs_save(PROJECT) {
-                return Err("Save the open Retouch project before replacing it.".into());
-            }
-            window.set_property("retouch-busy", true.into())?;
-            text(window, "retouch-status", "Opening project…")?;
-            PROJECT
-        } else {
-            document.ok_or("Open a retouch document first.")?
-        };
+        let document = document.ok_or("Open a retouch document first.")?;
         self.send.send(Request {
             document,
             viewport: viewport(window)?,
-            detail: if matches!(operation, Operation::Open) {
-                None
-            } else {
-                view::detail(window)?
-            },
+            detail: view::detail(window)?,
             work: Work::File(operation, path.to_path_buf()),
+        })?;
+        Ok(())
+    }
+
+    /// Open or retry an editable tab only after an explicit file or originals selection.
+    /// # Errors
+    /// Returns an unsaved revision, invalid viewport, or worker dispatch error.
+    pub(super) fn open(
+        &self,
+        window: &ComponentInstance,
+        path: &Path,
+        originals: Option<&Path>,
+        cache: PathBuf,
+    ) -> UiResult {
+        if self.needs_save(PROJECT) {
+            return Err("Save the open Retouch project before replacing it.".into());
+        }
+        window.set_property("retouch-busy", true.into())?;
+        text(window, "retouch-status", "Opening project…")?;
+        self.send.send(Request {
+            document: PROJECT,
+            viewport: viewport(window)?,
+            detail: None,
+            work: Work::Open {
+                path: path.to_path_buf(),
+                originals: originals.map(Path::to_path_buf),
+                cache,
+            },
         })?;
         Ok(())
     }
@@ -1120,7 +1168,7 @@ fn run(
             request.work = Work::Samples(samples);
         }
         let document = request.document;
-        let opening = matches!(request.work, Work::File(Operation::Open, _) | Work::Recover);
+        let opening = matches!(request.work, Work::Open { .. } | Work::Recover);
         let outcome = apply(&mut projects, request, directory);
         if send(Reply {
             document,
@@ -1144,9 +1192,7 @@ fn apply(
     directory: &Path,
 ) -> Result<Patch, String> {
     let mut compare = match &request.work {
-        Work::Start(..) | Work::File(Operation::Open, _) | Work::Recover => {
-            ComparisonUpdate::Source
-        }
+        Work::Start(..) | Work::Open { .. } | Work::Recover => ComparisonUpdate::Source,
         Work::View => ComparisonUpdate::Viewport,
         _ => ComparisonUpdate::Keep,
     };
@@ -1165,8 +1211,15 @@ fn apply(
                 project.editor.select_rectangle(area)?;
             }
         }
-        Work::File(Operation::Open, path) => {
-            let _prior = projects.insert(request.document, Project::open(&path)?);
+        Work::Open {
+            path,
+            originals,
+            cache,
+        } => {
+            let _prior = projects.insert(
+                request.document,
+                Project::open(&path, originals.as_deref(), &cache)?,
+            );
         }
         Work::Recover => {
             let document = recovery::open(directory)?;
@@ -1179,23 +1232,12 @@ fn apply(
             revision,
             publication: delivery,
         } => {
-            let mut checkpoint = None;
-            let outcome = projects
-                .get_mut(&request.document)
-                .ok_or_else(|| "Open a Retouch document first.".to_owned())
-                .and_then(|project| {
-                    let path = project.deliver(artifact, revision, &delivery)?;
-                    if matches!(artifact, Artifact::Project { .. }) {
-                        checkpoint = Some(project.saved);
-                    }
-                    Ok(path)
-                });
-            publication = outcome
-                .as_ref()
-                .ok()
-                .and_then(|path| path.file_name())
-                .map(|name| format!("Saved {}", name.to_string_lossy()));
-            delivery.finish(outcome, checkpoint);
+            publication = publish_revision(
+                projects.get_mut(&request.document),
+                artifact,
+                revision,
+                delivery,
+            );
             render = false;
         }
         command => {
@@ -1234,13 +1276,39 @@ fn apply(
         original_paths: Arc::clone(&project.original_paths),
         saved: project.saved,
         recovery_error,
-        publication: publication.map(|name| {
-            format!(
-                "Published revision {} · {name}",
-                project.editor.document().revision()
-            )
-        }),
+        publication,
     })
+}
+
+/// Deliver the frozen revision and report the destination only after publication.
+fn publish_revision(
+    project: Option<&mut Project>,
+    artifact: Artifact,
+    revision: usize,
+    delivery: Publication,
+) -> Option<String> {
+    let mut checkpoint = None;
+    let outcome = project
+        .ok_or_else(|| "Open a Retouch document first.".to_owned())
+        .and_then(|project| {
+            let path = project.deliver(artifact, revision, &delivery)?;
+            if artifact == Artifact::Project {
+                checkpoint = Some(project.saved);
+            }
+            Ok(path)
+        });
+    let message = outcome
+        .as_ref()
+        .ok()
+        .and_then(|path| path.file_name())
+        .map(|name| {
+            format!(
+                "Published revision {revision} · Saved {}",
+                name.to_string_lossy()
+            )
+        });
+    delivery.finish(outcome, checkpoint);
+    message
 }
 
 /// Render both panes on the same sampling grid when the viewport changes.
@@ -1331,8 +1399,8 @@ pub(super) fn receive(session: &mut Session, window: &ComponentInstance, _: &[Va
                 if opening {
                     session.retouch.standalone = true;
                     session.delivery.forget_editor(key);
-                }
-                if opening {
+                    window.set_property("project-sources-needed", false.into())?;
+                    text(window, "error-message", "")?;
                     session.retouch.active = Some(key);
                     window.set_property("retouch-standalone", true.into())?;
                     window.set_property("retouch-detail", slint::Image::default().into())?;
@@ -1378,6 +1446,9 @@ pub(super) fn receive(session: &mut Session, window: &ComponentInstance, _: &[Va
                 if value::<bool>(window, "retouch-active")? {
                     text(window, "retouch-status", &error)?;
                 } else {
+                    if opening && super::projects::active_workfile(session).is_some() {
+                        window.set_property("project-sources-needed", true.into())?;
+                    }
                     text(window, "error-message", &error)?;
                 }
             }
@@ -1578,9 +1649,11 @@ pub(super) fn file(session: &mut Session, window: &ComponentInstance, args: &[Va
         return Ok(());
     }
     let (op, picker) = match name.as_str() {
+        "linked-originals" => {
+            return session.open_file_panel(window, Picker::Folder, FileRequest::RelinkProject);
+        }
         "open" => (Operation::Open, Picker::Files),
         "save" => return delivery::open_retouch(session, window, &[7_i32.into()]),
-        "portable" => return delivery::open_retouch(session, window, &[8_i32.into()]),
         "relink" => {
             let index = usize::try_from(value::<i32>(window, "retouch-capture")?)?;
             (Operation::Relink(index), Picker::Files)
@@ -1680,7 +1753,7 @@ mod tests {
         {
             return Err("Retouch admitted a capture whose bytes changed after stacking.".into());
         }
-        project.save_captures(false)?;
+        project.save_captures()?;
         let saved = project
             .editor
             .document()

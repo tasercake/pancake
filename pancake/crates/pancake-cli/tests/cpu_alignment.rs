@@ -5,6 +5,103 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+/// Frame checking uses the actual stack alignment mode and committed shift.
+/// # Errors
+/// Returns a rejected bracket or a mismatch between the planned and previewed framing.
+#[test]
+fn frame_check_respects_alignment_off_and_manual_shift() -> Result<(), Box<dyn Error>> {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/quickstart");
+    let report = Command::new(env!("CARGO_BIN_EXE_pancake-cli"))
+        .args([
+            "--cpu",
+            "--check-frames",
+            "--alignment-mode",
+            "off",
+            "--alignment-correction",
+            "2,12,0",
+            "--keep-order",
+            "--input",
+        ])
+        .arg(samples.join("focus-near.png"))
+        .arg(samples.join("focus-far.png"))
+        .output()?;
+    if !report.status.success() {
+        return Err(String::from_utf8_lossy(&report.stderr).into_owned().into());
+    }
+    let report: serde_json::Value = serde_json::from_slice(&report.stdout)?;
+    let crop = serde_json::to_value([12_i32, 0_i32, 180_i32, 128_i32])?;
+    if report
+        .pointer("/frames/0/status")
+        .and_then(serde_json::Value::as_str)
+        != Some("off")
+        || report
+            .pointer("/frames/1/status")
+            .and_then(serde_json::Value::as_str)
+            != Some("corrected")
+        || report.pointer("/crop") != Some(&crop)
+    {
+        return Err(format!("Unexpected framing with alignment off: {report}").into());
+    }
+    Ok(())
+}
+
+/// The streaming meter advances before blending and through overlapping slabs.
+/// # Errors
+/// Returns a worker failure, an unreported milestone, or progress moving backwards.
+#[test]
+fn stack_events_publish_monotone_work_across_overlapping_slabs() -> Result<(), Box<dyn Error>> {
+    let folder = tempfile::tempdir()?;
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/quickstart");
+    let near = samples.join("focus-near.png");
+    let far = samples.join("focus-far.png");
+    let third = folder.path().join("third.png");
+    let _copied = fs::copy(&near, &third)?;
+    let reported = Command::new(env!("CARGO_BIN_EXE_pancake-cli"))
+        .args([
+            "--cpu",
+            "--events=jsonl",
+            "--slab-size",
+            "2",
+            "--slab-overlap",
+            "1",
+            "--keep-order",
+            "--input",
+        ])
+        .args([&near, &far, &third])
+        .arg("--output")
+        .arg(folder.path().join("stack.tif"))
+        .output()?;
+    if !reported.status.success() {
+        return Err(String::from_utf8_lossy(&reported.stderr)
+            .into_owned()
+            .into());
+    }
+    let mut previous = 0;
+    let mut before_first_frame = false;
+    let mut after_last_frame = false;
+    for line in String::from_utf8(reported.stdout)?.lines() {
+        let record: serde_json::Value = serde_json::from_str(line)?;
+        if record.get("event").and_then(serde_json::Value::as_str) != Some("progress") {
+            continue;
+        }
+        let progress = record
+            .get("progress_bps")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or("Progress event is missing its work fraction.")?;
+        if progress < previous || progress > 10_000 {
+            return Err(format!("Invalid progress transition {previous} to {progress}.").into());
+        }
+        let completed = record.get("completed").and_then(serde_json::Value::as_u64);
+        before_first_frame |= progress > previous && completed == Some(0);
+        after_last_frame |= progress > previous && completed == Some(3) && progress < 10_000;
+        previous = progress;
+    }
+    if !before_first_frame || !after_last_frame || previous != 10_000 {
+        return Err("The meter missed preparation, finalization, or completion.".into());
+    }
+    Ok(())
+}
+
 /// Apply a signed shift to exactly the selected source in the published report.
 /// # Errors
 /// Returns an execution or geometry mismatch.

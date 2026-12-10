@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -279,9 +280,20 @@ fn exercise_modifier_clicks() -> Result<(), Box<dyn Error>> {
 /// Receive the same asynchronous publications as Winit without a desktop window.
 type Event = Box<dyn FnOnce() + Send>;
 
+/// Route Slint's process-wide proxy to the current serialized offscreen test.
+static PREVIEW_EVENTS: Mutex<PreviewEvents> = Mutex::new(PreviewEvents {
+    installed: false,
+    sender: None,
+});
+
+/// Each test owns a separate receiver and Slint context.
+struct PreviewEvents {
+    installed: bool,
+    sender: Option<Sender<Event>>,
+}
+
 /// Queue callbacks so the test can observe paint before any full decode is delivered.
-#[derive(Clone)]
-struct Proxy(Sender<Event>);
+struct Proxy;
 
 impl EventLoopProxy for Proxy {
     fn quit_event_loop(&self) -> Result<(), EventLoopError> {
@@ -289,14 +301,20 @@ impl EventLoopProxy for Proxy {
     }
 
     fn invoke_from_event_loop(&self, event: Event) -> Result<(), EventLoopError> {
-        self.0
+        let events = PREVIEW_EVENTS
+            .lock()
+            .map_err(|_| EventLoopError::EventLoopTerminated)?;
+        events
+            .sender
+            .as_ref()
+            .ok_or(EventLoopError::EventLoopTerminated)?
             .send(event)
             .map_err(|_| EventLoopError::EventLoopTerminated)
     }
 }
 
 /// A software platform with an owned event queue and a controllable event clock.
-struct PreviewPlatform(Offscreen, Proxy);
+struct PreviewPlatform(Offscreen, bool);
 
 impl Platform for PreviewPlatform {
     fn create_window_adapter(
@@ -310,8 +328,23 @@ impl Platform for PreviewPlatform {
     }
 
     fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
-        Some(Box::new(self.1.clone()))
+        self.1
+            .then(|| -> Box<dyn EventLoopProxy> { Box::new(Proxy) })
     }
+}
+
+/// Install the loop proxy once, then attach the current offscreen test's queue.
+/// # Errors
+/// Returns a platform or event routing setup error.
+fn preview_events(platform: Offscreen) -> Result<Receiver<Event>, Box<dyn Error>> {
+    let (sender, receiver) = mpsc::channel();
+    let install = !PREVIEW_EVENTS.lock()?.installed;
+    slint::platform::set_platform(Box::new(PreviewPlatform(platform, install)))?;
+    let mut events = PREVIEW_EVENTS.lock()?;
+    events.installed = true;
+    events.sender = Some(sender);
+    drop(events);
+    Ok(receiver)
 }
 
 /// Keep a pinned source through event-driven stack completion using the same queue.
@@ -490,11 +523,7 @@ fn filmstrip_shows_native_previews_with_stackroom_hover_timing() -> Result<(), B
 fn exercise_previews() -> Result<(), Box<dyn Error>> {
     let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let time = Rc::new(Cell::new(Duration::ZERO));
-    let (send, receive) = mpsc::channel();
-    slint::platform::set_platform(Box::new(PreviewPlatform(
-        Offscreen(Rc::downgrade(&adapter), Some(Rc::clone(&time))),
-        Proxy(send),
-    )))?;
+    let receive = preview_events(Offscreen(Rc::downgrade(&adapter), Some(Rc::clone(&time))))?;
     let profile = tempfile::tempdir()?;
     let workspace = open(&adapter, profile.path())?;
     until(&receive, || {
@@ -897,6 +926,10 @@ fn exercise_delivery(
     receive: &Receiver<Event>,
 ) -> Result<(), Box<dyn Error>> {
     let profile = tempfile::tempdir()?;
+    std::fs::write(
+        profile.path().join("export-preferences.json"),
+        serde_json::to_vec(&serde_json::json!({ "folder": profile.path() }))?,
+    )?;
     let workspace = open(adapter, profile.path())?;
     workspace.set_property("device-index", 1_i32.into())?;
     workspace.set_property("alignment-enabled", false.into())?;
@@ -1032,7 +1065,7 @@ fn exercise_retouch_export_routes(
     until(receive, || {
         Ok(workspace.get_property("retouch-ready")? == Value::Bool(true))
     })?;
-    check_portable_project(workspace, receive, folder)?;
+    check_project_options(workspace, receive, folder)?;
     drop(workspace.invoke("select-source", &[1_i32.into(), false.into(), false.into()])?);
     until(receive, || {
         Ok(workspace.get_property("retouch-busy")? == Value::Bool(false))
@@ -1144,23 +1177,23 @@ fn check_retouch_masks(folder: &Path, [width, height]: [usize; 2]) -> Result<(),
     Ok(())
 }
 
-/// Save a copy independently of the normal project used in a leave sequence.
+/// The retired portable output remains unavailable in a normal editor.
 /// # Errors
-/// Returns a callback, project encoding or publication failure.
-fn check_portable_project(
+/// Returns a callback or stale output option.
+fn check_project_options(
     workspace: &ComponentInstance,
     receive: &Receiver<Event>,
     folder: &Path,
 ) -> Result<(), Box<dyn Error>> {
     drop(workspace.invoke("delivery-open-retouch", &[8_i32.into()])?);
-    write_retouch_output(workspace, 8_i32, "portable")?;
     until(receive, || {
         Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
     })?;
-    if !folder.join("portable.pancake").is_file() {
-        return Err("A portable Retouch project should publish from the project sheet.".into());
+    if folder.join("portable.pancake").exists()
+        || workspace.get_property("delivery-visible")? != Value::Bool(false)
+    {
+        return Err("The removed portable option must not open a project sheet.".into());
     }
-    drop(workspace.invoke("delivery-dismiss", &[])?);
     Ok(())
 }
 
@@ -1288,11 +1321,7 @@ type RetouchExercise =
 /// Returns a failure from the native editor, export controller, or test harness.
 fn retouch_case(exercise: RetouchExercise) -> Result<(), Box<dyn Error>> {
     let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    let (send, receive) = mpsc::channel();
-    slint::platform::set_platform(Box::new(PreviewPlatform(
-        Offscreen(Rc::downgrade(&adapter), None),
-        Proxy(send),
-    )))?;
+    let receive = preview_events(Offscreen(Rc::downgrade(&adapter), None))?;
     let profile = tempfile::tempdir()?;
     let workspace = open(&adapter, profile.path())?;
     workspace.set_property("device-index", 1_i32.into())?;

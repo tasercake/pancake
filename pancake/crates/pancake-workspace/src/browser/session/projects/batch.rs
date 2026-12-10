@@ -7,6 +7,7 @@ use pancake::project::Phase;
 use serde_json::Value as Json;
 use slint_interpreter::ComponentInstance;
 
+use super::super::jobs::{BatchDeliveryItem, BatchDeliverySettled};
 use super::{Jobs, Session, Source, persist, record, register_variant, select, source_files, sync};
 use crate::presentation::{UiResult, text, value};
 
@@ -63,6 +64,7 @@ pub(super) fn command(
         }
         "batch-resume" => return resume(session, window),
         "batch-review" => return review(session, window, id),
+        "batch-export" => return open_delivery(session, window),
         "batch-relink" => {
             let _entry = session.projects.profile.batch.job(id)?;
             session.projects.relink_job = Some(id);
@@ -123,7 +125,7 @@ fn next(session: &mut Session, window: &ComponentInstance) -> UiResult {
             awaiting: Some(next_write(session)?),
             files: sources.iter().map(|source| source.id).collect(),
         });
-        text(window, "batch-progress", "Preparing stack…")?;
+        crate::projects::begin_progress(window)?;
         if let Err(error) = persist(session, window) {
             pause_for_error(session, window, &error.to_string())?;
         }
@@ -169,9 +171,14 @@ pub(in crate::browser::session) fn acknowledge(
             .settings;
         settings.device = DevicePreference::Gpu;
         settings.gpu_id = None;
-        if let Err(error) =
-            Jobs::dispatch_stack(&session.host, ticket.worker, &ticket.files, settings, true)
-        {
+        if let Err(error) = Jobs::dispatch_stack(
+            &session.host,
+            ticket.worker,
+            &ticket.files,
+            settings,
+            true,
+            None,
+        ) {
             pause_for_error(session, window, &error.to_string())?;
         }
     }
@@ -244,11 +251,7 @@ pub(in crate::browser::session) fn receive(
     match event.get("type").and_then(Json::as_str).unwrap_or_default() {
         "job-state" => {
             if let Some(snapshot) = event.get("snapshot") {
-                crate::projects::show_progress(
-                    window,
-                    &session.projects.profile.batch.job(id)?.recipe,
-                    snapshot,
-                )?;
+                crate::projects::show_progress(window, snapshot)?;
             }
         }
         "result" => {
@@ -335,6 +338,69 @@ fn review(session: &mut Session, window: &ComponentInstance, id: u32) -> UiResul
         .find_map(|(index, id)| (id == worker).then_some(index))
         .ok_or("The selected batch render is unavailable.")?;
     session.select_result(window, result)
+}
+
+/// Freeze the queue's result identities without changing the active project.
+/// # Errors
+/// Returns a missing retained result or invalid workspace binding.
+fn open_delivery(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    let photos = crate::delivery::batch_photos(&session.projects.profile.batch);
+    let mut jobs = Vec::with_capacity(photos.len());
+    for photo in photos {
+        let key = (photo.project, photo.variant);
+        if !session.projects.images.contains_key(&key) {
+            let _registered = register_variant(session, photo.project, photo.variant)?;
+        }
+        let result = session
+            .projects
+            .images
+            .get(&key)
+            .copied()
+            .ok_or_else(|| format!("{} is unavailable on this device.", photo.label))?;
+        jobs.push(BatchDeliveryItem { photo, result });
+    }
+    session.jobs.open_batch_delivery(window, jobs)
+}
+
+/// Persist a confirmed file on its exact queue job.
+/// # Errors
+/// Returns a removed result or an unavailable catalog.
+pub(in crate::browser::session) fn record_output(
+    session: &mut Session,
+    window: &ComponentInstance,
+    settled: &BatchDeliverySettled,
+) -> UiResult {
+    if let Some((receipt, name)) = &settled.confirmed {
+        let photo = &settled.item.photo;
+        session
+            .projects
+            .profile
+            .batch
+            .record_output(photo.job, photo.variant, name.into())?;
+        let _previous = session.projects.batch_receipts.insert(*receipt, photo.job);
+        persist(session, window)?;
+    }
+    Ok(())
+}
+
+/// Clear queue receipts only for handles the host confirms were replaced.
+/// # Errors
+/// Returns an unavailable catalog or workspace binding failure.
+pub(in crate::browser::session) fn invalidate_outputs(
+    session: &mut Session,
+    window: &ComponentInstance,
+    replaced: &[u32],
+) -> UiResult {
+    let mut changed = false;
+    for receipt in replaced {
+        if let Some(job) = session.projects.batch_receipts.remove(receipt) {
+            changed |= session.projects.profile.batch.invalidate_job_output(job);
+        }
+    }
+    if changed {
+        persist(session, window)?;
+    }
+    Ok(())
 }
 
 /// Link replacement Files to one frozen job even if its tab is closed.

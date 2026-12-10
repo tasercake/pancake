@@ -10,7 +10,7 @@ mod tests;
 
 pub use appearance::{Accent, contrast};
 pub use selection::{
-    SourceSelection, THUMBNAIL_GROUP, follow_start, neighboring_sources, source_step,
+    SourceSelection, THUMBNAIL_GROUP, follow_start, move_sources, neighboring_sources, source_step,
     thumbnail_band,
 };
 pub use viewer::{covers_viewport, fit_scale, live_preview_ready};

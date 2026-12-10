@@ -45,8 +45,7 @@ impl Selection {
     pub fn reset(&mut self, window: &ComponentInstance, len: usize) -> Result<(), Box<dyn Error>> {
         self.state.reset(len);
         self.model.set_vec(vec![false; len]);
-        window.set_property("selection-count", 0_i32.into())?;
-        Ok(())
+        self.publish(window, &BTreeSet::new())
     }
 
     /// Source ordinals targeted by the sidebar's Remove action.
@@ -79,6 +78,19 @@ impl Selection {
         self.publish(window, &previous)
     }
 
+    /// Reapply the selected originals after the catalog surfaces their new order.
+    /// # Errors
+    /// Returns a stale ordinal or workspace binding error.
+    pub fn replace(
+        &mut self,
+        window: &ComponentInstance,
+        indices: BTreeSet<usize>,
+    ) -> Result<(), Box<dyn Error>> {
+        let previous = self.state.indices().clone();
+        self.state.replace(indices)?;
+        self.publish(window, &previous)
+    }
+
     /// Notify only tiles whose membership changed.
     /// # Errors
     /// Returns a selection count or workspace binding error.
@@ -91,6 +103,14 @@ impl Selection {
             self.model.set_row_data(index, self.state.contains(index));
         }
         window.set_property("selection-count", i32::try_from(self.state.count())?.into())?;
+        window.set_property(
+            "selection-can-move-earlier",
+            self.state.can_move_earlier().into(),
+        )?;
+        window.set_property(
+            "selection-can-move-later",
+            self.state.can_move_later().into(),
+        )?;
         Ok(())
     }
 }

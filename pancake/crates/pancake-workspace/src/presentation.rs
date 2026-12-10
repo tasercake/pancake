@@ -4,8 +4,7 @@ use std::error::Error;
 use std::ops::Range;
 use std::time::Duration;
 
-use pancake::config::recipe::StackRecipe;
-use pancake::config::{AlignmentMode, BitDepth, JobSettings, Method};
+use pancake::config::{AlignmentCorrection, AlignmentMode, BitDepth, JobSettings, Method};
 use pancake::job::{SourcePixel, StackReview};
 use pancake::registration::Transform;
 use pancake_ui::{Accent, LiveMode, follow_start, thumbnail_band};
@@ -42,7 +41,7 @@ pub fn text(window: &ComponentInstance, name: &str, message: &str) -> UiResult {
     Ok(())
 }
 
-/// Apply the shared controls over the current project's or imported recipe's settings.
+/// Apply the shared controls over the current project's settings.
 /// # Errors
 /// Returns an invalid choice or stack field.
 pub fn settings(window: &ComponentInstance, base: JobSettings) -> UiResult<JobSettings> {
@@ -58,36 +57,29 @@ pub fn settings(window: &ComponentInstance, base: JobSettings) -> UiResult<JobSe
     } else {
         AlignmentMode::Off
     };
-    let recipe = value::<SharedString>(window, "stack-recipe")?;
-    let defaults = if recipe.is_empty() {
-        base
-    } else {
-        StackRecipe::read(recipe.as_bytes())?.settings
-    };
     let mut settings = JobSettings {
         method,
         alignment,
-        alignment_correction: {
-            let input: SharedString = value(window, "alignment-correction")?;
-            (!input.trim().is_empty())
-                .then(|| input.parse())
-                .transpose()?
-        },
-        kernel_size: contract.number(
-            "kernel_size",
-            &value::<SharedString>(window, "kernel-size")?,
-        )?,
-        pyramid_levels: contract.number(
-            "pyramid_levels",
-            &value::<SharedString>(window, "pyramid-levels")?,
-        )?,
+        alignment_correction: current_correction(window)?,
         auto_crop: value(window, "crop-checked")?,
         slab_size: 0,
         slab_overlap: 0,
-        device: base.device,
-        gpu_id: base.gpu_id,
-        ..defaults
+        ..base
     };
+    match method {
+        Method::Parfait => {
+            settings.kernel_size = contract.number(
+                "kernel_size",
+                &value::<SharedString>(window, "kernel-size")?,
+            )?;
+        }
+        Method::ExposureFusion => {
+            settings.pyramid_levels = contract.number(
+                "pyramid_levels",
+                &value::<SharedString>(window, "pyramid-levels")?,
+            )?;
+        }
+    }
     if method == Method::Parfait && value::<bool>(window, "slab-enabled")? {
         settings.slab_size =
             contract.number("slab_size", &value::<SharedString>(window, "slab-size")?)?;
@@ -95,12 +87,39 @@ pub fn settings(window: &ComponentInstance, base: JobSettings) -> UiResult<JobSe
             "slab_overlap",
             &value::<SharedString>(window, "slab-overlap")?,
         )?;
-        if settings.slab_overlap >= settings.slab_size {
-            return Err("Slab overlap must be smaller than the number of frames per slab.".into());
-        }
+        validate_slab_overlap(settings.slab_size, settings.slab_overlap)?;
     }
     settings.validate()?;
     Ok(settings)
+}
+
+/// Read the explicitly configured shift whether automatic alignment is on or off.
+/// # Errors
+/// Returns an invalid input binding or malformed shift.
+pub(crate) fn current_correction(
+    window: &ComponentInstance,
+) -> UiResult<Option<AlignmentCorrection>> {
+    let input = value::<SharedString>(window, "alignment-correction")?;
+    Ok(parse_correction(&input)?)
+}
+
+/// Parse an optional shift using the same representation as the processing engine.
+/// # Errors
+/// Returns a malformed shift.
+pub(crate) fn parse_correction(input: &str) -> Result<Option<AlignmentCorrection>, String> {
+    (!input.trim().is_empty())
+        .then(|| input.parse())
+        .transpose()
+}
+
+/// Check overlap only after both enabled slab fields are parsed.
+/// # Errors
+/// Returns an overlap that would leave no new frame in an adjacent slab.
+pub(crate) const fn validate_slab_overlap(size: u32, overlap: u32) -> Result<(), &'static str> {
+    if overlap >= size {
+        return Err("Overlap must be smaller than the number of frames per slab.");
+    }
+    Ok(())
 }
 
 /// Translate a visible original to the active processing order, with a non-anchor default.
@@ -131,92 +150,6 @@ pub(crate) fn apply_alignment(window: &ComponentInstance, settings: JobSettings)
         (!aligned && settings.auto_crop).into(),
     )?;
     Ok(())
-}
-
-/// Open the same recipe against the originals already loaded by the workspace.
-/// # Errors
-/// Returns a malformed recipe or invalid view binding.
-pub fn apply_stack_recipe(window: &ComponentInstance, recipe: &StackRecipe) -> UiResult {
-    let contract = contract::load()?;
-    let settings = recipe.settings;
-    let method = contract
-        .methods
-        .iter()
-        .position(|choice| choice.id.parse() == Ok(settings.method))
-        .ok_or("The recipe's stacking method is unavailable.")?;
-    let encoded = String::from_utf8(recipe.bytes()?)?;
-    window.set_property("method-index", i32::try_from(method)?.into())?;
-    apply_alignment(window, settings)?;
-    text(
-        window,
-        "alignment-correction",
-        &settings
-            .alignment_correction
-            .map_or_else(String::new, |shift| shift.to_string()),
-    )?;
-    window.set_property("slab-enabled", (settings.slab_size > 0).into())?;
-    let slab = if settings.slab_size == 0 {
-        pancake::config::options::SLAB_SIZE
-            .enabled_default
-            .ok_or("Missing enabled slab default.")?
-    } else {
-        settings.slab_size
-    };
-    for (field, value) in [
-        ("kernel-size", settings.kernel_size),
-        ("pyramid-levels", settings.pyramid_levels),
-        ("slab-size", slab),
-        ("slab-overlap", settings.slab_overlap),
-    ] {
-        text(window, field, &value.to_string())?;
-    }
-    text(window, "stack-recipe", &encoded)?;
-    text(window, "stack-recipe-status", "Stack recipe loaded.")
-}
-
-/// Capture visible stack settings and carry forward delivery choices from a loaded recipe.
-///
-/// # Errors
-/// Returns invalid settings, paths, or an invalid saved recipe.
-pub fn capture_stack_recipe(
-    window: &ComponentInstance,
-    paths: Vec<String>,
-    settings: JobSettings,
-) -> UiResult<StackRecipe> {
-    let recipe = value::<SharedString>(window, "stack-recipe")?;
-    let (outputs, project) = if recipe.is_empty() {
-        (Vec::new(), None)
-    } else {
-        let previous = StackRecipe::read(recipe.as_bytes())?;
-        (previous.outputs, previous.project)
-    };
-    let mut recipe = StackRecipe::new(paths, settings, outputs)?;
-    recipe.project = project;
-    Ok(recipe)
-}
-
-/// Put the recipe's originals first and retain unlisted originals as excluded.
-#[must_use]
-pub fn ordered_membership(count: usize, order: Vec<usize>) -> Vec<(usize, bool)> {
-    let included: std::collections::BTreeSet<_> = order.iter().copied().collect();
-    order
-        .into_iter()
-        .map(|index| (index, true))
-        .chain(
-            (0..count)
-                .filter(|index| !included.contains(index))
-                .map(|index| (index, false)),
-        )
-        .collect()
-}
-
-/// Drop a loaded recipe when the original set changes.
-///
-/// # Errors
-/// Returns an invalid Slint binding.
-pub fn clear_stack_recipe(window: &ComponentInstance) -> UiResult {
-    text(window, "stack-recipe", "")?;
-    text(window, "stack-recipe-status", "")
 }
 
 /// Describe the optional review mode independently of the real stack setting.
@@ -253,32 +186,43 @@ pub fn names(window: &ComponentInstance, name: &str, rows: Vec<SharedString>) ->
     Ok(())
 }
 
-/// Apply a reversible change to the explicit capture sequence.
-/// # Errors
-/// Returns an unknown action or stale source ordinal.
-pub fn move_source<T>(sources: &mut [T], action: &str, index: usize) -> Result<usize, String> {
-    let last = sources
-        .len()
-        .checked_sub(1)
-        .ok_or("There are no source frames.")?;
-    if index > last {
-        return Err("The source selection changed.".into());
-    }
-    match action {
-        "earlier" | "later" => {
-            let next = if action == "earlier" {
-                index.saturating_sub(1)
-            } else {
-                index.saturating_add(1).min(last)
-            };
-            sources.swap(index, next);
-            Ok(next)
+/// What the folder picker left out of an automatic source selection.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct FolderSkips {
+    /// Nested directories reserved for the explicit batch import.
+    pub subfolders: usize,
+    /// Previously generated images recognized by the active profile.
+    pub exports: usize,
+}
+
+impl FolderSkips {
+    /// Tell the user why their bracket differs from the folder contents.
+    #[must_use]
+    pub fn message(&self, empty: bool) -> String {
+        let mut notes = Vec::new();
+        if empty {
+            notes.push("No supported source images in this folder.".to_owned());
         }
-        "reverse" => {
-            sources.reverse();
-            Ok(last.saturating_sub(index))
+        match self.exports {
+            0 => {}
+            1 => {
+                notes.push("Skipped one previous export. Use Open files to include it.".to_owned());
+            }
+            count => notes.push(format!(
+                "Skipped {count} previous exports. Use Open files to include them."
+            )),
         }
-        _ => Err("Invalid source order command.".into()),
+        match self.subfolders {
+            0 => {}
+            1 => notes.push(
+                "1 subfolder skipped. Use Import bracket folders to open separate brackets."
+                    .to_owned(),
+            ),
+            count => notes.push(format!(
+                "{count} subfolders skipped. Use Import bracket folders to open separate brackets."
+            )),
+        }
+        notes.join(" ")
     }
 }
 
@@ -687,8 +631,7 @@ pub fn job_status(
         label: String,
         blend_count: String,
         completed: u32,
-        frame_warnings: i32,
-        frame_finding: Option<String>,
+        progress_bps: Option<u16>,
         total: u32,
         frame: Option<i32>,
         can_pause: bool,
@@ -701,8 +644,7 @@ pub fn job_status(
                 label: "Idle".into(),
                 blend_count: String::new(),
                 completed: 0,
-                frame_warnings: 0,
-                frame_finding: None,
+                progress_bps: None,
                 total: 0,
                 frame: None,
                 can_pause: false,
@@ -712,22 +654,15 @@ pub fn job_status(
         }
     }
     let status = Status::deserialize(details)?;
-    let operation = match details.get("stage").and_then(serde_json::Value::as_str) {
-        Some("Decode") => "Reading",
-        Some("Register") => "Aligning",
-        Some("Fuse") => "Blending",
-        _ => "",
-    };
-    text(window, "stack-operation", operation)?;
     if value::<bool>(window, "review-running")? {
         let label = match details.get("state").and_then(serde_json::Value::as_str) {
             Some("Pausing") => "Pausing preview…",
-            Some("Paused") => "Alignment preview paused",
+            Some("Paused") => "Framing preview paused",
             Some("Cancelling" | "Idle") => "Cancelling preview…",
             _ if details.get("stop_requested") == Some(&serde_json::Value::Bool(true)) => {
                 "Cancelling preview…"
             }
-            _ => "Checking alignment…",
+            _ => "Checking frame boundaries…",
         };
         text(window, "stack-status", label)?;
         text(
@@ -742,14 +677,23 @@ pub fn job_status(
     let seconds = u32::try_from(elapsed.as_secs()).unwrap_or(u32::MAX);
     text(window, "elapsed-time", &pancake_ui::elapsed_label(seconds))?;
     text(window, "stack-details", &details.to_string())?;
-    window.set_property("frames-blended", status.completed.into())?;
-    window.set_property("frame-warnings", status.frame_warnings.into())?;
-    text(
-        window,
-        "frame-finding",
-        status.frame_finding.as_deref().unwrap_or_default(),
-    )?;
-    window.set_property("frames-total", status.total.into())?;
+    let incoming = status.progress_bps.map_or_else(
+        || {
+            status
+                .completed
+                .saturating_mul(10_000)
+                .checked_div(status.total)
+                .unwrap_or_default()
+        },
+        u32::from,
+    );
+    let incoming = i32::try_from(incoming.min(10_000))?;
+    let previous = if value::<bool>(window, "running")? {
+        value::<i32>(window, "stack-progress-value")?
+    } else {
+        0_i32
+    };
+    window.set_property("stack-progress-value", previous.max(incoming).into())?;
     window.set_property("working-frame", status.frame.unwrap_or(-1_i32).into())?;
     window.set_property("can-pause", status.can_pause.into())?;
     window.set_property("can-resume", status.can_resume.into())?;

@@ -34,7 +34,7 @@ pub(in crate::session) fn open(
         return Ok(());
     }
     let kind = i32::try_from(ordinal(args.first())?)?;
-    if !matches!(kind, 0_i32 | 4_i32..=9_i32) {
+    if !matches!(kind, 0_i32 | 4_i32..=7_i32 | 9_i32) {
         return Err("Choose an available Retouch output.".into());
     }
     let document = session
@@ -58,6 +58,17 @@ pub(in crate::session) fn before_leave(
     let document = super::super::retouch::focus_unsaved(session, window)?;
     super::set_prompt(window, "")?;
     begin(session, window, document, 7_i32, Some(export_stacks))
+}
+
+/// Preserve a dirty editor when Save project was invoked from the Stack workspace.
+/// # Errors
+/// Returns an unavailable editor or workspace binding failure.
+pub(in crate::session) fn save_dirty(
+    session: &mut Session,
+    window: &ComponentInstance,
+) -> UiResult {
+    let document = super::super::retouch::focus_unsaved(session, window)?;
+    begin(session, window, document, 7_i32, None)
 }
 
 /// Populate the same delivery sheet from a frozen editor identity.
@@ -117,14 +128,22 @@ fn begin(
     };
     let [width, height] = revision.size;
     let title = format!("{label} · Revision {}", draft.revision);
-    let summary = format!("{width} × {height} · Edited revision");
+    let project = kind == 7_i32;
+    let (heading, summary) = if project {
+        ("Save project", format!("{title} · {width} × {height}"))
+    } else {
+        (
+            title.as_str(),
+            format!("{width} × {height} · Edited revision"),
+        )
+    };
     session.delivery.folder = session
         .delivery
         .defaults
         .folder
         .clone()
         .filter(|path| path.is_dir())
-        .or_else(|| source_folder.map(Path::to_path_buf));
+        .or_else(|| source_folder.filter(|_| project).map(Path::to_path_buf));
     session.delivery.queue = None;
     session.delivery.editor = Some(draft);
     session.delivery.conflict = None;
@@ -132,13 +151,9 @@ fn begin(
     text(
         window,
         "delivery-scope",
-        if matches!(kind, 7_i32 | 8_i32) {
-            "project"
-        } else {
-            "retouch"
-        },
+        if project { "project" } else { "retouch" },
     )?;
-    text(window, "delivery-title", &title)?;
+    text(window, "delivery-title", heading)?;
     text(window, "delivery-summary", &summary)?;
     text(window, "delivery-name", &stem)?;
     text(window, "delivery-queue-label", "")?;
@@ -176,7 +191,7 @@ pub(super) fn resolve(
         artifact,
         file_name,
     } = delivery::request_retouch(window, args)?;
-    if draft.continue_transition && !matches!(artifact, Artifact::Project { .. }) {
+    if draft.continue_transition && artifact != Artifact::Project {
         return Err("Save the editable Retouch project before continuing.".into());
     }
     Ok((
@@ -208,11 +223,8 @@ pub(super) fn complete(
         .editor_receipts
         .entry(document)
         .or_default();
-    receipts.retain(|(previous, _)| match (*previous, artifact) {
-        (Artifact::Project { portable: previous }, Artifact::Project { portable: current }) => {
-            previous != current
-        }
-        _ => std::mem::discriminant(previous) != std::mem::discriminant(&artifact),
+    receipts.retain(|(previous, _)| {
+        std::mem::discriminant(previous) != std::mem::discriminant(&artifact)
     });
     if let Some(checkpoint) = project_checkpoint {
         session

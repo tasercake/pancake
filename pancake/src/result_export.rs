@@ -14,6 +14,7 @@ use crate::config::BitDepth;
 use crate::image_io::PreparedExport;
 use crate::image_io::{ExportFormat, RgbImage, quantize16};
 use crate::job::StackResult;
+use crate::preview::{Quality, Raster};
 use crate::registration::Bounds;
 use crate::result_view::{DepthMap, DepthRefinement, Wiggle, scene_color};
 
@@ -146,6 +147,94 @@ impl Artifact {
 #[cfg(not(target_family = "wasm"))]
 pub fn validate_destination(path: &Path, sources: &[PathBuf]) -> Result<PathBuf, String> {
     PreparedExport::resolve_destination(path, sources)
+}
+
+/// Sample the selected delivery artifact independently of the workspace viewer.
+/// Wiggle displays the first frame from its export orbit.
+/// # Errors
+/// Returns unavailable diagnostic data, invalid image geometry, or an allocation failure.
+pub fn preview(result: &StackResult, artifact: Artifact) -> Result<Raster, String> {
+    artifact.validate()?;
+    let image = result.image();
+    let crop = result.crop();
+    let size = [crop.width(), crop.height()];
+    match artifact {
+        Artifact::Image { .. } => Raster::sample(image, Quality::Viewport([768, 576])),
+        Artifact::Depth => {
+            let depth = result.depth().ok_or("This result has no depth map.")?;
+            let colors = image.samples().as_chunks::<3>().0;
+            let refinement = DepthRefinement::new(depth, crop, |index| {
+                colors.get(index).copied().map(scene_color)
+            })?;
+            sample_raster(size, |x, y| {
+                let color = colors.get(y.checked_mul(size[0])?.checked_add(x)?)?;
+                let sample = refinement.point(x, y, scene_color(*color))?;
+                let gray = quantize16(1.0 - sample).to_be_bytes()[0];
+                Some([gray, gray, gray, 255])
+            })
+        }
+        Artifact::SourceAttribution => {
+            let records = result
+                .source_records()
+                .ok_or("This result has no retained source attribution.")?;
+            let stride = result.canvas().width();
+            let sources = result.source_transforms().count();
+            sample_raster(size, |x, y| {
+                let index = crop.y().checked_add(y)?.checked_mul(stride)?;
+                let record = records.get(index.checked_add(crop.x())?.checked_add(x)?)?;
+                let channels = source_attribution::record_channels(*record, sources);
+                Some([
+                    channels[0].to_be_bytes()[0],
+                    channels[1].to_be_bytes()[0],
+                    channels[2].to_be_bytes()[0],
+                    255,
+                ])
+            })
+        }
+        Artifact::Wiggle {
+            magnitude, pivot, ..
+        } => {
+            check_wiggle_area(size)?;
+            let depth = result
+                .depth()
+                .ok_or("This result has no depth for Wiggle.")?;
+            let scene = depth.scene(image, crop)?;
+            let pixels = scene.wiggle(Wiggle::new(0.0, magnitude, pivot)?)?;
+            sample_raster(size, |x, y| {
+                pixels.get(y.checked_mul(size[0])?.checked_add(x)?).copied()
+            })
+        }
+    }
+}
+
+/// Take representative samples from the exact encoded crop on a bounded grid.
+/// # Errors
+/// Returns an allocation failure or a missing sample in the immutable result.
+fn sample_raster(
+    extent: [usize; 2],
+    mut sample: impl FnMut(usize, usize) -> Option<[u8; 4]>,
+) -> Result<Raster, String> {
+    let step = extent[0].div_ceil(768).max(extent[1].div_ceil(576)).max(1);
+    let size = extent.map(|axis| axis.div_ceil(step));
+    let mut pixels = Vec::new();
+    pixels
+        .try_reserve_exact(size[0].saturating_mul(size[1]))
+        .map_err(codec_error)?;
+    let center = |coordinate: usize, axis: usize| {
+        coordinate
+            .saturating_mul(step)
+            .saturating_add(step / 2)
+            .min(axis.saturating_sub(1))
+    };
+    for y in 0..size[1] {
+        for x in 0..size[0] {
+            pixels.push(
+                sample(center(x, extent[0]), center(y, extent[1]))
+                    .ok_or("Missing export preview sample.")?,
+            );
+        }
+    }
+    Ok(Raster { size, pixels })
 }
 
 /// Encode an artifact into a bounded byte buffer.

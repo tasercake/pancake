@@ -13,10 +13,14 @@ Get the command-line executable for your platform. [Pancake Stacker downloads](i
 Use `--input` to list two or more files and `--output` to name the result. Quote paths that contain spaces. For example, this command uses the CPU and writes a 16-bit TIFF.
 
 ```sh
-pancake-cli --cpu --input "near.tif" "far.tif" --output "stacked.tif" --bit-depth 16
+pancake-cli --cpu --input "near.tif" "far.tif" --output "stacked.tif"
 ```
 
-For an entire series, you can pass a quoted glob such as `"frames/*.tif"`. The output extension selects the format.
+For an entire series, pass a quoted glob such as `"frames/*.tif"`. Save the
+output outside that pattern so it stays out of the next run. The output
+extension selects the format.
+TIFF and PNG default to 16 bits per channel. Use `--bit-depth 8` for an 8-bit
+TIFF or PNG. JPEG uses 8-bit precision and OpenEXR uses 32-bit float.
 
 To work with a stack from the [browser's sample gallery](browser.md), save
 its JPEGs locally and pass them to `--input` in capture order.
@@ -27,31 +31,33 @@ full-resolution interchange. For larger brackets, `--check-frames` reports
 the first frame's decoded byte count and estimated working memory. The estimate
 depends on the method, alignment, and slabs.
 
-The browser's **Save desktop project…** produces a project with CPU selected.
+When the browser offers a desktop handoff, **Save project…** selects CPU processing.
 Keep it with the photos in the original relative folder structure and run
 `pancake-cli project run browser-desktop.pancake --output stacked.tif`.
 
-## Preview and replay a stack
+## Check inputs and render a project
 
-Keep a recipe beside the source files. Use `--dry-run` to check the inputs,
-settings, and destinations before computing. Add `--save-recipe` to record
-that plan, including the exact source order and any requested outputs. You can
-move the folder and replay the recipe with the same relative paths.
+Run `--dry-run` to decode each input and validate settings and destinations
+without stacking or writing an export. An unreadable capture fails the check
+and is named in the error. Use `project create` to save an
+editable bracket before rendering. Use `project run` to render it later.
 
 ```sh
-pancake-cli --input "frames/*.tif" --output stacked.tif --bit-depth 16 --dry-run --save-recipe stack.json
-pancake-cli --recipe stack.json --events=jsonl
+pancake-cli --input "frames/*.tif" --output stacked.tif --dry-run
+pancake-cli project create --input "frames/*.tif" --output bracket.pancake
+pancake-cli project run bracket.pancake --output stacked.tif
 ```
 
 Use `--keep-order` with literal input filenames to supply the same order you
-set in the workspace. Use an explicit `--output` to choose a new fused
-destination when replaying. Existing outputs need the corresponding
-replacement flag. Use `--project-output stack.pancake` to keep an editable
-copy of the same result.
+set in the workspace. Existing outputs need the corresponding replacement
+flag. Use `--project-output stack.pancake` to save an editable project for a
+finished result.
 
 `--json` writes one versioned result to standard output. `--events=jsonl`
-streams one JSON object per line. The `progress` counters count source
-frames. For each additional export, `artifact_progress` records report
+streams one JSON object per line. Stack `progress` records include source
+frame counts and `progress_bps`, from 0 to 10,000. The work fraction advances
+during preparation, processing, and finalization. For each additional export,
+`artifact_progress` records report
 encoder work with `state: "encoding"`, then publication with
 `state: "saved"` and the committed path. The last `finished` event records
 the outcome of the entire request, including every artifact.
@@ -116,8 +122,8 @@ The CLI writes each completed diagnostic path to standard error so progress outp
   With `project run --variant NAME`, the same option uses the saved geometry
   and verifies the originals before rendering the adjusted image to `--output`.
 - Run `--check-frames` for a standalone JSON report of the bracket's source and
-  alignment findings and shared crop. Pass the source files and omit the
-  output path. With alignment off, the report still previews automatic alignment.
+  alignment findings and usable shared crop. Pass the source files and omit the
+  output path. The report honors the selected alignment mode and manual shift.
 - Use `--keep-order` to keep the exact order of literal input paths.
   Set `--alignment-ref 3` to choose the third included frame, or
   `--alignment-region 20,20,80,80` to align using that part of the first-frame
@@ -130,7 +136,7 @@ canvas. A pixel with one contributor uses that frame's color. Areas with no
 coverage appear black. Frame-review JSON includes `covered_pixels` for a
 source with partial coverage on the full canvas.
 
-Ordinary stacks, saved recipes, and queued jobs check included files during
+Ordinary stacks, reopened projects, and queued jobs check included files during
 processing and report findings to standard error. A failed source names the
 file and its recovery. The queue records the failed bracket and proceeds to
 the next entry. If a fit fails, stacking continues with the affected frame at
@@ -142,20 +148,20 @@ shared by the frames. If there is no usable common area, the CLI reports
 that warning and exports the full canvas. Use `--registration-report` to
 see the recorded fit and crop.
 
-## Work with stack projects and queues
+## Work with projects and queues
 
 Use `project create` to save an ordered bracket before rendering. Open these
 files in [graphical project tabs](desktop.md#work-with-the-keyboard) or use
-`project run` to re-run a saved recipe.
-`project inspect` reads stack recipes and editable workfiles and prints the
+`project run` to stack a saved bracket.
+`project inspect` reads Pancake projects and prints the
 settings, exclusions, geometry, and named variants as JSON. Look under
 `geometry.review.frames` in a saved variant for per-frame alignment findings
 and applied transforms. Use `project run --variant "Parfait 1"` to verify
 the saved originals, reuse the recorded registration, and check the rebuilt
 pixels and crop before exporting. Relative source links resolve beside the
 workfile. Older variants without source identities can still be opened from a
-retained image. Use the current recipe without `--variant` to compute a new
-render. `--settings-from` copies the settings from an existing stack project.
+retained image. Run without `--variant` to compute a new result with the current
+settings. `--settings-from` copies the settings from an existing project.
 
 ```sh
 pancake-cli project create --keep-order --input near.tif far.tif --output fern.pancake
@@ -163,9 +169,9 @@ pancake-cli project run fern.pancake --cpu --output fern.tif
 ```
 
 Use `project edit` to apply a render's recorded settings, frame order, and
-exclusions to the editable recipe, or to delete a named result. This works from
+exclusions to the editable bracket, or to delete a named result. This works from
 the project metadata, including when the image is unavailable locally. Each
-command writes a new stack project file. Open it with **File → Open project…**,
+command writes a new project file. Open it with **File → Open project…**,
 or return to the input workfile to use the previous settings.
 
 ```sh
@@ -188,7 +194,9 @@ Import reports skipped folders on standard error. Pass
 Use `queue run --one --output-directory results` to process one waiting stack.
 
 Each TIFF is named for the project and its job ID. Use `queue result ID` to
-look up its exact saved path. For moved originals, use `queue relink ID FOLDER`,
+look up its exact saved path. New projects and imported brackets use 16-bit
+TIFF for queue delivery. A project with an existing precision setting keeps
+that choice. For moved originals, use `queue relink ID FOLDER`,
 then `queue retry ID` and resume with `queue run`. An interrupted render
 returns to waiting. When you resume, the queue verifies and publishes any
 TIFFs it already sealed, including those held by earlier versions. If an
@@ -222,8 +230,8 @@ or open the area in the graphical
 
 Use four comma-separated values for the zero-based column, row, width, and
 height in the capture canvas. The proof uses original-scale Parfait with
-Slabs off and equally sized upright originals. Use `--recipe stack.json` to
-reuse a saved stack recipe's source order, Parfait settings, and alignment.
+Slabs off and equally sized upright originals. Use `--project bracket.pancake`
+to reuse a project's included originals, order, Parfait settings, and alignment.
 The selected rectangle can contain up to 1,048,576 pixels.
 
 ```sh
@@ -231,8 +239,8 @@ pancake-cli proof render --cpu --input "frames/*.tif" --region 320,160,512,384 -
 pancake-cli proof compare --a first.pancake --b second.pancake --region 320,160,512,384 --output-a a.tif --output-b b.tif
 ```
 
-The comparison reads the automatic image sealed in each Retouch snapshot,
-at the same coordinates inside both delivered crops. Use snapshots from the
+The comparison opens the automatic render in each Retouch project at the same
+coordinates inside both delivered crops. Use projects from the
 same capture canvas. TIFF and PNG proofs use 16-bit channels and the working
 ICC profile. EXR proofs use floating-point linear RGB. Existing files are
 protected. Each accepted output is reported after it commits.
@@ -247,7 +255,7 @@ pancake-cli retouch inspect portrait.pancake --json
 ```
 
 Add `--region X Y WIDTH HEIGHT --output region.png` to inspect an exact part
-of the reference canvas. To paint from an original in a stack project, relink
+of the reference canvas. To paint from an original in a linked project, relink
 that capture using its zero-based position in the `captures` list. Inspect the
 new workfile for the donor ID. This example uses capture 0 and donor 1.
 
@@ -281,6 +289,6 @@ pancake-cli retouch render finished.pancake --revision Finished --layered-tiff-o
 - `--layered-tiff-output` writes a 16-bit TIFF with the merged image and layer masks for compatible editors.
 - `--patch-bundle-output` writes a TAR archive with floating-point TIFF repair patches, grayscale PNG masks, and a placement manifest.
 - `--layer-mask-output` writes the 16-bit grayscale mask for the repair named by `--layer-mask-id`. Use the stable ID from `retouch inspect --json` for the same revision. The PNG records its position in the first-frame canvas.
-- `--project-output` writes an editable project copy, including the selected revision, history, named versions, and assets already stored in the workfile.
+- `--project-output` writes an editable project copy with the selected revision, history, named versions, authored changes, and original file links. Use `retouch --originals FOLDER render …` to find moved photos when reopening a project.
 
-These options can accompany `--output` or be used on their own. Use distinct destinations. Existing specialist exports and project copies require `--replace-diagnostics` to replace them. The input workfile is protected even with that option.
+These options can accompany `--output` or be used on their own. Use distinct destinations. Existing specialist exports and project copies require `--replace-diagnostics` to replace them. Pancake protects the input workfile and its linked originals even with that option.

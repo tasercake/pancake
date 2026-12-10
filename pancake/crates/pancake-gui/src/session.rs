@@ -159,10 +159,6 @@ enum FileRequest {
     RelinkBatch(u32),
     /// Set the destination of the current export sheet.
     ExportFolder,
-    /// Restore the processing settings saved beside the current originals.
-    OpenRecipe,
-    /// Write a portable stack recipe.
-    SaveRecipe,
 }
 
 /// A native popup result associated with the actual selection context.
@@ -222,7 +218,6 @@ impl Session {
             .filmstrip
             .update_sources(window, self.sources.paths())?
         {
-            view::clear_stack_recipe(window)?;
             self.source_selection.reset(window, names.len())?;
             view::source_membership(window, self.sources.membership())?;
             if self.generation.is_none() && self.cpu_retry.take().is_some() {
@@ -398,14 +393,14 @@ impl Session {
             self.cpu_retry = None;
             projects::clear_work(self);
             if reviewing {
-                view::text(window, "stack-status", "Alignment preview cancelled")?;
+                view::text(window, "stack-status", "Framing preview cancelled")?;
             }
         } else if let Some(outcome) = update.result {
             self.settle(window)?;
             let result = match outcome {
                 Ok(result) => result,
                 Err(error) if reviewing => {
-                    view::text(window, "stack-status", "Alignment preview failed")?;
+                    view::text(window, "stack-status", "Framing preview failed")?;
                     return Err(Box::new(error));
                 }
                 Err(error) => return self.stack_failed(window, Box::new(error)),
@@ -491,7 +486,7 @@ impl Session {
             view::review_mode(result.settings().alignment),
         )?);
         self.compare_frame(window, preferred)?;
-        view::text(window, "stack-status", "Alignment preview ready")
+        view::text(window, "stack-status", "Framing preview ready")
     }
 
     /// Dispatch a comparison for an included source in the current report.
@@ -710,44 +705,6 @@ impl Session {
             FileRequest::RelinkProject => projects::relink(self, window, first),
             FileRequest::RelinkBatch(id) => projects::relink_batch(self, window, id, first),
             FileRequest::ExportFolder => Ok(()),
-            FileRequest::OpenRecipe => {
-                let recipe = pancake::config::recipe::StackRecipe::read_file(first)?;
-                self.sources.apply_recipe(&recipe)?;
-                self.refresh_lists(window)?;
-                view::source_membership(window, self.sources.membership())?;
-                self.show_first_source(window)?;
-                view::apply_stack_recipe(window, &recipe)?;
-                projects::sync(self, window)
-            }
-            FileRequest::SaveRecipe => {
-                let sources = self.sources.paths();
-                let destination = pancake::result_export::validate_destination(first, sources)?;
-                let folder = destination
-                    .parent()
-                    .ok_or("Choose a stack recipe folder.")?;
-                let inputs = sources
-                    .iter()
-                    .zip(self.sources.membership())
-                    .filter(|(_, included)| *included)
-                    .map(|(source, _)| {
-                        let relative = source.strip_prefix(folder).map_err(|_| {
-                            format!(
-                                "Save the stack recipe in a folder containing {}.",
-                                source.display()
-                            )
-                        })?;
-                        pancake::config::recipe::portable_name(relative)
-                    })
-                    .collect::<Result<_, String>>()?;
-                let settings = projects::settings(self, window)?;
-                let recipe = view::capture_stack_recipe(window, inputs, settings)?;
-                let written = recipe.write_file(&destination, sources)?;
-                view::text(
-                    window,
-                    "stack-recipe-status",
-                    &format!("Saved stack recipe to {}.", written.display()),
-                )
-            }
             FileRequest::Retouch {
                 operation: retouch::Operation::Open,
                 ..
@@ -905,12 +862,6 @@ fn register_workspace_actions(
         ("select-result-view", select_result_view),
         ("import-files", import_files),
         ("import-folder", import_folder),
-        ("open-stack-recipe", |session, window, _| {
-            session.open_file_panel(window, Picker::OpenRecipe, FileRequest::OpenRecipe)
-        }),
-        ("save-stack-recipe", |session, window, _| {
-            session.open_file_panel(window, Picker::SaveRecipe, FileRequest::SaveRecipe)
-        }),
         ("remove-sources", remove_sources),
         ("remove-selected-sources", remove_selected_sources),
         ("toggle-all-sources", toggle_all_sources),
@@ -1248,13 +1199,18 @@ fn import_chosen_folder(
     window: &ComponentInstance,
     folder: &Path,
 ) -> UiResult {
-    let files = folder_files(folder)?;
-    if !files.is_empty() {
-        add_sources(session, window, &files)?;
-        session.history.remember(folder)?;
-        render_recent(window, &session.history)?;
+    let imported = folder_files(folder, session.history.profile())?;
+    if imported.files.is_empty() {
+        return Err(imported.skipped.message(true).into());
     }
-    Ok(())
+    add_sources(session, window, &imported.files)?;
+    session.history.remember(folder)?;
+    render_recent(window, &session.history)?;
+    view::text(
+        window,
+        "source-import-status",
+        &imported.skipped.message(false),
+    )
 }
 
 /// Apply a real source addition, then make the accepted set visible.
@@ -1270,6 +1226,7 @@ fn add_sources(session: &mut Session, window: &ComponentInstance, files: &[PathB
     session.refresh_lists(window)?;
     session.show_first_source(window)?;
     show_error(window, "");
+    view::text(window, "source-import-status", "")?;
     projects::sync(session, window)
 }
 
@@ -1427,10 +1384,24 @@ fn edit_source_order(
         return Err("Invalid frame command.".into());
     };
     let action = SharedString::try_from(action.clone()).map_err(|_| "Invalid frame action.")?;
-    let index = session.sources.edit(&action, ordinal(Some(index))?)?;
-    session.refresh_lists(window)?;
+    let index = ordinal(Some(index))?;
+    let selected = session.source_selection.indices();
+    match action.as_str() {
+        "toggle" => session.sources.toggle(index)?,
+        "include-selected" | "exclude-selected" => {
+            session
+                .sources
+                .set_included(selected, action == "include-selected")?;
+        }
+        _ => {
+            let (focus, selected) = session.sources.reorder(&action, index, selected)?;
+            session.refresh_lists(window)?;
+            session.source_selection.replace(window, selected)?;
+            session.filmstrip.focus(window, focus)?;
+            session.show_focused_source(window)?;
+        }
+    }
     view::source_membership(window, session.sources.membership())?;
-    session.show_source(window, index, false, false)?;
     projects::sync(session, window)
 }
 
@@ -1879,12 +1850,14 @@ fn apply_transition(
         return projects::close_tab(session, window, previous);
     }
     let mut new_sources = Sources::default();
+    let mut import_status = String::new();
     if let Transition::Replace(folder) = action {
-        let files = folder_files(&folder)?;
-        if files.is_empty() {
-            return Err("The recent folder has no supported images.".into());
+        let imported = folder_files(&folder, session.history.profile())?;
+        if imported.files.is_empty() {
+            return Err(imported.skipped.message(true).into());
         }
-        new_sources.add(&files)?;
+        new_sources.add(&imported.files)?;
+        import_status = imported.skipped.message(false);
         session.history.remember(&folder)?;
     }
     session.filmstrip.reset(window)?;
@@ -1896,6 +1869,7 @@ fn apply_transition(
     session.retouch.clear(window)?;
     session.clear_live_view(window)?;
     view::text(window, "stack-status", "")?;
+    view::text(window, "source-import-status", &import_status)?;
     session.previews.clear();
     session.resident_result = None;
     session.clear_effect();

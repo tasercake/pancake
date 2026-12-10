@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 pub mod options;
 mod order;
 mod paths;
-pub mod recipe;
 
 pub use order::{order_source_paths, order_sources};
 
@@ -361,7 +360,7 @@ impl Default for JobSettings {
             auto_crop: alignment.default_auto_crop(),
             quality: options::DEFAULT_QUALITY,
             quality_report: false,
-            bit_depth: BitDepth::default(),
+            bit_depth: BitDepth::PHOTO_DEFAULT,
             device: DevicePreference::default(),
             gpu_id: None,
             retired_delivery_policy: serde::de::IgnoredAny,

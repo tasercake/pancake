@@ -14,10 +14,15 @@ use super::{
     Mode, Revision, Settings, check_label, rect_from, rect_values, validate_history,
 };
 
+mod linked;
+pub use linked::{LinkedProject, ProjectSource};
+
 /// File signature and major schema version.
 const MAGIC: [u8; 8] = *b"PCAKE\0\x02\n";
 /// Earlier workfiles serialized layer order without IDs.
 const LEGACY_MAGIC: [u8; 8] = *b"PCAKE\0\x01\n";
+/// Editable project with external source references and committed edit assets.
+const LINKED_MAGIC: [u8; 8] = *b"PCAKE\0\x03\n";
 /// Cap data presented to the manifest decoder before parsing.
 const MAX_MANIFEST_BYTES: usize = 192 * 1024 * 1024;
 /// Maximum project raster plus metadata storage.
@@ -92,6 +97,9 @@ struct AssetRecord {
         skip_serializing_if = "crate::photo_metadata::PhotoMetadata::is_empty"
     )]
     metadata: crate::photo_metadata::PhotoMetadata,
+    /// Provenance or compact authored changes in place of retained pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reference: Option<linked::Reference>,
 }
 
 /// A single undoable state in the saved history graph.
@@ -128,34 +136,21 @@ struct LayerRecord {
 }
 
 impl Document {
-    /// Encode a portable full-precision project in memory.
+    /// Encode an editable project with linked media in bounded memory.
     ///
     /// # Errors
     /// Returns invalid project data, a resource limit, or a serialization error.
     pub fn save(&self) -> Result<Vec<u8>, String> {
-        let disk_bytes = self
-            .assets
-            .iter()
-            .map(|asset| {
-                let [w, h] = asset.data.size();
-                w.saturating_mul(h).saturating_mul(12)
-            })
-            .fold(0_usize, usize::saturating_add);
-        if disk_bytes > MAX_PROJECT_BYTES.saturating_sub(MAX_MANIFEST_BYTES) {
-            return Err(
-                "The portable workfile exceeds this platform's in-memory export budget.".into(),
-            );
-        }
-        let mut output = Vec::new();
-        self.write_project(&mut output)?;
-        Ok(output)
+        let mut output = crate::result_export::EncodedBytes::new(MAX_PROJECT_BYTES);
+        self.write_linked_project(&mut output)?;
+        Ok(output.into_inner())
     }
 
-    /// Write an exact workfile without constructing a second full-resolution raster.
+    /// Write a lossless snapshot for a document whose original assets have no external links.
     ///
     /// # Errors
     /// Returns history size, serialization, or writer errors.
-    pub fn write_project(&self, output: &mut impl Write) -> Result<(), String> {
+    fn write_project(&self, output: &mut impl Write) -> Result<(), String> {
         self.write_checkpoint(output)?;
         let mut output = BufWriter::new(output);
         for index in 0..self.assets.len() {
@@ -169,20 +164,7 @@ impl Document {
     /// # Errors
     /// Returns a serialization, history size, or writer error.
     pub fn write_checkpoint(&self, target: &mut impl Write) -> Result<(), String> {
-        let manifest = self.manifest();
-        let encoded = serde_json::to_vec(&manifest).map_err(string)?;
-        if encoded.len() > MAX_MANIFEST_BYTES {
-            return Err("Project manifest exceeds its supported size.".into());
-        }
-        let manifest_bytes = u32::try_from(encoded.len()).map_err(string)?;
-        target.write_all(&MAGIC).map_err(string)?;
-        target
-            .write_all(&manifest_bytes.to_le_bytes())
-            .map_err(string)?;
-        target
-            .write_all(&Sha256::digest(&encoded))
-            .map_err(string)?;
-        target.write_all(&encoded).map_err(string)
+        write_manifest(target, MAGIC, &self.manifest())
     }
 
     /// Number of immutable assets in the current checkpoint.
@@ -216,7 +198,7 @@ impl Document {
         target.write_all(&hash.finalize()).map_err(string)
     }
 
-    /// Load from exact portable project bytes.
+    /// Load from validated project bytes.
     ///
     /// # Errors
     /// Rejects invalid asset hashes, geometry, history, or oversize input.
@@ -235,6 +217,20 @@ impl Document {
         let mut input = BufReader::new(input);
         let manifest = read_manifest(&mut input)?;
         validate_manifest(&manifest, !cfg!(target_family = "wasm"))?;
+        if manifest
+            .assets
+            .iter()
+            .any(|asset| asset.reference.is_some())
+        {
+            #[cfg(not(target_family = "wasm"))]
+            return LinkedProject::read_assets(manifest, &mut input)?.open_native(
+                std::path::Path::new("."),
+                None,
+                None,
+            );
+            #[cfg(target_family = "wasm")]
+            return Err("Open the linked project with its original files.".into());
+        }
         let document = Self::restore(manifest, |index, record| {
             read_storage(&mut input, record, index)
         })?;
@@ -348,6 +344,7 @@ impl Document {
                 map,
                 sampling: record.sampling,
                 encoding: record.encoding,
+                file: record.reference.and_then(linked::Reference::into_source),
             })?;
         }
         let mut history = Vec::with_capacity(manifest.history.len());
@@ -426,7 +423,7 @@ impl Document {
     #[cfg(not(target_family = "wasm"))]
     pub fn save_file(&self, destination: &std::path::Path) -> Result<(), String> {
         crate::image_io::PreparedExport::stage(destination, &[], None, |output| {
-            self.write_project(output)
+            self.write_linked_project(output)
         })?
         .publish()
     }
@@ -492,6 +489,7 @@ impl Document {
                             crate::photo_metadata::PhotoMetadata::default()
                         }
                     },
+                    reference: None,
                 })
                 .collect(),
             masks,
@@ -503,13 +501,34 @@ impl Document {
     }
 }
 
+/// Write one checked, authenticated manifest without including any raster data.
+/// # Errors
+/// Returns an exceeded manifest budget, encoding error, or write error.
+fn write_manifest(
+    target: &mut impl Write,
+    magic: [u8; 8],
+    manifest: &Manifest,
+) -> Result<(), String> {
+    let encoded = serde_json::to_vec(manifest).map_err(string)?;
+    if encoded.len() > MAX_MANIFEST_BYTES {
+        return Err("Project manifest exceeds its supported size.".into());
+    }
+    let length = u32::try_from(encoded.len()).map_err(string)?;
+    target.write_all(&magic).map_err(string)?;
+    target.write_all(&length.to_le_bytes()).map_err(string)?;
+    target
+        .write_all(&Sha256::digest(&encoded))
+        .map_err(string)?;
+    target.write_all(&encoded).map_err(string)
+}
+
 /// Read the authenticated manifest with an explicit source-size budget.
 ///
 /// # Errors
 /// Rejects incorrect file signatures, sizes, or checksums.
 fn read_manifest(input: &mut impl Read) -> Result<Manifest, String> {
     let magic = read_array::<8>(input)?;
-    if magic != MAGIC && magic != LEGACY_MAGIC {
+    if ![MAGIC, LEGACY_MAGIC, LINKED_MAGIC].contains(&magic) {
         return Err("Unknown Pancake project format or version.".into());
     }
     let length = usize::try_from(u32::from_le_bytes(read_array::<4>(input)?)).map_err(string)?;
