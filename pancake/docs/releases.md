@@ -83,10 +83,9 @@ variables and secrets.
 | --- | --- | --- |
 | Variable | `CLOUDFLARE_ACCOUNT_ID` | Account that owns the state bucket and browser resources |
 | Variable | `CLOUDFLARE_ZONE_ID` | ID of the `penukonda.me` zone |
-| Secret | `OPENTOFU_STATE_ACCESS_KEY_ID` | R2 S3 access key ID scoped to `pancake-infrastructure-state` |
-| Secret | `OPENTOFU_STATE_SECRET_ACCESS_KEY` | Matching R2 S3 secret with object read and write access |
-| Secret | `CLOUDFLARE_API_TOKEN` | Token with Pages and R2 Storage edit access in the account and DNS and Cache Rules edit access for `penukonda.me` |
+| Secret | `CLOUDFLARE_API_TOKEN` | Cloudflare user API token with Pages and R2 Storage edit access in the account and DNS and Cache Rules edit access for `penukonda.me` |
 
+The workflow derives its R2 S3 credentials from the same API token.
 All Pancake web-serving resources use `pancake/browser.tfstate` in the
 private `pancake-infrastructure-state` bucket. Plans start from the existing
 sample bucket, CORS, and hostname records in that state. The first plan
