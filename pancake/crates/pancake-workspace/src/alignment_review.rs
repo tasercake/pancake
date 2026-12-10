@@ -124,12 +124,12 @@ impl<T> Review<T> {
     ) -> UiResult<Option<Request<'_, T>>> {
         let correction = draft(window)?;
         let index = usize::try_from(correction.frame().saturating_sub(1))?;
-        let displayed = if !value::<bool>(window, "alignment-enabled")? {
+        let displayed = if value::<bool>(window, "alignment-enabled")? {
+            self.report.with_alignment_correction(correction)?
+        } else {
             self.report
                 .without_estimated_alignment()?
                 .with_alignment_correction(correction)?
-        } else {
-            self.report.with_alignment_correction(correction)?
         };
         self.pending.set(Some(correction));
         publish_crop(window, &displayed)?;
