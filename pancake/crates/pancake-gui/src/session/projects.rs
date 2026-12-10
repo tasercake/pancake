@@ -11,7 +11,7 @@ use pancake::{
     config::{DevicePreference, JobConfig, JobSettings},
     job::{Generation, JobState, StackResult, StackUpdate},
     project::{
-        Batch, Capture, Geometry, Phase, Project, Recipe, Variant, discover_bracket_report,
+        Batch, Capture, Geometry, Phase, Project, Recipe, discover_bracket_report,
         missing_replacements, read_document, write_document,
     },
 };
