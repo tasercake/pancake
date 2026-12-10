@@ -187,17 +187,22 @@ def select_alignment_off(desktop):
     crop = desktop.entry("autocrop", role.CHECK_BOX, "Crop to alignment margins")
     if not alignment.get_state_set().contains(state.CHECKED):
         raise RuntimeError("Align images should be selected by default")
-    if crop.get_state_set().contains(state.CHECKED):
-        raise RuntimeError("Crop to alignment margins should be clear by default")
+    if not crop.get_state_set().contains(state.CHECKED):
+        raise RuntimeError("Crop to alignment margins should be selected by default")
     if not alignment.grab_focus():
         raise RuntimeError("Align images must accept accessibility focus")
     desktop.wait(lambda: desktop.focused("alignment"), "focus on Align images")
     desktop.key("Tab")
     desktop.wait(lambda: desktop.focused("autocrop"), "Tab to Crop to alignment margins")
+    desktop.key("space")
+    desktop.wait(lambda: not crop.get_state_set().contains(state.CHECKED), "turn cropping off")
+    desktop.key("space")
+    desktop.wait(lambda: crop.get_state_set().contains(state.CHECKED), "turn cropping back on")
 
     desktop.key("Shift+Tab", "space")
     desktop.wait(lambda: not alignment.get_state_set().contains(state.CHECKED)
-                 and not crop.get_state_set().contains(state.SENSITIVE),
+                 and not crop.get_state_set().contains(state.SENSITIVE)
+                 and not crop.get_state_set().contains(state.CHECKED),
                  "switch alignment off and disable its crop control")
 
 

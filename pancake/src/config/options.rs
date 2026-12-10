@@ -39,6 +39,12 @@ impl AlignmentMode {
         choice("off", "Off", Self::Off),
         choice("auto", "Auto", Self::Auto),
     ];
+
+    /// Crop new stacks to their shared coverage when automatic alignment is active.
+    #[must_use]
+    pub const fn default_auto_crop(self) -> bool {
+        matches!(self, Self::Auto)
+    }
 }
 
 impl AlignmentReference {

@@ -20,7 +20,7 @@ fn inaccessible_diagnostic_stream() {
     );
 }
 
-/// Command-line device and alignment choices use the shared validated settings.
+/// Command-line device, alignment and crop choices use the shared validated settings.
 ///
 /// # Errors
 /// Returns parser, fixture, or settings mapping failures.
@@ -54,20 +54,27 @@ fn argument_device_and_alignment_mapping() -> Result<(), Box<dyn std::error::Err
             return Err(format!("device mapping failed for {flags:?}").into());
         }
     }
-    for (flags, expected) in [
-        (&[][..], AlignmentMode::Auto),
-        (&["--alignment-mode", "auto"][..], AlignmentMode::Auto),
-        (&["--alignment-mode", "off"][..], AlignmentMode::Off),
+    for (flags, alignment, crop) in [
+        (&[][..], AlignmentMode::Auto, true),
+        (&["--alignment-mode", "auto"][..], AlignmentMode::Auto, true),
+        (&["--alignment-mode", "off"][..], AlignmentMode::Off, false),
+        (
+            &["--alignment-mode", "off", "--auto-crop"][..],
+            AlignmentMode::Off,
+            true,
+        ),
+        (&["--no-auto-crop"][..], AlignmentMode::Auto, false),
     ] {
         let arguments = fixture
             .into_iter()
             .chain(flags.iter().map(std::ffi::OsStr::new));
         let job = Arguments::try_parse_from(arguments)?.into_request()?.config;
-        if job.settings().alignment != expected {
-            return Err(format!("alignment mapping failed for {flags:?}").into());
+        if job.settings().alignment != alignment || job.settings().auto_crop != crop {
+            return Err(format!("alignment or crop mapping failed for {flags:?}").into());
         }
     }
     for flags in [
+        &["--auto-crop", "--no-auto-crop"][..],
         &["--align"][..],
         &["--rotation-scale"][..],
         &["--max-scale-step", "0.05"][..],
@@ -83,7 +90,7 @@ fn argument_device_and_alignment_mapping() -> Result<(), Box<dyn std::error::Err
             .into_iter()
             .chain(flags.iter().map(std::ffi::OsStr::new));
         if Arguments::try_parse_from(arguments).is_ok() {
-            return Err(format!("accepted retired alignment flags {flags:?}").into());
+            return Err(format!("accepted invalid stack flags {flags:?}").into());
         }
     }
     Ok(())

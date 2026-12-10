@@ -2218,7 +2218,7 @@ test("Alignment and crop checkboxes reach the shared stack request", { timeout: 
     assert.equal(entry("Align images")?.role.value, "checkbox");
     assert.equal(property(entry("Align images"), "checked"), "true");
     assert.equal(entry("Crop to alignment margins")?.role.value, "checkbox");
-    assert.equal(property(entry("Crop to alignment margins"), "checked"), "false");
+    assert.equal(property(entry("Crop to alignment margins"), "checked"), "true");
     assert.equal(entry("Advanced settings")?.role.value, "button");
     assert.equal(property(entry("Advanced settings"), "expanded"), false);
     const order = await evaluate(`
@@ -2227,22 +2227,33 @@ test("Alignment and crop checkboxes reach the shared stack request", { timeout: 
     assert.ok(order[0] < order[1] && order[1] < order[2]);
     const settings = await evaluate(`
         (async () => {
-            await activate("autocrop");
-            await until(() => control("autocrop")?.checked);
+            const submit = async () => {
+                const id = await stack();
+                const settings = last("stack").settings;
+                await complete(id);
+                return settings;
+            };
+            const initial = await submit();
             await setAlignment(false);
-            await until(() => control("autocrop")?.disabled);
+            await until(() => control("autocrop")?.disabled && !control("autocrop").checked);
+            const unaligned = await submit();
             await setAlignment(true);
             await until(() => !control("autocrop").disabled && control("autocrop").checked);
-            await stack();
-            return last("stack").settings;
+            await activate("autocrop");
+            await until(() => !control("autocrop").checked);
+            await setAlignment(false);
+            await setAlignment(true);
+            return [initial, unaligned, await submit()];
         })()
     `);
-    assert.equal(settings.alignment, "auto");
-    assert.equal(settings.alignment_reference, "auto");
-    assert.equal(settings.alignment_region, null);
-    assert.equal(settings.alignment_resampling, "cubic");
-    assert.equal("max_precision" in settings, false);
-    assert.equal(settings.auto_crop, true);
+    const [initial] = settings;
+    assert.equal(initial.alignment_reference, "auto");
+    assert.equal(initial.alignment_region, null);
+    assert.equal(initial.alignment_resampling, "cubic");
+    assert.equal("max_precision" in initial, false);
+    assert.deepEqual(settings.map(job => [job.alignment, job.auto_crop]), [
+        ["auto", true], ["off", false], ["auto", false],
+    ]);
     assert.deepEqual(failures, []);
 });
 
@@ -2583,7 +2594,7 @@ test("a stack recipe restores processing order and keeps frame identities", { ti
         inputs: ["focus-near.png", "focus-far.png"],
         settings: {
             alignment: "translation", alignment_reference: "2", alignment_region: [20, 25, 90, 80],
-            kernel_size: 5, max_precision: false,
+            kernel_size: 5, max_precision: false, auto_crop: false,
         },
     }));
     await evaluate('loadFixtureFrames()');
@@ -2610,6 +2621,7 @@ test("a stack recipe restores processing order and keeps frame identities", { ti
     assert.equal(await evaluate('last("stack").settings.alignment_reference'), "2");
     assert.deepEqual(await evaluate('last("stack").settings.alignment_region'), [20, 25, 90, 80]);
     assert.equal(await evaluate('last("stack").settings.alignment_resampling'), "bilinear");
+    assert.equal(await evaluate('last("stack").settings.auto_crop'), false);
     assert.equal(await evaluate('"max_precision" in last("stack").settings'), false);
     assert.equal(await evaluate('last("stack").settings.kernel_size'), 5);
     assert.deepEqual(failures, []);

@@ -26,9 +26,9 @@ and windows.
    download the frames and open the stack in capture order. To open another
    sample while working on a project, choose **File → Open samples…**.
 2. In the **Stack** inspector, leave **Parfait** selected for focus stacking or
-   choose **Exposure fusion** for an exposure bracket. **Align images** is
-   checked by default. Check **Crop to alignment margins** to keep the area
-   shared by every frame. For a focus bracket you can also
+   choose **Exposure fusion** for an exposure bracket. **Align images** and
+   **Crop to alignment margins** are checked by default. Clear the crop
+   checkbox to keep the full canvas. For a focus bracket you can also
    [configure slabbing](desktop.md#adjust-a-stack) in **Advanced settings**.
    Click **Start stack**. Pancake checks included files and reports alignment
    findings as it renders. For a comparison before stacking, open **Advanced

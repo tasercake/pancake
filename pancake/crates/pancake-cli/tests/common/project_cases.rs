@@ -4,9 +4,50 @@ use std::path::Path;
 use std::process::Command;
 
 use pancake::{
-    config::BitDepth,
+    config::{AlignmentMode, BitDepth},
     image_io::{RgbImage, export},
 };
+
+/// Save the alignment-dependent crop default and preserve an explicitly copied setting.
+/// # Errors
+/// Returns a fixture, CLI, or saved settings mismatch.
+#[test]
+fn project_create_saves_the_crop_choice() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    for name in ["near.png", "far.png"] {
+        std::fs::write(root.path().join(name), [])?;
+    }
+    for (name, flags, alignment, crop) in [
+        ("auto", &[][..], AlignmentMode::Auto, true),
+        (
+            "off",
+            &["--alignment-mode", "off"][..],
+            AlignmentMode::Off,
+            false,
+        ),
+        ("full", &["--no-auto-crop"][..], AlignmentMode::Auto, false),
+        (
+            "copied",
+            &["--settings-from", "full.pancake"][..],
+            AlignmentMode::Auto,
+            false,
+        ),
+    ] {
+        let file = format!("{name}.pancake");
+        let mut args = vec![
+            "project", "create", "--input", "near.png", "far.png", "--output", &file,
+        ];
+        args.extend_from_slice(flags);
+        call(root.path(), &args)?;
+        let project = pancake::project::Project::decode(&std::fs::read(root.path().join(file))?)?;
+        if project.recipe.settings.alignment != alignment
+            || project.recipe.settings.auto_crop != crop
+        {
+            return Err(format!("Unexpected saved alignment or crop for {name}.").into());
+        }
+    }
+    Ok(())
+}
 
 /// Edit a named result into a new stack project with its source order and relative paths resolved.
 /// # Errors

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::builder::{PossibleValuesParser, TypedValueParser as _};
-use clap::{ArgGroup, CommandFactory as _, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Args, CommandFactory as _, Parser, Subcommand, ValueEnum};
 use pancake::config::{
     AlignmentCorrection, AlignmentMode, AlignmentReference, BitDepth, DevicePreference, JobConfig,
     JobSettings, Method, ReviewPolicy, options,
@@ -65,7 +65,7 @@ struct Arguments {
             "input", "depth_output", "source_attribution_output", "wiggle_output",
             "method", "alignment_mode", "alignment_reference", "kernel_size",
             "pyramid_levels", "scale_factor",
-            "slab_size", "slab_overlap", "auto", "auto_crop", "quality", "bit_depth",
+            "slab_size", "slab_overlap", "auto", "auto_crop", "no_auto_crop", "quality", "bit_depth",
             "alignment_region", "alignment_correction", "keep_order",
         ]
     )]
@@ -179,9 +179,9 @@ struct Arguments {
     /// Choose focus and pyramid parameters from the input dimensions.
     #[arg(long, help_heading = "Stack")]
     auto: bool,
-    /// Crop to the usable area of the registered stack.
-    #[arg(long, help_heading = "Output")]
-    auto_crop: bool,
+    /// Override the default crop.
+    #[command(flatten, next_help_heading = "Output")]
+    crop: CropArgs,
     /// Lossy output quality, from 1 to 100.
     #[arg(
         long,
@@ -301,6 +301,24 @@ struct Request {
     registration: bool,
 }
 
+/// Crop overrides shared by immediate stacks and project creation.
+#[derive(Args, Debug)]
+struct CropArgs {
+    /// Crop to the usable area (enabled by default with automatic alignment).
+    #[arg(long)]
+    auto_crop: bool,
+    /// Keep the full canvas.
+    #[arg(long, conflicts_with = "auto_crop")]
+    no_auto_crop: bool,
+}
+
+impl CropArgs {
+    /// Apply an explicit switch over the default or copied setting.
+    const fn enabled(&self, default: bool) -> bool {
+        (self.auto_crop || default) && !self.no_auto_crop
+    }
+}
+
 impl Arguments {
     /// Normalize command-line switches and resolve independent destinations.
     ///
@@ -311,6 +329,7 @@ impl Arguments {
             return self.replay_recipe(path);
         }
         let defaults = JobSettings::default();
+        let alignment = self.alignment_mode.unwrap_or(defaults.alignment);
         let device = if self.cpu {
             DevicePreference::Cpu
         } else if self.gpu {
@@ -320,7 +339,7 @@ impl Arguments {
         };
         let settings = JobSettings {
             method: self.method.unwrap_or(defaults.method),
-            alignment: self.alignment_mode.unwrap_or(defaults.alignment),
+            alignment,
             alignment_reference: self
                 .alignment_reference
                 .unwrap_or(defaults.alignment_reference),
@@ -335,7 +354,7 @@ impl Arguments {
             slab_size: self.slab_size.unwrap_or(defaults.slab_size),
             slab_overlap: self.slab_overlap.unwrap_or(defaults.slab_overlap),
             auto: self.auto,
-            auto_crop: self.auto_crop,
+            auto_crop: self.crop.enabled(alignment.default_auto_crop()),
             quality: self.quality.unwrap_or(defaults.quality),
             quality_report: self.quality_report,
             bit_depth: self.bit_depth.unwrap_or(defaults.bit_depth),

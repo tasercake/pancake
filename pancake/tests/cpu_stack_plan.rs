@@ -876,6 +876,7 @@ fn mixed_inputs_use_the_first_frame_canvas() -> Result<(), String> {
             JobSettings {
                 method: Method::Parfait,
                 alignment,
+                auto_crop: false,
                 device: DevicePreference::Cpu,
                 ..JobSettings::default()
             },
@@ -915,6 +916,7 @@ fn registered_margins_preserve_the_only_covering_source() -> Result<(), String> 
         let settings = JobSettings {
             method,
             alignment: AlignmentMode::Auto,
+            auto_crop: false,
             device: DevicePreference::Cpu,
             ..JobSettings::default()
         };
@@ -1016,6 +1018,7 @@ fn partial_sources_do_not_dilute_a_covered_margin_across_groups() -> Result<(), 
             slab_overlap: u32::from(slab_size > 0),
             pyramid_levels: 3,
             alignment: AlignmentMode::Auto,
+            auto_crop: false,
             device: DevicePreference::Cpu,
             ..JobSettings::default()
         };
@@ -1230,6 +1233,7 @@ fn manual_and_automatic_crop_preserve_the_same_pixels() -> Result<(), String> {
     let settings = JobSettings {
         method: Method::Parfait,
         alignment: AlignmentMode::Auto,
+        auto_crop: false,
         device: DevicePreference::Cpu,
         ..JobSettings::default()
     };

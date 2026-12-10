@@ -74,7 +74,10 @@ Output:
           Permit replacing existing diagnostic files
 
       --auto-crop
-          Crop to the usable area of the registered stack
+          Crop to the usable area (enabled by default with automatic alignment)
+
+      --no-auto-crop
+          Keep the full canvas
 
       --quality <PERCENT>
           JPEG quality as a percentage. Range: 1–100. Default: 95.
@@ -759,6 +762,12 @@ Options:
           Align automatically by default or copy the setting from --settings-from
 
           [possible values: off, auto]
+
+      --auto-crop
+          Crop to the usable area (enabled by default with automatic alignment)
+
+      --no-auto-crop
+          Keep the full canvas
 
       --delivery-policy <DELIVERY_POLICY>
           Choose require-review or allow-warnings for rendered delivery

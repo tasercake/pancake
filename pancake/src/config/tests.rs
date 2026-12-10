@@ -50,7 +50,7 @@ fn configuration_names() -> Result<(), String> {
     names(&[("8", BitDepth::Eight), ("16", BitDepth::Sixteen)])
 }
 
-/// Automatic alignment and anchor selection are the defaults for new stacks.
+/// New stacks default to automatic alignment, anchor selection, and cropping.
 ///
 /// # Errors
 /// Returns an unexpected default or a selectable retired mode.
@@ -59,8 +59,9 @@ fn automatic_alignment_is_the_default() -> Result<(), String> {
     let defaults = JobSettings::default();
     if defaults.alignment != AlignmentMode::Auto
         || defaults.alignment_reference != AlignmentReference::Auto
+        || !defaults.auto_crop
     {
-        return Err("new stacks should use automatic alignment and anchor selection".into());
+        return Err("new stacks should use automatic alignment, anchor selection, and crop".into());
     }
     if !super::options::ids(&AlignmentMode::CHOICES).eq(["off", "auto"]) {
         return Err("only Off and Auto should be selectable".into());
@@ -99,6 +100,9 @@ fn portable_recipes_migrate_retired_alignment() -> Result<(), String> {
             }))
             .map_err(|error| error.to_string())?;
             let recipe = super::recipe::StackRecipe::read(&bytes)?;
+            if recipe.settings.auto_crop {
+                return Err("a legacy recipe without a crop choice should keep its canvas".into());
+            }
             let saved: serde_json::Value =
                 serde_json::from_slice(&recipe.bytes()?).map_err(|error| error.to_string())?;
             let settings = saved

@@ -81,7 +81,7 @@ pub fn settings(window: &ComponentInstance, base: JobSettings) -> UiResult<JobSe
             "pyramid_levels",
             &value::<SharedString>(window, "pyramid-levels")?,
         )?,
-        auto_crop: value(window, "crop-enabled")?,
+        auto_crop: value(window, "crop-checked")?,
         review_policy: if value(window, "require-delivery-review")? {
             pancake::config::ReviewPolicy::RequireReview
         } else {
@@ -119,6 +119,25 @@ pub fn review_frame(included: &[bool], chosen: i32) -> Option<u32> {
     u32::try_from(ordinal).ok()
 }
 
+/// Restore alignment and its crop choice, including recipes that crop without registration.
+/// # Errors
+/// Returns an invalid workspace binding.
+pub(crate) fn apply_alignment(window: &ComponentInstance, settings: JobSettings) -> UiResult {
+    let aligned = settings.alignment == AlignmentMode::Auto;
+    let aligned_crop = if aligned {
+        settings.auto_crop
+    } else {
+        AlignmentMode::Auto.default_auto_crop()
+    };
+    window.set_property("alignment-enabled", aligned.into())?;
+    window.set_property("crop-enabled", aligned_crop.into())?;
+    window.set_property(
+        "unaligned-crop-enabled",
+        (!aligned && settings.auto_crop).into(),
+    )?;
+    Ok(())
+}
+
 /// Open the same recipe against the originals already loaded by the workspace.
 /// # Errors
 /// Returns a malformed recipe or invalid view binding.
@@ -132,10 +151,7 @@ pub fn apply_stack_recipe(window: &ComponentInstance, recipe: &StackRecipe) -> U
         .ok_or("The recipe's stacking method is unavailable.")?;
     let encoded = String::from_utf8(recipe.bytes()?)?;
     window.set_property("method-index", i32::try_from(method)?.into())?;
-    window.set_property(
-        "alignment-enabled",
-        (settings.alignment == AlignmentMode::Auto).into(),
-    )?;
+    apply_alignment(window, settings)?;
     text(
         window,
         "alignment-correction",
@@ -143,7 +159,6 @@ pub fn apply_stack_recipe(window: &ComponentInstance, recipe: &StackRecipe) -> U
             .alignment_correction
             .map_or_else(String::new, |shift| shift.to_string()),
     )?;
-    window.set_property("crop-enabled", settings.auto_crop.into())?;
     window.set_property(
         "require-delivery-review",
         (settings.review_policy == pancake::config::ReviewPolicy::RequireReview).into(),

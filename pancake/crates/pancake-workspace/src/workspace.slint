@@ -1169,6 +1169,7 @@ component DeskCheck inherits Rectangle {
     in property <string> text;
     in property <string> font-family: Desk.workspace-face;
     in-out property <bool> checked;
+    in property <bool> displayed-checked: root.checked;
     in property <bool> enabled: true;
     callback toggled();
     function toggle() {
@@ -1184,7 +1185,7 @@ component DeskCheck inherits Rectangle {
     accessible-label: root.text;
     accessible-enabled: root.enabled;
     accessible-checkable: true;
-    accessible-checked: root.checked;
+    accessible-checked: root.displayed-checked;
     accessible-action-default => { if root.enabled { root.toggle(); } }
 
     HorizontalLayout {
@@ -1194,10 +1195,10 @@ component DeskCheck inherits Rectangle {
             height: 16px;
             cross-axis-self-alignment: center;
             border-width: 1px;
-            border-color: root.checked && root.enabled ? Desk.accent : Desk.boundary;
+            border-color: root.displayed-checked && root.enabled ? Desk.accent : Desk.boundary;
             border-radius: 3px;
-            background: root.checked && root.enabled ? Desk.accent : Desk.field;
-            if root.checked: IconLine {
+            background: root.displayed-checked && root.enabled ? Desk.accent : Desk.field;
+            if root.displayed-checked: IconLine {
                 width: 14px;
                 height: 14px;
                 x: 1px;
@@ -3032,6 +3033,8 @@ export component Workspace inherits Window {
     private property <bool> review-stale;
     private property <bool> showing-alignment: root.review-open && !root.running && !root.retouch-active;
     in-out property <bool> crop-enabled: SharedUi.default-auto-crop;
+    in-out property <bool> unaligned-crop-enabled;
+    out property <bool> crop-checked: root.alignment-enabled ? root.crop-enabled : root.unaligned-crop-enabled;
     in-out property <bool> require-delivery-review: true;
     in-out property <string> kernel-size: SharedUi.default-kernel-size;
     in-out property <string> pyramid-levels: SharedUi.default-pyramid-levels;
@@ -3718,7 +3721,7 @@ export component Workspace inherits Window {
     changed alignment-enabled => { root.invalidate-review(); }
     changed alignment-correction => { root.invalidate-review(); }
     changed method-index => { root.invalidate-review(); }
-    changed crop-enabled => { root.invalidate-review(); }
+    changed crop-checked => { root.invalidate-review(); }
     changed slab-size => { root.invalidate-review(); }
     changed slab-overlap => { root.invalidate-review(); }
     changed slab-enabled => { root.invalidate-review(); }
@@ -4957,6 +4960,7 @@ export component Workspace inherits Window {
                                     text: "Crop to alignment margins";
                                     accessible-id: "autocrop";
                                     checked <=> root.crop-enabled;
+                                    displayed-checked: root.crop-checked;
                                     enabled: root.actions.edit && root.alignment-enabled;
                                 }
                                 if root.projects-enabled && root.project-has-recipe && root.frames.length == 0: ViewCommand {

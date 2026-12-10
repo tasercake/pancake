@@ -442,7 +442,7 @@ fn verified_replay_uses_the_recorded_registration() -> Result<(), Box<dyn Error>
     let workfile = folder.path().join("edited.pancake");
     let _rendered = success(
         cli()
-            .args(["--cpu", "--keep-order", "--auto-crop", "--bit-depth", "16"])
+            .args(["--cpu", "--keep-order", "--bit-depth", "16"])
             .args(["--alignment-correction", "2,3.5,-2"])
             .arg("--input")
             .args(frames())
@@ -459,6 +459,14 @@ fn verified_replay_uses_the_recorded_registration() -> Result<(), Box<dyn Error>
         .variants
         .first_mut()
         .ok_or("Missing corrected variant.")?;
+    if !variant.recipe.settings.auto_crop
+        || variant.geometry.as_ref().is_none_or(|geometry| {
+            let [_, _, width, height] = geometry.crop;
+            [width, height] == geometry.review.canvas
+        })
+    {
+        return Err("The aligned render did not crop its shifted bracket by default.".into());
+    }
     // Clearing the one-time control leaves the actual applied maps intact.
     variant.recipe.settings.alignment_correction = None;
     let name = variant.name.clone();

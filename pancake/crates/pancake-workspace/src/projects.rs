@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-use pancake::config::{AlignmentMode, JobSettings};
+use pancake::config::JobSettings;
 use pancake::project::{Batch, Recipe};
 use slint::{ModelRc, SharedString, VecModel};
 use slint_interpreter::{ComponentInstance, Struct, Value};
@@ -154,11 +154,7 @@ pub fn restore(window: &ComponentInstance, recipe: JobSettings) -> UiResult {
         .position(|choice| choice.id.parse() == Ok(recipe.method))
         .ok_or("Unknown stack method in the project.")?;
     window.set_property("method-index", i32::try_from(method)?.into())?;
-    window.set_property(
-        "alignment-enabled",
-        (recipe.alignment == AlignmentMode::Auto).into(),
-    )?;
-    window.set_property("crop-enabled", recipe.auto_crop.into())?;
+    crate::presentation::apply_alignment(window, recipe)?;
     window.set_property(
         "require-delivery-review",
         (recipe.review_policy == pancake::config::ReviewPolicy::RequireReview).into(),

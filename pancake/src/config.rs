@@ -319,6 +319,8 @@ pub struct JobSettings {
     /// Select focus and pyramid settings using input dimensions.
     pub auto: bool,
     /// Crop to the registered stack's usable area.
+    // Older recipes that omit the flag keep their original full-canvas behavior.
+    #[serde(default)]
     pub auto_crop: bool,
     /// Lossy output quality, as a percentage.
     pub quality: u8,
@@ -336,9 +338,10 @@ pub struct JobSettings {
 
 impl Default for JobSettings {
     fn default() -> Self {
+        let alignment = AlignmentMode::default();
         Self {
             method: Method::default(),
-            alignment: AlignmentMode::default(),
+            alignment,
             alignment_reference: AlignmentReference::default(),
             alignment_region: None,
             alignment_correction: None,
@@ -353,7 +356,7 @@ impl Default for JobSettings {
             slab_size: options::SLAB_SIZE.default,
             slab_overlap: options::SLAB_OVERLAP.default,
             auto: false,
-            auto_crop: false,
+            auto_crop: alignment.default_auto_crop(),
             quality: options::DEFAULT_QUALITY,
             quality_report: false,
             bit_depth: BitDepth::default(),

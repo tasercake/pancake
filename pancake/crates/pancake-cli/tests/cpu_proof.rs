@@ -107,6 +107,7 @@ fn registered_proofs_match_full_renders_for_bilinear_and_cubic_recipes()
             bit_depth: BitDepth::Sixteen,
             alignment_correction: Some(AlignmentCorrection::new(2, [3.5, -2.25])?),
             alignment_resampling: sampling,
+            auto_crop: false,
             review_policy: ReviewPolicy::AllowWarnings,
             ..JobSettings::default()
         };

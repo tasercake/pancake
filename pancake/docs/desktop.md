@@ -192,10 +192,10 @@ it again to include it. Select a source to move it earlier or later, or use
 **Reverse** to flip the whole focus sweep. This changes the processing order.
 
 **Align images** is checked by default. Pancake uses shared detail to choose a
-geometric model for each frame and refines the fit at high precision. Clear
-**Align images** to stack without automatic registration. **Crop to alignment
-margins** sits directly below it and is available while **Align images** is
-checked.
+geometric model for each frame and refines the fit at high precision. **Crop to
+alignment margins** is also checked by default and keeps the largest rectangle
+shared by the frames. Clear it to keep the full canvas. Clear **Align images**
+to stack without automatic registration or its default crop.
 
 In the Stack inspector, open **Advanced settings** and choose **Preview
 alignment…** under **Alignment details** to inspect a bracket before stacking.

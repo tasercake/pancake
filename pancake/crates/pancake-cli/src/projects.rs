@@ -10,8 +10,7 @@ use std::{
 use clap::{Args, Subcommand};
 use pancake::{
     config::{
-        AlignmentCorrection, AlignmentMode, DevicePreference, JobConfig, JobSettings, Method,
-        ReviewPolicy,
+        AlignmentCorrection, AlignmentMode, DevicePreference, JobConfig, Method, ReviewPolicy,
     },
     job::{Options, StackResult, run},
     project::{
@@ -49,6 +48,9 @@ enum Operation {
         /// Align automatically by default or copy the setting from --settings-from.
         #[arg(long, value_name = "MODE", value_parser = super::alignment_mode_parser())]
         alignment_mode: Option<AlignmentMode>,
+        /// Override the default or copied crop.
+        #[command(flatten)]
+        crop: super::CropArgs,
         /// Choose require-review or allow-warnings for rendered delivery.
         #[arg(long)]
         delivery_policy: Option<ReviewPolicy>,
@@ -214,16 +216,20 @@ impl Operation {
                 keep_order,
                 method,
                 alignment_mode,
+                crop,
                 delivery_policy,
                 settings_from,
             } => {
-                let mut settings = settings_from
+                let copied = settings_from
                     .as_deref()
                     .map(read)
                     .transpose()?
-                    .map_or_else(JobSettings::default, |project| project.recipe.settings);
+                    .map(|project| project.recipe.settings);
+                let mut settings = copied.unwrap_or_default();
                 settings.method = method.unwrap_or(settings.method);
                 settings.alignment = alignment_mode.unwrap_or(settings.alignment);
+                let auto_crop = settings.alignment.default_auto_crop();
+                settings.auto_crop = crop.enabled(copied.map_or(auto_crop, |old| old.auto_crop));
                 settings.review_policy = delivery_policy.unwrap_or(settings.review_policy);
                 let config = if keep_order {
                     JobConfig::ordered(&input, None, settings)?

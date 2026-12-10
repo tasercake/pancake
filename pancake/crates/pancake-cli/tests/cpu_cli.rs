@@ -62,6 +62,7 @@ fn help_is_headless() -> Result<(), Box<dyn Error>> {
         "--slab-overlap",
         "--auto",
         "--auto-crop",
+        "--no-auto-crop",
         "--quality",
         "--quality-report",
         "--bit-depth",
