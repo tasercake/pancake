@@ -184,6 +184,18 @@ fn exercise_slab_settings() -> Result<(), Box<dyn Error>> {
     workspace.set_property("device-index", 1_i32.into())?;
     let settings = || super::session::settings(&workspace);
     let slabs = || settings().map(|job| (job.slab_size, job.slab_overlap));
+    let initial = settings()?;
+    let engine = pancake::config::JobSettings::default();
+    if initial.method != engine.method
+        || initial.alignment != engine.alignment
+        || initial.kernel_size != engine.kernel_size
+        || initial.pyramid_levels != engine.pyramid_levels
+        || initial.auto_crop != engine.auto_crop
+    {
+        return Err(
+            "The compiled workspace opened with defaults that differ from the engine.".into(),
+        );
+    }
     if slabs()? != (0, 0) {
         return Err("The desktop must start with slabbing off.".into());
     }

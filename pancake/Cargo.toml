@@ -150,8 +150,8 @@ unescaped_backticks = "deny"
 [profile.release]
 overflow-checks = true
 
-# Slint parses the bundled UI once at startup. The same package also builds
-# as a proc-macro dependency, where Cargo already defaults to optimization 0.
+# Slint compiles the layout during the build. Its pinned format also supplies
+# the decoder used by both frontends.
 [profile.release.package.i-slint-compiler]
 opt-level = 0
 

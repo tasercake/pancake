@@ -276,15 +276,15 @@ fn configure_backend(options: &mut pancake::job::Options) -> Result<(), Box<dyn 
 /// # Errors
 /// Returns a component definition or callback binding error.
 fn create_workspace() -> Result<ComponentInstance, Box<dyn Error>> {
-    spin_on::spin_on(pancake_workspace::create())
+    pancake_workspace::create()
 }
 
-/// Smoke-check the same declarative component compiled on application startup.
+/// Smoke-check the same compiled component loaded on application startup.
 ///
 /// # Errors
 ///
-/// Returns real parser and schema diagnostics.
+/// Returns a decoding failure or a missing exported window.
 #[test]
-fn embedded_workspace_compiles() -> Result<(), String> {
-    spin_on::spin_on(pancake_workspace::compile()).map(drop)
+fn embedded_workspace_loads() -> Result<(), String> {
+    pancake_workspace::compiled_workspace().map(drop)
 }

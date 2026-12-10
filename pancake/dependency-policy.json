@@ -1051,6 +1051,38 @@
       "cargo_deny_skip": false
     },
     {
+      "name": "embedded-io",
+      "version": "0.4.0",
+      "reason": "Postcard declares optional adapters for both embedded-io versions. The Slint layout uses Postcard's slice decoder without enabling either I/O adapter.",
+      "parents": [
+        {
+          "name": "postcard",
+          "version": "1.2.0",
+          "requirement": "^0.4"
+        }
+      ],
+      "reviewed_on": "2026-12-10",
+      "expires_on": "2027-03-10",
+      "clippy_allow": true,
+      "cargo_deny_skip": false
+    },
+    {
+      "name": "embedded-io",
+      "version": "0.6.1",
+      "reason": "Postcard declares optional adapters for both embedded-io versions. The Slint layout uses Postcard's slice decoder without enabling either I/O adapter.",
+      "parents": [
+        {
+          "name": "postcard",
+          "version": "1.2.0",
+          "requirement": "^0.6"
+        }
+      ],
+      "reviewed_on": "2026-12-10",
+      "expires_on": "2027-03-10",
+      "clippy_allow": true,
+      "cargo_deny_skip": false
+    },
+    {
       "name": "foldhash",
       "version": "0.1.5",
       "reason": "Distinct hashbrown generations require matching hash implementations; hash state is internal to each owning collection.",
@@ -3703,6 +3735,11 @@
         {
           "name": "android-activity",
           "version": "0.6.1",
+          "requirement": "^2"
+        },
+        {
+          "name": "cobs",
+          "version": "0.3.0",
           "requirement": "^2"
         },
         {
