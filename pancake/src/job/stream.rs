@@ -7,7 +7,7 @@ use std::{borrow::Cow, ops::Range};
 #[cfg(target_family = "wasm")]
 use web_time::Instant;
 
-use crate::config::{JobSettings, Method};
+use crate::config::{AlignmentMode, JobSettings, Method};
 use crate::fusion::exposure::ExposureAccumulator;
 use crate::fusion::{
     FocusTracking, ParfaitAccumulator, automatic_parameters, sharpness_async, slab_ranges,
@@ -30,12 +30,159 @@ mod inspection;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod input_tests {
+    //! Input reuse during reference selection.
+
+    use crate::config::{AlignmentMode, AlignmentReference, JobSettings};
+    use crate::image_io::{Original, RgbImage};
+    use crate::job::{Generation, JobControl};
+
+    use super::{Frames, preflight};
+
+    /// Reference selection can use the first original that opened the canvas.
+    /// # Errors
+    /// Returns a preflight error or a redundant load of the first original.
+    #[test]
+    fn preflight_reuses_the_decoded_first_original() -> Result<(), String> {
+        let original = || {
+            let samples = (0_u16..768).map(|value| f32::from(value) / 768.0).collect();
+            RgbImage::new(16, 16, samples)
+        };
+        let first = original()?;
+        let settings = JobSettings {
+            alignment: AlignmentMode::Auto,
+            alignment_reference: AlignmentReference::Auto,
+            ..JobSettings::default()
+        };
+        let device = cubecl::Device::cpu().map_err(|error| error.to_string())?;
+        let control = JobControl::new(Generation::from_counter(1), 2)?;
+        let mut loaded = Vec::new();
+        let mut frames = Frames {
+            count: 2,
+            load: async |index| {
+                loaded.push(index);
+                original().map(Original::Rgb)
+            },
+        };
+        let _review = cubecl::future::block_on(preflight(
+            &settings,
+            &mut frames,
+            first,
+            &device,
+            16_777_216,
+            &control,
+            |_| {},
+        ))
+        .map_err(|error| error.to_string())?;
+        if loaded.contains(&0) {
+            return Err("Reference selection reloaded the decoded first original.".to_owned());
+        }
+        Ok(())
+    }
+
+    /// A probe already decoded in the same job can supply the following blend.
+    /// # Errors
+    /// Returns a stack error or a redundant read of the probed original.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn stack_reuses_an_original_decoded_during_reference_selection() -> Result<(), String> {
+        use crate::config::{DevicePreference, Method};
+        use crate::runtime::select_runtime;
+
+        use super::{Resources, Updates, process};
+
+        let original = || {
+            let samples = (0_u16..768)
+                .map(|value| f32::from(value % 53) / 53.0)
+                .collect();
+            RgbImage::new(16, 16, samples)
+        };
+        let bytes = 16_777_216;
+        let runtime = select_runtime(DevicePreference::Cpu, None, bytes, None)?;
+        for alignment_reference in [AlignmentReference::Auto, AlignmentReference::Middle] {
+            let settings = JobSettings {
+                method: Method::Parfait,
+                alignment: AlignmentMode::Auto,
+                alignment_reference,
+                ..JobSettings::default()
+            };
+            let control = JobControl::new(Generation::from_counter(1), 2)?;
+            let mut loaded = Vec::new();
+            let mut frames = Frames {
+                count: 2,
+                load: async |index| {
+                    loaded.push(index);
+                    original().map(Original::Rgb)
+                },
+            };
+            let product = cubecl::future::block_on(process(
+                (&settings, None),
+                &mut frames,
+                original()?,
+                &runtime,
+                Resources {
+                    bytes,
+                    preview_depth: false,
+                    inspect_source: false,
+                },
+                &control,
+                Updates::new(|_| {}, None),
+            ))
+            .map_err(|error| error.to_string())?;
+            if product.transforms.len() != 2 {
+                return Err("The stack did not use both originals.".to_owned());
+            }
+            if loaded != [1] {
+                return Err(format!(
+                    "The blend reloaded a source decoded during reference selection: {loaded:?}."
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Ordered originals with one asynchronous decode in flight.
 pub(super) struct Frames<Load> {
     /// Number of originals.
     pub(super) count: usize,
     /// Decode an original by its stable zero-based index.
     pub(super) load: Load,
+}
+
+/// Original rasters already decoded by reference selection within this job.
+#[derive(Debug, Default)]
+pub(super) struct StagedOriginals {
+    /// Unused part of the working budget available during reference selection.
+    remaining: usize,
+    /// Only probed originals are retained, keyed by their bracket position.
+    images: Vec<(usize, RgbImage)>,
+}
+
+impl StagedOriginals {
+    /// Limit staging to space reserved by the stack plan.
+    const fn new(bytes: usize) -> Self {
+        Self {
+            remaining: bytes,
+            images: Vec::new(),
+        }
+    }
+
+    /// Keep ownership of an admitted probe when it fits the remaining allocation.
+    pub(super) fn retain(&mut self, index: usize, image: RgbImage) {
+        let bytes = size_of_val(image.samples());
+        if let Some(remaining) = self.remaining.checked_sub(bytes) {
+            self.remaining = remaining;
+            self.images.push((index, image));
+        }
+    }
+
+    /// Supply a staged original once, at its normal position in the ordered blend.
+    fn take(&mut self, index: usize) -> Option<RgbImage> {
+        let entry = self.images.iter().position(|(frame, _)| *frame == index)?;
+        Some(self.images.swap_remove(entry).1)
+    }
 }
 
 /// Logical budget and optional display computation for this request.
@@ -156,6 +303,8 @@ struct Plan {
     working_bytes: usize,
     /// Attribution collected while blending originals, within a slab or directly.
     tracking: FocusTracking,
+    /// Aligned Parfait may reuse one shader variant across both coverage layouts.
+    bind_full_coverage: bool,
 }
 
 impl Plan {
@@ -242,6 +391,21 @@ impl Plan {
                     FocusTracking::Off
                 }
             };
+        let mask_bytes = Coverage::working_bytes(canvas).saturating_mul(2);
+        let mask_budget = accumulator_bytes.saturating_sub(mask_bytes);
+        let bind_full_coverage = settings.method == Method::Parfait
+            && settings.alignment == AlignmentMode::Auto
+            && slabs.len() == 1
+            && ParfaitAccumulator::check_budget(
+                first.samples().len() / 3,
+                u16::try_from(kernel_size).unwrap_or_default(),
+                mask_budget,
+                tracking,
+            )
+            .is_ok();
+        if bind_full_coverage {
+            accumulator_bytes = mask_budget;
+        }
         Ok(Self {
             encoded_color: first.sample_encoding() != crate::image_io::SampleEncoding::Float,
             canvas,
@@ -254,7 +418,36 @@ impl Plan {
             reuse_warp,
             working_bytes: bytes,
             tracking,
+            bind_full_coverage,
         })
+    }
+
+    /// Reserve staging in the accumulator's unused budget, keeping its full tracking mode.
+    fn stage_originals(&self, settings: &JobSettings, first: &RgbImage) -> StagedOriginals {
+        if settings.method != Method::Parfait
+            || settings.alignment != AlignmentMode::Auto
+            || self.slabs.len() != 1
+        {
+            return StagedOriginals::default();
+        }
+        let samples = first.samples();
+        let frame_bytes = size_of_val(samples);
+        let window = u16::try_from(self.kernel_size).unwrap_or_default();
+        // Automatic reference selection can probe four originals past the first.
+        let budget = (1_usize..=4)
+            .rev()
+            .map(|count| frame_bytes.saturating_mul(count))
+            .find(|&bytes| {
+                ParfaitAccumulator::check_budget(
+                    samples.len() / 3,
+                    window,
+                    self.accumulator_bytes.saturating_sub(bytes),
+                    self.tracking,
+                )
+                .is_ok()
+            })
+            .unwrap_or_default();
+        StagedOriginals::new(budget)
     }
 }
 
@@ -295,7 +488,14 @@ impl Accumulator {
                 plan.accumulator_bytes,
                 tracking,
             )
-            .map(|parfait| Self::Parfait(Box::new(parfait))),
+            .map(|parfait| {
+                let parfait = if plan.bind_full_coverage {
+                    parfait.with_full_coverage_mask()
+                } else {
+                    parfait
+                };
+                Self::Parfait(Box::new(parfait))
+            }),
         }
     }
 
@@ -387,6 +587,8 @@ struct Originals<'a, Load> {
     device: &'a cubecl::Device,
     /// The already decoded frame that established the canvas.
     first: Option<RgbImage>,
+    /// Reference probe originals waiting for their place in the stack.
+    staged: StagedOriginals,
     /// Registration proxies and compact transform evidence.
     alignment: Alignment,
     /// Most recent reusable registered frame and its position in the frozen bracket.
@@ -539,6 +741,8 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
             } else {
                 let image = if let Some(first) = self.first.take() {
                     Original::Rgb(first)
+                } else if let Some(staged) = self.staged.take(index) {
+                    Original::Rgb(staged)
                 } else {
                     (self.frames.load)(index).await?
                 };
@@ -619,6 +823,7 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
                 FrameAdmission {
                     budget: self.plan.registration_bytes,
                     retain_input: self.retain_input,
+                    warp_resident: matches!(accumulator, Accumulator::Parfait(_)),
                     allow_partial: accumulator.accepts_partial_coverage(),
                 },
             )
@@ -803,13 +1008,14 @@ pub(super) async fn process(
         .then(|| DepthEstimator::new(plan.canvas, frames.count))
         .transpose()?;
     let retain_input = settings.slab_size == 0;
+    let mut staged = plan.stage_originals(settings, &first);
     let alignment = if let Some(report) = replay {
         Alignment::restore(settings, plan.canvas, frames.count, report)?
     } else {
-        Alignment::new(
+        Alignment::prepare(
             device,
             settings,
-            frames,
+            (frames, Some(&first), &mut staged),
             plan.canvas,
             plan.scale_factor,
             plan.registration_bytes,
@@ -826,6 +1032,7 @@ pub(super) async fn process(
         device,
         color: crate::color::WorkingColor::new(&first)?,
         first: Some(first),
+        staged,
         alignment,
         warped: None,
         depth,
@@ -879,10 +1086,10 @@ async fn preflight(
 ) -> Result<Product, JobError> {
     let canvas = Bounds::new(0, 0, first.width(), first.height())?;
     let color = crate::color::WorkingColor::new(&first)?;
-    let mut alignment = Alignment::new(
+    let mut alignment = Alignment::prepare(
         device,
         settings,
-        frames,
+        (frames, Some(&first), &mut StagedOriginals::default()),
         canvas,
         settings.scale_factor,
         budget,

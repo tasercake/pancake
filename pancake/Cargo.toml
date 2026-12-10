@@ -149,20 +149,21 @@ unescaped_backticks = "deny"
 
 [profile.release]
 overflow-checks = true
+lto = "thin"
 
 # Slint compiles the layout during the build. Its pinned format also supplies
 # the decoder used by both frontends.
 [profile.release.package.i-slint-compiler]
 opt-level = 0
 
-# These crates build IR and lower it to LLVM. CubeCL's generated kernels are
-# optimized by its runtime after this host code runs.
+# The CLI compiles CubeCL shader IR during the timed job.
 [profile.release.package.cubecl-ir]
-opt-level = 1
+opt-level = 3
 
 [profile.release.package.pliron]
-opt-level = 1
+opt-level = 3
 
+# LLVM lowering serves the CPU backend.
 [profile.release.package.pliron-llvm]
 opt-level = 1
 
@@ -184,6 +185,17 @@ opt-level = 1
 inherits = "release"
 opt-level = "s"
 lto = "thin"
+
+# Optimize the shared stack engine's host work in the browser worker.
+[profile.wasm-release.package.pancake]
+opt-level = 3
+
+# The worker decodes camera JPEGs and records source and result fingerprints.
+[profile.wasm-release.package.zune-jpeg]
+opt-level = 3
+
+[profile.wasm-release.package.sha2]
+opt-level = 3
 
 # The browser runs Slint's serialized layout decoder during startup.
 [profile.wasm-release.package.i-slint-compiler]

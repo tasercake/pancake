@@ -38,6 +38,8 @@ pub struct ParfaitAccumulator {
     source_index: Option<u32>,
     /// Which source data the owner will consume from this pass.
     tracking: FocusTracking,
+    /// Use one kernel variant for full and partial coverage during alignment.
+    bind_full_coverage: bool,
 }
 
 /// Validated host or resident samples entering the focus compute stream.
@@ -82,6 +84,8 @@ struct FocusState {
     context: parfait::Context,
     /// Per-pixel source decisions when requested and within budget.
     inspection: Option<Inspection>,
+    /// All-covered footprint shared by frames that fill this canvas.
+    full_coverage: Option<TensorHandle>,
 }
 
 impl fmt::Debug for FocusState {
@@ -199,7 +203,14 @@ impl ParfaitAccumulator {
             compact: None,
             source_index: tracking.tracks_sources().then_some(0),
             tracking,
+            bind_full_coverage: false,
         })
+    }
+
+    /// Reuse the masked kernels for full coverage when the job has reserved its mask.
+    pub(crate) const fn with_full_coverage_mask(mut self) -> Self {
+        self.bind_full_coverage = true;
+        self
     }
 
     /// Incorporate a finite packed RGB frame. Identity inputs retain their
@@ -303,7 +314,13 @@ impl ParfaitAccumulator {
         };
         let coverage = upload_coverage(&client, coverage);
         let state = previous.get_or_insert_with(|| {
-            FocusState::new(client, self.shape, self.kernel_size | 1, self.tracking)
+            FocusState::new(
+                client,
+                self.shape,
+                self.kernel_size | 1,
+                self.tracking,
+                self.bind_full_coverage,
+            )
         });
         let submission = Submission {
             first,
@@ -314,7 +331,7 @@ impl ParfaitAccumulator {
             .process(
                 self.shape,
                 &frame,
-                coverage.as_ref(),
+                coverage.as_ref().or(state.full_coverage.as_ref()),
                 self.kernel_size,
                 submission,
             )
@@ -422,7 +439,13 @@ impl ParfaitAccumulator {
 
 impl FocusState {
     /// Allocate reusable input, accumulation and separable-filter buffers.
-    fn new(client: Client, shape: ImageShape, window: u16, tracking: FocusTracking) -> Self {
+    fn new(
+        client: Client,
+        shape: ImageShape,
+        window: u16,
+        tracking: FocusTracking,
+        bind_full_coverage: bool,
+    ) -> Self {
         let coefficients = upload(&client, &gaussian_coefficients(window));
         let context = parfait::Context::new(&client, window);
         let records_sources = tracking.tracks_sources();
@@ -433,6 +456,8 @@ impl FocusState {
             coefficients,
             context,
             inspection,
+            full_coverage: bind_full_coverage
+                .then(|| super::buffers::upload_full_coverage(&client, shape.area)),
             luma: empty(&client, shape.area),
             energy: empty(&client, shape.area),
             weights: empty(&client, shape.area),

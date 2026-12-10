@@ -33,8 +33,8 @@ pub(super) async fn phase_peaks(
     let a = forward(client, reference, extent, side, complex, &twiddles, true);
     let b = forward(client, source, extent, side, complex, &twiddles, false);
     let phase = TensorHandle::empty(client, [complex], f32::cube_type());
-    let dim = CubeDim::new(client, complex);
-    let count = cubecl::calculate_cube_count_elemwise(client, complex, dim);
+    let dim = CubeDim::new(client, area);
+    let count = cubecl::calculate_cube_count_elemwise(client, area, dim);
     cross_phase::launch(
         client,
         count,
@@ -60,8 +60,9 @@ fn forward(
     prepare_twiddles: bool,
 ) -> TensorHandle {
     let input = TensorHandle::empty(client, [complex], f32::cube_type());
-    let dim = CubeDim::new(client, complex);
-    let count = cubecl::calculate_cube_count_elemwise(client, complex, dim);
+    let area = side.saturating_mul(side);
+    let dim = CubeDim::new(client, area);
+    let count = cubecl::calculate_cube_count_elemwise(client, area, dim);
     window_luma::launch(
         client,
         count,
@@ -86,34 +87,71 @@ fn transform(
     twiddles: &TensorHandle,
     inverse: bool,
 ) -> TensorHandle {
-    let dim = CubeDim::new(client, side);
-    let count = cubecl::calculate_cube_count_elemwise(client, side, dim);
     let scratch = TensorHandle::empty(client, [complex], f32::cube_type());
     let result = TensorHandle::empty(client, [complex], f32::cube_type());
     let direction_offset = if inverse { 2 } else { 0 };
-    fft_lines::launch(
+    launch_lines(client, input, &scratch, twiddles, side, 0, direction_offset);
+    launch_lines(
         client,
-        count.clone(),
-        dim,
-        input.into_arg(),
-        scratch.clone().into_arg(),
-        twiddles.clone().into_arg(),
-        side,
-        0,
-        direction_offset,
-    );
-    fft_lines::launch(
-        client,
-        count,
-        dim,
-        scratch.into_arg(),
-        result.clone().into_arg(),
-        twiddles.clone().into_arg(),
+        scratch,
+        &result,
+        twiddles,
         side,
         1,
         direction_offset,
     );
     result
+}
+
+/// Use one workgroup per Fourier line when the adapter has enough shared memory.
+fn launch_lines(
+    client: &Client,
+    input: TensorHandle,
+    output: &TensorHandle,
+    twiddles: &TensorHandle,
+    side: usize,
+    axis: usize,
+    direction_offset: usize,
+) {
+    let lanes = side
+        .checked_div(2)
+        .and_then(|half| u32::try_from(half).ok())
+        .unwrap_or_default();
+    let limits = &client.properties().hardware;
+    let shared_bytes = SPECTRUM_LIMIT.saturating_mul(size_of::<[f32; 2]>());
+    if lanes != 0
+        && limits.num_cpu_cores.is_none()
+        && lanes <= limits.max_units_per_cube
+        && lanes <= limits.max_cube_dim.0
+        && shared_bytes <= limits.max_shared_memory_size
+    {
+        let count = cubecl::calculate_cube_count_elemwise(client, side, CubeDim::new_single());
+        parallel_lines::launch(
+            client,
+            count,
+            CubeDim::new_1d(lanes),
+            input.into_arg(),
+            output.clone().into_arg(),
+            twiddles.clone().into_arg(),
+            side,
+            axis,
+            direction_offset,
+        );
+    } else {
+        let dim = CubeDim::new(client, side);
+        let count = cubecl::calculate_cube_count_elemwise(client, side, dim);
+        fft_lines::launch(
+            client,
+            count,
+            dim,
+            input.into_arg(),
+            output.clone().into_arg(),
+            twiddles.clone().into_arg(),
+            side,
+            axis,
+            direction_offset,
+        );
+    }
 }
 
 /// Read the strongest unambiguous shift from the normalized correlation surface.
@@ -188,6 +226,10 @@ fn window_luma(
     side: usize,
     prepare_twiddles: u32,
 ) {
+    let pixel = ABSOLUTE_POS;
+    if pixel >= side * side {
+        terminate!();
+    }
     let half = side / 2;
     if prepare_twiddles != 0 && ABSOLUTE_POS < half {
         let at = ABSOLUTE_POS * 4;
@@ -200,26 +242,22 @@ fn window_luma(
         twiddles[at + 2] = inverse.cos();
         twiddles[at + 3] = inverse.sin();
     }
-    let pixel = ABSOLUTE_POS / 2;
-    if ABSOLUTE_POS % 2 == 0 {
-        let edge = f32::cast_from(side);
-        let col = f32::cast_from(pixel % side) + 0.5;
-        let row = f32::cast_from(pixel / side) + 0.5;
-        let sx = f32::cast_from(width) / edge;
-        let sy = f32::cast_from(height) / edge;
-        let x = col * sx - 0.5;
-        let y = row * sy - 0.5;
-        let center = bilinear(input, x, y, width, height, 0, 1);
-        let left = bilinear(input, x - sx, y, width, height, 0, 1);
-        let right = bilinear(input, x + sx, y, width, height, 0, 1);
-        let top = bilinear(input, x, y - sy, width, height, 0, 1);
-        let bottom = bilinear(input, x, y + sy, width, height, 0, 1);
-        let dx = (col * core::f32::consts::PI / edge).sin();
-        let dy = (row * core::f32::consts::PI / edge).sin();
-        output[ABSOLUTE_POS] = dx * dx * dy * dy * (center - 0.25 * (left + right + top + bottom));
-    } else {
-        output[ABSOLUTE_POS] = 0.0;
-    }
+    let edge = f32::cast_from(side);
+    let col = f32::cast_from(pixel % side) + 0.5;
+    let row = f32::cast_from(pixel / side) + 0.5;
+    let sx = f32::cast_from(width) / edge;
+    let sy = f32::cast_from(height) / edge;
+    let x = col * sx - 0.5;
+    let y = row * sy - 0.5;
+    let center = bilinear(input, x, y, width, height, 0, 1);
+    let left = bilinear(input, x - sx, y, width, height, 0, 1);
+    let right = bilinear(input, x + sx, y, width, height, 0, 1);
+    let top = bilinear(input, x, y - sy, width, height, 0, 1);
+    let bottom = bilinear(input, x, y + sy, width, height, 0, 1);
+    let dx = (col * core::f32::consts::PI / edge).sin();
+    let dy = (row * core::f32::consts::PI / edge).sin();
+    output[2 * pixel] = dx * dx * dy * dy * (center - 0.25 * (left + right + top + bottom));
+    output[2 * pixel + 1] = 0.0_f32;
 }
 
 /// Reorder one index by its low-order bits for a radix-two butterfly.
@@ -297,6 +335,61 @@ fn fft_lines(
     }
 }
 
+/// Split the independent butterflies of each stage across one Fourier line.
+#[cube(launch, expand_only)]
+fn parallel_lines(
+    input: &Tensor<f32>,
+    output: &mut Tensor<f32>,
+    twiddles: &Tensor<f32>,
+    side: usize,
+    axis: usize,
+    direction_offset: usize,
+) {
+    let line = CUBE_POS;
+    if line >= side {
+        terminate!();
+    }
+    let pair = UNIT_POS_X as usize;
+    let vertical = axis != 0;
+    let mut real = Shared::<[f32]>::new_slice(SPECTRUM_LIMIT);
+    let mut imaginary = Shared::<[f32]>::new_slice(SPECTRUM_LIMIT);
+    #[unroll]
+    for part in 0_usize..2 {
+        let index = pair + part * (side / 2);
+        let input_at = cell(line, bit_reverse(index, side), side, vertical);
+        real[index] = input[input_at];
+        imaginary[index] = input[input_at + 1];
+    }
+    sync_cube();
+
+    let mut half = 1_usize;
+    while half < side {
+        let step = side / (2 * half);
+        let offset = pair % half;
+        let first = 2 * (pair - offset) + offset;
+        let second = first + half;
+        let term = 4 * offset * step + direction_offset;
+        let cos = twiddles[term];
+        let sin = twiddles[term + 1];
+        let re = real[second] * cos - imaginary[second] * sin;
+        let im = real[second] * sin + imaginary[second] * cos;
+        real[second] = real[first] - re;
+        imaginary[second] = imaginary[first] - im;
+        real[first] += re;
+        imaginary[first] += im;
+        sync_cube();
+        half *= 2;
+    }
+
+    #[unroll]
+    for part in 0_usize..2 {
+        let index = pair + part * (side / 2);
+        let output_at = cell(line, index, side, vertical);
+        output[output_at] = real[index];
+        output[output_at + 1] = imaginary[index];
+    }
+}
+
 /// Normalize cross power and retain phase, with no contribution from zero bins.
 #[cube(launch, expand_only)]
 fn cross_phase(
@@ -305,16 +398,20 @@ fn cross_phase(
     phase: &mut Tensor<f32>,
     side: usize,
 ) {
-    let index = (ABSOLUTE_POS / 2 % (side * side)) * 2;
+    if ABSOLUTE_POS >= side * side {
+        terminate!();
+    }
+    let index = ABSOLUTE_POS * 2;
     let dot = source[index] * reference[index] + source[index + 1] * reference[index + 1];
     let cross = source[index + 1] * reference[index] - source[index] * reference[index + 1];
     let magnitude = (dot * dot + cross * cross).sqrt();
-    let value = if ABSOLUTE_POS % 2 == 0 { dot } else { cross };
-    phase[ABSOLUTE_POS] = if magnitude > 1e-9 {
-        value / magnitude
+    if magnitude > 1e-9 {
+        phase[index] = dot / magnitude;
+        phase[index + 1] = cross / magnitude;
     } else {
-        0.0_f32
-    };
+        phase[index] = 0.0_f32;
+        phase[index + 1] = 0.0_f32;
+    }
 }
 
 #[cfg(test)]
