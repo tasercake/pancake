@@ -335,7 +335,7 @@ async function open() {
                 case "open-prepared-folder": void files.openPreparedFolder(command.recent); break;
                 case "open-samples": void files.samples(); break;
                 case "load-sample": void files.openSample(command.id); break;
-                case "close-samples": files.closeSamples(); break;
+                case "cancel-sample": files.cancelSample(); break;
                 case "open-stack-recipe": void openStackRecipe(command); break;
                 case "save-stack-recipe": void saveStackRecipe(command); break;
                 case "retain-files": files.retain(command.ids); break;
@@ -483,6 +483,7 @@ async function open() {
         pending.length = 0;
         status.hidden = true;
         workspace.inert = false;
+        void files.samples();
         return view;
     } catch (error) {
         status.textContent = String(error);

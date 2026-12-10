@@ -18,8 +18,8 @@ pancake-cli --cpu --input "near.tif" "far.tif" --output "stacked.tif" --bit-dept
 
 For an entire series, you can pass a quoted glob such as `"frames/*.tif"`. The output extension selects the format.
 
-To work with the same frames as a [browser sample](browser.md), save the
-sample JPEGs locally and pass them to `--input` in capture order.
+To work with a stack from the [browser's sample gallery](browser.md), save
+its JPEGs locally and pass them to `--input` in capture order.
 
 Native CPU processing supports captures up to 110 megapixels when the bracket
 fits the selected method's working memory. Start with **16-bit TIFF** for

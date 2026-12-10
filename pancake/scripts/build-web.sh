@@ -21,8 +21,8 @@ wasm-bindgen --target web --no-typescript --remove-name-section --out-name engin
 wasm-bindgen --target web --no-typescript --remove-name-section --out-name slint-workspace --out-dir "$bindings" \
     "$build/wasm32-unknown-unknown/release/pancake_workspace.wasm"
 
-mkdir -p "$distribution/fonts" "$distribution/examples"
-for obsolete in app.js style.css viewer.js source-previews.js ui.js ui_bg.wasm slint.html; do
+mkdir -p "$distribution/fonts"
+for obsolete in app.js style.css viewer.js source-previews.js ui.js ui_bg.wasm slint.html examples/focus-{far,near}.png; do
     if [[ -f "$distribution/$obsolete" ]]; then rm -- "$distribution/$obsolete"; fi
 done
 install -m 644 "$bindings"/{engine.js,engine_bg.wasm} "$distribution/"
@@ -33,7 +33,6 @@ install -m 644 workspace.json "$distribution/"
 install -m 644 crates/pancake-gui/assets/fonts/*.ttf "$distribution/fonts/"
 install -m 644 ../bokehforge/src/bokehforge/review/static/fonts/*-OFL.txt "$distribution/fonts/"
 install -m 644 ../assets/pancake-stacker-{icon,wordmark}.png "$distribution/"
-install -m 644 ../assets/quickstart/focus-{far,near}.png "$distribution/examples/"
 install -m 644 ../LICENSE "$distribution/LICENSE.txt"
 install -m 644 vendor/rawler-0.8.0/LICENSE "$distribution/RAWLER-LICENSE.txt"
 install -m 644 crates/pancake-gui/licenses/octicons.txt "$distribution/OCTICONS-LICENSE.txt"
