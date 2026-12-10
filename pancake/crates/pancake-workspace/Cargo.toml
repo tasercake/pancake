@@ -7,7 +7,7 @@ description = "Slint workspace shared by the Pancake Stacker desktop and browser
 license = "GPL-3.0-or-later"
 publish = false
 # Keep the build script in the source tree for the dependency audit.
-build = "src/compile_workspace.rs"
+build = "src/build.rs"
 
 [lib]
 crate-type = ["rlib", "cdylib"]
