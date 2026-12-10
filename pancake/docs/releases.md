@@ -55,8 +55,9 @@ The combined Slint desktop build uses Slint's GPLv3 grant. Include the packaged 
 After publishing a stable GitHub Release, the workflow uses GitHub's built-in `GITHUB_TOKEN` to push the static browser bundle to `pancake-web-release`. Cloudflare Pages deploys that branch through its GitHub App integration. Requests to the static files are free. The free plan allows 500 builds per month and 25 MiB per file. [Pages GitHub integration](https://developers.cloudflare.com/pages/configuration/git-integration/github-integration/) · [Pages pricing](https://developers.cloudflare.com/pages/functions/pricing/) · [Pages limits](https://developers.cloudflare.com/pages/platform/limits/)
 
 The [Pages configuration](../infra/browser-pages.tf) adopts the live
-`pancake` project and its `pancake.penukonda.me` hostname. It uses the
-existing Cloudflare GitHub App authorization for `tasercake/pancake`.
+`pancake` project, its `pancake.penukonda.me` hostname, and its proxied
+DNS record. It uses the existing Cloudflare GitHub App authorization for
+`tasercake/pancake`.
 Pages serves the `public` directory from `pancake-web-release` with
 automatic production deployments. Preview deployments are disabled.
 
@@ -84,13 +85,13 @@ variables and secrets.
 | Variable | `CLOUDFLARE_ZONE_ID` | ID of the `penukonda.me` zone |
 | Secret | `OPENTOFU_STATE_ACCESS_KEY_ID` | R2 S3 access key ID scoped to `pancake-infrastructure-state` |
 | Secret | `OPENTOFU_STATE_SECRET_ACCESS_KEY` | Matching R2 S3 secret with object read and write access |
-| Secret | `CLOUDFLARE_API_TOKEN` | Token with Pages and R2 Storage edit access in the account and Cache Rules edit access for `penukonda.me` |
+| Secret | `CLOUDFLARE_API_TOKEN` | Token with Pages and R2 Storage edit access in the account and DNS and Cache Rules edit access for `penukonda.me` |
 
 All Pancake web-serving resources use `pancake/browser.tfstate` in the
 private `pancake-infrastructure-state` bucket. Plans start from the existing
 sample bucket, CORS, and hostname records in that state. The first plan
-includes imports for the existing Pages project and hostname. The apply
-job rejects plans that delete or replace resources.
+includes imports for the existing Pages project, hostname, and DNS record.
+The apply job rejects plans that delete or replace resources.
 [R2 credentials](https://developers.cloudflare.com/r2/api/tokens/) · [Cloudflare token permissions](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)
 
 ### Provision the browser runtime cache
