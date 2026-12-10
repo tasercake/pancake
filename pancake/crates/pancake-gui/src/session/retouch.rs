@@ -1232,28 +1232,12 @@ fn apply(
             revision,
             publication: delivery,
         } => {
-            let mut checkpoint = None;
-            let outcome = projects
-                .get_mut(&request.document)
-                .ok_or_else(|| "Open a Retouch document first.".to_owned())
-                .and_then(|project| {
-                    let path = project.deliver(artifact, revision, &delivery)?;
-                    if artifact == Artifact::Project {
-                        checkpoint = Some(project.saved);
-                    }
-                    Ok(path)
-                });
-            publication = outcome
-                .as_ref()
-                .ok()
-                .and_then(|path| path.file_name())
-                .map(|name| {
-                    format!(
-                        "Published revision {revision} · Saved {}",
-                        name.to_string_lossy()
-                    )
-                });
-            delivery.finish(outcome, checkpoint);
+            publication = publish_revision(
+                projects.get_mut(&request.document),
+                artifact,
+                revision,
+                delivery,
+            );
             render = false;
         }
         command => {
@@ -1294,6 +1278,37 @@ fn apply(
         recovery_error,
         publication,
     })
+}
+
+/// Deliver the frozen revision and report the destination only after publication.
+fn publish_revision(
+    project: Option<&mut Project>,
+    artifact: Artifact,
+    revision: usize,
+    delivery: Publication,
+) -> Option<String> {
+    let mut checkpoint = None;
+    let outcome = project
+        .ok_or_else(|| "Open a Retouch document first.".to_owned())
+        .and_then(|project| {
+            let path = project.deliver(artifact, revision, &delivery)?;
+            if artifact == Artifact::Project {
+                checkpoint = Some(project.saved);
+            }
+            Ok(path)
+        });
+    let message = outcome
+        .as_ref()
+        .ok()
+        .and_then(|path| path.file_name())
+        .map(|name| {
+            format!(
+                "Published revision {revision} · Saved {}",
+                name.to_string_lossy()
+            )
+        });
+    delivery.finish(outcome, checkpoint);
+    message
 }
 
 /// Render both panes on the same sampling grid when the viewport changes.

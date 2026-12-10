@@ -40,7 +40,7 @@
     "crates/pancake-gui/src/session/projects.rs": "1ebd159919cd32a63e99127a42df3c5b315a7bc23fb0eb7fde84f5bff7745917",
     "crates/pancake-gui/src/session/proof.rs": "277999d7fc180c6ebc0b7feba283d34ffcd10607b5c9a7fc70b369916a01855a",
     "crates/pancake-gui/src/session/retouch/recovery.rs": "19cd70f4101e120c9f9e0faa32f33f83cc8c460594542ec6c1c1a7f9aaa14497",
-    "crates/pancake-gui/src/session/retouch.rs": "bcc9371cb940016be11203682df410fc45af2c866d8f1abce9d078e10666f6ba",
+    "crates/pancake-gui/src/session/retouch.rs": "ae020cae8f0bc77d642b027bec6f72999d6136e755f1d234576204117ba26a8e",
     "crates/pancake-gui/src/session.rs": "6565be5de9473752bb054390d8cf1a186e42053dbe9986e9d0081c3d710a7928",
     "crates/pancake-gui/src/shortcuts.rs": "a7cba123fb94dce7a9b84cae8d0581ce119e83240b4a35116185ccae7799c8ac",
     "crates/pancake-gui/src/sources/exports.rs": "c77df255bf9b04ee4e93f8a8701861451bd3bf45527bac83359496a28f8b229c",
