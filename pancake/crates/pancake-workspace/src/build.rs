@@ -43,7 +43,7 @@ struct SponsorCopy {
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=src/workspace.slint");
     println!("cargo:rerun-if-changed=../../workspace.json");
-    let design: Design = serde_json::from_str(include_str!("../../workspace.json"))?;
+    let design: Design = serde_json::from_str(include_str!("../../../workspace.json"))?;
     let mut source = fs::read_to_string("src/workspace.slint")?;
     design.append(&mut source)?;
     let path = SourcePath::new("src/workspace.slint");
