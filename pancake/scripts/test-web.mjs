@@ -674,10 +674,6 @@ test("startup discovers Wasm early and unlocks the rendered accessible workspace
                 super(url, options);
                 if (new URL(url).pathname.endsWith("/worker.js")) startup.push("worker");
             }
-            postMessage(message, ...rest) {
-                if (message.type === "initialize") startup.push("compute");
-                return super.postMessage(message, ...rest);
-            }
         };
         const instantiateStreaming = WebAssembly.instantiateStreaming;
         WebAssembly.instantiateStreaming = async (...args) => {
@@ -694,9 +690,14 @@ test("startup discovers Wasm early and unlocks the rendered accessible workspace
         });
         observer.observe(document, { subtree: true, attributes: true, attributeFilter: ["inert"] });
     `);
-    const { stages, preload } = await evaluate(`({ stages: startup,
-        preload: document.querySelector('link[rel="preload"][as="fetch"][crossorigin]')?.href })`);
-    assert.deepEqual(stages, ["worker", "workspace Wasm", "compute", "accessible"]);
+    const { stages, preload, preloadedModules } = await evaluate(`({ stages: startup,
+        preload: document.querySelector('link[rel="preload"][as="fetch"][crossorigin]')?.href,
+        preloadedModules: [...document.querySelectorAll('link[rel="modulepreload"]')]
+            .map(link => new URL(link.href).pathname.split("/").at(-1)) })`);
+    assert.deepEqual(stages, ["worker", "workspace Wasm", "accessible"]);
+    assert.ok(preloadedModules.includes("slint-workspace.js"));
+    assert.ok(preloadedModules.includes("slint-files.js"));
+    assert.ok(preloadedModules.includes("startup-wasm.js"));
     assert.deepEqual(network.filter(({url}) => url.endsWith("/slint-workspace_bg.wasm")).map(({url}) => url), [preload]);
 });
 

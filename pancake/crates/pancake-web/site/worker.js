@@ -27,17 +27,12 @@ const thumbnails = new Map();
 const nearby = new Map();
 
 // Source inspection can decode on a separate worker while this one owns a stack.
-const options = new URL(import.meta.url).searchParams;
-const sourceOnly = options.has("sources");
-const start = options.has("defer") ? Promise.withResolvers() : null;
-function loadBindings() {
-    if (sourceOnly) return init();
-    return init({
-        module_or_path: fetchStartupWasm(new URL("./engine_bg.wasm", import.meta.url),
-            received => postMessage({ type: "startup-download", received })),
-    });
-}
-const bindings = start ? start.promise.then(loadBindings) : loadBindings();
+const sourceOnly = new URL(import.meta.url).searchParams.has("sources");
+const bindings = sourceOnly ? init() : init({
+    // Let the workspace preload lead while both modules are downloading.
+    module_or_path: fetchStartupWasm(new URL("./engine_bg.wasm", import.meta.url),
+        received => postMessage({ type: "startup-download", received }), "low"),
+});
 const wasm = bindings.then(() => {
     if (!sourceOnly) postMessage({ type: "version", version: app_version() });
 });
@@ -54,9 +49,6 @@ function openDevice() {
 
 self.addEventListener("message", ({ data }) => {
     switch (data.type) {
-        case "initialize":
-            start?.resolve();
-            break;
         case "order-sources":
             void wasm.then(() => {
                 const indices = source_order(data.paths);

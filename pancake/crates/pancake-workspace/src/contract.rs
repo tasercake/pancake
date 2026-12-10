@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::fmt::Write as _;
 use std::sync::OnceLock;
 
 use pancake::config::{
@@ -11,6 +10,8 @@ use pancake::config::{
 };
 use pancake::image_io::ExportFormat;
 use serde::Deserialize;
+use slint::{ModelRc, SharedString, VecModel};
+use slint_interpreter::{ComponentInstance, Value};
 
 /// An ordered workspace choice with a stable processing identifier.
 #[derive(Debug)]
@@ -50,16 +51,6 @@ pub struct Sponsor {
     pub id: String,
     /// Successful retained stacks between prompts.
     pub threshold: u8,
-    /// Dialog heading.
-    title: String,
-    /// Explanation shown inside the dialog.
-    message: String,
-    /// Label for the opt-out checkbox.
-    opt_out: String,
-    /// Label for the dismiss action.
-    later: String,
-    /// Label for the link action.
-    action: String,
     /// Sponsor destination.
     pub url: String,
 }
@@ -86,16 +77,10 @@ pub struct Contract {
     pub import_limit: usize,
     /// Recent folders retained by the profile.
     pub history_limit: usize,
-    /// Viewer geometry and input constants.
-    viewer: BTreeMap<String, f64>,
     /// Shared workspace command and status copy.
     labels: BTreeMap<String, String>,
-    /// Shared logical dimensions for the desktop workspace.
-    layout: BTreeMap<String, u32>,
     /// Semantic colors ordered dark, then light.
     pub palette: BTreeMap<String, [String; 2]>,
-    /// Matching tool glyph path commands.
-    icons: BTreeMap<String, String>,
     /// Current funding prompt definition.
     pub sponsor: Sponsor,
 }
@@ -171,161 +156,95 @@ impl Contract {
             .ok_or("The workspace is missing a stacking method.")
     }
 
-    /// Project the shared data as bindings for the bundled Slint layout.
+    /// Publish ordered choices and defaults from the shared engine definitions.
+    ///
     /// # Errors
-    /// Returns invalid defaults or an inability to format the bindings.
-    pub fn slint(&self, workspace: &str) -> Result<String, Box<dyn Error>> {
-        let mut source = workspace.to_owned();
-        source.push_str("\nglobal Desk {\n    in property <bool> dark: true;\n");
-        source.push_str("    in property <color> accent: #ffffff;\n    in property <color> on-accent: #000000;\n");
-        source.push_str("    out property <string> workspace-face: \"IBM Plex Mono\";\n    out property <string> action-face: \"Space Grotesk\";\n");
-        for (role, [dark, light]) in &self.palette {
-            writeln!(
-                source,
-                "    out property <color> {role}: dark ? {dark} : {light};"
-            )?;
-        }
-        for (icon, commands) in &self.icons {
-            write_property(&mut source, "string", &format!("icon-{icon}"), commands)?;
-        }
-        source.push_str("}\nglobal SharedUi {\n");
-        self.write_settings(&mut source)?;
-        for (name, value) in &self.viewer {
-            write_property(&mut source, "float", &name.replace('_', "-"), value)?;
-        }
-        for (name, value) in &self.labels {
-            write_property(
-                &mut source,
-                "string",
-                &format!("text-{}", name.replace('_', "-")),
-                value,
-            )?;
-        }
-        for (name, value) in &self.layout {
-            write_property(&mut source, "float", &name.replace('_', "-"), value)?;
-        }
-        for (name, value) in [
-            ("sponsor-title", &self.sponsor.title),
-            ("sponsor-message", &self.sponsor.message),
-            ("sponsor-opt-out", &self.sponsor.opt_out),
-            ("sponsor-later", &self.sponsor.later),
-            ("sponsor-action", &self.sponsor.action),
-        ] {
-            write_property(&mut source, "string", name, value)?;
-        }
-        source.push_str("}\n");
-        Ok(source)
-    }
-
-    /// Publish the ordered choices and resolve default indices from stable identifiers.
-    /// # Errors
-    /// Returns invalid defaults or an inability to format the bindings.
-    fn write_settings(&self, source: &mut String) -> Result<(), Box<dyn Error>> {
+    /// Returns an invalid default or an incompatible workspace binding.
+    pub(crate) fn configure(&self, view: &ComponentInstance) -> Result<(), Box<dyn Error>> {
+        let set = |name: &str, value: Value| view.set_global_property("SharedUi", name, value);
         let defaults = JobSettings::default();
-        let default_method = Method::CHOICES
+        let default_method = self.method(defaults.method)?;
+        let default_alignment = self
+            .alignments
             .iter()
-            .find(|choice| choice.value == defaults.method)
-            .ok_or("Missing default method.")?
-            .id;
-        let default_alignment = AlignmentMode::CHOICES
-            .iter()
-            .find(|choice| choice.value == defaults.alignment)
-            .ok_or("Missing default alignment.")?
-            .id;
+            .find(|choice| choice.id.parse::<AlignmentMode>() == Ok(defaults.alignment))
+            .ok_or("Missing default alignment.")?;
         for (name, choices, default) in [
             ("method", self.methods.as_slice(), default_method),
             ("alignment", self.alignments.as_slice(), default_alignment),
         ] {
-            let labels: Vec<&str> = choices.iter().map(|choice| choice.label.as_str()).collect();
+            let labels = choices
+                .iter()
+                .map(|choice| SharedString::from(choice.label.as_str()));
             let selected = choices
                 .iter()
-                .position(|choice| choice.id == default)
-                .ok_or("The default stack setting is missing from the workspace.")?;
-            write_property(source, "[string]", &format!("{name}-labels"), &labels)?;
-            write_property(source, "int", &format!("default-{name}"), &selected)?;
+                .position(|choice| choice.id == default.id)
+                .ok_or("Missing default stack setting.")?;
+            set(&format!("{name}-labels"), model(labels).into())?;
+            set(&format!("default-{name}"), i32::try_from(selected)?.into())?;
         }
-        let ids: Vec<String> = self
+        let ids = self
             .methods
             .iter()
-            .map(|choice| format!("method.{}", choice.id))
-            .collect();
-        write_property(source, "[string]", "method-ids", &ids)?;
-        write_property(source, "bool", "default-auto-crop", &defaults.auto_crop)?;
-        for setting in INSPECTOR_INTEGERS {
-            let key = setting.id.replace('_', "-");
-            let enabled: Vec<bool> = self
+            .map(|choice| SharedString::from(format!("method.{}", choice.id)));
+        set("method-ids", model(ids).into())?;
+        set("default-auto-crop", defaults.auto_crop.into())?;
+        for field in INSPECTOR_INTEGERS {
+            let key = field.id.replace('_', "-");
+            let value = field.enabled_default.unwrap_or(field.default).to_string();
+            let enabled = self
                 .methods
                 .iter()
-                .map(|choice| choice.id.parse::<Method>().ok() == setting.inspector)
-                .collect();
-            write_property(
-                source,
-                "string",
-                &format!("default-{key}"),
-                &setting
-                    .enabled_default
-                    .unwrap_or(setting.default)
-                    .to_string(),
+                .map(|choice| choice.id.parse::<Method>().ok() == field.inspector);
+            set(&format!("default-{key}"), SharedString::from(value).into())?;
+            set(
+                &format!("label-{key}"),
+                SharedString::from(field.label).into(),
             )?;
-            write_property(source, "string", &format!("label-{key}"), &setting.label)?;
-            write_property(source, "[bool]", &format!("{key}-methods"), &enabled)?;
+            set(&format!("{key}-methods"), model(enabled).into())?;
         }
-        let formats: Vec<&str> = self
+        let formats = self
             .formats
             .iter()
-            .map(|format| format.label.as_str())
-            .collect();
-        let depths: Vec<bool> = self.formats.iter().map(|format| format.bit_depth).collect();
-        let extensions: Vec<&str> = self
+            .map(|format| SharedString::from(format.label.as_str()));
+        let extensions = self
             .formats
             .iter()
-            .map(|format| format.extension.as_str())
-            .collect();
-        let fixed_precision: Vec<&str> = self
+            .map(|format| SharedString::from(format.extension.as_str()));
+        let fixed_precision = self
             .formats
             .iter()
-            .map(|format| match format.id.as_str() {
-                "jpg" => "8-bit",
-                "exr" => "32-bit float",
-                _ => "",
-            })
-            .collect();
+            .map(|format| SharedString::from(format.fixed_precision()));
+        let depths = self.formats.iter().map(|format| format.bit_depth);
         let selected = self
             .formats
             .iter()
             .position(|format| format.id == self.defaults.format)
-            .ok_or("The default output format is missing from the workspace.")?;
-        write_property(source, "[string]", "output-formats", &formats)?;
-        write_property(source, "[string]", "output-extensions", &extensions)?;
-        write_property(
-            source,
-            "[string]",
-            "output-fixed-precision",
-            &fixed_precision,
-        )?;
-        write_property(source, "[bool]", "format-bit-depth", &depths)?;
-        write_property(source, "int", "default-format", &selected)?;
-        write_property(
-            source,
-            "int",
-            "default-depth",
-            &u8::from(self.defaults.depth == 16),
-        )
+            .ok_or("Missing default output format.")?;
+        set("output-formats", model(formats).into())?;
+        set("output-extensions", model(extensions).into())?;
+        set("output-fixed-precision", model(fixed_precision).into())?;
+        set("format-bit-depth", model(depths).into())?;
+        set("default-format", i32::try_from(selected)?.into())?;
+        set("default-depth", i32::from(self.defaults.depth == 16).into())?;
+        Ok(())
     }
 }
 
-/// Render one JSON scalar or array using Slint's matching literal syntax.
-/// # Errors
-/// Returns an inability to serialize or append the property.
-fn write_property(
-    source: &mut String,
-    kind: &str,
-    name: &str,
-    value: &impl serde::Serialize,
-) -> Result<(), Box<dyn Error>> {
-    let literal = serde_json::to_string(value)?;
-    writeln!(source, "    out property <{kind}> {name}: {literal};")?;
-    Ok(())
+impl Format {
+    /// Precision displayed for formats that have no integer-depth selector.
+    fn fixed_precision(&self) -> &'static str {
+        match self.id.as_str() {
+            "jpg" => "8-bit",
+            "exr" => "32-bit float",
+            _ => "",
+        }
+    }
+}
+
+/// Own the generated workspace choice model.
+fn model<T: Clone + 'static>(items: impl Iterator<Item = T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(items.collect::<Vec<_>>()))
 }
 
 #[cfg(test)]
@@ -356,14 +275,21 @@ mod tests {
     /// Returns invalid workspace metadata or a missing delivery choice.
     #[test]
     fn export_sheet_displays_format_suffix_and_fixed_precision() -> Result<(), Box<dyn Error>> {
-        let slint = super::load()?.slint("")?;
-        for property in [
-            r#"output-extensions: ["png","jpg","tif","exr"]"#,
-            r#"output-fixed-precision: ["","8-bit","","32-bit float"]"#,
-        ] {
-            if !slint.contains(property) {
-                return Err(format!("The export sheet is missing {property}.").into());
-            }
+        let workspace = super::load()?;
+        let outputs: Vec<_> = workspace
+            .formats
+            .iter()
+            .map(|format| (format.extension.as_str(), format.fixed_precision()))
+            .collect();
+        if outputs
+            != [
+                ("png", ""),
+                ("jpg", "8-bit"),
+                ("tif", ""),
+                ("exr", "32-bit float"),
+            ]
+        {
+            return Err(format!("Unexpected export choices: {outputs:?}.").into());
         }
         Ok(())
     }

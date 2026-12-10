@@ -44,8 +44,12 @@ impl BrowserView {
     /// # Errors
     /// Returns a renderer, compiler, binding, or event loop failure.
     #[expect(
-        clippy::future_not_send,
-        reason = "The browser window and JS callbacks are main-thread objects"
+        clippy::unused_async,
+        reason = "keep the promise-returning browser binding"
+    )]
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "wasm-bindgen uses the async signature for the existing JS promise API"
     )]
     pub async fn open(
         publish_accessibility: Function,
@@ -63,7 +67,7 @@ impl BrowserView {
             .map_err(js_error)?;
         slint::platform::set_platform(Box::new(platform)).map_err(js_error)?;
         crate::branding::register_fonts().map_err(js_error)?;
-        let window = crate::create().await.map_err(js_error)?;
+        let window = crate::create().map_err(js_error)?;
         window
             .set_property("native-menu-bar", false.into())
             .map_err(js_error)?;

@@ -53,8 +53,7 @@ export async function open(startup) {
         };
         const delivery = (reply) => receive({ type: "delivery", reply });
         const files = mountFiles(workspace, receive);
-        // Load the worker scripts early and defer the engine download until the UI Wasm arrives.
-        worker = new Worker(new URL("./worker.js?defer", import.meta.url), { type: "module" });
+        worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
         const restored = files.restoreStackSession();
         let settleCompute;
         const computeSettled = new Promise(resolve => { settleCompute = resolve; });
@@ -470,7 +469,6 @@ export async function open(startup) {
         const module = fetchStartupWasm(new URL("./slint-workspace_bg.wasm", import.meta.url),
             bytes => startup.download("workspace", bytes));
         await init({ module_or_path: module });
-        worker.postMessage({ type: "initialize" });
         startup.preparing("workspace");
         await restored;
         let width = workspace.clientWidth;
