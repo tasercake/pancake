@@ -15,6 +15,7 @@ import re
 from secrets import token_hex
 from socket import gethostname, socket
 import sys
+from tempfile import TemporaryFile
 from threading import Lock, Thread
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
@@ -32,7 +33,7 @@ from .images import (
 from .ratings import RatingConflict, Ratings, UNCONDITIONAL
 from .runs import Runs, lock_store
 from .scores import Scores
-from .splat_library import file_revision
+from .splat_library import file_revision, read_ply_header, write_render_ply
 from .splats import Splats
 from .stacker_setup import REPO
 from .stackers import configured_stackers
@@ -43,7 +44,8 @@ ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
           "/splats": ("splats.html", "text/html; charset=utf-8"),
           "/splats.js": ("splats.js", "text/javascript; charset=utf-8"),
           "/splat-viewer.js": ("splat-viewer.js", "text/javascript; charset=utf-8"),
-          "/splat-full.js": ("splat-full.js", "text/javascript; charset=utf-8"),
+          "/splat-render.js": ("splat-render.js", "text/javascript; charset=utf-8"),
+          "/splat-render.html": ("splat-render.html", "text/html; charset=utf-8"),
           "/splats.css": ("splats.css", "text/css; charset=utf-8"),
           "/appearance.js": ("appearance.js", "text/javascript; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
@@ -588,14 +590,17 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/splats/methods":
             self.json(200, app.splats.methods())
         elif path == "/api/splats/asset":
-            record = app.splats.detail(query["id"])
-            record["cuda"] = record["cuda"] and ip_address(self.client_address[0]).is_loopback
-            self.json(200, record)
+            self.json(200, app.splats.detail(query["id"]))
         elif path == "/api/splats/render":
-            if self.headers.get("Origin") is None or not ip_address(self.client_address[0]).is_loopback:
-                self.json(403, {"error": "The CUDA viewport requires a same-origin loopback connection."})
+            if self.headers.get("Origin") is None:
+                self.json(403, {"error": "The splat viewport requires a same-origin connection."})
                 return
-            app.splats.render_cuda(self, query["id"], query.get("v"))
+            app.splats.render(self, query["id"], query.get("v"), query.get("mesh"))
+        elif path == "/api/splats/worker":
+            app.splats.views.local_worker(self, query["session"]).serve_worker(self)
+        elif path == "/api/splats/still":
+            session = app.splats.views.get(query["session"])
+            self.send(200, "image/webp", session.still(int(query["revision"]), query["quality"]))
         elif path == "/api/splats/file":
             self.send_splat_file(app, query)
         elif path == "/api/splats/log":
@@ -617,10 +622,12 @@ class Handler(BaseHTTPRequestHandler):
     def send_splat_file(self, app, query):
         part = query.get("part", "ply")
         requested_version = query.get("v")
-        segment = query.get("segment")
-        if segment is not None and (part != "stream" or not re.fullmatch(r"\d{1,20}-\d{1,20}", segment)):
-            raise ValueError("Invalid splat stream segment")
-        file = app.splats.file(query["id"], part, requested_version)
+        session = None
+        if "session" in query:
+            session = app.splats.views.local_worker(self, query["session"])
+            if query["id"] != session.asset["id"]:
+                raise KeyError("The renderer is viewing a different asset")
+        file = app.splats.file(query["id"], part)
         filename = f"{query['id']}{file.suffix.lower()}" if query.get("download") == "1" else None
         mime = "model/gltf-binary" if part == "mesh" else "application/octet-stream"
         try:
@@ -630,8 +637,20 @@ class Handler(BaseHTTPRequestHandler):
         with stream:
             stat = fstat(stream.fileno())
             size, revision = stat.st_size, file_revision(stat)
-            if part == "stream" and requested_version != revision:
-                raise KeyError("Streamed splat is unavailable")
+            if session is not None:
+                expected = session.asset["mesh_version" if part == "mesh" else "ply_version"]
+                if requested_version != expected or revision != expected:
+                    raise KeyError("The Gaussian asset changed while opening the viewport")
+                if part == "ply":
+                    header = read_ply_header(stream)
+                    if header.encoding != "binary_little_endian":
+                        with TemporaryFile() as converted:
+                            write_render_ply(stream, converted, header)
+                            converted_size = converted.tell()
+                            self.send_headers(200, mime, converted_size)
+                            self.connection.sendfile(converted, offset=0, count=converted_size)
+                        return
+                    stream.seek(0)
             etag = f'"{revision}"'
             if filename:
                 cache = "no-store"
@@ -639,18 +658,6 @@ class Handler(BaseHTTPRequestHandler):
                 cache = "private, max-age=86400, immutable"
             else:
                 cache = "private, max-age=0, must-revalidate"
-            if segment is not None:
-                # Each immutable page is a complete HTTP representation. Browsers can
-                # reuse it even when they skip caching partial 206 responses.
-                start, end = file_range(f"bytes={segment}", size)
-                etag = f'"{revision}-{start}-{end}"'
-                if etag_matches(self.headers.get("If-None-Match", ""), etag):
-                    self.send_headers(304, mime, 0, cache=cache, etag=etag)
-                else:
-                    count = end - start + 1
-                    self.send_headers(200, mime, count, cache=cache, etag=etag)
-                    self.connection.sendfile(stream, offset=start, count=count)
-                return
             if etag_matches(self.headers.get("If-None-Match", ""), etag):
                 self.send_headers(304, mime, 0, cache=cache, etag=etag, accept_ranges=True)
                 return
@@ -848,7 +855,9 @@ def main(argv=None, *, reload_worker=None):
     splats.add_argument("--splat-inputs", type=Path, help="Directory containing generation inputs")
     splats.add_argument("--splat-model-archive", type=Path, help="Root containing the pinned macro-splat model checkouts and snapshots")
     splats.add_argument("--splat-model-python", type=Path, help="Python executable in the CUDA model environment")
-    splats.add_argument("--splat-lod-tool", type=Path, help="Pinned Spark build-lod executable for precomputing large splat streams")
+    splats.add_argument("--splat-media-python", type=Path, help="Python with PyGObject and GStreamer for splat video")
+    splats.add_argument("--splat-stun-server", help="Optional STUN server URI for WebRTC viewport connections")
+    splats.add_argument("--splat-turn-server", help="Optional TURN server URI for WebRTC viewport connections")
     args = parser.parse_args(argv)
     if args.reload and reload_worker is None:
         from .reload import supervise

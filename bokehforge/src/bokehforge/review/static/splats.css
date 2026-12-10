@@ -65,7 +65,8 @@
   touch-action: none;
   cursor: grab;
 }
-.splat-viewport > :is(canvas, video) { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.splat-viewport > :is(video, #splat-still) { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#splat-still img { display: block; width: 100%; height: 100%; }
 .splat-viewport:active { cursor: grabbing; }
 .splat-viewport:focus-visible::after {
   content: "";

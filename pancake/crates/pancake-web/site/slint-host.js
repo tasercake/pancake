@@ -2,8 +2,8 @@ import init, { BrowserView, sponsor_completion } from "./slint-workspace.js";
 import contract from "./workspace.json" with { type: "json" };
 import { mountAccessibility } from "./slint-accessibility.js";
 import { mountFiles } from "./slint-files.js";
+import { fetchStartupWasm } from "./startup-wasm.js";
 
-const status = document.getElementById("status");
 const workspace = document.getElementById("workspace");
 const sponsorKey = `pancake-prompt:${contract.sponsor.id}`;
 const sponsorOptOut = `${sponsorKey}:opt-out`;
@@ -24,9 +24,9 @@ function sameSavePoint(left, right) {
         && left.every((value, index) => value === right[index]);
 }
 
-async function open() {
+export async function open(startup) {
+    let worker;
     try {
-        await init();
         let view;
         let unsaved = false;
         let unsavedRetouch = false;
@@ -53,7 +53,9 @@ async function open() {
         };
         const delivery = (reply) => receive({ type: "delivery", reply });
         const files = mountFiles(workspace, receive);
-        const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+        worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+        let settleCompute;
+        const computeSettled = new Promise(resolve => { settleCompute = resolve; });
 
         function finish(current, outcome, detail = "", replaced = []) {
             if (publication !== current) return;
@@ -406,7 +408,9 @@ async function open() {
         }
 
         worker.addEventListener("message", ({ data: { bytes, ...event } }) => {
-            if (event.type === "retouch-prepared") {
+            if (event.type === "startup-download") {
+                startup.download("engine", event.received);
+            } else if (event.type === "retouch-prepared") {
                 if (publication?.id === event.id && publication.document === event.document &&
                     sameSavePoint(publication.savePoint, event.before)) {
                     publication.savePoint = event.after;
@@ -433,6 +437,14 @@ async function open() {
                 if (publication?.id === event.id) finish(publication, "failed", event.message);
             } else {
                 receive(event, bytes);
+                if (event.type === "version") startup.preparing("engine");
+                if (event.type === "ready") {
+                    startup.ready("engine");
+                    settleCompute();
+                } else if (event.type === "unavailable") {
+                    startup.computeFailed(event.message);
+                    settleCompute();
+                }
             }
         });
         worker.addEventListener("error", (event) => {
@@ -441,6 +453,8 @@ async function open() {
                 finish(publication, "failed", message);
             }
             receive({ type: "unavailable", message });
+            startup.computeFailed(message);
+            settleCompute();
         });
         window.addEventListener("beforeunload", (event) => {
             if (unsaved || unsavedRetouch || unsavedProjectTabs) {
@@ -451,6 +465,10 @@ async function open() {
         const publish = mountAccessibility(document.getElementById("accessibility"),
             (node, action, value) => view?.accessibility_action(node, action, value),
             (key) => view?.accessibility_key(key));
+        const module = fetchStartupWasm(new URL("./slint-workspace_bg.wasm", import.meta.url),
+            bytes => startup.download("workspace", bytes));
+        await init({ module_or_path: module });
+        startup.preparing("workspace");
         await files.restoreStackSession();
         view = await BrowserView.open(publish, dispatch, preference("pancake-theme"), preference("pancake-accent"));
         delivery({
@@ -467,6 +485,7 @@ async function open() {
         canvas.addEventListener("pointerdown", pointer, { capture: true });
         canvas.addEventListener("pointermove", pointer, { capture: true });
         document.addEventListener("keydown", (event) => {
+            if (workspace.inert) return;
             const target = event.target;
             const editing = target === canvas ? undefined
                 : Boolean(target.matches?.('input[type="text"], textarea') || target.isContentEditable);
@@ -481,15 +500,15 @@ async function open() {
         fit();
         for (const [event, bytes] of pending) receive(event, bytes);
         pending.length = 0;
-        status.hidden = true;
-        workspace.inert = false;
+        // Let Slint submit a frame with restored state and the engine's outcome
+        // before removing the cover. Yield to the compositor after submission.
+        await computeSettled;
+        await new Promise(resolve => view.notify_first_frame(resolve));
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        startup.ready("workspace");
         void files.samples();
-        return view;
     } catch (error) {
-        status.textContent = String(error);
+        worker?.terminate();
         throw error;
     }
 }
-
-// Keep the Slint window alive while its browser event loop is installed.
-export const view = await open();

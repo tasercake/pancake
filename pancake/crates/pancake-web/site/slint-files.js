@@ -213,7 +213,7 @@ export function mountFiles(root, receive) {
     async function samples() {
         if (sampleCatalog) return;
         const url = document.querySelector('meta[name="pancake-sample-catalog"]')?.content;
-        sampleCatalog = readSampleCatalog(url);
+        sampleCatalog = readSampleCatalog(url, AbortSignal.timeout(10_000));
         try {
             sampleEntries = await sampleCatalog;
         } catch {

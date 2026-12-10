@@ -30,7 +30,7 @@ class ReleaseWebTests(unittest.TestCase):
         self.git(self.checkout, "push", "--quiet", "origin", "main")
         self.site.mkdir()
         for name in (
-            "index.html", "slint.css", "slint-host.js", "slint-files.js", "slint-accessibility.js",
+            "index.html", "favicon.png", "startup-wasm.js", "slint-host.js", "slint-files.js", "slint-accessibility.js",
             "slint-workspace.js", "slint-workspace_bg.wasm", "local-files.js", "sample-catalog.js", "workspace.json",
             "worker.js", "wiggle-worker.js", "engine.js", "engine_bg.wasm",
             "LICENSE.txt", "RAWLER-LICENSE.txt", "OCTICONS-LICENSE.txt", "source.html", "dependency-notices.zip",
@@ -39,6 +39,11 @@ class ReleaseWebTests(unittest.TestCase):
             path = self.site / name
             path.parent.mkdir(exist_ok=True)
             path.write_text(name)
+        self.index = self.site / "index.html"
+        self.index.write_text('<link rel="preload" href="./slint-workspace_bg.wasm" as="fetch" crossorigin>\n'
+                              '<link id="startup-host" rel="modulepreload" href="./slint-host.js">\n')
+        self.run_release("--prepare-runtime")
+        (self.runtime,) = (self.site / "runtime").iterdir()
 
     def git(self, checkout, *args):
         return subprocess.check_output(["git", *args], cwd=checkout, text=True).strip()
@@ -61,11 +66,15 @@ class ReleaseWebTests(unittest.TestCase):
         self.assertEqual(self.git(self.origin, "show", f"{first}:public/fonts/retired.ttf"), "old font")
 
         old_file.unlink()
-        (self.site / "index.html").write_text("New browser build")
+        self.index.write_text("New browser build\n" + self.index.read_text())
         self.run_release("--publish", "0.10.0")
         second = self.tip()
         self.assertEqual(self.git(self.origin, "rev-parse", f"{second}^"), first)
-        self.assertEqual(self.git(self.origin, "show", f"{second}:public/index.html"), "New browser build")
+        index = self.git(self.origin, "show", f"{second}:public/index.html")
+        self.assertIn("New browser build", index)
+        self.assertIn(f"./runtime/{self.runtime.name}/slint-host.js", index)
+        self.assertIn(f"./runtime/{self.runtime.name}/slint-workspace_bg.wasm", index)
+        self.assertNotIn("public/slint-host.js", self.git(self.origin, "ls-tree", "-r", second))
         self.assertNotIn("public/fonts/retired.ttf", self.git(self.origin, "ls-tree", "-r", second))
         self.assertEqual(self.git(self.origin, "rev-parse", "refs/heads/main"), source)
         self.assertEqual(self.git(self.checkout, "status", "--porcelain"), "")
@@ -76,7 +85,7 @@ class ReleaseWebTests(unittest.TestCase):
         self.run_release("--publish", "0.10.0")
         self.assertEqual(self.tip(), current)
 
-        (self.site / "index.html").write_text("Different build")
+        self.index.write_text("Different build\n" + self.index.read_text())
         self.run_release("--publish", "0.9.0")
         self.assertEqual(self.tip(), current)
         result = self.run_release("--publish", "0.10.0", check=False)
@@ -86,10 +95,10 @@ class ReleaseWebTests(unittest.TestCase):
 
     def test_pages_file_size_limit_accepts_the_boundary_and_rejects_larger_assets(self):
         limit = 25 * 1024 ** 2
-        with (self.site / "engine_bg.wasm").open("wb") as wasm:
+        with (self.runtime / "engine_bg.wasm").open("wb") as wasm:
             wasm.truncate(limit)
         self.run_release()
-        with (self.site / "engine_bg.wasm").open("ab") as wasm:
+        with (self.runtime / "engine_bg.wasm").open("ab") as wasm:
             wasm.write(b"\0")
         result = self.run_release("--publish", "0.9.0", check=False)
         self.assertNotEqual(result.returncode, 0)
@@ -100,14 +109,14 @@ class ReleaseWebTests(unittest.TestCase):
         result = self.run_release("--publish", "0.9.0-rc.1", check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("stable version", result.stderr)
-        (self.site / "worker.js").unlink()
+        (self.runtime / "worker.js").unlink()
         result = self.run_release("--publish", "0.9.0", check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("worker.js is missing or empty", result.stderr)
         self.assertEqual(self.git(self.origin, "branch", "--list", "pancake-web-release"), "")
 
     def test_browser_release_requires_source_and_notices(self):
-        for name in ("source.html", "dependency-notices.zip"):
+        for name in ("favicon.png", "source.html", "dependency-notices.zip"):
             with self.subTest(name=name):
                 path = self.site / name
                 path.unlink()
@@ -118,13 +127,20 @@ class ReleaseWebTests(unittest.TestCase):
         self.assertEqual(self.git(self.origin, "branch", "--list", "pancake-web-release"), "")
 
     def test_incomplete_workspace_contract_cannot_be_published(self):
-        for name in ("workspace.json", "wiggle-worker.js", "slint-accessibility.js",
+        for name in ("workspace.json", "wiggle-worker.js", "slint-accessibility.js", "startup-wasm.js",
                      "slint-workspace.js", "slint-workspace_bg.wasm"):
             with self.subTest(name=name):
-                path = self.site / name
+                path = self.runtime / name
                 path.unlink(missing_ok=True)
                 result = self.run_release("--publish", "0.9.0", check=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"{name} is missing or empty", result.stderr)
                 self.assertEqual(self.git(self.origin, "branch", "--list", "pancake-web-release"), "")
                 path.write_text(name)
+
+    def test_rejects_an_entry_page_that_can_load_the_previous_runtime(self):
+        self.index.write_text(self.index.read_text().replace(f"./runtime/{self.runtime.name}/", "./"))
+        result = self.run_release("--publish", "0.9.0", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("index.html must reference the fingerprinted slint-host.js", result.stderr)
+        self.assertEqual(self.git(self.origin, "branch", "--list", "pancake-web-release"), "")
