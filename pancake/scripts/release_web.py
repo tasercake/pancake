@@ -1,6 +1,7 @@
 """Validate the static browser bundle and hand stable releases to Cloudflare Pages."""
 
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -8,6 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from package_notices import file_sha256
 from release_support import VERSION_PATTERN
 
 
@@ -15,21 +17,59 @@ BRANCH = "pancake-web-release"
 REF = f"refs/heads/{BRANCH}"
 SUBJECT = "Deploy Pancake v"
 MAX_ASSET_BYTES = 25 * 1024 ** 2
-REQUIRED_ASSETS = (
-    "index.html", "favicon.png", "startup-wasm.js", "slint-host.js", "slint-files.js", "slint-accessibility.js",
+RUNTIME_ASSETS = (
+    "startup-wasm.js", "slint-host.js", "slint-files.js", "slint-accessibility.js",
     "slint-workspace.js", "slint-workspace_bg.wasm", "local-files.js", "sample-catalog.js", "workspace.json",
     "worker.js", "wiggle-worker.js", "engine.js", "engine_bg.wasm",
-    "LICENSE.txt", "RAWLER-LICENSE.txt", "OCTICONS-LICENSE.txt",
+)
+ENTRY_ASSETS = ("slint-host.js", "slint-workspace_bg.wasm")
+REQUIRED_ASSETS = (
+    "index.html", "favicon.png", "LICENSE.txt", "RAWLER-LICENSE.txt", "OCTICONS-LICENSE.txt",
     "source.html", "dependency-notices.zip", "fonts/IBMPlexMono-OFL.txt", "fonts/SpaceGrotesk-OFL.txt",
 )
+
+
+def require_asset(directory, name):
+    """Return the path of a nonempty required browser file."""
+    asset = directory / name
+    if not asset.is_file() or asset.stat().st_size == 0:
+        raise ValueError(f"{name} is missing or empty in {directory}")
+    return asset
+
+
+def prepare_runtime(site):
+    """Give the entry script and its relative imports the same content-based path."""
+    digest = hashlib.sha256()
+    for name in RUNTIME_ASSETS:
+        digest.update(f"{name}\0{file_sha256(require_asset(site, name))}\n".encode("ascii"))
+    runtime = Path("runtime") / digest.hexdigest()
+    index_path = require_asset(site, "index.html")
+    index = index_path.read_text(encoding="utf-8")
+    for name in ENTRY_ASSETS:
+        original = f'"./{name}"'
+        if original not in index:
+            raise ValueError(f"index.html must reference {name}")
+        index = index.replace(original, f'"./{runtime.as_posix()}/{name}"')
+    (site / runtime).mkdir(parents=True)
+    for name in RUNTIME_ASSETS:
+        (site / name).replace(site / runtime / name)
+    index_path.write_text(index, encoding="utf-8")
 
 
 def validate(site):
     """Check the entry points and Cloudflare Pages' per-file upload limit."""
     for name in REQUIRED_ASSETS:
-        path = site / name
-        if not path.is_file() or path.stat().st_size == 0:
-            raise ValueError(f"{name} is missing or empty in {site}")
+        require_asset(site, name)
+    runtimes = list((site / "runtime").glob("*"))
+    if len(runtimes) != 1 or not re.fullmatch(r"[0-9a-f]{64}", runtimes[0].name):
+        raise ValueError("The browser bundle must contain one fingerprinted runtime directory")
+    runtime = runtimes[0]
+    for name in RUNTIME_ASSETS:
+        require_asset(runtime, name)
+    index = (site / "index.html").read_text(encoding="utf-8")
+    for name in ENTRY_ASSETS:
+        if f'"./{runtime.relative_to(site).as_posix()}/{name}"' not in index:
+            raise ValueError(f"index.html must reference the fingerprinted {name}")
     for path in site.rglob("*"):
         if path.is_file() and path.stat().st_size > MAX_ASSET_BYTES:
             raise ValueError(f"{path.relative_to(site)} exceeds the Cloudflare Pages limit of 25 MiB")
@@ -93,12 +133,17 @@ def main():
     """Validate a browser bundle and optionally publish it to the Pages branch."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("site", type=Path)
-    parser.add_argument("--publish", metavar="VERSION")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--prepare-runtime", action="store_true")
+    mode.add_argument("--publish", metavar="VERSION")
     args = parser.parse_args()
     try:
-        validate(args.site)
-        if args.publish is not None:
-            publish(Path.cwd(), args.site, args.publish)
+        if args.prepare_runtime:
+            prepare_runtime(args.site)
+        else:
+            validate(args.site)
+            if args.publish is not None:
+                publish(Path.cwd(), args.site, args.publish)
     except ValueError as error:
         parser.exit(1, f"{error}\n")
 

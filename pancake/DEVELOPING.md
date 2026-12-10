@@ -51,6 +51,8 @@ from committed source and serve the contents of `target/web/` from an HTTPS orig
 Serve `.wasm` as `application/wasm`. The bundle includes the worker, bindings,
 and fonts. The browser fetches the [sample catalog and covers](docs/releases.md#publish-browser-samples)
 from the CDN and downloads frames when someone opens a sample.
+The entry page loads scripts and WebAssembly from a fingerprinted
+runtime directory so cached files from different builds cannot mix.
 
 The browser build inlines the loading screen artwork, styles and startup module
 with matching CSP hashes. Its progress uses the decoded sizes of both built Wasm

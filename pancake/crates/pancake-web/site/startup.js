@@ -75,7 +75,8 @@ function advance(name, stage) {
 }
 
 try {
-    const { open } = await import("./slint-host.js");
+    // The build fingerprints this URL together with its relative imports.
+    const { open } = await import(document.getElementById("startup-host").href);
     await open({
         download(name, bytes) {
             const module = modules[name];
