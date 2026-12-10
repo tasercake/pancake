@@ -1,6 +1,6 @@
 [package]
 name = "pancake"
-version = "0.1.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.100"
 description = "Shared focus-stacking and image-compute core"
