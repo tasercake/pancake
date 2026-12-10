@@ -67,7 +67,7 @@ actions across successful saves. See the
 
 - Define all Pancake web-serving infrastructure in the
   [OpenTofu configuration](pancake/infra/). Keep one active state file,
-  `pancake/browser.tfstate`, in the private R2 bucket
+  `pancake.tfstate`, in the private R2 bucket
   `pancake-infrastructure-state`.
 - Run infrastructure-as-code commands only through GitHub Actions. This
   includes OpenTofu initialization, formatting, validation, tests, plans,
