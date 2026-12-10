@@ -11,8 +11,8 @@ keep your source photos and results on the computer.
 
 The browser uses the desktop workspace, including
 [live stack controls](desktop.md#watch-a-stack-build). Tab moves through the
-workspace controls, and screen readers can use their Chromium accessibility
-labels and actions. A complete draft appears as the stack builds. Drafts with
+workspace controls. Hover over a button to see the name that screen readers
+announce. A complete draft appears as the stack builds. Drafts with
 fewer samples than the original are shown in Fit until the full result is ready.
 
 Use **File → Close project tab** or the close button on a project tab.

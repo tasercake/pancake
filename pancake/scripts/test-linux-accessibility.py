@@ -293,6 +293,40 @@ def verify_result_actions(desktop):
     desktop.entry("results.count", role.LABEL, "1")
 
 
+def verify_source_controls(desktop):
+    """Select a named source and verify its separate Include control in AT-SPI."""
+    role = Atspi.Role
+    desktop.entry("viewer.actual", role.PUSH_BUTTON, "Actual pixels (1:1)")
+    sidebar = desktop.entry("layout.sidebar", role.TOGGLE_BUTTON, "Source files")
+    if not sidebar.grab_focus():
+        raise RuntimeError("Source files should accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("layout.sidebar"), "focus on Source files")
+    desktop.key("space")
+
+    def named_source():
+        return next((node for node in descendants(desktop.app())
+                     if (node.get_accessible_id() or "").startswith("source-list.")
+                     and node.get_name() == "focus-near.png"), None)
+
+    source = desktop.wait(named_source, "focus-near.png in Source files")
+    source_id = source.get_accessible_id()
+    if source.get_role() != role.TOGGLE_BUTTON or not source.grab_focus():
+        raise RuntimeError("A source row should accept accessibility focus")
+    desktop.wait(lambda: desktop.focused(source_id), "focus on the named source row")
+    desktop.key("space", "Tab")
+    include = desktop.wait(lambda: next((node for node in descendants(desktop.app())
+                           if node.get_name() == "Include focus-near.png"
+                           and node.get_state_set().contains(Atspi.StateType.FOCUSED)), None),
+                           "Tab from the source row to its Include checkbox")
+    if include.get_role() != role.CHECK_BOX:
+        raise RuntimeError("Including a source should use a separately named checkbox")
+    if not sidebar.grab_focus():
+        raise RuntimeError("Source files should accept focus again")
+    desktop.wait(lambda: desktop.focused("layout.sidebar"), "return focus to Source files")
+    desktop.key("space")
+    desktop.wait(lambda: not desktop.control(source_id), "close Source files")
+
+
 def verify(pid):
     role = Atspi.Role
     desktop = Desktop(pid)
@@ -374,6 +408,7 @@ def verify(pid):
     desktop.entry("inspect.commit", role.PUSH_BUTTON, "Inspect pixel")
     desktop.key("Escape")
     verify_result_actions(desktop)
+    verify_source_controls(desktop)
     print("AT-SPI roles, names, keyboard navigation, stack completion, and focus restoration passed.")
 
 

@@ -24,6 +24,8 @@ use slint::{
 use slint_interpreter::ComponentInstance;
 use wasm_bindgen::JsValue;
 
+use crate::shortcuts::interactive_popups;
+
 /// Identity of a live item inside its owning Slint component.
 type ItemKey = (NonNull<u8>, u32, Option<String>);
 
@@ -80,7 +82,7 @@ struct Node {
 /// The active accessibility scope. A rendered popup temporarily owns keyboard navigation.
 #[derive(Serialize)]
 struct Snapshot {
-    /// Whether Slint is displaying a popup over the workspace.
+    /// Whether an interactive popup owns navigation.
     popup: bool,
     /// The popup's controls or the controls in the visible workspace page.
     nodes: Vec<Node>,
@@ -158,9 +160,8 @@ impl Bridge {
             let inner = WindowInner::from_pub(view.window());
             let _generation = inner.popups_generation();
             let mut items = self.items.borrow_mut();
-            let popup_component = inner
-                .active_popups()
-                .last()
+            let popup_component = interactive_popups(&inner.active_popups())
+                .next_back()
                 .map(|popup| popup.component.clone());
             let popup = popup_component.is_some();
             let roots = popup_component.map_or_else(

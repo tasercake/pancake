@@ -78,6 +78,58 @@ test("project tabs put close on each tab and keep the active project when closin
     assert.deepEqual(failures, []);
 });
 
+test("button hover labels preserve workspace and menu keyboard focus", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, failures } = await openFixture(t);
+    await evaluate('until(() => control("project.new")?.disabled === false)');
+    const showLabel = async (id) => {
+        const [x, y] = await evaluate(`(() => {
+            const button = control(${JSON.stringify(id)});
+            button.focus();
+            const box = button.getBoundingClientRect();
+            return [Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)];
+        })()`);
+        const snapshot = async () => (await page("Page.captureScreenshot", {
+            clip: { x, y: y + 18, width: 190, height: 15, scale: 1 },
+        })).data;
+        const before = await snapshot();
+        await page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+        await new Promise(resolve => setTimeout(resolve, 750));
+        assert.ok(await snapshot() !== before, `${id} draws a label below the pointer`);
+        assert.equal(await evaluate('document.activeElement?.dataset.slintId'), id);
+        return (await page("Accessibility.getFullAXTree")).nodes;
+    };
+
+    const workspace = await showLabel("project.new");
+    assert.ok(workspace.some(node => node.role?.value === "button" && node.name?.value === "New stack project tab"));
+    assert.equal(workspace.some(node => node.role?.value === "dialog"), false);
+    await pressKey(page, " ", "Space", 32);
+    await evaluate('until(() => control("project.tab.2")?.getAttribute("aria-selected") === "true")');
+
+    await evaluate('control("file.menu").focus()');
+    await pressKey(page, "Enter", "Enter", 13);
+    await evaluate('until(() => control("file.import.files")?.disabled === false)');
+    const menu = await showLabel("file.import.files");
+    assert.ok(menu.some(node => node.role?.value === "dialog" && node.name?.value === "File"));
+    assert.ok(menu.some(node => node.role?.value === "button" && node.name?.value === "Open files…"));
+    await pressKey(page, "Escape", "Escape", 27);
+    await evaluate('until(() => !control("file.import.files") && document.activeElement?.dataset.slintId === "file.menu")');
+
+    await showLabel("project.new");
+    assert.ok(await evaluate(`!control("project.new").dispatchEvent(new KeyboardEvent("keydown", {
+        key: "?", bubbles: true, cancelable: true,
+    }))`), "the workspace shortcut is accepted while the label is open");
+    await evaluate('until(() => control("settings.shortcuts"))');
+    await pressKey(page, "Escape", "Escape", 27);
+    await evaluate('until(() => !control("settings.shortcuts") && control("project.new"))');
+
+    await evaluate(`activate("about.open").then(() => until(() => control("about.window") &&
+        document.querySelector('[role="img"][aria-label="Original Pancake Stacker wordmark"]')))`);
+    await showLabel("dialog.close");
+    await pressKey(page, "Escape", "Escape", 27);
+    await evaluate('until(() => !control("about.window") && control("project.new"))');
+    assert.deepEqual(failures, []);
+});
+
 test("Batch imports, selects, pauses, resumes and reopens exact renders", { timeout: 90_000 }, async (t) => {
     const setup = `
         window.showDirectoryPicker = async () => {
@@ -619,6 +671,11 @@ test("browser startup offers a keyboard exit when the engine cannot load", { tim
     await evaluate('until(() => id("startup-continue")?.hidden === false)');
     assert.ok(await evaluate('id("workspace").inert && id("startup-progress").value < 100'));
     assert.match(await evaluate('id("startup-error").textContent'), /503/);
+    const { nodes } = await page("Accessibility.getFullAXTree");
+    for (const [name, description] of [["Open workspace", "Continue to the workspace"], ["Reload", "Retry loading Pancake Stacker"]]) {
+        const button = nodes.find(node => node.role?.value === "button" && node.name?.value === name);
+        assert.equal(button?.description?.value, description);
+    }
     await evaluate('id("startup-continue").focus()');
     await pressKey(page, "Enter", "Enter", 13);
     await evaluate('until(() => !id("workspace").inert && id("startup").hidden)');
@@ -1506,7 +1563,7 @@ test("live follow requests thumbnails beyond the visible browser rail", { timeou
 });
 
 test("browser files follow native capture order and retain different files with the same name", { timeout: 40_000 }, async (t) => {
-    const { evaluate, failures } = await openFixture(t);
+    const { evaluate, page, failures } = await openFixture(t);
     await evaluate(`
         (async () => {
             const data = await pixels();
@@ -1524,10 +1581,19 @@ test("browser files follow native capture order and retain different files with 
         })()
     `);
     assert.deepEqual(await frames(), ["DSC_0001.png", "DSC_0002.png", "DSC_9998.png", "DSC_9998.png", "DSC_9999.png"]);
+    await evaluate('activate("layout.sidebar").then(() => until(() => control("source-list.2")))');
+    assert.equal(await evaluate(`(() => {
+        const include = [...document.querySelectorAll('input[type="checkbox"]')]
+            .find(box => box.getAttribute("aria-label") === "Include DSC_9998.png");
+        return !!include && !include.closest('[role="button"]');
+    })()`), true, "a source button and its Include checkbox are independent controls");
+    const { nodes } = await page("Accessibility.getFullAXTree");
+    assert.ok(nodes.some(node => node.role?.value === "checkbox" && node.name?.value === "Include DSC_9998.png"));
+    await evaluate('control("source-list.2").focus()');
+    await pressKey(page, "Enter", "Enter", 13);
     await evaluate(`
         (async () => {
-            await activate("layout.sidebar");
-            await activate("source-list.2");
+            await until(() => control("source-list.2")?.getAttribute("aria-pressed") === "true");
             await activate("frames.remove_selected");
             await until(() => control("frames.count")?.textContent === "4 frames");
         })()
@@ -1941,6 +2007,8 @@ test("advanced slabbing settings reach the browser worker only when enabled", { 
 test("focused image viewer shortcuts restore fit and actual pixels", { timeout: 40_000 }, async (t) => {
     const { evaluate, page, failures } = await openFixture(t);
     await evaluate('(async () => { await loadFixtureFrames(); await complete(await stack()); })()');
+    const { nodes } = await page("Accessibility.getFullAXTree");
+    assert.ok(nodes.some(node => node.role?.value === "button" && node.name?.value === "Actual pixels (1:1)"));
 
     const [x, y] = await evaluate(`(() => {
         const { x, y, width, height } = control("viewer").getBoundingClientRect();

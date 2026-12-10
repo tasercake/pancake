@@ -2,12 +2,21 @@
 
 use std::error::Error;
 
-use i_slint_core::window::WindowInner;
+use i_slint_core::window::{PopupWindow, WindowInner, WindowKind};
 use keyboard_types::{Key, KeyState, NamedKey, ShortcutMatcher};
 use slint::{ComponentHandle as _, ModelRc, SharedString, VecModel};
 use slint_interpreter::{ComponentInstance, Struct, Value};
 
 pub use keyboard_types::Modifiers;
+
+/// Popups that participate in keyboard and assistive navigation.
+pub(crate) fn interactive_popups(
+    popups: &[PopupWindow],
+) -> impl DoubleEndedIterator<Item = &PopupWindow> {
+    popups
+        .iter()
+        .filter(|popup| !matches!(popup.window_kind, WindowKind::ToolTip))
+}
 
 /// Where a binding can run. Focused controls own keys outside these scopes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -314,7 +323,7 @@ pub fn pressed(
         return false;
     };
     let inner = WindowInner::from_pub(window.window());
-    let popup_count = inner.active_popups().len();
+    let popup_count = interactive_popups(&inner.active_popups()).count();
     if shortcut.scope == Scope::ClosePreferences
         && popup_count == 0
         && !repeat

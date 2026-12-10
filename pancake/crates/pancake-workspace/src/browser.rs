@@ -13,7 +13,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures as _;
 use web_sys::KeyboardEvent;
 
-use crate::shortcuts::{self, Modifiers};
+use crate::shortcuts::{self, Modifiers, interactive_popups};
 
 mod accessibility;
 mod previews;
@@ -161,7 +161,11 @@ impl BrowserView {
             _ => return false,
         };
         let window = self.window.window();
-        if key == Key::Escape && WindowInner::from_pub(window).active_popups().is_empty() {
+        if key == Key::Escape
+            && interactive_popups(&WindowInner::from_pub(window).active_popups())
+                .next()
+                .is_none()
+        {
             return self
                 .window
                 .invoke("dismiss-active", &[])

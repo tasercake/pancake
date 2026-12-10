@@ -67,7 +67,8 @@ from the project. Save the stack project to record these changes in its workfile
 Use Tab and Shift+Tab to move among visible controls. Press Enter or Space
 to activate a button, use arrow keys in choices and the filmstrip, and
 press Escape to close a menu or dialog. Press ? to open the shortcut list.
-The desktop and browser share the same workspace controls and accessible names.
+Hover over a button to see its name. Screen readers announce the same names
+in the desktop and browser workspaces, including for icon-only buttons.
 
 In the desktop app, press **Ctrl+W** (**Cmd+W** on macOS) to close the selected
 project tab. Press **Ctrl+Shift+W** (**Cmd+Shift+W** on macOS) to close the

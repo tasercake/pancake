@@ -111,7 +111,6 @@ component ViewCommand inherits Rectangle {
     in property <bool> left-aligned;
     in property <bool> checkable;
     in property <bool> checked;
-    in property <string> accessible-name: root.text;
     callback clicked();
     callback horizontal-step(int) -> bool;
 
@@ -133,7 +132,7 @@ component ViewCommand inherits Rectangle {
     accessible-enabled: root.enabled;
     accessible-checkable: root.checkable;
     accessible-checked: root.checked;
-    accessible-label: root.accessible-name;
+    accessible-label: root.text;
     accessible-action-default => {
         if root.enabled { root.clicked(); }
     }
@@ -189,6 +188,8 @@ component ViewCommand inherits Rectangle {
             return reject;
         }
     }
+
+    Tooltip { text: @markdown("\{root.accessible-label}"); }
 }
 
 struct QualityFrameRow { index: int, title: string, metrics: string, advisory: string }
@@ -416,6 +417,7 @@ component SampleCard inherits FocusScope {
         mouse-cursor: MouseCursor.pointer;
         clicked => { root.open(); }
     }
+    Tooltip { text: @markdown("\{root.accessible-label}"); }
 }
 
 component SampleGallery inherits VerticalLayout {
@@ -529,7 +531,7 @@ component TabTitle inherits ViewCommand {
 
     min-width: 40px;
     flat: true;
-    accessible-name: root.title;
+    accessible-label: root.title;
 
     DeskText {
         x: 8px;
@@ -613,7 +615,7 @@ component ProjectTabs inherits Rectangle {
                     glyph: Glyph.close;
                     flat: true;
                     accessible-id: "project.close.\{tab.id}";
-                    accessible-name: "Close \{tab.title}";
+                    accessible-label: "Close \{tab.title}";
                     enabled: root.enabled;
                     clicked => { root.command("close", tab.id); }
                 }
@@ -635,7 +637,7 @@ component ProjectTabs inherits Rectangle {
         glyph: Glyph.plus;
         flat: true;
         accessible-id: "project.new";
-        accessible-name: "New stack project tab";
+        accessible-label: "New stack project tab";
         enabled: root.enabled;
         clicked => { root.command("new", 0); }
     }
@@ -681,6 +683,7 @@ component FileMenuRow inherits Rectangle {
         changed has-hover => { if self.has-hover { root.hovered(); } }
         clicked => { root.activate(); }
     }
+    Tooltip { text: @markdown("\{root.accessible-label}"); }
 }
 
 component FileMenuSurface inherits Rectangle {
@@ -1163,6 +1166,7 @@ component DeskChoice inherits Rectangle {
             }
         }
     }
+    Tooltip { text: @markdown("\{root.accessible-label}"); }
 }
 
 component DeskCheck inherits Rectangle {
@@ -1230,6 +1234,7 @@ component DeskCheck inherits Rectangle {
             return reject;
         }
     }
+    Tooltip { text: @markdown("\{root.accessible-label}"); }
 }
 
 component BatchInspector inherits VerticalLayout {
@@ -1340,7 +1345,7 @@ component BatchInspector inherits VerticalLayout {
                             text: "Remove";
                             flat: true;
                             accessible-id: "batch.remove.\{job.id}";
-                            accessible-name: "Remove \{job.title} from Batch";
+                            accessible-label: "Remove \{job.title} from Batch";
                             enabled: root.editable;
                             clicked => { root.command("batch-remove", job.id); }
                         }
@@ -1370,21 +1375,21 @@ component BatchInspector inherits VerticalLayout {
                         if job.review: ViewCommand {
                             text: "View result";
                             accessible-id: "batch.review.\{job.id}";
-                            accessible-name: "View result for \{job.title}";
+                            accessible-label: "View result for \{job.title}";
                             enabled: root.editable;
                             clicked => { root.command("batch-review", job.id); }
                         }
                         if job.relink: ViewCommand {
                             text: "Relink originals…";
                             accessible-id: "batch.relink.\{job.id}";
-                            accessible-name: "Relink originals for \{job.title}";
+                            accessible-label: "Relink originals for \{job.title}";
                             enabled: root.editable;
                             clicked => { root.command("batch-relink", job.id); }
                         }
                         if job.retry: ViewCommand {
                             text: "Retry";
                             accessible-id: "batch.retry.\{job.id}";
-                            accessible-name: "Retry \{job.title}";
+                            accessible-label: "Retry \{job.title}";
                             enabled: root.editable;
                             clicked => { root.command("batch-retry", job.id); }
                         }
@@ -1703,6 +1708,7 @@ component FrameTile inherits Rectangle {
         context => { root.context(); }
         preview(inside) => { root.preview(inside); }
     }
+    Tooltip { text: @markdown("\{root.accessible-label}"); }
 }
 
 component SourceStrip inherits Rectangle {
@@ -2379,11 +2385,6 @@ component RetouchKnob inherits VerticalLayout {
 
 struct RepairTool { id: string, name: string, glyph: Glyph }
 
-component RetouchToolCommand inherits ViewCommand {
-    in property <string> hint;
-    Tooltip { text: @markdown("\{root.hint}"); }
-}
-
 component RetouchToolbar inherits Rectangle {
     in property <string> tool;
     in property <bool> enabled;
@@ -2428,14 +2429,13 @@ component RetouchToolbar inherits Rectangle {
         padding-right: 8px;
         spacing: 3px;
         alignment: start;
-        for tool in root.tools: RetouchToolCommand {
+        for tool in root.tools: ViewCommand {
             width: 32px;
             glyph: tool.glyph;
             flat: true;
             checkable: true;
             checked: root.tool == tool.id;
             enabled: root.enabled;
-            hint: tool.name;
             accessible-id: "retouch.tool.\{tool.id}";
             accessible-label: tool.name;
             clicked => { root.select(tool.id); }
@@ -2491,9 +2491,8 @@ component RetouchToolbar inherits Rectangle {
                     return true;
                 }
             }
-            if !root.tone-tool && !root.sampling: RetouchToolCommand {
+            if !root.tone-tool && !root.sampling: ViewCommand {
                 text: "Options";
-                hint: "Brush options";
                 flat: true;
                 glyph: Glyph.chevron;
                 checkable: true;
@@ -3910,6 +3909,7 @@ export component Workspace inherits Window {
                     ViewCommand {
                         text: "1:1";
                         accessible-id: "viewer.actual";
+                        accessible-label: "Actual pixels (1:1)";
                         accessible-description: ShortcutBindings.description("actual");
                         enabled: root.has-preview && !root.fit-live && canvas.actual-size-available;
                         clicked => { canvas.set-zoom(canvas.actual-scale); }
@@ -4142,34 +4142,50 @@ export component Workspace inherits Window {
                                     property <bool> chosen: root.showing-alignment ? index == root.review-source-index
                                         : index < root.selected-frames.length && root.selected-frames[index];
                                     background: self.chosen ? Desk.accent : Desk.field;
-                                    accessible-id: "source-list.\{index < root.frame-identities.length ? root.frame-identities[index] : "\{index}"}";
-                                    accessible-role: button;
-                                    accessible-label: self.review-note == "" ? name : "\{name}, \{self.review-note}";
-                                    accessible-checkable: true;
-                                    accessible-checked: self.chosen;
-                                    accessible-action-default => { root.select-source(index, false, false); }
-                                    DeskText {
-                                        x: 34px;
-                                        width: parent.width - 42px;
-                                        height: 30px;
-                                        color: parent.chosen ? Desk.on-accent : Desk.foreground;
-                                        text: name;
-                                        overflow: elide;
-                                        accessible-role: none;
-                                    }
-                                    if self.review-note != "": DeskText {
-                                        x: 34px;
-                                        y: 25px;
-                                        width: parent.width - 42px;
-                                        height: 19px;
-                                        text: parent.review-note;
-                                        color: parent.chosen ? Desk.on-accent : Desk.secondary;
-                                        overflow: elide;
-                                        accessible-role: none;
-                                    }
-                                    SourcePointer {
-                                        activate(shift, toggle) => { root.select-source(index, shift, toggle); }
-                                        context => { root.source-menu(index); }
+                                    border-width: source.has-focus ? 2px : 0px;
+                                    border-color: self.chosen ? Desk.on-accent : Desk.accent;
+                                    source := FocusScope {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        property <bool> chosen: parent.chosen;
+                                        property <string> review-note: parent.review-note;
+                                        accessible-id: "source-list.\{index < root.frame-identities.length ? root.frame-identities[index] : "\{index}"}";
+                                        accessible-role: button;
+                                        accessible-label: self.review-note == "" ? name : "\{name}, \{self.review-note}";
+                                        accessible-checkable: true;
+                                        accessible-checked: self.chosen;
+                                        accessible-action-default => { root.select-source(index, false, false); }
+                                        key-pressed(event) => {
+                                            if event.text == Key.Return || event.text == Key.Space {
+                                                root.select-source(index, event.modifiers.shift, event.modifiers.control);
+                                                return accept;
+                                            }
+                                            return reject;
+                                        }
+                                        DeskText {
+                                            x: 34px;
+                                            width: parent.width - 42px;
+                                            height: 30px;
+                                            color: source.chosen ? Desk.on-accent : Desk.foreground;
+                                            text: name;
+                                            overflow: elide;
+                                            accessible-role: none;
+                                        }
+                                        if source.review-note != "": DeskText {
+                                            x: 34px;
+                                            y: 25px;
+                                            width: parent.width - 42px;
+                                            height: 19px;
+                                            text: source.review-note;
+                                            color: source.chosen ? Desk.on-accent : Desk.secondary;
+                                            overflow: elide;
+                                            accessible-role: none;
+                                        }
+                                        SourcePointer {
+                                            activate(shift, toggle) => { source.focus(); root.select-source(index, shift, toggle); }
+                                            context => { root.source-menu(index); }
+                                        }
+                                        Tooltip { text: @markdown("\{source.accessible-label}"); }
                                     }
                                     DeskCheck {
                                         x: 5px;
