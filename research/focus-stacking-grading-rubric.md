@@ -404,11 +404,20 @@ evidence audit](05-synthesis/metric-evidence-audit.md)
 
 For comparative evaluation, label outputs anonymously, randomize viewing
 order, and give reviewers the same brief, source access, scales, and base
-areas. Keep any output-only aesthetic preference as a separate observation.
+areas. Score each output independently before comparing the results or
+discussing claims. Then compare the same preselected regions side by side
+at native scale using the same color rendering. Check tone, color, and
+geometry alongside detail. Use source witnesses to establish whether
+stacking introduced or avoidably amplified a difference. Record each
+verified change with its criterion, location, viewing scale, impact, and
+source witnesses, even when both outputs earn the same overall grade.
+Keep any output-only aesthetic preference as a separate observation.
+
 Calibrate with shared practice cases featuring both defects and benign
 lookalikes. Include hard source cases, clean controls, and examples where
-refusing to certify detail is correct. Score independently before discussing
-claims. Resolve disagreements by locating the disputed feature, checking
+refusing to certify detail is correct.
+
+Resolve disagreements by locating the disputed feature, checking
 the witnesses and scope, and retaining uncertainty when evidence remains
 insufficient. Track disagreement about support, severity, and applicability
 as well as the overall grade. Across a corpus, use independent scenes or
@@ -442,6 +451,9 @@ Issue | Target location and scale | Required feature | Output observation
 Criterion             F   S   B   G   T   N   C   Overall
 Delivered image       _   _   _   _   _   _   _   _
 Stacking contribution _   _   _   _   _   _   _   _
+
+Paired change | Criterion and grades by result | Target location and scale
+              | Impact | Witness frame IDs and what they show
 
 Delivery decision and the evidence or open question that determines it
 ```
