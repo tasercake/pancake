@@ -114,7 +114,6 @@ pub(crate) fn fit_supported(
     reference: &Thumbnail,
     source: &Thumbnail,
     model: Model,
-    limit: f32,
 ) -> Result<Option<PerspectiveFit>, String> {
     let w = f32::from(reference.extent.width);
     let h = f32::from(reference.extent.height);
@@ -138,7 +137,7 @@ pub(crate) fn fit_supported(
     if training.len() < 6 || held_out.len() < 3 || quadrants(&training) < 3 {
         return Ok(None);
     }
-    let Some(initial) = fit_family(&training, model, limit) else {
+    let Some(initial) = solve(training.iter().copied(), 6) else {
         return Ok(None);
     };
     let observed = training.len();
@@ -152,7 +151,7 @@ pub(crate) fn fit_supported(
     {
         return Ok(None);
     }
-    let Some(parameters) = fit_family(&accepted, model, limit) else {
+    let Some(parameters) = solve(accepted.into_iter(), 6) else {
         return Ok(None);
     };
     let mut verification = held_out
@@ -393,57 +392,6 @@ impl SharedGrid {
         (validation >= 0.89 && validation - baseline >= 0.003)
             .then_some(([dx, dy], confidence.min(validation)))
     }
-}
-
-/// Fit a centered rotation and scale, with specialized degrees of freedom for each model.
-fn fit_family(matches: &[Match], model: Model, limit: f32) -> Option<[f64; 8]> {
-    if model == Model::Affine {
-        return solve(matches.iter().copied(), 6);
-    }
-    let mut total = 0.0_f64;
-    let mut centers = [0.0_f64; 4];
-    for m in matches {
-        total += m.agreement;
-        for (sum, value) in centers.iter_mut().zip(m.fixed.into_iter().chain(m.moving)) {
-            *sum = value.mul_add(m.agreement, *sum);
-        }
-    }
-    let [x0, y0, u0, v0] = centers.map(|sum| sum / total);
-    let mut real = 0.0_f64;
-    let mut imag = 0.0_f64;
-    let mut spread = 0.0_f64;
-    for m in matches {
-        let [x, y] = m.fixed;
-        let [u, v] = m.moving;
-        let (x, y, u, v) = (x - x0, y - y0, u - u0, v - v0);
-        real = f64::mul_add(m.agreement, x.mul_add(u, y * v), real);
-        imag = f64::mul_add(m.agreement, x.mul_add(v, -y * u), imag);
-        spread = f64::mul_add(m.agreement, x.mul_add(x, y * y), spread);
-    }
-    let [a, b] = match model {
-        Model::Translation => [1.0_f64, 0.0_f64],
-        Model::Euclidean => {
-            let angle = imag.atan2(real);
-            [angle.cos(), angle.sin()]
-        }
-        Model::Similarity => [real / spread, imag / spread],
-        Model::Breathing => {
-            let bound = f64::from(limit);
-            [(real / spread).clamp(1.0 - bound, 1.0 + bound), 0.0_f64]
-        }
-        Model::Affine => return None,
-    };
-    let fit = [
-        a,
-        -b,
-        (-a).mul_add(x0, b.mul_add(y0, u0)),
-        b,
-        a,
-        (-b).mul_add(x0, (-a).mul_add(y0, v0)),
-        0.0_f64,
-        0.0_f64,
-    ];
-    fit.into_iter().all(f64::is_finite).then_some(fit)
 }
 
 /// One match per grid cell. Reject flat patches and ambiguous reverse matches.

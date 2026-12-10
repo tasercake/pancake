@@ -45,7 +45,15 @@ fn regional_pixels_match_a_full_stack_and_preserve_the_destination() -> Result<(
     let proof = folder.path().join("proof.tif");
     success(
         &cli()
-            .args(["--cpu", "--keep-order", "--bit-depth", "16", "--input"])
+            .args([
+                "--cpu",
+                "--alignment-mode",
+                "off",
+                "--keep-order",
+                "--bit-depth",
+                "16",
+                "--input",
+            ])
             .args(inputs())
             .arg("--output")
             .arg(&full)
@@ -54,7 +62,15 @@ fn regional_pixels_match_a_full_stack_and_preserve_the_destination() -> Result<(
     let proof_command = || {
         let mut command = cli();
         let _arguments = command
-            .args(["proof", "render", "--cpu", "--keep-order", "--input"])
+            .args([
+                "proof",
+                "render",
+                "--cpu",
+                "--alignment-mode",
+                "off",
+                "--keep-order",
+                "--input",
+            ])
             .args(inputs())
             .args(["--region", "11,17,21,19", "--output"])
             .arg(&proof);

@@ -16,6 +16,8 @@ fn manual_shift_moves_only_the_selected_original() -> Result<(), Box<dyn Error>>
     let result = Command::new(env!("CARGO_BIN_EXE_pancake-cli"))
         .args([
             "--cpu",
+            "--alignment-mode",
+            "off",
             "--keep-order",
             "--json",
             "--registration-report",
@@ -66,7 +68,13 @@ fn saved_variant_shift_preserves_the_archive_and_verifies_originals() -> Result<
     let _source_size = fs::copy(samples.join("focus-far.png"), &far)?;
     let cli = || Command::new(env!("CARGO_BIN_EXE_pancake-cli"));
     let original = cli()
-        .args(["--cpu", "--keep-order", "--input"])
+        .args([
+            "--cpu",
+            "--alignment-mode",
+            "off",
+            "--keep-order",
+            "--input",
+        ])
         .args([&near, &far])
         .arg("--output")
         .arg(&baseline)

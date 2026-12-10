@@ -16,11 +16,11 @@ fn cpu_registration_geometry() -> Result<(), String> {
     registration_recovers_wide_shift(&device)
 }
 
-/// Recover a real centered 3% expansion and cap the supported fit at 1%.
+/// Recover a real centered 3% expansion with the affine fallback.
 /// # Errors
 /// Returns a device, geometry, confidence or scale error.
 #[test]
-fn cpu_breathing_clamps_a_supported_expansion() -> Result<(), String> {
+fn affine_registration_recovers_focus_breathing() -> Result<(), String> {
     const WIDTH: u16 = 321;
     const HEIGHT: u16 = 257;
     const CENTER: [f32; 2] = [160.0, 128.0];
@@ -50,34 +50,22 @@ fn cpu_breathing_clamps_a_supported_expansion() -> Result<(), String> {
     };
     let reference = prepare(&reference)?;
     let source = prepare(&source)?;
-    for (maximum, expected, tolerance) in [(0.05, SCALE, 0.002), (0.01, 1.01, 0.000_01)] {
-        let estimated = estimate_pair(
-            &device,
-            &reference,
-            &source,
-            Model::Breathing,
-            maximum,
-            true,
-        )?;
-        let [[xx, xy, tx], [yx, yy, ty]] = estimated.transform.matrix();
-        let center_x = xx.mul_add(CENTER[0], xy.mul_add(CENTER[1], tx));
-        let center_y = yx.mul_add(CENTER[0], yy.mul_add(CENTER[1], ty));
-        if !estimated.confidence.is_finite()
-            || estimated.confidence <= 0.0
-            || (center_x - CENTER[0])
-                .abs()
-                .max((center_y - CENTER[1]).abs())
-                > 0.5
-        {
-            return Err(format!(
-                "Breathing lost the supported centered fit at {maximum}: {estimated:?}"
-            ));
-        }
-        if (xx - expected).abs().max((yy - expected).abs()) > tolerance {
-            return Err(format!(
-                "Breathing scale at limit {maximum} must be {expected}: {estimated:?}"
-            ));
-        }
+    let estimated = estimate_pair(&device, &reference, &source, Model::Affine, true)?;
+    let [[xx, xy, tx], [yx, yy, ty]] = estimated.transform.matrix();
+    let center_x = xx.mul_add(CENTER[0], xy.mul_add(CENTER[1], tx));
+    let center_y = yx.mul_add(CENTER[0], yy.mul_add(CENTER[1], ty));
+    if !estimated.confidence.is_finite()
+        || estimated.confidence <= 0.0
+        || (center_x - CENTER[0])
+            .abs()
+            .max((center_y - CENTER[1]).abs())
+            > 0.5
+        || (xx - SCALE).abs().max((yy - SCALE).abs()) > 0.002
+        || xy.abs().max(yx.abs()) > 0.002
+    {
+        return Err(format!(
+            "Expected a centered expansion by {SCALE}: {estimated:?}"
+        ));
     }
     Ok(())
 }
@@ -146,7 +134,6 @@ fn cpu_registration_requires_detail_in_the_reference() -> Result<(), String> {
             &prepare(reference)?,
             &prepare(source)?,
             Model::Translation,
-            0.03,
             false,
         )
     };
@@ -221,7 +208,7 @@ fn cpu_registration_matches_detail_near_the_edges() -> Result<(), String> {
     };
     let reference = prepare(&render([0.0, 0.0]))?;
     let source = prepare(&render(MOTION))?;
-    let fit = estimate_pair(&device, &reference, &source, Model::Translation, 0.03, true)?;
+    let fit = estimate_pair(&device, &reference, &source, Model::Translation, true)?;
     let [[_, _, tx], [_, _, ty]] = fit.transform.matrix();
     if (tx - MOTION[0]).abs().max((ty - MOTION[1]).abs()) > 0.2 || fit.confidence < 0.8 {
         return Err(format!(
@@ -276,7 +263,6 @@ fn cpu_registration_recovers_after_focus_swaps() -> Result<(), String> {
         &reference,
         &source,
         Model::Translation,
-        0.03,
         true,
     ))?;
     let [[_, _, tx], [_, _, ty]] = fit.estimate.transform.matrix();
@@ -367,7 +353,6 @@ fn cpu_smooth_subpixel_motion_survives_high_identity_correlation() -> Result<(),
             &prepare(&reference)?,
             &prepare(&source)?,
             Model::Translation,
-            0.05,
             true,
         )?;
         let [[_, _, x], [_, _, y]] = fit.transform.matrix();
@@ -437,7 +422,6 @@ fn cpu_registration_averages_the_full_decimation_footprint() -> Result<(), Strin
         &prepare(&render(0, 0))?,
         &prepare(&render(24, 12))?,
         Model::Translation,
-        0.05,
         true,
     )?;
     let [[_, _, x], [_, _, y]] = fit.transform.matrix();

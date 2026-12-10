@@ -96,12 +96,13 @@ The CLI writes each completed diagnostic path to standard error so progress outp
 
 - Parfait is the default for focus stacks. Nearby detail stabilizes the blend, and resolved outlines help suppress defocused copies in the surrounding background. Parfait checks color ramps at two distances to distinguish diffuse edges from fine detail. It uses nearby texture to preserve tone in small, smooth areas such as pores. It smooths source weights through gradual ramps to reduce striping near defocused edges. Use `--kernel-size` to adjust its focus neighborhood.
 - Use `--method exposure_fusion` for an exposure bracket shot at the same focus distance. Use `--pyramid-levels` to set the number of pyramid levels.
-- Add `--align --auto-crop` to align shifts between frames and crop to the
-  usable area. In the app, **Crop aligned margins** is under **Alignment details**
+- Alignment defaults to `auto`. Pancake selects a geometric model based on
+  shared detail between frames. Use `--alignment-mode off` for frames that
+  already share a pixel grid. Add `--auto-crop` to crop to the usable area.
+  In the app, **Crop aligned margins** is under **Alignment details**
   in **Advanced settings**. [Desktop alignment settings](desktop.md#browse-sources-and-adjust-the-workspace)
-- Add `--alignment-mode breathing` to account for changes in scale as focus moves.
-- Choose `--alignment-ref auto` with an alignment mode to select a fixed anchor
-  using shared detail and verify fits against nearby sources. When two
+- The default reference, `--alignment-ref auto`, selects a fixed anchor using
+  shared detail and verifies fits against nearby sources. When two
   independently measured nearby links agree, Auto can resolve a conflict
   with a distant fit. When the anchor has too little shared detail to choose
   between fits, Auto checks the same candidates against nearby verified frames.
@@ -115,7 +116,7 @@ The CLI writes each completed diagnostic path to standard error so progress outp
   and verifies the originals before rendering the adjusted image to `--output`.
 - Run `--check-frames` for a standalone JSON report of the bracket's source and
   alignment findings and shared crop. Pass the source files and omit the
-  output path. With alignment off, this explicit report estimates Translation.
+  output path. With alignment off, the report still previews automatic alignment.
 - Use `--keep-order` to keep the exact order of literal input paths.
   Set `--alignment-ref 3` to choose the third included frame, or
   `--alignment-region 20,20,80,80` to align using that part of the first-frame
@@ -132,9 +133,10 @@ Ordinary stacks, saved recipes, and queued jobs check included files during
 processing and report findings to standard error. A failed source names the
 file and its recovery. The queue records the failed bracket and proceeds to
 the next entry. If a fit fails, stacking continues with the affected frame at
-its original position. The CLI prints the frame, attempted reference, reason, and a next
-step to standard error. With `--alignment-ref previous`, subsequent frames
-match the last verified reference. Use `--auto-crop` to retain the largest
+its original position or a nearby verified placement. The CLI prints the frame,
+attempted reference, reason, and a next step to standard error. With
+`--alignment-ref previous`, Pancake uses the last verified reference and checks
+fit against the anchor. Use `--auto-crop` to retain the largest
 rectangle shared by the frames. If there is no usable common area, the CLI
 keeps the full canvas and holds delivery for review under the default policy.
 The same hold applies when a frame was used at its original position after

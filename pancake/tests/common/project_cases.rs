@@ -40,7 +40,7 @@ fn batch_groups_by_containing_folder() -> Result<(), String> {
 #[test]
 fn stack_project_round_trip_keeps_the_full_recipe() -> Result<(), String> {
     let settings = JobSettings {
-        alignment: AlignmentMode::Breathing,
+        alignment: AlignmentMode::Auto,
         alignment_reference: AlignmentReference::Frame(2),
         alignment_region: Some([13, 4, 88, 94]),
         max_precision: true,

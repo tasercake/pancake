@@ -42,10 +42,7 @@ SETTINGS = {
         "method": Setting("Fusion method", "parfait", {
             "parfait": "Parfait", "exposure_fusion": "Exposure Fusion",
         }),
-        "alignment": Setting("Alignment", "off", {
-            "off": "Off", "translation": "Translation", "euclidean": "Translation and rotation",
-            "similarity": "Translation, rotation and scale", "affine": "Affine", "breathing": "Focus breathing",
-        }),
+        "alignment": Setting("Alignment", "auto", {"auto": "Auto", "off": "Off"}),
         "crop": Setting("Crop to registered area", False),
     },
     "lapstack": {

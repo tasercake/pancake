@@ -47,10 +47,10 @@ struct Render {
     /// Run the proof on the CPU.
     #[arg(long)]
     cpu: bool,
-    /// Select an alignment model.
-    #[arg(long, value_name = "MODE")]
+    /// Align automatically (default) or leave frames unregistered.
+    #[arg(long, value_name = "MODE", value_parser = super::alignment_mode_parser())]
     alignment_mode: Option<AlignmentMode>,
-    /// Choose the first, middle, previous, automatic, or numbered reference.
+    /// Choose the first, middle, previous, automatic (default), or numbered reference.
     #[arg(long = "alignment-ref", value_name = "FRAME")]
     alignment_reference: Option<AlignmentReference>,
     /// Select the same focus stencil as a full Parfait stack.

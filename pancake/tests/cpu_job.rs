@@ -97,7 +97,7 @@ fn frame_review_distinguishes_stationary_and_uncertain() -> Result<(), String> {
     }
     let settings = JobSettings {
         device: DevicePreference::Cpu,
-        alignment: AlignmentMode::Breathing,
+        alignment: AlignmentMode::Auto,
         alignment_reference: pancake::config::AlignmentReference::Frame(1),
         alignment_region: Some([10, 10, 90, 90]),
         check_frames: true,
@@ -230,7 +230,7 @@ fn depth_preview_is_optional_and_independent_of_rgb_fusion() -> Result<(), Strin
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let inputs = sources(directory.path())?;
     let settings = JobSettings {
-        alignment: AlignmentMode::Euclidean,
+        alignment: AlignmentMode::Auto,
         auto_crop: true,
         device: DevicePreference::Cpu,
         method: Method::Parfait,
@@ -494,8 +494,7 @@ fn stack_completion_follows_atomic_export() -> Result<(), String> {
 fn identity_auto_crop_preserves_full_coverage() -> Result<(), String> {
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let inputs = sources(directory.path())?;
-    for (alignment, width, height) in [(AlignmentMode::Off, 9, 8), (AlignmentMode::Euclidean, 9, 8)]
-    {
+    for (alignment, width, height) in [(AlignmentMode::Off, 9, 8), (AlignmentMode::Auto, 9, 8)] {
         let output = directory.path().join(format!("{alignment:?}.png"));
         let config = JobConfig::new(
             &inputs,
@@ -534,7 +533,7 @@ fn tiff_stack_retains_a_shared_profile() -> Result<(), String> {
     let output = directory.path().join("uncropped.tiff");
     for auto_crop in [false, true] {
         let settings = JobSettings {
-            alignment: AlignmentMode::Euclidean,
+            alignment: AlignmentMode::Auto,
             auto_crop,
             ..*request(&inputs, &output)?.settings()
         };
@@ -733,7 +732,7 @@ fn repeated_registration_keeps_unwarped_cpu_export() -> Result<(), String> {
         events_path: Some(events.clone()),
         ..Options::default()
     };
-    let result = stack(AlignmentMode::Translation, &registered_output, &options)?;
+    let result = stack(AlignmentMode::Auto, &registered_output, &options)?;
     require(
         control.source_transform(1) == Some(Affine::IDENTITY)
             && result.source_transform(1) == Some(Affine::IDENTITY),
@@ -778,8 +777,8 @@ fn repeated_registration_keeps_unwarped_cpu_export() -> Result<(), String> {
 fn interrupted_execution_retains_an_existing_export() -> Result<(), String> {
     for (method, alignment) in [
         (Method::Parfait, AlignmentMode::Off),
-        (Method::Parfait, AlignmentMode::Similarity),
-        (Method::ExposureFusion, AlignmentMode::Euclidean),
+        (Method::Parfait, AlignmentMode::Auto),
+        (Method::ExposureFusion, AlignmentMode::Auto),
     ] {
         verify_interrupted_execution(method, alignment)?;
     }
@@ -875,6 +874,7 @@ fn request(inputs: &[PathBuf], output: &Path) -> Result<JobConfig, String> {
         inputs,
         Some(output.to_owned()),
         JobSettings {
+            alignment: AlignmentMode::Off,
             bit_depth: BitDepth::Sixteen,
             device: DevicePreference::Cpu,
             method: Method::Parfait,
@@ -1039,6 +1039,7 @@ fn memory_result_appends_complete_geometry_to_an_existing_observer() -> Result<(
         &inputs,
         None,
         JobSettings {
+            alignment: AlignmentMode::Off,
             device: DevicePreference::Cpu,
             method: Method::Parfait,
             quality_report: true,

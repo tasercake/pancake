@@ -36,14 +36,7 @@ fn configuration_names() -> Result<(), String> {
         ("parfait", Method::Parfait),
         ("exposure_fusion", Method::ExposureFusion),
     ])?;
-    names(&[
-        ("off", AlignmentMode::Off),
-        ("translation", AlignmentMode::Translation),
-        ("euclidean", AlignmentMode::Euclidean),
-        ("similarity", AlignmentMode::Similarity),
-        ("affine", AlignmentMode::Affine),
-        ("breathing", AlignmentMode::Breathing),
-    ])?;
+    names(&[("off", AlignmentMode::Off), ("auto", AlignmentMode::Auto)])?;
     names(&[
         ("first", AlignmentReference::First),
         ("middle", AlignmentReference::Middle),
@@ -55,6 +48,71 @@ fn configuration_names() -> Result<(), String> {
         ("gpu", DevicePreference::Gpu),
     ])?;
     names(&[("8", BitDepth::Eight), ("16", BitDepth::Sixteen)])
+}
+
+/// Automatic alignment and anchor selection are the defaults for new stacks.
+///
+/// # Errors
+/// Returns an unexpected default or a selectable retired mode.
+#[test]
+fn automatic_alignment_is_the_default() -> Result<(), String> {
+    let defaults = JobSettings::default();
+    if defaults.alignment != AlignmentMode::Auto
+        || defaults.alignment_reference != AlignmentReference::Auto
+    {
+        return Err("new stacks should use automatic alignment and anchor selection".into());
+    }
+    if !super::options::ids(&AlignmentMode::CHOICES).eq(["off", "auto"]) {
+        return Err("only Off and Auto should be selectable".into());
+    }
+    Ok(())
+}
+
+/// A portable recipe can still read a retired alignment setting and save it as Auto.
+///
+/// # Errors
+/// Returns a rejected recipe or an unexpected mode or anchor.
+#[test]
+fn portable_recipes_migrate_retired_alignment() -> Result<(), String> {
+    for (stored, current) in [
+        ("translation", "auto"),
+        ("euclidean", "auto"),
+        ("similarity", "auto"),
+        ("affine", "auto"),
+        ("breathing", "auto"),
+        ("perspective", "auto"),
+        ("auto", "auto"),
+        ("off", "off"),
+    ] {
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "version": 1_u8,
+            "inputs": ["near.tif", "far.tif"],
+            "settings": {
+                "alignment": stored,
+                "alignment_reference": "previous",
+                "max_scale_step": 0.05_f64
+            }
+        }))
+        .map_err(|error| error.to_string())?;
+        let recipe = super::recipe::StackRecipe::read(&bytes)?;
+        let saved: serde_json::Value =
+            serde_json::from_slice(&recipe.bytes()?).map_err(|error| error.to_string())?;
+        let settings = saved
+            .get("settings")
+            .ok_or("Missing settings in the saved recipe.")?;
+        if settings
+            .get("alignment")
+            .and_then(serde_json::Value::as_str)
+            != Some(current)
+            || recipe.settings.alignment_reference != AlignmentReference::Previous
+            || settings.get("max_scale_step").is_some()
+        {
+            return Err(format!(
+                "unexpected settings after migrating {stored}: {saved}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The explicit Parfait option and the default must select the same method.
@@ -91,7 +149,6 @@ fn settings_reject_invalid_values() -> Result<(), String> {
     let defaults = JobSettings::default();
     defaults.validate()?;
     JobSettings {
-        max_scale_step: 0.01,
         slab_size: 40,
         slab_overlap: 4,
         ..defaults
@@ -161,27 +218,6 @@ fn invalid_settings(defaults: JobSettings) -> Result<(), String> {
                 ..defaults
             },
             "--quality",
-        ),
-        (
-            JobSettings {
-                max_scale_step: 0.0,
-                ..defaults
-            },
-            "--max-scale-step",
-        ),
-        (
-            JobSettings {
-                max_scale_step: f32::NAN,
-                ..defaults
-            },
-            "--max-scale-step",
-        ),
-        (
-            JobSettings {
-                max_scale_step: 1.0,
-                ..defaults
-            },
-            "--max-scale-step",
         ),
         (
             JobSettings {

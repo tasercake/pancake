@@ -75,7 +75,7 @@ fn observe(root: &Path, inputs: &[PathBuf], slab_size: u32) -> Result<Witness, S
         inputs,
         Some(output.clone()),
         JobSettings {
-            alignment: AlignmentMode::Translation,
+            alignment: AlignmentMode::Auto,
             alignment_reference: AlignmentReference::First,
             method: Method::ExposureFusion,
             slab_size,

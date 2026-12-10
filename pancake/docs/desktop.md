@@ -10,7 +10,7 @@
 4. Click **1:1** to check fine detail and **Fit** to see the whole image.
 5. Open **Export** for the finished result. Confirm its filename and destination and export a **16-bit TIFF** for editing. Choose **JPEG** for a smaller file to share.
 
-If you have no stack handy, save both sample frames ([near focus](../../assets/quickstart/focus-near.png) and [far focus](../../assets/quickstart/focus-far.png)) and open them together.
+If you have no stack handy, save both sample frames ([near focus](../../assets/quickstart/focus-near.png) and [far focus](../../assets/quickstart/focus-far.png)) and open them together. The sample frames already share a pixel grid. Set **Alignment** to **Off** before stacking them.
 
 ## Work on several brackets
 
@@ -184,14 +184,18 @@ In **Files**, clear a frame’s checkbox to exclude it from the next stack. Chec
 it again to include it. Select a source to move it earlier or later, or use
 **Reverse** to flip the whole focus sweep. This changes the processing order.
 
+**Alignment** defaults to **Auto**. Pancake uses shared detail to choose a
+geometric model for each frame. Choose **Off** to stack frames as captured.
+Recipes saved with a retired alignment mode open with **Auto** selected.
+
 In the Stack inspector, open **Advanced settings** and choose **Preview
 alignment…** under **Alignment details** to inspect a bracket before stacking.
 Choose an included photo in the filmstrip or the frame picker. Switch
 between **Original** and **With alignment** at the same zoom and turn on
 **Show shared crop** when the comparison has usable margins. The details also
 show decoded image size and minimum fusion memory for large originals.
-With **Alignment Off**, the comparison previews Translation. For a completed result, choose
-**Review alignment** under **Results**, or open its warning and choose
+With **Alignment Off**, the comparison still previews automatic alignment. For a
+completed result, choose **Review alignment** under **Results**, or open its warning and choose
 **Compare applied alignment** on the affected frame.
 
 Under **Alignment details**, enter a one-based reference frame number in the
@@ -199,8 +203,8 @@ included processing order. You can also enter `auto`, `first`, `middle`, or
 `previous`.
 To align on a textured part of the subject, enter the region as four percentages
 in left, top, right, bottom order, such as `20,20,80,80`. Leave the region
-blank to use the whole image. A blank reference uses the first frame in
-manual modes and chooses an anchor in **Auto**.
+blank to use the whole image. Leave the reference blank to let Pancake choose
+an anchor based on shared detail.
 
 In the alignment comparison, enter horizontal and vertical pixel shifts and
 choose **Preview shift**. Positive values move the photo right and down. Pan or
@@ -323,10 +327,7 @@ Pancake starts with slabbing off.
 
 | If you see… | Try… |
 | --- | --- |
-| A small shift between frames | Set **Alignment** to **Translation** and stack again. |
-| The subject changes size slightly as you refocus | Try **Breathing** alignment. |
-| The viewpoint changes slightly between frames | Try **Perspective** alignment. |
-| A bracket contains different kinds of motion | Try **Auto** alignment to let Pancake select a verified model. Enter **auto** as the reference to let Pancake choose an anchor from the bracket. |
+| A shift, focus breathing, or a small change in viewpoint | Use **Auto** alignment and preview the fit in **Alignment details**. |
 | Uneven edges after alignment | Open **Advanced settings** and enable **Crop aligned margins** under **Alignment details** before stacking. |
 | Different brightness across a bracket with the same focus | Choose **Exposure fusion** to blend the bracket. |
 | A GPU processing error | Open **Preferences**, set **Processing device** to **CPU**, and try again. |
@@ -341,7 +342,8 @@ When two **Auto** alignment references disagree, Pancake checks both fits
 against the same visible detail in the anchor frame.
 
 If a frame cannot be aligned, Pancake keeps it in the stack at its original
-position. Hover over the warning beside the result for a summary, or select it
+position or a nearby verified placement. Hover over the warning beside the
+result for a summary, or select it
 to see the affected frames, the references, and what to inspect next. Use
 **Alignment details** under **Advanced settings** to change the reference or
 request higher precision before stacking again. **Partial coverage** shows how

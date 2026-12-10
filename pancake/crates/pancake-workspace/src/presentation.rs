@@ -89,11 +89,7 @@ pub(super) fn settings_with_base(
         alignment_reference: {
             let reference: SharedString = value(window, "alignment-reference")?;
             if reference.trim().is_empty() {
-                if alignment == AlignmentMode::Auto {
-                    AlignmentReference::Auto
-                } else {
-                    AlignmentReference::First
-                }
+                AlignmentReference::default()
             } else {
                 reference.trim().parse()?
             }
@@ -170,7 +166,7 @@ pub fn apply_stack_recipe(window: &ComponentInstance, recipe: &StackRecipe) -> U
         .alignments
         .iter()
         .position(|choice| choice.id.parse() == Ok(settings.alignment))
-        .ok_or("The recipe's alignment model is unavailable.")?;
+        .ok_or("The recipe's alignment mode is unavailable.")?;
     let encoded = String::from_utf8(recipe.bytes()?)?;
     window.set_property("method-index", i32::try_from(method)?.into())?;
     window.set_property("alignment-index", i32::try_from(alignment)?.into())?;
@@ -267,7 +263,7 @@ pub fn clear_stack_recipe(window: &ComponentInstance) -> UiResult {
 #[must_use]
 pub const fn review_mode(alignment: AlignmentMode) -> &'static str {
     if matches!(alignment, AlignmentMode::Off) {
-        "Translation preview · Stack alignment Off"
+        "Alignment preview · Stack alignment Off"
     } else {
         "Alignment preview"
     }

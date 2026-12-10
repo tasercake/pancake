@@ -115,7 +115,7 @@ fn registration_recovers_subpixel_translation(device: &cubecl::Device) -> Result
         transform,
         confidence,
         ..
-    } = estimate_pair(device, &reference, &source, Model::Translation, 0.03, false)?;
+    } = estimate_pair(device, &reference, &source, Model::Translation, false)?;
     let [[xx, xy, tx], [yx, yy, ty]] = transform.matrix();
     if [(xx - 1.0).abs(), xy.abs(), yx.abs(), (yy - 1.0).abs()]
         .into_iter()
@@ -142,7 +142,7 @@ fn featureless_pair_has_zero_confidence(device: &cubecl::Device) -> Result<(), S
     let samples = vec![0.75_f32; 17 * 19 * 3];
     let frame = Frame::new(17, 19, &samples)?;
     let prepared = thumbnail(device, frame, 17, 19, 65536)?;
-    let estimate = estimate_pair(device, &prepared, &prepared, Model::Breathing, 0.04, true)?;
+    let estimate = estimate_pair(device, &prepared, &prepared, Model::Affine, true)?;
     if estimate.transform != Affine::IDENTITY || estimate.confidence.abs() >= f32::EPSILON {
         return Err(format!(
             "featureless pair suggested unsupported motion: {estimate:?}"
@@ -201,7 +201,6 @@ fn registration_recovers_wide_shift(device: &cubecl::Device) -> Result<(), Strin
         &make(&reference)?,
         &make(&source)?,
         Model::Translation,
-        0.03,
         true,
     )?;
     let [[_, _, tx], [_, _, ty]] = estimate.transform.matrix();

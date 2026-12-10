@@ -869,11 +869,11 @@ async fn preflight(
     mut progress: impl FnMut(JobSnapshot),
 ) -> Result<Product, JobError> {
     let canvas = Bounds::new(0, 0, first.width(), first.height())?;
-    // With alignment off, review estimates advisory translation without changing the stack setting.
-    let mut review_settings = *settings;
-    if review_settings.alignment == AlignmentMode::Off {
-        review_settings.alignment = AlignmentMode::Translation;
-    }
+    // Preview automatic alignment even if the stack will use unregistered frames.
+    let review_settings = JobSettings {
+        alignment: AlignmentMode::Auto,
+        ..*settings
+    };
     let color = crate::color::WorkingColor::new(&first)?;
     let mut alignment = Alignment::new(
         device,

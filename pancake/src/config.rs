@@ -47,26 +47,22 @@ impl FromStr for Method {
     }
 }
 
-/// Registration model selected by the user.
+/// Whether to estimate registration from the source frames.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AlignmentMode {
     /// Leave frames unregistered.
-    #[default]
     Off,
-    /// Register translation along both axes.
-    Translation,
-    /// Register translation and rotation.
-    Euclidean,
-    /// Register similarity transforms, including uniform scale.
-    Similarity,
-    /// Register general affine transforms.
-    Affine,
-    /// Register focus breathing between adjacent frames.
-    Breathing,
-    /// Register a plane with perspective change when enough features agree.
-    Perspective,
     /// Select a supported geometric model from independent evidence.
+    #[default]
+    #[serde(
+        alias = "translation",
+        alias = "euclidean",
+        alias = "similarity",
+        alias = "affine",
+        alias = "breathing",
+        alias = "perspective"
+    )]
     Auto,
 }
 
@@ -74,8 +70,7 @@ impl FromStr for AlignmentMode {
     type Err = &'static str;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        options::parse(&Self::CHOICES, value)
-            .ok_or("expected off, translation, euclidean, similarity, affine, breathing, perspective, or auto")
+        options::parse(&Self::CHOICES, value).ok_or("expected off or auto")
     }
 }
 
@@ -84,13 +79,13 @@ impl FromStr for AlignmentMode {
 #[serde(try_from = "StoredReference", into = "String")]
 pub enum AlignmentReference {
     /// Register each frame to the first source.
-    #[default]
     First,
     /// Register each frame to the middle source.
     Middle,
     /// Register against the previous frame and compose the results.
     Previous,
     /// Choose an informative anchor and verify nearby alternate references.
+    #[default]
     Auto,
     /// Fixed one-based frame number in the submitted bracket.
     Frame(u32),
@@ -287,7 +282,7 @@ impl FromStr for BitDepth {
 pub struct JobSettings {
     /// Resolve the ordered inputs with this stacking algorithm.
     pub method: Method,
-    /// Geometric model used for registration.
+    /// Whether to estimate registration.
     pub alignment: AlignmentMode,
     /// Reference frame selection.
     pub alignment_reference: AlignmentReference,
@@ -309,8 +304,10 @@ pub struct JobSettings {
     pub pyramid_levels: u32,
     /// Registration downsampling factor.
     pub scale_factor: u32,
-    /// Maximum positive fractional scale change between frames.
-    pub max_scale_step: f32,
+    /// Accept the retired scale limit when reading older saved settings.
+    #[doc(hidden)]
+    #[serde(rename = "max_scale_step", skip_serializing)]
+    pub retired_scale_step: serde::de::IgnoredAny,
     /// Request high-precision registration.
     pub max_precision: bool,
     /// Frames per slab, or zero for whole-stack processing.
@@ -349,7 +346,7 @@ impl Default for JobSettings {
             kernel_size: options::KERNEL_SIZE.default,
             pyramid_levels: options::PYRAMID_LEVELS.default,
             scale_factor: options::SCALE_FACTOR.default,
-            max_scale_step: 0.05,
+            retired_scale_step: serde::de::IgnoredAny,
             max_precision: false,
             slab_size: options::SLAB_SIZE.default,
             slab_overlap: options::SLAB_OVERLAP.default,
@@ -395,13 +392,6 @@ impl JobSettings {
                     option.description()
                 ));
             }
-        }
-        // Both comparisons reject NaN as well as signed and unsigned infinities.
-        if !(self.max_scale_step > 0.0 && self.max_scale_step < 1.0) {
-            return Err(format!(
-                "--max-scale-step must be greater than 0 and less than 1; got {}",
-                self.max_scale_step
-            ));
         }
         if self.slab_overlap > 0 && self.slab_overlap >= self.slab_size {
             return Err(format!(

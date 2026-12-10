@@ -99,12 +99,12 @@ def package_windows(binaries, payload, dist, version):
 
 
 def smoke_stack(executable, frames):
-    """Run a CPU stack from the distributed CLI and verify it produced a TIFF."""
+    """Stack the prealigned sample frames on the CPU and verify the TIFF."""
     with tempfile.TemporaryDirectory(prefix="pancake-smoke-") as temporary:
         output = Path(temporary) / "stacked.tif"
         subprocess.run(
-            [executable, "--cpu", "--input", frames / "focus-near.png", frames / "focus-far.png",
-             "--output", output],
+            [executable, "--cpu", "--alignment-mode", "off",
+             "--input", frames / "focus-near.png", frames / "focus-far.png", "--output", output],
             check=True, timeout=60,
         )
         if output.is_file():

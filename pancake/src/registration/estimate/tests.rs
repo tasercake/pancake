@@ -59,7 +59,6 @@ fn coarse_recovery_returns_to_the_finest_supported_sampling_grid() -> Result<(),
         &texture(4.25, -2.75),
         FitOptions {
             model: Model::Translation,
-            max_scale_step: 0.05,
             max_precision: true,
         },
     ))?
@@ -73,24 +72,31 @@ fn coarse_recovery_returns_to_the_finest_supported_sampling_grid() -> Result<(),
     Ok(())
 }
 
-/// A Euclidean candidate rotates in pixel-center coordinates without scaling.
+/// An affine rotation rotates in pixel-center coordinates without scaling.
 ///
 /// # Errors
 ///
 /// Returns invalid geometry or a failure of the independent rigid-map checks.
 #[test]
-fn euclidean_parameters_produce_a_rigid_map() -> Result<(), String> {
+fn affine_parameters_preserve_rotation_about_the_center() -> Result<(), String> {
     const CENTER: [f64; 2] = [64.0, 48.0];
     const TRANSLATED_CENTER: [f64; 2] = [67.25, 46.5];
 
     // 24² + 143² = 145², so these integer ratios describe a known unit rotation.
     let expected_cosine = 143.0_f64 / 145.0_f64;
     let expected_sine = 24.0_f64 / 145.0_f64;
-    let angle = 24.0_f32.atan2(143.0_f32);
+    let (sine, cosine) = 24.0_f32.atan2(143.0_f32).sin_cos();
     let extent = Extent::new(129, 97)?;
     let transform = Coordinates::new(extent).convert(
-        Model::Euclidean,
-        Parameters([3.25, -1.5, angle * 64.0, 0.0, 0.0, 0.0]),
+        Model::Affine,
+        Parameters([
+            3.25,
+            -1.5,
+            (cosine - 1.0) * 64.0,
+            -sine * 64.0,
+            sine * 64.0,
+            (cosine - 1.0) * 64.0,
+        ]),
     )?;
     let [[a, b, tx], [c, d, ty]] = transform.matrix().map(|row| row.map(f64::from));
 
@@ -144,7 +150,7 @@ fn euclidean_parameters_produce_a_rigid_map() -> Result<(), String> {
             .any(|error| error.abs() > 0.000_02_f64)
         {
             return Err(format!(
-                "Euclidean map did not rotate and recover [{x}, {y}]: {transform:?}"
+                "Affine map did not rotate and recover [{x}, {y}]: {transform:?}"
             ));
         }
     }
@@ -180,10 +186,18 @@ fn plausibility_rejects_translation_outside_search_radius() -> Result<(), String
 #[test]
 fn plausibility_measures_drift_at_the_reference_center() -> Result<(), String> {
     let coordinates = Coordinates::new(Extent::new(385, 289)?);
-    let angle = 24.0_f32.atan2(143.0_f32);
+    let (sine, cosine) = 24.0_f32.atan2(143.0_f32).sin_cos();
+    let span = coordinates.span;
     let transform = coordinates.convert(
-        Model::Euclidean,
-        Parameters([110.0, 0.0, angle * coordinates.span, 0.0, 0.0, 0.0]),
+        Model::Affine,
+        Parameters([
+            110.0,
+            0.0,
+            (cosine - 1.0) * span,
+            -sine * span,
+            sine * span,
+            (cosine - 1.0) * span,
+        ]),
     )?;
     if !is_plausible(transform, coordinates) {
         return Err(format!("a 110 px center shift was rejected: {transform:?}"));

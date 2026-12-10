@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use pancake::config::{BitDepth, DevicePreference, JobSettings};
+use pancake::config::{AlignmentMode, BitDepth, DevicePreference, JobSettings};
 use pancake::project::{Project, Recipe};
 
 /// Relative sources in a browser handoff resolve from the project file.
@@ -21,6 +21,7 @@ fn a_desktop_handoff_runs_from_outside_the_source_folder() -> Result<(), Box<dyn
         let _copied = std::fs::copy(sample_root.join(name), moved.join(name))?;
     }
     let settings = JobSettings {
+        alignment: AlignmentMode::Off,
         device: DevicePreference::Cpu,
         bit_depth: BitDepth::Sixteen,
         ..JobSettings::default()

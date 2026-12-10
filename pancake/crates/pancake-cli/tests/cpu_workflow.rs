@@ -98,7 +98,13 @@ fn events_confirm_a_written_tiff() -> Result<(), Box<dyn Error>> {
     let destination = folder.path().join("result.tif");
     let output = success(
         cli()
-            .args(["--cpu", "--events=jsonl", "--input"])
+            .args([
+                "--cpu",
+                "--alignment-mode",
+                "off",
+                "--events=jsonl",
+                "--input",
+            ])
             .args(frames())
             .arg("--output")
             .arg(&destination)
@@ -127,7 +133,13 @@ fn events_follow_all_requested_publications() -> Result<(), Box<dyn Error>> {
     let folder = tempfile::tempdir()?;
     let output = success(
         cli()
-            .args(["--cpu", "--events=jsonl", "--input"])
+            .args([
+                "--cpu",
+                "--alignment-mode",
+                "off",
+                "--events=jsonl",
+                "--input",
+            ])
             .args(frames())
             .arg("--output")
             .arg(folder.path().join("result.tif"))
@@ -189,7 +201,13 @@ fn partial_delivery_reports_each_artifact() -> Result<(), Box<dyn Error>> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut child = cli()
-        .args(["--cpu", "--events=jsonl", "--input"])
+        .args([
+            "--cpu",
+            "--alignment-mode",
+            "off",
+            "--events=jsonl",
+            "--input",
+        ])
         .args(input)
         .arg("--output")
         .arg(&image)
@@ -249,6 +267,8 @@ fn recipe_round_trips_as_project_relative_paths() -> Result<(), Box<dyn Error>> 
             .current_dir(&original)
             .args([
                 "--cpu",
+                "--alignment-mode",
+                "off",
                 "--input",
                 "*.png",
                 "--output",
@@ -300,7 +320,7 @@ fn stack_delivers_an_editable_base_and_point_diagnostic() -> Result<(), Box<dyn 
     let project = folder.path().join("stack.pancake");
     let output = success(
         cli()
-            .args(["--cpu", "--json", "--input"])
+            .args(["--cpu", "--alignment-mode", "off", "--json", "--input"])
             .args(frames())
             .arg("--project-output")
             .arg(&project)
@@ -327,7 +347,7 @@ fn new_editable_stack_opens_in_project_commands() -> Result<(), Box<dyn Error>> 
     let workfile = folder.path().join("editable.pancake");
     let _receipt = success(
         cli()
-            .args(["--cpu", "--input"])
+            .args(["--cpu", "--alignment-mode", "off", "--input"])
             .args(frames())
             .arg("--project-output")
             .arg(&workfile)
@@ -368,7 +388,6 @@ fn uncertain_alignment_holds_automatic_delivery() -> Result<(), Box<dyn Error>> 
     let workfile = folder.path().join("review.pancake");
     let arguments = [
         "--cpu",
-        "--align",
         "--keep-order",
         "--registration-report",
         "--json",

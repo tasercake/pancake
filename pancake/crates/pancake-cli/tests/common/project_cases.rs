@@ -16,12 +16,15 @@ fn project_import_and_queue_can_resume_in_a_new_process() -> Result<(), Box<dyn 
 {
     let root = tempfile::tempdir()?;
     let sources = root.path().join("captures");
+    let source = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../assets/quickstart/focus-near.png"
+    );
     for name in ["moss", "fern"] {
         let directory = sources.join(name);
         std::fs::create_dir_all(&directory)?;
-        let image = RgbImage::new(32, 24, [0.13, 0.52, 0.24].repeat(32 * 24))?;
         for file in ["near.png", "far.png"] {
-            export(&directory.join(file), &image, BitDepth::Eight, 95, &[])?;
+            let _copied = std::fs::copy(source, directory.join(file))?;
         }
     }
     let projects = root.path().join("projects");
@@ -307,6 +310,8 @@ fn queue_fixture(root: &Path) -> Result<std::path::PathBuf, Box<dyn std::error::
             "far.png",
             "--output",
             "scene.pancake",
+            "--alignment-mode",
+            "off",
         ],
     )?;
     call(
@@ -355,8 +360,6 @@ fn queue_keeps_alignment_fallback_for_explicit_approval() -> Result<(), Box<dyn 
             "far.png",
             "--output",
             "scene.pancake",
-            "--alignment-mode",
-            "translation",
         ],
     )?;
     call(
