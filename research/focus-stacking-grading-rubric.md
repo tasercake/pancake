@@ -69,7 +69,7 @@ origin to test the finding internally. [Noise-robust focus evidence](https://fus
 
 Expand inspection when a critical feature was missed, a visible defect
 needs diagnosis, or resolving an ambiguity could change a criterion's
-anchor or the total's severity cap. Common triggers include a lost margin,
+anchor or the total's severity band. Common triggers include a lost margin,
 a doubled line, incompatible poses, apparent loss of source-supported
 detail, and source-limited softness in a required area.
 
@@ -99,13 +99,13 @@ it. Count each defect under its primary criterion. For example, a doubled
 silhouette from misalignment belongs under geometry. An independent veil
 on the same edge belongs under boundaries.
 
-| Anchor | Impact on the intended use | Total cap |
-| ---: | --- | ---: |
-| 100 | Clean at the specified scales and tolerances | 100 |
-| 90 | Minor trace with negligible effect on use | 100 |
-| 75 | Noticeable compromise with essential content still usable | 84 |
-| 50 | Major defect that requires repair for the intended use | 69 |
-| 0 | Unusable because an essential requirement is defeated or the image broadly fails | 0 |
+| Anchor | Impact on the intended use |
+| ---: | --- |
+| 100 | Clean at the specified scales and tolerances |
+| 90 | Minor trace with negligible effect on use |
+| 75 | Noticeable compromise with essential content still usable |
+| 50 | Major defect that requires repair for the intended use |
+| 0 | Unusable because an essential requirement is defeated or the image broadly fails |
 
 | Criterion | Weight |
 | --- | ---: |
@@ -117,18 +117,39 @@ on the same edge belongs under boundaries.
 | N · Noise, optics, and processing artifacts | 5 |
 | C · Canvas coverage and saved rendering | 10 |
 
-Multiply each anchor by its weight, sum, and divide by the sum of applicable
-weights. Exclude a criterion only if all its checks are inapplicable to the
-brief. Apply the lowest total cap among the applicable anchors, then round
-to the nearest integer, rounding halves up. A missing or unreadable result
-scores 0. A single noticeable boundary defect with all other criteria clean
-gives a weighted average of 95 and a final score of 84. A major filled
-border with otherwise clean criteria gives 69. A wrong required serial
-number gives 0.
+Compute the weighted mean of the applicable anchors. Exclude a criterion
+only if all its checks are inapplicable to the brief. Divide by the sum of
+applicable weights and keep the unrounded mean. A missing or unreadable
+result scores 0.
 
-If an evaluation needs a delivery decision, 85–100 meets the standard
-brief, 70–84 is conditional, and 0–69 fails. The deliverable remains the
-single total score for each stack.
+The lowest applicable anchor determines the delivery band. Within that band,
+map the weighted mean linearly from its input range to the total range. The
+lower input endpoint maps to the lower total endpoint.
+
+| Lowest anchor | Weighted mean range | Total range | Delivery |
+| --- | ---: | ---: | --- |
+| 100 or 90 | 90–100 | 85–100 | Pass |
+| 75 | 75–98.75 | 70–84 | Conditional |
+| 50 | 50–97.5 | 1–69 | Fail |
+| 0 | Any | 0 | Fail |
+
+The upper weighted means for the conditional and major bands come from a
+single defect at the smallest criterion weight of 5, with all other criteria
+clean. These endpoints stay fixed when criteria are inapplicable.
+
+For a weighted mean `m`, input endpoints `a` and `b`, and total endpoints
+`l` and `h`, use the following calculation.
+
+```text
+total = l + (h - l) × (m - a) / (b - a)
+```
+
+Round the final total to the nearest integer, with halves rounding up. Skip
+the calculation and return 0 for an unusable result. A single noticeable
+boundary defect with everything else clean has a mean of 95 and scores 82.
+A second noticeable canvas defect lowers the mean to 92.5 and the score to
+80. A major filled border with everything else clean scores 65. A wrong
+required serial number scores 0. Return only the total for each render.
 
 ## 4. Criterion cards
 
