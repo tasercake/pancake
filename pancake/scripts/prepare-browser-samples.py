@@ -57,7 +57,7 @@ def prepare_stack(sources, output, stacker, sample):
 
     rendered = stack / "render.jpg"
     subprocess.run(
-        [stacker, "--cpu", "--keep-order", "--delivery-policy", "allow-warnings",
+        [stacker, "--cpu", "--keep-order",
          "--output", rendered, "--input", *(stack / frame for frame in frames)],
         check=True,
     )

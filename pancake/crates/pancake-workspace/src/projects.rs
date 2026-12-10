@@ -155,10 +155,6 @@ pub fn restore(window: &ComponentInstance, recipe: JobSettings) -> UiResult {
         .ok_or("Unknown stack method in the project.")?;
     window.set_property("method-index", i32::try_from(method)?.into())?;
     crate::presentation::apply_alignment(window, recipe)?;
-    window.set_property(
-        "require-delivery-review",
-        (recipe.review_policy == pancake::config::ReviewPolicy::RequireReview).into(),
-    )?;
     window.set_property("slab-enabled", (recipe.slab_size > 0).into())?;
     for (property, number) in [
         ("kernel-size", recipe.kernel_size),

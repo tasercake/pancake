@@ -504,7 +504,6 @@ fn identity_auto_crop_preserves_full_coverage() -> Result<(), String> {
                 auto_crop: true,
                 device: DevicePreference::Cpu,
                 method: Method::Parfait,
-                review_policy: pancake::config::ReviewPolicy::AllowWarnings,
                 ..JobSettings::default()
             },
         )?;
@@ -718,7 +717,6 @@ fn repeated_registration_keeps_unwarped_cpu_export() -> Result<(), String> {
             bit_depth: BitDepth::Sixteen,
             device: DevicePreference::Cpu,
             method: Method::Parfait,
-            review_policy: pancake::config::ReviewPolicy::AllowWarnings,
             ..JobSettings::default()
         };
         let config = JobConfig::new(&inputs, Some(output.to_owned()), settings)?;

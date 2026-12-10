@@ -58,8 +58,6 @@ struct Generation {
     indices: Vec<usize>,
     /// Describes the actual mode if this generation was an alignment preview.
     review_mode: Option<&'static str>,
-    /// Delivery policy fixed when the render was submitted.
-    review_policy: pancake::config::ReviewPolicy,
 }
 
 /// A stack whose linear pixels and source geometry remain in the worker.
@@ -288,7 +286,6 @@ impl Jobs {
             originals,
             indices,
             review_mode: check_frames.then_some(view::review_mode(settings.alignment)),
-            review_policy: settings.review_policy,
         });
         window.set_property("review-running", check_frames.into())?;
         if !check_frames {
@@ -1056,7 +1053,6 @@ impl Jobs {
         Ok(Some(Retained {
             generation: Generation {
                 review_mode: None,
-                review_policy: variant.recipe.settings.review_policy,
                 id,
                 label: method.label.as_str().into(),
                 originals,

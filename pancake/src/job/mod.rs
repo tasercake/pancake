@@ -163,20 +163,6 @@ pub struct StackResult {
     provenance: Option<crate::project::Provenance>,
 }
 
-impl StackReview {
-    /// Hold delivery for an unusable shared crop or an unverified source placement.
-    #[must_use]
-    pub fn blocks_delivery(&self, policy: crate::config::ReviewPolicy) -> bool {
-        policy == crate::config::ReviewPolicy::RequireReview
-            && (self.crop.is_none()
-                || self.frames.iter().any(|frame| {
-                    frame.fallback_issue().is_some()
-                        || frame.error.is_some()
-                        || frame.covered_pixels == Some(0)
-                }))
-    }
-}
-
 /// An original's contribution to one pixel in a completed focus stack.
 #[derive(Clone, Copy, Debug)]
 pub struct SourcePixel {
@@ -330,13 +316,6 @@ impl StackResult {
         }
         self.provenance = Some(provenance);
         Ok(())
-    }
-
-    /// Whether the exact result requires explicit approval before delivery.
-    #[must_use]
-    pub fn needs_delivery_review(&self) -> bool {
-        self.frame_review()
-            .blocks_delivery(self.settings().review_policy)
     }
 
     /// Read synchronized alignment samples without copying their payloads.
@@ -717,13 +696,7 @@ fn finish_native(
         result.record_provenance(sources, replay.as_deref())?;
     }
     let review = result.frame_review();
-    result.warnings = publish(
-        &result,
-        review.blocks_delivery(result.settings().review_policy),
-        runtime,
-        options,
-        control,
-    )?;
+    result.warnings = publish(&result, runtime, options, control)?;
     let alignment_warnings = review.named_warnings(|index| {
         result.sources().get(index).map(|path| {
             path.file_name()
@@ -742,14 +715,13 @@ fn finish_native(
 #[cfg(not(target_family = "wasm"))]
 fn publish(
     result: &StackResult,
-    needs_review: bool,
     runtime: &SelectedRuntime,
     options: &Options,
     control: &JobControl,
 ) -> Result<Vec<String>, JobError> {
     let config = &result.config;
     let settings = *config.settings();
-    let staged = if let Some(path) = config.output().filter(|_| !needs_review) {
+    let staged = if let Some(path) = config.output() {
         control.checkpoint(Stage::Encode)?;
         Some(prepare_export(
             path,

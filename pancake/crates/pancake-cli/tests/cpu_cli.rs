@@ -463,14 +463,7 @@ fn alignment_warning_names_the_frame_and_keeps_exporting() -> Result<(), Box<dyn
     export(&near, &first, BitDepth::Sixteen, 95, &[])?;
     export(&far, &second, BitDepth::Sixteen, 95, &[])?;
     let report = Command::new(env!("CARGO_BIN_EXE_pancake-cli"))
-        .args([
-            "--cpu",
-            "--alignment-ref",
-            "first",
-            "--delivery-policy",
-            "allow-warnings",
-            "--output",
-        ])
+        .args(["--cpu", "--alignment-ref", "first", "--output"])
         .arg(&output)
         .arg("--input")
         .args([near, far])

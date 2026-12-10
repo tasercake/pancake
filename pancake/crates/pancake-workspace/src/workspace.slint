@@ -3035,7 +3035,6 @@ export component Workspace inherits Window {
     in-out property <bool> crop-enabled: SharedUi.default-auto-crop;
     in-out property <bool> unaligned-crop-enabled;
     out property <bool> crop-checked: root.alignment-enabled ? root.crop-enabled : root.unaligned-crop-enabled;
-    in-out property <bool> require-delivery-review: true;
     in-out property <string> kernel-size: SharedUi.default-kernel-size;
     in-out property <string> pyramid-levels: SharedUi.default-pyramid-levels;
     in-out property <bool> slab-enabled: false;
@@ -3335,11 +3334,7 @@ export component Workspace inherits Window {
         : SharedUi.output-fixed-precision[root.delivery-format];
     private property <bool> delivery-jpeg: root.delivery-kind == 0
         && SharedUi.output-extensions[root.delivery-format] == "jpg";
-    in property <bool> delivery-needs-review;
-    private property <bool> delivery-scope-needs-review: root.delivery-scope == "result" && root.delivery-needs-review;
-    in-out property <bool> delivery-review-approved: false;
-    private property <bool> delivery-can-save: root.delivery-editable && root.delivery-name != ""
-        && (!root.delivery-scope-needs-review || root.delivery-review-approved);
+    private property <bool> delivery-can-save: root.delivery-editable && root.delivery-name != "";
     private property <bool> delivery-project: root.delivery-scope == "project";
 
     in property <bool> retouch-active;
@@ -5048,12 +5043,6 @@ export component Workspace inherits Window {
                                         value <=> root.slab-overlap;
                                     }
                                 }
-                                if root.advanced-visible: DeskCheck {
-                                    text: "Require delivery review";
-                                    accessible-id: "delivery.require_review";
-                                    checked <=> root.require-delivery-review;
-                                    enabled: root.actions.edit;
-                                }
                                 if !root.delivery-enabled: VerticalLayout {
                                     spacing: 8px;
                                     Rule {}
@@ -5265,7 +5254,7 @@ export component Workspace inherits Window {
                                 overflow: elide;
                             }
                             if root.running && !root.review-running && root.frame-warnings > 0: DeskText {
-                                text: root.frame-warnings == 1 ? "1 frame needs review" : "\{root.frame-warnings} frames need review";
+                                text: root.frame-warnings == 1 ? "1 frame with warnings" : "\{root.frame-warnings} frames with warnings";
                                 accessible-id: "stack.frame_warnings";
                                 accessible-description: root.frame-finding;
                                 accessible-live-region: polite;
@@ -5877,12 +5866,6 @@ export component Workspace inherits Window {
                                 color: Desk.secondary;
                                 wrap: word-wrap;
                                 accessible-id: "export.queue";
-                            }
-                            if root.delivery-scope-needs-review: DeskCheck {
-                                text: "I reviewed the alignment and crop";
-                                accessible-id: "export.approve_review";
-                                enabled: root.delivery-editable;
-                                checked <=> root.delivery-review-approved;
                             }
                             HorizontalLayout {
                                 spacing: 8px;

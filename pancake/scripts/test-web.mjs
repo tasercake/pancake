@@ -282,9 +282,9 @@ test("Start stack and Batch report frame problems during ordinary renders", { ti
         })()
     `);
     assert.match(queue[0], /02-broken\.png/);
-    assert.match(queue[1], /1 frame needs review/);
+    assert.match(queue[1], /1 frame with warnings/);
     assert.deepEqual(queue[2], [[false, "auto"], [false, "auto"], [false, "off"], [false, "auto"]]);
-    await evaluate('activate("batch.review.2").then(() => until(() => control("alignment.warning")?.textContent === "1 frame needs review"))');
+    await evaluate('activate("batch.review.2").then(() => until(() => control("alignment.warning")?.textContent === "1 frame with warnings"))');
     await evaluate('activate("batch.stack_mode").then(() => until(() => control("advanced")))');
     assert.equal(await evaluate('Boolean(control("alignment.review-applied"))'), false);
     assert.equal(await evaluate('control("advanced").getAttribute("aria-expanded")'), "false");
@@ -2054,15 +2054,15 @@ test("Slint announces acknowledged pause and resume, holds live frames, and rest
     assert.deepEqual(failures, []);
 });
 
-test("Completed stacks show alignment warnings as status text for the affected result", { timeout: 40_000 }, async (t) => {
-    const { evaluate, page, failures } = await openFixture(t);
-    const warning = await evaluate(`
+test("Alignment warnings stay on their result and allow export", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, failures } = await openFixture(t, "window.showSaveFilePicker = undefined;");
+    const { result, warning } = await evaluate(`
         (async () => {
             await loadFixtureFrames();
             const id = await stack();
             reply({ type: "job-state", id, snapshot: { status: "Blending frame 2 of 2", completed: 2, total: 2,
                 frame: 1, frame_warnings: 1, frame_finding: "Frame 2 · Too little common detail" } });
-            await until(() => control("stack.frame_warnings")?.textContent === "1 frame needs review"
+            await until(() => control("stack.frame_warnings")?.textContent === "1 frame with warnings"
                 && control("stack.frame_finding")?.textContent === "Frame 2 · Too little common detail");
             reply({ type: "result", id, ...await samplePixels(), geometry,
                 review: { canvas: [192, 128], crop: [0, 0, 192, 128], frames: [
@@ -2073,7 +2073,7 @@ test("Completed stacks show alignment warnings as status text for the affected r
             await statusIs("Stack complete");
             await until(() => control("alignment.warning"));
             const status = control("alignment.warning");
-            return [status.tagName, status.textContent, status.tabIndex];
+            return { result: id, warning: [status.tagName, status.textContent, status.tabIndex] };
         })()
     `);
     assert.deepEqual(warning, ["SPAN", "1 frame unaligned", -1]);
@@ -2084,6 +2084,15 @@ test("Completed stacks show alignment warnings as status text for the affected r
     await evaluate("stack().then(id => complete(id))");
     await evaluate('until(() => !control("alignment.warning"))');
     await evaluate('activate("result.0").then(() => until(() => control("alignment.warning")?.textContent === "1 frame unaligned"))');
+    await evaluate('activate("advanced").then(() => until(() => control("advanced")?.getAttribute("aria-expanded") === "true"))');
+    assert.equal(await evaluate('Boolean(control("delivery.require_review"))'), false);
+    await evaluate('activate("export.start").then(() => until(() => control("export.confirm")))');
+    const exportTree = await page("Accessibility.getFullAXTree");
+    assert.ok(!exportTree.nodes.some(node => node.name?.value === "I reviewed the alignment and crop"));
+    await evaluate('control("export.confirm").focus()');
+    await pressKey(page, "Enter", "Enter", 13);
+    const exported = await evaluate('until(() => last("export")).then(() => last("export").result)');
+    assert.equal(exported, result);
     assert.deepEqual(failures, []);
 });
 

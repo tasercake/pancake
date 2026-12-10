@@ -331,6 +331,68 @@ fn committed_queue_delivery_is_reconciled_by_fingerprint() -> Result<(), Box<dyn
     Ok(())
 }
 
+/// Older queue files can deliver their sealed bytes at the original destination on resume.
+/// # Errors
+/// Returns an unreadable queue, lost result, or changed delivery.
+#[test]
+fn queue_resumes_a_legacy_held_file() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let queue = queue_fixture(root.path())?;
+    let args = [
+        "project",
+        "queue",
+        "--file",
+        "queue.json",
+        "run",
+        "--output-directory",
+        "output",
+        "--cpu",
+    ];
+    call(root.path(), &args)?;
+    let mut legacy: serde_json::Value = serde_json::from_slice(&std::fs::read(&queue)?)?;
+    let entry = legacy
+        .pointer_mut("/jobs/0")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("Missing queue entry.")?;
+    let path = entry.remove("output").ok_or("Missing delivery path.")?;
+    let path = Path::new(path.as_str().ok_or("Invalid delivery path.")?);
+    let staged = path.with_file_name(".pancake-queue-legacy");
+    let fingerprint = pancake::retouch::fingerprint_file(path)?;
+    let variant = entry
+        .get("result")
+        .cloned()
+        .ok_or("Missing retained variant.")?;
+    let _old_phase = entry.insert("phase".into(), "needs_review".into());
+    let _old_delivery = entry.insert(
+        "delivery".into(),
+        serde_json::json!({
+            "path": path, "staged": staged, "fingerprint": fingerprint, "variant": variant
+        }),
+    );
+    let settings = legacy
+        .pointer_mut("/jobs/0/recipe/settings")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("Missing settings.")?;
+    let _old_policy = settings.insert("review_policy".into(), "require_review".into());
+    std::fs::write(&queue, serde_json::to_vec(&legacy)?)?;
+    std::fs::rename(path, &staged)?;
+    std::fs::remove_file(root.path().join("near.png"))?;
+
+    call(root.path(), &args)?;
+    let updated = std::fs::read(queue)?;
+    let completed = pancake::project::Batch::decode(&updated)?;
+    let job = completed.jobs().first().ok_or("Missing completed job.")?;
+    if job.phase != pancake::project::Phase::Complete
+        || job.output.as_deref() != Some(path)
+        || staged.exists()
+        || pancake::retouch::fingerprint_file(path)? != fingerprint
+        || std::str::from_utf8(&updated)?.contains("review_policy")
+    {
+        return Err("Resuming the legacy queue did not publish its original sealed file.".into());
+    }
+    Ok(())
+}
+
 /// A completed named render cannot be replayed through changed source bytes.
 /// # Errors
 /// Returns a queue, fixture, or replay error.
@@ -450,12 +512,11 @@ fn invoke(root: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
         .output()
 }
 
-/// Do not publish a warned batch result until its exact staged bytes are approved.
+/// Publish the exact batch result even when alignment falls back.
 /// # Errors
 /// Returns malformed results, an unsafe publication, or an unavailable fixture.
 #[test]
-fn queue_keeps_alignment_fallback_for_explicit_approval() -> Result<(), Box<dyn std::error::Error>>
-{
+fn queue_delivers_alignment_fallback_with_a_warning() -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let directory = root.path();
     let source = RgbImage::new(32, 24, [0.42, 0.52, 0.24].repeat(32 * 24))?;
@@ -498,38 +559,30 @@ fn queue_keeps_alignment_fallback_for_explicit_approval() -> Result<(), Box<dyn 
             "--cpu",
         ],
     )?;
-    let queue = directory.join("queue.json");
-    let held = pancake::project::Batch::decode(&std::fs::read(&queue)?)?;
-    let job = held.jobs().first().ok_or("Missing held job.")?;
-    let delivery = job.delivery.as_ref().ok_or("Missing sealed review file.")?;
-    if run.status.success()
-        || job.phase != pancake::project::Phase::NeedsReview
+    let batch = pancake::project::Batch::decode(&std::fs::read(directory.join("queue.json"))?)?;
+    let job = batch.jobs().first().ok_or("Missing submitted job.")?;
+    if !run.status.success()
+        || job.phase != pancake::project::Phase::Complete
         || job.result.is_none()
-        || job.output.is_some()
-        || delivery.path.exists()
+        || job.delivery.is_some()
+        || !job.output.as_deref().is_some_and(Path::is_file)
+        || !String::from_utf8(run.stderr)?.contains("warning:")
     {
-        return Err("The warning was marked as a delivered queue result.".into());
+        return Err("The batch failed to deliver the completed result with a warning.".into());
     }
-    std::fs::remove_file(directory.join("far.png"))?;
     call(
         directory,
         &[
             "project",
-            "queue",
-            "--file",
-            "queue.json",
-            "approve",
-            &job.id.to_string(),
+            "run",
+            "scene.pancake",
+            "--output",
+            "project.tif",
+            "--cpu",
         ],
     )?;
-    let completed = pancake::project::Batch::decode(&std::fs::read(queue)?)?;
-    let job = completed.job(job.id)?;
-    if job.phase != pancake::project::Phase::Complete
-        || job.output.as_deref() != Some(delivery.path.as_path())
-        || delivery.staged.exists()
-        || pancake::retouch::fingerprint_file(&delivery.path)? != delivery.fingerprint
-    {
-        return Err("Approval did not publish the exact held output.".into());
+    if !directory.join("project.tif").is_file() {
+        return Err("The saved recipe failed to deliver its alignment fallback.".into());
     }
     Ok(())
 }

@@ -38,10 +38,9 @@ pub enum Phase {
     Waiting,
     /// Admitted to the single stack worker.
     Running,
-    /// Completed and retained for review or delivery.
+    /// Completed and retained for viewing or delivery.
+    #[serde(alias = "needs_review")]
     Complete,
-    /// Computed and retained, with rendered delivery held for explicit approval.
-    NeedsReview,
     /// A human-readable problem that can be retried.
     Failed(String),
 }
@@ -493,25 +492,6 @@ impl Batch {
         Ok(())
     }
 
-    /// Hold a completed result for inspection while retaining its exact variant.
-    /// # Errors
-    /// Returns an unknown result or an unowned submission.
-    pub fn hold_for_review(&mut self, id: u32, result: usize) -> Result<(), String> {
-        let tab = self.tab(self.job(id)?.project)?;
-        if !tab.document.variants.get(result).is_some_and(|variant| {
-            variant.geometry.as_ref().is_some_and(|geometry| {
-                geometry
-                    .review
-                    .blocks_delivery(variant.recipe.settings.review_policy)
-            })
-        }) {
-            return Err("The retained result does not require review.".into());
-        }
-        self.finish(id, Phase::NeedsReview)?;
-        self.job_mut(id)?.result = Some(result);
-        Ok(())
-    }
-
     /// Read a mutable entry only after taking the queue's operation lock.
     /// # Errors
     /// Returns a missing job.
@@ -535,31 +515,7 @@ impl Batch {
         if self.tab(project)?.document.variants.get(result).is_none() {
             return Err("The completed batch result is missing.".into());
         }
-        if output.is_none()
-            && self
-                .tab(project)?
-                .document
-                .variants
-                .get(result)
-                .is_some_and(|variant| {
-                    variant.geometry.as_ref().is_some_and(|geometry| {
-                        geometry
-                            .review
-                            .blocks_delivery(variant.recipe.settings.review_policy)
-                    })
-                })
-        {
-            return self.hold_for_review(id, result);
-        }
-        if self.job(id)?.phase == Phase::NeedsReview {
-            let job = self.job_mut(id)?;
-            if job.result != Some(result) || job.delivery.is_none() || output.is_none() {
-                return Err("Approve the exact held file before recording delivery.".into());
-            }
-            job.phase = Phase::Complete;
-        } else {
-            self.finish(id, Phase::Complete)?;
-        }
+        self.finish(id, Phase::Complete)?;
         let job = self.job_mut(id)?;
         job.result = Some(result);
         job.output = output;
@@ -575,13 +531,25 @@ impl Batch {
         encode(self)
     }
 
-    /// Restore the tabs and queue. Work interrupted by closure is waiting again.
+    /// Restore the tabs and queue, including unfinished work and sealed deliveries.
     /// # Errors
     /// Returns invalid, unsupported or oversized session data.
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let mut session: Self = decode(bytes)?;
         if session.format == LEGACY_FORMAT {
             session.migrate();
+        }
+        for entry in &mut session.jobs {
+            // A previously held TIFF can resume through the normal delivery path.
+            if entry.phase == Phase::Complete
+                && let Some(delivery) = &entry.delivery
+            {
+                if entry.result != Some(delivery.variant) || entry.output.is_some() {
+                    return Err("The sealed delivery does not match the retained result.".into());
+                }
+                entry.result = None;
+                entry.phase = Phase::Waiting;
+            }
         }
         session.validate()?;
         for entry in &mut session.jobs {
@@ -610,7 +578,7 @@ impl Batch {
         self.next_job = self.next;
         for entry in &mut self.jobs {
             entry.id = entry.project;
-            if entry.phase != Phase::Complete {
+            if entry.phase != Phase::Complete || entry.result.is_some() {
                 continue;
             }
             if let Some(tab) = self.tabs.iter().find(|tab| tab.id == entry.project) {
@@ -673,18 +641,12 @@ impl Batch {
                 || entry.id > self.next_job
                 || !jobs.insert(entry.id)
                 || (matches!(entry.phase, Phase::Running | Phase::Waiting)
+                    && entry.delivery.is_none()
                     && !pending.insert(entry.project))
                 || (entry.phase == Phase::Running && std::mem::replace(&mut running, true))
-                || (entry.result.is_some()
-                    && !matches!(entry.phase, Phase::Complete | Phase::NeedsReview))
-                || (entry.phase == Phase::NeedsReview
-                    && (entry.result.is_none() || entry.output.is_some()))
+                || (entry.result.is_some() && entry.phase != Phase::Complete)
                 || entry.delivery.as_ref().is_some_and(|delivery| {
-                    entry.phase == Phase::Complete
-                        || entry
-                            .result
-                            .is_some_and(|variant| variant != delivery.variant)
-                        || !valid_delivery(delivery, &tab.document)
+                    entry.phase == Phase::Complete || !valid_delivery(delivery, &tab.document)
                 })
                 || entry
                     .result

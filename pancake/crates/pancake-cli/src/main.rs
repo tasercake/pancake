@@ -16,7 +16,7 @@ use clap::builder::{PossibleValuesParser, TypedValueParser as _};
 use clap::{ArgGroup, Args, CommandFactory as _, Parser, Subcommand, ValueEnum};
 use pancake::config::{
     AlignmentCorrection, AlignmentMode, AlignmentReference, BitDepth, DevicePreference, JobConfig,
-    JobSettings, Method, ReviewPolicy, options,
+    JobSettings, Method, options,
     recipe::{RecipeOutput, StackRecipe, portable_name},
 };
 use pancake::image_io::{ExportFormat, PreparedExport};
@@ -81,9 +81,6 @@ struct Arguments {
     /// Permit replacing an existing fused image.
     #[arg(long, requires = "fused_destination", help_heading = "Output")]
     replace_output: bool,
-    /// Hold rendered files for review on uncertain alignment or allow warnings.
-    #[arg(long, help_heading = "Output", value_parser = PossibleValuesParser::new(options::ids(&ReviewPolicy::CHOICES)).try_map(|id| id.parse::<ReviewPolicy>()))]
-    delivery_policy: Option<ReviewPolicy>,
     /// Print a standalone frame report as JSON and exit before fusion.
     #[arg(long, conflicts_with_all = ["output", "diagnostic_outputs"], help_heading = "Sources")]
     check_frames: bool,
@@ -360,7 +357,6 @@ impl Arguments {
             bit_depth: self.bit_depth.unwrap_or(defaults.bit_depth),
             device,
             gpu_id: self.gpu_id,
-            review_policy: self.delivery_policy.unwrap_or_default(),
             ..defaults
         };
         let config = if self.keep_order {
@@ -430,7 +426,6 @@ impl Arguments {
             };
         }
         settings.gpu_id = self.gpu_id.or(settings.gpu_id);
-        settings.review_policy = self.delivery_policy.unwrap_or(settings.review_policy);
         settings.quality_report |= self.quality_report;
         settings.check_frames |= self.check_frames;
         let config = JobConfig::ordered(&files, None, settings)?;
@@ -640,7 +635,7 @@ fn main() -> ExitCode {
         &mut receipts,
     );
     match outcome {
-        Ok(needs_review) => ExitCode::from(if needs_review { 3 } else { 0 }),
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let message = error.message();
             if mode != OutputMode::Text {
@@ -669,7 +664,7 @@ fn execute(
     diagnostics: &mut impl Write,
     mode: OutputMode,
     receipts: &mut Vec<Value>,
-) -> Result<bool, ExecutionError> {
+) -> Result<(), ExecutionError> {
     let Request {
         config,
         diagnostics: outputs,
@@ -715,7 +710,7 @@ fn execute(
     if check_frames {
         let review = result.frame_review();
         reporting::frame_review(output, mode, &review)?;
-        return Ok(false);
+        return Ok(());
     }
     let progress_and_quality = progress.and_then(|()| {
         if mode != OutputMode::Text {
@@ -758,15 +753,7 @@ fn execute(
     if stream_failed.load(Ordering::Relaxed) {
         return Err("Could not write the stack event stream.".to_owned().into());
     }
-    report_stack_outcome(
-        &result,
-        output,
-        diagnostics,
-        mode,
-        receipts,
-        inspect,
-        registration,
-    )
+    report_stack_outcome(&result, output, mode, receipts, inspect, registration)
 }
 
 /// Record the final CLI result after all requested deliveries have been attempted.
@@ -775,12 +762,11 @@ fn execute(
 fn report_stack_outcome(
     result: &pancake::job::StackResult,
     output: &mut impl Write,
-    diagnostics: &mut impl Write,
     mode: OutputMode,
     receipts: &[Value],
     inspect: Option<[usize; 2]>,
     registration: bool,
-) -> Result<bool, ExecutionError> {
+) -> Result<(), ExecutionError> {
     if mode != OutputMode::Text {
         reporting::line(
             output,
@@ -791,15 +777,7 @@ fn report_stack_outcome(
         reporting::line(output, &reporting::point(result, point))
             .map_err(|error| error.to_string())?;
     }
-    let needs_review = result.needs_delivery_review();
-    if needs_review {
-        writeln!(
-            diagnostics,
-            "Stack needs review. Check the alignment and common crop, or use --delivery-policy allow-warnings to deliver this fallback."
-        )
-        .map_err(|error| error.to_string())?;
-    }
-    Ok(needs_review)
+    Ok(())
 }
 
 /// Connect progress and cancellation to the operation's immutable ticket.
@@ -836,29 +814,6 @@ fn execution_control(
     Ok(control)
 }
 
-/// Record an immediate image request as pending when the result requires review.
-/// # Errors
-/// Returns an unrecognized output extension.
-fn image_receipt(
-    result: &pancake::job::StackResult,
-    path: PathBuf,
-    needs_review: bool,
-) -> Result<Value, String> {
-    let format = ExportFormat::from_path(&path)?;
-    let depth = reporting::precision(format, result.settings().bit_depth);
-    if needs_review {
-        Ok(reporting::pending(reporting::receipt(
-            "image",
-            &path,
-            format.suffix(),
-            depth,
-        )))
-    } else {
-        let path = path.canonicalize().unwrap_or(path);
-        Ok(reporting::receipt("image", &path, format.suffix(), depth))
-    }
-}
-
 /// Destinations for a single stack request, in publication order.
 struct StackDeliveries {
     /// Primary image handled by the numerical job.
@@ -883,15 +838,15 @@ fn deliver_stack(
     let mut diagnostic_writes = Ok(());
     let StackDeliveries {
         image,
-        mut outputs,
+        outputs,
         project,
     } = deliveries;
-    let needs_review = result.needs_delivery_review();
     if let Some(path) = image {
-        let receipt = image_receipt(result, path, needs_review)?;
-        if !needs_review {
-            observe(&receipt, None);
-        }
+        let format = ExportFormat::from_path(&path)?;
+        let depth = reporting::precision(format, result.settings().bit_depth);
+        let path = path.canonicalize().unwrap_or(path);
+        let receipt = reporting::receipt("image", &path, format.suffix(), depth);
+        observe(&receipt, None);
         receipts.push(receipt);
     }
     let first_diagnostic = receipts.len();
@@ -906,9 +861,6 @@ fn deliver_stack(
             .iter()
             .map(|project| reporting::pending(reporting::project_receipt(project.path()))),
     );
-    if needs_review {
-        outputs.clear();
-    }
     // Publish requested files even if a reporting pipe closed during the stack.
     for (delivery, receipt) in outputs
         .into_iter()

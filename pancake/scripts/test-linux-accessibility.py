@@ -207,7 +207,7 @@ def select_alignment_off(desktop):
 
 
 def verify_alignment_warning(desktop):
-    """Verify the completed stack's alignment status in the accessibility tree."""
+    """Verify that the warned result can be exported by keyboard."""
     role = Atspi.Role
     alignment = desktop.entry("alignment", role.CHECK_BOX, "Align images")
     if not alignment.grab_focus():
@@ -229,6 +229,18 @@ def verify_alignment_warning(desktop):
         raise RuntimeError("The alignment warning must be a readable status label")
     if desktop.control("alignment.review-applied"):
         raise RuntimeError("Completed stacks should not offer an applied alignment comparison")
+    export = desktop.entry("export.start", role.PUSH_BUTTON, "Export")
+    if not export.grab_focus():
+        raise RuntimeError("Export must accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("export.start"), "focus on Export")
+    desktop.key("Return")
+    confirm = desktop.entry("export.confirm", role.PUSH_BUTTON, "Export")
+    if (desktop.control("export.approve_review")
+            or not confirm.get_state_set().contains(Atspi.StateType.SENSITIVE)):
+        raise RuntimeError("The alignment warning must leave Export available")
+    desktop.key("Escape")
+    desktop.wait(lambda: not desktop.control("export.confirm") and desktop.focused("export.start"),
+                 "close Export and restore toolbar focus")
 
 
 def verify_result_actions(desktop):
@@ -316,6 +328,8 @@ def verify(pid):
     desktop.entry("alignment.preview", role.PUSH_BUTTON, "Preview alignment…")
     if any(desktop.control(identity) for identity in ("alignment.reference", "alignment.region", "alignment.precision")):
         raise RuntimeError("Alignment details still exposes removed controls")
+    if desktop.control("delivery.require_review"):
+        raise RuntimeError("Advanced settings still exposes the delivery review checkbox")
     desktop.key("Tab")
     desktop.wait(lambda: desktop.focused("alignment.preview"), "Tab to Preview alignment")
     desktop.key("Return")
