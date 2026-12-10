@@ -196,8 +196,15 @@ async function openAsset(id) {
     viewer ??= new module.SplatViewer($("splat-viewport"), $("splat-canvas"), $("splat-full-canvas"), $("splat-video"),
       cameraControls, setViewport, reloadAsset);
     currentAsset = asset;
-    $("camera-views").replaceChildren(...asset.views.map((view, index) => new Option(view.label, String(index))));
-    $("camera-views-control").hidden = !asset.views.length;
+    const views = $("camera-views");
+    const assetViews = node("optgroup");
+    assetViews.label = "Asset cameras";
+    assetViews.append(...asset.views.map((view, index) => new Option(view.label, String(index))));
+    const poles = node("optgroup");
+    poles.label = "Spherical review";
+    poles.append(new Option("Overhead (+90°)", "overhead"), new Option("Underside (−90°)", "underside"));
+    views.replaceChildren(new Option("Current view", ""), ...(asset.views.length ? [assetViews] : []), poles);
+    views.value = asset.views.length ? "0" : "";
     $("camera-mesh-control").hidden = !asset.mesh;
     await renderAsset(asset, run);
   } catch (error) {
@@ -223,14 +230,18 @@ $("refresh-splats").addEventListener("click", async (event) => {
   }
 });
 $("camera-fit").addEventListener("click", () => {
-  $("camera-views").selectedIndex = -1;
+  $("camera-views").value = "";
   viewer?.fit();
 });
 $("camera-reset").addEventListener("click", () => {
-  $("camera-views").selectedIndex = 0;
+  $("camera-views").value = currentAsset?.views.length ? "0" : "";
   viewer?.reset();
 });
-$("camera-views").addEventListener("change", (event) => viewer?.applyView(Number(event.target.value)));
+$("camera-views").addEventListener("change", (event) => {
+  const value = event.target.value;
+  if (value === "overhead" || value === "underside") viewer?.showPole(value === "overhead" ? 1 : -1);
+  else if (value) viewer?.applyView(Number(value));
+});
 async function reloadAsset() {
   if (!currentAsset) return;
   const run = ++viewing;
@@ -274,7 +285,8 @@ function renderField(key, spec) {
   input.id = `splat-setting-${key}`;
   input.name = key;
   label.htmlFor = input.id;
-  input.required = !!spec.required || ["integer", "number", "list"].includes(spec.kind);
+  input.required = !!spec.required || ["integer", "number"].includes(spec.kind)
+    || (spec.kind === "list" && !spec.allow_empty);
   if (spec.kind === "boolean") {
     input.checked = spec.default;
     setting.append(input, label);
@@ -356,6 +368,7 @@ function readSetting(spec, input) {
   if (spec.kind === "choice") return typeof spec.default === "number" ? Number(input.value) : input.value;
   const value = input.value.trim();
   if (spec.kind === "list") {
+    if (!value && spec.allow_empty) return [];
     const numbers = value.split(/[\s,]+/).filter(Boolean).map(Number);
     if (!numbers.length || numbers.some((number) => !Number.isFinite(number))) {
       throw new Error(`Enter a comma-separated list of numbers for ${spec.label.toLowerCase()}.`);

@@ -128,14 +128,20 @@ image blank to use Iris. **Model settings** exposes the method-specific
 dimensions, samplers, and conditioning controls. You can also attach a
 staging mesh to a learned model's output. [Pinned CUDA model setup](../../research/experiments/splat-generation/README.md)
 
-FlashWorld starts with a **360° orbit** for turntable assets. The cameras aim at
-one point and rise through the orbit to capture the upper surfaces. Stackroom
-uses that point as the orbit center. Describe the complete subject, including
-its sides and rear, with room around the silhouette. **Isolate the full-orbit
-subject** trims splats beyond the **Subject radius / camera radius** setting.
-Increase the ratio or disable isolation to include a wider setting. Use a
-shorter arc for a specific photographic view or provide a calibrated trajectory
-from the input folder.
+FlashWorld starts with a **spherical orbit**. It places cameras around the
+subject, including straight down from above (+90°) and straight up from below
+(−90°). Stackroom fits the saved orbit to the visible subject and records the
+conditioning poses with the asset. Describe the complete subject, with room
+around the silhouette. **Isolate the full-orbit subject** trims splats beyond
+the **Subject radius / camera radius**
+setting. Increase the ratio or disable isolation to include a wider setting.
+Lower the elevation limit for a narrower band, turn off **Spherical orbit** for
+a raised orbit, or use a shorter arc or calibrated trajectory for a specific
+view.
+
+VIST3A requests spherical motion in its video prompt and saves the estimated
+camera poses. For every asset, **Camera view** offers exact overhead and
+underside review views alongside any available asset cameras.
 
 Choose a count, starting seed, and seed step. Seeds wrap through the unsigned
 32-bit range. Stackroom runs batches serially on the host. Each completed PLY
@@ -148,8 +154,11 @@ the splat store.
 
 Use `.bokehforge/splats/inputs` in the shared data root or set
 `--splat-inputs DIRECTORY`. For a calibrated project, put each observation
-in a subdirectory named for its angle, such as `-16` or `32`. Include
-`camera.json`, `depth.npy`, and `color.npy` or `linear.exr` in each one. Depth
+in its own subdirectory. Use names such as `-16`, `overhead`, and `underside`.
+Both RGB-D methods use every calibrated observation by default. Enter numeric
+observation angles in **Model settings** to use a subset of the numeric
+folders. Include `camera.json`, `depth.npy`, and `color.npy` or `linear.exr`
+in each observation. Depth
 is positive axial camera-space distance in the same units as the pose.
 The registered color array is linear Rec.709 RGB, with the first row at the
 top. A camera record looks like this.

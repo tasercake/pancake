@@ -33,9 +33,10 @@ same Python, PyTorch, CUDA and gsplat versions.
 
 FlashWorld's 24 views over an 18° arc produced the highest-scoring designated
 photographic views in the original macro comparison. For assets meant to
-orbit, Stackroom defaults to a complete camera sweep with varied elevation
-and a calibrated subject volume. Use an 18° arc with a photographic prompt
-to reproduce the narrow capture. The beetle preset starts at seed 73.
+orbit, Stackroom defaults to a spherical camera sweep with exact +90° and
+−90° views and a calibrated subject volume. Turn off **Spherical orbit** and
+set the elevation limit to 32° for the previous raised orbit. Use an 18° arc
+with a photographic prompt for the narrow capture. The beetle preset starts at seed 73.
 TripoSplat and Idol default to the shared BiRefNet, DINOv3 and FLUX.2
 conditioning, 50 steps, guidance 3 and flow shift 3. The 262,144-splat Idol
 default scored higher than the tested 1,048,576-splat beetle. Calibrated

@@ -115,10 +115,23 @@ def copy_mesh(path, output, s):
     return {"scale": s["mesh_scale"], "translation": s["mesh_translation"], "rotation": s["mesh_rotation"]}
 
 
+def observation_order(folder):
+    try:
+        angle = float(folder.name)
+    except ValueError:
+        angle = np.nan
+    return (0, angle, folder.name) if np.isfinite(angle) else (1, 0, folder.name)
+
+
 def reconstruct(job, output):
     s = job["settings"]
     source = Path(s["observations"])
     folders = [source / f"{angle:g}" for angle in s["views"]]
+    if not folders:
+        folders = sorted((folder for folder in source.iterdir() if (folder / "camera.json").is_file()),
+                         key=observation_order)
+        if not folders:
+            raise ValueError("The RGB-D project needs at least one calibrated observation folder")
     calibrations = [calibration(folder / "camera.json") for folder in folders]
     reference_file = source / "camera.json"
     reference = calibration(reference_file) if reference_file.is_file() else None
@@ -130,7 +143,8 @@ def reconstruct(job, output):
         surfaces.append(unproject(folder, matrix, window, canonical, s, phase))
     stage("Fusing and writing the surface Gaussians")
     count, voxel = write_cloud(output / "source.ply", surfaces, s)
-    named = [(f"Observation {angle:g}°", pose) for angle, pose in zip(s["views"], calibrations, strict=True)]
+    named = [(f"Observation {folder.name}{'°' if observation_order(folder)[0] == 0 else ''}", pose)
+             for folder, pose in zip(folders, calibrations, strict=True)]
     if reference:
         named.insert(0, ("Reference camera", reference))
     write_json(output / "trajectory.json", {"space": "source", "cameras": [{
@@ -138,4 +152,5 @@ def reconstruct(job, output):
         "quaternion_wxyz": Rotation.from_matrix(matrix[:3, :3]).as_quat(scalar_first=True).tolist(),
         "intrinsics_normalized": [1 / float(window[1] - window[0]), 1 / float(window[3] - window[2]), .5, .5],
     } for name, (matrix, window) in named]})
-    return {"gaussians": count, "voxel_size": voxel, "up": "z", "trajectory": "trajectory.json"}
+    return {"gaussians": count, "voxel_size": voxel, "up": "z", "trajectory": "trajectory.json",
+            "observations": [folder.name for folder in folders]}

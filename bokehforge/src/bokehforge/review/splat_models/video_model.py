@@ -34,8 +34,14 @@ def denoise(runtime, job, adapter, device):
                                           use_flow_sigmas=True, flow_shift=s["shift"]),
     )
     pipe.text_encoder.to(device)
-    prompt = (f"The camera rotates around the scene, maintaining constant distance: `{job['prompt']}`. "
-              "The orbiting trajectory captures 3D structure and consistency.")
+    if s.get("spherical_orbit"):
+        prompt = ("The camera makes a continuous full spherical orbit around one stationary subject at a constant "
+                  "distance. It travels around all sides, rising to a straight-down overhead view at +90 degrees and "
+                  "dipping to a straight-up underside view at -90 degrees before returning to the front. "
+                  f"The same subject stays centered throughout the sequence: `{job['prompt']}`.")
+    else:
+        prompt = (f"The camera rotates around the scene, maintaining constant distance: `{job['prompt']}`. "
+                  "The orbiting trajectory captures 3D structure and consistency.")
     positive, negative = pipe.encode_prompt(prompt, negative_prompt=[s["negative_prompt"]],
                                            device=device, max_sequence_length=512)
     pipe.text_encoder = None
@@ -57,7 +63,7 @@ def denoise(runtime, job, adapter, device):
         latents += latents.new_tensor(pipe.vae.config.latents_mean).view(shape)
         video = pipe.vae.decode(latents, return_dict=False)[0]
         feedforward = F.interpolate(video, (video.shape[2], 448, 448), mode="trilinear", align_corners=False)
-    return latents.cpu(), feedforward.cpu()
+    return latents.cpu(), feedforward.cpu(), prompt
 
 
 def load_decoder(runtime, weights, adapter, vae, request):
@@ -102,12 +108,13 @@ def export(pose, gaussians, output, dc_only):
     write_json(output / "trajectory.json", {
         "space": "source", "convention": "OpenGL camera to world",
         "cameras": [{
+            "label": f"Estimated camera {i}",
             "position": ((camera[:3, 3] - origin) @ first_basis).tolist(),
             "quaternion_wxyz": Rotation.from_matrix(
                 first_basis.T @ camera[:3, :3] @ OPENCV_TO_OPENGL
             ).as_quat(scalar_first=True).tolist(),
             "intrinsics_normalized": intrinsics,
-        } for camera, intrinsics in zip(cameras, intrinsic, strict=True)],
+        } for i, (camera, intrinsics) in enumerate(zip(cameras, intrinsic, strict=True), 1)],
     })
 
 
@@ -119,7 +126,7 @@ def vist3a(runtime, job, output):
     device = torch.device("cuda")
     weights = snapshot(runtime["follow_hub"], VIST)
     adapter = weights / "vist3a_1.3b_lora_ema"
-    latents, feedforward = denoise(runtime, job, adapter, device)
+    latents, feedforward, prompt = denoise(runtime, job, adapter, device)
     gc.collect()
     torch.cuda.empty_cache()
     wan = snapshot(runtime["follow_hub"], WAN21)
@@ -132,4 +139,5 @@ def vist3a(runtime, job, output):
     stage("Writing the posed Gaussian PLY")
     export(result.pred_context_pose, result.gaussians, output, job["settings"]["sh_dc_only"])
     return {"gaussians": int(result.gaussians.means.shape[1]), "up": "y", "trajectory": "trajectory.json",
+            "video_prompt": prompt,
             "weights": dict((pin[0], pin[1]) for pin in (VIST, WAN21, ANYSPLAT, WAN22))}

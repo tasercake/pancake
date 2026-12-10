@@ -1,6 +1,6 @@
 import { SparkRenderer, SplatFileType, SplatMesh } from "@sparkjsdev/spark";
 import {
-  Box3, Color, DirectionalLight, HemisphereLight, MathUtils, PerspectiveCamera,
+  Box3, Color, DirectionalLight, HemisphereLight, MathUtils, Matrix4, PerspectiveCamera,
   Quaternion, Scene, Vector3, WebGLRenderer,
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -437,7 +437,7 @@ export class SplatViewer {
     this.invalidate();
   }
 
-  fit(direction) {
+  fit(direction, viewUp) {
     if (!this.asset) return;
     const zUp = this.asset.up === "z";
     const back = new Vector3().fromArray(direction ?? this.asset.direction ?? (zUp ? [1.3, -3.7, 2.4] : [0, 0, 1]));
@@ -445,11 +445,16 @@ export class SplatViewer {
     const halfFov = MathUtils.degToRad(this.camera.fov / 2);
     const limitingFov = Math.min(halfFov, Math.atan(Math.tan(halfFov) * this.camera.aspect));
     this.distance = 1.1 * this.radius / Math.sin(limitingFov);
-    this.camera.position.copy(this.target).addScaledVector(back.normalize(), this.distance);
-    this.camera.lookAt(this.target);
+    const position = this.target.clone().addScaledVector(back.normalize(), this.distance);
+    const orientation = viewUp && new Quaternion().setFromRotationMatrix(new Matrix4().lookAt(position, this.target, viewUp));
     this.orbit.target.copy(this.target);
-    this.orbit.update();
-    this.invalidate();
+    this.placeCamera(position, orientation);
+  }
+
+  showPole(sign) {
+    const back = this.camera.up.clone().multiplyScalar(sign);
+    const viewUp = back.clone().cross(new Vector3(1, 0, 0));
+    this.fit(back.toArray(), viewUp);
   }
 
   reset() {
@@ -467,15 +472,24 @@ export class SplatViewer {
     const halfFov = MathUtils.degToRad(view.fov / 2);
     const fitAspect = Math.max(1, view.aspect / this.camera.aspect);
     this.setFov(Math.min(150, MathUtils.radToDeg(2 * Math.atan(Math.tan(halfFov) * fitAspect))));
-    this.camera.position.fromArray(view.position);
+    const position = new Vector3().fromArray(view.position);
     const [w, x, y, z] = view.quaternion;
     const orientation = new Quaternion(x, y, z, w).normalize();
     const forward = new Vector3(0, 0, -1).applyQuaternion(orientation);
-    const towardSubject = new Vector3().subVectors(this.target, this.camera.position).dot(forward);
+    const towardSubject = new Vector3().subVectors(this.target, position).dot(forward);
     this.distance = Math.max(towardSubject, this.radius * .08);
-    this.orbit.target.copy(this.camera.position).addScaledVector(forward, this.distance);
+    this.orbit.target.copy(position).addScaledVector(forward, this.distance);
+    this.placeCamera(position, orientation);
+  }
+
+  placeCamera(position, orientation) {
+    this.camera.position.copy(position);
     this.orbit.update();
-    this.camera.quaternion.copy(orientation);
+    if (orientation) {
+      // OrbitControls nudges exact poles to avoid a singularity when dragging.
+      this.camera.position.copy(position);
+      this.camera.quaternion.copy(orientation);
+    }
     this.invalidate();
   }
 
@@ -554,10 +568,11 @@ export class SplatViewer {
       const speed = Math.max(this.radius * .02, offset.length()) * dt;
       if (yaw || pitch) {
         offset.applyAxisAngle(this.camera.up, yaw * dt);
-        const right = new Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
         if (pitch) {
-          const tilted = offset.clone().applyAxisAngle(right, pitch * dt);
-          if (Math.abs(tilted.clone().normalize().dot(this.camera.up)) < .9995) offset.copy(tilted);
+          const polar = offset.angleTo(this.camera.up);
+          const right = this.camera.up.clone().cross(offset).normalize();
+          if (!right.lengthSq()) right.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
+          offset.applyAxisAngle(right, MathUtils.clamp(polar + pitch * dt, 0, Math.PI) - polar);
         }
       }
       const pan = new Vector3(side * speed, rise * speed, 0).applyQuaternion(this.camera.quaternion);

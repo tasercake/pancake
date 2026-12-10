@@ -21,7 +21,9 @@ from bokehforge.review.splats import Splats
 def test_generation_settings_use_research_defaults_and_accept_large_batches():
     flash = validate_batch({"method": "flashworld", "count": 1_000_003})
     assert flash["seed"] == 73
-    assert flash["settings"]["arc"] == 360 and flash["settings"]["isolate_subject"]
+    assert (flash["settings"]["arc"], flash["settings"]["orbit_elevation"]) == (360, 90)
+    assert flash["settings"]["spherical_orbit"] and flash["settings"]["isolate_subject"]
+    assert validate_batch({"method": "vist3a"})["settings"]["spherical_orbit"]
     assert flash["settings"]["timesteps"] == [0, 250, 500, 750]
     assert seed_at(flash, flash["count"] - 1) == 1_000_075
     assert seed_at({**flash, "seed": SEED_MODULUS - 1}, 1) == 0
@@ -31,25 +33,48 @@ def test_generation_settings_use_research_defaults_and_accept_large_batches():
         validate_batch({"method": "flashworld", "settings": {"trajectory": "orbit.json", "timesteps": [2.5, 10]}})
     with pytest.raises(ValueError, match="Unknown generation settings"):
         validate_batch({"method": "idol", "settings": {"command": "unknown"}})
+    with pytest.raises(ValueError, match="at least three"):
+        validate_batch({"method": "flashworld", "settings": {"views": 2}})
 
 
-def test_flashworld_full_orbit_has_a_shared_subject_pivot():
+def test_flashworld_spherical_orbit_covers_both_poles_and_aims_at_one_pivot():
     settings = validate_batch({"method": "flashworld"})["settings"]
-    poses = read_orbit(settings)["cameras"]
+    trajectory = read_orbit(settings)
+    poses = trajectory["cameras"]
     center = np.array([0, 0, -settings["distance"]])
     offsets = np.array([p["position"] for p in poses]) - center
     radius = np.linalg.norm(offsets, axis=1)
     forward = Rotation.from_quat([p["quaternion_wxyz"] for p in poses], scalar_first=True).apply([0, 0, -1])
     np.testing.assert_allclose(radius, settings["distance"])
     np.testing.assert_allclose(forward, -offsets / radius[:, None], atol=1e-12)
-    yaw = np.arctan2(offsets[:, 0], offsets[:, 2]) % (2 * np.pi)
-    np.testing.assert_allclose(np.diff(np.append(yaw, 2 * np.pi)), 2 * np.pi / settings["views"])
-    assert offsets[:, 1].max() > 0
+    assert len(poses) == len(np.unique(offsets, axis=0)) == 24
+    assert poses[0]["position"] == [0, 0, 0]
+    north = offsets[:, 1].argmax()
+    south = offsets[:, 1].argmin()
+    np.testing.assert_array_equal(offsets[[north, south]], [[0, settings["distance"], 0], [0, -settings["distance"], 0]])
+    assert "+90°" in poses[north]["label"]
+    assert "−90°" in poses[south]["label"]
+    review = source_trajectory(trajectory, .8, [1, 2, 3])["cameras"]
+    review_center = center * .8 + [1, 2, 3]
+    np.testing.assert_allclose(np.array([p["position"] for p in review]) - review_center, .8 * offsets)
+    assert review[north]["label"] == poses[north]["label"]
+    # Check azimuth coverage between the poles at several latitudes.
+    azimuths, elevations = np.meshgrid(np.arange(0, 360, 15), np.arange(-75, 76, 15))
+    yaws, pitches = np.deg2rad(azimuths.ravel()), np.deg2rad(elevations.ravel())
+    samples = np.stack((np.cos(pitches) * np.sin(yaws), np.sin(pitches), np.cos(pitches) * np.cos(yaws)), axis=1)
+    assert np.min(np.max(samples @ (offsets / radius[:, None]).T, axis=1)) >= np.cos(np.deg2rad(35))
 
     short_arc = read_orbit({**settings, "arc": 18})["cameras"]
     assert all(p["position"][1] == 0 for p in short_arc)
     last = Rotation.from_quat(short_arc[-1]["quaternion_wxyz"], scalar_first=True)
     assert last.as_rotvec(degrees=True)[1] == pytest.approx(18)
+    raised = {**settings, "orbit_elevation": 32}
+    del raised["spherical_orbit"]
+    legacy = read_orbit(raised)["cameras"]
+    yaw = np.arctan2([p["position"][0] for p in legacy],
+                     [p["position"][2] + settings["distance"] for p in legacy]) % (2 * np.pi)
+    np.testing.assert_allclose(np.diff(np.append(yaw, 2 * np.pi)), 2 * np.pi / settings["views"])
+    assert min(p["position"][1] for p in legacy) == 0
 
 
 def test_flashworld_custom_cameras_are_rebased_in_ply_space(tmp_path):
@@ -161,15 +186,23 @@ def test_stream_ranges_reuse_a_prepared_asset_and_reject_a_stale_revision(tmp_pa
             worker.join()
 
 
-def test_rgbd_batch_publishes_each_saved_asset(tmp_path):
+@pytest.mark.parametrize(("selection", "labels"), [
+    ({"views": [-16]}, ["Observation -16°"]),
+    ({}, ["Observation -16°", "Observation overhead", "Observation underside"]),
+])
+def test_rgbd_batch_publishes_each_saved_asset(tmp_path, selection, labels):
     store = tmp_path / "splats"
-    project = store / "inputs/project/-16"
-    project.mkdir(parents=True)
-    (project / "camera.json").write_text(json.dumps({
-        "camera_to_world": np.eye(4).tolist(), "perspective_window": [-.3, .3, -.3, .3],
-    }))
-    np.save(project / "depth.npy", np.full((28, 32), 2, dtype=np.float32))
-    np.save(project / "color.npy", np.full((28, 32, 3), .42, dtype=np.float32))
+    for name, height, pitch in (("-16", 0, 0), ("overhead", 2, 0), ("underside", -2, 180)):
+        folder = store / "inputs/project" / name
+        folder.mkdir(parents=True)
+        pose = np.eye(4)
+        pose[:3, :3] = Rotation.from_euler("x", pitch, degrees=True).as_matrix()
+        pose[2, 3] = height
+        (folder / "camera.json").write_text(json.dumps({
+            "camera_to_world": pose.tolist(), "perspective_window": [-.3, .3, -.3, .3],
+        }))
+        np.save(folder / "depth.npy", np.full((28, 32), 2, dtype=np.float32))
+        np.save(folder / "color.npy", np.full((28, 32, 3), .42, dtype=np.float32))
 
     complete = Event()
     snapshots = []
@@ -184,7 +217,7 @@ def test_rgbd_batch_publishes_each_saved_asset(tmp_path):
 
     app = Splats(SimpleNamespace(root=tmp_path, splat_store=store), Subscriber())
     try:
-        job = app.start({"method": "rgbd", "settings": {"views": [-16], "observations": "project"},
+        job = app.start({"method": "rgbd", "settings": {"observations": "project", **selection},
                          "count": 2, "seed": 72})
         assert complete.wait(timeout=20)
         final, = snapshots[-1]["jobs"]
@@ -197,7 +230,7 @@ def test_rgbd_batch_publishes_each_saved_asset(tmp_path):
             cloud = app.file(asset["id"], "ply")
             assert cloud.name == "source.ply"
             assert ply_count(cloud) == asset["gaussians"]
-            assert app.detail(asset["id"])["views"][0]["label"] == "Observation -16°"
+            assert [view["label"] for view in app.detail(asset["id"])["views"]] == labels
             assert json.loads(cloud.with_name("generation.json").read_text())["ply_sha256"]
         app.refresh()
         assert app.assets()["assets"] == assets

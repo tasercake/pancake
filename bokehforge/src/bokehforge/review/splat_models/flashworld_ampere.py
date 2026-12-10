@@ -117,14 +117,28 @@ def encode_prompts(wan, prompts, device):
     return embeddings, str(text_device)
 
 
-def isolate_subject(gaussians, radius, extent):
-    """Keep the subject and nearby staging inside the calibrated sweep."""
+def subject_frame(gaussians, radius, extent, *, recenter):
+    """Find a subject pivot and the nearby splats for orbit inspection."""
     center = gaussians.new_tensor([0, 0, -radius])
-    inside = (gaussians[:, :3] - center).square().sum(dim=1) <= (radius * extent) ** 2
-    visible = gaussians[:, 3] > .002
-    retained = gaussians[inside & visible]
+    limit = (radius * extent) ** 2
+    centers, opacity = gaussians[:, :3], gaussians[:, 3]
+    visible = (opacity > .002) & opacity.isfinite()
+    keep = visible & ((centers - center).square().sum(dim=1) <= limit)
+    if recenter:
+        weights = opacity[keep]
+        if len(weights):
+            center = (centers[keep] * weights[:, None]).sum(dim=0) / weights.sum()
+            keep = visible & ((centers - center).square().sum(dim=1) <= limit)
+    return center, keep
+
+
+def isolate_subject(gaussians, radius, extent, *, keep=None):
+    if keep is None:
+        _, keep = subject_frame(gaussians, radius, extent, recenter=False)
+    retained = gaussians[keep]
     if not len(retained):
-        raise RuntimeError("FlashWorld produced no visible splats within the subject radius. Increase the radius or disable isolation.")
+        raise RuntimeError("FlashWorld produced no visible splats within the subject radius. "
+                           "Increase the radius or disable isolation.")
     return retained
 
 

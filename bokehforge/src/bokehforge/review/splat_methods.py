@@ -107,7 +107,8 @@ IMAGE_FIELDS = {
 RGBD_FIELDS = {
     "observations": text("RGB-D project folder", kind="path", required=True,
                          hint="Relative input path. Use {seed} to select a different project for each asset."),
-    "views": field("Observation angles in degrees", "list", [-32, -16, 16, 32], min=-360, max=360),
+    "views": field("Observation angles in degrees", "list", [], min=-360, max=360, allow_empty=True,
+                   hint="Leave blank to use every calibrated observation, including overhead and underside views."),
     "stride": integer("Pixel sampling stride", 2, 1, 32),
     "vary_sampling": field("Vary pixel sampling with seed", "boolean", False),
     "voxel": number("Voxel size multiplier", 1.42, .1, 10),
@@ -144,8 +145,10 @@ METHODS = {
             "views": integer("Camera views", 24, 2, 96),
             "arc": field("Orbit arc in degrees", "number", 360, min=-360, max=360,
                          hint="Use 360 for a complete orbit or a smaller arc for a specific photographic view."),
-            "orbit_elevation": field("Full orbit rise in degrees", "number", 32, min=0, max=75,
-                                     hint="The camera varies elevation during a complete orbit."),
+            "spherical_orbit": field("Spherical orbit", "boolean", True,
+                                     hint="A complete orbit samples above and below the subject. Turn off to use a raised orbit."),
+            "orbit_elevation": field("Elevation limit in degrees", "number", 90, min=0, max=90,
+                                     hint="A spherical orbit uses this limit in both directions."),
             "isolate_subject": field("Isolate the full-orbit subject", "boolean", True),
             "subject_extent": field("Subject radius / camera radius", "number", .55, min=.1, max=2,
                                     hint="Increase to keep more staging around the subject."),
@@ -170,6 +173,8 @@ METHODS = {
     "vist3a": {
         "label": "VIST3A-1.3B · Wan / AnySplat", "presets": presets(),
         "fields": {
+            "spherical_orbit": field("Request spherical camera motion", "boolean", True,
+                                     hint="Ask Wan for a complete orbit with overhead and underside views."),
             "width": integer("Width in pixels", 512, 128, 1024),
             "height": integer("Height in pixels", 512, 128, 1024),
             "frames": integer("Video frames (4n + 1)", 13, 5, 49),
@@ -214,7 +219,8 @@ def value_for(spec, value):
             raise ValueError(f"Choose a supported value for {label.lower()}")
     else:
         if kind == "list":
-            if not isinstance(value, list) or not 1 <= len(value) <= 96:
+            minimum = 0 if spec.get("allow_empty") else 1
+            if not isinstance(value, list) or not minimum <= len(value) <= 96:
                 raise ValueError(f"{label} needs a list of numbers")
             if "length" in spec and len(value) != spec["length"]:
                 raise ValueError(f"{label} needs {spec['length']} values")
@@ -249,6 +255,9 @@ def validate_batch(form):
     if method == "flashworld":
         if not settings["trajectory"] and (settings["width"] % 16 or settings["height"] % 16):
             raise ValueError("FlashWorld dimensions must be multiples of 16")
+        if (not settings["trajectory"] and abs(settings["arc"]) == 360 and settings["spherical_orbit"]
+                and settings["orbit_elevation"] > 0 and settings["views"] < 3):
+            raise ValueError("A spherical orbit needs at least three camera views")
         times = settings["timesteps"]
         if times != sorted(set(times)) or any(t % 1 for t in times):
             raise ValueError("FlashWorld timesteps must be ascending, distinct whole numbers")

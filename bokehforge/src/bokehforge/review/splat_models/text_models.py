@@ -33,7 +33,7 @@ def load_cached_extension():
 def flashworld(runtime, job, output):
     import torch
 
-    from flashworld_cameras import closed_orbit, read_orbit, source_trajectory
+    from flashworld_cameras import closed_orbit, read_orbit, source_trajectory, spherical_orbit
 
     s = job["settings"]
     trajectory = read_orbit(s)
@@ -45,7 +45,7 @@ def flashworld(runtime, job, output):
     ], dtype=torch.float32)
     load_cached_extension()
     sys.path.insert(0, str(runtime["base"] / "FlashWorld"))
-    from flashworld_ampere import AmpereGenerationSystem, encode_prompts, isolate_subject, save_ply
+    from flashworld_ampere import AmpereGenerationSystem, encode_prompts, isolate_subject, save_ply, subject_frame
 
     stage("Encoding the FlashWorld prompt")
     wan = snapshot(runtime["base_hub"], WAN22)
@@ -67,16 +67,27 @@ def flashworld(runtime, job, output):
     # A stationary custom camera path still has a valid scene scale.
     ply_scale = normalization if normalization >= .01 else 1.0
     camera_scale = ply_scale / (normalization + .01)
+    sphere = spherical_orbit(s)
+    offset = (0, 0, 0)
     orbit_metadata = {}
     if closed_orbit(s):
         radius = s["distance"] / (normalization + .01)
-        orbit_metadata["orbit_center"] = [0, 0, -radius * ply_scale]
+        nominal = [0, 0, -radius * ply_scale]
+        extent = s.get("subject_extent", .55)
+        keep = None
+        orbit_metadata["orbit_center"] = nominal
+        if sphere:
+            center, keep = subject_frame(gaussians, radius, extent, recenter=True)
+            orbit_metadata["orbit_center"] = (center * ply_scale).tolist()
+            orbit_metadata.update(conditioning_orbit_center=nominal, conditioning_trajectory="conditioning-trajectory.json")
+            offset = tuple(a - b for a, b in zip(orbit_metadata["orbit_center"], nominal, strict=True))
+            write_json(output / "conditioning-trajectory.json", source_trajectory(trajectory, camera_scale))
         if s.get("isolate_subject", True):
             stage("Isolating the subject in the calibrated orbit")
             orbit_metadata["gaussians_before_isolation"] = len(gaussians)
-            gaussians = isolate_subject(gaussians, radius, s.get("subject_extent", .55))
+            gaussians = isolate_subject(gaussians, radius, extent, keep=keep)
     stage("Writing the Gaussian PLY")
-    write_json(output / "trajectory.json", source_trajectory(trajectory, camera_scale))
+    write_json(output / "trajectory.json", source_trajectory(trajectory, camera_scale, offset))
     counts = save_ply(gaussians, ply_scale, output / "source.ply")
     return {**counts, **orbit_metadata, "up": "y", "trajectory": "trajectory.json", "text_device": text_device,
             "weights": dict((pin[0], pin[1]) for pin in (FLASH, WAN22)),
