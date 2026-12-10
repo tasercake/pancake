@@ -155,7 +155,14 @@ fn retained_result_reports_source_shares_and_motion() -> Result<(), Box<dyn Erro
     let plain = folder.path().join("plain.tif");
     let result = report(
         &cli()
-            .args(["--cpu", "--json", "--registration-report", "--input"])
+            .args([
+                "--cpu",
+                "--alignment-mode",
+                "off",
+                "--json",
+                "--registration-report",
+                "--input",
+            ])
             .args(&paths)
             .arg("--output")
             .arg(&destination)
@@ -163,7 +170,7 @@ fn retained_result_reports_source_shares_and_motion() -> Result<(), Box<dyn Erro
     )?;
     let _receipt = report(
         &cli()
-            .args(["--cpu", "--json", "--input"])
+            .args(["--cpu", "--alignment-mode", "off", "--json", "--input"])
             .args(&paths)
             .arg("--output")
             .arg(&plain)
@@ -213,7 +220,14 @@ fn local_brightness_change_preserves_structure() -> Result<(), Box<dyn Error>> {
     ];
     let result = report(
         &cli()
-            .args(["--cpu", "--json", "--quality-report", "--input"])
+            .args([
+                "--cpu",
+                "--alignment-mode",
+                "off",
+                "--json",
+                "--quality-report",
+                "--input",
+            ])
             .args(&paths)
             .arg("--output")
             .arg(folder.path().join("output.tif"))

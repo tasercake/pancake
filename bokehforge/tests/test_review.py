@@ -152,8 +152,8 @@ def test_evaluation_retains_per_stacker_failures_and_canonical_outputs(tmp_path,
                 sys.executable, "--output", "lapstack.tif", "--no-metadata", "--gpu", "--gpu-align", "frames",
             ]
             raise RuntimeError("example exit")
-        assert tool.options == {"device": "cpu", "method": "exposure_fusion", "alignment": "off", "crop": False}
-        assert tool.command(frames, "fused.tif")[3:5] == ["--method", "exposure_fusion"]
+        assert tool.options == {"device": "cpu", "method": "exposure_fusion", "alignment": "auto", "crop": False}
+        assert tool.command(frames, "fused.tif")[3:7] == ["--method", "exposure_fusion", "--alignment-mode", "auto"]
         staged = tifffile.imread(work / frames[0])
         assert staged.dtype == np.uint16
         assert np.all(staged > np.uint16(0.25 * 65535))
@@ -1105,6 +1105,9 @@ def test_linux_lists_stackers_and_rejects_invalid_settings(tmp_path, monkeypatch
     assert not tools["helicon"]["available"] and "Wine" in tools["helicon"]["setup_hint"]
     for stacker in ("pancake", "lapstack", "openfocus"):
         assert tools[stacker]["options"]["device"]["default"] == "auto"
+    alignment = tools["pancake"]["options"]["alignment"]
+    assert alignment["default"] == "auto"
+    assert alignment["choices"] == {"auto": "Auto", "off": "Off"}
 
     form = {"scope": "scene", "scene": app.scenes[0]["id"], "stackers": ["lapstack"]}
     for retired in ("focus-stack", "shinestacker"):

@@ -20,12 +20,12 @@ fn inaccessible_diagnostic_stream() {
     );
 }
 
-/// Command-line device choices select the shared validated setting.
+/// Command-line device and alignment choices use the shared validated settings.
 ///
 /// # Errors
 /// Returns parser, fixture, or settings mapping failures.
 #[test]
-fn argument_device_mapping() -> Result<(), Box<dyn std::error::Error>> {
+fn argument_device_and_alignment_mapping() -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let first = directory.path().join("a.png");
     let second = directory.path().join("b.png");
@@ -55,13 +55,9 @@ fn argument_device_mapping() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for (flags, expected) in [
-        (&[][..], AlignmentMode::Off),
-        (&["--align"][..], AlignmentMode::Translation),
-        (
-            &["--align", "--rotation-scale"][..],
-            AlignmentMode::Similarity,
-        ),
-        (&["--alignment-mode", "affine"][..], AlignmentMode::Affine),
+        (&[][..], AlignmentMode::Auto),
+        (&["--alignment-mode", "auto"][..], AlignmentMode::Auto),
+        (&["--alignment-mode", "off"][..], AlignmentMode::Off),
     ] {
         let arguments = fixture
             .into_iter()
@@ -69,6 +65,24 @@ fn argument_device_mapping() -> Result<(), Box<dyn std::error::Error>> {
         let job = Arguments::try_parse_from(arguments)?.into_request()?.config;
         if job.settings().alignment != expected {
             return Err(format!("alignment mapping failed for {flags:?}").into());
+        }
+    }
+    for flags in [
+        &["--align"][..],
+        &["--rotation-scale"][..],
+        &["--max-scale-step", "0.05"][..],
+        &["--alignment-mode", "translation"][..],
+        &["--alignment-mode", "euclidean"][..],
+        &["--alignment-mode", "similarity"][..],
+        &["--alignment-mode", "affine"][..],
+        &["--alignment-mode", "breathing"][..],
+        &["--alignment-mode", "perspective"][..],
+    ] {
+        let arguments = fixture
+            .into_iter()
+            .chain(flags.iter().map(std::ffi::OsStr::new));
+        if Arguments::try_parse_from(arguments).is_ok() {
+            return Err(format!("accepted retired alignment flags {flags:?}").into());
         }
     }
     Ok(())

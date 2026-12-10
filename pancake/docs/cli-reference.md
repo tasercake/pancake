@@ -109,16 +109,13 @@ Stack:
           Choose focus and pyramid parameters from the input dimensions
 
 Alignment:
-      --align
-          Align inputs with a translation model unless a model is supplied
-
       --alignment-mode <MODE>
-          Select the registration model. Auto checks conflicting references against shared detail
+          Align automatically (default) or leave frames unregistered
 
-          [possible values: off, translation, euclidean, similarity, affine, breathing, perspective, auto]
+          [possible values: off, auto]
 
       --alignment-ref <FRAME>
-          Reference frame: first, middle, previous, auto or a one-based frame number.
+          Choose first, middle, previous, auto or a one-based frame number. The default is auto.
 
       --alignment-region <PERCENTAGES>
           Restrict alignment to left,top,right,bottom percentages of the first frame
@@ -129,14 +126,8 @@ Alignment:
       --scale-factor <FACTOR>
           Registration downsampling factor. Range: 1–128. Default: 6.
 
-      --max-scale-step <FRACTION>
-          Maximum positive fractional scale change between frames
-
       --max-precision
           Request high-precision registration
-
-      --rotation-scale
-          Use the similarity model as the default when aligning
 
 Compute:
       --cpu
@@ -219,10 +210,12 @@ Options:
           Run the proof on the CPU
 
       --alignment-mode <MODE>
-          Select an alignment model
+          Align automatically (default) or leave frames unregistered
+
+          [possible values: off, auto]
 
       --alignment-ref <FRAME>
-          Choose the first, middle, previous, automatic, or numbered reference
+          Choose the first, middle, previous, automatic (default), or numbered reference
 
       --kernel-size <PIXELS>
           Focus measurement window diameter in pixels. Range: 1–63. Default: 3.
@@ -764,8 +757,10 @@ Options:
       --method <METHOD>
           Stacking method, using the ordinary option vocabulary
 
-      --alignment-mode <ALIGNMENT_MODE>
-          Registration model, using the ordinary option vocabulary
+      --alignment-mode <MODE>
+          Align automatically by default or copy the setting from --settings-from
+
+          [possible values: off, auto]
 
       --delivery-policy <DELIVERY_POLICY>
           Choose require-review or allow-warnings for rendered delivery

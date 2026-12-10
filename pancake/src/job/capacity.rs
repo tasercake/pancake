@@ -176,7 +176,7 @@ mod tests {
         let full_frame = [9_504, 6_336];
         let medium_format = [11_648, 8_736];
         let aligned = JobSettings {
-            alignment: AlignmentMode::Translation,
+            alignment: AlignmentMode::Auto,
             ..default
         };
         let slabs = JobSettings {

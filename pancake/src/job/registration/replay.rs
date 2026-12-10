@@ -1,11 +1,12 @@
 //! Admission of frozen source maps and deliberate corrections.
 
+use crate::config::AlignmentMode;
 use crate::job::StackReview;
 use crate::registration::{Coverage, mapped_crop};
 
 use super::{
     Affine, Alignment, AlignmentCorrection, Bounds, Candidate, FrameAdmission, JobError,
-    JobSettings, RegistrationStatus, ResidentRgb, RgbImage, SourceMap, Transform, model_for,
+    JobSettings, RegistrationStatus, ResidentRgb, RgbImage, SourceMap, Transform,
 };
 
 impl SourceMap {
@@ -136,16 +137,12 @@ impl Alignment {
             }
         }
         Ok(Self {
-            model: model_for(settings.alignment),
-            mode: settings.alignment,
+            enabled: settings.alignment == AlignmentMode::Auto,
             canvas,
-            reference: settings.alignment_reference,
             anchor: 0,
             trusted: None,
             fixed: None,
             nearby: None,
-            automatic: false,
-            max_scale_step: settings.max_scale_step,
             max_precision: settings.max_precision,
             scale_factor: settings.scale_factor,
             region: settings.alignment_region,
@@ -303,7 +300,7 @@ mod tests {
             ),
         ] {
             let settings = JobSettings {
-                alignment: AlignmentMode::Perspective,
+                alignment: AlignmentMode::Auto,
                 alignment_resampling: sampling,
                 ..JobSettings::default()
             };

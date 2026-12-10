@@ -190,14 +190,10 @@ pub(super) struct FrameAdmission {
 /// Input-by-input alignment and compact reference image ownership.
 #[derive(Debug)]
 pub(super) struct Alignment {
-    /// Method chosen by the user or disabled entirely.
-    model: Option<Model>,
-    /// Whether to test a perspective map against affine geometry.
-    mode: AlignmentMode,
+    /// Whether to estimate registration for each source.
+    enabled: bool,
     /// Fixed first-frame canvas.
     canvas: Bounds,
-    /// Whether verified fits replace the reference.
-    reference: AlignmentReference,
     /// Index of the fixed anchor.
     anchor: usize,
     /// Latest verified reference.
@@ -206,10 +202,6 @@ pub(super) struct Alignment {
     fixed: Option<Reference>,
     /// One additional nearby fit available to bridge a failed link.
     nearby: Option<Reference>,
-    /// Select a verified reference from across the bracket and check cycles.
-    automatic: bool,
-    /// Scale bound from shared user settings.
-    max_scale_step: f32,
     /// User preference for denser subpixel scoring.
     max_precision: bool,
     /// Estimation scale selected manually or derived from image dimensions.
@@ -227,7 +219,7 @@ pub(super) struct Alignment {
 }
 
 impl Alignment {
-    /// Prepare the fixed middle-frame reference, when selected.
+    /// Prepare the selected fixed reference and its initial evidence.
     ///
     /// # Errors
     /// Returns cancellation or an unreadable original.
@@ -244,23 +236,21 @@ impl Alignment {
         budget: usize,
         control: &JobControl,
     ) -> Result<Self, JobError> {
-        let model = model_for(settings.alignment);
+        let enabled = settings.alignment == AlignmentMode::Auto;
         if settings.alignment_correction.is_some_and(|correction| {
             usize::try_from(correction.frame()).map_or(true, |frame| frame > frames.count)
         }) {
             return Err("The alignment shift refers to a frame outside this bracket.".into());
         }
         let reference = settings.alignment_reference;
-        let automatic = model.is_some()
-            && (reference == AlignmentReference::Auto || settings.alignment == AlignmentMode::Auto);
-        let selected = if model.is_some() && reference == AlignmentReference::Auto {
+        let selected = if enabled && reference == AlignmentReference::Auto {
             select_anchor(device, frames, canvas, scale_factor, budget, control).await?
         } else {
             None
         };
-        let anchor = match (model, reference) {
-            (Some(_), AlignmentReference::Middle) => frames.count / 2,
-            (Some(_), AlignmentReference::Frame(frame)) if frame > 0 => {
+        let anchor = match (enabled, reference) {
+            (true, AlignmentReference::Middle) => frames.count / 2,
+            (true, AlignmentReference::Frame(frame)) if frame > 0 => {
                 let index =
                     usize::try_from(frame.saturating_sub(1)).map_err(|error| error.to_string())?;
                 if index >= frames.count {
@@ -296,16 +286,12 @@ impl Alignment {
                 })
         };
         Ok(Self {
-            model,
-            mode: settings.alignment,
+            enabled,
             canvas,
-            reference,
             anchor,
             fixed: trusted.clone(),
             trusted,
             nearby: None,
-            automatic,
-            max_scale_step: settings.max_scale_step,
             max_precision: settings.max_precision,
             scale_factor,
             region: settings.alignment_region,
@@ -324,7 +310,7 @@ impl Alignment {
         index: usize,
         size: [usize; 2],
     ) -> Result<bool, JobError> {
-        if self.model.is_some()
+        if self.enabled
             || self.correction_for(index).is_some()
             || size != [self.canvas.width(), self.canvas.height()]
         {
@@ -369,9 +355,7 @@ impl Alignment {
         control: &JobControl,
         admission: FrameAdmission,
     ) -> Result<(Vec<f32>, Option<ResidentRgb>), JobError> {
-        let stage = if self.model.is_some()
-            || self.correction_for(index).is_some()
-            || self.frozen.is_some()
+        let stage = if self.enabled || self.correction_for(index).is_some() || self.frozen.is_some()
         {
             Stage::Register
         } else {
@@ -462,7 +446,7 @@ impl Alignment {
         {
             return Ok(None);
         }
-        if self.model.is_some() || corrected || !matches_canvas_aspect(self.canvas, image) {
+        if self.enabled || corrected || !matches_canvas_aspect(self.canvas, image) {
             warp_with_sampling(
                 device,
                 frame(image)?,
@@ -586,7 +570,7 @@ impl Alignment {
         control: &JobControl,
         retain_input: bool,
     ) -> Result<Candidate, JobError> {
-        if self.model.is_none() {
+        if !self.enabled {
             return Ok(Candidate::original(RegistrationStatus::Off));
         }
         if index == self.anchor {
@@ -619,7 +603,6 @@ impl Alignment {
             return Ok(candidate);
         };
         candidate.resident = resident;
-        let follow = self.automatic || self.reference == AlignmentReference::Previous;
         let (common, confidence, used) = match self
             .resolve_links(device, index, (&source, image), control)
             .await?
@@ -627,8 +610,7 @@ impl Alignment {
             Ok(fit) => fit,
             Err(issue) => {
                 candidate.fallback(issue);
-                if self.automatic
-                    && same_aspect
+                if same_aspect
                     && let Some(reference) = &self.trusted
                     && reference.same_aspect
                 {
@@ -643,15 +625,13 @@ impl Alignment {
             candidate.evidence.status = RegistrationStatus::Aligned;
             candidate.evidence.confidence = confidence;
         }
-        if follow {
-            candidate.next = Some(Reference {
-                index,
-                thumbnail: Arc::new(source),
-                detail: native_detail(self.canvas, image, self.sampling),
-                common,
-                same_aspect,
-            });
-        }
+        candidate.next = Some(Reference {
+            index,
+            thumbnail: Arc::new(source),
+            detail: native_detail(self.canvas, image, self.sampling),
+            common,
+            same_aspect,
+        });
         Ok(candidate)
     }
 
@@ -672,16 +652,11 @@ impl Alignment {
         (source, image): (&Thumbnail, &RgbImage),
         control: &JobControl,
     ) -> Result<Result<(Transform, f32, usize), AlignmentIssue>, JobError> {
-        let Some((model, reference)) = self.model.zip(self.trusted.as_ref()) else {
+        let Some(trusted) = self.trusted.as_ref() else {
             return Ok(Err(AlignmentIssue::ReferenceUnavailable));
         };
         let same_aspect = matches_canvas_aspect(self.canvas, image);
-        let follow = self.automatic || self.reference == AlignmentReference::Previous;
-        let alternatives = [
-            Some(reference),
-            follow.then_some(self.fixed.as_ref()).flatten(),
-            follow.then_some(self.nearby.as_ref()).flatten(),
-        ];
+        let alternatives = [Some(trusted), self.fixed.as_ref(), self.nearby.as_ref()];
         let mut fits = Vec::with_capacity(alternatives.len());
         let mut issue = AlignmentIssue::FitUnavailable;
         let mut attempted = Vec::with_capacity(alternatives.len());
@@ -693,13 +668,7 @@ impl Alignment {
             control.checkpoint_async(Stage::Register).await?;
             let members = (reference.thumbnail.as_ref(), source);
             let fit = self
-                .measure(
-                    device,
-                    model,
-                    members,
-                    index.abs_diff(reference.index),
-                    !reference.same_aspect || !same_aspect,
-                )
+                .measure(device, members, !reference.same_aspect || !same_aspect)
                 .await;
             let (common, confidence) = match fit.and_then(|(map, score)| {
                 let map = if self.region.is_none() && self.sampling == Resampling::Cubic {
@@ -718,12 +687,7 @@ impl Alignment {
             }) {
                 Ok(fit) => fit,
                 Err(reason) => {
-                    if reference.index
-                        == self
-                            .trusted
-                            .as_ref()
-                            .map_or(self.anchor, |frame| frame.index)
-                    {
+                    if reference.index == trusted.index {
                         issue = reason;
                     }
                     continue;
@@ -735,8 +699,7 @@ impl Alignment {
                 reference: reference.index,
             };
             fits.push(link);
-            if !self.automatic
-                || (fits.len() == 1 && reference.index == self.anchor)
+            if (fits.len() == 1 && reference.index == self.anchor)
                 || (fits.len() >= 2
                     && select_link(self.canvas, self.anchor, index, &fits, issue).is_ok())
             {
@@ -744,8 +707,7 @@ impl Alignment {
             }
         }
         let selected = select_link(self.canvas, self.anchor, index, &fits, issue);
-        let selected = if self.mode == AlignmentMode::Auto
-            && self.region.is_none()
+        let selected = if self.region.is_none()
             && selected.is_ok_and(|link| link.confidence == 0.0)
             && let [first, second, ..] = fits.as_slice()
             && let Some(anchor) = self.anchor_over_stationary(index, [*first, *second])
@@ -777,7 +739,7 @@ impl Alignment {
         if maps_agree(self.canvas, first.map, second.map) {
             return None;
         }
-        if self.mode == AlignmentMode::Auto && self.region.is_none() {
+        if self.region.is_none() {
             let anchor = self.fixed.as_ref()?;
             let maps = [first.map, second.map];
             prefer_reference_map(&anchor.thumbnail, source, maps)
@@ -847,65 +809,46 @@ impl Alignment {
     async fn measure(
         &self,
         device: &cubecl::Device,
-        model: Model,
         (reference, source): (&Thumbnail, &Thumbnail),
-        separation: usize,
         mixed: bool,
     ) -> Result<(Transform, f32), AlignmentIssue> {
-        let steps = u16::try_from(separation.max(1)).unwrap_or(u16::MAX);
-        let scale_limit = if self.sampling == Resampling::Bilinear {
-            self.max_scale_step
-        } else {
-            ((1.0 + self.max_scale_step).powf(f32::from(steps)) - 1.0).min(0.35)
-        };
         if mixed {
             if self.sampling == Resampling::Bilinear {
                 return Err(AlignmentIssue::DifferentFraming);
             }
-            let mixed = fit_supported(reference, source, model, scale_limit)
+            let mixed = fit_supported(reference, source, Model::Affine)
                 .ok()
                 .flatten();
             return mixed
                 .map(|fit| (fit.map, fit.confidence))
                 .ok_or(AlignmentIssue::DifferentFraming);
         }
-        let triangle = if self.mode == AlignmentMode::Auto {
-            Some(
-                self.pair(device, reference, source, Model::Translation, scale_limit)
-                    .await,
-            )
-        } else {
-            None
-        };
-        let simplest = triangle.as_ref().is_some_and(|fit| {
-            fit.as_ref().is_ok_and(|fit| {
-                fit.issue.is_none() && (fit.estimate.stationary || fit.estimate.confidence >= 0.90)
-            })
+        let translation = self
+            .pair(device, reference, source, Model::Translation)
+            .await;
+        let simplest = translation.as_ref().is_ok_and(|fit| {
+            fit.issue.is_none() && (fit.estimate.stationary || fit.estimate.confidence >= 0.90)
         });
         let fit = if simplest {
-            triangle.ok_or(AlignmentIssue::FitUnavailable)?
+            translation
         } else {
-            self.pair(device, reference, source, model, scale_limit)
-                .await
+            self.pair(device, reference, source, Model::Affine).await
         };
         let seed = fit
             .as_ref()
             .map_or(Affine::IDENTITY, |pair| pair.estimate.transform);
-        if matches!(self.mode, AlignmentMode::Perspective | AlignmentMode::Auto)
+        if !simplest
             && self.region.is_none()
-            && (self.mode != AlignmentMode::Auto || !simplest)
             && let Some(improved) = fit_perspective(reference, source, seed).ok().flatten()
         {
             return Ok((improved.map, improved.confidence));
         }
-        if self.mode == AlignmentMode::Auto
-            && self.sampling == Resampling::Cubic
+        if self.sampling == Resampling::Cubic
             && self.region.is_none()
             && fit.as_ref().is_ok_and(|pair| pair.issue.is_some())
-            && let Some(recovered) =
-                fit_supported(reference, source, Model::Translation, scale_limit)
-                    .ok()
-                    .flatten()
+            && let Some(recovered) = fit_supported(reference, source, Model::Translation)
+                .ok()
+                .flatten()
         {
             return Ok((recovered.map, recovered.confidence));
         }
@@ -925,29 +868,11 @@ impl Alignment {
         reference: &Thumbnail,
         source: &Thumbnail,
         model: Model,
-        scale_limit: f32,
     ) -> Result<crate::registration::PairFit, String> {
         if let Some(region) = self.region {
-            fit_region(
-                device,
-                reference,
-                source,
-                model,
-                scale_limit,
-                self.max_precision,
-                region,
-            )
-            .await
+            fit_region(device, reference, source, model, self.max_precision, region).await
         } else {
-            fit_pair(
-                device,
-                reference,
-                source,
-                model,
-                scale_limit,
-                self.max_precision,
-            )
-            .await
+            fit_pair(device, reference, source, model, self.max_precision).await
         }
     }
 
@@ -964,15 +889,12 @@ impl Alignment {
         retain_input: bool,
     ) -> Candidate {
         let mut anchor = Candidate::original(RegistrationStatus::Reference);
-        if self.automatic
-            && let Some(reference) = &self.fixed
-        {
+        if let Some(reference) = &self.fixed {
             // The verified anchor is now the immediately preceding source.
             // Carrying an older chain through here can let its drift reject
             // otherwise supported fits on the far side of the anchor.
             anchor.next = Some(reference.clone());
         } else if self.anchor == 0
-            && self.fixed.is_none()
             && let Ok((thumbnail, resident)) = make_proxy(
                 device,
                 image,
@@ -1079,20 +1001,6 @@ impl Alignment {
     /// Release the reference and take the evidence recorded for the result.
     pub(super) fn into_transforms(self) -> Vec<SourceMap> {
         self.transforms
-    }
-}
-
-/// Translate a configured alignment mode into its affine degrees of freedom.
-const fn model_for(mode: AlignmentMode) -> Option<Model> {
-    match mode {
-        AlignmentMode::Off => None,
-        AlignmentMode::Translation => Some(Model::Translation),
-        AlignmentMode::Euclidean => Some(Model::Euclidean),
-        AlignmentMode::Similarity => Some(Model::Similarity),
-        AlignmentMode::Affine | AlignmentMode::Perspective | AlignmentMode::Auto => {
-            Some(Model::Affine)
-        }
-        AlignmentMode::Breathing => Some(Model::Breathing),
     }
 }
 
@@ -1321,9 +1229,8 @@ mod tests {
     //! Agreement between independent routes into the alignment canvas.
 
     use super::{
-        Affine, Alignment, AlignmentIssue, AlignmentMode, AlignmentReference, Arc, Bounds,
-        Candidate, Link, Model, Reference, RegistrationStatus, Resampling, Thumbnail, Transform,
-        select_link,
+        Affine, Alignment, AlignmentIssue, Arc, Bounds, Candidate, Link, Reference,
+        RegistrationStatus, Resampling, Thumbnail, Transform, select_link,
     };
 
     /// When distant common detail is absent, compare both maps on nearby reserved patches.
@@ -1342,10 +1249,8 @@ mod tests {
         let good = link(13, 19.0)?;
         let alternative = link(111, -17.0)?;
         let mut alignment = Alignment {
-            model: Some(Model::Affine),
-            mode: AlignmentMode::Auto,
+            enabled: true,
             canvas,
-            reference: AlignmentReference::Auto,
             anchor: alternative.reference,
             trusted: Some(Reference {
                 index: good.reference,
@@ -1362,8 +1267,6 @@ mod tests {
                 same_aspect: true,
             }),
             nearby: None,
-            automatic: true,
-            max_scale_step: 0.05,
             max_precision: false,
             scale_factor: 6,
             region: None,

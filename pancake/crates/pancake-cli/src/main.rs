@@ -63,10 +63,10 @@ struct Arguments {
         help_heading = "Sources",
         conflicts_with_all = [
             "input", "depth_output", "source_attribution_output", "wiggle_output",
-            "method", "align", "alignment_mode", "alignment_reference", "kernel_size",
-            "pyramid_levels", "scale_factor", "max_scale_step", "max_precision",
+            "method", "alignment_mode", "alignment_reference", "kernel_size",
+            "pyramid_levels", "scale_factor", "max_precision",
             "slab_size", "slab_overlap", "auto", "auto_crop", "quality", "bit_depth",
-            "rotation_scale", "alignment_region", "alignment_correction", "keep_order",
+            "alignment_region", "alignment_correction", "keep_order",
         ]
     )]
     recipe: Option<PathBuf>,
@@ -132,18 +132,15 @@ struct Arguments {
     /// Select the processing method.
     #[arg(long, value_name = "METHOD", help_heading = "Stack", help = method_help(), value_parser = PossibleValuesParser::new(options::ids(&Method::CHOICES)).try_map(|id| id.parse::<Method>()))]
     method: Option<Method>,
-    /// Align inputs with a translation model unless a model is supplied.
-    #[arg(long, help_heading = "Alignment")]
-    align: bool,
-    /// Select the registration model. Auto checks conflicting references against shared detail.
-    #[arg(long, value_name = "MODE", help_heading = "Alignment", value_parser = PossibleValuesParser::new(options::ids(&AlignmentMode::CHOICES)).try_map(|id| id.parse::<AlignmentMode>()))]
+    /// Align automatically (default) or leave frames unregistered.
+    #[arg(long, value_name = "MODE", help_heading = "Alignment", value_parser = alignment_mode_parser())]
     alignment_mode: Option<AlignmentMode>,
     /// Select the registration reference.
     #[arg(
         long = "alignment-ref",
         value_name = "FRAME",
         help_heading = "Alignment",
-        help = format!("Reference frame: {} or a one-based frame number.", options::ids(&AlignmentReference::CHOICES).collect::<Vec<_>>().join(", "))
+        help = format!("Choose {} or a one-based frame number. The default is {}.", options::ids(&AlignmentReference::CHOICES).collect::<Vec<_>>().join(", "), AlignmentReference::default())
     )]
     alignment_reference: Option<AlignmentReference>,
     /// Restrict alignment to left,top,right,bottom percentages of the first frame.
@@ -161,14 +158,6 @@ struct Arguments {
     /// Registration downsampling factor.
     #[arg(long, value_name = "FACTOR", help_heading = "Alignment", help = options::SCALE_FACTOR.description())]
     scale_factor: Option<u32>,
-    /// Maximum positive fractional scale change between frames.
-    #[arg(
-        long,
-        allow_negative_numbers = true,
-        value_name = "FRACTION",
-        help_heading = "Alignment"
-    )]
-    max_scale_step: Option<f32>,
     /// Request high-precision registration.
     #[arg(long, help_heading = "Alignment")]
     max_precision: bool,
@@ -229,9 +218,6 @@ struct Arguments {
     /// Select a specific GPU.
     #[arg(long, value_name = "INDEX", help_heading = "Compute")]
     gpu_id: Option<usize>,
-    /// Use the similarity model as the default when aligning.
-    #[arg(long, help_heading = "Alignment")]
-    rotation_scale: bool,
     /// Resolve inputs, settings and destinations without running the stack.
     #[arg(long, help_heading = "Reporting")]
     dry_run: bool,
@@ -297,6 +283,12 @@ fn method_help() -> String {
     format!("Combine with {}.", choices.join(", "))
 }
 
+/// Validate and advertise the same alignment modes in each CLI command.
+fn alignment_mode_parser() -> impl clap::builder::TypedValueParser<Value = AlignmentMode> {
+    PossibleValuesParser::new(options::ids(&AlignmentMode::CHOICES))
+        .try_map(|id| id.parse::<AlignmentMode>())
+}
+
 /// A single stack with zero or more validated diagnostic deliveries.
 #[derive(Debug)]
 struct Request {
@@ -322,15 +314,6 @@ impl Arguments {
             return self.replay_recipe(path);
         }
         let defaults = JobSettings::default();
-        let alignment = self.alignment_mode.unwrap_or({
-            if self.rotation_scale {
-                AlignmentMode::Similarity
-            } else if self.align {
-                AlignmentMode::Translation
-            } else {
-                defaults.alignment
-            }
-        });
         let device = if self.cpu {
             DevicePreference::Cpu
         } else if self.gpu {
@@ -340,25 +323,18 @@ impl Arguments {
         };
         let settings = JobSettings {
             method: self.method.unwrap_or(defaults.method),
-            alignment,
-            alignment_reference: self.alignment_reference.unwrap_or(
-                if alignment == AlignmentMode::Auto {
-                    AlignmentReference::Auto
-                } else {
-                    defaults.alignment_reference
-                },
-            ),
+            alignment: self.alignment_mode.unwrap_or(defaults.alignment),
+            alignment_reference: self
+                .alignment_reference
+                .unwrap_or(defaults.alignment_reference),
             alignment_region: pancake::config::parse_alignment_region(
                 self.alignment_region.as_deref().unwrap_or_default(),
             )?,
             alignment_correction: self.alignment_correction,
-            alignment_resampling: defaults.alignment_resampling,
             check_frames: self.check_frames,
-            review_frame: None,
             kernel_size: self.kernel_size.unwrap_or(defaults.kernel_size),
             pyramid_levels: self.pyramid_levels.unwrap_or(defaults.pyramid_levels),
             scale_factor: self.scale_factor.unwrap_or(defaults.scale_factor),
-            max_scale_step: self.max_scale_step.unwrap_or(defaults.max_scale_step),
             max_precision: self.max_precision,
             slab_size: self.slab_size.unwrap_or(defaults.slab_size),
             slab_overlap: self.slab_overlap.unwrap_or(defaults.slab_overlap),
@@ -370,6 +346,7 @@ impl Arguments {
             device,
             gpu_id: self.gpu_id,
             review_policy: self.delivery_policy.unwrap_or_default(),
+            ..defaults
         };
         let config = if self.keep_order {
             JobConfig::ordered(&self.input, self.output.take(), settings)?

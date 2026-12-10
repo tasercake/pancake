@@ -2,7 +2,7 @@
 
 use num_traits::ToPrimitive as _;
 
-use super::{Match, Model, Search, Template, finite_float, fit_family, patch_offsets, residual};
+use super::{Match, Search, Template, finite_float, patch_offsets, residual};
 use crate::registration::{Affine, Bounds, Frame, Transform};
 
 /// Distributed native-resolution patches retained for a verified reference.
@@ -95,7 +95,7 @@ impl FineDetail {
         if fitted.len() < 6 || held_out.len() < 4 {
             return None;
         }
-        let correction = fit_family(&fitted, Model::Translation, 0.0)?;
+        let correction = fit_translation(&fitted)?;
         let accepted = fitted
             .into_iter()
             .filter(|&m| residual(correction, m) < 0.75_f64)
@@ -103,7 +103,7 @@ impl FineDetail {
         if accepted.len() < 6 {
             return None;
         }
-        let correction = fit_family(&accepted, Model::Translation, 0.0)?;
+        let correction = fit_translation(&accepted)?;
         let identity = [
             1.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, 0.0_f64, 0.0_f64, 0.0_f64,
         ];
@@ -124,6 +124,21 @@ impl FineDetail {
         let adjust = Affine::from_matrix([[1.0, 0.0, dx], [0.0, 1.0, dy]]).ok()?;
         Transform::affine(adjust).compose(map).ok()
     }
+}
+
+/// Fit the translation between the weighted centers of the matched patches.
+fn fit_translation(matches: &[Match]) -> Option<[f64; 8]> {
+    let mut total = 0.0_f64;
+    let mut centers = [0.0_f64; 4];
+    for m in matches {
+        total += m.agreement;
+        for (sum, value) in centers.iter_mut().zip(m.fixed.into_iter().chain(m.moving)) {
+            *sum = value.mul_add(m.agreement, *sum);
+        }
+    }
+    let [x, y, u, v] = centers.map(|sum| sum / total);
+    let [dx, dy] = [u - x, v - y];
+    (dx.is_finite() && dy.is_finite()).then_some([1.0, 0.0, dx, 0.0, 1.0, dy, 0.0, 0.0])
 }
 
 impl NativePatch {

@@ -43,7 +43,7 @@ fn perspective_recovers_a_well_constrained_plane() -> Result<(), String> {
     };
     let files = create_sources(directory.path(), [&render(false)?, &render(true)?])?;
     let settings = JobSettings {
-        alignment: "perspective".parse()?,
+        alignment_reference: AlignmentReference::First,
         device: DevicePreference::Cpu,
         max_precision: true,
         ..JobSettings::default()
@@ -101,7 +101,7 @@ fn mixed_aspect_registration_uses_the_shared_scene() -> Result<(), String> {
     let source = RgbImage::new(160, 144, samples)?;
     let files = create_sources(directory.path(), [&reference, &source])?;
     let settings = JobSettings {
-        alignment: AlignmentMode::Translation,
+        alignment_reference: AlignmentReference::First,
         device: DevicePreference::Cpu,
         max_precision: true,
         ..JobSettings::default()
@@ -119,8 +119,8 @@ fn mixed_aspect_registration_uses_the_shared_scene() -> Result<(), String> {
     require(
         (tx + 13.0).abs() < 0.3
             && ty.abs() < 0.3
-            && (a - 1.0).abs() < f32::EPSILON
-            && (d - 1.0).abs() < f32::EPSILON
+            && (a - 1.0).abs() < 0.005
+            && (d - 1.0).abs() < 0.005
             && result
                 .frame_review()
                 .frames
@@ -308,8 +308,6 @@ fn automatic_reference_uses_the_observable_bracket() -> Result<(), String> {
     let [a, b, c, d] = &images;
     let paths = create_sources(directory.path(), [&flat, a, b, c, d])?;
     let settings = JobSettings {
-        alignment: AlignmentMode::Auto,
-        alignment_reference: AlignmentReference::Auto,
         device: DevicePreference::Cpu,
         ..JobSettings::default()
     };
@@ -383,7 +381,7 @@ fn slab_reuses_the_warp_of_the_shared_frame() -> Result<(), String> {
     let paths = create_sources(directory.path(), [&a, &b, &a])?;
     let shared = paths.get(1).ok_or("Missing shared original.")?;
     let settings = JobSettings {
-        alignment: AlignmentMode::Translation,
+        alignment: AlignmentMode::Auto,
         device: DevicePreference::Cpu,
         max_precision: true,
         slab_size: 2,
@@ -512,16 +510,14 @@ fn registration_preserves_all_reference_conventions_and_crop() -> Result<(), Str
     let original = textured(63, 49, 0)?;
     let shifted = textured(63, 49, 3)?;
     let inputs = create_sources(directory.path(), [&original, &shifted, &original])?;
-    for (mode, reference) in [
-        (AlignmentMode::Translation, AlignmentReference::First),
-        (AlignmentMode::Euclidean, AlignmentReference::Middle),
-        (AlignmentMode::Similarity, AlignmentReference::Previous),
-        (AlignmentMode::Affine, AlignmentReference::First),
-        (AlignmentMode::Breathing, AlignmentReference::Previous),
+    for reference in [
+        AlignmentReference::First,
+        AlignmentReference::Middle,
+        AlignmentReference::Previous,
+        AlignmentReference::Frame(2),
     ] {
         let settings = JobSettings {
             method: Method::Parfait,
-            alignment: mode,
             alignment_reference: reference,
             bit_depth: BitDepth::Sixteen,
             device: DevicePreference::Cpu,
@@ -530,8 +526,8 @@ fn registration_preserves_all_reference_conventions_and_crop() -> Result<(), Str
             ..JobSettings::default()
         };
         let previous = reference == AlignmentReference::Previous;
-        let output = directory.path().join(format!("{mode:?}.png"));
-        let events = directory.path().join(format!("{mode:?}.jsonl"));
+        let output = directory.path().join("previous.png");
+        let events = directory.path().join("previous.jsonl");
         let request = JobConfig::new(&inputs, previous.then(|| output.clone()), settings)?;
         let options = Options {
             events_path: previous.then(|| events.clone()),
@@ -549,7 +545,10 @@ fn registration_preserves_all_reference_conventions_and_crop() -> Result<(), Str
             matrix.into_iter().flatten().all(f32::is_finite),
             "registered transform is not finite",
         )?;
-        if reference == AlignmentReference::Middle {
+        if matches!(
+            reference,
+            AlignmentReference::Middle | AlignmentReference::Frame(2)
+        ) {
             require(
                 shift_x.abs() < 0.05 && shift_y.abs() < 0.05,
                 "middle reference moved itself",
@@ -646,7 +645,7 @@ fn previous_reference_reports_a_flat_frame_and_recovers_after_it() -> Result<(),
     let event_path = directory.path().join("stack.jsonl");
     let settings = JobSettings {
         method: Method::Parfait,
-        alignment: AlignmentMode::Translation,
+        alignment: AlignmentMode::Auto,
         alignment_reference: AlignmentReference::Previous,
         review_policy: pancake::config::ReviewPolicy::AllowWarnings,
         device: DevicePreference::Cpu,
@@ -707,8 +706,7 @@ fn automatic_reference_uses_shared_detail_instead_of_a_flat_first_capture() -> R
     let flat = RgbImage::new(113, 95, vec![0.5; 113 * 95 * 3])?;
     let inputs = create_sources(directory.path(), [&flat, &original, &shifted, &original])?;
     let settings = JobSettings {
-        alignment: AlignmentMode::Translation,
-        alignment_reference: "auto".parse().map_err(str::to_owned)?,
+        alignment_reference: AlignmentReference::Auto,
         device: DevicePreference::Cpu,
         ..JobSettings::default()
     };
@@ -743,7 +741,7 @@ fn automatic_reference_uses_shared_detail_instead_of_a_flat_first_capture() -> R
 /// # Errors
 /// Returns an invalid stack or incorrect verified relative motion.
 #[test]
-fn automatic_reference_recovers_a_link_the_fixed_anchor_cannot_support() -> Result<(), String> {
+fn automatic_alignment_can_recover_using_a_nearby_reference() -> Result<(), String> {
     use pancake::job::RegistrationStatus;
 
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
@@ -756,7 +754,6 @@ fn automatic_reference_recovers_a_link_the_fixed_anchor_cannot_support() -> Resu
     )?;
     let check = |alignment_reference| -> Result<pancake::job::FrameReview, String> {
         let settings = JobSettings {
-            alignment: AlignmentMode::Translation,
             alignment_reference,
             check_frames: true,
             device: DevicePreference::Cpu,
@@ -774,16 +771,17 @@ fn automatic_reference_recovers_a_link_the_fixed_anchor_cannot_support() -> Resu
             .pop()
             .ok_or_else(|| "Missing late capture outcome.".into())
     };
-    let direct = check(AlignmentReference::Middle)?;
-    let recovered = check(AlignmentReference::Auto)?;
-    let [[_, _, horizontal], [_, _, vertical]] = recovered.transform;
-    require(
-        direct.status == RegistrationStatus::Uncertain
-            && recovered.status == RegistrationStatus::Aligned
-            && recovered.reference == Some(3)
-            && (horizontal - 6.0).abs().max(vertical.abs()) < 0.5,
-        &format!("Expected an alternate reference near six pixels: {direct:?}, {recovered:?}"),
-    )
+    for reference in [AlignmentReference::Middle, AlignmentReference::Auto] {
+        let recovered = check(reference)?;
+        let [[_, _, horizontal], [_, _, vertical]] = recovered.transform;
+        require(
+            recovered.status == RegistrationStatus::Aligned
+                && recovered.reference == Some(3)
+                && (horizontal - 6.0).abs().max(vertical.abs()) < 0.5,
+            &format!("Expected an alternate reference near six pixels: {recovered:?}"),
+        )?;
+    }
+    Ok(())
 }
 
 /// Blend two independent, nonrepeating texture fields under a known translation.
@@ -829,7 +827,7 @@ fn bounded_warp_failure_keeps_both_frames_in_fusion() -> Result<(), String> {
     let shifted = textured(63, 49, 3)?;
     let inputs = create_sources(directory.path(), [&first, &shifted])?;
     let settings = JobSettings {
-        alignment: AlignmentMode::Translation,
+        alignment: AlignmentMode::Auto,
         device: DevicePreference::Cpu,
         max_precision: true,
         ..JobSettings::default()
@@ -879,7 +877,7 @@ fn mixed_inputs_use_the_first_frame_canvas() -> Result<(), String> {
     let first = RgbImage::new(33, 25, [0.1, 0.5, 0.9].repeat(825))?;
     let second = RgbImage::new(31, 21, [0.1, 0.5, 0.9].repeat(651))?;
     let paths = create_sources(directory.path(), [&first, &second])?;
-    for alignment in [AlignmentMode::Off, AlignmentMode::Translation] {
+    for alignment in [AlignmentMode::Off, AlignmentMode::Auto] {
         let config = JobConfig::new(
             &paths,
             None,
@@ -924,7 +922,7 @@ fn registered_margins_preserve_the_only_covering_source() -> Result<(), String> 
     for method in [Method::Parfait, Method::ExposureFusion] {
         let settings = JobSettings {
             method,
-            alignment: AlignmentMode::Translation,
+            alignment: AlignmentMode::Auto,
             device: DevicePreference::Cpu,
             max_precision: true,
             ..JobSettings::default()
@@ -989,7 +987,7 @@ fn exposure_coverage_budget_preserves_nonblocking_alignment() -> Result<(), Stri
             .map_err(|error| error.to_string())
     };
     let expected = compute(AlignmentMode::Off)?;
-    let result = compute(AlignmentMode::Translation)?;
+    let result = compute(AlignmentMode::Auto)?;
     let issue = result
         .frame_review()
         .frames
@@ -1027,7 +1025,7 @@ fn partial_sources_do_not_dilute_a_covered_margin_across_groups() -> Result<(), 
             slab_size,
             slab_overlap: u32::from(slab_size > 0),
             pyramid_levels: 3,
-            alignment: AlignmentMode::Translation,
+            alignment: AlignmentMode::Auto,
             device: DevicePreference::Cpu,
             ..JobSettings::default()
         };
@@ -1162,6 +1160,7 @@ fn shared_ticket_cannot_admit_a_second_stack() -> Result<(), String> {
     let original = directory.path().join("first-result.png");
     let contender = directory.path().join("second-result.png");
     let settings = JobSettings {
+        alignment: AlignmentMode::Off,
         method: Method::Parfait,
         device: DevicePreference::Cpu,
         ..JobSettings::default()
@@ -1240,7 +1239,7 @@ fn manual_and_automatic_crop_preserve_the_same_pixels() -> Result<(), String> {
     let inputs = create_sources(directory.path(), [&original, &shifted, &original])?;
     let settings = JobSettings {
         method: Method::Parfait,
-        alignment: AlignmentMode::Translation,
+        alignment: AlignmentMode::Auto,
         device: DevicePreference::Cpu,
         max_precision: true,
         ..JobSettings::default()

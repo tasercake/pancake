@@ -180,6 +180,29 @@ def verify_quality(desktop):
                  "Escape to dismiss the quality report and restore focus")
 
 
+def select_alignment_off(desktop):
+    """Verify both alignment choices and switch to Off through the keyboard."""
+    role = Atspi.Role
+    combo = desktop.entry("alignment", role.COMBO_BOX, "Alignment")
+    if not combo.grab_focus():
+        raise RuntimeError("Alignment must accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("alignment"), "focus on Alignment")
+
+    def choices():
+        return {node.get_name(): node.get_state_set().contains(Atspi.StateType.CHECKED)
+                for node in descendants(desktop.app()) if node.get_role() == role.RADIO_BUTTON}
+
+    desktop.key("Return")
+    initial = desktop.wait(choices, "the Alignment choices")
+    if initial != {"Off": False, "Auto": True}:
+        raise RuntimeError(f"Alignment must offer Off and select Auto by default: {initial!r}")
+    desktop.key("Up")
+    desktop.wait(lambda: choices() == {"Off": True, "Auto": False}, "keyboard selection of Off")
+    desktop.key("Escape")
+    desktop.wait(lambda: not choices() and desktop.focused("alignment"),
+                 "Escape to close the picker and return focus to Alignment")
+
+
 def verify_alignment_warning(desktop):
     """Find and act on a real failed registration through the Linux accessibility tree."""
     role = Atspi.Role
@@ -238,6 +261,7 @@ def verify(pid):
     desktop.key("Escape")
     desktop.wait(lambda: not desktop.control("recipe.open") and desktop.focused("file.menu"),
                  "Escape to dismiss File and restore its focus")
+    select_alignment_off(desktop)
     advanced = desktop.entry("advanced", role.CHECK_BOX, "Advanced settings")
     if any(desktop.control(identity) for identity in ("alignment.open", "alignment.preview", "autocrop")):
         raise RuntimeError("Alignment details should be hidden while Advanced settings is closed")

@@ -1,6 +1,6 @@
 //! Shared project-tab, queue, and stack recipe presentation.
 
-use pancake::config::{AlignmentMode, AlignmentReference, JobSettings};
+use pancake::config::JobSettings;
 use pancake::project::Batch;
 use slint::{ModelRc, SharedString, VecModel};
 use slint_interpreter::{ComponentInstance, Struct, Value};
@@ -100,14 +100,11 @@ pub fn restore(window: &ComponentInstance, recipe: JobSettings) -> UiResult {
     ] {
         text(window, property, &number.to_string())?;
     }
-    let reference = if recipe.alignment_reference == AlignmentReference::First
-        && recipe.alignment != AlignmentMode::Auto
-    {
-        String::new()
-    } else {
-        recipe.alignment_reference.to_string()
-    };
-    text(window, "alignment-reference", &reference)?;
+    text(
+        window,
+        "alignment-reference",
+        &recipe.alignment_reference.to_string(),
+    )?;
     let region = recipe
         .alignment_region
         .map_or_else(String::new, |[left, top, right, bottom]| {

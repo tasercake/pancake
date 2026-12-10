@@ -94,7 +94,7 @@ def qualify(cli, destination, profile):
     write_capture(second, width, height, SHIFT)
     project, fused = folder / "stack.pancake", folder / "fused.tif"
     report = json.loads(call(
-        cli, "--cpu", "--keep-order", "--alignment-mode", "translation", "--alignment-ref", "first",
+        cli, "--cpu", "--keep-order", "--alignment-ref", "first",
         "--registration-report", "--json", "--input", first, second,
         "--output", fused, "--bit-depth", "16", "--project-output", project,
     ))

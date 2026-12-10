@@ -53,13 +53,11 @@ fn help_is_headless() -> Result<(), Box<dyn Error>> {
         "--wiggle-pivot",
         "--replace-diagnostics",
         "--method",
-        "--align",
         "--alignment-mode",
         "--alignment-ref",
         "--kernel-size",
         "--pyramid-levels",
         "--scale-factor",
-        "--max-scale-step",
         "--max-precision",
         "--slab-size",
         "--slab-overlap",
@@ -69,7 +67,6 @@ fn help_is_headless() -> Result<(), Box<dyn Error>> {
         "--quality-report",
         "--bit-depth",
         "--gpu-id",
-        "--rotation-scale",
         "--cpu",
         "--gpu",
         "--device",
@@ -104,6 +101,11 @@ fn help_is_headless() -> Result<(), Box<dyn Error>> {
         stdout.contains("parfait (default)"),
         "help must identify the default stacker",
     )?;
+    require(
+        stdout.contains("Align automatically (default)")
+            && stdout.contains("possible values: off, auto"),
+        "help must document the available alignment modes and default",
+    )?;
     require(output.stderr.is_empty(), "help must write to stdout")?;
     Ok(())
 }
@@ -127,7 +129,16 @@ fn fused_output_requires_explicit_replacement() -> Result<(), Box<dyn Error>> {
         "/../../../assets/quickstart/focus-far.png"
     );
     let filename = output.to_str().ok_or("invalid test path")?;
-    let args = ["--cpu", "--input", near, far, "--output", filename];
+    let args = [
+        "--cpu",
+        "--alignment-mode",
+        "off",
+        "--input",
+        near,
+        far,
+        "--output",
+        filename,
+    ];
     let rejected = run(&args)?;
     require(
         !rejected.status.success()
@@ -218,8 +229,6 @@ fn parser_diagnostics_identify_the_invalid_request() -> Result<(), Box<dyn Error
 #[test]
 fn validation_diagnostics_identify_the_invalid_value() -> Result<(), Box<dyn Error>> {
     for ([option, value], expected) in [
-        (["--max-scale-step", "1"], "--max-scale-step"),
-        (["--max-scale-step", "-0.1"], "-0.1"),
         (["--slab-size", "1"], "--slab-size"),
         (["--slab-overlap", "1"], "--slab-overlap"),
     ] {
@@ -343,6 +352,8 @@ fn relative_glob_processes_the_selected_sources() -> Result<(), Box<dyn Error>> 
             "--output",
             "out.tif",
             "--cpu",
+            "--alignment-mode",
+            "off",
             "--method",
             "exposure_fusion",
         ])
@@ -359,7 +370,15 @@ fn relative_glob_processes_the_selected_sources() -> Result<(), Box<dyn Error>> 
     )?;
     let default = Command::new(env!("CARGO_BIN_EXE_pancake-cli"))
         .current_dir(directory.path())
-        .args(["--input", "*.png", "--output", "default.tif", "--cpu"])
+        .args([
+            "--input",
+            "*.png",
+            "--output",
+            "default.tif",
+            "--cpu",
+            "--alignment-mode",
+            "off",
+        ])
         .output()?;
     require(default.status.success(), String::from_utf8(default.stderr)?)?;
     let explicit = Command::new(env!("CARGO_BIN_EXE_pancake-cli"))
@@ -370,6 +389,8 @@ fn relative_glob_processes_the_selected_sources() -> Result<(), Box<dyn Error>> 
             "--output",
             "parfait.tif",
             "--cpu",
+            "--alignment-mode",
+            "off",
             "--method",
             "parfait",
         ])
@@ -440,7 +461,8 @@ fn alignment_warning_names_the_frame_and_keeps_exporting() -> Result<(), Box<dyn
     let report = Command::new(env!("CARGO_BIN_EXE_pancake-cli"))
         .args([
             "--cpu",
-            "--align",
+            "--alignment-ref",
+            "first",
             "--delivery-policy",
             "allow-warnings",
             "--output",
@@ -454,7 +476,6 @@ fn alignment_warning_names_the_frame_and_keeps_exporting() -> Result<(), Box<dyn
     require(
         stderr.contains("Frame 2 · 01-far.png")
             && stderr.contains("Too little visible detail")
-            && stderr.contains("Used at its original position")
             && String::from_utf8(report.stdout)?
                 .lines()
                 .all(|line| line.starts_with("progress ")),

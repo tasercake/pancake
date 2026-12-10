@@ -344,7 +344,15 @@ fn headless_command(directory: &Path, method: &str) -> Command {
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("PANCAKE_RUNTIME")
         .env_remove("CONFORMANCE_EVENTS_PATH")
-        .args(["--input", "first.png", "second.png", "--method", method]);
+        .args([
+            "--input",
+            "first.png",
+            "second.png",
+            "--method",
+            method,
+            "--alignment-mode",
+            "off",
+        ]);
     command
 }
 

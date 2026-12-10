@@ -163,4 +163,4 @@ class ReleaseSupportTests(unittest.TestCase):
     def test_cli_success_without_tiff_fails_smoke_check(self, run):
         with self.assertRaisesRegex(ValueError, "did not write a TIFF"):
             smoke_stack(Path("pancake-cli"), Path("fixtures"))
-        self.assertEqual(run.call_args.args[0][1:3], ["--cpu", "--input"])
+        self.assertEqual(run.call_args.args[0][1:5], ["--cpu", "--alignment-mode", "off", "--input"])

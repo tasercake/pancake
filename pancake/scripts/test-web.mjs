@@ -263,6 +263,8 @@ test("Start stack and Batch report frame problems during ordinary renders", { ti
             await activateFile("project.import");
             await until(() => control("batch.choose.3")?.checked);
             await activate("batch.stack_mode");
+            await activate("project.tab.2");
+            await chooseAlignment("Off");
             await activate("project.tab.1");
             await activate("stack.start");
             await statusIs("Stack failed");
@@ -281,7 +283,7 @@ test("Start stack and Batch report frame problems during ordinary renders", { ti
     `);
     assert.match(queue[0], /02-broken\.png/);
     assert.match(queue[1], /1 frame needs review/);
-    assert.deepEqual(queue[2], Array.from({ length: 4 }, () => [false, "off"]));
+    assert.deepEqual(queue[2], [[false, "auto"], [false, "auto"], [false, "off"], [false, "auto"]]);
     await evaluate('activate("batch.review.2").then(() => until(() => control("alignment.warning")))');
     await evaluate('activate("alignment.warning").then(() => until(() => control("alignment.frame.1")))');
     assert.match(await evaluate('control("alignment.frame.1").getAttribute("aria-label")'), /different dimensions/i);
@@ -1056,6 +1058,13 @@ const controls = `
         }
         control(name).click();
     };
+    window.chooseAlignment = async mode => {
+        await activate("alignment");
+        const option = () => document.querySelector('[role="radio"][aria-label=' + JSON.stringify(mode) + ']');
+        await until(option);
+        option().click();
+        await until(() => control("alignment")?.getAttribute("aria-valuetext") === mode);
+    };
     window.viewerDescription = () => control("viewer")?.getAttribute("aria-description") || "";
     window.viewerFit = () => viewerDescription().includes("Fit to window.");
     window.viewerZoom = () => Number(viewerDescription().match(/Zoom ([0-9]+) percent/)?.[1]);
@@ -1781,7 +1790,7 @@ test("workspace shortcuts open photos, start an eligible stack, and open export 
 });
 
 test("advanced slabbing settings reach the browser worker only when enabled", { timeout: 60_000 }, async (t) => {
-    const { evaluate, failures } = await openBrowser(t, `
+    const { evaluate, page, failures } = await openBrowser(t, `
         window.stackSettings = [];
         window.slabSteps = new Set();
         window.Worker = class extends Worker {
@@ -1799,6 +1808,7 @@ test("advanced slabbing settings reach the browser worker only when enabled", { 
             }
         };
     `, softwareWebGpu);
+    await page("Emulation.setDeviceMetricsOverride", { width: 1170, height: 1000, deviceScaleFactor: 1, mobile: false });
     await evaluate(controls);
     await evaluate(`
         (async () => {
@@ -2076,6 +2086,17 @@ test("Advanced settings reveals alignment details and the preview returns focus 
     const { evaluate, page, failures } = await openBrowser(t, undefined, softwareWebGpu);
     await evaluate(controls);
     await evaluate('loadFixtureFrames()');
+    await evaluate('control("alignment").focus()');
+    await pressKey(page, "ArrowDown", "ArrowDown", 40);
+    await evaluate(`
+        (async () => {
+            const off = () => document.querySelector('[role="radio"][aria-label="Off"]');
+            await until(off);
+            off().focus();
+        })()
+    `);
+    await pressKey(page, "Enter", "Enter", 13);
+    await evaluate('until(() => control("alignment")?.getAttribute("aria-valuetext") === "Off")');
     assert.deepEqual(await evaluate(`
         ["alignment.open", "alignment.settings", "alignment.preview", "autocrop"].filter(name => control(name))
     `), []);
@@ -2091,8 +2112,8 @@ test("Advanced settings reveals alignment details and the preview returns focus 
     assert.deepEqual(section, ["group", "Alignment details", true, true, true, true]);
     await evaluate('activate("alignment.preview")');
     await evaluate('until(() => control("review.caption") && viewerHasImage())');
-    assert.match(await evaluate('control("review.summary").textContent'), /Translation preview/);
-    await evaluate('activate("frame.1").then(() => until(() => control("review.caption")?.textContent.includes("focus-near.png") && viewerHasImage()))');
+    assert.match(await evaluate('control("review.summary").textContent'), /Alignment preview · Stack alignment Off/);
+    await evaluate('activate("frame.1").then(() => until(() => control("review.caption")?.textContent.startsWith("focus-near.png") && viewerHasImage()))');
     assert.deepEqual(await evaluate('["frame.0", "frame.1"].map(name => control(name).getAttribute("aria-pressed"))'),
         ["false", "true"]);
     await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 720, deviceScaleFactor: 1, mobile: true });
@@ -2151,12 +2172,18 @@ test("bounded alignment pictures render and late pictures cannot replace the sel
 
 test("Advanced alignment controls reach the shared stack request", { timeout: 40_000 }, async (t) => {
     const { evaluate, failures } = await openFixture(t);
+    await evaluate('loadFixtureFrames()');
+    assert.equal(await evaluate('control("alignment").getAttribute("aria-valuetext")'), "Auto");
+    await evaluate('activate("alignment")');
+    const modes = await evaluate(`
+        until(() => document.querySelector('[role="radio"][aria-label="Auto"]')).then(() =>
+            Array.from(document.querySelectorAll('[role="radio"]'), option =>
+                [option.getAttribute("aria-label"), option.getAttribute("aria-checked")]))
+    `);
+    assert.deepEqual(modes, [["Off", "false"], ["Auto", "true"]]);
     const settings = await evaluate(`
         (async () => {
-            await loadFixtureFrames();
-            await activate("alignment");
-            await until(() => document.querySelector('[role="radio"][aria-label="Translation"]'));
-            document.querySelector('[role="radio"][aria-label="Translation"]').click();
+            document.querySelector('[role="radio"][aria-label="Auto"]').click();
             await activate("advanced");
             await until(() => control("alignment.reference"));
             const reference = control("alignment.reference");
@@ -2170,7 +2197,7 @@ test("Advanced alignment controls reach the shared stack request", { timeout: 40
             return last("stack").settings;
         })()
     `);
-    assert.equal(settings.alignment, "translation");
+    assert.equal(settings.alignment, "auto");
     assert.equal(settings.alignment_reference, "previous");
     assert.equal(settings.alignment_resampling, "cubic");
     assert.equal(settings.max_precision, true);
@@ -2194,6 +2221,7 @@ test("an alignment shift must be previewed for the same source before applying i
                 }));
             });
             await loadFixtureFrames();
+            await chooseAlignment("Off");
             await activate("advanced");
             await activate("alignment.preview");
             const canvas = [192, 128];
@@ -2274,7 +2302,7 @@ test("the browser engine keeps a failed frame and aligns peripheral detail after
                 ]);
                 const result = wait("result");
                 worker.postMessage({ type: "stack", id: 1, files, settings: {
-                    method: "parfait", alignment: "translation", alignment_reference: "previous",
+                    method: "parfait", alignment: "auto", alignment_reference: "previous",
                     alignment_resampling: "cubic",
                 } });
                 const completed = await result;
@@ -2325,7 +2353,7 @@ test("software WebGPU suppresses stripe aliases during aligned reduction", { tim
                 for (const [id, resampling] of [[1, "bilinear"], [2, "cubic"]]) {
                     const result = wait("result");
                     worker.postMessage({ type: "stack", files, id, settings: {
-                        method: "parfait", alignment: "translation", alignment_resampling: resampling,
+                        method: "parfait", alignment: "auto", alignment_resampling: resampling,
                     } });
                     const completed = await result;
                     if (completed.previewWidth !== 32 || completed.previewHeight !== 24) {
@@ -2373,7 +2401,7 @@ test("software WebGPU preserves sole coverage across focus slabs and exposure ba
                         new File([blob], "frame-" + index + ".png", { type: "image/png" }));
                     const result = wait("result");
                     worker.postMessage({ type: "stack", id, files, settings: {
-                        method, alignment: "translation", slab_size: slabSize,
+                        method, alignment: "auto", slab_size: slabSize,
                         slab_overlap: slabSize ? 1 : 0, pyramid_levels: 3,
                     } });
                     const completed = await result;
@@ -2526,6 +2554,7 @@ test("a stack recipe restores processing order and keeps frame identities", { ti
     assert.equal(await evaluate('frameNamed("focus-near.png").dataset.slintId'), near);
     await evaluate("stack()");
     assert.deepEqual(await evaluate('last("stack").files.map(file => file.name)'), ["focus-near.png", "focus-far.png"]);
+    assert.equal(await evaluate('last("stack").settings.alignment'), "auto");
     assert.equal(await evaluate('last("stack").settings.alignment_reference'), "2");
     assert.equal(await evaluate('last("stack").settings.alignment_resampling'), "bilinear");
     assert.equal(await evaluate('last("stack").settings.max_precision'), true);
@@ -3473,7 +3502,7 @@ test("the packaged worker preserves methods, checkpoints, crops, and precise cod
                 const files = await Promise.all(["focus-far.png", "focus-near.png"].map(png));
                 const baseline = await result(begin(files, "parfait"));
                 const raster = await exported(baseline.id);
-                const exposure = await result(begin(files, "exposure_fusion", "translation"));
+                const exposure = await result(begin(files, "exposure_fusion", "auto"));
                 const diagnostics = [];
                 for (const mode of ["depth", "wiggle"]) {
                     const id = ++serial;
@@ -3502,8 +3531,8 @@ test("the packaged worker preserves methods, checkpoints, crops, and precise cod
                 canvas.getContext("2d").drawImage(original, 18, 0);
                 const shifted = new File([await new Promise(resolve => canvas.toBlob(resolve))], "shifted.png");
                 original.close();
-                const uncropped = await result(begin([files[0], shifted], "parfait", "translation"));
-                const cropped = await result(begin([files[0], shifted], "parfait", "translation", true));
+                const uncropped = await result(begin([files[0], shifted], "parfait", "auto"));
+                const cropped = await result(begin([files[0], shifted], "parfait", "auto", true));
                 const [tiffA, tiffB, rawA, rawB] = id("codec-files").files;
                 worker.postMessage({ type: "clear" });
                 const tiled = await result(begin([tiffA, tiffB], "parfait"));
@@ -3837,7 +3866,7 @@ test("frame review and deliberate repair sources run in the shared browser worke
                 const sourceIds = [100, 101];
                 const stack = { type: "stack", files, sourceIds };
                 const preflight = await request({
-                    ...stack, id: 20, settings: { check_frames: true, review_frame: 1, alignment: "translation", alignment_reference: "2" },
+                    ...stack, id: 20, settings: { check_frames: true, review_frame: 1, alignment: "auto", alignment_reference: "2" },
                 }, "frame-review");
                 await request({ ...stack, id: 21, settings: { method: "parfait" } }, "result");
                 await request({ ...stack, id: 22, settings: { method: "exposure_fusion" } }, "result");

@@ -46,8 +46,8 @@ enum Operation {
         /// Stacking method, using the ordinary option vocabulary.
         #[arg(long)]
         method: Option<Method>,
-        /// Registration model, using the ordinary option vocabulary.
-        #[arg(long)]
+        /// Align automatically by default or copy the setting from --settings-from.
+        #[arg(long, value_name = "MODE", value_parser = super::alignment_mode_parser())]
         alignment_mode: Option<AlignmentMode>,
         /// Choose require-review or allow-warnings for rendered delivery.
         #[arg(long)]
@@ -679,7 +679,7 @@ mod tests {
         let recipe = Recipe::new(
             paths,
             JobSettings {
-                alignment: AlignmentMode::Translation,
+                alignment: AlignmentMode::Auto,
                 ..JobSettings::default()
             },
         );

@@ -45,14 +45,8 @@ const COARSE_CYCLE_TOLERANCE: f32 = 0.35;
 pub enum Model {
     /// Independent horizontal and vertical translation.
     Translation,
-    /// Translation and rotation, with unit scale.
-    Euclidean,
-    /// Translation, rotation and isotropic scale.
-    Similarity,
     /// Translation and a full linear map, including shear.
     Affine,
-    /// Translation and bounded isotropic scale.
-    Breathing,
 }
 
 impl Model {
@@ -60,8 +54,6 @@ impl Model {
     const fn parameters(self) -> usize {
         match self {
             Self::Translation => 2,
-            Self::Euclidean | Self::Breathing => 3,
-            Self::Similarity => 4,
             Self::Affine => 6,
         }
     }
@@ -388,7 +380,6 @@ pub fn estimate_pair(
     reference: &Thumbnail,
     source: &Thumbnail,
     model: Model,
-    max_scale_step: f32,
     max_precision: bool,
 ) -> Result<Estimate, String> {
     cubecl::future::block_on(estimate_pair_async(
@@ -396,7 +387,6 @@ pub fn estimate_pair(
         reference,
         source,
         model,
-        max_scale_step,
         max_precision,
     ))
 }
@@ -410,19 +400,11 @@ pub async fn estimate_pair_async(
     reference: &Thumbnail,
     source: &Thumbnail,
     model: Model,
-    max_scale_step: f32,
     max_precision: bool,
 ) -> Result<Estimate, String> {
-    fit_pair(
-        device,
-        reference,
-        source,
-        model,
-        max_scale_step,
-        max_precision,
-    )
-    .await
-    .map(|fit| fit.estimate)
+    fit_pair(device, reference, source, model, max_precision)
+        .await
+        .map(|fit| fit.estimate)
 }
 
 /// Estimate motion and retain any reason for abstaining.
@@ -434,18 +416,13 @@ pub async fn fit_pair(
     reference: &Thumbnail,
     source: &Thumbnail,
     model: Model,
-    max_scale_step: f32,
     max_precision: bool,
 ) -> Result<PairFit, String> {
     if reference.extent != source.extent || reference.canvas != source.canvas {
         return Err("registration thumbnails must share the same canvas".to_owned());
     }
-    if !max_scale_step.is_finite() || max_scale_step <= 0.0 || max_scale_step >= 1.0 {
-        return Err("max scale step must be finite and between zero and one".to_owned());
-    }
     let options = FitOptions {
         model,
-        max_scale_step,
         max_precision,
     };
     let initial = fit_level(device, reference, source, options, None).await?;
@@ -470,8 +447,6 @@ pub async fn fit_pair(
 struct FitOptions {
     /// Geometric model allowed at every resolution.
     model: Model,
-    /// Allowed breathing when that model is active.
-    max_scale_step: f32,
     /// Evaluate subpixel probes on a denser grid.
     max_precision: bool,
 }
@@ -485,7 +460,6 @@ async fn fit_level(
     source: &Thumbnail,
     FitOptions {
         model,
-        max_scale_step,
         max_precision,
     }: FitOptions,
     initial: Option<Affine>,
@@ -511,7 +485,6 @@ async fn fit_level(
         } else {
             ScoreArea::Whole
         },
-        scale_limit: (model == Model::Breathing).then_some(max_scale_step * coordinates.span),
     };
     let identical = reference.pixels == source.pixels;
     let prior = initial.map(|map| coordinates.parameters(model, map));
@@ -786,7 +759,6 @@ pub(crate) async fn fit_region(
     reference: &Thumbnail,
     source: &Thumbnail,
     model: Model,
-    max_scale_step: f32,
     max_precision: bool,
     region: [u8; 4],
 ) -> Result<PairFit, String> {
@@ -822,7 +794,6 @@ pub(crate) async fn fit_region(
         &crop(reference)?,
         &crop(source)?,
         model,
-        max_scale_step,
         max_precision,
     )
     .await?;
@@ -883,12 +854,6 @@ impl Coordinates {
         let slope = second / self.span;
         let [[da, b], [c, dd]] = match model {
             Model::Translation => [[0.0, 0.0], [0.0, 0.0]],
-            Model::Euclidean => {
-                let (s, cos) = increase.sin_cos();
-                [[cos - 1.0, -s], [s, cos - 1.0]]
-            }
-            Model::Similarity => [[increase, -slope], [slope, increase]],
-            Model::Breathing => [[increase, 0.0], [0.0, increase]],
             Model::Affine => [[increase, slope], [third / self.span, fourth / self.span]],
         };
         let tx = (-da).mul_add(self.x, (-b).mul_add(self.y, dx));
@@ -905,13 +870,8 @@ impl Coordinates {
         let [[a, b, _], [c, d, _]] = map.matrix();
         let [x, y] = map.point(self.x, self.y);
         let [dx, dy] = [x - self.x, y - self.y];
-        let scale = 0.5_f32.mul_add(a + d, -1.0) * self.span;
-        let skew = 0.5 * (c - b) * self.span;
         let shape = match model {
             Model::Translation => [0.0; 4],
-            Model::Euclidean => [(c - b).atan2(a + d) * self.span, 0.0, 0.0, 0.0],
-            Model::Breathing => [scale, 0.0, 0.0, 0.0],
-            Model::Similarity => [scale, skew, 0.0, 0.0],
             Model::Affine => [
                 (a - 1.0) * self.span,
                 b * self.span,
@@ -984,8 +944,6 @@ struct Refiner<'a> {
     stride: u16,
     /// Sampling region to optimize before validating over the whole frame.
     area: ScoreArea,
-    /// Maximum edge displacement caused by breathing scale.
-    scale_limit: Option<f32>,
 }
 
 impl Refiner<'_> {
@@ -1057,7 +1015,7 @@ impl Refiner<'_> {
         })
     }
 
-    /// Seed scale and rotation jointly so translation can refine around their optimum.
+    /// Probe isotropic scale for an affine fit before refining the individual coefficients.
     /// # Errors
     /// Returns a device or transform error.
     #[expect(
@@ -1066,31 +1024,11 @@ impl Refiner<'_> {
     )]
     async fn model_seed(&self, start: Parameters) -> Result<Parameters, String> {
         let Parameters([x, y, a, b, c, d]) = start;
-        let mut trials = vec![self.bounded(start)];
-        if self.model != Model::Translation {
+        let mut trials = vec![start];
+        if self.model == Model::Affine {
             let step = self.coordinates.span * 0.025;
-            let angles = [-step, 0.0, step];
-            for first in [-step, 0.0, step] {
-                let rotations = if self.model == Model::Similarity {
-                    angles.as_slice()
-                } else {
-                    &[0.0]
-                };
-                for &second in rotations {
-                    let vertical = if self.model == Model::Affine {
-                        d + first
-                    } else {
-                        d
-                    };
-                    trials.push(self.bounded(Parameters([
-                        x,
-                        y,
-                        a + first,
-                        b + second,
-                        c,
-                        vertical,
-                    ])));
-                }
+            for scale in [-step, 0.0, step] {
+                trials.push(Parameters([x, y, a + scale, b, c, d + scale]));
             }
         }
         let scores = self.scores(&trials).await?;
@@ -1100,21 +1038,6 @@ impl Refiner<'_> {
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(map, _)| map)
             .ok_or_else(|| "Input supplied no registration seed.".into())
-    }
-
-    /// Constrain scale before evaluating the map and before retaining the candidate.
-    fn bounded(&self, parameters: Parameters) -> Parameters {
-        let Parameters([dx, dy, scale, rotation, shear, vertical]) = parameters;
-        self.scale_limit.map_or(parameters, |limit| {
-            Parameters([
-                dx,
-                dy,
-                scale.clamp(-limit, limit),
-                rotation,
-                shear,
-                vertical,
-            ])
-        })
     }
 
     /// Map and evaluate a batch of refinement candidates.
@@ -1161,7 +1084,7 @@ impl Refiner<'_> {
         Ok(parameters)
     }
 
-    /// Probe each active axis and try a combined bounded quadratic step.
+    /// Probe each active axis and try a combined quadratic step.
     ///
     /// # Errors
     ///
@@ -1181,7 +1104,7 @@ impl Refiner<'_> {
                     .get_mut(axis)
                     .ok_or("registration model parameter is missing")?;
                 *value = direction.mul_add(step, *value);
-                probes.push(self.bounded(trial));
+                probes.push(trial);
             }
         }
         let neighbors = self.scores(&probes).await?;
@@ -1207,7 +1130,7 @@ impl Refiner<'_> {
             *full = step.mul_add(displacement, *full);
             *damped = (0.5 * step).mul_add(displacement, *damped);
         }
-        let refinement = [self.bounded(combined), self.bounded(half)];
+        let refinement = [combined, half];
         let refined_scores = self.scores(&refinement).await?;
         Ok(probes
             .into_iter()
