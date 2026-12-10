@@ -96,7 +96,7 @@
     "src/config/order.rs": "eda9ad7a2b2c24c580548fa7dd000843d267c4dc7722a8267775cbb02774f06c",
     "src/config/paths.rs": "4fa9e0885c7498047cc46e84beaf77be89353c4ab7af692ef3d892c6cb5018b5",
     "src/config/recipe.rs": "ea38e528d1e5a57cf63ff7ef940b425ab40a2b0020b93802aede9524b6edc491",
-    "src/config/tests.rs": "64aff77cee6069c27317f8bb7ccb373782321e98ea26d7fad750bbe53b710395",
+    "src/config/tests.rs": "3c451c5d3c48cfe6d76e1016a5a3040471d547c9742b0c2a9af2b280da743af0",
     "src/config.rs": "13d4e235e64616efd10e3c0f469c13c1abe6aafbef85e8db5dfbaf7b6085f268",
     "src/fusion/buffers.rs": "9df8cb6ee526506162dd14df8c19d52dd48c4576b88f32afe995d6d08080ff49",
     "src/fusion/exposure/coverage.rs": "b34000318822bc782124bde9f57886ef9264397c357c4524d8ad699b2c01b645",

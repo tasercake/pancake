@@ -74,6 +74,7 @@ fn automatic_alignment_is_the_default() -> Result<(), String> {
 /// Returns a rejected recipe or an unexpected mode or anchor.
 #[test]
 fn portable_recipes_migrate_retired_alignment() -> Result<(), String> {
+    let region = [20_u8, 20, 80, 80];
     for (stored, current) in [
         ("translation", "auto"),
         ("euclidean", "auto"),
@@ -91,7 +92,7 @@ fn portable_recipes_migrate_retired_alignment() -> Result<(), String> {
                 "settings": {
                     "alignment": stored,
                     "alignment_reference": "previous",
-                    "alignment_region": [20_u8, 20, 80, 80],
+                    "alignment_region": region,
                     "max_scale_step": 0.05_f64,
                     "max_precision": precision
                 }
@@ -108,7 +109,7 @@ fn portable_recipes_migrate_retired_alignment() -> Result<(), String> {
                 .and_then(serde_json::Value::as_str)
                 != Some(current)
                 || recipe.settings.alignment_reference != AlignmentReference::Previous
-                || recipe.settings.alignment_region != Some([20, 20, 80, 80])
+                || recipe.settings.alignment_region != Some(region)
                 || settings.get("max_scale_step").is_some()
                 || settings.get("max_precision").is_some()
             {
