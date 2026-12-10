@@ -13,8 +13,16 @@ pub(super) struct Availability<'a> {
     pub(super) depth: bool,
     /// This result retained source attribution.
     pub(super) attribution: bool,
-    /// The active revision has a selection or an exportable layer mask.
+    /// Mask exports supported by the active revision.
+    pub(super) masks: Masks,
+}
+
+/// Each mask comes from a different part of the editor state.
+pub(super) struct Masks {
+    /// The active revision has a selection.
     pub(super) selection: bool,
+    /// An editable layer is selected in the active revision.
+    pub(super) layer: bool,
 }
 
 impl Availability<'_> {
@@ -24,7 +32,8 @@ impl Availability<'_> {
             ("result", 0) | ("retouch", 0 | 4 | 5) | ("project", 7 | 8) => true,
             ("result", 1 | 2) => self.depth,
             ("result", 3) => self.attribution,
-            ("retouch", 6) => self.selection,
+            ("retouch", 6) => self.masks.selection,
+            ("retouch", 9) => self.masks.layer,
             _ => false,
         }
     }
@@ -60,7 +69,7 @@ const PHOTO: Output = Output {
 };
 
 /// Display data in the stable ordinal order used by host callbacks and draft parsers.
-const OUTPUTS: [Output; 9] = [
+const OUTPUTS: [Output; 10] = [
     PHOTO,
     Output {
         label: "Relative depth map",
@@ -114,7 +123,7 @@ const OUTPUTS: [Output; 9] = [
         suffix: "png",
         format: "PNG",
         precision: "16-bit grayscale",
-        caption: "Uses the current selection or the selected layer’s mask.",
+        caption: "Exports the current area selection in first-frame coordinates.",
     },
     Output {
         label: "Editable project",
@@ -134,6 +143,15 @@ const OUTPUTS: [Output; 9] = [
         precision: "",
         caption: "Embeds the original captures along with the editable revision.",
     },
+    Output {
+        label: "Layer mask",
+        id: "layer-mask",
+        stem_affix: "-layer-mask",
+        suffix: "png",
+        format: "PNG",
+        precision: "16-bit grayscale",
+        caption: "Exports the selected repair layer’s coverage in first-frame coordinates.",
+    },
 ];
 
 /// Resolve a menu index and its labels from the available stable artifact ordinals.
@@ -143,6 +161,7 @@ pub(super) fn outputs(args: &[Value]) -> Value {
         Value::Bool(depth),
         Value::Bool(attribution),
         Value::Bool(selection),
+        Value::Bool(layer_mask),
         kind,
     ] = args
     else {
@@ -152,7 +171,10 @@ pub(super) fn outputs(args: &[Value]) -> Value {
         scope,
         depth: *depth,
         attribution: *attribution,
-        selection: *selection,
+        masks: Masks {
+            selection: *selection,
+            layer: *layer_mask,
+        },
     };
     let available: Vec<_> = OUTPUTS
         .iter()
@@ -215,7 +237,7 @@ mod tests {
     use slint::Model;
     use slint_interpreter::Value;
 
-    use super::{Availability, OUTPUTS, outputs, string};
+    use super::{Availability, Masks, OUTPUTS, outputs, string};
     use crate::presentation::UiResult;
 
     /// Attribution can exist independently of depth, and workfiles stay in their own scope.
@@ -223,19 +245,21 @@ mod tests {
     /// Reports artifact choices that conflict with the result or active scope.
     #[test]
     fn output_choices_are_scoped_to_retained_data() -> UiResult {
-        for (scope, depth, attribution, selection, expected) in [
-            ("result", false, false, false, &[0][..]),
-            ("result", false, true, false, &[0, 3][..]),
-            ("result", true, false, false, &[0, 1, 2][..]),
-            ("retouch", true, true, false, &[0, 4, 5][..]),
-            ("retouch", true, true, true, &[0, 4, 5, 6][..]),
-            ("project", true, true, true, &[7, 8][..]),
+        for (scope, depth, attribution, selection, layer, expected) in [
+            ("result", false, false, false, false, &[0][..]),
+            ("result", false, true, false, false, &[0, 3][..]),
+            ("result", true, false, false, false, &[0, 1, 2][..]),
+            ("retouch", true, true, false, false, &[0, 4, 5][..]),
+            ("retouch", true, true, true, false, &[0, 4, 5, 6][..]),
+            ("retouch", true, true, false, true, &[0, 4, 5, 9][..]),
+            ("retouch", true, true, true, true, &[0, 4, 5, 6, 9][..]),
+            ("project", true, true, true, true, &[7, 8][..]),
         ] {
             let available = Availability {
                 scope,
                 depth,
                 attribution,
-                selection,
+                masks: Masks { selection, layer },
             };
             let kinds: Vec<_> = (0..OUTPUTS.len())
                 .filter(|kind| available.includes(*kind))
@@ -256,6 +280,7 @@ mod tests {
             string("result"),
             false.into(),
             true.into(),
+            false.into(),
             false.into(),
             3_i32.into(),
         ]) else {

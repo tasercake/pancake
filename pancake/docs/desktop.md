@@ -50,7 +50,7 @@ Finished images are cached losslessly on this device and loaded at capture
 resolution for review and export. A stack recipe can move to another device
 with its original images. Use [the CLI](cli.md#work-with-stack-projects-and-queues)
 to rebuild an exact saved render from its verified originals and recorded
-alignment. Use **Save project…** inside Retouch for a workfile containing the
+alignment. Use **Save edits…** inside Retouch for a workfile containing the
 editable layers, the rendered base, and the stack recipe.
 
 **Results** lists the project's past stacks, including results whose images are
@@ -145,8 +145,9 @@ before replacing the current source frames from **Recent folders**. Choose
 **Keep working**, press Escape, or click outside the dialog to cancel the action.
 
 **Export and continue** delivers the remaining fused images before carrying out
-the requested action. If a Retouch project has unsaved edits, **Save and continue**
-saves the editable work before exporting those images.
+the requested action. For unsaved Retouch work, **Save Retouch edits only…**
+saves the editable workfiles and continues. **Save and export…** saves the
+workfiles and then offers the remaining fused images.
 
 ## Inspect result depth and motion
 
@@ -259,15 +260,19 @@ limit is 1,048,576 requested pixels.
 
 ## Retouch a finished stack
 
-Select a result and click **Retouch**. The edited image and the original stack
-open side by side at the same zoom. Hold Space and drag either image to pan.
-The **View** menu can show changes or isolate a layer or its mask.
+Select a result and click **Retouch**. On a wide workspace the edited image and
+original stack open side by side at the same zoom. Use **Compare** to show or
+hide the second pane. Hold Space and drag either image to pan. Wheel zoom keeps
+the detail under the pointer. **View** can show changes or isolate a layer or its
+mask. Click **Done** to return to the stack.
 
 Choose an aligned original or a compatible alternate result under **Repair
-source**. It stays beside the edit and supplies the Stack Brush until you
-choose another source. To build a foreground source, enter the original frame
-range under **Stack selected frames**, choose a method, and click **Build repair
-source**. The new source is ready to compare and paint. With a selection,
+source**. Use **Previous** and **Next** or the arrow keys with the image focused
+to browse the original captures. The comparison caption names the displayed
+source. Automatic mode chooses one eligible original at the beginning of each
+stroke and shows the original it used. To build a foreground source, use
+**Choose frames…** or enter a frame range, choose a method, and click **Build
+repair source**. With a selection,
 **Rebuild selected area** applies the chosen frames and method directly as a
 layer. **Source options** lets you align a pinned source locally or exclude it
 inside a selected area for the next rebuild.
@@ -276,32 +281,43 @@ The tool bar puts the brush, clone stamp, healing brush, eraser, restore, and
 selection tools above the image. Hover an icon to see its name. The tool bar
 shows the active tool's settings. Choose **Use automatic source** when you want
 the Stack Brush to suggest an original. To clone or heal, click a clean
-sample on the edited image and then paint the repair. **Set sample point** lets
-you choose a different spot. Use **Restore original** to paint back part of the
-automatic stack. Completed repairs are separate, undoable layers.
+sample on the edited image and then paint the repair. The sample marker shows
+where you started and the source offset stays aligned across strokes. Use **Set
+sample point** to choose a different spot. **Restore original** paints back part
+of the automatic stack. Each repair gets a numbered layer. Undo and redo are
+available above the canvas, including while working with coordinates.
 
-**Size** and **Detail scale** use screen pixels. Zoom in to paint a smaller
+Enter an exact brush size and press Enter. **Size** and **Detail scale** use
+screen pixels. Zoom in to paint a smaller
 area of the photo with the same brush outline. Use `[` or `]` with the image
 viewer focused to shrink or enlarge the brush. Pancake converts the settings
 to whole image pixels at the start of each stroke, within the supported
 brush and filter ranges.
 
-Draw a rectangle or lasso around a problem area. To smooth a background, select it, click
-**Preview smoother background**, and review the result before applying it.
+Draw a rectangle or lasso to limit brush strokes and erasing to that area.
+Under **Mask options**, enter a radius in image pixels before feathering,
+growing, or shrinking the selection. Tone controls preview over the selected
+area or the whole image. Apply to keep the adjustment as a layer or cancel to
+return to the committed image. To smooth a background, select it, review the
+listed source, and click **Preview smoother background**. Pin a different
+source to preview its effect.
 
-Use **File → Open project…** or **File → Save project…** to work with editable
-projects. **File → Recover edits** opens the latest local checkpoint. Choose
-**File → Save portable project…** to include all original frames. To reconnect
-a moved file, choose its name under **File → Relink original**. Pancake
-verifies the relocated file against its recorded content.
+Use **File → Open project…** to open a workfile. Click **Save edits…** or press
+Ctrl+S (Cmd+S on macOS) to preserve the editable revision. The toolbar shows
+**Unsaved edits** until the project is saved. **File → Recover edits** opens the
+latest local checkpoint. Choose **File → Save portable Retouch project…** to
+include all originals. Use **File → Relink multiple originals…** to find moved
+files by their recorded content in one selection. **Relink original** lets you
+choose a single missing frame by name.
 
 The **Export** sheet names the current Retouch revision and offers the flattened
-photo, 16-bit layered TIFF, a patch and mask archive, or a selection or layer
-mask when available. Use layered TIFF to hand off named raster layers and masks.
+photo, 16-bit layered TIFF, a patch and mask archive, and separate **Selection
+mask** and **Layer mask** outputs when available. Each mask command exports its
+named target. Use layered TIFF to hand off named raster layers and masks.
 The TAR archive holds floating-point TIFF patches, 16-bit PNG masks, and a
 manifest with first-frame placement. For a rendered handoff, composite the
 visible patches bottom to top where their masks are nonzero. The patch colors
-already account for mask coverage and opacity. Use **Save project** to preserve
+already account for mask coverage and opacity. Use **Save edits…** to preserve
 editable history after exporting any of these files.
 
 Retouch is available in the browser build with the same editing tools.

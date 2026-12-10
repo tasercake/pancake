@@ -67,8 +67,10 @@ pub(super) enum Kind {
     Layered,
     /// Patched regions and masks collected in a TAR.
     Patches,
-    /// Selection or layer mask in the edit canvas.
+    /// Temporary area selection in the edit canvas.
     Selection,
+    /// Coverage of a named repair layer.
+    LayerMask,
     /// Editable project with external capture references.
     Project,
     /// Editable project with embedded captures.
@@ -93,6 +95,7 @@ impl Kind {
             EditorArtifact::LayeredTiff => Self::Layered,
             EditorArtifact::PatchBundle => Self::Patches,
             EditorArtifact::SelectionMask => Self::Selection,
+            EditorArtifact::LayerMask { .. } => Self::LayerMask,
             EditorArtifact::Project { portable: false } => Self::Project,
             EditorArtifact::Project { portable: true } => Self::Portable,
         }
@@ -109,6 +112,7 @@ impl Kind {
             Self::Layered => "Layered TIFF",
             Self::Patches => "Patches and masks",
             Self::Selection => "Selection mask",
+            Self::LayerMask => "Layer mask",
             Self::Project => "Editable project",
             Self::Portable => "Portable project",
         }
@@ -379,7 +383,7 @@ impl Jobs {
         if self.delivery.busy() {
             return Ok(());
         }
-        let project = kind >= 7_i32;
+        let project = matches!(kind, 7_i32 | 8_i32);
         self.prepare_draft(window, if project { "project" } else { "retouch" }, kind)?;
         let label = format!("Retouch revision {}", snapshot.revision);
         let [width, height] = snapshot.dimensions;
@@ -431,6 +435,7 @@ impl Jobs {
         window.set_property("delivery-has-attribution", false.into())?;
         window.set_property("delivery-has-profile", false.into())?;
         window.set_property("delivery-has-selection", snapshot.has_selection.into())?;
+        window.set_property("delivery-layer-index", snapshot.layer.into())?;
         self.delivery.target = Some(Target::Edit {
             snapshot,
             continuing,
@@ -832,7 +837,8 @@ impl Jobs {
                         }
                         EditorArtifact::LayeredTiff
                         | EditorArtifact::PatchBundle
-                        | EditorArtifact::SelectionMask => {}
+                        | EditorArtifact::SelectionMask
+                        | EditorArtifact::LayerMask { .. } => {}
                     }
                 }
             }
@@ -1085,6 +1091,7 @@ fn wire_retouch(artifact: EditorArtifact) -> Json {
         EditorArtifact::LayeredTiff => json!({ "kind": "layered-tiff" }),
         EditorArtifact::PatchBundle => json!({ "kind": "patch-bundle" }),
         EditorArtifact::SelectionMask => json!({ "kind": "selection-mask" }),
+        EditorArtifact::LayerMask { index } => json!({ "kind": "layer-mask", "index": index }),
         EditorArtifact::Project { portable } => json!({ "kind": "project", "portable": portable }),
     }
 }

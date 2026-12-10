@@ -643,6 +643,7 @@ fn activate(
         .install_project(window, &session.host, next.results)?;
     session.retouch = next.retouch;
     window.set_property("retouch-active", session.retouch.active().into())?;
+    window.set_property("retouch-standalone", session.retouch.has_workfile().into())?;
     window.set_property("retouch-ready", false.into())?;
     if session.retouch.active() {
         session.retouch.resize(window, &session.host)?;

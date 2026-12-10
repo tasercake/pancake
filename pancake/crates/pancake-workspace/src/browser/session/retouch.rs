@@ -28,8 +28,10 @@ pub(super) struct Snapshot {
     pub(super) save_point: Vec<u32>,
     /// Width and height of the uncached output.
     pub(super) dimensions: [usize; 2],
-    /// The current selection or layer has a mask to export.
+    /// The current selection has a mask to export.
     pub(super) has_selection: bool,
+    /// Layer whose mask is available in this revision.
+    pub(super) layer: i32,
 }
 
 /// Workfile copies known to represent the editor's acknowledged save point.
@@ -66,6 +68,11 @@ impl Retouch {
     /// Whether selections and exports currently target the editor.
     pub(super) const fn active(&self) -> bool {
         self.active.is_some()
+    }
+
+    /// Whether this tab can return to the workfile it previously opened.
+    pub(super) const fn has_workfile(&self) -> bool {
+        self.standalone.is_some()
     }
 
     /// Include edits in the browser's explicit discard confirmation.
@@ -197,6 +204,8 @@ impl Retouch {
         self.standalone = None;
         self.opening = None;
         window.set_property("retouch-active", false.into())?;
+        window.set_property("retouch-standalone", false.into())?;
+        window.set_property("retouch-dirty", false.into())?;
         window.set_property("retouch-ready", false.into())?;
         Ok(())
     }
@@ -215,9 +224,11 @@ impl Retouch {
     ) -> UiResult {
         self.active = Some(result);
         self.standalone = None;
+        window.set_property("retouch-standalone", false.into())?;
         window.set_property("retouch-active", true.into())?;
         window.set_property("retouch-ready", false.into())?;
         window.set_property("inspecting-source", false.into())?;
+        text(window, "retouch-status", "Opening Retouch…")?;
         send(
             host,
             &json!({ "type": "retouch-start", "document": result, "result": result, "viewport": viewport(window)?, "project": project, "area": area }),
@@ -278,7 +289,7 @@ enum Reply {
         /// Full save point echoed by successful project exports.
         #[serde(rename = "savePoint")]
         save_point: Vec<u32>,
-        /// Availability of a temporary selection or selected layer mask.
+        /// Availability of a temporary selection.
         #[serde(rename = "hasSelection")]
         has_selection: bool,
         /// Full crop even while a viewport-detail raster is displayed.
@@ -302,6 +313,8 @@ enum Reply {
     Comparison {
         /// Document being compared.
         document: u32,
+        /// Source whose pixels are enclosed in this event.
+        label: Option<String>,
         /// Whether these are exact viewport pixels.
         detailed: bool,
         /// Presented raster width.
@@ -374,6 +387,11 @@ pub(super) fn receive(
                     save_point,
                     dimensions: [width, height],
                     has_selection,
+                    layer: state
+                        .get("layer")
+                        .and_then(Json::as_i64)
+                        .and_then(|index| i32::try_from(index).ok())
+                        .unwrap_or(-1_i32),
                 },
             );
             if dirty {
@@ -382,22 +400,13 @@ pub(super) fn receive(
                 let _before = session.retouch.dirty.remove(&document);
             }
             if opening {
-                session.retouch.standalone = Some(document);
-                session.retouch.opening = None;
-                if session.retouch.workfiles.remove(&document).is_some() {
-                    session.retain_delivery_receipts()?;
-                }
-                let _prior_guard = session.retouch.unbacked.remove(&document);
-            }
-            if opening {
-                session.retouch.active = Some(document);
-                window.set_property("retouch-ready", false.into())?;
-                window.set_property("retouch-active", true.into())?;
-                if let Some(recipe) = stack_project {
-                    super::projects::adopt_edit_recipe(session, window, &recipe)?;
-                }
+                opened_workfile(session, window, document, stack_project.as_deref())?;
             }
             if session.retouch.active == Some(document) {
+                window.set_property(
+                    "retouch-dirty",
+                    (dirty || session.retouch.workfile_replaced(document)).into(),
+                )?;
                 window.set_property("retouch-busy", false.into())?;
                 view::state(window, &state.to_string())?;
                 if let (Some(width), Some(height)) = (preview_width, preview_height) {
@@ -408,6 +417,7 @@ pub(super) fn receive(
         }
         Reply::Comparison {
             document,
+            label,
             detailed,
             preview_width,
             preview_height,
@@ -417,6 +427,7 @@ pub(super) fn receive(
                     window,
                     rgba(pixels, preview_width, preview_height)?,
                     detailed,
+                    label.as_deref().unwrap_or("Original stack"),
                 )?;
             }
         }
@@ -438,6 +449,31 @@ pub(super) fn receive(
     Ok(true)
 }
 
+/// Adopt a successfully opened workfile and replace stale delivery receipts.
+/// # Errors
+/// Returns an invalid workspace binding or recorded stack recipe.
+fn opened_workfile(
+    session: &mut Session,
+    window: &ComponentInstance,
+    document: u32,
+    stack_project: Option<&str>,
+) -> UiResult {
+    session.retouch.standalone = Some(document);
+    session.retouch.opening = None;
+    if session.retouch.workfiles.remove(&document).is_some() {
+        session.retain_delivery_receipts()?;
+    }
+    let _prior_guard = session.retouch.unbacked.remove(&document);
+    session.retouch.active = Some(document);
+    window.set_property("retouch-standalone", true.into())?;
+    window.set_property("retouch-ready", false.into())?;
+    window.set_property("retouch-active", true.into())?;
+    if let Some(recipe) = stack_project {
+        super::projects::adopt_edit_recipe(session, window, recipe)?;
+    }
+    Ok(())
+}
+
 /// Toggle without changing the active committed revision.
 ///
 /// # Errors
@@ -457,6 +493,7 @@ pub(super) fn toggle(session: &mut Session, window: &ComponentInstance, _: &[Val
         session.retouch.active = None;
         window.set_property("retouch-active", false.into())?;
         window.set_property("retouch-busy", false.into())?;
+        window.set_property("retouch-dirty", false.into())?;
     } else if let Some(document) = session.retouch.standalone {
         session.retouch.active = Some(document);
         window.set_property("retouch-active", true.into())?;
@@ -466,14 +503,6 @@ pub(super) fn toggle(session: &mut Session, window: &ComponentInstance, _: &[Val
         session
             .retouch
             .start(window, &session.host, result, recipe.as_ref(), None)?;
-    } else {
-        window.set_property("retouch-active", true.into())?;
-        window.set_property("retouch-ready", false.into())?;
-        text(
-            window,
-            "retouch-status",
-            "Finish a stack or open a project.",
-        )?;
     }
     Ok(())
 }
@@ -591,7 +620,7 @@ pub(super) fn file(session: &mut Session, window: &ComponentInstance, args: &[Va
                 }),
             )
         }
-        "import-mask" => session.retouch.command(
+        "import-mask" | "relink-all" => session.retouch.command(
             window,
             &session.host,
             json!({ "type": "retouch-picker", "operation": operation.as_str() }),

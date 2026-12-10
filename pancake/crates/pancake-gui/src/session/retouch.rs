@@ -84,6 +84,8 @@ enum Work {
     },
     /// Import or publish an explicitly chosen file.
     File(Operation, PathBuf),
+    /// Match and admit an entire batch of chosen originals.
+    RelinkAll(Vec<PathBuf>),
     /// Encode and publish a document through the native delivery sheet.
     Deliver {
         /// Typed file selected in the current sheet.
@@ -110,6 +112,8 @@ pub(super) enum Operation {
     Open,
     /// Validate a relocated original at the selected capture ordinal.
     Relink(usize),
+    /// Match several relocated originals in one picker action.
+    RelinkAll,
     /// Import 8- or 16-bit grayscale PNG coverage.
     MaskIn,
 }
@@ -132,12 +136,34 @@ struct Request {
 struct Display {
     /// Visible edit or diagnostic.
     raster: Raster,
-    /// Automatic view on the same crop and sampling grid.
-    comparison: Option<Raster>,
+    /// Named comparison on the same crop and sampling grid.
+    comparison: Option<Comparison>,
     /// Location and dimensions in document pixels.
     bounds: [usize; 4],
     /// Whether this is the exact-resolved viewport rather than the Fit image.
     detail: bool,
+}
+
+/// Both comparison resolutions share the same source and registration.
+#[derive(Debug)]
+struct Comparison {
+    /// The donor or stack represented by these pixels.
+    label: String,
+    /// Comparison sampled on the displayed grid.
+    raster: Raster,
+    /// Updated overview behind the detail raster when the source changes while zoomed.
+    overview: Option<Raster>,
+}
+
+/// Distinguish a change in geometry from a change that invalidates both resolutions.
+#[derive(Clone, Copy)]
+enum ComparisonUpdate {
+    /// Reuse the current comparison.
+    Keep,
+    /// Render the same source for a new viewport.
+    Viewport,
+    /// Refresh every visible resolution for a new source or registration.
+    Source,
 }
 
 /// A state transition and optional image ready for the visible window.
@@ -153,8 +179,6 @@ struct Patch {
     publication: Option<String>,
     /// Last edit is durable or equal to the original.
     dirty: bool,
-    /// A selection or valid layer mask is available for export.
-    has_mask: bool,
     /// Paths held by this edited document.
     original_paths: Arc<[PathBuf]>,
     /// Committed revision displayed alongside its project identity.
@@ -489,6 +513,10 @@ impl Project {
                 Ok(true)
             }
             Work::File(kind, path) => self.file(kind, &path),
+            Work::RelinkAll(paths) => {
+                self.relink_all(&paths)?;
+                Ok(false)
+            }
             Work::Restack {
                 frames,
                 mut settings,
@@ -574,7 +602,7 @@ impl Project {
             let index =
                 ordinal(Some(&Value::from(input.numbers[0]))).map_err(|error| error.to_string())?;
             let donor = self.frame(index)?;
-            self.editor.pin(donor)?;
+            self.editor.pin_original(donor, index)?;
             return Ok(true);
         }
         if let Some(point) = self.editor.stack_brush_start(input)? {
@@ -617,11 +645,54 @@ impl Project {
         )
     }
 
+    /// Relink as many selected files as can be verified against the recorded bracket.
+    /// # Errors
+    /// Returns an unavailable capture catalog or failure to link any new original.
+    fn relink_all(&mut self, paths: &[PathBuf]) -> Result<(), String> {
+        if self.editor.document().capture_catalog().is_none() {
+            self.save_captures(false)?;
+        }
+        let mut linked = 0_usize;
+        for path in paths {
+            let Ok(digest) = fingerprint_file(path) else {
+                continue;
+            };
+            let name = path
+                .file_name()
+                .and_then(std::ffi::OsStr::to_str)
+                .unwrap_or_default();
+            if let Some(index) = self
+                .editor
+                .document()
+                .capture_catalog()
+                .and_then(|catalog| catalog.missing_original(name, digest))
+                && self.relink(index, path).is_ok()
+            {
+                linked = linked.saturating_add(1);
+            }
+        }
+        let missing = self
+            .editor
+            .document()
+            .capture_catalog()
+            .map_or(0, |catalog| {
+                catalog
+                    .originals
+                    .iter()
+                    .filter(|capture| capture.embedded.is_none())
+                    .count()
+            });
+        self.editor.report_relinked(linked, missing)
+    }
+
     /// Use the far end of the focus sweep for the background preview.
     ///
     /// # Errors
     /// Returns missing captures or an unrepairable background selection.
     fn preview_background(&mut self) -> Result<(), String> {
+        if let Some(source) = self.editor.pinned_source() {
+            return self.editor.preview_background(source);
+        }
         let index = self
             .capture_count()
             .checked_sub(1)
@@ -637,6 +708,7 @@ impl Project {
     fn file(&mut self, operation: Operation, path: &Path) -> Result<bool, String> {
         match operation {
             Operation::Open => Err("Open the workfile as a separate project.".into()),
+            Operation::RelinkAll => Err("Choose the original files together.".into()),
             Operation::Relink(index) => {
                 self.relink(index, path)?;
                 Ok(true)
@@ -683,8 +755,6 @@ pub(super) struct Jobs {
     stop: Option<Arc<AtomicBool>>,
     /// Opened documents whose latest work has not been saved.
     dirty: BTreeSet<usize>,
-    /// Mask availability of the current editor.
-    has_mask: bool,
     /// Originals protected while any document that refers to them is retained.
     original_paths: BTreeMap<usize, Arc<[PathBuf]>>,
     /// Committed identities retained even after a document leaves the viewport.
@@ -724,7 +794,6 @@ impl Jobs {
             standalone: false,
             stop: None,
             dirty: BTreeSet::new(),
-            has_mask: false,
             original_paths: BTreeMap::new(),
             revisions: BTreeMap::new(),
             project_copies: BTreeMap::new(),
@@ -752,6 +821,11 @@ impl Jobs {
         self.dirty.contains(&document) || self.lost_workfiles.contains(&document)
     }
 
+    /// Whether this tab can return to its independently opened workfile.
+    pub(super) const fn has_workfile(&self) -> bool {
+        self.standalone
+    }
+
     /// Clear the explicit Retouch mode, retaining its current revision state.
     ///
     /// # Errors
@@ -772,6 +846,7 @@ impl Jobs {
         self.active = None;
         window.set_property("retouch-active", false.into())?;
         window.set_property("retouch-busy", false.into())?;
+        window.set_property("retouch-dirty", false.into())?;
         Ok(())
     }
 
@@ -782,12 +857,12 @@ impl Jobs {
     pub(super) fn clear(&mut self, window: &ComponentInstance) -> UiResult {
         self.close(window)?;
         self.dirty.clear();
-        self.has_mask = false;
         self.original_paths.clear();
         self.revisions.clear();
         self.project_copies.clear();
         self.lost_workfiles.clear();
         self.standalone = false;
+        window.set_property("retouch-standalone", false.into())?;
         self.send.send(Request {
             document: PROJECT,
             viewport: [1, 1],
@@ -829,9 +904,12 @@ impl Jobs {
     ) -> UiResult {
         self.active = Some(document);
         self.standalone = false;
+        window.set_property("retouch-standalone", false.into())?;
+        window.set_property("retouch-dirty", self.needs_save(document).into())?;
         window.set_property("retouch-active", true.into())?;
         window.set_property("retouch-ready", false.into())?;
         window.set_property("inspecting-source", false.into())?;
+        text(window, "retouch-status", "Opening Retouch…")?;
         self.request(window, Work::Start(stack, recipe, area))
     }
 
@@ -880,6 +958,26 @@ impl Jobs {
         Ok(())
     }
 
+    /// Dispatch a verified picker selection to the editor that opened it.
+    /// # Errors
+    /// Returns a missing editor or failed worker dispatch.
+    pub(super) fn relink_all(
+        &self,
+        window: &ComponentInstance,
+        document: Option<usize>,
+        paths: Vec<PathBuf>,
+    ) -> UiResult {
+        let document = document.ok_or("Open a Retouch project first.")?;
+        self.send.send(Request {
+            document,
+            viewport: viewport(window)?,
+            detail: view::detail(window)?,
+            work: Work::RelinkAll(paths),
+        })?;
+        window.set_property("retouch-busy", true.into())?;
+        text(window, "retouch-status", "Checking selected originals…")
+    }
+
     /// Send a fixed document's delivery request to its editor worker.
     /// # Errors
     /// Returns invalid viewport state or a closed worker channel.
@@ -907,11 +1005,6 @@ impl Jobs {
     /// Read the identity tied to a worker-confirmed committed revision.
     pub(super) fn revision(&self, document: usize) -> Option<&Revision> {
         self.revisions.get(&document)
-    }
-
-    /// Latest availability reported by the editor that owns the mask.
-    pub(super) const fn has_mask(&self) -> bool {
-        self.has_mask
     }
 
     /// Sources belonging to all currently retained Retouch documents.
@@ -1050,10 +1143,13 @@ fn apply(
     request: Request,
     directory: &Path,
 ) -> Result<Patch, String> {
-    let compare = matches!(
-        &request.work,
-        Work::Start(..) | Work::File(Operation::Open, _) | Work::Recover | Work::View
-    );
+    let mut compare = match &request.work {
+        Work::Start(..) | Work::File(Operation::Open, _) | Work::Recover => {
+            ComparisonUpdate::Source
+        }
+        Work::View => ComparisonUpdate::Viewport,
+        _ => ComparisonUpdate::Keep,
+    };
     let mut render = true;
     let mut recovery_error = None;
     let mut publication = None;
@@ -1107,7 +1203,11 @@ fn apply(
                 .get_mut(&request.document)
                 .ok_or("Open a retouch project first.")?;
             let before = project.editor.document().save_point();
+            let previous_source = project.editor.comparison_state();
             render = project.command(command)?;
+            if project.editor.comparison_state() != previous_source {
+                compare = ComparisonUpdate::Source;
+            }
             let after = project.editor.document().save_point();
             if after != before && after != project.saved {
                 recovery_error = journal(project, directory).err();
@@ -1131,7 +1231,6 @@ fn apply(
             index: document.revision(),
             size: [crop.width(), crop.height()],
         },
-        has_mask: project.editor.has_export_mask(),
         original_paths: Arc::clone(&project.original_paths),
         saved: project.saved,
         recovery_error,
@@ -1152,14 +1251,25 @@ fn render_display(
     editor: &Editor,
     viewport: [u32; 2],
     detail: Option<[usize; 4]>,
-    compare: bool,
+    compare: ComparisonUpdate,
 ) -> Result<Display, String> {
     let detail = detail.and_then(|[x, y, w, h]| Bounds::new(x, y, w, h).ok());
     let (bounds, raster) = editor.preview(viewport, detail)?;
-    let comparison = compare
-        .then(|| editor.comparison_preview(viewport, detail))
-        .transpose()?
-        .map(|(_, original)| original);
+    let comparison = if matches!(compare, ComparisonUpdate::Keep) {
+        None
+    } else {
+        let (_, raster) = editor.comparison_preview(viewport, detail)?;
+        let overview = if detail.is_some() && matches!(compare, ComparisonUpdate::Source) {
+            Some(editor.comparison_preview(viewport, None)?.1)
+        } else {
+            None
+        };
+        Some(Comparison {
+            label: editor.comparison_label(),
+            raster,
+            overview,
+        })
+    };
     Ok(Display {
         raster,
         comparison,
@@ -1224,12 +1334,13 @@ pub(super) fn receive(session: &mut Session, window: &ComponentInstance, _: &[Va
                 }
                 if opening {
                     session.retouch.active = Some(key);
+                    window.set_property("retouch-standalone", true.into())?;
                     window.set_property("retouch-detail", slint::Image::default().into())?;
                     window.set_property("retouch-ready", false.into())?;
                     window.set_property("retouch-active", true.into())?;
                 }
                 if session.retouch.active == Some(key) {
-                    session.retouch.has_mask = patch.has_mask;
+                    window.set_property("retouch-dirty", session.retouch.needs_save(key).into())?;
                     window.set_property("retouch-busy", false.into())?;
                     view::state(window, &patch.state)?;
                     if let Some(publication) = patch.publication {
@@ -1246,9 +1357,18 @@ pub(super) fn receive(session: &mut Session, window: &ComponentInstance, _: &[Va
                         use super::super::preview::effect_image;
                         let image = effect_image(display.raster.size, &display.raster.pixels)?;
                         view::picture(window, image, display.bounds, display.detail)?;
-                        if let Some(original) = display.comparison {
-                            let image = effect_image(original.size, &original.pixels)?;
-                            view::comparison(window, image, display.detail)?;
+                        if let Some(Comparison {
+                            label,
+                            raster,
+                            overview,
+                        }) = display.comparison
+                        {
+                            if let Some(overview) = overview {
+                                let image = effect_image(overview.size, &overview.pixels)?;
+                                view::comparison(window, image, false, &label)?;
+                            }
+                            let image = effect_image(raster.size, &raster.pixels)?;
+                            view::comparison(window, image, display.detail, &label)?;
                         }
                     }
                 }
@@ -1289,13 +1409,7 @@ pub(super) fn toggle(session: &mut Session, window: &ComponentInstance, _: &[Val
             .retouch
             .start(window, result.editor, result.stack.load()?, recipe, None)
     } else {
-        window.set_property("retouch-active", true.into())?;
-        window.set_property("retouch-ready", false.into())?;
-        text(
-            window,
-            "retouch-status",
-            "Finish a stack or open a project.",
-        )
+        Ok(())
     }
 }
 
@@ -1400,7 +1514,7 @@ pub(super) fn input(session: &mut Session, window: &ComponentInstance, args: &[V
             } else {
                 usize::try_from(value::<i32>(window, "retouch-capture-count")?)?
             };
-            let frames = parse_frames(&input.text, total)?;
+            let frames = pancake::retouch::repair_frame_range(&input.text, total)?;
             let mut settings =
                 current.map_or_else(JobSettings::default, |result| *result.stack.settings());
             settings.method = if input.numbers[0] < 0.0 {
@@ -1471,8 +1585,12 @@ pub(super) fn file(session: &mut Session, window: &ComponentInstance, args: &[Va
             let index = usize::try_from(value::<i32>(window, "retouch-capture")?)?;
             (Operation::Relink(index), Picker::Files)
         }
+        "relink-all" => (Operation::RelinkAll, Picker::Files),
         "import-mask" => (Operation::MaskIn, Picker::Files),
-        "export-mask" => return delivery::open_retouch(session, window, &[6_i32.into()]),
+        "export-mask" | "export-selection-mask" => {
+            return delivery::open_retouch(session, window, &[6_i32.into()]);
+        }
+        "export-layer-mask" => return delivery::open_retouch(session, window, &[9_i32.into()]),
         "bundle" => return delivery::open_retouch(session, window, &[5_i32.into()]),
         "layered" => return delivery::open_retouch(session, window, &[4_i32.into()]),
         _ => return Err("Unsupported retouch file action.".into()),
@@ -1503,40 +1621,6 @@ fn bounded_read(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
         return Err("Retouch input exceeds the encoded size budget.".into());
     }
     Ok(bytes)
-}
-
-/// Decode explicit capture-order ranges while rejecting omissions and overflow.
-///
-/// # Errors
-/// Returns an invalid range or capture ordinal.
-fn parse_frames(query: &str, total: usize) -> Result<Vec<usize>, String> {
-    if total == 0 {
-        return Err("Relink the original frames to rebuild this area.".into());
-    }
-    if query.is_empty() {
-        return Ok((0..total).collect());
-    }
-    let mut frames = BTreeSet::new();
-    let number = |value: &str| {
-        let value = value
-            .trim()
-            .parse::<usize>()
-            .map_err(|_| "Enter frame numbers like 1-3,5.")?;
-        if value == 0 || value > total {
-            return Err("A requested frame is outside the stack.");
-        }
-        Ok(value.saturating_sub(1))
-    };
-    for piece in query.split(',') {
-        let (start, end) = piece.split_once('-').unwrap_or((piece, piece));
-        let start = number(start)?;
-        let end = number(end)?;
-        if start > end {
-            return Err("Use increasing frame ranges.".into());
-        }
-        frames.extend(start..=end);
-    }
-    Ok(frames.into_iter().collect())
 }
 
 /// Resolve a numerical selection against the existing workspace method catalog.

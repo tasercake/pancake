@@ -68,7 +68,10 @@ struct Render {
     /// Optional deliveries that retain more than the merged raster.
     #[command(flatten)]
     diagnostics: DiagnosticPaths,
-    /// Permit replacing existing layered TIFF, patch bundle, or project copy files.
+    /// Stable layer ID from retouch inspect, in the selected revision.
+    #[arg(long, requires = "layer_mask")]
+    layer_mask_id: Option<u32>,
+    /// Permit replacing existing specialist deliveries or project copy files.
     #[arg(long, requires = "retouch_diagnostics")]
     replace_diagnostics: bool,
 }
@@ -86,6 +89,13 @@ struct DiagnosticPaths {
     /// Save an editable Pancake project copy with its named versions.
     #[arg(long = "project-output", value_name = "PATH")]
     project_copy: Option<PathBuf>,
+    /// Save one repair's 16-bit grayscale PNG mask with its canvas placement.
+    #[arg(
+        long = "layer-mask-output",
+        value_name = "PATH",
+        requires = "layer_mask_id"
+    )]
+    layer_mask: Option<PathBuf>,
 }
 
 /// Parse and execute headless Retouch using the usual output streams.
@@ -230,6 +240,27 @@ impl Render {
         receipts: &mut Vec<Value>,
     ) -> Result<Value, String> {
         let sources = std::slice::from_ref(&self.project);
+        let editor = Editor::new(revision(
+            open_project(&self.project)?,
+            self.revision.as_deref(),
+        )?);
+        let layer_mask = self
+            .diagnostics
+            .layer_mask
+            .map(|path| {
+                let id = self
+                    .layer_mask_id
+                    .ok_or("Choose a layer with --layer-mask-id.")?;
+                let index = editor
+                    .document()
+                    .layers()
+                    .iter()
+                    .position(|layer| layer.id() == id)
+                    .and_then(|index| u16::try_from(index).ok())
+                    .ok_or("This revision has no matching layer ID.")?;
+                Ok::<_, String>((Some(path), Artifact::LayerMask { index }))
+            })
+            .transpose()?;
         let image = self
             .output
             .map(|path| {
@@ -252,7 +283,7 @@ impl Render {
         let files = delivery::preflight(
             None,
             sources,
-            image.into_iter().chain([
+            image.into_iter().chain(layer_mask).chain([
                 (self.diagnostics.layered_tiff, Artifact::LayeredTiff),
                 (self.diagnostics.patch_bundle, Artifact::PatchBundle),
                 (
@@ -266,10 +297,6 @@ impl Render {
             },
             Artifact::validate_path,
         )?;
-        let editor = Editor::new(revision(
-            open_project(&self.project)?,
-            self.revision.as_deref(),
-        )?);
         let first = receipts.len();
         receipts.extend(
             files
@@ -300,6 +327,7 @@ fn retouch_receipt(artifact: Artifact, path: &Path) -> Value {
         Artifact::PatchBundle => ("patch_bundle", None),
         Artifact::Project { .. } => ("project", None),
         Artifact::SelectionMask => ("selection_mask", Some(16)),
+        Artifact::LayerMask { .. } => ("layer_mask", Some(16)),
         Artifact::Image { format, depth, .. } => {
             ("image", Some(reporting::precision(format, depth)))
         }

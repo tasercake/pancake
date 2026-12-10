@@ -343,3 +343,37 @@ fn write_project(project: &Path) -> Result<(), Box<dyn std::error::Error>> {
     edit.save_file(project)?;
     Ok(())
 }
+
+/// Render the exact named layer's grayscale coverage from a saved revision.
+/// # Errors
+/// Returns a fixture, encoder, or wrong mask error.
+#[test]
+fn retouch_cli_exports_the_named_layer_mask() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    write_project(&root.path().join("retouch.pancake"))?;
+    let outcome = render_in(
+        root.path(),
+        &[
+            "--revision",
+            "first repair",
+            "--layer-mask-id",
+            "1",
+            "--layer-mask-output",
+            "repair.png",
+        ],
+    )?;
+    if !outcome.status.success() {
+        return Err(String::from_utf8(outcome.stderr)?.into());
+    }
+    let bytes = std::fs::read(root.path().join("repair.png"))?;
+    if bytes.get(24..26) != Some(&[16, 0]) {
+        return Err("The repair mask must be a 16-bit grayscale PNG.".into());
+    }
+    let document =
+        Document::read_project(std::fs::File::open(root.path().join("retouch.pancake"))?)?;
+    let mask = pancake::retouch::Mask::read_png(&bytes, document.crop())?;
+    if mask.at(0, 0) != 0 || mask.at(1, 1) != u16::MAX {
+        return Err("The repair mask did not preserve painted and unpainted values.".into());
+    }
+    Ok(())
+}

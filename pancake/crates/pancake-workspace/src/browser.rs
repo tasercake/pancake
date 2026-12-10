@@ -152,6 +152,9 @@ impl BrowserView {
         let key = match key {
             "Escape" => Key::Escape,
             "Enter" => Key::Return,
+            " " => Key::Space,
+            "Home" => Key::Home,
+            "End" => Key::End,
             "ArrowLeft" => Key::LeftArrow,
             "ArrowRight" => Key::RightArrow,
             "ArrowUp" => Key::UpArrow,

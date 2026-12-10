@@ -18,6 +18,8 @@ pub(super) struct Draft {
     revision: usize,
     /// Continue an original leave request after the project actually saves.
     pub(super) continue_transition: bool,
+    /// Whether to deliver the original fused results after saving editable work.
+    export_stacks: bool,
 }
 
 /// Open one of the explicit Retouch export or project save entry points.
@@ -32,7 +34,7 @@ pub(in crate::session) fn open(
         return Ok(());
     }
     let kind = i32::try_from(ordinal(args.first())?)?;
-    if !matches!(kind, 0_i32 | 4_i32..=8_i32) {
+    if !matches!(kind, 0_i32 | 4_i32..=9_i32) {
         return Err("Choose an available Retouch output.".into());
     }
     let document = session
@@ -42,7 +44,7 @@ pub(in crate::session) fn open(
     if !value::<bool>(window, "retouch-ready")? {
         return Err("Wait for the Retouch document to finish opening.".into());
     }
-    begin(session, window, document, kind, false)
+    begin(session, window, document, kind, None)
 }
 
 /// Keep the leave request while opening an editable project destination.
@@ -51,10 +53,11 @@ pub(in crate::session) fn open(
 pub(in crate::session) fn before_leave(
     session: &mut Session,
     window: &ComponentInstance,
+    export_stacks: bool,
 ) -> UiResult {
     let document = super::super::retouch::focus_unsaved(session, window)?;
     super::set_prompt(window, "")?;
-    begin(session, window, document, 7_i32, true)
+    begin(session, window, document, 7_i32, Some(export_stacks))
 }
 
 /// Populate the same delivery sheet from a frozen editor identity.
@@ -65,7 +68,7 @@ fn begin(
     window: &ComponentInstance,
     document: usize,
     kind: i32,
-    continue_transition: bool,
+    leave: Option<bool>,
 ) -> UiResult {
     let revision = session
         .retouch
@@ -74,10 +77,15 @@ fn begin(
     let draft = Draft {
         document,
         revision: revision.index,
-        continue_transition,
+        continue_transition: leave.is_some(),
+        export_stacks: leave.unwrap_or_default(),
     };
-    let result = session.results.get(document);
-    let (label, stem, source_folder) = if let Some(result) = result {
+    let result = session
+        .results
+        .iter()
+        .enumerate()
+        .find(|(_, result)| result.editor == document);
+    let (label, stem, source_folder) = if let Some((index, result)) = result {
         let method = &contract::load()?
             .method(result.stack.settings().method)?
             .label;
@@ -87,10 +95,10 @@ fn begin(
             .first()
             .ok_or("The result has no original sources.")?;
         (
-            delivery::result_label(method, document),
+            delivery::result_label(method, index),
             format!(
                 "{}-retouched",
-                delivery::suggest_stem(source, method, document)
+                delivery::suggest_stem(source, method, index)
             ),
             source.parent(),
         )
@@ -124,7 +132,11 @@ fn begin(
     text(
         window,
         "delivery-scope",
-        if kind >= 7_i32 { "project" } else { "retouch" },
+        if matches!(kind, 7_i32 | 8_i32) {
+            "project"
+        } else {
+            "retouch"
+        },
     )?;
     text(window, "delivery-title", &title)?;
     text(window, "delivery-summary", &summary)?;
@@ -134,11 +146,18 @@ fn begin(
     window.set_property("delivery-conflict", false.into())?;
     window.set_property("delivery-has-depth", false.into())?;
     window.set_property("delivery-has-attribution", false.into())?;
-    window.set_property("delivery-has-selection", session.retouch.has_mask().into())?;
+    window.set_property(
+        "delivery-has-selection",
+        window.get_property("retouch-selection")?,
+    )?;
+    window.set_property(
+        "delivery-layer-index",
+        window.get_property("retouch-layer")?,
+    )?;
     window.set_property(
         "delivery-has-profile",
         result
-            .is_some_and(|result| result.stack.has_profile())
+            .is_some_and(|(_, result)| result.stack.has_profile())
             .into(),
     )?;
     window.set_property("delivery-revealable", false.into())?;
@@ -205,7 +224,13 @@ pub(super) fn complete(
     window.set_property("delivery-revealable", true.into())?;
     if draft.continue_transition {
         close_sheet(session, window)?;
-        super::super::export_before_transition(session, window, &[])?;
+        if draft.export_stacks {
+            super::super::export_before_transition(session, window, &[])?;
+        } else if session.retouch.dirty() {
+            before_leave(session, window, false)?;
+        } else {
+            super::super::confirm_transition(session, window, &[])?;
+        }
     }
     Ok(())
 }

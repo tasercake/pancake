@@ -55,8 +55,13 @@ enum ExportRequest {
     LayeredTiff,
     /// Tar archive containing repaired image areas and masks.
     PatchBundle,
-    /// Current temporary selection or layer mask as PNG.
+    /// Current temporary selection as PNG.
     SelectionMask,
+    /// A repair layer's mask as PNG.
+    LayerMask {
+        /// Ordinal captured when the sheet opened.
+        index: u16,
+    },
     /// Editable workfile with optional embedded captures.
     Project {
         /// Whether all original captures must be embedded.
@@ -82,6 +87,7 @@ impl ExportRequest {
             Self::LayeredTiff => Artifact::LayeredTiff,
             Self::PatchBundle => Artifact::PatchBundle,
             Self::SelectionMask => Artifact::SelectionMask,
+            Self::LayerMask { index } => Artifact::LayerMask { index },
             Self::Project { portable } => Artifact::Project { portable },
         })
     }
@@ -130,6 +136,30 @@ impl BrowserRetouch {
     /// Returns an unavailable donor.
     pub fn pin(&mut self, donor: usize) -> Result<(), JsValue> {
         self.editor.pin(donor).map_err(js_error)
+    }
+
+    /// Keep an original selected for sequential frame browsing.
+    /// # Errors
+    /// Rejects an unavailable donor.
+    pub fn pin_original(&mut self, donor: usize, index: usize) -> Result<(), JsValue> {
+        self.editor.pin_original(donor, index).map_err(js_error)
+    }
+
+    /// Whether the photographer chose an explicit source for background repair.
+    #[must_use]
+    #[expect(
+        clippy::missing_const_for_fn,
+        reason = "wasm_bindgen can only export non-const methods"
+    )]
+    pub fn has_pinned_source(&self) -> bool {
+        self.editor.pinned_source().is_some()
+    }
+
+    /// Resolve frame numbers using the shared desktop and browser grammar.
+    /// # Errors
+    /// Returns an out-of-range capture or malformed list.
+    pub fn repair_frames(text: &str, count: usize) -> Result<Vec<usize>, JsValue> {
+        pancake::retouch::repair_frame_range(text, count).map_err(js_error)
     }
 
     /// Use a second result after the owner verifies the same file identities.
@@ -232,10 +262,11 @@ impl BrowserRetouch {
         self.editor.state()
     }
 
-    /// Whether the current edit has a selection or a layer mask to export.
+    /// Serialized signature for the source and registration shown in comparison.
     #[must_use]
-    pub fn has_export_mask(&self) -> bool {
-        self.editor.has_export_mask()
+    pub fn comparison_state(&self) -> String {
+        let (donor, pinned, [x, y], gain) = self.editor.comparison_state();
+        format!("{donor:?}:{pinned}:{x}:{y}:{gain}")
     }
 
     /// Bounds of the editing surface in first-frame coordinates.
@@ -378,6 +409,9 @@ impl BrowserRetouch {
     /// # Errors
     /// Returns an unavailable original or an unsuitable selection.
     pub fn preview_background(&mut self, frame: usize) -> Result<(), JsValue> {
+        if let Some(source) = self.editor.pinned_source() {
+            return self.editor.preview_background(source).map_err(js_error);
+        }
         let source = self
             .frames
             .get(&frame)
@@ -479,14 +513,78 @@ impl BrowserRetouch {
         file: File,
         storage: Option<Function>,
     ) -> Result<(), JsValue> {
+        let bytes =
+            file_bytes(&file, usize::try_from(MAX_ENCODED_BYTES).map_err(js_error)?).await?;
+        self.relink_bytes(runtime, index, bytes, storage).await
+    }
+
+    /// Match a file selected alongside a batch of other originals.
+    /// # Errors
+    /// Returns unavailable data or a verified match that fails to decode.
+    #[expect(
+        clippy::future_not_send,
+        reason = "The original and backing stay in the browser worker"
+    )]
+    pub async fn relink_matching(
+        &mut self,
+        runtime: &BrowserStacker,
+        file: File,
+        storage: Option<Function>,
+    ) -> Result<bool, JsValue> {
+        let bytes =
+            file_bytes(&file, usize::try_from(MAX_ENCODED_BYTES).map_err(js_error)?).await?;
+        let catalog = self
+            .editor
+            .document()
+            .capture_catalog()
+            .ok_or_else(|| js_error("Open a project that records originals."))?;
+        let Some(index) = catalog.missing_original(&file.name(), fingerprint(&bytes)) else {
+            return Ok(false);
+        };
+        self.relink_bytes(runtime, index, bytes, storage).await?;
+        Ok(true)
+    }
+
+    /// Publish a batch relink summary from the current capture catalog.
+    /// # Errors
+    /// Returns a message when the selected files linked none of the missing originals.
+    pub fn report_relinked(&mut self, linked: usize) -> Result<(), JsValue> {
+        let missing = self
+            .editor
+            .document()
+            .capture_catalog()
+            .map_or(0, |catalog| {
+                catalog
+                    .originals
+                    .iter()
+                    .filter(|capture| capture.embedded.is_none())
+                    .count()
+            });
+        self.editor
+            .report_relinked(linked, missing)
+            .map_err(js_error)
+    }
+
+    /// Decode one verified capture using the original registration and color metadata.
+    /// # Errors
+    /// Returns a missing original, changed content, or decoding or storage failure.
+    #[expect(
+        clippy::future_not_send,
+        reason = "The scratch backing and renderer stay in the browser worker"
+    )]
+    async fn relink_bytes(
+        &mut self,
+        runtime: &BrowserStacker,
+        index: usize,
+        bytes: Vec<u8>,
+        storage: Option<Function>,
+    ) -> Result<(), JsValue> {
         let mut catalog = self
             .editor
             .document()
             .capture_catalog()
             .cloned()
             .ok_or_else(|| js_error("Save the project before relinking its originals."))?;
-        let bytes =
-            file_bytes(&file, usize::try_from(MAX_ENCODED_BYTES).map_err(js_error)?).await?;
         let capture = catalog.match_original(index, &bytes).map_err(js_error)?;
         if capture.embedded.is_some() {
             return Ok(());

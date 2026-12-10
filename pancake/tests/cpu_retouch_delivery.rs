@@ -37,6 +37,12 @@ fn validates_exact_retouch_file_contract() -> TestResult {
         ),
         (Artifact::SelectionMask, "Mask.PNG", &["png"], "image/png"),
         (
+            Artifact::LayerMask { index: 0 },
+            "Layer.PNG",
+            &["png"],
+            "image/png",
+        ),
+        (
             Artifact::Project { portable: false },
             "Revision.PANCAKE",
             &["pancake"],
@@ -101,10 +107,14 @@ fn encodes_the_retouched_revision_and_current_mask() -> TestResult {
         zoom: None,
     })?;
     let crop = editor.document().crop();
-    let mask = encode(&editor, Artifact::SelectionMask, |_, _| true)?;
+    let mask = encode(&editor, Artifact::LayerMask { index: 0 }, |_, _| true)?;
     require(
         editor.has_export_mask() && Mask::read_png(&mask, crop)?.at(8, 4) == u16::MAX,
         "A selected repair supplies its exact editable mask.",
+    )?;
+    require(
+        encode(&editor, Artifact::SelectionMask, |_, _| true).is_err(),
+        "Selection export must never substitute layer coverage.",
     )?;
     let mut selection = Mask::empty(crop);
     selection.set(9, 4, 10_000)?;
@@ -115,7 +125,13 @@ fn encodes_the_retouched_revision_and_current_mask() -> TestResult {
     let mask = Mask::read_png(&encoded, crop)?;
     require(
         mask.at(8, 4) == 0 && mask.at(9, 4) == 10_000,
-        "A temporary selection takes precedence and preserves its 16-bit coverage.",
+        "Selection export preserves the temporary selection's 16-bit coverage.",
+    )?;
+    let layer = encode(&editor, Artifact::LayerMask { index: 0 }, |_, _| true)?;
+    let layer = Mask::read_png(&layer, crop)?;
+    require(
+        layer.at(8, 4) == u16::MAX && layer.at(9, 4) == 0,
+        "Layer mask export ignores the current area selection.",
     )?;
 
     let photo = encode(&editor, photo(), |_, _| true)?;

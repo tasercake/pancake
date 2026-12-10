@@ -816,3 +816,183 @@ fn background_preview_requires_confirmation() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Make distinguishable originals and a neutral render for workspace gesture contracts.
+/// # Errors
+/// Returns invalid fixture geometry or source pixels.
+fn workspace_edit() -> Result<pancake::retouch::Editor, String> {
+    let bounds = Bounds::new(0, 0, 24, 16)?;
+    let base = Arc::new(RgbImage::new(24, 16, vec![0.125; 24 * 16 * 3])?);
+    let mut document = Document::with_encoding(base, bounds, Encoding::Linear)?;
+    let _donor = document.add_donor(
+        "Far capture",
+        Arc::new(RgbImage::new(24, 16, vec![0.75; 24 * 16 * 3])?),
+        Affine::IDENTITY,
+    )?;
+    Ok(pancake::retouch::Editor::new(document))
+}
+
+/// Send the exact command shape used by both Retouch hosts.
+/// # Errors
+/// Returns an editor validation or rendering error.
+fn edit_command(
+    editor: &mut pancake::retouch::Editor,
+    action: &str,
+    text: &str,
+    numbers: [f32; 3],
+) -> Result<(), String> {
+    let _update = editor.input(&pancake::retouch::Input {
+        action: action.into(),
+        text: text.into(),
+        numbers,
+        zoom: None,
+    })?;
+    Ok(())
+}
+
+/// A stroke that crosses the selection only modifies covered pixels.
+/// # Errors
+/// Returns a gesture error or paint or erasure outside the selection.
+#[test]
+fn retouch_selection_clips_paint_and_eraser() -> Result<(), String> {
+    let mut editor = workspace_edit()?;
+    edit_command(&mut editor, "pin-donor", "", [1.0, 0.0, 0.0])?;
+    edit_command(&mut editor, "brush", "size", [3.0, 0.0, 0.0])?;
+    editor.select_rectangle(Bounds::new(8, 4, 6, 8)?)?;
+    edit_command(&mut editor, "coordinate-stroke", "5 8, 17 8", [0.0; 3])?;
+    let layer = editor
+        .document()
+        .layers()
+        .first()
+        .ok_or("No brush layer.")?;
+    if layer.mask.at(5, 8) != 0 || layer.mask.at(11, 8) == 0 || layer.mask.at(17, 8) != 0 {
+        return Err("The brush crossed the selection boundary.".into());
+    }
+    editor.select_rectangle(Bounds::new(8, 4, 3, 8)?)?;
+    edit_command(&mut editor, "workspace-tool", "erase", [0.0; 3])?;
+    edit_command(&mut editor, "coordinate-stroke", "9 8, 15 8", [0.0; 3])?;
+    let layer = editor
+        .document()
+        .layers()
+        .first()
+        .ok_or("The painted layer was lost.")?;
+    if layer.mask.at(9, 8) != 0 || layer.mask.at(12, 8) == 0 {
+        return Err("The eraser crossed the selection boundary.".into());
+    }
+    Ok(())
+}
+
+/// An excluded stroke leaves the revision and undo state intact.
+/// # Errors
+/// Returns a gesture error or a spurious history revision.
+#[test]
+fn retouch_selection_excludes_an_entire_stroke() -> Result<(), String> {
+    let mut editor = workspace_edit()?;
+    edit_command(&mut editor, "pin-donor", "", [1.0, 0.0, 0.0])?;
+    edit_command(&mut editor, "brush", "size", [1.0, 0.0, 0.0])?;
+    editor.select_rectangle(Bounds::new(18, 8, 4, 4)?)?;
+    edit_command(&mut editor, "coordinate-stroke", "2 2, 5 2", [0.0; 3])?;
+    if editor.document().can_undo() || !editor.document().layers().is_empty() {
+        return Err("An excluded stroke created an edit.".into());
+    }
+    Ok(())
+}
+
+/// Switching to selection and back preserves a chosen Stack Brush effect.
+/// # Errors
+/// Returns a command error or a reset effect.
+#[test]
+fn retouch_stack_brush_keeps_its_effect_after_tool_changes() -> Result<(), String> {
+    let mut editor = workspace_edit()?;
+    edit_command(&mut editor, "mode", "detail", [0.0; 3])?;
+    edit_command(&mut editor, "workspace-tool", "rectangle", [0.0; 3])?;
+    edit_command(&mut editor, "workspace-tool", "brush", [0.0; 3])?;
+    let state: serde_json::Value =
+        serde_json::from_str(&editor.state()).map_err(|error| error.to_string())?;
+    if state.get("mode").and_then(serde_json::Value::as_str) != Some("detail") {
+        return Err("Returning to the Stack Brush reset its effect.".into());
+    }
+    Ok(())
+}
+
+/// Aligned cloning continues across separate strokes until a new sample is explicitly set.
+/// # Errors
+/// Returns a command error or inconsistent offsets in consecutive layers.
+#[test]
+fn retouch_clone_keeps_its_alignment_between_strokes() -> Result<(), String> {
+    let mut editor = workspace_edit()?;
+    edit_command(&mut editor, "workspace-tool", "clone", [0.0; 3])?;
+    edit_command(&mut editor, "brush", "size", [1.0, 0.0, 0.0])?;
+    edit_command(&mut editor, "coordinate-stroke", "3 4", [0.0; 3])?;
+    edit_command(&mut editor, "coordinate-stroke", "8 8", [0.0; 3])?;
+    edit_command(&mut editor, "coordinate-stroke", "9 9", [0.0; 3])?;
+    let [first, second] = editor.document().layers() else {
+        return Err("Expected two separate clone strokes.".into());
+    };
+    if first.settings.offset != second.settings.offset {
+        return Err("The second stroke jumped back to the initial sample.".into());
+    }
+    Ok(())
+}
+
+/// Changing exposure previews the adjustment without creating a revision.
+/// # Errors
+/// Returns a render error, missing preview, or duplicate tone commit.
+#[test]
+fn retouch_tone_previews_before_a_single_commit() -> Result<(), String> {
+    let mut editor = workspace_edit()?;
+    let before = editor.preview([24, 16], None)?.1.pixels;
+    edit_command(&mut editor, "workspace-tool", "tone", [0.0; 3])?;
+    edit_command(&mut editor, "tone", "exposure", [100.0, 0.0, 0.0])?;
+    let preview = editor.preview([24, 16], None)?.1.pixels;
+    if before == preview || editor.document().can_undo() {
+        return Err("The exposure preview must change pixels without committing.".into());
+    }
+    edit_command(&mut editor, "mask", "tone", [0.0; 3])?;
+    edit_command(&mut editor, "mask", "tone", [0.0; 3])?;
+    if editor.document().layers().len() != 1 || editor.preview([24, 16], None)?.1.pixels != preview
+    {
+        return Err("Apply should commit the preview exactly once.".into());
+    }
+    Ok(())
+}
+
+/// Undoing a layer adjustment preserves the selected surviving layer.
+/// # Errors
+/// Returns an editor failure or a lost layer selection.
+#[test]
+fn retouch_undo_keeps_the_layer_selected() -> Result<(), String> {
+    let mut editor = workspace_edit()?;
+    edit_command(&mut editor, "pin-donor", "", [1.0, 0.0, 0.0])?;
+    edit_command(&mut editor, "coordinate-stroke", "8 8", [0.0; 3])?;
+    edit_command(&mut editor, "layer", "opacity", [65.0, 0.0, 0.0])?;
+    edit_command(&mut editor, "history", "undo", [0.0; 3])?;
+    let state: serde_json::Value =
+        serde_json::from_str(&editor.state()).map_err(|error| error.to_string())?;
+    if state.get("layer").and_then(serde_json::Value::as_i64) != Some(0_i64) {
+        return Err("Undo lost the selected layer even though it still exists.".into());
+    }
+    Ok(())
+}
+
+/// An automatic repair reports its actual source and compares that source.
+/// # Errors
+/// Returns an editor failure or an unnamed or stale comparison.
+#[test]
+fn retouch_automatic_source_is_visible_for_the_stroke() -> Result<(), String> {
+    let mut editor = workspace_edit()?;
+    let before = editor.comparison_preview([24, 16], None)?.1.pixels;
+    editor.prepare_stack_brush([8.0, 8.0], &[1], false)?;
+    edit_command(&mut editor, "coordinate-stroke", "8 8", [0.0; 3])?;
+    let state: serde_json::Value =
+        serde_json::from_str(&editor.state()).map_err(|error| error.to_string())?;
+    if !state
+        .get("status")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|status| status.contains("Far capture"))
+        || before == editor.comparison_preview([24, 16], None)?.1.pixels
+    {
+        return Err("An automatic stroke needs to credit and show its donor.".into());
+    }
+    Ok(())
+}

@@ -753,6 +753,10 @@ impl Session {
                 ..
             } => projects::open_file(self, window, first),
             FileRequest::Retouch {
+                operation: retouch::Operation::RelinkAll,
+                document,
+            } => self.retouch.relink_all(window, document, paths),
+            FileRequest::Retouch {
                 operation,
                 document,
             } => self.retouch.file(window, operation, document, first),
@@ -934,6 +938,7 @@ fn register_workspace_actions(
         ("cancel-transition", cancel_transition),
         ("confirm-transition", confirm_transition),
         ("export-before-transition", export_before_transition),
+        ("save-edits-before-transition", save_edits_before_transition),
         ("open-recent", open_recent),
         ("clear-recent", clear_recent),
         ("source-menu", source_menu),
@@ -1765,7 +1770,7 @@ fn export_before_transition(
         return Ok(());
     }
     if session.retouch.dirty() {
-        return delivery::before_leave_retouch(session, window);
+        return delivery::before_leave_retouch(session, window, true);
     }
     let indices = session.unsaved_indices();
     if indices.is_empty() {
@@ -1773,6 +1778,20 @@ fn export_before_transition(
     }
     delivery::begin(session, window, indices, true)?;
     set_prompt(window, "")
+}
+
+/// Continue after saving editable work without separately delivering the automatic stacks.
+/// # Errors
+/// Returns a workspace binding or missing editor error.
+fn save_edits_before_transition(
+    session: &mut Session,
+    window: &ComponentInstance,
+    _: &[Value],
+) -> UiResult {
+    if session.generation.is_none() && session.pending.is_some() && session.retouch.dirty() {
+        delivery::before_leave_retouch(session, window, false)?;
+    }
+    Ok(())
 }
 
 /// Commit a transition explicitly acknowledged by the user.

@@ -153,6 +153,8 @@ export function mountAccessibility(root, perform, key) {
             }
         } else if ((event.key === "Escape" && !event.repeat)
             || (popup && (event.key === "PageUp" || event.key === "PageDown"))
+            || (popup && event.target.getAttribute("role") === "radio" &&
+                ["Home", "End", "Enter", " "].includes(event.key))
             || (event.key.startsWith("Arrow") && event.target.getAttribute("role") === "radio")) {
             actionFocus = event.target;
             if (key(event.key)) event.preventDefault();

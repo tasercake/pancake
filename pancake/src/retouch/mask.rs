@@ -469,6 +469,33 @@ impl Mask {
         Ok(())
     }
 
+    /// Intersect a sparse brush mask with a selection without scanning the canvas.
+    /// # Errors
+    /// Rejects incompatible bounds or a non-sparse brush mask.
+    pub(super) fn clip_brush(&mut self, selection: &Self) -> Result<(), String> {
+        if self.bounds != selection.bounds || self.fill != 0 {
+            return Err("The brush and selection use incompatible masks.".into());
+        }
+        self.tiles.retain(|&key, tile| {
+            let [left, top] = origin(key);
+            let mut visible = false;
+            for (index, value) in tile
+                .iter_mut()
+                .enumerate()
+                .filter(|(_, value)| **value != 0)
+            {
+                let selected = selection.at(
+                    left.saturating_add(index % TILE),
+                    top.saturating_add(index / TILE),
+                );
+                *value = coverage(alpha(*value) * alpha(selected));
+                visible |= *value != 0;
+            }
+            visible
+        });
+        Ok(())
+    }
+
     /// Feather, grow, or contract a mask with a separable square neighborhood.
     ///
     /// # Errors

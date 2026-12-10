@@ -494,6 +494,7 @@ fn activate(
     clear_image(window)?;
     view::text(window, "stack-status", "")?;
     window.set_property("retouch-active", session.retouch.is_active().into())?;
+    window.set_property("retouch-standalone", session.retouch.has_workfile().into())?;
     window.set_property("retouch-ready", false.into())?;
     set_controls(window, tab.document.recipe.settings)?;
     session.refresh_lists(window)?;

@@ -31,6 +31,8 @@ enum Scope {
     Workspace,
     /// Undo a confirmed recipe restore in the active Stack tab.
     StackHistory,
+    /// Save or navigate history in the active Retouch document.
+    Retouch,
     /// Close the active project tab, including when a workspace field has focus.
     CloseProject,
     /// Request closure of the desktop window through its unsaved-work checks.
@@ -192,10 +194,24 @@ const SHORTCUTS: &[Shortcut] = {
         ),
         Shortcut::new(
             "undo-stack-settings",
-            "Undo restoring stack settings",
+            "Undo a Retouch edit or restored stack settings",
             StackHistory,
             Primary,
             &[Character('z')],
+        ),
+        Shortcut::new(
+            "redo-retouch",
+            "Redo Retouch edit",
+            Scope::Retouch,
+            PrimaryShift,
+            &[Character('z')],
+        ),
+        Shortcut::new(
+            "save-retouch",
+            "Save Retouch edits",
+            Scope::Retouch,
+            Primary,
+            &[Character('s')],
         ),
         Shortcut::new(
             "open-export-options",
@@ -349,16 +365,23 @@ pub fn pressed(
                 Ok(Value::Bool(true))
             )
     };
+    let retouch = || {
+        workspace_active()
+            && matches!(window.get_property("retouch-active"), Ok(Value::Bool(true)))
+            && matches!(window.get_property("retouch-ready"), Ok(Value::Bool(true)))
+    };
     let available = match shortcut.scope {
         Scope::OpenPreferences => can_open_preferences,
         Scope::ShortcutHelp => can_open_preferences && !is_editing(),
         Scope::ClosePreferences => preferences_active,
         Scope::Workspace => workspace_active() && !is_editing(),
         Scope::StackHistory => {
-            workspace_active()
-                && !is_editing()
-                && matches!(window.get_property("can-undo-stack"), Ok(Value::Bool(true)))
+            (retouch() && matches!(window.get_property("retouch-undo"), Ok(Value::Bool(true))))
+                || (workspace_active()
+                    && !is_editing()
+                    && matches!(window.get_property("can-undo-stack"), Ok(Value::Bool(true))))
         }
+        Scope::Retouch => retouch(),
         Scope::CloseProject => workspace_active(),
         #[cfg(not(target_family = "wasm"))]
         Scope::CloseWindow => true,

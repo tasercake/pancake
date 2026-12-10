@@ -30,8 +30,13 @@ pub enum Artifact {
     LayeredTiff,
     /// A TAR of float TIFF patches, grayscale PNG masks, and placement metadata.
     PatchBundle,
-    /// The current selection or selected layer's 16-bit grayscale mask.
+    /// The current selection as a 16-bit grayscale mask.
     SelectionMask,
+    /// A named repair's mask from the exact revision captured by the caller.
+    LayerMask {
+        /// Ordinal of the layer within the addressed revision.
+        index: u16,
+    },
     /// The editable revision graph and the project's lossless assets.
     Project {
         /// Require all cataloged originals to have embedded donor assets.
@@ -46,7 +51,7 @@ impl Artifact {
             Self::Image { format, .. } => format.file_type(),
             Self::LayeredTiff => ExportFormat::Tiff.file_type(),
             Self::PatchBundle => ("tar", &["tar"], "application/x-tar"),
-            Self::SelectionMask => ExportFormat::Png.file_type(),
+            Self::SelectionMask | Self::LayerMask { .. } => ExportFormat::Png.file_type(),
             Self::Project { .. } => ("pancake", &["pancake"], "application/octet-stream"),
         }
     }
@@ -181,7 +186,13 @@ fn encode_into(
         }
         Artifact::LayeredTiff => document.write_layered_tiff(output)?,
         Artifact::PatchBundle => document.write_patch_bundle(output)?,
-        Artifact::SelectionMask => editor.export_mask(output)?,
+        Artifact::SelectionMask => editor.export_selection(output)?,
+        Artifact::LayerMask { index } => document
+            .layers()
+            .get(usize::from(index))
+            .ok_or("This revision has no matching layer mask.")?
+            .mask
+            .write_png(output)?,
         Artifact::Project { portable } => {
             if portable
                 && document.capture_catalog().is_some_and(|catalog| {

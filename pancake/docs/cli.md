@@ -280,6 +280,7 @@ pancake-cli retouch render finished.pancake --revision Finished --layered-tiff-o
 
 - `--layered-tiff-output` writes a 16-bit TIFF with the merged image and layer masks for compatible editors.
 - `--patch-bundle-output` writes a TAR archive with floating-point TIFF repair patches, grayscale PNG masks, and a placement manifest.
+- `--layer-mask-output` writes the 16-bit grayscale mask for the repair named by `--layer-mask-id`. Use the stable ID from `retouch inspect --json` for the same revision. The PNG records its position in the first-frame canvas.
 - `--project-output` writes an editable project copy, including the selected revision, history, named versions, and assets already stored in the workfile.
 
-These options can accompany `--output` or be used on their own. Use distinct destinations. Existing layered TIFFs, patch bundles, and project copies require `--replace-diagnostics` to replace them. The input workfile is protected even with that option.
+These options can accompany `--output` or be used on their own. Use distinct destinations. Existing specialist exports and project copies require `--replace-diagnostics` to replace them. The input workfile is protected even with that option.

@@ -708,8 +708,14 @@ Options:
       --project-output <PATH>
           Save an editable Pancake project copy with its named versions
 
+      --layer-mask-output <PATH>
+          Save one repair's 16-bit grayscale PNG mask with its canvas placement
+
+      --layer-mask-id <LAYER_MASK_ID>
+          Stable layer ID from retouch inspect, in the selected revision
+
       --replace-diagnostics
-          Permit replacing existing layered TIFF, patch bundle, or project copy files
+          Permit replacing existing specialist deliveries or project copy files
 
   -h, --help
           Print help

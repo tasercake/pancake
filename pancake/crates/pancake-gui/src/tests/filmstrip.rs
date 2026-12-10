@@ -16,7 +16,7 @@ use slint::platform::{EventLoopProxy, Key, Platform, PointerEventButton, WindowE
 use slint::{
     ComponentHandle as _, EventLoopError, LogicalPosition, Model as _, PhysicalSize, Rgb8Pixel,
 };
-use slint_interpreter::{ComponentInstance, Value};
+use slint_interpreter::{ComponentInstance, Struct, Value};
 
 use super::{HEIGHT, Offscreen, WIDTH, check_pixel, render, run_offscreen_test};
 use crate::{create_workspace, session};
@@ -106,9 +106,9 @@ fn exercise_scrolled_strip(
     }
     check_strip_tiles(&workspace, adapter, 10)?;
 
-    drop(workspace.invoke("retouch-toggle", &[])?);
+    workspace.set_property("retouch-active", true.into())?;
     check_hidden_strip(&workspace, adapter)?;
-    drop(workspace.invoke("retouch-toggle", &[])?);
+    workspace.set_property("retouch-active", false.into())?;
     check_strip_tiles(&workspace, adapter, 10)?;
     for page in ["about", "export"] {
         workspace.set_property("page", Value::String(page.into()))?;
@@ -1082,10 +1082,25 @@ fn exercise_retouch_export_routes(
         );
     }
     drop(workspace.invoke("delivery-dismiss", &[])?);
+    drop(workspace.invoke(
+        "retouch-input",
+        &[
+            Value::String("select-rectangle".into()),
+            Value::String("10 10 4 4".into()),
+            0.0_f32.into(),
+            0.0_f32.into(),
+            0.0_f32.into(),
+            1.0_f32.into(),
+        ],
+    )?);
+    until(receive, || {
+        Ok(workspace.get_property("retouch-selection")? == true.into())
+    })?;
     for (kind, stem, name) in [
         (4_i32, "layers", "layers.tif"),
         (5_i32, "patches", "patches.tar"),
         (6_i32, "selection", "selection.png"),
+        (9_i32, "layer-mask", "layer-mask.png"),
     ] {
         drop(workspace.invoke("delivery-open-retouch", &[kind.into()])?);
         if workspace.get_property("delivery-revealable")? != Value::Bool(false) {
@@ -1100,12 +1115,32 @@ fn exercise_retouch_export_routes(
         }
         drop(workspace.invoke("delivery-dismiss", &[])?);
     }
+    check_retouch_masks(folder, [photo.width(), photo.height()])?;
     drop(workspace.invoke("delivery-open", &[0_i32.into()])?);
     if workspace.get_property("delivery-title")? != Value::String("Parfait · 01".into()) {
         return Err("An explicit result export should address its original stack.".into());
     }
     drop(workspace.invoke("delivery-dismiss", &[])?);
     drop(workspace.invoke("retouch-toggle", &[])?);
+    Ok(())
+}
+
+/// Compare decoded selection and layer masks at points uniquely covered by each.
+/// # Errors
+/// Returns a missing or invalid PNG, or bytes from the wrong mask.
+fn check_retouch_masks(folder: &Path, [width, height]: [usize; 2]) -> Result<(), Box<dyn Error>> {
+    let crop = pancake::registration::Bounds::new(0, 0, width, height)?;
+    let selection =
+        pancake::retouch::Mask::read_png(&std::fs::read(folder.join("selection.png"))?, crop)?;
+    let layer =
+        pancake::retouch::Mask::read_png(&std::fs::read(folder.join("layer-mask.png"))?, crop)?;
+    if selection.at(11, 11) != u16::MAX
+        || selection.at(64, 64) != 0
+        || layer.at(11, 11) != 0
+        || layer.at(64, 64) == 0
+    {
+        return Err("Each mask export must address its own coverage.".into());
+    }
     Ok(())
 }
 
@@ -1242,4 +1277,184 @@ fn write_photo(workspace: &ComponentInstance, stem: &str) -> Result<(), Box<dyn 
         ],
     )?);
     Ok(())
+}
+
+/// A scenario that runs against the native worker and the Slint event loop.
+type RetouchExercise =
+    fn(&ComponentInstance, &Receiver<Event>, &Path) -> Result<(), Box<dyn Error>>;
+
+/// Resolve the native quickstart path through the same worker and event loop as the app.
+/// # Errors
+/// Returns a failure from the native editor, export controller, or test harness.
+fn retouch_case(exercise: RetouchExercise) -> Result<(), Box<dyn Error>> {
+    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (send, receive) = mpsc::channel();
+    slint::platform::set_platform(Box::new(PreviewPlatform(
+        Offscreen(Rc::downgrade(&adapter), None),
+        Proxy(send),
+    )))?;
+    let profile = tempfile::tempdir()?;
+    let workspace = open(&adapter, profile.path())?;
+    workspace.set_property("device-index", 1_i32.into())?;
+    workspace.set_property("alignment-enabled", false.into())?;
+    exercise(&workspace, &receive, profile.path())?;
+    workspace.hide()?;
+    Ok(())
+}
+
+/// Start a fixture stack with the given settings and dispatch completion events.
+/// # Errors
+/// Returns a launch or completion error.
+fn stack_for_retouch(
+    workspace: &ComponentInstance,
+    events: &Receiver<Event>,
+) -> Result<(), Box<dyn Error>> {
+    drop(workspace.invoke("stack", &[])?);
+    until(events, || {
+        Ok(workspace.get_property("stack-status")? == Value::String("Stack complete".into()))
+    })
+}
+
+/// Choose a particular original through the shared Retouch command.
+/// # Errors
+/// Returns a worker or workspace binding error.
+fn choose_retouch_original(
+    workspace: &ComponentInstance,
+    events: &Receiver<Event>,
+) -> Result<(), Box<dyn Error>> {
+    drop(workspace.invoke("retouch-toggle", &[])?);
+    until(events, || {
+        Ok(workspace.get_property("retouch-ready")? == true.into())
+    })?;
+    drop(workspace.invoke(
+        "retouch-input",
+        &[
+            Value::String("capture".into()),
+            Value::String("".into()),
+            1.0_f32.into(),
+            0.0_f32.into(),
+            0.0_f32.into(),
+            1.0_f32.into(),
+        ],
+    )?);
+    until(events, || {
+        Ok(workspace.get_property("retouch-pinned-donor")? == Value::String("1.png".into()))
+    })
+}
+
+/// A native source picker must update the actual bitmap without any zoom or resize gesture.
+/// # Errors
+/// Returns a missing comparison image or stale comparison pixels.
+#[test]
+fn retouch_native_source_picker_refreshes_pixels() -> Result<(), Box<dyn Error>> {
+    run_offscreen_test(|| {
+        retouch_case(|window, events, _| {
+            stack_for_retouch(window, events)?;
+            choose_retouch_original(window, events)?;
+            let Value::Image(comparison) = window.get_property("retouch-compare-picture")? else {
+                return Err("The comparison pane has no native image.".into());
+            };
+            let pixels = comparison
+                .to_rgba8()
+                .ok_or("The comparison image has no pixels.")?;
+            if pixels
+                .as_slice()
+                .first()
+                .is_none_or(|pixel| [pixel.r, pixel.g, pixel.b] != [0, 255, 0])
+            {
+                return Err(
+                    "The native caption changed without swapping the original pixels.".into(),
+                );
+            }
+            Ok(())
+        })
+    })
+}
+
+/// Panning after a donor change must reveal the new frame between detail renders.
+/// # Errors
+/// Returns a missing comparison raster or pixels from the previous donor.
+#[test]
+fn retouch_native_source_picker_refreshes_the_zoom_fallback() -> Result<(), Box<dyn Error>> {
+    run_offscreen_test(|| {
+        retouch_case(|window, events, _| {
+            stack_for_retouch(window, events)?;
+            choose_retouch_original(window, events)?;
+            window.set_property(
+                "retouch-detail-request",
+                Struct::from_iter([
+                    ("x".into(), 20_i32.into()),
+                    ("y".into(), 20_i32.into()),
+                    ("width".into(), 100_i32.into()),
+                    ("height".into(), 100_i32.into()),
+                ])
+                .into(),
+            )?;
+            drop(window.invoke(
+                "retouch-input",
+                &[
+                    Value::String("capture".into()),
+                    Value::String("".into()),
+                    0.0_f32.into(),
+                    0.0_f32.into(),
+                    0.0_f32.into(),
+                    2.0_f32.into(),
+                ],
+            )?);
+            until(events, || {
+                Ok(window.get_property("retouch-pinned-donor")? == Value::String("0.png".into()))
+            })?;
+            for slot in ["retouch-compare-picture", "retouch-compare-detail"] {
+                let Value::Image(image) = window.get_property(slot)? else {
+                    return Err(format!("Missing {slot}.").into());
+                };
+                let pixels = image.to_rgba8().ok_or("Missing comparison pixels.")?;
+                if pixels
+                    .as_slice()
+                    .first()
+                    .is_none_or(|pixel| [pixel.r, pixel.g, pixel.b] != [255, 0, 0])
+                {
+                    return Err(format!("{slot} shows the previous donor.").into());
+                }
+            }
+            Ok(())
+        })
+    })
+}
+
+/// A deleted result cannot change which result identifies a Retouch export.
+/// # Errors
+/// Returns a stale export title or destination suggestion.
+#[test]
+fn retouch_native_export_keeps_its_identity_after_result_deletion() -> Result<(), Box<dyn Error>> {
+    run_offscreen_test(|| {
+        retouch_case(|window, events, _| {
+            stack_for_retouch(window, events)?;
+            stack_for_retouch(window, events)?;
+            window.set_property("method-index", 1_i32.into())?;
+            stack_for_retouch(window, events)?;
+            drop(window.invoke(
+                "project-command",
+                &[Value::String("delete-result".into()), 0_i32.into()],
+            )?);
+            drop(window.invoke("select-result", &[0_i32.into()])?);
+            drop(window.invoke("retouch-toggle", &[])?);
+            until(events, || {
+                Ok(window.get_property("retouch-ready")? == true.into())
+            })?;
+            drop(window.invoke("delivery-open-retouch", &[0_i32.into()])?);
+            if window.get_property("delivery-title")?
+                != Value::String("Parfait · 01 · Revision 0".into())
+                || window.get_property("delivery-name")?
+                    != Value::String("0-parfait-01-retouched".into())
+            {
+                return Err(format!(
+                    "Export named a different result: {:?}",
+                    window.get_property("delivery-title")?
+                )
+                .into());
+            }
+            Ok(())
+        })
+    })
 }
