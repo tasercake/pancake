@@ -26,7 +26,7 @@ class CudaSplats:
 
     @property
     def runtime(self):
-        return self.tool / "runtime"
+        return self.tool / "runtime-v2"
 
     def available(self, asset):
         return (asset.mesh is None and asset.data["gaussians"] >= MIN_SPLATS

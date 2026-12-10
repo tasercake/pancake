@@ -37,6 +37,40 @@ index 65726e8..04f1e67 100644
 +		zNear, zFar,
 @@ -484,0 +491 @@ void preprocess(int P,
 +		capacity,
+diff --git a/csrc/cuda_rasterizer/render.cu b/csrc/cuda_rasterizer/render.cu
+index 990965e..471b009 100644
+--- a/csrc/cuda_rasterizer/render.cu
++++ b/csrc/cuda_rasterizer/render.cu
+@@ -59 +59 @@ __forceinline__ __device__ uint8_t encode(float x)
+-__forceinline__ __device__ uint8_t write_color(uchar3* __restrict__ out_color,
++__forceinline__ __device__ void write_color(uchar3* __restrict__ out_color,
+@@ -268 +268 @@ __global__ void renderCUDA(
+-		int offset;
++		int offset = 0;
+@@ -280 +280 @@ __global__ void renderCUDA(
+-		else if ((lane & 4) == 0 && point_id + 1 < range.y)
++		else if ((lane & 4) == 0)
+@@ -284 +284 @@ __global__ void renderCUDA(
+-		else if (point_id + 2 < range.y)
++		else if (point_id + 1 < range.y)
+@@ -538,6 +538 @@ __global__ void renderCUDA(
+-				int pix_x = blockIdx.x * BLOCK_X + threadIdx.x * THREAD_X + j;
+-				int pix_y = blockIdx.y * BLOCK_Y + threadIdx.y * THREAD_Y + i;
+-				int pix_id = width * pix_y + pix_x;
+-				out_color[pix_id].x = encode(bg_color.x);
+-				out_color[pix_id].y = encode(bg_color.y);
+-				out_color[pix_id].z = encode(bg_color.z);
++				write_color(out_color, bg_color, pix[i][j], width, height, { 0.0f, 0.0f, 0.0f }, 1.0f);
+@@ -560,4 +555,5 @@ void render(int num_rendered,
+-    identifyTileRanges<<<(num_rendered + 255) / 256, 256, 0, stream>>>(
+-        num_rendered,
+-        gaussian_keys_sorted,
+-        ranges);
++    if (num_rendered > 0)
++        identifyTileRanges<<<(num_rendered + 255) / 256, 256, 0, stream>>>(
++            num_rendered,
++            gaussian_keys_sorted,
++            ranges);
 diff --git a/csrc/ops.h b/csrc/ops.h
 index ae7dfd5..6804888 100644
 --- a/csrc/ops.h
@@ -45,7 +79,7 @@ index ae7dfd5..6804888 100644
 -	int* curr_offset, cudaStream_t stream = 0);
 +	unsigned long long* curr_offset, unsigned long long capacity, cudaStream_t stream = 0);
 diff --git a/csrc/pybind.cpp b/csrc/pybind.cpp
-index 5b69821..c35032e 100644
+index 5b69821..cf90712 100644
 --- a/csrc/pybind.cpp
 +++ b/csrc/pybind.cpp
 @@ -149 +149,2 @@ void preprocess_torch(
@@ -53,4 +87,4 @@ index 5b69821..c35032e 100644
 +        reinterpret_cast<unsigned long long*>(curr_offset.data_ptr<int64_t>()),
 +        gaussian_keys_unsorted.numel());
 @@ -234,0 +236 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
-+    m.attr("stackroom_api") = 1;
++    m.attr("stackroom_api") = 2;
