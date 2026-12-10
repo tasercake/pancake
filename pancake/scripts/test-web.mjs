@@ -486,6 +486,7 @@ async function openBrowser(t, setupScript, extraFlags = [], startPath = "/", opt
     await page("Runtime.enable");
     await page("Log.enable");
     await page("Page.enable");
+    if (options.viewport) await page("Emulation.setDeviceMetricsOverride", options.viewport);
     if (options.inspectStartup) await page("Page.setLifecycleEventsEnabled", { enabled: true });
     await tools.call("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: profile, eventsEnabled: true });
     const origin = `http://127.0.0.1:${server.address().port}`;
@@ -547,6 +548,7 @@ async function openBrowser(t, setupScript, extraFlags = [], startPath = "/", opt
             await evaluate(`(async () => {
                 await until(() => !id("workspace").inert || id("startup-continue")?.hidden === false);
                 if (id("workspace").inert) id("startup-continue").click();
+                await until(() => id("startup").hidden);
             })()`);
         }
     } catch (error) {
@@ -684,9 +686,10 @@ test("Chromium exposes the Slint controls to assistive technology", { timeout: 4
 });
 
 test("Slint keeps the import, stack, and export commands inside a narrow browser", { timeout: 40_000 }, async (t) => {
-    const { page, evaluate, failures } = await openBrowser(t);
-    await page("Emulation.setDeviceMetricsOverride", { width: 350, height: 780, deviceScaleFactor: 2, mobile: true });
-    await evaluate(`until(() => document.querySelector('[data-slint-id="viewer"]')?.getBoundingClientRect().width === 350)`);
+    const { evaluate, failures } = await openBrowser(t, undefined, [], "/", {
+        viewport: { width: 350, height: 780, deviceScaleFactor: 2, mobile: true },
+    });
+    assert.equal(await evaluate('id("canvas").getBoundingClientRect().width'), 350);
     const commands = await evaluate(`
         ["import.files", "toolbar.import.folder", "stack.start", "export.start", "settings.open"].map(id => {
             const button = document.querySelector('[data-slint-id="' + id + '"]');
@@ -1130,7 +1133,7 @@ test("the browser's empty viewer offers every sample with a cover and opens orde
     assert.ok(nodes.some(node => node.role?.value === "button" && node.name?.value === "Open Fern demo"
         && node.description?.value.includes("2 frames · 16 × 16")));
 
-    await page("Emulation.setDeviceMetricsOverride", { width: 350, height: 700, deviceScaleFactor: 2, mobile: true });
+    await page("Emulation.setDeviceMetricsOverride", { width: 350, height: 700, deviceScaleFactor: 1, mobile: true });
     await evaluate(`(async () => {
         await until(() => control("viewer").getBoundingClientRect().width === 350
             && control("sample.next")?.matches(":enabled") && control("sample.open.moss"));
