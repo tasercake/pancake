@@ -66,13 +66,50 @@ one-year immutable caching. The entry page keeps Pages' default revalidation
 behavior and points to the current bundle. The generated `_headers` supplies a
 preload header for Early Hints alongside the preload in the HTML.
 
-For zone-level caching on the custom domain, create a Cache Rule that matches
-`http.host eq "pancake.penukonda.me" and starts_with(http.request.uri.path, "/runtime/")`.
-Select **Eligible for cache** and respect the asset's cache headers. This rule
-makes `.wasm` eligible at the custom-domain edge and applies to future releases.
-After deployment, check that the Wasm URLs return `application/wasm` and the
-immutable header. Request the same URLs again through the same edge and check
-for `CF-Cache-Status: HIT`. [Cloudflare Pages caching](https://developers.cloudflare.com/pages/configuration/serving-pages/#caching-and-performance) · [Cache Rule settings](https://developers.cloudflare.com/cache/how-to/cache-rules/settings/)
+### Provision the browser runtime cache
+
+[OpenTofu](../infra/browser-cache/main.tf) makes `/runtime/` on
+`pancake.penukonda.me` eligible for edge caching. It follows the Pages cache
+headers for each release and skips HTTP errors at the edge. Apply the rule
+from the provisioning host independently of the Pages release workflow.
+
+Use OpenTofu 1.10 or later. Set `TF_VAR_zone_id` to the ID of the
+`penukonda.me` zone and set `CLOUDFLARE_API_TOKEN` to a token with **Zone →
+Cache Rules → Edit** access to that zone. Reuse the state at
+`~/.local/state/pancake-browser-cache/terraform.tfstate` for subsequent
+changes and keep a private backup. [Cloudflare token permissions](https://developers.cloudflare.com/fundamentals/api/reference/permissions/#zone-permissions)
+
+Check the zone's `http_request_cache_settings` entry point before the first
+apply. Each zone has one ruleset for that phase, and the resource owns the
+whole rule list. If another OpenTofu state owns the phase, add the Pancake
+rule there. If the phase exists outside OpenTofu, bring its name and rules
+into the configuration in their current order and import the phase before
+planning. Preserve the existing rules when adding the Pancake entry.
+[Read the phase entry point](https://developers.cloudflare.com/api/rulesets/entrypoint/methods/get/) · [Ruleset import syntax](https://github.com/cloudflare/terraform-provider-cloudflare/blob/v5.30.0/docs/resources/ruleset.md#import)
+
+From `pancake/`, initialize the state and review a saved plan. For an unmanaged
+existing phase, run the import with its ID in `ruleset_id` after `init`.
+
+```sh
+install -d -m 700 "$HOME/.local/state/pancake-browser-cache"
+tofu -chdir=infra/browser-cache init \
+  -backend-config="path=$HOME/.local/state/pancake-browser-cache/terraform.tfstate"
+# For an existing unmanaged entry point:
+# tofu -chdir=infra/browser-cache import cloudflare_ruleset.cache "zones/$TF_VAR_zone_id/$ruleset_id"
+tofu -chdir=infra/browser-cache plan -out=runtime-cache.tfplan
+```
+
+Confirm Cloudflare validates the plan and the only change is the Pancake
+rule. Apply the saved plan.
+
+```sh
+tofu -chdir=infra/browser-cache apply runtime-cache.tfplan
+```
+
+Once the rule and a stable release that includes the immutable headers are
+live, request the same fingerprinted Wasm URL twice through the same edge.
+Expect `application/wasm`, `Cache-Control: public, max-age=31536000, immutable`,
+and `CF-Cache-Status: HIT` on a warm edge. [Cloudflare Pages caching](https://developers.cloudflare.com/pages/configuration/serving-pages/#caching-and-performance) · [Cache Rule settings](https://developers.cloudflare.com/cache/how-to/cache-rules/settings/)
 
 ## Publish browser samples
 
