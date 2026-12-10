@@ -52,6 +52,22 @@ Serve `.wasm` as `application/wasm`. The bundle includes the worker, bindings,
 and fonts. The browser fetches the [sample catalog and covers](docs/releases.md#publish-browser-samples)
 from the CDN and downloads frames when someone opens a sample.
 
+The browser build inlines the loading screen artwork, styles and startup module
+with matching CSP hashes. Its progress uses the decoded sizes of both built Wasm
+files and reserves completion for a rendered workspace and a qualified WebGPU
+worker. If the worker fails to start, the screen offers access to the workspace
+and its existing WebGPU retry controls.
+
+To regenerate the small browser copies of the original branding, run these
+commands from `pancake/`.
+
+```sh
+ffmpeg -i ../assets/pancake-stacker-wordmark.png -vf scale=280:280:flags=lanczos \
+  -frames:v 1 -c:v libwebp -quality 82 -compression_level 6 crates/pancake-web/site/startup-wordmark.webp
+ffmpeg -i ../assets/pancake-stacker-icon.png -vf scale=48:48:flags=lanczos \
+  -frames:v 1 -c:v png crates/pancake-web/site/favicon.png
+```
+
 The Wasm worker uses the shared frame loader, registration and fusion kernels,
 and encoder. The binding accepts browser `File` handles and validated settings,
 reports progress and acknowledges pause, resume and cancellation through worker

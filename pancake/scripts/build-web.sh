@@ -22,13 +22,14 @@ wasm-bindgen --target web --no-typescript --remove-name-section --out-name slint
     "$build/wasm32-unknown-unknown/release/pancake_workspace.wasm"
 
 mkdir -p "$distribution/fonts"
-for obsolete in app.js style.css viewer.js source-previews.js ui.js ui_bg.wasm slint.html examples/focus-{far,near}.png; do
+for obsolete in app.js style.css viewer.js source-previews.js ui.js ui_bg.wasm slint.html slint.css examples/focus-{far,near}.png; do
     if [[ -f "$distribution/$obsolete" ]]; then rm -- "$distribution/$obsolete"; fi
 done
 install -m 644 "$bindings"/{engine.js,engine_bg.wasm} "$distribution/"
 install -m 644 "$bindings"/{slint-workspace.js,slint-workspace_bg.wasm} "$distribution/"
-install -m 644 crates/pancake-web/site/{index.html,slint.css,slint-host.js,slint-files.js,slint-accessibility.js} "$distribution/"
-install -m 644 crates/pancake-web/site/{worker.js,wiggle-worker.js,local-files.js,sample-catalog.js} "$distribution/"
+install -m 644 crates/pancake-web/site/{slint-host.js,slint-files.js,slint-accessibility.js} "$distribution/"
+install -m 644 crates/pancake-web/site/{worker.js,wiggle-worker.js,local-files.js,sample-catalog.js,startup-wasm.js,favicon.png} "$distribution/"
+python3 -B scripts/build_web_index.py "$distribution"
 install -m 644 workspace.json "$distribution/"
 install -m 644 crates/pancake-gui/assets/fonts/*.ttf "$distribution/fonts/"
 install -m 644 ../bokehforge/src/bokehforge/review/static/fonts/*-OFL.txt "$distribution/fonts/"
