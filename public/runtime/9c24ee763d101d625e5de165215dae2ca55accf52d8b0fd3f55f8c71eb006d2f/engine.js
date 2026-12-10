@@ -39,7 +39,7 @@ export class BrowserCheckpoint {
             throw takeFromExternrefTable0(ret[2]);
         }
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free_command_export(ret[0], ret[1] * 1, 1);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
     }
     /**
@@ -86,7 +86,7 @@ export class BrowserImage {
     alignment_preview_pixels() {
         const ret = wasm.browserimage_alignment_preview_pixels(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free_command_export(ret[0], ret[1] * 1, 1);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
     }
     /**
@@ -98,7 +98,7 @@ export class BrowserImage {
         let v1;
         if (ret[0] !== 0) {
             v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
-            wasm.__wbindgen_free_command_export(ret[0], ret[1] * 4, 4);
+            wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         }
         return v1;
     }
@@ -112,7 +112,7 @@ export class BrowserImage {
     brush_frames(x, y, count) {
         const ret = wasm.browserimage_brush_frames(this.__wbg_ptr, x, y, count);
         var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free_command_export(ret[0], ret[1] * 4, 4);
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
     }
     /**
@@ -145,13 +145,13 @@ export class BrowserImage {
     export(recipe, destination, progress) {
         let ptr0, len0, ptr1, len1;
         try {
-            ptr0 = passStringToWasm0(recipe, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+            ptr0 = passStringToWasm0(recipe, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len0 = WASM_VECTOR_LEN;
-            ptr1 = passStringToWasm0(destination, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+            ptr1 = passStringToWasm0(destination, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len1 = WASM_VECTOR_LEN;
         } catch (e) {
-            if (ptr1) { wasm.__wbindgen_free_command_export(ptr1, len1 * 1, 1); }
-            if (ptr0) { wasm.__wbindgen_free_command_export(ptr0, len0 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
         const ret = wasm.browserimage_export(this.__wbg_ptr, ptr0, len0, ptr1, len1, progress);
@@ -159,8 +159,24 @@ export class BrowserImage {
             throw takeFromExternrefTable0(ret[2]);
         }
         var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free_command_export(ret[0], ret[1] * 1, 1);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v3;
+    }
+    /**
+     * Sample the exact artifact bound to the export sheet.
+     * # Errors
+     * Returns invalid encoding options, missing diagnostics, or a display allocation error.
+     * @param {string} recipe
+     * @returns {BrowserPreview}
+     */
+    export_preview(recipe) {
+        const ptr0 = passStringToWasm0(recipe, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.browserimage_export_preview(this.__wbg_ptr, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return BrowserPreview.__wrap(ret[0]);
     }
     /**
      * Describe the exact alignment applied to the submitted bracket.
@@ -184,7 +200,7 @@ export class BrowserImage {
             deferred2_1 = len1;
             return getStringFromWasm0(ptr1, len1);
         } finally {
-            wasm.__wbindgen_free_command_export(deferred2_0, deferred2_1, 1);
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
         }
     }
     /**
@@ -200,7 +216,7 @@ export class BrowserImage {
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
-            wasm.__wbindgen_free_command_export(deferred1_0, deferred1_1, 1);
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
     /**
@@ -227,7 +243,7 @@ export class BrowserImage {
             throw takeFromExternrefTable0(ret[2]);
         }
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free_command_export(ret[0], ret[1] * 1, 1);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
     }
     /**
@@ -253,7 +269,7 @@ export class BrowserImage {
      * @returns {BrowserPreview}
      */
     proof_region(coordinates) {
-        const ptr0 = passStringToWasm0(coordinates, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+        const ptr0 = passStringToWasm0(coordinates, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.browserimage_proof_region(this.__wbg_ptr, ptr0, len0);
         if (ret[2]) {
@@ -282,7 +298,7 @@ export class BrowserImage {
             deferred2_1 = len1;
             return getStringFromWasm0(ptr1, len1);
         } finally {
-            wasm.__wbindgen_free_command_export(deferred2_0, deferred2_1, 1);
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
         }
     }
     /**
@@ -294,7 +310,7 @@ export class BrowserImage {
      * @returns {BrowserImage}
      */
     static read_cache(source, names) {
-        const ptr0 = passArrayJsValueToWasm0(names, wasm.__wbindgen_malloc_command_export);
+        const ptr0 = passArrayJsValueToWasm0(names, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.browserimage_read_cache(source, ptr0, len0);
         if (ret[2]) {
@@ -331,7 +347,7 @@ export class BrowserImage {
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
-            wasm.__wbindgen_free_command_export(deferred1_0, deferred1_1, 1);
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
     /**
@@ -391,7 +407,7 @@ export class BrowserPreview {
     dimensions() {
         const ret = wasm.browserpreview_dimensions(this.__wbg_ptr);
         var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free_command_export(ret[0], ret[1] * 4, 4);
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
     }
     /**
@@ -401,7 +417,7 @@ export class BrowserPreview {
     raster_dimensions() {
         const ret = wasm.browserpreview_raster_dimensions(this.__wbg_ptr);
         var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free_command_export(ret[0], ret[1] * 4, 4);
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
     }
     /**
@@ -411,7 +427,7 @@ export class BrowserPreview {
     take_bytes() {
         const ret = wasm.browserpreview_take_bytes(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free_command_export(ret[0], ret[1] * 1, 1);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
     }
 }
@@ -463,7 +479,7 @@ export class BrowserRetouch {
     bounds() {
         const ret = wasm.browserretouch_bounds(this.__wbg_ptr);
         var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free_command_export(ret[0], ret[1] * 4, 4);
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
     }
     /**
@@ -484,21 +500,9 @@ export class BrowserRetouch {
      */
     catalog(result, names_and_hashes) {
         _assertClass(result, BrowserImage);
-        const ptr0 = passStringToWasm0(names_and_hashes, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+        const ptr0 = passStringToWasm0(names_and_hashes, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.browserretouch_catalog(this.__wbg_ptr, result.__wbg_ptr, ptr0, len0);
-        if (ret[1]) {
-            throw takeFromExternrefTable0(ret[0]);
-        }
-    }
-    /**
-     * Check that all source files have been admitted before a portable publication.
-     *
-     * # Errors
-     * Reports unavailable capture assets.
-     */
-    check_portable() {
-        const ret = wasm.browserretouch_check_portable(this.__wbg_ptr);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -510,6 +514,22 @@ export class BrowserRetouch {
     checkpoint() {
         const ret = wasm.browserretouch_checkpoint(this.__wbg_ptr);
         return BrowserCheckpoint.__wrap(ret);
+    }
+    /**
+     * Serialized signature for the source and registration shown in comparison.
+     * @returns {string}
+     */
+    comparison_state() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.browserretouch_comparison_state(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
     }
     /**
      * Whether this workfile has unsaved layer changes.
@@ -532,13 +552,13 @@ export class BrowserRetouch {
     export(recipe, destination, progress) {
         let ptr0, len0, ptr1, len1;
         try {
-            ptr0 = passStringToWasm0(recipe, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+            ptr0 = passStringToWasm0(recipe, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len0 = WASM_VECTOR_LEN;
-            ptr1 = passStringToWasm0(destination, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+            ptr1 = passStringToWasm0(destination, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len1 = WASM_VECTOR_LEN;
         } catch (e) {
-            if (ptr1) { wasm.__wbindgen_free_command_export(ptr1, len1 * 1, 1); }
-            if (ptr0) { wasm.__wbindgen_free_command_export(ptr0, len0 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
         const ret = wasm.browserretouch_export(this.__wbg_ptr, ptr0, len0, ptr1, len1, progress);
@@ -546,15 +566,15 @@ export class BrowserRetouch {
             throw takeFromExternrefTable0(ret[2]);
         }
         var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free_command_export(ret[0], ret[1] * 1, 1);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v3;
     }
     /**
-     * Whether the current edit has a selection or a layer mask to export.
+     * Whether the photographer chose an explicit source for background repair.
      * @returns {boolean}
      */
-    has_export_mask() {
-        const ret = wasm.browserretouch_has_export_mask(this.__wbg_ptr);
+    has_pinned_source() {
+        const ret = wasm.browserretouch_has_pinned_source(this.__wbg_ptr);
         return ret !== 0;
     }
     /**
@@ -578,7 +598,7 @@ export class BrowserRetouch {
      * @returns {boolean}
      */
     input(json) {
-        const ptr0 = passStringToWasm0(json, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+        const ptr0 = passStringToWasm0(json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.browserretouch_input(this.__wbg_ptr, ptr0, len0);
         if (ret[2]) {
@@ -594,20 +614,27 @@ export class BrowserRetouch {
     known_fingerprint(index) {
         const ret = wasm.browserretouch_known_fingerprint(this.__wbg_ptr, index);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free_command_export(ret[0], ret[1] * 1, 1);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
     }
     /**
-     * Load a durable Pancake project from a user-selected handle.
-     *
+     * Read the cache key embedded as a hint in a normal editable project.
      * # Errors
-     * Rejects an oversized, invalid, inaccessible or unsupported workfile.
-     * @param {File} file
-     * @returns {Promise<BrowserRetouch>}
+     * Returns invalid project metadata or an unsafe cache key.
+     * @param {Function} source
+     * @returns {string | undefined}
      */
-    static open(file) {
-        const ret = wasm.browserretouch_open(file);
-        return ret;
+    static linked_cache_hint(source) {
+        const ret = wasm.browserretouch_linked_cache_hint(source);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        let v1;
+        if (ret[0] !== 0) {
+            v1 = getStringFromWasm0(ret[0], ret[1]);
+            wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        }
+        return v1;
     }
     /**
      * Open a project in bounded reads and page large donors from its immutable File.
@@ -625,17 +652,36 @@ export class BrowserRetouch {
         return BrowserRetouch.__wrap(ret[0]);
     }
     /**
-     * Pin an original already admitted by the browser's source loader.
+     * Load a durable Pancake project from a user-selected handle.
      *
      * # Errors
-     * Returns an unavailable donor.
-     * @param {number} donor
+     * Rejects an oversized, invalid, inaccessible or unsupported workfile.
+     * @param {File} file
+     * @returns {Promise<BrowserRetouch>}
      */
-    pin(donor) {
-        const ret = wasm.browserretouch_pin(this.__wbg_ptr, donor);
-        if (ret[1]) {
-            throw takeFromExternrefTable0(ret[0]);
+    static open(file) {
+        const ret = wasm.browserretouch_open(file);
+        return ret;
+    }
+    /**
+     * Rebuild a linked project from user-granted original files and saved registration.
+     * # Errors
+     * Returns a missing original, changed capture, failed reconstruction or invalid edit graph.
+     * @param {BrowserStacker} stacker
+     * @param {Function} source
+     * @param {Array<any>} files
+     * @param {BrowserImage | null} [cached]
+     * @returns {Promise<BrowserRetouch>}
+     */
+    static open_linked(stacker, source, files, cached) {
+        _assertClass(stacker, BrowserStacker);
+        let ptr0 = 0;
+        if (!isLikeNone(cached)) {
+            _assertClass(cached, BrowserImage);
+            ptr0 = cached.__destroy_into_raw();
         }
+        const ret = wasm.browserretouch_open_linked(stacker.__wbg_ptr, source, files, ptr0);
+        return ret;
     }
     /**
      * Use a second result after the owner verifies the same file identities.
@@ -654,6 +700,32 @@ export class BrowserRetouch {
         }
     }
     /**
+     * Pin an original already admitted by the browser's source loader.
+     *
+     * # Errors
+     * Returns an unavailable donor.
+     * @param {number} donor
+     */
+    pin(donor) {
+        const ret = wasm.browserretouch_pin(this.__wbg_ptr, donor);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Keep an original selected for sequential frame browsing.
+     * # Errors
+     * Rejects an unavailable donor.
+     * @param {number} donor
+     * @param {number} index
+     */
+    pin_original(donor, index) {
+        const ret = wasm.browserretouch_pin_original(this.__wbg_ptr, donor, index);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * Choose an automatic source for this stroke.
      *
      * # Errors
@@ -665,9 +737,22 @@ export class BrowserRetouch {
     prepare_brush(x, y, sources) {
         const val2 = +x;
         const val3 = +y;
-        const ptr0 = passArray32ToWasm0(sources, wasm.__wbindgen_malloc_command_export);
+        const ptr0 = passArray32ToWasm0(sources, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.browserretouch_prepare_brush(this.__wbg_ptr, val2, val3, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Preview a background repair from a registered original.
+     *
+     * # Errors
+     * Returns an unavailable original or an unsuitable selection.
+     * @param {number} frame
+     */
+    preview_background(frame) {
+        const ret = wasm.browserretouch_preview_background(this.__wbg_ptr, frame);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -687,26 +772,13 @@ export class BrowserRetouch {
         const val2 = +width;
         const val3 = +height;
         const val4 = +original;
-        const ptr0 = passArray32ToWasm0(detail, wasm.__wbindgen_malloc_command_export);
+        const ptr0 = passArray32ToWasm0(detail, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.browserretouch_preview(this.__wbg_ptr, val2, val3, ptr0, len0, val4);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
         return BrowserPreview.__wrap(ret[0]);
-    }
-    /**
-     * Preview a background repair from a registered original.
-     *
-     * # Errors
-     * Returns an unavailable original or an unsuitable selection.
-     * @param {number} frame
-     */
-    preview_background(frame) {
-        const ret = wasm.browserretouch_preview_background(this.__wbg_ptr, frame);
-        if (ret[1]) {
-            throw takeFromExternrefTable0(ret[0]);
-        }
     }
     /**
      * Open a completed local recovery manifest and its immutable image chunks.
@@ -718,7 +790,7 @@ export class BrowserRetouch {
      * @returns {BrowserRetouch}
      */
     static recover(header, readers) {
-        const ptr0 = passArray8ToWasm0(header, wasm.__wbindgen_malloc_command_export);
+        const ptr0 = passArray8ToWasm0(header, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.browserretouch_recover(ptr0, len0, readers);
         if (ret[2]) {
@@ -744,6 +816,52 @@ export class BrowserRetouch {
         return ret;
     }
     /**
+     * Match a file selected alongside a batch of other originals.
+     * # Errors
+     * Returns unavailable data or a verified match that fails to decode.
+     * @param {BrowserStacker} runtime
+     * @param {File} file
+     * @param {Function | null} [storage]
+     * @returns {Promise<boolean>}
+     */
+    relink_matching(runtime, file, storage) {
+        _assertClass(runtime, BrowserStacker);
+        const ret = wasm.browserretouch_relink_matching(this.__wbg_ptr, runtime.__wbg_ptr, file, isLikeNone(storage) ? 0 : addToExternrefTable0(storage));
+        return ret;
+    }
+    /**
+     * Resolve frame numbers using the shared desktop and browser grammar.
+     * # Errors
+     * Returns an out-of-range capture or malformed list.
+     * @param {string} text
+     * @param {number} count
+     * @returns {Uint32Array}
+     */
+    static repair_frames(text, count) {
+        const val2 = +count;
+        const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.browserretouch_repair_frames(ptr0, len0, val2);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v3 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v3;
+    }
+    /**
+     * Publish a batch relink summary from the current capture catalog.
+     * # Errors
+     * Returns a message when the selected files linked none of the missing originals.
+     * @param {number} linked
+     */
+    report_relinked(linked) {
+        const ret = wasm.browserretouch_report_relinked(this.__wbg_ptr, linked);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * Reuse the browser runtime to fuse selected registered capture IDs.
      *
      * # Errors
@@ -760,13 +878,13 @@ export class BrowserRetouch {
         const val3 = +apply;
         let ptr0, len0, ptr1, len1;
         try {
-            ptr0 = passArray32ToWasm0(frames, wasm.__wbindgen_malloc_command_export);
+            ptr0 = passArray32ToWasm0(frames, wasm.__wbindgen_malloc);
             len0 = WASM_VECTOR_LEN;
-            ptr1 = passStringToWasm0(method, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+            ptr1 = passStringToWasm0(method, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len1 = WASM_VECTOR_LEN;
         } catch (e) {
-            if (ptr1) { wasm.__wbindgen_free_command_export(ptr1, len1 * 1, 1); }
-            if (ptr0) { wasm.__wbindgen_free_command_export(ptr0, len0 * 4, 4); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
             throw e;
         }
         const ret = wasm.browserretouch_restack(this.__wbg_ptr, runtime.__wbg_ptr, ptr0, len0, ptr1, len1, val3, cancel);
@@ -787,7 +905,7 @@ export class BrowserRetouch {
     save_point() {
         const ret = wasm.browserretouch_save_point(this.__wbg_ptr);
         var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free_command_export(ret[0], ret[1] * 4, 4);
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
     }
     /**
@@ -798,7 +916,7 @@ export class BrowserRetouch {
      * @param {Uint32Array | number[]} point
      */
     saved(point) {
-        const ptr0 = passArray32ToWasm0(point, wasm.__wbindgen_malloc_command_export);
+        const ptr0 = passArray32ToWasm0(point, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.browserretouch_saved(this.__wbg_ptr, ptr0, len0);
         if (ret[1]) {
@@ -813,7 +931,7 @@ export class BrowserRetouch {
      * @param {string} labels
      */
     set_capture_labels(labels) {
-        const ptr0 = passStringToWasm0(labels, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+        const ptr0 = passStringToWasm0(labels, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.browserretouch_set_capture_labels(this.__wbg_ptr, ptr0, len0);
         if (ret[1]) {
@@ -827,7 +945,7 @@ export class BrowserRetouch {
      * @param {string} serialized
      */
     set_stack_project(serialized) {
-        const ptr0 = passStringToWasm0(serialized, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+        const ptr0 = passStringToWasm0(serialized, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.browserretouch_set_stack_project(this.__wbg_ptr, ptr0, len0);
         if (ret[1]) {
@@ -842,7 +960,7 @@ export class BrowserRetouch {
      * @returns {Float32Array | undefined}
      */
     stack_brush_start(json) {
-        const ptr0 = passStringToWasm0(json, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+        const ptr0 = passStringToWasm0(json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.browserretouch_stack_brush_start(this.__wbg_ptr, ptr0, len0);
         if (ret[3]) {
@@ -851,7 +969,7 @@ export class BrowserRetouch {
         let v2;
         if (ret[0] !== 0) {
             v2 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
-            wasm.__wbindgen_free_command_export(ret[0], ret[1] * 4, 4);
+            wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         }
         return v2;
     }
@@ -869,7 +987,7 @@ export class BrowserRetouch {
         let v1;
         if (ret[0] !== 0) {
             v1 = getStringFromWasm0(ret[0], ret[1]);
-            wasm.__wbindgen_free_command_export(ret[0], ret[1] * 1, 1);
+            wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         }
         return v1;
     }
@@ -886,7 +1004,7 @@ export class BrowserRetouch {
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
-            wasm.__wbindgen_free_command_export(deferred1_0, deferred1_1, 1);
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
 }
@@ -919,7 +1037,7 @@ export class BrowserScene {
     dimensions() {
         const ret = wasm.browserscene_dimensions(this.__wbg_ptr);
         var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free_command_export(ret[0], ret[1] * 4, 4);
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
     }
     /**
@@ -934,16 +1052,16 @@ export class BrowserScene {
     static from_transfer(geometry, colors, samples) {
         let ptr0, len0, ptr1, len1, ptr2, len2;
         try {
-            ptr0 = passStringToWasm0(geometry, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+            ptr0 = passStringToWasm0(geometry, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len0 = WASM_VECTOR_LEN;
-            ptr1 = passArray8ToWasm0(colors, wasm.__wbindgen_malloc_command_export);
+            ptr1 = passArray8ToWasm0(colors, wasm.__wbindgen_malloc);
             len1 = WASM_VECTOR_LEN;
-            ptr2 = passArrayF32ToWasm0(samples, wasm.__wbindgen_malloc_command_export);
+            ptr2 = passArrayF32ToWasm0(samples, wasm.__wbindgen_malloc);
             len2 = WASM_VECTOR_LEN;
         } catch (e) {
-            if (ptr2) { wasm.__wbindgen_free_command_export(ptr2, len2 * 4, 4); }
-            if (ptr1) { wasm.__wbindgen_free_command_export(ptr1, len1 * 1, 1); }
-            if (ptr0) { wasm.__wbindgen_free_command_export(ptr0, len0 * 1, 1); }
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
         const ret = wasm.browserscene_from_transfer(ptr0, len0, ptr1, len1, ptr2, len2);
@@ -969,7 +1087,7 @@ export class BrowserScene {
             throw takeFromExternrefTable0(ret[2]);
         }
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free_command_export(ret[0], ret[1] * 1, 1);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
     }
 }
@@ -1011,7 +1129,7 @@ export class BrowserStacker {
     capacity_error(file, settings_json, count, first) {
         const val2 = +count;
         const val3 = +first;
-        const ptr0 = passStringToWasm0(settings_json, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+        const ptr0 = passStringToWasm0(settings_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.browserstacker_capacity_error(this.__wbg_ptr, file, ptr0, len0, val2, val3);
         return ret;
@@ -1051,13 +1169,13 @@ export class BrowserStacker {
     start(files, settings_json, on_progress, on_preview, observe_state, replay_json) {
         let ptr0, len0, ptr1, len1;
         try {
-            ptr0 = passStringToWasm0(settings_json, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+            ptr0 = passStringToWasm0(settings_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len0 = WASM_VECTOR_LEN;
-            ptr1 = isLikeNone(replay_json) ? 0 : passStringToWasm0(replay_json, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+            ptr1 = isLikeNone(replay_json) ? 0 : passStringToWasm0(replay_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len1 = WASM_VECTOR_LEN;
         } catch (e) {
-            if (ptr1) { wasm.__wbindgen_free_command_export(ptr1, len1 * 1, 1); }
-            if (ptr0) { wasm.__wbindgen_free_command_export(ptr0, len0 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
         const ret = wasm.browserstacker_start(this.__wbg_ptr, files, ptr0, len0, on_progress, isLikeNone(on_preview) ? 0 : addToExternrefTable0(on_preview), isLikeNone(observe_state) ? 0xFFFFFF : observe_state ? 1 : 0, ptr1, len1);
@@ -1079,13 +1197,13 @@ export class BrowserStacker {
     start_proof(files, settings_json, coordinates, on_progress) {
         let ptr0, len0, ptr1, len1;
         try {
-            ptr0 = passStringToWasm0(settings_json, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+            ptr0 = passStringToWasm0(settings_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len0 = WASM_VECTOR_LEN;
-            ptr1 = passStringToWasm0(coordinates, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+            ptr1 = passStringToWasm0(coordinates, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len1 = WASM_VECTOR_LEN;
         } catch (e) {
-            if (ptr1) { wasm.__wbindgen_free_command_export(ptr1, len1 * 1, 1); }
-            if (ptr0) { wasm.__wbindgen_free_command_export(ptr0, len0 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
         const ret = wasm.browserstacker_start_proof(this.__wbg_ptr, files, ptr0, len0, ptr1, len1, on_progress);
@@ -1205,7 +1323,7 @@ export class WiggleSource {
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
-            wasm.__wbindgen_free_command_export(deferred1_0, deferred1_1, 1);
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
     /**
@@ -1215,7 +1333,7 @@ export class WiggleSource {
     take_colors() {
         const ret = wasm.wigglesource_take_colors(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free_command_export(ret[0], ret[1] * 1, 1);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
     }
     /**
@@ -1225,7 +1343,7 @@ export class WiggleSource {
     take_samples() {
         const ret = wasm.wigglesource_take_samples(this.__wbg_ptr);
         var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free_command_export(ret[0], ret[1] * 4, 4);
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
     }
 }
@@ -1244,7 +1362,7 @@ export function app_version() {
         deferred1_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
-        wasm.__wbindgen_free_command_export(deferred1_0, deferred1_1, 1);
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
     }
 }
 
@@ -1257,7 +1375,7 @@ export function app_version() {
  * @returns {Promise<BrowserPreview>}
  */
 export function preview_alignment_file(file, geometry) {
-    const ptr0 = passStringToWasm0(geometry, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+    const ptr0 = passStringToWasm0(geometry, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len0 = WASM_VECTOR_LEN;
     const ret = wasm.preview_alignment_file(file, ptr0, len0);
     return ret;
@@ -1293,7 +1411,7 @@ export function source_order(paths) {
         throw takeFromExternrefTable0(ret[2]);
     }
     var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
-    wasm.__wbindgen_free_command_export(ret[0], ret[1] * 4, 4);
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
     return v1;
 }
 function __wbg_get_imports() {
@@ -1318,7 +1436,7 @@ function __wbg_get_imports() {
         },
         __wbg___wbindgen_debug_string_f249a2a76caa9a55: function(arg0, arg1) {
             const ret = debugString(arg1);
-            const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+            const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len1 = WASM_VECTOR_LEN;
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
@@ -1342,7 +1460,7 @@ function __wbg_get_imports() {
         __wbg___wbindgen_string_get_7ce8eee7fd327545: function(arg0, arg1) {
             const obj = arg1;
             const ret = typeof(obj) === 'string' ? obj : undefined;
-            var ptr1 = isLikeNone(ret) ? 0 : passStringToWasm0(ret, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+            var ptr1 = isLikeNone(ret) ? 0 : passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             var len1 = WASM_VECTOR_LEN;
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
@@ -1440,7 +1558,7 @@ function __wbg_get_imports() {
         },
         __wbg_description_359d32310adf317e: function(arg0, arg1) {
             const ret = arg1.description;
-            const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+            const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len1 = WASM_VECTOR_LEN;
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
@@ -1552,7 +1670,7 @@ function __wbg_get_imports() {
         },
         __wbg_label_b4e9fa173fb30ad5: function(arg0, arg1) {
             const ret = arg1.label;
-            const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+            const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len1 = WASM_VECTOR_LEN;
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
@@ -1699,14 +1817,14 @@ function __wbg_get_imports() {
         },
         __wbg_message_0c79c7c15b1865af: function(arg0, arg1) {
             const ret = arg1.message;
-            const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+            const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len1 = WASM_VECTOR_LEN;
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
         },
         __wbg_message_bb4d389df9355dd2: function(arg0, arg1) {
             const ret = arg1.message;
-            const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+            const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len1 = WASM_VECTOR_LEN;
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
@@ -1721,7 +1839,7 @@ function __wbg_get_imports() {
         },
         __wbg_name_f721590be23206c9: function(arg0, arg1) {
             const ret = arg1.name;
-            const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
+            const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len1 = WASM_VECTOR_LEN;
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
@@ -1769,7 +1887,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___js_sys_458a5018768f327f___Function_fn_wasm_bindgen_67eb0e2c75bf1d5d___JsValue_____wasm_bindgen_67eb0e2c75bf1d5d___sys__Undefined___js_sys_458a5018768f327f___Function_fn_wasm_bindgen_67eb0e2c75bf1d5d___JsValue_____wasm_bindgen_67eb0e2c75bf1d5d___sys__Undefined_______true_(a, state0.b, arg0, arg1);
+                        return wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___js_sys_2f80677e0f109796___Function_fn_wasm_bindgen_ef21a608bbbc3ce4___JsValue_____wasm_bindgen_ef21a608bbbc3ce4___sys__Undefined___js_sys_2f80677e0f109796___Function_fn_wasm_bindgen_ef21a608bbbc3ce4___JsValue_____wasm_bindgen_ef21a608bbbc3ce4___sys__Undefined_______true_(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -1964,6 +2082,9 @@ function __wbg_get_imports() {
         __wbg_set_multisampled_d385dcc24cbcdac9: function(arg0, arg1) {
             arg0.multisampled = arg1 !== 0;
         },
+        __wbg_set_name_822e3903f3184979: function(arg0, arg1, arg2) {
+            arg0.name = getStringFromWasm0(arg1, arg2);
+        },
         __wbg_set_offset_f64_f65aa794a52b87dc: function(arg0, arg1) {
             arg0.offset = arg1;
         },
@@ -2102,33 +2223,33 @@ function __wbg_get_imports() {
             arg0.writeBuffer(arg1, arg2, getArrayU8FromWasm0(arg3, arg4), arg5, arg6);
         }, arguments); },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 18063, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___wasm_bindgen_67eb0e2c75bf1d5d___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_67eb0e2c75bf1d5d___JsError___true_);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 18725, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___wasm_bindgen_ef21a608bbbc3ce4___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_ef21a608bbbc3ce4___JsError___true_);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUDevice")], shim_idx: 22553, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___wasm_bindgen_67eb0e2c75bf1d5d___sys__JsNullable_wgpu_8655c89763f5a13___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_d941ad8722425d2e___result__Result_____wasm_bindgen_67eb0e2c75bf1d5d___JsError___true_);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUDevice")], shim_idx: 23762, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___wasm_bindgen_ef21a608bbbc3ce4___sys__JsNullable_wgpu_e826a35fab2f5699___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_d941ad8722425d2e___result__Result_____wasm_bindgen_ef21a608bbbc3ce4___JsError___true_);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUDeviceLostInfo")], shim_idx: 22554, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___wgpu_8655c89763f5a13___backend__webgpu__webgpu_sys__gen_GpuDeviceLostInfo__GpuDeviceLostInfo______true_);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUDeviceLostInfo")], shim_idx: 23763, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___wgpu_e826a35fab2f5699___backend__webgpu__webgpu_sys__gen_GpuDeviceLostInfo__GpuDeviceLostInfo______true_);
             return ret;
         },
         __wbindgen_generic_0000000000000004: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUUncapturedErrorEvent")], shim_idx: 22554, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___wgpu_8655c89763f5a13___backend__webgpu__webgpu_sys__gen_GpuDeviceLostInfo__GpuDeviceLostInfo______true__76);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUUncapturedErrorEvent")], shim_idx: 23763, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___wgpu_e826a35fab2f5699___backend__webgpu__webgpu_sys__gen_GpuDeviceLostInfo__GpuDeviceLostInfo______true__83);
             return ret;
         },
         __wbindgen_generic_0000000000000005: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("any")], shim_idx: 22553, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___wasm_bindgen_67eb0e2c75bf1d5d___sys__JsNullable_wgpu_8655c89763f5a13___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_d941ad8722425d2e___result__Result_____wasm_bindgen_67eb0e2c75bf1d5d___JsError___true__77);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("any")], shim_idx: 23762, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___wasm_bindgen_ef21a608bbbc3ce4___sys__JsNullable_wgpu_e826a35fab2f5699___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_d941ad8722425d2e___result__Result_____wasm_bindgen_ef21a608bbbc3ce4___JsError___true__84);
             return ret;
         },
         __wbindgen_generic_0000000000000006: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("undefined")], shim_idx: 22553, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___wasm_bindgen_67eb0e2c75bf1d5d___sys__JsNullable_wgpu_8655c89763f5a13___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_d941ad8722425d2e___result__Result_____wasm_bindgen_67eb0e2c75bf1d5d___JsError___true__78);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("undefined")], shim_idx: 23762, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___wasm_bindgen_ef21a608bbbc3ce4___sys__JsNullable_wgpu_e826a35fab2f5699___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_d941ad8722425d2e___result__Result_____wasm_bindgen_ef21a608bbbc3ce4___JsError___true__85);
             return ret;
         },
         __wbindgen_generic_0000000000000007: function(arg0) {
@@ -2161,44 +2282,44 @@ function __wbg_get_imports() {
     };
 }
 
-function wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___wgpu_8655c89763f5a13___backend__webgpu__webgpu_sys__gen_GpuDeviceLostInfo__GpuDeviceLostInfo______true_(arg0, arg1, arg2) {
-    wasm.wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___wgpu_8655c89763f5a13___backend__webgpu__webgpu_sys__gen_GpuDeviceLostInfo__GpuDeviceLostInfo______true_(arg0, arg1, arg2);
+function wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___wgpu_e826a35fab2f5699___backend__webgpu__webgpu_sys__gen_GpuDeviceLostInfo__GpuDeviceLostInfo______true_(arg0, arg1, arg2) {
+    wasm.wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___wgpu_e826a35fab2f5699___backend__webgpu__webgpu_sys__gen_GpuDeviceLostInfo__GpuDeviceLostInfo______true_(arg0, arg1, arg2);
 }
 
-function wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___wgpu_8655c89763f5a13___backend__webgpu__webgpu_sys__gen_GpuDeviceLostInfo__GpuDeviceLostInfo______true__76(arg0, arg1, arg2) {
-    wasm.wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___wgpu_8655c89763f5a13___backend__webgpu__webgpu_sys__gen_GpuDeviceLostInfo__GpuDeviceLostInfo______true__76(arg0, arg1, arg2);
+function wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___wgpu_e826a35fab2f5699___backend__webgpu__webgpu_sys__gen_GpuDeviceLostInfo__GpuDeviceLostInfo______true__83(arg0, arg1, arg2) {
+    wasm.wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___wgpu_e826a35fab2f5699___backend__webgpu__webgpu_sys__gen_GpuDeviceLostInfo__GpuDeviceLostInfo______true__83(arg0, arg1, arg2);
 }
 
-function wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___wasm_bindgen_67eb0e2c75bf1d5d___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_67eb0e2c75bf1d5d___JsError___true_(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___wasm_bindgen_67eb0e2c75bf1d5d___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_67eb0e2c75bf1d5d___JsError___true_(arg0, arg1, arg2);
+function wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___wasm_bindgen_ef21a608bbbc3ce4___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_ef21a608bbbc3ce4___JsError___true_(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___wasm_bindgen_ef21a608bbbc3ce4___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_ef21a608bbbc3ce4___JsError___true_(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
 }
 
-function wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___wasm_bindgen_67eb0e2c75bf1d5d___sys__JsNullable_wgpu_8655c89763f5a13___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_d941ad8722425d2e___result__Result_____wasm_bindgen_67eb0e2c75bf1d5d___JsError___true_(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___wasm_bindgen_67eb0e2c75bf1d5d___sys__JsNullable_wgpu_8655c89763f5a13___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_d941ad8722425d2e___result__Result_____wasm_bindgen_67eb0e2c75bf1d5d___JsError___true_(arg0, arg1, arg2);
+function wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___wasm_bindgen_ef21a608bbbc3ce4___sys__JsNullable_wgpu_e826a35fab2f5699___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_d941ad8722425d2e___result__Result_____wasm_bindgen_ef21a608bbbc3ce4___JsError___true_(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___wasm_bindgen_ef21a608bbbc3ce4___sys__JsNullable_wgpu_e826a35fab2f5699___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_d941ad8722425d2e___result__Result_____wasm_bindgen_ef21a608bbbc3ce4___JsError___true_(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
 }
 
-function wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___wasm_bindgen_67eb0e2c75bf1d5d___sys__JsNullable_wgpu_8655c89763f5a13___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_d941ad8722425d2e___result__Result_____wasm_bindgen_67eb0e2c75bf1d5d___JsError___true__77(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___wasm_bindgen_67eb0e2c75bf1d5d___sys__JsNullable_wgpu_8655c89763f5a13___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_d941ad8722425d2e___result__Result_____wasm_bindgen_67eb0e2c75bf1d5d___JsError___true__77(arg0, arg1, arg2);
+function wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___wasm_bindgen_ef21a608bbbc3ce4___sys__JsNullable_wgpu_e826a35fab2f5699___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_d941ad8722425d2e___result__Result_____wasm_bindgen_ef21a608bbbc3ce4___JsError___true__84(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___wasm_bindgen_ef21a608bbbc3ce4___sys__JsNullable_wgpu_e826a35fab2f5699___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_d941ad8722425d2e___result__Result_____wasm_bindgen_ef21a608bbbc3ce4___JsError___true__84(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
 }
 
-function wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___wasm_bindgen_67eb0e2c75bf1d5d___sys__JsNullable_wgpu_8655c89763f5a13___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_d941ad8722425d2e___result__Result_____wasm_bindgen_67eb0e2c75bf1d5d___JsError___true__78(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___wasm_bindgen_67eb0e2c75bf1d5d___sys__JsNullable_wgpu_8655c89763f5a13___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_d941ad8722425d2e___result__Result_____wasm_bindgen_67eb0e2c75bf1d5d___JsError___true__78(arg0, arg1, arg2);
+function wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___wasm_bindgen_ef21a608bbbc3ce4___sys__JsNullable_wgpu_e826a35fab2f5699___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_d941ad8722425d2e___result__Result_____wasm_bindgen_ef21a608bbbc3ce4___JsError___true__85(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___wasm_bindgen_ef21a608bbbc3ce4___sys__JsNullable_wgpu_e826a35fab2f5699___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_d941ad8722425d2e___result__Result_____wasm_bindgen_ef21a608bbbc3ce4___JsError___true__85(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
 }
 
-function wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___js_sys_458a5018768f327f___Function_fn_wasm_bindgen_67eb0e2c75bf1d5d___JsValue_____wasm_bindgen_67eb0e2c75bf1d5d___sys__Undefined___js_sys_458a5018768f327f___Function_fn_wasm_bindgen_67eb0e2c75bf1d5d___JsValue_____wasm_bindgen_67eb0e2c75bf1d5d___sys__Undefined_______true_(arg0, arg1, arg2, arg3) {
-    wasm.wasm_bindgen_67eb0e2c75bf1d5d___convert__closures_____invoke___js_sys_458a5018768f327f___Function_fn_wasm_bindgen_67eb0e2c75bf1d5d___JsValue_____wasm_bindgen_67eb0e2c75bf1d5d___sys__Undefined___js_sys_458a5018768f327f___Function_fn_wasm_bindgen_67eb0e2c75bf1d5d___JsValue_____wasm_bindgen_67eb0e2c75bf1d5d___sys__Undefined_______true_(arg0, arg1, arg2, arg3);
+function wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___js_sys_2f80677e0f109796___Function_fn_wasm_bindgen_ef21a608bbbc3ce4___JsValue_____wasm_bindgen_ef21a608bbbc3ce4___sys__Undefined___js_sys_2f80677e0f109796___Function_fn_wasm_bindgen_ef21a608bbbc3ce4___JsValue_____wasm_bindgen_ef21a608bbbc3ce4___sys__Undefined_______true_(arg0, arg1, arg2, arg3) {
+    wasm.wasm_bindgen_ef21a608bbbc3ce4___convert__closures_____invoke___js_sys_2f80677e0f109796___Function_fn_wasm_bindgen_ef21a608bbbc3ce4___JsValue_____wasm_bindgen_ef21a608bbbc3ce4___sys__Undefined___js_sys_2f80677e0f109796___Function_fn_wasm_bindgen_ef21a608bbbc3ce4___JsValue_____wasm_bindgen_ef21a608bbbc3ce4___sys__Undefined_______true_(arg0, arg1, arg2, arg3);
 }
 
 
@@ -2259,7 +2380,7 @@ const WiggleSourceFinalization = (typeof FinalizationRegistry === 'undefined')
     : new FinalizationRegistry(ptr => wasm.__wbg_wigglesource_free(ptr, 1));
 
 function addToExternrefTable0(obj) {
-    const idx = wasm.__externref_table_alloc_command_export();
+    const idx = wasm.__externref_table_alloc();
     wasm.__wbindgen_externrefs.set(idx, obj);
     return idx;
 }
@@ -2272,7 +2393,7 @@ function _assertClass(instance, klass) {
 
 const CLOSURE_DTORS = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(state => wasm.__wbindgen_destroy_closure_command_export(state.a, state.b));
+    : new FinalizationRegistry(state => wasm.__wbindgen_destroy_closure(state.a, state.b));
 
 function debugString(val) {
     switch (typeof val) {
@@ -2399,7 +2520,7 @@ function handleError(f, args) {
         return f.apply(this, args);
     } catch (e) {
         const idx = addToExternrefTable0(e);
-        wasm.__wbindgen_exn_store_command_export(idx);
+        wasm.__wbindgen_exn_store(idx);
     }
 }
 
@@ -2426,7 +2547,7 @@ function makeMutClosure(arg0, arg1, f) {
     };
     real._wbg_cb_unref = () => {
         if (--state.cnt === 0) {
-            wasm.__wbindgen_destroy_closure_command_export(state.a, state.b);
+            wasm.__wbindgen_destroy_closure(state.a, state.b);
             state.a = 0;
             CLOSURE_DTORS.unregister(state);
         }
@@ -2505,7 +2626,7 @@ function passStringToWasm0(arg, malloc, realloc) {
 
 function takeFromExternrefTable0(idx) {
     const value = wasm.__wbindgen_externrefs.get(idx);
-    wasm.__externref_table_dealloc_command_export(idx);
+    wasm.__externref_table_dealloc(idx);
     return value;
 }
 
@@ -2547,6 +2668,7 @@ function __wbg_finalize_init(instance, module) {
     cachedFloat32ArrayMemory0 = null;
     cachedUint32ArrayMemory0 = null;
     cachedUint8ArrayMemory0 = null;
+    wasm.__wasm_call_ctors();
     wasm.__wbindgen_start();
     return wasm;
 }

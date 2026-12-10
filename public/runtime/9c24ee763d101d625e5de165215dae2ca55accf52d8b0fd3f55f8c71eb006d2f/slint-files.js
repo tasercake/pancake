@@ -1,5 +1,7 @@
 import contract from "./workspace.json" with { type: "json" };
-import { filesFromDrop, filesInFolders, loadFolders, openFolderHistory, plainFiles, saveFolders } from "./local-files.js";
+import {
+    filesFromDrop, filesInFolders, loadFolders, openFolderHistory, plainFiles, rememberExport, saveFolders, skipExports,
+} from "./local-files.js";
 import { downloadSample, readSampleCatalog, readSampleCover } from "./sample-catalog.js";
 
 function supported(name) {
@@ -150,9 +152,11 @@ export function mountFiles(root, receive) {
 
     async function acceptFolder(handle, mode = "files") {
         const leaves = mode === "bracket-files" ? [] : undefined;
-        const picked = await filesInFolders([handle], supported, leaves);
-        if (!picked.length && !leaves) throw new Error("The selected folder has no supported images.");
-        if (await importFiles(picked, mode, { leaves }) && mode === "files") await rememberFolder(handle);
+        const folder = mode === "files" ? { subfolders: 0, exports: 0 } : undefined;
+        const picked = await filesInFolders([handle], supported, { leaves, skipped: folder });
+        const admitted = mode === "relink-files" ? picked : await skipExports(picked, folder ?? { exports: 0 });
+        if (!admitted.length && !leaves && !folder) throw new Error("The selected folder has no supported images.");
+        if (await importFiles(admitted, mode, { leaves, folder }) && mode === "files") await rememberFolder(handle);
     }
 
     // Permission needs the Export and continue gesture, before asynchronous delivery.
@@ -267,29 +271,36 @@ export function mountFiles(root, receive) {
             folderMode = "files";
             receive({ type: "file-cancelled" });
         });
-        input.addEventListener("change", () => {
+        input.addEventListener("change", async () => {
             const mode = id === "folder" ? folderMode : "files";
             folderMode = "files";
-            let picked = plainFiles(input.files);
+            const picked = plainFiles(input.files);
             input.value = "";
-            if (!picked.length) {
-                receive({ type: "file-cancelled" });
-                return;
-            }
-            if (id === "folder") {
-                if (picked.length > contract.import_limit) {
-                    fileError(new Error("Too many entries in the selected folder."));
+            try {
+                if (id === "files") {
+                    if (picked.length) await importFiles(picked);
+                    else receive({ type: "file-cancelled" });
                     return;
                 }
-                picked = picked.filter(({ file, path }) => (
-                    supported(file.name) && !path.split("/").some((part) => part.startsWith("."))
-                ));
-                if (!picked.length) {
-                    fileError(new Error("The selected folder has no supported images."));
-                    return;
+                if (picked.length > contract.import_limit) throw new Error("Too many entries in the selected folder.");
+                const paths = picked.filter(({ path }) => !path.split("/").some(part => part.startsWith(".")));
+                const folder = mode === "files" ? { subfolders: 0, exports: 0 } : undefined;
+                const nested = new Set();
+                const candidates = paths.filter(({ file, path }) => {
+                    const parts = path.split("/");
+                    if (folder && parts.length > 2) {
+                        nested.add(parts[1]);
+                        return false;
+                    }
+                    return supported(file.name);
+                });
+                if (folder) folder.subfolders = nested.size;
+                const admitted = mode === "relink-files" ? candidates : await skipExports(candidates, folder ?? { exports: 0 });
+                if (!admitted.length && !folder && mode !== "bracket-files") {
+                    throw new Error("The selected folder has no supported images.");
                 }
-            }
-            void importFiles(picked, mode).catch(fileError);
+                await importFiles(admitted, mode, { folder });
+            } catch (error) { fileError(error); }
         });
     }
 
@@ -302,7 +313,11 @@ export function mountFiles(root, receive) {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
         if (receive({ type: "file-opening" })) {
-            void filesFromDrop(event.dataTransfer, supported).then(importFiles).catch(fileError);
+            void filesFromDrop(event.dataTransfer, supported).then(async ({ picked, skipped }) => {
+                if (!skipped) return importFiles(picked);
+                const admitted = await skipExports(picked, skipped);
+                return importFiles(admitted, "files", { folder: skipped });
+            }).catch(fileError);
         }
     });
 
@@ -412,8 +427,9 @@ export function mountFiles(root, receive) {
 
     return {
         openFiles, openFolder, prepareRecent, forgetPrepared, openPreparedFolder,
-        samples, openSample, cancelSample, clearHistory, file, chooseDestination, protectSources, retain,
+        samples, openSample, cancelSample, clearHistory, file, chooseDestination, protectSources, retain, rememberExport,
         protectRetouchSource, clearRetouchSources: () => retouchSources.clear(),
         restoreStackSession, storeStackSession, optionalFile: id => records.get(id)?.file ?? null,
+        projectOriginals: () => Array.from(records.values(), ({ file }) => file),
     };
 }

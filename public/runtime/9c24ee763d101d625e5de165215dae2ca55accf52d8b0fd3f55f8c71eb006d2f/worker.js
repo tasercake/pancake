@@ -141,6 +141,7 @@ self.addEventListener("message", ({ data }) => {
             } else if (active?.id === data.id) control(data.type, active);
             break;
         case "export":
+        case "export-preview":
         case "result-preview":
             enqueueResult(() => deliver(data));
             break;
@@ -182,6 +183,8 @@ self.addEventListener("message", ({ data }) => {
             retouchTail = retouchTail.then(() => edit(data)).catch(error => {
                 if (data.type === "retouch-export") {
                     postMessage({ type: "operation-error", id: data.id, message: diagnostic(error) });
+                } else if (error?.name === "MissingProjectOriginals") {
+                    postMessage({ type: "retouch-needs-originals", document: data.document, message: diagnostic(error) });
                 } else {
                     postMessage({ type: "retouch-error", document: data.document, message: diagnostic(error) });
                 }
@@ -522,20 +525,24 @@ async function cachedResult(id, keep = []) {
     try {
         file = await resultFile(backing.key, false);
     } catch {
-        throw new Error("This render is missing from local storage. Rerun it from its saved recipe.");
+        throw new Error("This result is missing from local storage. Open the project and choose Rebuild result.");
     }
+    const image = await readResultCache(file, backing.names);
+    retained.set(id, { image, size: backing.size });
+    retainedBytes += backing.size;
+    return image;
+}
+
+async function readResultCache(file, names) {
     const handle = await file.createSyncAccessHandle();
     let offset = 0;
     try {
-        const image = BrowserImage.read_cache(limit => {
+        return BrowserImage.read_cache(limit => {
             const bytes = new Uint8Array(limit);
             const read = handle.read(bytes, { at: offset });
             offset += read;
             return bytes.subarray(0, read);
-        }, backing.names);
-        retained.set(id, { image, size: backing.size });
-        retainedBytes += backing.size;
-        return image;
+        }, names);
     } finally {
         handle.close();
     }
@@ -621,6 +628,10 @@ async function deliver({ type, id, result, artifact, name, viewport: size = view
         if (!image) throw new Error("Select a retained result first.");
         if (type === "result-preview") {
             sendRaster({ type, id, result, viewport: size, geometry: JSON.parse(image.geometry()) }, image.preview_raster(...size));
+        } else if (type === "export-preview") {
+            const preview = image.export_preview(JSON.stringify(artifact));
+            const [width, height] = preview.raster_dimensions();
+            sendRaster({ type, id, width, height }, preview);
         } else {
             let lastPercent = -1;
             const progress = (completed, total) => {
@@ -635,7 +646,7 @@ async function deliver({ type, id, result, artifact, name, viewport: size = view
         }
     } catch (error) {
         postMessage({
-            type: type === "result-preview" ? "result-preview-error" : "operation-error",
+            type: type === "export" ? "operation-error" : `${type}-error`,
             id, message: diagnostic(error),
         });
     }
@@ -656,7 +667,7 @@ async function edit(command) {
     }
     if (type === "retouch-project" && command.operation === "open") {
         if (editor?.dirty()) throw new Error("Save the open Retouch project before opening another workspace.");
-        const opened = openRetouchFile(file);
+        const opened = await openRetouchFile(file, command.originals || []);
         releaseCheckpoint(document);
         editor?.free();
         retouch.set(document, opened);
@@ -678,6 +689,7 @@ async function edit(command) {
             numbers: [0, 0, 0] }));
     }
     const before = editor.save_point();
+    const previousComparison = editor.comparison_state();
     let image = true;
     switch (type) {
         case "retouch-input": {
@@ -686,7 +698,7 @@ async function edit(command) {
                 const source = await cachedResult(result);
                 const original = retainedFiles.get(result)?.[frame];
                 if (source && original) {
-                    editor.pin(await editor.admit_frame(source, await engine, frame, original, scratchBacking));
+                    editor.pin_original(await editor.admit_frame(source, await engine, frame, original, scratchBacking), frame);
                     break;
                 }
             }
@@ -735,16 +747,18 @@ async function edit(command) {
             const files = retainedFiles.get(result);
             const source = await cachedResult(result);
             const index = (files?.length ?? editor.capture_count()) - 1;
-            if (index < 0) throw new Error("Open a project with original frames to repair the background.");
-            if (files && source) await editor.admit_frame(source, await engine, index, files[index], scratchBacking);
-            editor.preview_background(index);
+            if (!editor.has_pinned_source()) {
+                if (index < 0) throw new Error("Open a project with original frames to repair the background.");
+                if (files && source) await editor.admit_frame(source, await engine, index, files[index], scratchBacking);
+            }
+            editor.preview_background(Math.max(0, index));
             break;
         }
         case "retouch-restack": {
             cancelledRestacks.delete(document);
             const inputs = retainedFiles.get(result);
             const source = await cachedResult(result);
-            const frames = captureRange(command.frames, inputs?.length ?? editor.capture_count());
+            const frames = BrowserRetouch.repair_frames(command.frames, inputs?.length ?? editor.capture_count());
             if (inputs && source) {
                 for (const frame of frames) {
                     if (cancelledRestacks.has(document)) throw new Error("Restack cancelled.");
@@ -760,6 +774,20 @@ async function edit(command) {
             if (command.operation === "relink") {
                 await editor.relink(await engine, command.frame, file, scratchBacking);
             }
+            if (command.operation === "relink-all") {
+                const stack = await cachedResult(result);
+                const originals = retainedFiles.get(result);
+                if (stack && originals) await linkCaptures(editor, stack, originals);
+                let linked = 0;
+                for (const candidate of command.files) {
+                    try {
+                        if (await editor.relink_matching(await engine, candidate, scratchBacking)) linked++;
+                    } catch {
+                        // Each matching original is independent. Report any links still missing.
+                    }
+                }
+                editor.report_relinked(linked);
+            }
             break;
         case "retouch-export": {
             const { id, artifact, name, savePoint } = command;
@@ -773,8 +801,7 @@ async function edit(command) {
                 try {
                     const stack = await cachedResult(result);
                     const files = retainedFiles.get(result);
-                    if (stack && files) await linkCaptures(editor, stack, files, artifact.portable);
-                    if (artifact.portable) editor.check_portable();
+                    if (stack && files) await linkCaptures(editor, stack, files);
                 } finally {
                     prepared = Array.from(editor.save_point());
                     if (prepared.some((point, index) => point !== actual[index])) {
@@ -797,8 +824,16 @@ async function edit(command) {
     if (image) {
         const detail = Uint32Array.from(command.detail || []);
         sendRaster(event, editor.preview(...size, detail, false));
-        if (event.opening || type === "retouch-start" || type === "retouch-view") {
-            sendRaster({ type: "retouch-comparison", document, detailed: event.detailed },
+        const sourceChanged = event.opening || type === "retouch-start" ||
+            previousComparison !== editor.comparison_state();
+        if (event.detailed && sourceChanged) {
+            sendRaster({ type: "retouch-comparison", document, detailed: false,
+                label: event.state.comparison_label },
+                editor.preview(...size, new Uint32Array(), true));
+        }
+        if (sourceChanged || type === "retouch-view") {
+            sendRaster({ type: "retouch-comparison", document, detailed: event.detailed,
+                label: event.state.comparison_label },
                 editor.preview(...size, detail, true));
         }
     } else {
@@ -811,21 +846,21 @@ async function edit(command) {
 
 function retouchState(editor, { type, document, operation, detail }) {
     const opening = type === "retouch-recover" || (type === "retouch-project" && operation === "open");
+    const state = JSON.parse(editor.state());
     return {
-        type: "retouch-state", document, state: JSON.parse(editor.state()), dirty: editor.dirty(),
+        type: "retouch-state", document, state, dirty: editor.dirty(),
         opening,
         bounds: detail || [...editor.bounds()], detailed: Boolean(detail), revision: editor.revision(),
-        savePoint: Array.from(editor.save_point()), hasSelection: editor.has_export_mask(),
+        savePoint: Array.from(editor.save_point()), hasSelection: state.selection,
         outputBounds: Array.from(editor.bounds()),
         projectName: projectNames.get(document),
         stackProject: opening ? editor.stack_project() : undefined,
     };
 }
 
-async function linkCaptures(editor, stack, files, portable) {
+async function linkCaptures(editor, stack, files) {
     const links = [];
     for (const [index, file] of files.entries()) {
-        if (portable) await editor.admit_frame(stack, await engine, index, file, scratchBacking);
         let digest = editor.known_fingerprint(index);
         if (!digest.length) {
             try {
@@ -839,36 +874,34 @@ async function linkCaptures(editor, stack, files, portable) {
     editor.catalog(stack, JSON.stringify(links));
 }
 
-function openRetouchFile(file) {
+async function openRetouchFile(file, originals) {
     if (file.size > 1024 * 1024 * 1024) throw new Error("The workfile exceeds this browser's supported size.");
     const reader = new FileReaderSync();
     let offset = 0;
-    return BrowserRetouch.open_backed(limit => {
+    const read = limit => {
         const bytes = new Uint8Array(reader.readAsArrayBuffer(file.slice(offset, offset + limit)));
         offset += bytes.length;
         return bytes;
-    }, (start, size) => ({
+    };
+    const header = new Uint8Array(reader.readAsArrayBuffer(file.slice(0, 8)));
+    if (header[6] === 3) {
+        const hint = BrowserRetouch.linked_cache_hint(read);
+        offset = 0;
+        let cached;
+        if (hint) {
+            const [key, names] = JSON.parse(hint);
+            try { cached = await readResultCache(await resultFile(key, false), names); }
+            catch { /* A missing or stale cache is rebuilt from the linked originals. */ }
+        }
+        return BrowserRetouch.open_linked(await engine, read, originals, cached);
+    }
+    return BrowserRetouch.open_backed(read, (start, size) => ({
         read(at, count) {
             if (at < 0 || at + count > size) throw new Error("Retouch storage page is outside the original donor.");
             return new Uint8Array(reader.readAsArrayBuffer(file.slice(start + at, start + at + count)));
         },
         dispose() {},
     }));
-}
-
-function captureRange(text, count) {
-    if (!count) throw new Error("Relink the original frames to rebuild this area.");
-    if (text === "") return Array.from({ length: count }, (_, index) => index);
-    const indices = new Set();
-    for (const field of text.split(",")) {
-        const range = /^(\d+)\s*(?:-\s*(\d+))?$/.exec(field.trim());
-        if (!range) throw new Error("Enter a list or range such as 1-3,5.");
-        const first = Number(range[1]);
-        const last = Number(range[2] ?? range[1]);
-        if (first < 1 || first > last || last > count) throw new Error("A frame range is outside the stack.");
-        for (let frame = first; frame <= last; frame++) indices.add(frame - 1);
-    }
-    return [...indices].sort((a, b) => a - b);
 }
 
 
