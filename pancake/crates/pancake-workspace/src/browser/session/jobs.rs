@@ -971,6 +971,11 @@ impl Jobs {
         self.results.get(index).map(|result| result.generation.id)
     }
 
+    /// Whether a worker event still belongs to one of this tab's results.
+    pub(super) fn has_result(&self, id: u32) -> bool {
+        self.results.iter().any(|result| result.generation.id == id)
+    }
+
     /// Resolve one result to its immutable worker image, first capture and geometry.
     pub(super) fn proof_target(&self, index: usize) -> Option<(u32, u32, Geometry)> {
         let result = self.results.get(index)?;
@@ -1043,6 +1048,41 @@ impl Jobs {
     ) -> UiResult {
         self.results.push(result);
         self.publish_results(window, host)
+    }
+
+    /// Close the removed result's preview and rebind the remaining rows.
+    /// # Errors
+    /// Returns a stale result, invalid view binding, or failed worker dispatch.
+    pub(super) fn remove_result(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+        index: usize,
+    ) -> UiResult {
+        if self.results.get(index).is_none() {
+            return Err("The stack result was removed.".into());
+        }
+        let selected = Self::selection(window, "selected-result")?;
+        let _removed = self.results.remove(index);
+        self.preferred_result = self
+            .preferred_result
+            .and_then(|preferred| crate::projects::result_after_delete(preferred, index));
+        self.preview = None;
+        self.display = None;
+        self.live = None;
+        self.clear_effect(host)?;
+        view::live_mode(window, None)?;
+        self.publish_results(window, host)?;
+        if let Some(selected) = selected {
+            if let Some(next) =
+                crate::projects::selection_after_delete(selected, index, self.results.len())
+            {
+                self.show_result(window, host, next)?;
+            } else {
+                view::clear_image(window)?;
+            }
+        }
+        Ok(())
     }
 
     /// Publish exact output choices and receipts without changing the viewer.

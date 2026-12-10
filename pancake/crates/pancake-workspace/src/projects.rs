@@ -45,17 +45,8 @@ pub fn show(window: &ComponentInstance, batch: &Batch, inspector: &BatchView) ->
             .is_some_and(|tab| !tab.document.recipe.frames.is_empty())
             .into(),
     )?;
-    let variants = active
-        .into_iter()
-        .flat_map(|tab| tab.document.variants.iter())
-        .map(|variant| SharedString::from(variant.name.as_str()))
-        .collect::<Vec<_>>();
     window.set_property("project-tabs", ModelRc::new(VecModel::from(tabs)).into())?;
     window.set_property("selected-project-tab", selected.into())?;
-    window.set_property(
-        "project-variants",
-        ModelRc::new(VecModel::from(variants)).into(),
-    )?;
     window.set_property("projects-enabled", true.into())?;
     inspector.show(window, batch)
 }
@@ -141,6 +132,23 @@ pub fn can_switch(window: &ComponentInstance) -> UiResult<bool> {
         && !value::<bool>(window, "delivery-visible")?
         && !value::<bool>(window, "host-busy")?
         && value::<SharedString>(window, "prompt")?.is_empty())
+}
+
+/// Move a surviving row's ordinal after a result is removed.
+#[must_use]
+pub fn result_after_delete(index: usize, deleted: usize) -> Option<usize> {
+    match index.cmp(&deleted) {
+        std::cmp::Ordering::Less => Some(index),
+        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Greater => index.checked_sub(1),
+    }
+}
+
+/// Retain the viewed result or choose the nearest result if it was deleted.
+#[must_use]
+pub fn selection_after_delete(index: usize, deleted: usize, remaining: usize) -> Option<usize> {
+    result_after_delete(index, deleted)
+        .or_else(|| remaining.checked_sub(1).map(|last| index.min(last)))
 }
 
 /// Convert each stable row to the shared Slint input struct.

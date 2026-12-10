@@ -8,6 +8,77 @@ use pancake::{
     image_io::{RgbImage, export},
 };
 
+/// Edit a named result into a new stack project with its source order and relative paths resolved.
+/// # Errors
+/// Returns a filesystem, CLI, or recipe mismatch.
+#[test]
+fn project_edit_restores_settings_and_removes_the_named_result()
+-> Result<(), Box<dyn std::error::Error>> {
+    use pancake::config::JobSettings;
+    use pancake::project::{Project, Recipe};
+    let root = tempfile::tempdir()?;
+    let sources = root.path().join("captures");
+    std::fs::create_dir(&sources)?;
+    let current = Recipe::new(
+        ["near.png", "far.png"].map(std::path::PathBuf::from),
+        JobSettings::default(),
+    );
+    let mut prior = Recipe::new(
+        ["far.png", "middle.png", "near.png"].map(std::path::PathBuf::from),
+        JobSettings {
+            kernel_size: 13,
+            ..JobSettings::default()
+        },
+    );
+    prior
+        .frames
+        .get_mut(1)
+        .ok_or("Expected the excluded capture.")?
+        .included = false;
+    let mut project = Project::new("Fern", current);
+    project.add_variant("Prior".into(), prior.clone(), None)?;
+    let original = sources.join("fern.pancake");
+    let original_bytes = project.encode()?;
+    std::fs::write(&original, &original_bytes)?;
+    call(
+        root.path(),
+        &[
+            "project",
+            "edit",
+            "captures/fern.pancake",
+            "--output",
+            "restored.pancake",
+            "restore-settings",
+            "Prior",
+        ],
+    )?;
+    let restored = Project::decode(&std::fs::read(root.path().join("restored.pancake"))?)?;
+    prior.resolve_sources_from(&sources);
+    if restored.recipe != prior || restored.variants.len() != 1 {
+        return Err("Restore must copy the complete recipe into the new workfile.".into());
+    }
+    call(
+        root.path(),
+        &[
+            "project",
+            "edit",
+            "restored.pancake",
+            "--output",
+            "deleted.pancake",
+            "delete-result",
+            "Prior",
+        ],
+    )?;
+    let deleted = Project::decode(&std::fs::read(root.path().join("deleted.pancake"))?)?;
+    if deleted.recipe != prior
+        || !deleted.variants.is_empty()
+        || std::fs::read(original)? != original_bytes
+    {
+        return Err("Deleting the result changed the current recipe or the input workfile.".into());
+    }
+    Ok(())
+}
+
 /// Import two folders, then process both queue entries from a new process.
 /// # Errors
 /// Returns a filesystem, fixture, CLI or durable queue failure.

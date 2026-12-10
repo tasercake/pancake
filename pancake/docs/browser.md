@@ -35,9 +35,10 @@ and windows.
    [Preview alignment](desktop.md#browse-sources-and-adjust-the-workspace)
 3. Use **Fit**, **1:1**, or the zoom buttons to inspect the result.
    Click a thumbnail to inspect a source, or a retained result under **Results**
-   to return to that stack. Choose **Review alignment** under **Results** and
-   select a frame to inspect its applied alignment and reference.
-   [Desktop and browser alignment controls](desktop.md#adjust-a-stack)
+   to return to that stack. Use **Restore** to load that result's settings and
+   frame order, or **×** to delete it after confirming. Choose **Review
+   alignment** under **Results** and select a frame to inspect its applied
+   alignment and reference. [Desktop and browser alignment controls](desktop.md#adjust-a-stack)
 4. Open **Export** for the named result. Review the artifact, filename, and
    effective precision, then export. If your browser offers a save picker,
    choose the destination there. Otherwise Pancake requests a download with

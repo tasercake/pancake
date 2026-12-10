@@ -83,6 +83,14 @@ impl Retouch {
         self.snapshots.keys().copied().collect()
     }
 
+    /// Forget the editor belonging to one deleted stack result.
+    pub(super) fn forget(&mut self, document: u32) {
+        let _dirty = self.dirty.remove(&document);
+        let _snapshot = self.snapshots.remove(&document);
+        let _workfile = self.workfiles.remove(&document);
+        let _unbacked = self.unbacked.remove(&document);
+    }
+
     /// Whether this editor lost its last recorded workfile to replacement.
     pub(super) fn workfile_replaced(&self, document: u32) -> bool {
         self.unbacked.contains(&document)
@@ -350,6 +358,12 @@ pub(super) fn receive(
             preview_width,
             preview_height,
         } => {
+            if !opening
+                && session.retouch.standalone != Some(document)
+                && !session.jobs.has_result(document)
+            {
+                return Ok(true);
+            }
             let [_, _, width, height] = output_bounds.unwrap_or(bounds);
             let _previous = session.retouch.snapshots.insert(
                 document,

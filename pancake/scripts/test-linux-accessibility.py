@@ -237,6 +237,53 @@ def verify_alignment_warning(desktop):
                  "Escape to close the comparison and return to Review alignment")
 
 
+def verify_result_actions(desktop):
+    """Restore the first stack's settings and confirm removal using the result row."""
+    role = Atspi.Role
+
+    def restore_button():
+        return next((node for node in descendants(desktop.app())
+                     if node.get_name() == "Restore settings for Parfait · 01"), None)
+
+    restore = desktop.wait(restore_button, "Restore settings on the first result")
+    restore_id = restore.get_accessible_id()
+    if restore.get_role() != role.PUSH_BUTTON or not restore.grab_focus():
+        raise RuntimeError("Restore settings should be an accessible keyboard button")
+    desktop.wait(lambda: desktop.focused(restore_id), "focus on Restore settings")
+    desktop.key("Return")
+    desktop.entry("stack.status", role.LABEL, "Settings restored")
+    alignment = desktop.entry("alignment", role.COMBO_BOX, "Alignment")
+    if not alignment.grab_focus():
+        raise RuntimeError("Alignment should accept focus after restoring settings")
+    desktop.wait(lambda: desktop.focused("alignment"), "focus on the restored alignment")
+    desktop.key("Return")
+    desktop.wait(lambda: any(node.get_name() == "Off" and
+                             node.get_state_set().contains(Atspi.StateType.CHECKED)
+                             for node in descendants(desktop.app())),
+                 "restored Off alignment")
+    desktop.key("Escape")
+
+    identity = restore_id.removesuffix(".restore") + ".delete"
+    delete = desktop.entry(identity, role.PUSH_BUTTON, "Delete Parfait · 01")
+    if not delete.grab_focus():
+        raise RuntimeError("Delete result should accept keyboard focus")
+    desktop.wait(lambda: desktop.focused(identity), "focus on Delete result")
+    desktop.key("space")
+    desktop.entry("confirmation.dialog", role.PANEL, "Delete Parfait · 01?")
+    desktop.key("Escape")
+    desktop.wait(lambda: desktop.focused(identity), "cancel returning focus to Delete result")
+    desktop.key("Return")
+    confirm = desktop.entry("dialog.delete_result", role.PUSH_BUTTON, "Delete")
+    if not confirm.grab_focus():
+        raise RuntimeError("Confirm deletion should accept keyboard focus")
+    desktop.wait(lambda: desktop.focused("dialog.delete_result"), "focus on Confirm deletion")
+    desktop.key("Return")
+    desktop.entry("stack.status", role.LABEL, "Result deleted")
+    if desktop.control(identity):
+        raise RuntimeError("The deleted result's actions are still present")
+    desktop.entry("results.count", role.LABEL, "1")
+
+
 def verify(pid):
     role = Atspi.Role
     desktop = Desktop(pid)
@@ -312,6 +359,8 @@ def verify(pid):
     desktop.entry("inspect.column", role.ENTRY, "Pixel column")
     desktop.entry("inspect.row", role.ENTRY, "Pixel row")
     desktop.entry("inspect.commit", role.PUSH_BUTTON, "Inspect pixel")
+    desktop.key("Escape")
+    verify_result_actions(desktop)
     print("AT-SPI roles, names, keyboard navigation, stack completion, and focus restoration passed.")
 
 

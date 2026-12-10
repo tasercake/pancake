@@ -3047,11 +3047,15 @@ export component Workspace inherits Window {
     in property <[string]> result-identities;
     in property <[string]> recent-folders;
     in property <bool> result-cropped;
-    in property <string> prompt;
+    in-out property <string> prompt;
     in property <bool> prompt-has-unsaved;
     in property <int> prompt-unsaved-count;
     in property <bool> prompt-dirty-retouch;
-    private property <string> transition-title: root.prompt == "replace" ? SharedUi.text-replace-workspace
+    private property <int> delete-result-index: -1;
+    private property <string> delete-result-label;
+    private property <bool> confirming-delete-result: root.prompt == "delete-result";
+    private property <string> transition-title: root.confirming-delete-result ? "Delete \{root.delete-result-label}?"
+        : root.prompt == "replace" ? SharedUi.text-replace-workspace
         : !root.delivery-enabled ? SharedUi.text-save-workspace
         : root.prompt == "new" ? "Start a new workspace?"
         : root.prompt == "close-project" ? "Close this project tab?"
@@ -3219,7 +3223,6 @@ export component Workspace inherits Window {
     in property <[BatchCandidate]> batch-candidates;
     in property <[BatchJob]> batch-jobs;
     in property <[string]> batch-skipped;
-    in property <[string]> project-variants;
     in property <int> batch-waiting;
     in property <int> batch-selected;
     in property <bool> batch-choosing;
@@ -3500,7 +3503,7 @@ export component Workspace inherits Window {
     }
 
     public function start-stack() {
-        if !root.proof-open && !root.batch-busy && root.actions.start && root.included-count != 0 && root.included-count != 1 && root.compute-ready { root.stack(); }
+        if root.prompt == "" && !root.proof-open && !root.batch-busy && root.actions.start && root.included-count != 0 && root.included-count != 1 && root.compute-ready { root.stack(); }
     }
 
     public function open-export-options() {
@@ -3570,7 +3573,7 @@ export component Workspace inherits Window {
     public function dismiss-active() -> bool {
         if root.delivery-visible { root.delivery-dismiss(); return true; }
         if root.samples-visible || root.sample-downloading { root.close-samples(); return true; }
-        if root.prompt != "" { root.cancel-transition(); return true; }
+        if root.prompt != "" { root.cancel-confirmation(); return true; }
         if root.proof-open { root.leave-proof(); return true; }
         if root.quality-region >= 0 && !root.retouch-active { root.quality-region = -1; return true; }
         if root.dismiss-alignment-preview() { return true; }
@@ -3612,6 +3615,40 @@ export component Workspace inherits Window {
         }
         root.focus-return-consumed = root.focus-return-serial;
         return true;
+    }
+
+    function result-id(index: int) -> string {
+        return "result.\{index < root.result-identities.length ? root.result-identities[index] : "\{index}"}";
+    }
+
+    function cancel-confirmation() {
+        if root.confirming-delete-result {
+            root.prompt = "";
+            root.focus-return-id = "\{root.result-id(root.delete-result-index)}.delete";
+            root.focus-return-serial += 1;
+        } else {
+            root.cancel-transition();
+        }
+    }
+
+    function confirm-workspace-action() {
+        if root.confirming-delete-result {
+            let index = root.delete-result-index;
+            let count = root.results.length;
+            root.prompt = "";
+            root.project-command("delete-result", index);
+            if root.results.length == count {
+                root.focus-return-id = "\{root.result-id(index)}.delete";
+            } else {
+                root.proof-a = 0;
+                root.proof-b = 1;
+                root.focus-return-id = root.results.length == 0 ? "stack.start"
+                    : root.result-id(min(index, root.results.length - 1));
+            }
+            root.focus-return-serial += 1;
+        } else {
+            root.confirm-transition();
+        }
     }
 
     function close-review() {
@@ -5071,17 +5108,28 @@ export component Workspace inherits Window {
                                         clicked => { root.compare-result-alignment(1); }
                                     }
                                     for label[index] in root.results: VerticalLayout {
-                                        property <string> stable-id: "result.\{index < root.result-identities.length ? root.result-identities[index] : "\{index}"}";
+                                        property <string> stable-id: root.result-id(index);
                                         spacing: 2px;
                                         HorizontalLayout {
                                             spacing: 4px;
                                             ViewCommand {
+                                                property <int> return-focus: root.focus-return-serial;
+                                                init => { if root.return-focus-to(stable-id) { self.focus-command(); } }
+                                                changed return-focus => { if root.return-focus-to(stable-id) { self.focus-command(); } }
                                                 text: label;
                                                 checkable: true;
                                                 checked: root.selected-result == index;
                                                 horizontal-stretch: 1;
                                                 accessible-id: stable-id;
                                                 clicked => { root.select-result(index); }
+                                            }
+                                            if root.projects-enabled: ViewCommand {
+                                                text: "Restore";
+                                                flat: true;
+                                                accessible-id: "\{stable-id}.restore";
+                                                accessible-label: "Restore settings for \{label}";
+                                                enabled: root.can-switch-project;
+                                                clicked => { root.project-command("restore-settings", index); }
                                             }
                                             if root.delivery-enabled: ViewCommand {
                                                 glyph: Glyph.export;
@@ -5090,6 +5138,21 @@ export component Workspace inherits Window {
                                                 accessible-label: "Export \{label}";
                                                 enabled: root.delivery-available;
                                                 clicked => { root.open-result-export(index); }
+                                            }
+                                            if root.projects-enabled: ViewCommand {
+                                                property <int> return-focus: root.focus-return-serial;
+                                                init => { if root.return-focus-to(self.accessible-id) { self.focus-command(); } }
+                                                changed return-focus => { if root.return-focus-to(self.accessible-id) { self.focus-command(); } }
+                                                glyph: Glyph.close;
+                                                flat: true;
+                                                accessible-id: "\{stable-id}.delete";
+                                                accessible-label: "Delete \{label}";
+                                                enabled: root.can-switch-project;
+                                                clicked => {
+                                                    root.delete-result-index = index;
+                                                    root.delete-result-label = label;
+                                                    root.prompt = "delete-result";
+                                                }
                                             }
                                         }
                                         if root.delivery-enabled && index < root.delivery-receipts.length
@@ -5100,15 +5163,6 @@ export component Workspace inherits Window {
                                             accessible-id: "\{stable-id}.receipt";
                                         }
                                     }
-                                }
-                                if root.projects-enabled && root.project-variants.length > 0: DeskChoice {
-                                    model: root.project-variants;
-                                    current-index: -1;
-                                    placeholder: "Saved renders";
-                                    accessible-id: "project.variants";
-                                    accessible-label: "Saved stack renders";
-                                    enabled: root.can-switch-project;
-                                    choose-index(index) => { root.project-command("variant", index); return false; }
                                 }
                             }
                         }
@@ -5194,6 +5248,9 @@ export component Workspace inherits Window {
                             if !root.running: HorizontalLayout {
                                 spacing: 4px;
                                 ViewCommand {
+                                    property <int> return-focus: root.focus-return-serial;
+                                    init => { if root.return-focus-to("stack.start") { self.focus-command(); } }
+                                    changed return-focus => { if root.return-focus-to("stack.start") { self.focus-command(); } }
                                     text: root.batch-busy ? "Batch is running" : SharedUi.text-start-stack;
                                     primary: !root.live-finished;
                                     accessible-id: "stack.start";
@@ -5619,7 +5676,7 @@ export component Workspace inherits Window {
             forward-focus: keep-working;
             key-pressed(event) => {
                 if event.text == Key.Escape {
-                    root.cancel-transition();
+                    root.cancel-confirmation();
                     return accept;
                 }
                 return reject;
@@ -5627,7 +5684,7 @@ export component Workspace inherits Window {
 
             Rectangle {
                 background: #0008;
-                TouchArea { clicked => { root.cancel-transition(); } }
+                TouchArea { clicked => { root.cancel-confirmation(); } }
             }
 
             Rectangle {
@@ -5657,14 +5714,19 @@ export component Workspace inherits Window {
                         text: root.transition-title;
                         accessible-role: none;
                     }
-                    if root.delivery-enabled && root.prompt-unsaved-count > 0: DeskText {
+                    if root.confirming-delete-result: DeskText {
+                        text: "This also discards any unsaved Retouch edits for this result.";
+                        color: Desk.secondary;
+                        wrap: word-wrap;
+                    }
+                    if !root.confirming-delete-result && root.delivery-enabled && root.prompt-unsaved-count > 0: DeskText {
                         text: root.prompt-unsaved-count == 1 ? "One result is awaiting export."
                             : "\{root.prompt-unsaved-count} results are awaiting export.";
                         color: Desk.secondary;
                         wrap: word-wrap;
                         accessible-id: "export.before-transition.count";
                     }
-                    if root.prompt-dirty-retouch: DeskText {
+                    if !root.confirming-delete-result && root.prompt-dirty-retouch: DeskText {
                         text: "This Retouch project has unsaved edits.";
                         color: Desk.secondary;
                         wrap: word-wrap;
@@ -5674,11 +5736,11 @@ export component Workspace inherits Window {
                         alignment: end;
                         spacing: 8px;
                         keep-working := ViewCommand {
-                            text: SharedUi.text-keep-working;
+                            text: root.confirming-delete-result ? "Cancel" : SharedUi.text-keep-working;
                             accessible-id: "dialog.cancel";
-                            clicked => { root.cancel-transition(); }
+                            clicked => { root.cancel-confirmation(); }
                         }
-                        if (root.prompt-has-unsaved || root.prompt-dirty-retouch)
+                        if !root.confirming-delete-result && (root.prompt-has-unsaved || root.prompt-dirty-retouch)
                             && (!root.running || root.delivery-enabled || root.prompt-dirty-retouch): ViewCommand {
                             text: root.prompt-dirty-retouch ? (root.width >= 490px ? "Save and continue" : "Save project…")
                                 : root.delivery-enabled && root.width >= 490px ? "Export and continue" : SharedUi.text-export-before;
@@ -5689,13 +5751,15 @@ export component Workspace inherits Window {
                             clicked => { root.export-before-transition(); }
                         }
                         ViewCommand {
-                            text: root.prompt == "replace" ? SharedUi.text-replace : SharedUi.text-discard;
-                            primary: !root.prompt-dirty-retouch
-                                && (!root.prompt-has-unsaved || (root.running && !root.delivery-enabled));
-                            accessible-id: root.prompt == "replace"
+                            text: root.confirming-delete-result ? "Delete"
+                                : root.prompt == "replace" ? SharedUi.text-replace : SharedUi.text-discard;
+                            primary: root.confirming-delete-result || (!root.prompt-dirty-retouch
+                                && (!root.prompt-has-unsaved || (root.running && !root.delivery-enabled)));
+                            accessible-id: root.confirming-delete-result ? "dialog.delete_result"
+                                : root.prompt == "replace"
                                 ? "dialog.replace"
                                 : root.prompt == "close" || root.prompt == "close-project" ? "dialog.discard_close" : "dialog.discard";
-                            clicked => { root.confirm-transition(); }
+                            clicked => { root.confirm-workspace-action(); }
                         }
                     }
                 }

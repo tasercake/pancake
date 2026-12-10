@@ -97,6 +97,8 @@ enum Work {
     Recover,
     /// Rerender for the current viewport.
     View,
+    /// Release the document attached to one deleted result.
+    Forget,
     /// Release every document and retained source reference.
     Clear,
 }
@@ -520,7 +522,7 @@ impl Project {
                 Ok(true)
             }
             Work::View => Ok(true),
-            Work::Start(..) | Work::Clear | Work::Recover | Work::Deliver { .. } => {
+            Work::Start(..) | Work::Clear | Work::Forget | Work::Recover | Work::Deliver { .. } => {
                 Err("Invalid editor command order.".into())
             }
         }
@@ -673,7 +675,7 @@ pub(super) struct Jobs {
     send: Sender<Request>,
     /// Completed actions released after their wake-up callback.
     patches: Receiver<Reply>,
-    /// Active project ordinal, or closed editor.
+    /// Active document identity, or closed editor.
     active: Option<usize>,
     /// Standalone workfile available after leaving Retouch.
     standalone: bool,
@@ -794,6 +796,24 @@ impl Jobs {
         Ok(())
     }
 
+    /// Dispose of the removed result's editor without renumbering surviving edits.
+    /// # Errors
+    /// Returns a closed editor worker channel.
+    pub(super) fn forget(&mut self, document: usize) -> UiResult {
+        let _dirty = self.dirty.remove(&document);
+        let _paths = self.original_paths.remove(&document);
+        let _revision = self.revisions.remove(&document);
+        let _copies = self.project_copies.remove(&document);
+        let _lost = self.lost_workfiles.remove(&document);
+        self.send.send(Request {
+            document,
+            viewport: [1, 1],
+            detail: None,
+            work: Work::Forget,
+        })?;
+        Ok(())
+    }
+
     /// Begin working on a specific retained automatic stack.
     ///
     /// # Errors
@@ -801,12 +821,12 @@ impl Jobs {
     pub(super) fn start(
         &mut self,
         window: &ComponentInstance,
-        index: usize,
+        document: usize,
         stack: Arc<StackResult>,
         recipe: Box<pancake::project::Project>,
         area: Option<Bounds>,
     ) -> UiResult {
-        self.active = Some(index);
+        self.active = Some(document);
         self.standalone = false;
         window.set_property("retouch-active", true.into())?;
         window.set_property("retouch-ready", false.into())?;
@@ -974,6 +994,10 @@ fn run(
     while let Some(mut request) = pending.take().or_else(|| input.recv().ok()) {
         if matches!(request.work, Work::Clear) {
             projects.clear();
+            continue;
+        }
+        if matches!(request.work, Work::Forget) {
+            let _deleted = projects.remove(&request.document);
             continue;
         }
         if matches!(&request.work, Work::Input(event) if event.action == "move") {
@@ -1169,6 +1193,9 @@ pub(super) fn receive(session: &mut Session, window: &ComponentInstance, _: &[Va
         outcome,
     }) = session.retouch.patches.try_recv()
     {
+        if key != PROJECT && !session.results.iter().any(|result| result.editor == key) {
+            continue;
+        }
         match outcome {
             Ok(patch) => {
                 if opening {
@@ -1252,16 +1279,14 @@ pub(super) fn toggle(session: &mut Session, window: &ComponentInstance, _: &[Val
         window.set_property("retouch-active", true.into())?;
         return session.retouch.request(window, Work::View);
     }
-    if let Some((index, stack)) = session.selected.and_then(|index| {
-        session
-            .results
-            .get(index)
-            .map(|result| (index, &result.stack))
-    }) {
+    if let Some((index, result)) = session
+        .selected
+        .and_then(|index| session.results.get(index).map(|result| (index, result)))
+    {
         let recipe = super::projects::edit_recipe(session, index)?;
         session
             .retouch
-            .start(window, index, stack.load()?, recipe, None)
+            .start(window, result.editor, result.stack.load()?, recipe, None)
     } else {
         window.set_property("retouch-active", true.into())?;
         window.set_property("retouch-ready", false.into())?;
@@ -1282,18 +1307,18 @@ fn quality_area(session: &mut Session, window: &ComponentInstance, args: &[Value
     if session.selected != Some(index) {
         return Err("The quality report is for a different result.".into());
     }
-    let stack = &session
+    let result = session
         .results
         .get(index)
-        .ok_or("Choose a retained result.")?
-        .stack;
+        .ok_or("Choose a retained result.")?;
+    let stack = &result.stack;
     let [x, y, width, height] =
         pancake_workspace::quality_review::area(Some(stack.frame_review()), region)?;
     let area = Bounds::new(x, y, width, height)?;
     let recipe = super::projects::edit_recipe(session, index)?;
     session
         .retouch
-        .start(window, index, stack.load()?, recipe, Some(area))
+        .start(window, result.editor, stack.load()?, recipe, Some(area))
 }
 
 /// Make the actual dirty project available for the original leave request.
@@ -1323,14 +1348,19 @@ pub(super) fn focus_unsaved(session: &mut Session, window: &ComponentInstance) -
         window.set_property("retouch-ready", false.into())?;
         session.retouch.request(window, Work::View)?;
     } else {
+        let index = session
+            .results
+            .iter()
+            .position(|result| result.editor == document)
+            .ok_or("Edited result is unavailable.")?;
         let stack = session
             .results
-            .get(document)
+            .get(index)
             .ok_or("Edited result is unavailable.")?
             .stack
             .load()?;
-        session.show_result(window, document)?;
-        let recipe = super::projects::edit_recipe(session, document)?;
+        session.show_result(window, index)?;
+        let recipe = super::projects::edit_recipe(session, index)?;
         session
             .retouch
             .start(window, document, stack, recipe, None)?;
@@ -1347,10 +1377,12 @@ pub(super) fn input(session: &mut Session, window: &ComponentInstance, args: &[V
         return Ok(());
     }
     let input = view::input(args)?;
-    let current = session
-        .retouch
-        .active
-        .and_then(|index| session.results.get(index));
+    let current = session.retouch.active.and_then(|document| {
+        session
+            .results
+            .iter()
+            .find(|result| result.editor == document)
+    });
     match input.action.as_str() {
         "cancel-restack" => {
             session.retouch.cancel();
@@ -1392,17 +1424,16 @@ pub(super) fn input(session: &mut Session, window: &ComponentInstance, args: &[V
         }
         "alternate" => {
             let index = ordinal(Some(&Value::from(input.numbers[0])))?;
-            if session.retouch.active == Some(index) {
-                return Err("Choose a different retained result.".into());
-            }
-            let other = &session
+            let other = session
                 .results
                 .get(index)
-                .ok_or("Choose a retained result.")?
-                .stack;
+                .ok_or("Choose a retained result.")?;
+            if session.retouch.active == Some(other.editor) {
+                return Err("Choose a different retained result.".into());
+            }
             session
                 .retouch
-                .request(window, Work::Alternate(other.load()?))
+                .request(window, Work::Alternate(other.stack.load()?))
         }
         _ => session.retouch.request(window, Work::Input(input)),
     }

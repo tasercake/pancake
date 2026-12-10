@@ -102,6 +102,8 @@ struct Session {
 struct Retained {
     /// Cache handle for the original complete computation.
     stack: projects::Cached,
+    /// Retouch document identity independent of the result's current row.
+    editor: usize,
     /// Saved variant ordinal in the active tab.
     variant: usize,
     /// Last confirmed delivery of each generated artifact.
@@ -1185,15 +1187,15 @@ fn show_alignment_source(
 fn select_result(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
     if session.retouch.is_active() {
         let index = ordinal(args.first())?;
-        let stack = session
+        let retained = session
             .results
             .get(index)
-            .ok_or("Result no longer exists.")?
-            .stack
-            .load()?;
+            .ok_or("Result no longer exists.")?;
+        let editor = retained.editor;
+        let stack = retained.stack.load()?;
         session.show_result(window, index)?;
         let recipe = projects::edit_recipe(session, index)?;
-        return session.retouch.start(window, index, stack, recipe, None);
+        return session.retouch.start(window, editor, stack, recipe, None);
     }
     let index = ordinal(args.first())?;
     session.show_result(window, index)?;

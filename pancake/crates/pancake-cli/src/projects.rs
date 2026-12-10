@@ -69,6 +69,17 @@ enum Operation {
         /// A saved .pancake stack project.
         project: PathBuf,
     },
+    /// Restore settings or delete a stack result in a new project file.
+    Edit {
+        /// A saved .pancake stack project.
+        project: PathBuf,
+        /// Destination for the edited stack project.
+        #[arg(long)]
+        output: PathBuf,
+        /// Edit to apply to one named result.
+        #[command(subcommand)]
+        action: ResultEdit,
+    },
     /// Re-run a saved bracket or one of its named variants.
     Run {
         /// A saved .pancake stack project.
@@ -100,6 +111,21 @@ enum Operation {
         /// Queue operation.
         #[command(subcommand)]
         action: QueueCommand,
+    },
+}
+
+/// Edits to a completed stack in an editable project.
+#[derive(Debug, Subcommand)]
+enum ResultEdit {
+    /// Restore the exact source order, exclusions, and settings of a saved result.
+    RestoreSettings {
+        /// Name of the result in the stack project.
+        variant: String,
+    },
+    /// Remove a saved result from the project.
+    DeleteResult {
+        /// Name of the result in the stack project.
+        variant: String,
     },
 }
 
@@ -216,6 +242,22 @@ impl Operation {
                 output_directory,
             } => import(&folder, &output_directory, out),
             Self::Inspect { project } => line(out, &read(&project)?.encode()?),
+            Self::Edit {
+                project,
+                output,
+                action,
+            } => {
+                let mut project = read_resolved(&project)?;
+                match action {
+                    ResultEdit::RestoreSettings { variant } => {
+                        project.restore_settings(project.named_variant(&variant)?.0)?;
+                    }
+                    ResultEdit::DeleteResult { variant } => {
+                        project.remove_result(project.named_variant(&variant)?.0)?;
+                    }
+                }
+                write_document(&output, &project.encode()?, false)
+            }
             Self::Run {
                 project,
                 output,
@@ -228,13 +270,7 @@ impl Operation {
                 let project = read_resolved(&project)?;
                 let variant = variant
                     .as_deref()
-                    .map(|name| {
-                        project
-                            .variants
-                            .iter()
-                            .find(|variant| variant.name == name)
-                            .ok_or_else(|| format!("Saved render {name} was not found."))
-                    })
+                    .map(|name| project.named_variant(name).map(|(_, variant)| variant))
                     .transpose()?;
                 let recipe = variant.map_or(&project.recipe, |variant| &variant.recipe);
                 let replace = super::delivery::fused_destination(

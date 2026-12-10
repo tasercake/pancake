@@ -301,7 +301,7 @@ fn complete(session: &mut Session, window: &ComponentInstance, id: u32, event: &
         return Err("The browser could not retain the full-resolution stack.".into());
     }
     let job = session.projects.profile.batch.job(id)?.clone();
-    let ordinal = record(session, job.project, None, job.recipe, None, event)?;
+    let ordinal = record(session, job.project, None, job.recipe, event)?;
     if session.projects.profile.batch.active() == Some(job.project) {
         if let Some(entry) = register_variant(session, job.project, ordinal)? {
             session.jobs.append_stored(window, &session.host, entry)?;

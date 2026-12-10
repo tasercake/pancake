@@ -64,6 +64,64 @@ fn stack_project_round_trip_keeps_the_full_recipe() -> Result<(), String> {
     Ok(())
 }
 
+/// Restore a past recipe and delete its result without moving another job's output.
+/// # Errors
+/// Returns an invalid project, stale selection, or wrong result after reopening.
+#[test]
+fn result_edits_preserve_the_other_render_and_its_batch_link() -> Result<(), String> {
+    let current = Recipe::new(
+        ["one.png", "two.png"].map(PathBuf::from),
+        JobSettings::default(),
+    );
+    let mut earlier = Recipe::new(
+        ["two.png", "three.png", "one.png"].map(PathBuf::from),
+        JobSettings {
+            kernel_size: 17,
+            ..JobSettings::default()
+        },
+    );
+    earlier
+        .frames
+        .get_mut(1)
+        .ok_or("Missing capture.")?
+        .included = false;
+    let mut project = Project::new("Fern", current.clone());
+    project.add_variant("Earlier".into(), earlier.clone(), None)?;
+    project.add_variant("Later".into(), current.clone(), None)?;
+    project.restore_settings(0)?;
+    if project.recipe != earlier
+        || project.variants.get(1).map(|result| &result.recipe) != Some(&current)
+    {
+        return Err("Restore must apply the whole recipe and preserve the other result.".into());
+    }
+    let mut batch = Batch::default();
+    let owner = batch.open(project)?;
+    let first = batch.enqueue(owner)?;
+    let _started = batch.start_next()?;
+    batch.complete(first, 0, None)?;
+    let second = batch.enqueue(owner)?;
+    let _started = batch.start_next()?;
+    batch.complete(second, 1, None)?;
+    if batch.remove_result(owner, 2).is_ok() {
+        return Err("An invalid result ordinal was accepted.".into());
+    }
+    batch.remove_result(owner, 0)?;
+    let reopened = Batch::decode(&batch.encode()?)?;
+    let project = &reopened.tab(owner)?.document;
+    if project.recipe != earlier
+        || project
+            .variants
+            .iter()
+            .map(|result| result.name.as_str())
+            .ne(["Later"])
+        || reopened.job(first)?.result.is_some()
+        || reopened.job(second)?.result != Some(0)
+    {
+        return Err("Deleting a render changed the draft or redirected an unrelated job.".into());
+    }
+    Ok(())
+}
+
 /// Queued recipes are frozen and interrupted work waits for an explicit resume.
 /// # Errors
 /// Returns a persistence or queue transition error.

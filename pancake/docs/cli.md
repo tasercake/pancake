@@ -165,6 +165,15 @@ pancake-cli project create --keep-order --input near.tif far.tif --output fern.p
 pancake-cli project run fern.pancake --cpu --output fern.tif
 ```
 
+Use `project edit` to apply a render's recorded settings, frame order, and
+exclusions to the editable recipe, or to delete a named result. Each command
+writes a new stack project file. Use **File → Open project…** to open that file.
+
+```sh
+pancake-cli project edit fern.pancake --output fern-restored.pancake restore-settings "Parfait 1"
+pancake-cli project edit fern.pancake --output fern-without-preview.pancake delete-result "Parfait 1"
+```
+
 For a directory tree containing several brackets, each containing folder
 becomes one project. Queue files survive between invocations.
 

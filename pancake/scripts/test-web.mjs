@@ -1282,6 +1282,40 @@ const workerFixture = `
     };
 `;
 
+test("Results restore settings and confirm deletion from the keyboard", { timeout: 55_000 }, async (t) => {
+    const { evaluate, page, failures } = await openBrowser(t, workerFixture);
+    await evaluate(controls);
+    await evaluate(fixtures);
+    await evaluate(`
+        (async () => {
+            await loadFixtureFrames();
+            await complete(await stack());
+            await activate("stack.method");
+            await activate("method.exposure_fusion");
+            await complete(await stack());
+            if (control("project.variants")) throw new Error("The old Saved renders menu is still visible.");
+            await until(() => control("result.0.restore")?.getAttribute("aria-label")?.startsWith("Restore settings for Parfait"));
+            control("result.0.restore").focus();
+        })()
+    `);
+    await pressKey(page, "Enter", "Enter", 13);
+    await evaluate('until(() => control("stack.method")?.getAttribute("aria-valuetext") === "Parfait")');
+    await evaluate('control("result.0.delete").focus()');
+    await pressKey(page, " ", "Space", 32);
+    await evaluate('until(() => control("confirmation.dialog")?.getAttribute("aria-label")?.includes("Parfait"))');
+    await pressKey(page, "Escape", "Escape", 27);
+    await evaluate('until(() => control("result.1") && document.activeElement?.dataset.slintId === "result.0.delete")');
+    await pressKey(page, "Enter", "Enter", 13);
+    await evaluate('activate("dialog.delete_result")');
+    await evaluate(`until(() => !control("result.1") &&
+        control("result.0")?.getAttribute("aria-label")?.includes("Exposure Fusion"))`);
+    await evaluate('activate("result.0.restore")');
+    await evaluate('until(() => control("stack.method")?.getAttribute("aria-valuetext") === "Exposure Fusion")');
+    await evaluate('activate("result.0.delete").then(() => activate("dialog.delete_result"))');
+    await evaluate('until(() => !control("result.0") && document.activeElement?.dataset.slintId === "stack.start")');
+    assert.deepEqual(failures, []);
+});
+
 const fixtures = `
     window.last = type => requests.findLast(request => request.type === type);
     window.geometry = { width: 192, height: 128, baseWidth: 192, baseHeight: 128, x: 0, y: 0 };

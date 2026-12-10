@@ -201,6 +201,43 @@ impl Batch {
         Ok(&mut self.tab_mut(id)?.document)
     }
 
+    /// Delete a render and repair ordinal references in the same catalog.
+    /// # Errors
+    /// Returns an unknown render or an exact delivery owned by the queue.
+    pub fn remove_result(&mut self, project: u32, index: usize) -> Result<(), String> {
+        if self.jobs.iter().any(|entry| {
+            entry.project == project
+                && (entry
+                    .delivery
+                    .as_ref()
+                    .is_some_and(|delivery| delivery.variant == index)
+                    || (entry.result == Some(index) && entry.output.is_some()))
+        }) {
+            return Err("The batch queue owns this render's delivery.".into());
+        }
+        self.project_mut(project)?.remove_result(index)?;
+        for entry in self
+            .jobs
+            .iter_mut()
+            .filter(|entry| entry.project == project)
+        {
+            match entry.result {
+                Some(result) if result == index => {
+                    entry.result = None;
+                    entry.phase = Phase::Complete;
+                }
+                Some(result) if result > index => entry.result = result.checked_sub(1),
+                _ => {}
+            }
+            if let Some(delivery) = &mut entry.delivery
+                && delivery.variant > index
+            {
+                delivery.variant = delivery.variant.saturating_sub(1);
+            }
+        }
+        Ok(())
+    }
+
     /// Record where the selected document was saved or opened.
     /// # Errors
     /// Returns a stale project identity error.
