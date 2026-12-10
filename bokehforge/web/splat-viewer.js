@@ -112,25 +112,31 @@ export class SplatViewer {
     this.scene.add(key);
   }
 
-  async setupFull() {
-    try {
-      this.fullDevice ??= import("./splat-full.js").then(({ FullSplatRenderer }) =>
-        FullSplatRenderer.create(this.fullCanvas, () => {
-          this.hardwareWebGPU = Promise.resolve(false);
-          if (this.backend === "WebGPU") this.onFallback();
-        }));
-      return await this.fullDevice;
-    } catch {
-      this.hardwareWebGPU = Promise.resolve(false);
-      return null;
+  setupFull(webgpu) {
+    const key = webgpu ? "webgpuDevice" : "webglDevice";
+    if (!this[key]) {
+      const canvas = webgpu ? this.fullCanvas : document.createElement("canvas");
+      if (!webgpu) {
+        canvas.hidden = true;
+        canvas.setAttribute("aria-hidden", "true");
+        this.fullCanvas.after(canvas);
+      }
+      this[key] = import("./splat-full.js").then(({ FullSplatRenderer }) =>
+        FullSplatRenderer.create(canvas, webgpu, () => {
+          this[key] = Promise.resolve(null);
+          if (this.full?.canvas === canvas) this.onFallback();
+        }, () => {
+          if (this.full?.canvas === canvas) this.invalidate();
+        })).catch(() => null);
     }
+    return this[key];
   }
 
   resizeCanvas() {
     const width = this.viewport.clientWidth, height = this.viewport.clientHeight;
     if (!width || !height) return;
     if (this.backend === "CUDA") this.cuda.resize(width, height);
-    else if (this.backend === "WebGPU") this.full.resize(width, height);
+    else if (this.full) this.full.resize(width, height);
     else this.renderer?.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
@@ -156,7 +162,11 @@ export class SplatViewer {
     this.video.hidden = true;
     this.cuda?.close();
     this.cuda = null;
-    this.full?.clear();
+    if (this.full) {
+      this.full.canvas.hidden = true;
+      this.full.clear();
+      this.full = null;
+    }
     this.clearSpark();
   }
 
@@ -231,26 +241,33 @@ export class SplatViewer {
         }
       }
       onProgress(null, "Loading the original splats…");
+      let full = null;
       if (await this.supportsWebGPU() && !task.signal.aborted) {
         onProgress(null, "Preparing the full-detail renderer…");
-        this.full = await this.setupFull();
-        if (task.signal.aborted) return false;
-        if (this.full?.fitsProjectionBuffer(asset.gaussians)) {
-          const [lower, upper] = await this.full.load(asset, {
-            ply: fileURL(asset.id, "ply", asset.ply_version),
-            backing: asset.mesh ? fileURL(asset.id, "mesh", asset.mesh_version) : null,
-          }, task.signal, onProgress);
-          if (task.signal.aborted) return false;
-          this.backend = "WebGPU";
-          this.fullCanvas.hidden = false;
-          this.prepareView(asset, new Box3(new Vector3().fromArray(lower), new Vector3().fromArray(upper)), keepCamera);
-          onProgress(null, "Rendering full-detail Gaussians…");
-          const ready = await this.firstFrame(task.signal);
-          if (ready) onDetail(null);
-          return ready;
-        }
+        full = await this.setupFull(true);
       }
       if (task.signal.aborted) return false;
+      if (asset.sh_degree > 3 && !full?.fitsProjectionBuffer(asset.gaussians)) {
+        onProgress(null, "Preparing the full-detail renderer…");
+        full = await this.setupFull(false);
+        if (task.signal.aborted) return false;
+      }
+      if (full?.fitsProjectionBuffer(asset.gaussians)) {
+        const [lower, upper] = await full.load(asset, {
+          ply: fileURL(asset.id, "ply", asset.ply_version),
+          backing: asset.mesh ? fileURL(asset.id, "mesh", asset.mesh_version) : null,
+        }, task.signal, onProgress);
+        if (task.signal.aborted) return false;
+        this.full = full;
+        this.backend = full.webgpu ? "WebGPU" : "WebGL 2 (PlayCanvas)";
+        full.canvas.hidden = false;
+        this.prepareView(asset, new Box3(new Vector3().fromArray(lower), new Vector3().fromArray(upper)), keepCamera);
+        onProgress(null, "Rendering full-detail Gaussians…");
+        const ready = await this.firstFrame(task.signal);
+        if (ready) onDetail(null);
+        return ready;
+      }
+      if (asset.sh_degree > 3) throw new Error("This asset requires PlayCanvas with WebGPU or WebGL 2.");
       this.setupSpark();
       return await this.loadSpark(asset, task.signal, keepCamera, onProgress, onDetail);
     } catch (error) {
@@ -419,7 +436,7 @@ export class SplatViewer {
       };
       const ready = () => {
         this.onFirstFrame = null;
-        if (this.backend === "WebGPU") this.full.finishFrame().then(finish, finish);
+        if (this.full) this.full.finishFrame().then(finish, finish);
         else finish();
       };
       // Let users navigate even if the saved camera initially sees no splats.
@@ -605,9 +622,9 @@ export class SplatViewer {
         this.invalidate();
       }
       this.lastTime = time;
-      if (this.backend === "WebGPU") {
+      if (this.full) {
         this.full.render(this.camera);
-        this.onFirstFrame?.();
+        if (this.full.readyToDraw) this.onFirstFrame?.();
       } else if (this.backend === "WebGL") {
         this.renderer.render(this.scene, this.camera);
         if (this.onFirstFrame || this.reportStreamFrame) {

@@ -1,16 +1,16 @@
 import {
   AppBase, AppOptions, Asset, CameraComponentSystem, Color, ContainerHandler, Entity, FILLMODE_NONE,
-  GSplatComponentSystem, GSplatHandler, GSPLATDATA_LARGE, GSPLAT_RENDERER_RASTER_GPU_SORT,
-  LightComponentSystem, RenderComponentSystem, RESOLUTION_FIXED, TextureHandler, WebgpuGraphicsDevice,
+  GSplatComponentSystem, GSplatHandler, GSPLATDATA_LARGE, GSPLAT_RENDERER_RASTER_CPU_SORT,
+  GSPLAT_RENDERER_RASTER_GPU_SORT, LightComponentSystem, RenderComponentSystem, RESOLUTION_FIXED,
+  TextureHandler, WebglGraphicsDevice, WebgpuGraphicsDevice,
 } from "playcanvas";
 
 export class FullSplatRenderer {
-  static async create(canvas, onError) {
-    const device = new WebgpuGraphicsDevice(canvas, {
-      alpha: false, antialias: false, powerPreference: "high-performance",
-    });
+  static async create(canvas, webgpu, onError, onDirty) {
+    const Device = webgpu ? WebgpuGraphicsDevice : WebglGraphicsDevice;
+    const device = new Device(canvas, { alpha: false, antialias: false, powerPreference: "high-performance" });
     try {
-      await device.initWebGpu();
+      if (webgpu) await device.initWebGpu();
     } catch (error) {
       device.destroy();
       throw error;
@@ -24,17 +24,24 @@ export class FullSplatRenderer {
     options.resourceHandlers = [ContainerHandler, GSplatHandler, TextureHandler];
     app.init(options);
     device.on("devicelost", onError);
-    return new FullSplatRenderer(app);
+    return new FullSplatRenderer(app, canvas, webgpu, onDirty);
   }
 
-  constructor(app) {
+  constructor(app, canvas, webgpu, onDirty) {
     this.app = app;
+    this.canvas = canvas;
+    this.webgpu = webgpu;
+    this.readyToDraw = webgpu;
     this.fileNumber = 0;
     app.setCanvasFillMode(FILLMODE_NONE);
     app.setCanvasResolution(RESOLUTION_FIXED);
     app.graphicsDevice.maxPixelRatio = Math.min(devicePixelRatio || 1, 2);
     const params = app.scene.gsplat;
-    params.renderer = GSPLAT_RENDERER_RASTER_GPU_SORT;
+    params.renderer = webgpu ? GSPLAT_RENDERER_RASTER_GPU_SORT : GSPLAT_RENDERER_RASTER_CPU_SORT;
+    if (!webgpu) app.scene.on("gsplat:sorted", () => {
+      this.readyToDraw = true;
+      onDirty();
+    });
     params.dataFormat = GSPLATDATA_LARGE;
     params.splatBudget = 0;
     params.minPixelSize = 0;
@@ -51,6 +58,7 @@ export class FullSplatRenderer {
   }
 
   fitsProjectionBuffer(count) {
+    if (!this.webgpu) return count <= this.app.graphicsDevice.maxTextureSize ** 2;
     // PlayCanvas 2.24.4 uses eight 32-bit words per splat in its GPU
     // projection cache. Use the full WebGL path when this binding is too small.
     return count * 32 <= this.app.graphicsDevice.wgpu.limits.maxStorageBufferBindingSize;
@@ -116,6 +124,7 @@ export class FullSplatRenderer {
         group.addChild(mesh);
       }
       signal.throwIfAborted();
+      this.readyToDraw = this.webgpu;
       this.app.root.addChild(group);
       this.loaded = { group, files, mesh };
       const { aabb } = file.resource;
@@ -170,6 +179,6 @@ export class FullSplatRenderer {
   }
 
   finishFrame() {
-    return this.app.graphicsDevice.wgpu.queue.onSubmittedWorkDone();
+    return this.webgpu ? this.app.graphicsDevice.wgpu.queue.onSubmittedWorkDone() : Promise.resolve();
   }
 }

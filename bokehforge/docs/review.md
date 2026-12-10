@@ -88,9 +88,9 @@ viewports where the CUDA renderer is unavailable.
 [FlashGS source](https://github.com/InternLandMark/FlashGS)
 
 VIST3A exports all four bands of view-dependent color by default. Stackroom
-opens these PLYs directly. PlayCanvas WebGPU renders all four bands, and the
-Spark WebGL fallback renders through degree three. Enable **Export DC color
-only** for a smaller VIST3A PLY with fixed color per Gaussian.
+opens these PLYs directly in PlayCanvas on WebGPU or WebGL 2, which both render
+all four bands. Enable **Export DC color only** for a smaller VIST3A PLY with
+fixed color per Gaussian.
 
 **Save PLY** downloads the source file. For a hybrid
 asset, **Show mesh** toggles its GLB backing.
