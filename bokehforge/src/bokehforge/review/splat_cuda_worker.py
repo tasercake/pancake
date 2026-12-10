@@ -119,8 +119,9 @@ class Renderer:
                 break
             self.allocate_pairs(pairs)
 
-        self.ops.sort_gaussian(pairs, width, height, TILE, TILE, self.scratch,
-                               self.keys, self.indices, self.sorted_keys, self.sorted_indices)
+        if pairs:
+            self.ops.sort_gaussian(pairs, width, height, TILE, TILE, self.scratch,
+                                   self.keys, self.indices, self.sorted_keys, self.sorted_indices)
         self.ops.render_16x16(pairs, width, height, self.xy, self.rgb_depth, self.conic,
                                self.sorted_keys, self.sorted_indices, self.ranges, self.background, self.output)
         self.pixels.copy_(self.output, non_blocking=True)
@@ -164,7 +165,7 @@ def main(runtime, path, count):
     import av
     import flash_gaussian_splatting
 
-    if flash_gaussian_splatting.stackroom_api != 1:
+    if flash_gaussian_splatting.stackroom_api != 2:
         raise RuntimeError("Use the Stackroom FlashGS build from install-flashgs.sh.")
     renderer = Renderer(flash_gaussian_splatting.ops, path, count)
     print(json.dumps({"gaussians": count, "bounds": renderer.bounds}), flush=True)

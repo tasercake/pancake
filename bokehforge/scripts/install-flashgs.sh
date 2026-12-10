@@ -7,7 +7,8 @@ bokehforge_python="${BOKEHFORGE_PYTHON:-$scripts_dir/../.venv/bin/python}"
 store=${1:?Usage: install-flashgs.sh /path/to/splat-store}
 revision=cdfc4e4002318423eda356eed02df8e01fa32cb6
 tool="$store/tools/flashgs-${revision:0:7}"
-if [[ -f "$tool/runtime/revision" ]]; then
+runtime="$tool/runtime-v2"
+if [[ -f "$runtime/revision" ]]; then
   printf 'Stackroom FlashGS is installed in %s\n' "$tool"
   exit 0
 fi
@@ -27,5 +28,5 @@ uv pip install --no-deps --python "$bokehforge_python" --target "$staging/runtim
 cp -- "$staging"/FlashGS/flash_gaussian_splatting*.so "$staging/runtime/"
 cp -- "$staging/FlashGS/LICENSE" "$staging/runtime/FlashGS-LICENSE.txt"
 printf '%s\n' "$revision" > "$staging/runtime/revision"
-mv -T -- "$staging/runtime" "$tool/runtime"
+mv -T -- "$staging/runtime" "$runtime"
 printf 'Installed Stackroom FlashGS in %s\n' "$tool"

@@ -79,6 +79,9 @@ uv sync --frozen
 bash scripts/install-flashgs.sh /path/to/splat-store
 ```
 
+Run the same command again after updating Stackroom to install the current
+renderer build.
+
 Open Stackroom at `http://127.0.0.1:8765/splats` in Chromium.
 **CUDA** beside the asset means the host is sorting and
 compositing the original Gaussians. Stackroom sends the rendered viewport
