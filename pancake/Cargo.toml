@@ -185,6 +185,10 @@ inherits = "release"
 opt-level = "s"
 lto = "thin"
 
+# The browser runs Slint's serialized layout decoder during startup.
+[profile.wasm-release.package.i-slint-compiler]
+opt-level = "s"
+
 [profile.test]
 overflow-checks = true
 debug-assertions = true
