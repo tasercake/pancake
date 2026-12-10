@@ -7,6 +7,9 @@ variables {
 
 run "cache_only_the_production_runtime" {
   command = plan
+  plan_options {
+    target = [cloudflare_ruleset.cache]
+  }
 
   assert {
     condition = (

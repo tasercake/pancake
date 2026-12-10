@@ -9,6 +9,7 @@ terraform {
   }
 
   backend "s3" {
+    bucket = "pancake-infrastructure-state"
     key    = "pancake/browser.tfstate"
     region = "auto"
 

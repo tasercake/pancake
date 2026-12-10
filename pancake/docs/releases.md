@@ -54,10 +54,12 @@ The combined Slint desktop build uses Slint's GPLv3 grant. Include the packaged 
 
 After publishing a stable GitHub Release, the workflow uses GitHub's built-in `GITHUB_TOKEN` to push the static browser bundle to `pancake-web-release`. Cloudflare Pages deploys that branch through its GitHub App integration. Requests to the static files are free. The free plan allows 500 builds per month and 25 MiB per file. [Pages GitHub integration](https://developers.cloudflare.com/pages/configuration/git-integration/github-integration/) · [Pages pricing](https://developers.cloudflare.com/pages/functions/pricing/) · [Pages limits](https://developers.cloudflare.com/pages/platform/limits/)
 
-1. Run the stable workflow once to create `pancake-web-release`.
-2. In Cloudflare, go to **Workers & Pages** and select **Create application**. Follow the link at the bottom to **Continue to Pages**, then choose **Import an existing Git repository**. Authorize the Cloudflare Workers & Pages GitHub App for `tasercake/pancake`.
-3. Set **Production branch** to `pancake-web-release`, **Framework preset** to **None**, and **Build output directory** to `public`. Leave **Build command** and **Root directory** blank. Save and deploy. [Cloudflare Pages setup](https://developers.cloudflare.com/pages/get-started/git-integration/)
-4. Under **Settings → Build → Branch control**, keep automatic production deployments enabled and set **Preview branch** to **None**. Open the project's `*.pages.dev` URL after the first deployment succeeds. [Branch deployment controls](https://developers.cloudflare.com/pages/configuration/branch-build-controls/)
+The [Pages configuration](../infra/browser-pages.tf) adopts the live
+`pancake` project, its `pancake.penukonda.me` hostname, and its proxied
+DNS record. It uses the existing Cloudflare GitHub App authorization for
+`tasercake/pancake`.
+Pages serves the `public` directory from `pancake-web-release` with
+automatic production deployments. Preview deployments are disabled.
 
 Subsequent stable releases update the site automatically. If the branch push fails, use **Re-run failed jobs** on the same Actions run. Check the Pages project's **Deployments** tab for the Cloudflare deployment status.
 
@@ -74,31 +76,22 @@ credentials. Dispatch the workflow on `main` to run `plan`. Review the job log
 before dispatching `apply` on the same revision. The apply run saves a
 fresh plan and applies it in the same job.
 
-Configure the `pancake-infrastructure` GitHub environment with a private R2
-state bucket and the following variables and secrets.
+Configure the `pancake-infrastructure` GitHub environment with these
+variables and secrets.
 
 | Kind | Name | Value |
 | --- | --- | --- |
 | Variable | `CLOUDFLARE_ACCOUNT_ID` | Account that owns the state bucket and browser resources |
 | Variable | `CLOUDFLARE_ZONE_ID` | ID of the `penukonda.me` zone |
-| Variable | `OPENTOFU_STATE_BUCKET` | Private R2 state bucket in that account |
-| Secret | `OPENTOFU_STATE_ACCESS_KEY_ID` | R2 S3 access key ID scoped to the state bucket |
-| Secret | `OPENTOFU_STATE_SECRET_ACCESS_KEY` | Matching R2 S3 secret with object read and write access |
-| Secret | `CLOUDFLARE_API_TOKEN` | Token with **Zone → Cache Rules → Edit** for the runtime cache and permission to manage the sample R2 bucket, CORS, and custom domain |
+| Secret | `CLOUDFLARE_API_TOKEN` | Cloudflare user API token with Pages and R2 Storage edit access in the account and DNS and Cache Rules edit access for `penukonda.me` |
 
-The browser cache and sample bucket share `pancake/browser.tfstate` in that bucket.
+The workflow derives its R2 S3 credentials from the same API token.
+All Pancake web-serving resources use `pancake/browser.tfstate` in the
+private `pancake-infrastructure-state` bucket. Plans start from the existing
+sample bucket, CORS, and hostname records in that state. The first plan
+includes imports for the existing Pages project, hostname, and DNS record.
+The apply job rejects plans that delete or replace resources.
 [R2 credentials](https://developers.cloudflare.com/r2/api/tokens/) · [Cloudflare token permissions](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)
-
-### Transfer the existing browser sample state
-
-Before planning browser infrastructure changes, set the temporary
-environment secret `OPENTOFU_BROWSER_SAMPLES_STATE` to the existing state
-snapshot. Dispatch `migrate-sample-state` on `main`. The job transfers the
-bucket, CORS, and domain entries into the shared state. Once the transfer
-succeeds, remove the temporary secret and run
-`plan` to check the adoption. The pinned provider requires the original
-state for CORS because it lacks import support.
-[R2 bucket CORS resource](https://github.com/cloudflare/terraform-provider-cloudflare/blob/v5.30.0/docs/resources/r2_bucket_cors.md#import)
 
 ### Provision the browser runtime cache
 

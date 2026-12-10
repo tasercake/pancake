@@ -17,7 +17,6 @@ on:
         options:
           - plan
           - apply
-          - migrate-sample-state
 
 permissions:
   contents: read
@@ -61,12 +60,9 @@ jobs:
       group: pancake-infrastructure
       cancel-in-progress: false
     env:
-      STATE_BUCKET: ${{ vars.OPENTOFU_STATE_BUCKET }}
       TF_VAR_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       TF_VAR_zone_id: ${{ vars.CLOUDFLARE_ZONE_ID }}
       AWS_ENDPOINT_URL_S3: https://${{ vars.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
-      AWS_ACCESS_KEY_ID: ${{ secrets.OPENTOFU_STATE_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.OPENTOFU_STATE_SECRET_ACCESS_KEY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,46 +71,48 @@ jobs:
         with:
           tofu_version: ${{ env.OPENTOFU_VERSION }}
           tofu_wrapper: false
+      - name: Authenticate with Cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          : "${CLOUDFLARE_API_TOKEN:?Set CLOUDFLARE_API_TOKEN in the GitHub environment}"
+          access_key_id=$(
+            printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN" |
+              curl -fsS --header @- https://api.cloudflare.com/client/v4/user/tokens/verify |
+              jq -er '.result | select(.status == "active").id'
+          )
+          secret_access_key=$(printf '%s' "$CLOUDFLARE_API_TOKEN" | sha256sum | cut -d' ' -f1)
+          printf '::add-mask::%s\n' "$access_key_id" "$secret_access_key"
+          printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\n' "$access_key_id" "$secret_access_key" >> "$GITHUB_ENV"
       - name: Connect to remote state
         run: |
-          : "${STATE_BUCKET:?Set OPENTOFU_STATE_BUCKET in the GitHub environment}"
           : "${TF_VAR_account_id:?Set CLOUDFLARE_ACCOUNT_ID in the GitHub environment}"
-          : "${AWS_ACCESS_KEY_ID:?Set OPENTOFU_STATE_ACCESS_KEY_ID in the GitHub environment}"
-          : "${AWS_SECRET_ACCESS_KEY:?Set OPENTOFU_STATE_SECRET_ACCESS_KEY in the GitHub environment}"
-          tofu init -input=false -lockfile=readonly -backend-config="bucket=$STATE_BUCKET"
-      - name: Transfer the existing browser sample state
-        if: inputs.operation == 'migrate-sample-state'
-        env:
-          SAMPLE_STATE: ${{ secrets.OPENTOFU_BROWSER_SAMPLES_STATE }}
+          tofu init -input=false -lockfile=readonly
+      - name: Verify deployed sample state
         run: |
-          : "${SAMPLE_STATE:?Set OPENTOFU_BROWSER_SAMPLES_STATE to the previous sample state}"
-          remote_state=$(tofu state pull)
-          if [[ -n "$remote_state" ]]; then
-            echo "::error::Pancake browser infrastructure already has remote state."
-            exit 1
-          fi
-          jq -e '
-            [.resources[] | .type + "." + .name] | sort == [
-              "cloudflare_r2_bucket.samples",
-              "cloudflare_r2_bucket_cors.samples",
-              "cloudflare_r2_custom_domain.samples"
-            ]
-          ' <<< "$SAMPLE_STATE" >/dev/null
-          printf '%s' "$SAMPLE_STATE" | tofu state push -lock-timeout=1m -
+          addresses=$(tofu state list)
+          for address in cloudflare_r2_bucket.samples cloudflare_r2_bucket_cors.samples cloudflare_r2_custom_domain.samples; do
+            if ! grep -Fxq "$address" <<< "$addresses"; then
+              echo "::error::Shared state is missing $address. Restore the sample state before planning."
+              exit 1
+            fi
+          done
+          echo "Loaded the sample bucket, CORS rules, and custom domain from R2."
       - name: Plan and apply
-        if: inputs.operation != 'migrate-sample-state'
         env:
           OPERATION: ${{ inputs.operation }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           : "${TF_VAR_zone_id:?Set CLOUDFLARE_ZONE_ID in the GitHub environment}"
           : "${CLOUDFLARE_API_TOKEN:?Set CLOUDFLARE_API_TOKEN in the GitHub environment}"
-          if ! tofu state list cloudflare_r2_bucket.samples | grep -Fxq cloudflare_r2_bucket.samples; then
-            echo "::error::Transfer the deployed sample bucket's state before planning browser infrastructure changes."
-            exit 1
-          fi
           plan="$RUNNER_TEMP/pancake.tfplan"
           tofu plan -input=false -lock-timeout=1m -no-color -out="$plan"
           if [[ "$OPERATION" == apply ]]; then
+            if ! tofu show -json "$plan" | jq -e '
+              all(.resource_changes[]?; all(.change.actions[]; . != "delete"))
+            ' >/dev/null; then
+              echo "::error::The plan would remove or replace infrastructure. Review the plan before making that change."
+              exit 1
+            fi
             tofu apply -input=false -lock-timeout=1m -no-color "$plan"
           fi
