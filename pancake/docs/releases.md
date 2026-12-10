@@ -52,7 +52,7 @@ The combined Slint desktop build uses Slint's GPLv3 grant. Include the packaged 
 
 ## Host the browser app on Cloudflare Pages
 
-After publishing a stable GitHub Release, the workflow uses GitHub's built-in `GITHUB_TOKEN` to push the static browser bundle to `pancake-web-release`. Cloudflare Pages deploys that branch through its GitHub App integration. The setup requires no Cloudflare API token or saved GitHub Actions secret. Requests to the static files are free. The free plan allows 500 builds per month and 25 MiB per file. [Pages GitHub integration](https://developers.cloudflare.com/pages/configuration/git-integration/github-integration/) · [Pages pricing](https://developers.cloudflare.com/pages/functions/pricing/) · [Pages limits](https://developers.cloudflare.com/pages/platform/limits/)
+After publishing a stable GitHub Release, the workflow uses GitHub's built-in `GITHUB_TOKEN` to push the static browser bundle to `pancake-web-release`. Cloudflare Pages deploys that branch through its GitHub App integration. Requests to the static files are free. The free plan allows 500 builds per month and 25 MiB per file. [Pages GitHub integration](https://developers.cloudflare.com/pages/configuration/git-integration/github-integration/) · [Pages pricing](https://developers.cloudflare.com/pages/functions/pricing/) · [Pages limits](https://developers.cloudflare.com/pages/platform/limits/)
 
 1. Run the stable workflow once to create `pancake-web-release`.
 2. In Cloudflare, go to **Workers & Pages** and select **Create application**. Follow the link at the bottom to **Continue to Pages**, then choose **Import an existing Git repository**. Authorize the Cloudflare Workers & Pages GitHub App for `tasercake/pancake`.
@@ -66,45 +66,55 @@ one-year immutable caching. The entry page keeps Pages' default revalidation
 behavior and points to the current bundle. The generated `_headers` supplies a
 preload header for Early Hints alongside the preload in the HTML.
 
+## Manage browser infrastructure
+
+Use the [Pancake infrastructure workflow](../../.github/workflows/pancake-infrastructure.yml)
+for OpenTofu. Pull requests validate the stacks without production credentials.
+Dispatch the workflow on `main` to plan or apply changes. Select the stack,
+run `plan`, and review the job log before dispatching `apply` on the same
+revision. The apply run saves a fresh plan and applies it in the same job.
+
+Configure the `pancake-infrastructure` GitHub environment with a private R2
+state bucket and the following variables and secrets.
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| Variable | `CLOUDFLARE_ACCOUNT_ID` | Account that owns the state bucket and browser resources |
+| Variable | `CLOUDFLARE_ZONE_ID` | ID of the `penukonda.me` zone |
+| Variable | `OPENTOFU_STATE_BUCKET` | Private R2 state bucket in that account |
+| Secret | `OPENTOFU_STATE_ACCESS_KEY_ID` | R2 S3 access key ID scoped to the state bucket |
+| Secret | `OPENTOFU_STATE_SECRET_ACCESS_KEY` | Matching R2 S3 secret with object read and write access |
+| Secret | `CLOUDFLARE_API_TOKEN` | Token with **Zone → Cache Rules → Edit** for the runtime cache and permission to manage the sample R2 bucket, CORS, and custom domain |
+
+The stacks use distinct state objects in that bucket.
+[R2 credentials](https://developers.cloudflare.com/r2/api/tokens/) · [Cloudflare token permissions](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)
+
+### Transfer the existing browser sample state
+
+Before planning changes to the deployed sample bucket, set the temporary
+environment secret `OPENTOFU_BROWSER_SAMPLES_STATE` to the existing state
+snapshot. Dispatch `migrate-sample-state` for `browser-samples` on `main`.
+The job transfers the bucket, CORS, and domain state into an empty remote
+state. Once the transfer succeeds, remove the temporary secret and run
+`plan` to check the adoption. The pinned provider requires the original
+state for CORS because it lacks import support.
+[R2 bucket CORS resource](https://github.com/cloudflare/terraform-provider-cloudflare/blob/v5.30.0/docs/resources/r2_bucket_cors.md#import)
+
 ### Provision the browser runtime cache
 
 [OpenTofu](../infra/browser-cache/main.tf) makes `/runtime/` on
 `pancake.penukonda.me` eligible for edge caching. It follows the Pages cache
-headers for each release and skips HTTP errors at the edge. Apply the rule
-from the provisioning host independently of the Pages release workflow.
-
-Use OpenTofu 1.10 or later. Set `TF_VAR_zone_id` to the ID of the
-`penukonda.me` zone and set `CLOUDFLARE_API_TOKEN` to a token with **Zone →
-Cache Rules → Edit** access to that zone. Reuse the state at
-`~/.local/state/pancake-browser-cache/terraform.tfstate` for subsequent
-changes and keep a private backup. [Cloudflare token permissions](https://developers.cloudflare.com/fundamentals/api/reference/permissions/#zone-permissions)
+headers for each release and keeps HTTP errors out of the edge cache. Select
+`browser-cache` in the infrastructure workflow to update the rule.
 
 Check the zone's `http_request_cache_settings` entry point before the first
 apply. Each zone has one ruleset for that phase, and the resource owns the
 whole rule list. If another OpenTofu state owns the phase, add the Pancake
 rule there. If the phase exists outside OpenTofu, bring its name and rules
-into the configuration in their current order and import the phase before
-planning. Preserve the existing rules when adding the Pancake entry.
+into the configuration in their current order. Add a declarative import
+block for the existing phase and review the import and changes through
+the workflow before applying.
 [Read the phase entry point](https://developers.cloudflare.com/api/rulesets/entrypoint/methods/get/) · [Ruleset import syntax](https://github.com/cloudflare/terraform-provider-cloudflare/blob/v5.30.0/docs/resources/ruleset.md#import)
-
-From `pancake/`, initialize the state and review a saved plan. For an unmanaged
-existing phase, run the import with its ID in `ruleset_id` after `init`.
-
-```sh
-install -d -m 700 "$HOME/.local/state/pancake-browser-cache"
-tofu -chdir=infra/browser-cache init \
-  -backend-config="path=$HOME/.local/state/pancake-browser-cache/terraform.tfstate"
-# For an existing unmanaged entry point:
-# tofu -chdir=infra/browser-cache import cloudflare_ruleset.cache "zones/$TF_VAR_zone_id/$ruleset_id"
-tofu -chdir=infra/browser-cache plan -out=runtime-cache.tfplan
-```
-
-Confirm Cloudflare validates the plan and the only change is the Pancake
-rule. Apply the saved plan.
-
-```sh
-tofu -chdir=infra/browser-cache apply runtime-cache.tfplan
-```
 
 Once the rule and a stable release that includes the immutable headers are
 live, request the same fingerprinted Wasm URL twice through the same edge.
@@ -116,19 +126,8 @@ and `CF-Cache-Status: HIT` on a warm edge. [Cloudflare Pages caching](https://de
 The browser opens the [sample catalog](https://pancake-demos.penukonda.me/pancake/v1/catalog.json)
 from a dedicated public R2 bucket. The browser entry point names the catalog
 URL and allows its hostname in the content security policy. The bucket and
-hostname are managed in [OpenTofu](../infra/browser-samples/main.tf).
-
-For the infrastructure, use OpenTofu 1.10 or later with Cloudflare credentials
-that can manage the bucket and public R2 domain. Set `TF_VAR_account_id` and
-`TF_VAR_zone_id` to the Cloudflare account and zone. The deployed state lives
-at `~/.local/state/pancake-browser-samples/terraform.tfstate` on the provisioning
-host. Reuse that state for changes and keep a private backup.
-
-```sh
-tofu -chdir=infra/browser-samples init \
-  -backend-config="path=$HOME/.local/state/pancake-browser-samples/terraform.tfstate"
-tofu -chdir=infra/browser-samples plan
-```
+hostname are managed by the [infrastructure workflow](#manage-browser-infrastructure)
+using the [browser-samples stack](../infra/browser-samples/main.tf).
 
 To add a bracket, give it an ID and title in
 [`sources.json`](../infra/browser-samples/sources.json). Put the developed
