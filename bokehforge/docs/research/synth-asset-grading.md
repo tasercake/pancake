@@ -1,12 +1,12 @@
 # BokehForge Synth asset-grading rubric
 
-Rubric version `synth-asset-realism-v2`.
+Rubric version `synth-asset-realism-v3`.
 
 Score whether an asset's visible contribution can pass for a photograph,
 especially at the closest scale Synth will render. A high score requires
 evidence that holds up under close inspection and blinded comparisons with
-photographs. Grade the rendered contribution, including any geometry,
-materials, or layers the generator places as one unit. Use the
+held-out photographic references. Grade the rendered contribution, including
+any geometry, materials, or layers the generator places as one unit. Use the
 [scene-grading rubric](synth-scene-grading.md) for the whole scene. Use asset
 reviews during development to improve generation rules.
 
@@ -20,12 +20,49 @@ same plan across revisions.
 | Role and use envelope | State what the asset contributes and where Synth can place it. Record supported orientations, viewing angles, lighting, nearest and farthest framing, contact with other elements, and how often it can repeat, overlap, or vary. Derive these from the generator's actual use. |
 | Closest intended view | Record the field width or angular span, sensor or lens settings where relevant, native output dimensions, and effective sampling on the feature, such as micrometres per pixel. Fix which regions must be sharp. |
 | Defining features | Name the visible structures or light effects that establish the subject or material at that scale. Examples include feather barbules, the root and taper of a hair, machining marks across a bevel, or the shape and softness of a reflection. Record the smallest features comparable photographs actually resolve. |
-| Comparison and coverage | Choose the photos, normal setups, hardest valid setups, and held-out combinations. Fix the close crops and any deliberate variations. A different use envelope calls for a separate score. |
+| Comparison and coverage | Choose the diagnostic references, normal setups, hardest valid setups, and reserved render combinations. Fix the close crops and any deliberate variations. For blind review, fix the collection version and reference matching rule. A different use envelope calls for a separate score. |
 
 A supported object may keep its contact face hidden. An orbitable object must
 hold up wherever its underside or back can enter a valid shot. A sky that
 supplies illumination must hold up in the shadows and reflections it creates.
 A sky that also serves as a backdrop must hold up at the visible angular scale.
+
+## Freeze the held-out reference collection
+
+If a held-out reference collection already exists, reuse it and skip the
+collection steps below. Otherwise, curate one collection of about **100
+distinct macro reference images** before the first blind review. Plan coverage
+from the intended uses before inspecting candidate renders.
+
+1. **Start with the owner's gallery.** Accept these images as camera captures
+   and check only their usable detail and coverage at native pixels.
+   Fill gaps with other sources chosen for the intended subject and material
+   range, closest scales, and revealing focus and lighting conditions.
+   [Bugs & Beans](https://photos.penukonda.me)
+2. **Screen additional images once.** Show the curating assistant the full
+   frame and a native-pixel crop with source information hidden. Admit an
+   image if the assistant would accept it as a photograph at that scale and
+   can identify no reliable synthetic tell. Unknown or synthetic provenance
+   is eligible. Check that the image resolves the feature the benchmark will
+   exercise, and keep the admission decision with the curator's records.
+3. **Deduplicate and freeze membership.** Select one primary image per
+   capture or generation setup. Group near-duplicates, alternate edits,
+   crops, and frames from the same stack under one setup ID. Pin source
+   locators, full-resolution image hashes, and crop and display recipes in a
+   versioned manifest. Tag the subject, material, feature, effective scale,
+   view, focus, and light. Record the number of independent matches for each
+   critical use. Save the exact source bytes and manifest in the shared
+   BokehForge data directory and derive review crops from the pinned recipes.
+
+Reserve the frozen collection for evaluation and use separate development
+references for asset creation, training, and tuning. An image or close
+derivative used to build a candidate is source evidence for that candidate
+and loses blind eligibility. For the same brief, reuse the eligible matches
+across revisions and randomize their presentation in a fresh review context.
+Share aggregate blind results and cite diagnostic renders for actionable
+defects. Keep the collection identities, images, and per-trial votes in the
+evaluation records. Give any collection corrections a new version and
+compare scores on a common version.
 
 ## Collect the diagnostic evidence
 
@@ -41,27 +78,27 @@ A sky that also serves as a backdrop must hold up at the visible angular scale.
    add a refocused frame or a depth-of-field-disabled diagnostic at the same
    framing. For focus sweeps, inspect the relevant frames on both sides of
    focus where the asset contributes silhouettes, occlusions, or reflections.
-3. **Use photographs that resolve the required detail.** Match subject or
-   material, condition, view, scale, focus, light, and effective resolution
-   as closely as the role requires. Use multiple specimens or captures where
+3. **Use references that resolve the required detail.** Match subject or
+   material, condition, view, scale, focus, light, and effective resolution as
+   closely as the role requires. Use multiple specimens or captures where
    natural variation could explain a difference. Identify the comparable
-   feature and record mismatches that limit the comparison. Keep photos from
-   asset creation or tuning as source evidence. Reserve independent captures
-   for blind validation.
+   feature and record mismatches that limit the comparison. Label images used
+   for asset creation or tuning as source evidence.
 4. **Change the conditions that could expose the asset.** Use normal
    placements and the hardest expected conditions that the generator allows.
    Include a representative scene with scale and support cues. Change angle,
    light, focus, or orientation while fixing the other inputs for that test.
    Test repetition and overlap at the allowed density. Reserve both ordinary
-   and demanding combinations from development for the panel review wherever
+   and demanding combinations from development for independent review wherever
    the use permits them. For an effect such as relief or illumination, render
    the same fixture with a neutral or known-good input to isolate the asset's
    contribution.
 
-An essential view, effect, or photographic comparison must be readable at the
-scale that matters to the role. Mark missing essential evidence **unscored**
-and name what is needed. A readable test that exposes failed coverage, an
-absent feature, or an impossible effect earns the corresponding low grade.
+An essential diagnostic view, effect, or reference must be readable at the
+scale that matters to the role. Mark missing essential diagnostic evidence
+**unscored** and name what is needed. A readable test that exposes failed
+coverage, an absent feature, or an impossible effect earns the corresponding
+low grade.
 
 | Asset role | Close evidence to exercise |
 | --- | --- |
@@ -70,6 +107,30 @@ absent feature, or an impossible effect earns the corresponding low grade.
 | Roughness, opacity, emission, or other material input | Place a clear highlight, dark reference, or backlight where it exposes the effect. Check intensity, structure, edges, and how the effect moves when the view or light moves. |
 | Sky or lighting environment | Inspect available horizon, seams, and cloud detail. Compare rendered reflections and shadow direction, color, and softness on matte and glossy witnesses under permitted rotations. |
 | Volume, foliage card, or layered subject | Check the silhouette and interior through foreground and background occlusion. Check layer order, apparent density, and backlit transmission in the closest permitted view. |
+
+## Review candidates in batches
+
+Use this rubric to review candidates in batches. A candidate is one asset
+revision in its declared role. Lock the candidate list, briefs, and review
+plan before the batch. Use the same fixtures for comparable candidates and
+grade each against its own brief. Give reviewers coded candidates, the rubric,
+and only the evidence for their assigned stage. Withhold generation
+hypotheses, past scores, and other judgments.
+
+1. **Nominate candidates for blind validation.** Choose finalists from
+   earlier provisional reviews or development evidence and declare them in
+   the batch plan. Run their blind trials first with two fresh subagents in
+   independent contexts. Lock both sets of votes before starting labeled
+   diagnostic review with those reviewers. A promising candidate discovered
+   during grading can enter a later batch with fresh reviewers.
+2. **Have one fresh independent subagent grade the full batch.** The reviewer
+   reports a separate score or unscored reason for each candidate, with
+   supporting native-pixel evidence.
+3. **Use a second independent subagent for targeted confirmation.** Share
+   this reviewer across the batch. Assign a full diagnostic review to
+   finalists needing a score above 79, or the relevant crops for an isolated
+   score-changing cue. Collect both initial findings independently. Limit the
+   batch to two subagents total, including any blind trials.
 
 ## Grade the visible contribution
 
@@ -103,53 +164,59 @@ unscored.
 | 1 | A dominant defect makes a major part of the asset visually implausible in a valid use. Examples include a visibly hollow head with a front-only shell or a highly polished material retaining baked highlights through a light change. | 29 |
 | 0 | The asset fails to deliver its essential visible contribution in a valid use. Examples include coverage collapsing over the intended subject or a lighting-only asset producing no intended lighting effect in a working fixture. | 19 |
 
-## Verify the upper bands against photographs
+## Verify the upper bands against the frozen collection
 
 Use this test to qualify a score of 90 or above. Run the blind comparisons
 before the reviewers see source labels or labeled comparisons.
 
-1. **Build held-out photo/render pairs.** Use independent photo captures and
-   rendered setups matched to the closest intended scale and finish. Include
-   the conditions most likely to reveal the asset. Predeclare separate groups
-   for materially different close uses, such as front lighting and
+1. **Match reference/render pairs.** Draw from the frozen collection by
+   the declared matching rule. Use independent rendered setups at the
+   closest intended scale and finish. Predeclare separate groups for
+   materially different close uses, such as front lighting and
    transmission. Test each group at native pixels. Match background,
-   framing, and presentation so the asset drives the choice. Hide file
-   names and metadata that identify the source.
-2. **Randomize and collect judgments.** Fix the trial count and review plan
-   before seeing choices. Randomize which side contains the photograph and
-   assign each pair at random to one of at least three independent reviewers.
-   Ask which image is the photograph and where they see the evidence. Record
-   choices before revealing sources. Use one primary choice per independently
-   sampled pair. Treat reused captures, additional crops, adjacent focus
-   frames, and repeated judgments as diagnostic evidence from the same setup.
-   Retain all trials and record choices by reviewer and setup.
+   framing, and presentation so the asset drives the choice. Use coded
+   filenames, strip identifying metadata, and keep the key with the
+   coordinator.
+2. **Randomize and collect judgments.** Fix counts before seeing choices.
+   Randomize sides and trial order and divide pairs evenly between the two
+   reviewers in each group. Ask which image looks more like a photograph
+   and what visual cue, if any, drove the choice. Require an A/B vote and
+   lock choices before scoring them against the key. Count one primary vote
+   per distinct reference and render setup for each candidate and condition.
+   Assign trials so each reviewer sees each reference setup at most once
+   in the batch, including controls. Keep trial counts and outcomes per
+   candidate and condition.
 3. **Check the comparison works.** Interleave at least ten control pairs per
-   group with known synthetic tells at the tested scale. Use comparable
-   lighting and framing. Require at least 80% correct on those controls to
-   use the group. If background, processing, or other source cues give away
-   the answer, repair the setup and repeat the affected group with fresh
-   evidence.
+   group across the two reviewers, using matched renders with known synthetic
+   tells at the tested scale. Require each reviewer to identify the reference
+   correctly on at least 80% of their controls for the group. If presentation
+   cues reveal the answer, repair the affected group and run it with fresh
+   reviewers in a later batch.
 4. **Bound discrimination near chance.** For each predeclared group, compute
-   the central 90% exact binomial interval for the fraction choosing the real
-   photograph. Use both bounds so consistent selection of either source can
-   reveal a difference. To qualify for the 90s, the whole interval must
-   fit inside `[0.35, 0.65]` in every group. Above 94, require
-   `[0.40, 0.60]` in every group. For example, 20 correct out of 40 gives
-   approximately `[0.361, 0.639]`. Forty correct out of 80 gives
+   the central 90% exact binomial interval for the fraction choosing the
+   held-out reference. A choice counts as correct when it matches the
+   reference side in the key. Use both bounds so a strong preference for
+   either side can reveal a difference. To qualify for the 90s, the whole
+   interval must fit inside `[0.35, 0.65]` in every group. Above 94, require
+   `[0.40, 0.60]` in every group. For example, 20 reference choices out of 40
+   gives approximately `[0.361, 0.639]`. Forty out of 80 gives
    `[0.403, 0.597]`. Six out of 12 yields `[0.245, 0.755]` and leaves
-   a wide range of plausible detection rates.
+   a wide range of plausible discrimination rates. Compute per-reviewer
+   intervals as well to catch systematic preferences masked by pooling.
    [Clopper and Pearson's exact interval](https://doi.org/10.1093/biomet/26.4.404)
 
 ```python
 from scipy.stats import binomtest
 
-interval = binomtest(correct, trials).proportion_ci(0.90, method="exact")
+interval = binomtest(reference_choices, trials).proportion_ci(0.90, method="exact")
 ```
 
-These limits are rubric calibration targets for the declared review
-conditions. Retain trial groups, the detection rates, and the intervals
-with the score. Keep individual diagnostic cues in the report even when the
-blind comparison qualifies.
+These limits calibrate performance against the frozen collection under the
+declared conditions and reviewers. If a group lacks enough independent
+matches to qualify, record the coverage gap and apply the available evidence
+ceiling. Use extra crops and repeat votes as diagnostic evidence. Retain
+the trial groups and intervals with the score. Keep individual diagnostic
+cues in the report even when the blind comparison qualifies.
 
 ## Calculate and interpret the score
 
@@ -160,24 +227,23 @@ independently corroborated worse cue as the defect ceiling.
 | Strongest evidence available | Evidence ceiling |
 | --- | ---: |
 | One reviewer or a provisional review | 79 |
-| Three independent diagnostic reviews with the held-out setups inspected | 89 |
-| The diagnostic panel and a passing blind interval within `[0.35, 0.65]` for every group | 94 |
-| The diagnostic panel and a passing blind interval within `[0.40, 0.60]` for every group | 100 |
+| Two independent diagnostic reviews of the full evidence, including reserved setups | 89 |
+| Both diagnostic reviews and a passing blind interval within `[0.35, 0.65]` for every group | 94 |
+| Both diagnostic reviews and a passing blind interval within `[0.40, 0.60]` for every group | 100 |
 
-A valid blind group whose interval falls wholly below 0.35 or above 0.65
-imposes an evidence ceiling of **74**, even when reviewers cannot isolate the
-visual cue. Use the provisional ceiling of 79 when the independent diagnostic
-review or its held-out setups are incomplete and the essential evidence is
-otherwise readable.
+A valid blind group whose pooled or per-reviewer interval falls wholly below
+0.35 or above 0.65 imposes an evidence ceiling of **74**, even when reviewers
+cannot isolate the visual cue. Use the provisional ceiling of 79 when the
+second diagnostic review or the reserved setups are incomplete and the
+essential evidence is readable.
 
-For a provisional review with fewer than three reviewers, report individual
-scores using each reviewer's own grades and defect ceilings. With three
-reviewers, take the median grade for each criterion. Apply the ceiling for
-any worse visible cue that two reviewers independently corroborate. Use
-the most severe outcome both substantiate at the stated viewing scale.
-Resolve a disputed cue with a fresh independent check of the relevant
-evidence. Keep the panel score provisional while a disputed finding could
-materially change the score.
+Use the first reviewer's grades for a provisional score. After two full
+independent reviews, use the worst outcome both substantiate for each
+criterion at the stated viewing scale. Use any worse cue both corroborate
+to set the defect ceiling, even if the second review covered that cue only.
+Revisit disputed findings using the cited native crops. Keep the score
+provisional while a disagreement could materially change it, and retain
+both judgments.
 
 ```text
 diagnostic_total = 100 * sum(weight * grade / 5) / sum(applicable_weights)
@@ -193,8 +259,8 @@ and how many valid setups expose it.
 
 | Score | Interpretation |
 | ---: | --- |
-| 95–100 | Hard to distinguish from matched photographs at the closest scale, with tight bounds on discrimination across the tested uses. |
-| 90–94 | Hard to distinguish in the tested close comparisons, with wider bounds on discrimination. |
+| 95–100 | Hard to distinguish from matched references at the closest scale, with tight bounds on discrimination across the tested uses. |
+| 90–94 | Hard to distinguish from matched references in the tested close comparisons, with wider bounds on discrimination. |
 | 75–89 | Photographically plausible on close inspection, with residual mismatches or limited validation. |
 | 50–74 | Holds up in some views, with an identifiable synthetic cue on close inspection or other visible compromises. |
 | 0–49 | An unmistakable synthetic cue at ordinary viewing size, a defining close feature that's wrong or missing, or a more severe breakdown. |
@@ -204,24 +270,27 @@ and how many valid setups expose it.
 Keep a readable report and a machine-readable record keyed by asset ID,
 revision, and role.
 
-- **Asset and brief.** Record the rubric version, asset and generator
-  revisions, role, physical or angular extent, closest framing and effective
-  sampling, defining features, allowed uses, tested conditions, and holdouts.
+- **Asset and brief.** Record the rubric version, batch ID, asset and
+  generator revisions, role, physical or angular extent, closest framing
+  and effective sampling, defining features, tested uses and reserved setups.
 - **Evidence.** Link the renders, fixtures, and photographic references.
   Record the capture, renderer, and display recipe, focal settings, lighting,
   placement, and scene seeds as decimal strings. Cite the named image and a
   half-open native pixel box `[left, top, right, bottom]` for each significant
   finding. Include the sharp view that exposes each limiting defect.
-- **Judgment.** Retain individual grades, panel medians, applicability,
+- **Judgment.** Retain individual and corroborated grades, applicability,
   unrounded diagnostic total, both ceilings and their evidence, and the
-  score or unscored reason. Give each blind group's trial count, correct
-  choices, interval, and control results. State evidence limitations.
+  score or unscored reason. Record reviewer identities or model versions,
+  the collection version, matching plan, and randomization seed.
+  Keep assigned reference and render setup IDs, votes, intervals, and
+  control results by candidate, condition, and reviewer in the evaluation
+  record. State evidence limitations.
 - **Findings.** Name the strongest photographic cue, the defect that most
   limits the score, and the first visual change to test. Note the setups
   where it appears so another reviewer can reproduce it.
 
 Keep renders and review reports under the repository's ignored `artifacts/`
 directory. Compare revisions with the same brief and matched review set,
-including low-scoring assets and unscored cases. Preserve version 1 scores
-as historical records. Regrade the evidence under version 2 to compare
-against new scores.
+including low-scoring assets and unscored cases. Preserve earlier rubric
+scores as historical records. Regrade under version 3 with the same review
+plan and reference collection to compare with new scores.
