@@ -337,13 +337,6 @@ verified features to decide fidelity. Keep measurement uncertainty and the fract
 measurement could address in the working evidence. [Metric
 evidence audit](05-synthesis/metric-evidence-audit.md)
 
-For calibration, use clean controls, obvious failures, hard source cases,
-and defects with benign lookalikes. Review independently before discussing
-disagreements. Resolve disagreements at the feature and in the original
-frames. Keep any comparisons, timing, and diagnostic notes with the
-experiment. Use the bracket or capture group as the unit of comparison
-and include failed deliveries. [Research validation protocol](03-measurement/validation-protocol.md)
-
 ## 7. Worked examples
 
 ### Spot checks on rendered brackets
