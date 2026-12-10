@@ -7,7 +7,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-from time import perf_counter
 import zlib
 
 import gi
@@ -204,7 +203,7 @@ def select_alignment_off(desktop):
 
 
 def verify_alignment_warning(desktop):
-    """Find and act on a real failed registration through the Linux accessibility tree."""
+    """Read a completed warning and inspect the applied alignment by keyboard."""
     role = Atspi.Role
     model = desktop.entry("alignment", role.COMBO_BOX, "Alignment")
     if not model.grab_focus():
@@ -218,25 +217,24 @@ def verify_alignment_warning(desktop):
     desktop.key("Return")
     warning = desktop.wait(lambda: desktop.control("alignment.warning"),
                            "completed alignment warning", timeout=45)
-    if warning.get_role() != role.PUSH_BUTTON or "Show alignment details" not in warning.get_name():
-        raise RuntimeError("The compact warning must expose its role and action")
-    begin = perf_counter()
-    if not warning.grab_focus():
-        raise RuntimeError("Alignment warnings must accept accessibility focus")
-    desktop.wait(lambda: desktop.focused("alignment.warning"), "focus on the alignment warning")
+    if (warning.get_role() != role.LABEL or "unaligned" not in warning.get_name()
+            or warning.get_state_set().contains(Atspi.StateType.FOCUSABLE)):
+        raise RuntimeError("The alignment warning must be a readable status label")
+    review = desktop.entry("alignment.review-applied", role.PUSH_BUTTON, "Review alignment")
+    if not review.grab_focus():
+        raise RuntimeError("Review alignment must accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("alignment.review-applied"), "focus on Review alignment")
     desktop.key("Return")
-    frame = desktop.wait(lambda: desktop.control("alignment.frame.2"), "details for the flat original")
-    name = frame.get_name()
-    if any(text not in name for text in ("zz-low-detail.png", "Used at its original position", "Too little visible detail")):
-        raise RuntimeError(f"The warning lost its original, placement, or explanation: {name!r}")
-    # The second finding's actions begin below the scroll viewport.
-    desktop.key(*(["Tab"] * 7))
-    desktop.wait(lambda: desktop.focused("alignment.compare.2"), "Tab to the flat original's comparison")
-    desktop.entry("alignment.compare.2", role.PUSH_BUTTON, "Compare applied alignment")
-    desktop.key("Return")
-    desktop.entry("review.close", role.PUSH_BUTTON, "Close alignment preview")
-    elapsed = perf_counter() - begin
-    print(f"AT-SPI identified the failed original and opened its comparison in {elapsed:.2f} seconds.")
+    frame = desktop.entry("review.frame", role.COMBO_BOX, "Frame to compare")
+    if not frame.grab_focus():
+        raise RuntimeError("Frame to compare must accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("review.frame"), "focus on Frame to compare")
+    desktop.key("Down")
+    desktop.wait(lambda: (caption := desktop.control("review.caption"))
+                 and caption.get_name().startswith("zz-low-detail.png"), "comparison for the flat original")
+    desktop.key("Escape")
+    desktop.wait(lambda: not desktop.control("review.close") and desktop.focused("alignment.review-applied"),
+                 "Escape to close the comparison and return to Review alignment")
 
 
 def verify(pid):
@@ -302,8 +300,6 @@ def verify(pid):
     verify_quality(desktop)
     verify_close_confirmation(desktop, window)
     verify_alignment_warning(desktop)
-    desktop.key("Escape")
-    desktop.wait(lambda: not desktop.control("review.close"), "Escape to close the warning comparison")
     inspect = desktop.entry("mode.inspect-source", role.TOGGLE_BUTTON, "Inspect source")
     if not inspect.grab_focus():
         raise RuntimeError("Inspect source should accept accessibility focus")

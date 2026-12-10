@@ -69,8 +69,11 @@ failed or cancelled artifact, and marks later files as `not_attempted`.
 `--inspect-pixel X Y` returns the dominant source and original coordinates
 for a Parfait stack. Coordinates are zero-based in the reference canvas.
 `--registration-report` adds each source's alignment status and transform to the
-structured result. `--quality-report` includes measured output sharpness and
-the sampled source quality findings in the structured result. The
+structured result. In the app, use **Review alignment** under **Results** to
+inspect the applied alignment frame by frame.
+
+`--quality-report` includes measured output sharpness and the sampled source
+quality findings in the structured result. The
 `local_brightness_change` advisory identifies a local luminance step with
 preserved spatial structure. `possible_motion` identifies changes with
 evidence of a changed or relocated pattern.

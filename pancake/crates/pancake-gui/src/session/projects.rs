@@ -549,7 +549,7 @@ pub(super) fn close_tab(
     session.projects.persist(window)
 }
 
-/// Start a normal stack, optionally based on a frozen saved variant.
+/// Start a stack from the active project's settings and originals.
 /// # Errors
 /// Returns an invalid recipe, original, or worker error.
 pub(super) fn start(session: &mut Session, window: &ComponentInstance) -> UiResult {
@@ -561,13 +561,6 @@ pub(super) fn start(session: &mut Session, window: &ComponentInstance) -> UiResu
         .document
         .recipe
         .clone();
-    launch_recipe(session, window, recipe)
-}
-
-/// Bind the actual job to the frozen recipe, keeping source-view ordinals stable.
-/// # Errors
-/// Returns a missing original, invalid job, or worker startup failure.
-fn launch_recipe(session: &mut Session, window: &ComponentInstance, recipe: Recipe) -> UiResult {
     let config = recipe.job(None)?;
     launch_recipe_config(session, window, recipe, config)
 }
@@ -585,14 +578,6 @@ fn selected_variant(session: &Session) -> UiResult<&Variant> {
         .variants
         .get(result.variant)
         .ok_or_else(|| "The selected result has no saved recipe.".into())
-}
-
-/// Re-estimate alignment as a new render of the selected result's recipe.
-/// # Errors
-/// Returns an unavailable original, saved recipe, or worker.
-pub(super) fn retry_result(session: &mut Session, window: &ComponentInstance) -> UiResult {
-    let recipe = selected_variant(session)?.recipe.clone();
-    launch_recipe(session, window, recipe)
 }
 
 /// Retain a corrected result as a new variant without estimating its source geometry again.

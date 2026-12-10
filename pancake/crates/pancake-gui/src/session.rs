@@ -905,7 +905,6 @@ fn register_workspace_actions(
         ("compare-result-alignment", compare_result_alignment),
         ("preview-alignment-correction", preview_alignment_correction),
         ("apply-alignment-correction", apply_alignment_correction),
-        ("retry-result-alignment", retry_result_alignment),
         ("edit-source-order", edit_source_order),
         ("retry-cpu", retry_cpu),
         ("live-view-action", live_view_action),
@@ -1147,7 +1146,7 @@ fn select_source(session: &mut Session, window: &ComponentInstance, args: &[Valu
     Ok(())
 }
 
-/// Show the source associated with a warning on the selected stack.
+/// Show the selected result's original from a stack quality row.
 ///
 /// # Errors
 /// Returns a missing frame, missing catalog entry, or preview binding error.
@@ -1502,17 +1501,6 @@ fn retry_cpu(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> 
     launch_config(session, window, config.on_cpu(), indices, true)?;
     projects::record_cpu_retry(session);
     Ok(())
-}
-
-/// Start a new render of the selected result's frozen inputs and settings.
-/// # Errors
-/// Returns a missing result, invalid original, or worker startup error.
-fn retry_result_alignment(
-    session: &mut Session,
-    window: &ComponentInstance,
-    _: &[Value],
-) -> UiResult {
-    projects::retry_result(session, window)
 }
 
 /// Launch a validated job and bind its initial progress state.
