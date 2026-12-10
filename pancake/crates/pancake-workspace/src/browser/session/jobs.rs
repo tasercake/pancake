@@ -866,6 +866,13 @@ impl Jobs {
         self.results.get(index).map(|result| result.generation.id)
     }
 
+    /// Resolve the row for an image still registered in the worker.
+    pub(super) fn index_of(&self, id: u32) -> Option<usize> {
+        self.results
+            .iter()
+            .position(|result| result.generation.id == id)
+    }
+
     /// Whether a worker event still belongs to one of this tab's results.
     pub(super) fn has_result(&self, id: u32) -> bool {
         self.results.iter().any(|result| result.generation.id == id)

@@ -166,8 +166,10 @@ pancake-cli project run fern.pancake --cpu --output fern.tif
 ```
 
 Use `project edit` to apply a render's recorded settings, frame order, and
-exclusions to the editable recipe, or to delete a named result. Each command
-writes a new stack project file. Use **File → Open project…** to open that file.
+exclusions to the editable recipe, or to delete a named result. This works from
+the project metadata, including when the image is unavailable locally. Each
+command writes a new stack project file. Open it with **File → Open project…**,
+or return to the input workfile to use the previous settings.
 
 ```sh
 pancake-cli project edit fern.pancake --output fern-restored.pancake restore-settings "Parfait 1"

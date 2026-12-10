@@ -240,10 +240,20 @@ def verify_result_actions(desktop):
         raise RuntimeError("Restore settings should be an accessible keyboard button")
     desktop.wait(lambda: desktop.focused(restore_id), "focus on Restore settings")
     desktop.key("Return")
+    confirm = desktop.entry("dialog.restore_settings", role.PUSH_BUTTON, "Restore settings")
+    if not confirm.grab_focus():
+        raise RuntimeError("Confirm restore should accept keyboard focus")
+    desktop.wait(lambda: desktop.focused("dialog.restore_settings"), "focus on Confirm restore")
+    desktop.key("Return")
     desktop.entry("stack.status", role.LABEL, "Settings restored")
     alignment = desktop.entry("alignment", role.CHECK_BOX, "Align images")
     desktop.wait(lambda: not alignment.get_state_set().contains(Atspi.StateType.CHECKED),
                  "alignment is off after restoring the first result")
+    desktop.wait(lambda: desktop.focused(restore_id), "focus to return to Restore settings")
+    desktop.key("ctrl+z")
+    desktop.entry("stack.status", role.LABEL, "Settings restore undone")
+    desktop.wait(lambda: alignment.get_state_set().contains(Atspi.StateType.CHECKED),
+                 "undo restored the original alignment setting")
 
     identity = restore_id.removesuffix(".restore") + ".delete"
     delete = desktop.entry(identity, role.PUSH_BUTTON, "Delete Parfait · 01")

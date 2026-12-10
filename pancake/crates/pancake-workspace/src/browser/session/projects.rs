@@ -56,6 +56,8 @@ pub(super) struct State {
     inactive: BTreeMap<u32, Inactive>,
     /// Worker IDs for variants restored or computed in this page.
     images: BTreeMap<(u32, usize), u32>,
+    /// Replaced Stack drafts for the open projects.
+    restore_history: ui::RestoreHistory,
     /// Shared inspector state.
     desk: ui::BatchView,
     /// Independent background generation and persisted admission handshake.
@@ -83,6 +85,7 @@ impl State {
             profile,
             inactive: BTreeMap::new(),
             images: BTreeMap::new(),
+            restore_history: ui::RestoreHistory::default(),
             desk: ui::BatchView::default(),
             background: None,
             stage_write: None,
@@ -162,6 +165,7 @@ pub(super) fn command(
         "save" => save(session, window, false),
         "save-desktop" => save(session, window, true),
         "restore-settings" => restore_result(session, window, usize::try_from(id)?),
+        "undo-settings" => undo_settings(session, window),
         "delete-result" => delete_result(session, window, usize::try_from(id)?),
         action if action.starts_with("batch-") => batch::command(session, window, action, id),
         _ => Err("Unknown stack project command.".into()),
@@ -183,6 +187,7 @@ pub(super) fn restore(
     profile.batch = Batch::decode(&serde_json::to_vec(&profile.batch)?)?;
     if let Some(id) = profile.batch.active() {
         session.projects.profile = profile;
+        session.projects.restore_history = ui::RestoreHistory::default();
         activate(session, window, None, id)?;
     }
     persist(session, window)
@@ -417,6 +422,10 @@ pub(super) fn sync(session: &mut Session, window: &ComponentInstance) -> UiResul
     let files = session.projects.profile.sources.entry(id).or_default();
     files.retain(|source| {
         queued.contains(source.link())
+            || session
+                .projects
+                .restore_history
+                .references(id, source.link())
             || doc.variants.iter().any(|variant| {
                 variant
                     .recipe
@@ -502,6 +511,20 @@ fn persist(session: &Session, window: &ComponentInstance) -> UiResult {
         &session.host,
         &json!({ "type": "unsaved-project-tabs", "value": session.projects.inactive.values().any(|tab| tab.retouch.dirty()) }),
     )?;
+    let retained = session
+        .projects
+        .images
+        .iter()
+        .filter_map(|(&(owner, variant), &worker)| {
+            (profile.batch.active() == Some(owner)).then_some(())?;
+            Some((variant, session.jobs.index_of(worker)?))
+        });
+    ui::show_results(
+        window,
+        &profile.batch,
+        retained,
+        &session.projects.restore_history,
+    )?;
     session.projects.show(window)
 }
 
@@ -531,10 +554,12 @@ fn open(
     let old = session.projects.active()?;
     let mut batch = session.projects.profile.batch.clone();
     let mut all = session.projects.profile.sources.clone();
+    let current = &batch.tab(old)?.document;
     let reuse = session.sources.is_empty()
         && session.jobs.id_at(0).is_none()
         && !session.retouch.active()
-        && batch.tab(old)?.document.recipe.frames.is_empty()
+        && current.recipe.frames.is_empty()
+        && current.variants.is_empty()
         && items
             .iter()
             .any(|(project, _)| !project.recipe.frames.is_empty());
@@ -557,6 +582,9 @@ fn open(
         batch,
         sources: all,
     };
+    if reuse {
+        session.projects.restore_history.discard(old);
+    }
     activate(session, window, Some(old), id)?;
     persist(session, window)?;
     Ok(opened)
@@ -732,6 +760,7 @@ fn remove(
     editor: &retouch::Retouch,
 ) -> UiResult {
     session.projects.profile.batch.close(id)?;
+    session.projects.restore_history.discard(id);
     if session.projects.profile.batch.tab(id).is_err() {
         let _forgotten = session.projects.profile.sources.remove(&id);
     }
@@ -759,6 +788,7 @@ pub(super) fn reset(session: &mut Session, window: &ComponentInstance) -> UiResu
         let _old = session.projects.profile.sources.remove(&id);
     }
     session.projects.images.retain(|(owner, _), _| *owner != id);
+    session.projects.restore_history.discard(id);
     persist(session, window)
 }
 
@@ -847,25 +877,82 @@ fn result_variant(state: &State, project: u32, worker: u32) -> Option<usize> {
     })
 }
 
-/// Apply the saved recipe and restore its original files when still granted.
+/// Apply the saved recipe and retain the previous draft for undo.
 /// # Errors
 /// Returns a stale result or a failed workspace update.
-fn restore_result(session: &mut Session, window: &ComponentInstance, index: usize) -> UiResult {
+fn restore_result(session: &mut Session, window: &ComponentInstance, variant: usize) -> UiResult {
     let id = session.projects.active()?;
-    let worker = session
+    let viewing = session
+        .projects
+        .images
+        .get(&(id, variant))
+        .and_then(|worker| session.jobs.index_of(*worker))
+        .or(session
+            .jobs
+            .retained_id(window)?
+            .and_then(|worker| session.jobs.index_of(worker)));
+    let document = session.projects.profile.batch.project_mut(id)?;
+    let mut previous = document.recipe.clone();
+    if let Ok(settings) = view::settings(window, previous.settings) {
+        previous.settings = settings;
+    }
+    document.restore_settings(variant)?;
+    let recipe = document.recipe.clone();
+    session
+        .projects
+        .restore_history
+        .record(id, previous, &recipe);
+    let originals_granted = apply_recipe(session, window, id, &recipe, viewing)?;
+    persist(session, window)?;
+    let status = if originals_granted {
+        "Settings restored"
+    } else {
+        "Settings restored. Relink the stack sources to stack again."
+    };
+    text(window, "stack-status", status)
+}
+
+/// Restore the draft displaced by the last restore in the active project.
+/// # Errors
+/// Returns a failed workspace or persistence update.
+fn undo_settings(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    let id = session.projects.active()?;
+    let Some(recipe) = session.projects.restore_history.previous(id).cloned() else {
+        return Ok(());
+    };
+    let viewing = session
         .jobs
-        .id_at(index)
-        .ok_or("The stack result was removed.")?;
-    let variant =
-        result_variant(&session.projects, id, worker).ok_or("The render recipe is missing.")?;
-    let profile = &mut session.projects.profile;
-    let document = profile.batch.project_mut(id)?;
-    let recipe = &document
-        .variants
-        .get(variant)
-        .ok_or("The render recipe is missing.")?
-        .recipe;
-    let files = profile.sources.get(&id).map_or(&[][..], Vec::as_slice);
+        .retained_id(window)?
+        .and_then(|worker| session.jobs.index_of(worker));
+    session
+        .projects
+        .profile
+        .batch
+        .project_mut(id)?
+        .recipe
+        .clone_from(&recipe);
+    let _originals_granted = apply_recipe(session, window, id, &recipe, viewing)?;
+    session.projects.restore_history.undo(id);
+    persist(session, window)?;
+    text(window, "stack-status", "Settings restore undone")
+}
+
+/// Install the draft and resolve its complete source list when the browser has the files.
+/// # Errors
+/// Returns a failed inspector, source list, or viewer update.
+fn apply_recipe(
+    session: &mut Session,
+    window: &ComponentInstance,
+    id: u32,
+    recipe: &Recipe,
+    viewing: Option<usize>,
+) -> UiResult<bool> {
+    let files = session
+        .projects
+        .profile
+        .sources
+        .get(&id)
+        .map_or(&[][..], Vec::as_slice);
     let sources = recipe
         .frames
         .iter()
@@ -878,33 +965,22 @@ fn restore_result(session: &mut Session, window: &ComponentInstance, index: usiz
             Some(source)
         })
         .collect::<Option<Vec<_>>>();
-    let status = if sources.is_some() {
-        "Settings restored"
-    } else {
-        "Settings restored. Relink the stack sources to stack again."
-    };
-    document.restore_settings(variant)?;
-    let settings = document.recipe.settings;
+    let originals_granted = sources.is_some();
     session.manual_order = true;
     session.install_sources(window, sources.unwrap_or_default())?;
-    ui::restore(window, settings)?;
-    session.select_result(window, index)?;
-    persist(session, window)?;
-    text(window, "stack-status", status)
+    ui::restore(window, recipe.settings)?;
+    if let Some(index) = viewing {
+        session.select_result(window, index)?;
+    }
+    Ok(originals_granted)
 }
 
 /// Delete the result from its project and release its worker image and editor.
 /// # Errors
 /// Returns a stale result, pending delivery, or a failed workspace update.
-fn delete_result(session: &mut Session, window: &ComponentInstance, index: usize) -> UiResult {
+fn delete_result(session: &mut Session, window: &ComponentInstance, variant: usize) -> UiResult {
     let id = session.projects.active()?;
-    let worker = session
-        .jobs
-        .id_at(index)
-        .ok_or("The stack result was removed.")?;
-    let variant =
-        result_variant(&session.projects, id, worker).ok_or("The render recipe is missing.")?;
-    let viewing_result = view::value::<i32>(window, "selected-result")? >= 0_i32;
+    let worker = session.projects.images.get(&(id, variant)).copied();
     session.projects.profile.batch.remove_result(id, variant)?;
     session.projects.images = std::mem::take(&mut session.projects.images)
         .into_iter()
@@ -917,15 +993,20 @@ fn delete_result(session: &mut Session, window: &ComponentInstance, index: usize
             Some(((owner, next), image))
         })
         .collect();
-    session.retouch.forget(worker);
-    session.retouch.notify_unsaved(&session.host)?;
-    session.jobs.remove_result(window, &session.host, index)?;
-    send(
-        &session.host,
-        &json!({ "type": "drop-results", "ids": [worker] }),
-    )?;
-    if viewing_result && session.jobs.id_at(0).is_none() && !session.sources.is_empty() {
-        session.select_source(window, 0, false, false)?;
+    if let Some(worker) = worker {
+        session.retouch.forget(worker);
+        session.retouch.notify_unsaved(&session.host)?;
+        let viewing_result = session.jobs.retained_id(window)?.is_some();
+        if let Some(index) = session.jobs.index_of(worker) {
+            session.jobs.remove_result(window, &session.host, index)?;
+        }
+        send(
+            &session.host,
+            &json!({ "type": "drop-results", "ids": [worker] }),
+        )?;
+        if viewing_result && session.jobs.id_at(0).is_none() && !session.sources.is_empty() {
+            session.select_source(window, 0, false, false)?;
+        }
     }
     persist(session, window)?;
     session.release_files()?;

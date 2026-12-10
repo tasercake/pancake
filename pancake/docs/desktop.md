@@ -56,11 +56,14 @@ to rebuild an exact saved render from its verified originals and recorded
 alignment. Use **Save project…** inside Retouch for a workfile containing the
 editable layers, the rendered base, and the stack recipe.
 
-Use **Restore** on a row in **Results** to load that result's settings,
-frame order, and exclusions into the Stack controls. Adjust them or use
-**Start stack** to render again. Use the **×** on a row and confirm **Delete**
-to remove that result from the project. Save the stack project to record
-these changes in its workfile.
+**Results** lists the project's past stacks, including results whose images are
+unavailable on this device. Select the clock icon beside a result and confirm
+**Restore settings** to load its settings, frame order, and exclusions. Press
+**Cmd+Z** on macOS or **Ctrl+Z** on Windows and Linux in the Stack workspace to
+return to the settings you were using before the restore.
+
+Use the **×** inside a result's tab and confirm **Delete** to remove that result
+from the project. Save the stack project to record these changes in its workfile.
 
 ## Work with the keyboard
 
