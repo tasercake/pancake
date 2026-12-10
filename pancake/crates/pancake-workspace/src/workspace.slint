@@ -18,7 +18,7 @@ component Rule inherits Rectangle {
 }
 
 enum Glyph {
-    none, folder, list, inspect, export, chevron, heart, warning, plus, close,
+    none, folder, list, inspect, export, chevron, heart, plus, close,
     hand, brush, clone, heal, eraser, restore, rectangle, lasso, tone,
 }
 
@@ -83,10 +83,6 @@ component ToolIcon inherits Rectangle {
         stroke: root.ink;
         commands: "M3 4h18v16H3zM3 18c5-6 8-1 11-6 3-4 5-5 7-5m-18 5h4m10 0h4";
     }
-    if root.glyph == Glyph.warning: IconLine {
-        stroke: root.ink;
-        commands: "M12 4.5L22 21H2L12 4.5zM12 10v4.5m0 3.5h.01";
-    }
     // GitHub Octicons heart-16. See ../licenses/octicons.txt.
     if root.glyph == Glyph.heart: Path {
         width: 16px;
@@ -110,7 +106,6 @@ component ViewCommand inherits Rectangle {
     in property <bool> checkable;
     in property <bool> checked;
     in property <string> accessible-name: root.text;
-    out property <bool> hint-active: pointer.has-hover || keys.has-focus;
     callback clicked();
     callback horizontal-step(int) -> bool;
 
@@ -186,133 +181,6 @@ component ViewCommand inherits Rectangle {
                 return accept;
             }
             return reject;
-        }
-    }
-}
-
-
-struct AlignmentWarningRow {
-    frame: int,
-    reference: int,
-    title: string,
-    message: string,
-    reference-text: string,
-    advice: string,
-}
-
-component AlignmentWarning inherits ViewCommand {
-    in property <[AlignmentWarningRow]> rows;
-    in property <string> hint;
-    in property <bool> crop-limited;
-    in property <int> result-index;
-    in property <length> available-width;
-    in property <bool> retry-available;
-    callback show-source(int);
-    callback compare-source(int);
-    callback retry();
-
-    accessible-id: "alignment.warning";
-    accessible-name: "Stack complete. \{root.text}. Show alignment details.";
-    accessible-description: root.hint;
-    glyph: root.text == "Partial coverage" ? Glyph.none : Glyph.warning;
-    changed result-index => { details.close(); }
-    clicked => { details.show(); }
-
-    details := PopupWindow {
-        width: min(440px, max(180px, root.available-width - 24px));
-        height: min(360px, 62px + root.rows.length * 184px + (root.crop-limited ? 64px : 0px)
-            + (root.retry-available ? 34px : 0px));
-        x: root.width - self.width;
-        y: - self.height - 4px;
-        close-policy: close-on-click-outside;
-        forward-focus: keys;
-
-        keys := FocusScope {
-            key-pressed(event) => {
-                if event.text == Key.Escape {
-                    details.close();
-                    root.focus-command();
-                    return accept;
-                }
-                return reject;
-            }
-            Rectangle {
-                background: Desk.pane;
-                border-color: Desk.boundary;
-                border-width: 1px;
-                border-radius: 4px;
-                accessible-role: groupbox;
-                accessible-id: "alignment.details";
-                accessible-label: "Alignment details";
-                VerticalLayout {
-                    padding: 10px;
-                    spacing: 8px;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        DeskText { text: "Alignment details"; font-weight: 600; horizontal-stretch: 1; }
-                        ViewCommand {
-                            text: "Close";
-                            flat: true;
-                            accessible-id: "alignment.close";
-                            clicked => { details.close(); root.focus-command(); }
-                        }
-                    }
-                    ScrollView {
-                        horizontal-scrollbar-policy: always-off;
-                        VerticalLayout {
-                            padding-right: 10px;
-                            spacing: 10px;
-                            if root.crop-limited: DeskText {
-                                text: "A usable common crop could not be found. The stack kept its full canvas. Inspect the margins before exporting.";
-                                wrap: word-wrap;
-                                color: Desk.secondary;
-                            }
-                            for row in root.rows: VerticalLayout {
-                                spacing: 4px;
-                                accessible-role: groupbox;
-                                accessible-id: "alignment.frame.\{row.frame}";
-                                accessible-label: "\{row.title}. \{row.message} \{row.reference-text} \{row.advice}";
-                                DeskText { text: row.title; font-weight: 600; wrap: word-wrap; }
-                                DeskText { text: row.message; wrap: word-wrap; }
-                                if row.reference-text != "": DeskText {
-                                    text: row.reference-text;
-                                    color: Desk.secondary;
-                                    wrap: word-wrap;
-                                }
-                                if row.advice != "": DeskText {
-                                    text: row.advice;
-                                    color: Desk.secondary;
-                                    wrap: word-wrap;
-                                }
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    ViewCommand {
-                                        text: "Show source";
-                                        accessible-id: "alignment.source.\{row.frame}";
-                                        clicked => { root.show-source(row.frame); details.close(); }
-                                    }
-                                    if row.reference >= 0: ViewCommand {
-                                        text: "Show reference";
-                                        accessible-id: "alignment.reference.\{row.frame}";
-                                        clicked => { root.show-source(row.reference); details.close(); }
-                                    }
-                                }
-                                ViewCommand {
-                                    text: "Compare applied alignment";
-                                    accessible-id: "alignment.compare.\{row.frame}";
-                                    clicked => { root.compare-source(row.frame); details.close(); }
-                                }
-                            }
-                        }
-                    }
-                    if root.retry-available: ViewCommand {
-                        text: "Retry this bracket";
-                        accessible-id: "alignment.retry";
-                        accessible-description: "Runs the same originals and settings and keeps this result.";
-                        clicked => { root.retry(); details.close(); }
-                    }
-                }
-            }
         }
     }
 }
@@ -3110,7 +2978,6 @@ export component Workspace inherits Window {
     in property <int> review-source-index: -1;
     in property <int> review-request;
     in property <bool> review-from-result;
-    private property <string> review-result-return: "alignment.review-applied";
     in property <bool> review-can-correct;
     in-out property <string> review-shift-x;
     in-out property <string> review-shift-y;
@@ -3258,13 +3125,6 @@ export component Workspace inherits Window {
         && !root.proof-open && !root.retouch-active && !root.showing-live && !root.showing-hover
         && (root.showing-alignment ? root.show-aligned : !root.showing-source && root.result-view == 0);
     callback retouch-quality-area(int, int);
-    in property <string> alignment-warning-hint;
-    in property <[AlignmentWarningRow]> alignment-warning-rows;
-    in property <bool> alignment-retry-available;
-    in property <bool> alignment-crop-limited;
-    private property <bool> alignment-hint-active: false;
-    private property <bool> show-alignment-warning: root.selected-result >= 0
-        && !root.showing-alignment && root.live-mode == "" && root.alignment-warning-label != "";
     in property <bool> has-result-depth;
     in property <bool> has-source-inspection;
     in-out property <bool> inspecting-source;
@@ -3392,7 +3252,6 @@ export component Workspace inherits Window {
     callback compare-result-alignment(int);
     callback preview-alignment-correction();
     callback apply-alignment-correction();
-    callback retry-result-alignment();
     callback edit-source-order(string, int);
     callback export-save(int, int);
 
@@ -3757,7 +3616,7 @@ export component Workspace inherits Window {
 
     function close-review() {
         root.review-open = false;
-        root.focus-return-id = root.review-from-result ? root.review-result-return : "alignment.preview";
+        root.focus-return-id = root.review-from-result ? "alignment.review-applied" : "alignment.preview";
         root.focus-return-serial += 1;
     }
 
@@ -4669,7 +4528,6 @@ export component Workspace inherits Window {
                                 color: Desk.secondary;
                                 text: root.showing-quality-region ? "\{root.quality-highlight.title} · \{root.quality-highlight.place}"
                                     : root.showing-alignment ? root.review-caption
-                                    : root.show-alignment-warning && root.alignment-hint-active ? root.alignment-warning-hint
                                     : root.live-mode == "" ? (root.showing-hover ? "Hover preview · \{root.viewed-source-name}"
                                     : root.selected-source >= 0 ? "Source · \{root.viewed-source-name}"
                                     : root.selected-result-method != "" ? "\{root.selected-result-method} stack" : "")
@@ -4678,29 +4536,12 @@ export component Workspace inherits Window {
                                     : root.fit-live ? "\{root.live-caption} · \{SharedUi.text-fit-only}" : root.live-caption;
                                 accessible-label: self.text;
                             }
-                            if root.show-alignment-warning: AlignmentWarning {
-                                property <int> return-focus: root.focus-return-serial;
-                                changed return-focus => {
-                                    if root.return-focus-to("alignment.warning") { self.focus-command(); }
-                                }
-                                init => {
-                                    if root.return-focus-to("alignment.warning") { self.focus-command(); }
-                                }
-                                height: 29px;
+                            if root.selected-result >= 0 && !root.showing-alignment
+                                && root.live-mode == "" && root.alignment-warning-label != "": DeskText {
                                 text: root.alignment-warning-label;
-                                rows: root.alignment-warning-rows;
-                                hint: root.alignment-warning-hint;
-                                crop-limited: root.alignment-crop-limited;
-                                compare-source(index) => {
-                                    root.review-result-return = "alignment.warning";
-                                    root.compare-result-alignment(index);
-                                }
-                                retry-available: root.alignment-retry-available && !root.running && !root.batch-busy;
-                                retry => { root.retry-result-alignment(); }
-                                result-index: root.selected-result;
-                                available-width: parent.width;
-                                changed hint-active => { root.alignment-hint-active = self.hint-active; }
-                                show-source(frame) => { root.show-alignment-source(frame); }
+                                accessible-id: "alignment.warning";
+                                accessible-label: self.text;
+                                color: Desk.secondary;
                             }
                             if !root.proof-open && (root.showing-alignment ? root.quality-preview-frames.length > 0
                                 : root.result-controls-visible && !root.showing-source && root.quality-frames.length > 0): QualityReview {
@@ -5227,10 +5068,7 @@ export component Workspace inherits Window {
                                         }
                                         text: "Review alignment";
                                         accessible-id: "alignment.review-applied";
-                                        clicked => {
-                                            root.review-result-return = "alignment.review-applied";
-                                            root.compare-result-alignment(1);
-                                        }
+                                        clicked => { root.compare-result-alignment(1); }
                                     }
                                     for label[index] in root.results: VerticalLayout {
                                         property <string> stable-id: "result.\{index < root.result-identities.length ? root.result-identities[index] : "\{index}"}";
