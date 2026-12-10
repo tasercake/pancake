@@ -13,8 +13,16 @@ pub(super) struct Availability<'a> {
     pub(super) depth: bool,
     /// This result retained source attribution.
     pub(super) attribution: bool,
-    /// The active revision has a selection or an exportable layer mask.
+    /// Mask exports supported by the active revision.
+    pub(super) masks: Masks,
+}
+
+/// Each mask comes from a different part of the editor state.
+pub(super) struct Masks {
+    /// The active revision has a selection.
     pub(super) selection: bool,
+    /// An editable layer is selected in the active revision.
+    pub(super) layer: bool,
 }
 
 impl Availability<'_> {
@@ -24,7 +32,8 @@ impl Availability<'_> {
             ("result" | "batch", 0) | ("retouch", 0 | 4 | 5) | ("project", 7) => true,
             ("result", 1 | 2) => self.depth,
             ("result", 3) => self.attribution,
-            ("retouch", 6) => self.selection,
+            ("retouch", 6) => self.masks.selection,
+            ("retouch", 9) => self.masks.layer,
             _ => false,
         }
     }
@@ -32,6 +41,8 @@ impl Availability<'_> {
 
 /// The fixed presentation for one artifact. Photos get encoder details from the selected format.
 struct Output {
+    /// Stable identifier shared with the export callbacks.
+    kind: usize,
     /// The accessible and visible artifact name.
     label: &'static str,
     /// The last segment of the accessibility identifier.
@@ -50,6 +61,7 @@ struct Output {
 
 /// Shared photo delivery has independent settings for its variable encoder.
 const PHOTO: Output = Output {
+    kind: 0,
     label: "Fused image",
     id: "photo",
     stem_affix: "",
@@ -59,10 +71,11 @@ const PHOTO: Output = Output {
     caption: "",
 };
 
-/// Display data in the stable ordinal order used by host callbacks and draft parsers.
-const OUTPUTS: [Output; 8] = [
+/// Display data in menu order, with stable identifiers for host callbacks.
+const OUTPUTS: [Output; 9] = [
     PHOTO,
     Output {
+        kind: 1,
         label: "Relative depth map",
         id: "depth",
         stem_affix: "-depth",
@@ -72,6 +85,7 @@ const OUTPUTS: [Output; 8] = [
         caption: "White represents the first focus plane.",
     },
     Output {
+        kind: 2,
         label: "Wiggle animation",
         id: "wiggle",
         stem_affix: "-wiggle",
@@ -81,6 +95,7 @@ const OUTPUTS: [Output; 8] = [
         caption: "",
     },
     Output {
+        kind: 3,
         label: "Source attribution",
         id: "attribution",
         stem_affix: "-sources",
@@ -90,6 +105,7 @@ const OUTPUTS: [Output; 8] = [
         caption: "Records the dominant source-frame index and its contribution for each result pixel.",
     },
     Output {
+        kind: 4,
         label: "Layered TIFF",
         id: "layered",
         stem_affix: "-layers",
@@ -99,6 +115,7 @@ const OUTPUTS: [Output; 8] = [
         caption: "Includes the rendered revision and editable Photoshop layer and mask records.",
     },
     Output {
+        kind: 5,
         label: "Patches and masks",
         id: "bundle",
         stem_affix: "-patches",
@@ -108,15 +125,17 @@ const OUTPUTS: [Output; 8] = [
         caption: "Contains raster patches and masks in stacking order.",
     },
     Output {
+        kind: 6,
         label: "Selection mask",
         id: "mask",
         stem_affix: "-selection",
         suffix: "png",
         format: "PNG",
         precision: "16-bit grayscale",
-        caption: "Uses the current selection or the selected layer’s mask.",
+        caption: "Exports the current area selection in first-frame coordinates.",
     },
     Output {
+        kind: 7,
         label: "Editable project",
         id: "project",
         stem_affix: "",
@@ -124,6 +143,16 @@ const OUTPUTS: [Output; 8] = [
         format: "Pancake project",
         precision: "",
         caption: "Keeps your edits and links to their original photos.",
+    },
+    Output {
+        kind: 9,
+        label: "Layer mask",
+        id: "layer-mask",
+        stem_affix: "-layer-mask",
+        suffix: "png",
+        format: "PNG",
+        precision: "16-bit grayscale",
+        caption: "Exports the selected repair layer’s coverage in first-frame coordinates.",
     },
 ];
 
@@ -134,6 +163,7 @@ pub(super) fn outputs(args: &[Value]) -> Value {
         Value::Bool(depth),
         Value::Bool(attribution),
         Value::Bool(selection),
+        Value::Bool(layer_mask),
         kind,
     ] = args
     else {
@@ -143,23 +173,23 @@ pub(super) fn outputs(args: &[Value]) -> Value {
         scope,
         depth: *depth,
         attribution: *attribution,
-        selection: *selection,
+        masks: Masks {
+            selection: *selection,
+            layer: *layer_mask,
+        },
     };
     let available: Vec<_> = OUTPUTS
         .iter()
-        .enumerate()
-        .filter(|(kind, _)| availability.includes(*kind))
+        .filter(|output| availability.includes(output.kind))
         .collect();
     let kind = ordinal(Some(kind)).unwrap_or_default();
     let selected = available
         .iter()
-        .position(|(ordinal, _)| *ordinal == kind)
+        .position(|output| output.kind == kind)
         .unwrap_or_default();
-    let choice = available
-        .get(selected)
-        .map_or(&PHOTO, |(_, choice)| *choice);
-    let labels = available.iter().map(|(ordinal, output)| {
-        string(if *ordinal == 0 && availability.scope == "retouch" {
+    let choice = available.get(selected).copied().unwrap_or(&PHOTO);
+    let labels = available.iter().map(|output| {
+        string(if output.kind == 0 && availability.scope == "retouch" {
             "Flattened photo"
         } else {
             output.label
@@ -167,10 +197,10 @@ pub(super) fn outputs(args: &[Value]) -> Value {
     });
     let ids = available
         .iter()
-        .map(|(_, output)| string(format!("export.artifact.{}", output.id)));
+        .map(|output| string(format!("export.artifact.{}", output.id)));
     let kinds = available
         .iter()
-        .filter_map(|(ordinal, _)| i32::try_from(*ordinal).ok().map(Value::from));
+        .filter_map(|output| i32::try_from(output.kind).ok().map(Value::from));
     [
         ("labels", model(labels)),
         ("ids", model(ids)),
@@ -206,7 +236,7 @@ mod tests {
     use slint::Model;
     use slint_interpreter::Value;
 
-    use super::{Availability, OUTPUTS, outputs, string};
+    use super::{Availability, Masks, OUTPUTS, outputs, string};
     use crate::presentation::UiResult;
 
     /// Attribution can exist independently of depth, and workfiles stay in their own scope.
@@ -214,24 +244,29 @@ mod tests {
     /// Reports artifact choices that conflict with the result or active scope.
     #[test]
     fn output_choices_are_scoped_to_retained_data() -> UiResult {
-        for (scope, depth, attribution, selection, expected) in [
-            ("result", false, false, false, &[0][..]),
-            ("result", false, true, false, &[0, 3][..]),
-            ("result", true, false, false, &[0, 1, 2][..]),
-            ("retouch", true, true, false, &[0, 4, 5][..]),
-            ("retouch", true, true, true, &[0, 4, 5, 6][..]),
-            ("project", true, true, true, &[7][..]),
+        for (scope, depth, attribution, selection, layer, expected) in [
+            ("result", false, false, false, false, &[0][..]),
+            ("result", false, true, false, false, &[0, 3][..]),
+            ("result", true, false, false, false, &[0, 1, 2][..]),
+            ("retouch", true, true, false, false, &[0, 4, 5][..]),
+            ("retouch", true, true, true, false, &[0, 4, 5, 6][..]),
+            ("retouch", true, true, false, true, &[0, 4, 5, 9][..]),
+            ("retouch", true, true, true, true, &[0, 4, 5, 6, 9][..]),
+            ("project", true, true, true, true, &[7][..]),
+            ("batch", true, true, true, true, &[0][..]),
         ] {
             let available = Availability {
                 scope,
                 depth,
                 attribution,
-                selection,
+                masks: Masks { selection, layer },
             };
-            let kinds: Vec<_> = (0..OUTPUTS.len())
+            let kinds: Vec<_> = OUTPUTS
+                .iter()
+                .map(|output| output.kind)
                 .filter(|kind| available.includes(*kind))
                 .collect();
-            if kinds != expected {
+            if kinds != expected || available.includes(8) {
                 return Err(format!("Wrong output choices for {scope}: {kinds:?}.").into());
             }
         }
@@ -247,6 +282,7 @@ mod tests {
             string("result"),
             false.into(),
             true.into(),
+            false.into(),
             false.into(),
             3_i32.into(),
         ]) else {

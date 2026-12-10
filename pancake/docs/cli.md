@@ -136,7 +136,7 @@ canvas. A pixel with one contributor uses that frame's color. Areas with no
 coverage appear black. Frame-review JSON includes `covered_pixels` for a
 source with partial coverage on the full canvas.
 
-Ordinary stacks, saved recipes, and queued jobs check included files during
+Ordinary stacks, reopened projects, and queued jobs check included files during
 processing and report findings to standard error. A failed source names the
 file and its recovery. The queue records the failed bracket and proceeds to
 the next entry. If a fit fails, stacking continues with the affected frame at
@@ -148,11 +148,11 @@ shared by the frames. If there is no usable common area, the CLI reports
 that warning and exports the full canvas. Use `--registration-report` to
 see the recorded fit and crop.
 
-## Work with stack projects and queues
+## Work with projects and queues
 
 Use `project create` to save an ordered bracket before rendering. Open these
 files in [graphical project tabs](desktop.md#work-with-the-keyboard) or use
-`project run` to re-run a saved recipe.
+`project run` to stack a saved bracket.
 `project inspect` reads Pancake projects and prints the
 settings, exclusions, geometry, and named variants as JSON. Look under
 `geometry.review.frames` in a saved variant for per-frame alignment findings
@@ -160,8 +160,8 @@ and applied transforms. Use `project run --variant "Parfait 1"` to verify
 the saved originals, reuse the recorded registration, and check the rebuilt
 pixels and crop before exporting. Relative source links resolve beside the
 workfile. Older variants without source identities can still be opened from a
-retained image. Use the current recipe without `--variant` to compute a new
-render. `--settings-from` copies the settings from an existing stack project.
+retained image. Run without `--variant` to compute a new result with the current
+settings. `--settings-from` copies the settings from an existing project.
 
 ```sh
 pancake-cli project create --keep-order --input near.tif far.tif --output fern.pancake
@@ -169,9 +169,9 @@ pancake-cli project run fern.pancake --cpu --output fern.tif
 ```
 
 Use `project edit` to apply a render's recorded settings, frame order, and
-exclusions to the editable recipe, or to delete a named result. This works from
+exclusions to the editable bracket, or to delete a named result. This works from
 the project metadata, including when the image is unavailable locally. Each
-command writes a new stack project file. Open it with **File → Open project…**,
+command writes a new project file. Open it with **File → Open project…**,
 or return to the input workfile to use the previous settings.
 
 ```sh
@@ -255,7 +255,7 @@ pancake-cli retouch inspect portrait.pancake --json
 ```
 
 Add `--region X Y WIDTH HEIGHT --output region.png` to inspect an exact part
-of the reference canvas. To paint from an original in a stack project, relink
+of the reference canvas. To paint from an original in a linked project, relink
 that capture using its zero-based position in the `captures` list. Inspect the
 new workfile for the donor ID. This example uses capture 0 and donor 1.
 
@@ -288,6 +288,7 @@ pancake-cli retouch render finished.pancake --revision Finished --layered-tiff-o
 
 - `--layered-tiff-output` writes a 16-bit TIFF with the merged image and layer masks for compatible editors.
 - `--patch-bundle-output` writes a TAR archive with floating-point TIFF repair patches, grayscale PNG masks, and a placement manifest.
+- `--layer-mask-output` writes the 16-bit grayscale mask for the repair named by `--layer-mask-id`. Use the stable ID from `retouch inspect --json` for the same revision. The PNG records its position in the first-frame canvas.
 - `--project-output` writes an editable project copy with the selected revision, history, named versions, authored changes, and original file links. Use `retouch --originals FOLDER render …` to find moved photos when reopening a project.
 
-These options can accompany `--output` or be used on their own. Use distinct destinations. Existing layered TIFFs, patch bundles, and project copies require `--replace-diagnostics` to replace them. The input workfile is protected even with that option.
+These options can accompany `--output` or be used on their own. Use distinct destinations. Existing specialist exports and project copies require `--replace-diagnostics` to replace them. Pancake protects the input workfile and its linked originals even with that option.

@@ -61,16 +61,16 @@ enum Operation {
         #[arg(long)]
         output_directory: PathBuf,
     },
-    /// Print the saved recipe, named variants, and exact registration as JSON.
+    /// Print the saved bracket, named variants, and exact registration as JSON.
     Inspect {
-        /// A saved .pancake stack project.
+        /// A saved .pancake project with a bracket.
         project: PathBuf,
     },
     /// Restore settings or delete a stack result in a new project file.
     Edit {
-        /// A saved .pancake stack project.
+        /// A saved .pancake project with a bracket.
         project: PathBuf,
-        /// Destination for the edited stack project.
+        /// Destination for the edited project.
         #[arg(long)]
         output: PathBuf,
         /// Edit to apply to one named result.
@@ -79,12 +79,12 @@ enum Operation {
     },
     /// Re-run a saved bracket or one of its named variants.
     Run {
-        /// A saved .pancake stack project.
+        /// A saved .pancake project with a bracket.
         project: PathBuf,
         /// Destination of the full-resolution fused image.
         #[arg(long)]
         output: PathBuf,
-        /// Name of a saved render recipe.
+        /// Name of a saved result to rebuild.
         #[arg(long)]
         variant: Option<String>,
         /// Move one included source in the variant's saved geometry.
@@ -113,12 +113,12 @@ enum Operation {
 enum ResultEdit {
     /// Restore the exact source order, exclusions, and settings of a saved result.
     RestoreSettings {
-        /// Name of the result in the stack project.
+        /// Name of the result in the project.
         variant: String,
     },
     /// Remove a saved result from the project.
     DeleteResult {
-        /// Name of the result in the stack project.
+        /// Name of the result in the project.
         variant: String,
     },
 }

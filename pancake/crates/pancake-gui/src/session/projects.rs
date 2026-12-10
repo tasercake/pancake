@@ -143,7 +143,7 @@ impl State {
     fn active(&self) -> Result<u32, String> {
         self.batch
             .active()
-            .ok_or_else(|| "Open a stack project first.".into())
+            .ok_or_else(|| "Open a project with a bracket first.".into())
     }
 
     /// Check for edits at risk in a tab other than the visible one.
@@ -213,7 +213,7 @@ pub(super) fn command(
         "undo-settings" => undo_settings(session, window),
         "delete-result" => delete_result(session, window, usize::try_from(id)?),
         action if action.starts_with("batch-") => batch_command(session, window, action, id),
-        _ => Err("Unknown stack project action.".into()),
+        _ => Err("Unknown project action.".into()),
     }
 }
 
@@ -501,6 +501,7 @@ fn activate(
     clear_image(window)?;
     view::text(window, "stack-status", "")?;
     window.set_property("retouch-active", session.retouch.is_active().into())?;
+    window.set_property("retouch-standalone", session.retouch.has_workfile().into())?;
     window.set_property("retouch-ready", false.into())?;
     set_controls(window, tab.document.recipe.settings)?;
     session.refresh_lists(window)?;

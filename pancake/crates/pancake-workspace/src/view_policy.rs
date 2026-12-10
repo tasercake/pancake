@@ -2,7 +2,9 @@
 
 use std::error::Error;
 
-use slint::{ComponentHandle as _, LogicalPosition, platform::WindowEvent};
+use slint::{
+    ComponentHandle as _, LogicalPosition, ModelRc, SharedString, VecModel, platform::WindowEvent,
+};
 use slint_interpreter::{ComponentInstance, Struct, Value};
 
 use crate::{contract, presentation};
@@ -19,6 +21,8 @@ pub(super) fn connect(window: &ComponentInstance) -> Result<(), Box<dyn Error>> 
     window.set_global_callback("WorkspacePolicy", "integer-error", integer_error)?;
     window.set_global_callback("WorkspacePolicy", "slab-overlap-error", slab_overlap_error)?;
     window.set_global_callback("WorkspacePolicy", "correction-error", correction_error)?;
+    window.set_global_callback("WorkspacePolicy", "repair-flags", repair_flags)?;
+    window.set_global_callback("WorkspacePolicy", "repair-toggle", repair_toggle)?;
     let owner = window.as_weak();
     window.set_callback("refresh-viewer-pointer", move |args| {
         if let [x, y] = args
@@ -45,7 +49,7 @@ fn integer_error(args: &[Value]) -> Value {
     let result = contract::load()
         .map_err(ToString::to_string)
         .and_then(|contract| contract.number(id, source));
-    slint::SharedString::from(result.err().unwrap_or_default()).into()
+    SharedString::from(result.err().unwrap_or_default()).into()
 }
 
 /// Validate overlap against the parsed active slab size when both fields are numeric.
@@ -62,7 +66,7 @@ fn slab_overlap_error(args: &[Value]) -> Value {
             }
             Ok(())
         });
-    slint::SharedString::from(result.err().unwrap_or_default()).into()
+    SharedString::from(result.err().unwrap_or_default()).into()
 }
 
 /// Validate the optional manual shift while editing its source and coordinates.
@@ -70,12 +74,56 @@ fn correction_error(args: &[Value]) -> Value {
     let [Value::String(input)] = args else {
         return Value::default();
     };
-    slint::SharedString::from(
+    SharedString::from(
         presentation::parse_correction(input)
             .err()
             .unwrap_or_default(),
     )
     .into()
+}
+
+/// Show which originals a typed range includes in the visual frame chooser.
+fn repair_flags(args: &[Value]) -> Value {
+    let [Value::String(range), count] = args else {
+        return ModelRc::<Value>::default().into();
+    };
+    let count = usize::try_from(count.clone()).unwrap_or_default();
+    let frames = pancake::retouch::repair_frame_range(range, count).unwrap_or_default();
+    let flags = (0..count)
+        .map(|index| Value::Bool(frames.binary_search(&index).is_ok()))
+        .collect::<Vec<_>>();
+    ModelRc::new(VecModel::from(flags)).into()
+}
+
+/// Toggle the named original and retain a valid frame range for either host.
+fn repair_toggle(args: &[Value]) -> Value {
+    let [Value::String(range), count, index] = args else {
+        return SharedString::default().into();
+    };
+    let count = usize::try_from(count.clone()).unwrap_or_default();
+    let Ok(index) = usize::try_from(index.clone()) else {
+        return range.clone().into();
+    };
+    if index >= count {
+        return range.clone().into();
+    }
+    let mut frames = pancake::retouch::repair_frame_range(range, count).unwrap_or_default();
+    match frames.binary_search(&index) {
+        Ok(position) if frames.len() > 1 => {
+            let _removed = frames.remove(position);
+        }
+        Ok(_) => return range.clone().into(),
+        Err(position) => frames.insert(position, index),
+    }
+    if frames.len() == count {
+        return SharedString::default().into();
+    }
+    let updated = frames
+        .into_iter()
+        .map(|frame| frame.saturating_add(1).to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    SharedString::from(updated).into()
 }
 
 /// Publish the common command booleans as Slint's `WorkspaceActions` value.

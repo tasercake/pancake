@@ -206,7 +206,7 @@ impl FolderSkips {
         match self.exports {
             0 => {}
             1 => {
-                notes.push("Skipped one previous export. Use Open files to include it.".to_owned())
+                notes.push("Skipped one previous export. Use Open files to include it.".to_owned());
             }
             count => notes.push(format!(
                 "Skipped {count} previous exports. Use Open files to include them."

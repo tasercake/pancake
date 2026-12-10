@@ -15,6 +15,9 @@ struct State {
     /// Source shown beside the edit and reused by the brush.
     #[serde(default)]
     pinned_donor: Option<String>,
+    /// Position of a pinned original in capture order.
+    #[serde(default)]
+    active_capture: Option<i32>,
     /// Available admitted sources, including regional variants.
     #[serde(default)]
     donors: Vec<String>,
@@ -43,8 +46,12 @@ struct State {
     sampling: bool,
     /// A region is available to rebuild.
     selection: bool,
-    /// A smoothing preview awaits a decision.
-    background_preview: bool,
+    /// Previews awaiting a decision.
+    #[serde(flatten)]
+    previews: Previews,
+    /// Canvas point from which Clone or Heal sampled pixels.
+    #[serde(default)]
+    sample_point: Option<[f32; 2]>,
     /// Opacity of the selected layer.
     layer_opacity: u16,
 }
@@ -56,6 +63,16 @@ struct History {
     undo: bool,
     /// Whether a later revision can be restored.
     redo: bool,
+}
+
+/// Temporary changes rendered before they enter the project history.
+#[derive(Debug, Deserialize)]
+struct Previews {
+    /// A smoothing preview awaits a decision.
+    background_preview: bool,
+    /// Pending tone changes ready to apply.
+    #[serde(default)]
+    tone_preview: bool,
 }
 
 /// Single selectable layer label.
@@ -109,6 +126,10 @@ pub fn state(window: &ComponentInstance, serialized: &str) -> UiResult {
         "retouch-pinned-donor",
         state.pinned_donor.as_deref().unwrap_or(""),
     )?;
+    window.set_property(
+        "retouch-active-capture",
+        state.active_capture.unwrap_or(-1_i32).into(),
+    )?;
     names(
         window,
         "retouch-donors",
@@ -145,10 +166,21 @@ pub fn state(window: &ComponentInstance, serialized: &str) -> UiResult {
         .into(),
     )?;
     window.set_property("retouch-sampling", state.sampling.into())?;
+    let [x, y] = state.sample_point.unwrap_or_default();
+    window.set_property(
+        "retouch-sample-point",
+        Struct::from_iter([
+            ("x".into(), x.into()),
+            ("y".into(), y.into()),
+            ("valid".into(), state.sample_point.is_some().into()),
+        ])
+        .into(),
+    )?;
+    window.set_property("retouch-tone-preview", state.previews.tone_preview.into())?;
     window.set_property("retouch-selection", state.selection.into())?;
     window.set_property(
         "retouch-background-preview",
-        state.background_preview.into(),
+        state.previews.background_preview.into(),
     )?;
     text(window, "retouch-tool", &state.workspace_tool)?;
     text(window, "retouch-brush-mode", &state.mode)?;
@@ -200,11 +232,12 @@ fn publish_layers(window: &ComponentInstance, layers: &[Layer], selected: Option
     )?;
     let labels = layers
         .iter()
-        .map(|layer| {
+        .enumerate()
+        .map(|(index, layer)| {
             if layer.visible {
-                layer.name.as_str().into()
+                format!("{} · {}", index.saturating_add(1), layer.name).into()
             } else {
-                format!("{} · hidden", layer.name).into()
+                format!("{} · {} · hidden", index.saturating_add(1), layer.name).into()
             }
         })
         .collect();
@@ -256,18 +289,19 @@ pub fn picture(
     Ok(())
 }
 
-/// Transfer the automatic comparison raster on the edit's sample grid.
+/// Transfer the named comparison raster on the edit's sample grid.
 ///
 /// # Errors
 /// Returns a missing Slint view binding.
-pub fn comparison(window: &ComponentInstance, image: Image, detail: bool) -> UiResult {
+pub fn comparison(window: &ComponentInstance, image: Image, detail: bool, label: &str) -> UiResult {
     let slot = if detail {
         "retouch-compare-detail"
     } else {
+        window.set_property("retouch-compare-detail", Image::default().into())?;
         "retouch-compare-picture"
     };
     window.set_property(slot, image.into())?;
-    Ok(())
+    text(window, "retouch-comparison-label", label)
 }
 
 /// Visible full-resolution capture area reported directly by the Slint viewer.

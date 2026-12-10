@@ -218,7 +218,7 @@ enum Command {
     Proof(proof::ProofArgs),
     /// Inspect, edit or render a Pancake project.
     Retouch(retouch::RetouchArgs),
-    /// Manage saved stack projects and batch queues.
+    /// Manage saved brackets and batch queues.
     Project(projects::ProjectArgs),
     /// Print the Markdown command reference generated from this executable.
     Reference {

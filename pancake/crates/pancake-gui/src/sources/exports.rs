@@ -78,6 +78,7 @@ pub struct ExportedFiles(BTreeMap<PathBuf, (u64, SystemTime)>);
 
 impl ExportedFiles {
     /// Load the newest successful publication for each known destination.
+    #[must_use]
     pub fn read(profile: &Path) -> Self {
         Self(
             load(profile)
@@ -89,6 +90,7 @@ impl ExportedFiles {
     }
 
     /// Exclude only the file we wrote, including when a name is used again for an original.
+    #[must_use]
     pub fn contains(&self, path: &Path, metadata: &Metadata) -> bool {
         self.0.get(path).is_some_and(|&(bytes, modified)| {
             bytes == metadata.len() && metadata.modified().is_ok_and(|value| value == modified)

@@ -123,6 +123,37 @@ pub fn stack_brush_frames(
     stack_brush_candidates(count, recorded)
 }
 
+/// Resolve a one-based frame range or an empty all-frames choice.
+/// # Errors
+/// Returns an empty capture catalog or an invalid range.
+pub fn repair_frame_range(query: &str, count: usize) -> Result<Vec<usize>, String> {
+    if count == 0 {
+        return Err("Relink the original frames to rebuild this area.".into());
+    }
+    if query.trim().is_empty() {
+        return Ok((0..count).collect());
+    }
+    let number = |field: &str| {
+        field
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|number| (1..=count).contains(number))
+            .ok_or_else(|| "Enter frame numbers within the bracket, such as 1-3,5.".to_owned())
+    };
+    let mut frames = BTreeSet::new();
+    for field in query.split(',') {
+        let (first, last) = field.split_once('-').unwrap_or((field, field));
+        let first = number(first)?;
+        let last = number(last)?;
+        if first > last {
+            return Err("Use increasing frame ranges.".into());
+        }
+        frames.extend(first.saturating_sub(1)..last);
+    }
+    Ok(frames.into_iter().collect())
+}
+
 /// Stable donor ordinal within a project. Zero is the immutable original stack.
 pub type Donor = usize;
 

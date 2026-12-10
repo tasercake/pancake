@@ -205,7 +205,7 @@ impl Editor {
         let selection = self
             .selection
             .clone()
-            .unwrap_or_else(|| Mask::full(self.document.crop()));
+            .unwrap_or_else(|| Arc::new(Mask::full(self.document.crop())));
         let output = self
             .document
             .restack(

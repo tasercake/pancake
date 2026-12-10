@@ -149,7 +149,7 @@ impl State {
         self.profile
             .batch
             .active()
-            .ok_or_else(|| "Open a stack project first.".into())
+            .ok_or_else(|| "Open a project with a bracket first.".into())
     }
 }
 
@@ -190,7 +190,7 @@ pub(super) fn command(
         "undo-settings" => undo_settings(session, window),
         "delete-result" => delete_result(session, window, usize::try_from(id)?),
         action if action.starts_with("batch-") => batch::command(session, window, action, id),
-        _ => Err("Unknown stack project command.".into()),
+        _ => Err("Unknown project command.".into()),
     }
 }
 
@@ -665,6 +665,7 @@ fn activate(
         .install_project(window, &session.host, next.results)?;
     session.retouch = next.retouch;
     window.set_property("retouch-active", session.retouch.active().into())?;
+    window.set_property("retouch-standalone", session.retouch.has_workfile().into())?;
     window.set_property("retouch-ready", false.into())?;
     if session.retouch.active() {
         session.retouch.resize(window, &session.host)?;
@@ -1134,7 +1135,7 @@ pub(super) fn finished(
         .projects
         .work
         .take()
-        .ok_or("The stack recipe was lost.")?;
+        .ok_or("The bracket settings could not be recovered.")?;
     let id = session.projects.active()?;
     if kind == "result" {
         if let Some(index) = work.rebuilding {

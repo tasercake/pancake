@@ -8,6 +8,7 @@ const workspace = document.getElementById("workspace");
 const sponsorKey = `pancake-prompt:${contract.sponsor.id}`;
 const sponsorOptOut = `${sponsorKey}:opt-out`;
 const exportPreference = "pancake-export-image";
+const originalAccept = ["image/*", ...contract.source_extensions.map(extension => `.${extension}`)].join(",");
 const emptyBytes = new Uint8Array();
 
 function preference(key) {
@@ -223,12 +224,15 @@ export async function open(startup) {
             receive({ type, document: command.document, message });
         }
 
-        function chooseFile(accept) {
+        function chooseFile(accept, multiple = false) {
             return new Promise((resolve) => {
-                const input = Object.assign(document.createElement("input"), { type: "file", accept });
+                const input = Object.assign(document.createElement("input"), { type: "file", accept, multiple });
                 input.hidden = true;
                 const settle = (file) => { input.remove(); resolve(file); };
-                input.addEventListener("change", () => settle(input.files[0]), { once: true });
+                input.addEventListener("change", () => {
+                    if (input.files.length === 0) settle(null);
+                    else settle(multiple ? Array.from(input.files) : input.files[0]);
+                }, { once: true });
                 input.addEventListener("cancel", () => settle(null), { once: true });
                 document.body.append(input);
                 input.click();
@@ -284,8 +288,8 @@ export async function open(startup) {
         async function chooseRetouchFile(command) {
             try {
                 const accept = command.operation === "open" ? ".pancake,.json"
-                    : command.operation === "import-mask" ? ".png" : "image/*,.tif,.exr,.dng,.cr3";
-                const file = await chooseFile(accept);
+                    : command.operation === "import-mask" ? ".png" : originalAccept;
+                const file = await chooseFile(accept, command.operation === "relink-all");
                 if (file) {
                     if (command.operation === "open") {
                         const header = await file.slice(0, 8).text();
@@ -297,6 +301,9 @@ export async function open(startup) {
                             if (file.size > 32 * 1024 * 1024) throw new Error("The project metadata is too large.");
                             receive({ type: "stack-project-file", state: await availableRenders(await file.text()) });
                         }
+                    } else if (Array.isArray(file)) {
+                        for (const original of file) files.protectRetouchSource(original);
+                        worker.postMessage({ ...command, type: "retouch-project", files: file });
                     } else {
                         files.protectRetouchSource(file);
                         worker.postMessage({ ...command, type: "retouch-project", file });

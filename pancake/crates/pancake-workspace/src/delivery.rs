@@ -189,6 +189,9 @@ pub fn request_retouch(window: &ComponentInstance, args: &[Value]) -> UiResult<R
         5 => RetouchArtifact::PatchBundle,
         6 => RetouchArtifact::SelectionMask,
         7 => RetouchArtifact::Project,
+        9 => RetouchArtifact::LayerMask {
+            index: u16::try_from(value::<i32>(window, "delivery-layer-index")?)?,
+        },
         _ => return Err("This Retouch revision does not support the selected output.".into()),
     };
     build_retouch_draft(artifact, &edited_stem(stem)?)
@@ -204,7 +207,10 @@ fn output_kind(window: &ComponentInstance, kind: &Value, scopes: &[&str]) -> UiR
         scope: &scope,
         depth: value(window, "delivery-has-depth")?,
         attribution: value(window, "delivery-has-attribution")?,
-        selection: value(window, "delivery-has-selection")?,
+        masks: catalog::Masks {
+            selection: value(window, "delivery-has-selection")?,
+            layer: value::<i32>(window, "delivery-layer-index")? >= 0_i32,
+        },
     };
     if !scopes.contains(&available.scope) || !available.includes(kind) {
         return Err("This output is unavailable for the selected result or revision.".into());

@@ -80,6 +80,18 @@ impl CaptureCatalog {
         self.match_fingerprint(index, fingerprint(bytes))
     }
 
+    /// Locate an unlinked original by content, preferring its recorded filename on a tie.
+    #[must_use]
+    pub fn missing_original(&self, name: &str, digest: [u8; 32]) -> Option<usize> {
+        let eligible = |capture: &OriginalCapture| {
+            capture.embedded.is_none() && capture.fingerprint == Some(digest)
+        };
+        self.originals
+            .iter()
+            .position(|capture| capture.name == name && eligible(capture))
+            .or_else(|| self.originals.iter().position(eligible))
+    }
+
     /// Match an identity computed over a bounded file snapshot.
     /// # Errors
     /// Returns an invalid capture ordinal or a fingerprint mismatch.

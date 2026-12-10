@@ -13,7 +13,7 @@ Usage: pancake-cli [OPTIONS] --input <PATH>...
 Commands:
   proof      Render a 1:1 area of a focus bracket or compare saved render snapshots
   retouch    Inspect, edit or render a Pancake project
-  project    Manage saved stack projects and batch queues
+  project    Manage saved brackets and batch queues
   reference  Print the Markdown command reference generated from this executable
   help       Print this message or the help of the given subcommand(s)
 
@@ -756,8 +756,14 @@ Options:
       --project-output <PATH>
           Save an editable Pancake project copy with its named versions
 
+      --layer-mask-output <PATH>
+          Save one repair's 16-bit grayscale PNG mask with its canvas placement
+
+      --layer-mask-id <LAYER_MASK_ID>
+          Stable layer ID from retouch inspect, in the selected revision
+
       --replace-diagnostics
-          Permit replacing existing layered TIFF, patch bundle, or project copy files
+          Permit replacing existing specialist deliveries or project copy files
 
   -h, --help
           Print help
@@ -766,14 +772,14 @@ Options:
 ## `pancake-cli project`
 
 ```text
-Manage saved stack projects and batch queues
+Manage saved brackets and batch queues
 
 Usage: pancake-cli project <COMMAND>
 
 Commands:
   create   Save an ordered bracket and processing settings before rendering
   import   Create one editable project per folder containing a bracket
-  inspect  Print the saved recipe, named variants, and exact registration as JSON
+  inspect  Print the saved bracket, named variants, and exact registration as JSON
   edit     Restore settings or delete a stack result in a new project file
   run      Re-run a saved bracket or one of its named variants
   queue    Add, inspect, or process a queue across separate invocations
@@ -847,13 +853,13 @@ Options:
 ## `pancake-cli project inspect`
 
 ```text
-Print the saved recipe, named variants, and exact registration as JSON
+Print the saved bracket, named variants, and exact registration as JSON
 
 Usage: pancake-cli project inspect <PROJECT>
 
 Arguments:
   <PROJECT>
-          A saved .pancake stack project
+          A saved .pancake project with a bracket
 
 Options:
   -h, --help
@@ -874,11 +880,11 @@ Commands:
 
 Arguments:
   <PROJECT>
-          A saved .pancake stack project
+          A saved .pancake project with a bracket
 
 Options:
       --output <OUTPUT>
-          Destination for the edited stack project
+          Destination for the edited project
 
   -h, --help
           Print help
@@ -893,7 +899,7 @@ Usage: pancake-cli project edit --output <OUTPUT> <PROJECT> restore-settings <VA
 
 Arguments:
   <VARIANT>
-          Name of the result in the stack project
+          Name of the result in the project
 
 Options:
   -h, --help
@@ -909,7 +915,7 @@ Usage: pancake-cli project edit --output <OUTPUT> <PROJECT> delete-result <VARIA
 
 Arguments:
   <VARIANT>
-          Name of the result in the stack project
+          Name of the result in the project
 
 Options:
   -h, --help
@@ -925,14 +931,14 @@ Usage: pancake-cli project run [OPTIONS] --output <OUTPUT> <PROJECT>
 
 Arguments:
   <PROJECT>
-          A saved .pancake stack project
+          A saved .pancake project with a bracket
 
 Options:
       --output <OUTPUT>
           Destination of the full-resolution fused image
 
       --variant <VARIANT>
-          Name of a saved render recipe
+          Name of a saved result to rebuild
 
       --alignment-correction <FRAME,DX,DY>
           Move one included source in the variant's saved geometry

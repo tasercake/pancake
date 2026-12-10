@@ -185,9 +185,9 @@ enum Event {
         /// Storage or permission error.
         message: String,
     },
-    /// A standalone stack recipe was selected.
+    /// A saved bracket project was selected.
     StackProjectFile {
-        /// Versioned recipe data.
+        /// Versioned project data.
         state: String,
     },
     /// A binary Retouch workfile needs its own document ID.
@@ -195,7 +195,7 @@ enum Event {
         /// Original workfile display name.
         name: String,
     },
-    /// A stack project file write or download completed.
+    /// A project file write or download completed.
     StackProjectSaved {
         /// Confirmed write or download status.
         message: String,
@@ -395,6 +395,10 @@ impl Session {
         }),
         ("cancel-transition", Self::cancel_transition),
         ("export-before-transition", Self::export_before_transition),
+        (
+            "save-edits-before-transition",
+            Self::save_edits_before_transition,
+        ),
         ("thumbnail-range", |s, w, _| s.thumbnails(w)),
         ("resize-preview", Self::resize),
         ("retouch-toggle", retouch::toggle),
@@ -1561,6 +1565,21 @@ impl Session {
             return preparation;
         }
         self.start_delivery_before_transition(window)
+    }
+
+    /// Save each dirty Retouch workfile and skip the optional automatic-stack delivery.
+    /// # Errors
+    /// Returns a binding or browser file permission error.
+    fn save_edits_before_transition(
+        &mut self,
+        window: &ComponentInstance,
+        args: &[Value],
+    ) -> UiResult {
+        if self.pending.is_some() && self.retouch.dirty() {
+            self.leave_photos_complete = true;
+            self.export_before_transition(window, args)?;
+        }
+        Ok(())
     }
 
     /// Start the leave sequence after any required directory permission.

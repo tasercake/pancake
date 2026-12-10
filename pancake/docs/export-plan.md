@@ -57,7 +57,8 @@ parts that require a file manager, a system picker, or browser file permissions.
 | Retouched image | The active Retouch document | The same flat encoders and precision choices, applied to the selected revision. |
 | Layered TIFF | The active Retouch document | A 16-bit TIFF with the visible revision's named raster layers and masks for external editors. |
 | Patches and masks | The active Retouch document | A TAR with float TIFF patches, 16-bit PNG masks, layer order, and placement in the first-frame canvas. |
-| Selection or layer mask | An active selection or selected repair layer | A 16-bit grayscale PNG. Use the selection when present and the selected layer's mask otherwise. |
+| Selection mask | An active area selection | A 16-bit grayscale PNG with placement in the first-frame canvas. |
+| Layer mask | The selected repair layer in the chosen revision | A 16-bit grayscale PNG with placement in the first-frame canvas. |
 | Editable project | The active bracket or Retouch document | A `.pancake` workfile with source links and settings. Retouch saves keep the revision graph, masks, and authored changes. Originals and rendered base caches stay outside the workfile. |
 
 Source inspection and alignment previews remain available in the viewer.

@@ -107,9 +107,12 @@ fn preflight_names_an_unreadable_capture() -> Result<(), Box<dyn Error>> {
         .arg(&destination)
         .output()?;
     let record: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-    if output.status.code() != Some(2)
+    if output.status.code() != Some(2_i32)
         || destination.exists()
-        || record["error"]["code"] != "invalid_request"
+        || record
+            .pointer("/error/code")
+            .and_then(serde_json::Value::as_str)
+            != Some("invalid_request")
         || !String::from_utf8_lossy(&output.stderr).contains("truncated-capture.png")
     {
         return Err(format!("Incorrect corrupt-input preflight: {output:?}").into());
@@ -330,7 +333,7 @@ fn older_settings_open_as_a_project_with_relative_paths() -> Result<(), Box<dyn 
     std::fs::write(
         original.join("stack.json"),
         serde_json::to_vec(&serde_json::json!({
-            "version": 1, "inputs": ["near.png", "far.png"],
+            "version": 1_i32, "inputs": ["near.png", "far.png"],
             "settings": {"alignment": "off", "bit_depth": "16"},
         }))?,
     )?;

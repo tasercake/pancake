@@ -29,6 +29,7 @@ fn frame_check_respects_alignment_off_and_manual_shift() -> Result<(), Box<dyn E
         return Err(String::from_utf8_lossy(&report.stderr).into_owned().into());
     }
     let report: serde_json::Value = serde_json::from_slice(&report.stdout)?;
+    let crop = serde_json::to_value([12_i32, 0_i32, 180_i32, 128_i32])?;
     if report
         .pointer("/frames/0/status")
         .and_then(serde_json::Value::as_str)
@@ -37,7 +38,7 @@ fn frame_check_respects_alignment_off_and_manual_shift() -> Result<(), Box<dyn E
             .pointer("/frames/1/status")
             .and_then(serde_json::Value::as_str)
             != Some("corrected")
-        || report.pointer("/crop") != Some(&serde_json::json!([12, 0, 180, 128]))
+        || report.pointer("/crop") != Some(&crop)
     {
         return Err(format!("Unexpected framing with alignment off: {report}").into());
     }

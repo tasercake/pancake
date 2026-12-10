@@ -298,6 +298,43 @@ def verify_result_actions(desktop):
     desktop.entry("results.count", role.LABEL, "1")
 
 
+def verify_retouch_keyboard(desktop):
+    """Retouch, undo and save through named native controls and real key events."""
+    role = Atspi.Role
+    retouch = desktop.entry("mode.retouch", role.TOGGLE_BUTTON, "Retouch")
+    if not retouch.grab_focus():
+        raise RuntimeError("Retouch must accept focus")
+    desktop.wait(lambda: desktop.focused("mode.retouch"), "focus on Retouch")
+    desktop.key("Return")
+    points = desktop.entry("retouch.points", role.ENTRY, "Stroke points")
+    desktop.entry("retouch.save-now", role.PUSH_BUTTON, "Save project…")
+    if not points.grab_focus():
+        raise RuntimeError("Stroke points must accept focus")
+    desktop.wait(lambda: desktop.focused("retouch.points"), "focus on stroke points")
+    desktop.key("ctrl+a")
+    subprocess.run(["xdotool", "type", "30 30, 40 30"], check=True)
+    desktop.key("Tab", "Return")
+    desktop.entry("retouch.dirty", role.LABEL, "Unsaved edits")
+    if not points.grab_focus():
+        raise RuntimeError("Stroke points must accept focus after painting")
+    desktop.wait(lambda: desktop.focused("retouch.points"), "return focus to stroke points")
+    desktop.key("ctrl+z")
+    redo = desktop.entry("retouch.redo", role.PUSH_BUTTON, "Redo")
+    desktop.wait(lambda: redo.get_state_set().contains(Atspi.StateType.SENSITIVE), "Retouch redo after keyboard undo")
+    desktop.key("ctrl+shift+z")
+    desktop.wait(lambda: not redo.get_state_set().contains(Atspi.StateType.SENSITIVE), "Retouch redo commits the edit")
+    desktop.key("ctrl+s")
+    desktop.entry("export.sheet", role.PANEL, "Save project")
+    desktop.key("Escape")
+    desktop.wait(lambda: not desktop.control("export.sheet"), "the Retouch save sheet closes with Escape")
+    done = desktop.entry("mode.retouch", role.TOGGLE_BUTTON, "Finish retouching")
+    if not done.grab_focus():
+        raise RuntimeError("Finish retouching must accept focus")
+    desktop.wait(lambda: desktop.focused("mode.retouch"), "focus on Finish retouching")
+    desktop.key("Return")
+    desktop.entry("mode.retouch", role.TOGGLE_BUTTON, "Retouch")
+
+
 def verify_source_controls(desktop):
     """Select a named source and verify its separate Include control in AT-SPI."""
     role = Atspi.Role
@@ -433,6 +470,7 @@ def verify(pid):
     desktop.entry("inspect.commit", role.PUSH_BUTTON, "Inspect pixel")
     desktop.key("Escape")
     verify_result_actions(desktop)
+    verify_retouch_keyboard(desktop)
     verify_source_controls(desktop)
     print("AT-SPI roles, names, keyboard navigation, stack completion, and focus restoration passed.")
 
