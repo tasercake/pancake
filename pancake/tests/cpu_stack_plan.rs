@@ -641,7 +641,6 @@ fn previous_reference_reports_a_flat_frame_and_recovers_after_it() -> Result<(),
         method: Method::Parfait,
         alignment: AlignmentMode::Auto,
         alignment_reference: AlignmentReference::Previous,
-        review_policy: pancake::config::ReviewPolicy::AllowWarnings,
         device: DevicePreference::Cpu,
         ..JobSettings::default()
     };

@@ -69,9 +69,9 @@ impl<T> Review<T> {
         )?;
         let count = report.frame_warning_count();
         let summary = match count {
-            0 => format!("{} frames reviewed", sources.len()),
-            1 => "1 frame needs review".to_owned(),
-            _ => format!("{count} frames need review"),
+            0 => format!("{} frames checked", sources.len()),
+            1 => "1 frame with warnings".to_owned(),
+            _ => format!("{count} frames with warnings"),
         };
         text(window, "review-summary", &format!("{mode} · {summary}"))?;
         publish_crop(window, &report)?;

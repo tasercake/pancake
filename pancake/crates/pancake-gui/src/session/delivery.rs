@@ -420,13 +420,6 @@ fn present(session: &Session, window: &ComponentInstance) -> UiResult {
         .results
         .get(index)
         .ok_or("Result is no longer available.")?;
-    delivery::show_review(
-        window,
-        entry
-            .stack
-            .frame_review()
-            .blocks_delivery(entry.stack.settings().review_policy),
-    )?;
     let method = &contract::load()?
         .method(entry.stack.settings().method)?
         .label;

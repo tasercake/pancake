@@ -332,8 +332,10 @@ pub struct JobSettings {
     pub device: DevicePreference,
     /// Optional identifier of a particular GPU.
     pub gpu_id: Option<usize>,
-    /// Whether to hold rendered files after failed registration or coverage.
-    pub review_policy: ReviewPolicy,
+    /// Accept the retired delivery policy when reading older saved settings.
+    #[doc(hidden)]
+    #[serde(rename = "review_policy", skip_serializing)]
+    pub retired_delivery_policy: serde::de::IgnoredAny,
 }
 
 impl Default for JobSettings {
@@ -362,7 +364,7 @@ impl Default for JobSettings {
             bit_depth: BitDepth::default(),
             device: DevicePreference::default(),
             gpu_id: None,
-            review_policy: ReviewPolicy::default(),
+            retired_delivery_policy: serde::de::IgnoredAny,
         }
     }
 }
@@ -429,25 +431,6 @@ pub fn parse_alignment_region(input: &str) -> Result<Option<[u8; 4]>, String> {
         return Err("The alignment bounds must describe a nonempty area from 0 to 100.".into());
     }
     Ok(Some([left, top, right, bottom]))
-}
-
-/// Choose whether uncertain registration holds rendered delivery.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReviewPolicy {
-    /// Hold files for explicit approval when alignment or coverage failed.
-    #[default]
-    RequireReview,
-    /// Deliver the computed fallback and report its warnings.
-    AllowWarnings,
-}
-
-impl FromStr for ReviewPolicy {
-    type Err = &'static str;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        options::parse(&Self::CHOICES, value).ok_or("expected require-review or allow-warnings")
-    }
 }
 
 /// Immutable request with validated settings and ordered unique input paths.

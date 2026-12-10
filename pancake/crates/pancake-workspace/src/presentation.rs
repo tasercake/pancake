@@ -82,11 +82,6 @@ pub fn settings(window: &ComponentInstance, base: JobSettings) -> UiResult<JobSe
             &value::<SharedString>(window, "pyramid-levels")?,
         )?,
         auto_crop: value(window, "crop-checked")?,
-        review_policy: if value(window, "require-delivery-review")? {
-            pancake::config::ReviewPolicy::RequireReview
-        } else {
-            pancake::config::ReviewPolicy::AllowWarnings
-        },
         slab_size: 0,
         slab_overlap: 0,
         device: base.device,
@@ -158,10 +153,6 @@ pub fn apply_stack_recipe(window: &ComponentInstance, recipe: &StackRecipe) -> U
         &settings
             .alignment_correction
             .map_or_else(String::new, |shift| shift.to_string()),
-    )?;
-    window.set_property(
-        "require-delivery-review",
-        (settings.review_policy == pancake::config::ReviewPolicy::RequireReview).into(),
     )?;
     window.set_property("slab-enabled", (settings.slab_size > 0).into())?;
     let slab = if settings.slab_size == 0 {
@@ -356,9 +347,9 @@ pub fn frame_review(
         window,
         "review-status",
         &match warnings {
-            0 => String::from("Frames reviewed"),
-            1 => String::from("1 frame needs review"),
-            _ => format!("{warnings} frames need review"),
+            0 => String::from("Frames checked"),
+            1 => String::from("1 frame with warnings"),
+            _ => format!("{warnings} frames with warnings"),
         },
     )?;
     names(window, "review-labels", rows)
@@ -388,8 +379,8 @@ pub fn alignment(
                 .any(|frame| frame.size != review.canvas) =>
             {
                 match review.frame_warning_count() {
-                    1 => "1 frame needs review".to_owned(),
-                    count => format!("{count} frames need review"),
+                    1 => "1 frame with warnings".to_owned(),
+                    count => format!("{count} frames with warnings"),
                 }
             }
             0 if review.frame_warning_count() > 0 => "Partial coverage".to_owned(),

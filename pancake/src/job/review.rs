@@ -176,7 +176,7 @@ impl StackReview {
         serde_json::to_string(self).map_err(|error| error.to_string())
     }
 
-    /// Describe sources that need attention before delivery.
+    /// Describe alignment and coverage warnings for the result.
     #[must_use]
     pub fn warnings(&self) -> Vec<String> {
         self.named_warnings(|_| None)

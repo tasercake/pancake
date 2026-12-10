@@ -169,7 +169,7 @@ impl BatchView {
     /// # Errors
     /// Returns a missing project or workspace binding.
     fn show_jobs(&self, window: &ComponentInstance, batch: &Batch) -> UiResult {
-        let mut counts = [0_u32; 5];
+        let mut counts = [0_u32; 4];
         let mut rows = Vec::new();
         for job in batch.jobs() {
             let tab = batch.tab(job.project)?;
@@ -181,7 +181,7 @@ impl BatchView {
                 ),
                 Phase::Waiting => ("Waiting", String::new(), 1_usize),
                 Phase::Running => ("Stacking", String::new(), 0_usize),
-                Phase::Complete | Phase::NeedsReview if job.result.is_some() => {
+                Phase::Complete if job.result.is_some() => {
                     let detail = job
                         .result
                         .and_then(|index| tab.document.variants.get(index))
@@ -197,13 +197,9 @@ impl BatchView {
                             }
                             detail
                         });
-                    if job.phase == Phase::NeedsReview {
-                        ("Needs review", detail, 4_usize)
-                    } else {
-                        ("Ready to review", detail, 2_usize)
-                    }
+                    ("Finished", detail, 2_usize)
                 }
-                Phase::Complete | Phase::NeedsReview => (
+                Phase::Complete => (
                     "Finished",
                     "The render is unavailable on this device.".into(),
                     2_usize,
@@ -227,13 +223,12 @@ impl BatchView {
                 ("relink", job.needs_relink.into()),
             ]));
         }
-        let [running, waiting, ready, failed, held] = counts;
+        let [running, waiting, ready, failed] = counts;
         let summary = [
             (running, "running"),
             (waiting, "waiting"),
             (ready, "finished"),
             (failed, "need attention"),
-            (held, "need review"),
         ]
         .into_iter()
         .filter(|(count, _)| *count > 0)
@@ -281,8 +276,8 @@ pub fn show_progress(window: &ComponentInstance, recipe: &Recipe, snapshot: &Jso
 fn findings(count: usize) -> String {
     match count {
         0 => String::new(),
-        1 => "1 frame needs review".into(),
-        _ => format!("{count} frames need review"),
+        1 => "1 frame with warnings".into(),
+        _ => format!("{count} frames with warnings"),
     }
 }
 

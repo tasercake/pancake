@@ -31,15 +31,12 @@ Click **Resume batch** to continue. If you close Pancake during a stack, its
 row shows that it was interrupted and it starts again on resume.
 
 **View result** opens that job’s exact render, including when its project tab
-was closed. Use Retouch or Export from there. A job with a failed fit or unusable
-common coverage shows **Needs review**. Inspect the result and its margins
-before exporting. The export sheet asks you to confirm that you reviewed the
-alignment and crop for that result. Change **Require delivery review** in
-Advanced settings when submitting a bracket that may use fallback geometry.
-Results with frame findings show a count beside the bracket. If a file prevents a stack, Batch names it
-and proceeds to the next bracket. Use **Relink originals…** for missing
-photos, then **Retry** to put the stack back in the batch. Click **Resume
-batch** when it is paused.
+was closed. Use Retouch or Export from there. A completed stack is available
+to export even if it used fallback alignment or could not find a common crop.
+Batch shows those warnings beside the bracket. If a file prevents a stack,
+Batch names it and proceeds to the next bracket. Use **Relink originals…**
+for missing photos, then **Retry** to put the stack back in the batch.
+Click **Resume batch** when it is paused.
 [CLI batch commands](cli.md#work-with-stack-projects-and-queues)
 
 **File → Save stack project…** saves the editable bracket, including processing

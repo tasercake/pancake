@@ -368,11 +368,11 @@ fn new_editable_stack_opens_in_project_commands() -> Result<(), Box<dyn Error>> 
     Ok(())
 }
 
-/// A refused fit is retained for inspection and requires explicit delivery approval.
+/// An uncertain fit still produces the requested TIFF, diagnostic and editable workfile.
 /// # Errors
 /// Returns a fixture error or an incorrect delivery outcome.
 #[test]
-fn uncertain_alignment_holds_automatic_delivery() -> Result<(), Box<dyn Error>> {
+fn uncertain_alignment_delivers_with_a_warning() -> Result<(), Box<dyn Error>> {
     let folder = tempfile::tempdir()?;
     let flat = folder.path().join("flat.png");
     let flat_image = pancake::image_io::RgbImage::new(192, 128, [0.3_f32; 3].repeat(192 * 128))?;
@@ -385,7 +385,8 @@ fn uncertain_alignment_holds_automatic_delivery() -> Result<(), Box<dyn Error>> 
     )?;
     let [first, _] = frames();
     let destination = folder.path().join("stack.tif");
-    let workfile = folder.path().join("review.pancake");
+    let depth = folder.path().join("depth.png");
+    let workfile = folder.path().join("stack.pancake");
     let arguments = [
         "--cpu",
         "--keep-order",
@@ -393,41 +394,42 @@ fn uncertain_alignment_holds_automatic_delivery() -> Result<(), Box<dyn Error>> 
         "--json",
         "--input",
     ];
-    let held = cli()
+    let delivered = cli()
         .args(arguments)
         .args([&first, &flat])
         .arg("--output")
         .arg(&destination)
+        .arg("--depth-output")
+        .arg(&depth)
         .arg("--project-output")
         .arg(&workfile)
         .output()?;
-    let report: serde_json::Value = serde_json::from_slice(&held.stdout)?;
-    if held.status.code() != Some(3_i32)
+    let report: serde_json::Value = serde_json::from_slice(&delivered.stdout)?;
+    if !delivered.status.success()
         || report
             .pointer("/status")
             .and_then(serde_json::Value::as_str)
-            != Some("needs_review")
+            != Some("completed")
         || report
             .pointer("/registration/frames/1/status")
             .and_then(serde_json::Value::as_str)
             != Some("uncertain")
-        || destination.exists()
+        || !destination.is_file()
+        || !depth.is_file()
         || !workfile.is_file()
+        || !report
+            .get("artifacts")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|artifacts| {
+                artifacts.len() == 3
+                    && artifacts.iter().all(|artifact| {
+                        artifact.get("status").and_then(serde_json::Value::as_str) == Some("saved")
+                    })
+            })
     {
-        return Err(format!("Expected a review workfile and no delivered TIFF. {report}").into());
-    }
-
-    let _accepted = success(
-        cli()
-            .args(arguments)
-            .args([first, flat])
-            .arg("--output")
-            .arg(&destination)
-            .args(["--delivery-policy", "allow-warnings"])
-            .output()?,
-    )?;
-    if !destination.is_file() {
-        return Err("Explicit delivery approval did not publish the stack.".into());
+        return Err(
+            format!("Expected a TIFF and workfile with an alignment warning. {report}").into(),
+        );
     }
     Ok(())
 }

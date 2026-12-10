@@ -9,12 +9,10 @@ use std::{
 
 use clap::{Args, Subcommand};
 use pancake::{
-    config::{
-        AlignmentCorrection, AlignmentMode, DevicePreference, JobConfig, Method, ReviewPolicy,
-    },
+    config::{AlignmentCorrection, AlignmentMode, DevicePreference, JobConfig, Method},
     job::{Options, StackResult, run},
     project::{
-        Batch, Entry, Phase, Project, Recipe, Variant, discard_delivery, discover_bracket_report,
+        Batch, Entry, Project, Recipe, Variant, discard_delivery, discover_bracket_report,
         missing_replacements, publish_delivery, read_document, stage_delivery, write_document,
     },
 };
@@ -51,10 +49,7 @@ enum Operation {
         /// Override the default or copied crop.
         #[command(flatten)]
         crop: super::CropArgs,
-        /// Choose require-review or allow-warnings for rendered delivery.
-        #[arg(long)]
-        delivery_policy: Option<ReviewPolicy>,
-        /// Copy numerical and delivery settings from an existing project.
+        /// Copy numerical and export settings from an existing project.
         #[arg(long)]
         settings_from: Option<PathBuf>,
     },
@@ -95,9 +90,6 @@ enum Operation {
         /// Move one included source in the variant's saved geometry.
         #[arg(long, requires = "variant", value_name = "FRAME,DX,DY")]
         alignment_correction: Option<AlignmentCorrection>,
-        /// Choose require-review or allow-warnings for this delivery.
-        #[arg(long)]
-        delivery_policy: Option<ReviewPolicy>,
         /// Use the CPU on this machine.
         #[arg(long)]
         cpu: bool,
@@ -165,11 +157,6 @@ enum QueueCommand {
         /// Job identity reported by list.
         id: u32,
     },
-    /// Publish the exact sealed result held for review.
-    Approve {
-        /// Job identity reported by list.
-        id: u32,
-    },
     /// Relink missing originals in this job's frozen recipe.
     Relink {
         /// Job identity reported by list.
@@ -217,7 +204,6 @@ impl Operation {
                 method,
                 alignment_mode,
                 crop,
-                delivery_policy,
                 settings_from,
             } => {
                 let copied = settings_from
@@ -230,7 +216,6 @@ impl Operation {
                 settings.alignment = alignment_mode.unwrap_or(settings.alignment);
                 let auto_crop = settings.alignment.default_auto_crop();
                 settings.auto_crop = crop.enabled(copied.map_or(auto_crop, |old| old.auto_crop));
-                settings.review_policy = delivery_policy.unwrap_or(settings.review_policy);
                 let config = if keep_order {
                     JobConfig::ordered(&input, None, settings)?
                 } else {
@@ -269,7 +254,6 @@ impl Operation {
                 output,
                 variant,
                 alignment_correction,
-                delivery_policy,
                 cpu,
                 replace_output,
             } => {
@@ -287,11 +271,8 @@ impl Operation {
                         .collect::<Vec<_>>(),
                     replace_output,
                 )?;
-                let result = render(recipe, variant, cpu, delivery_policy, alignment_correction)?;
+                let result = render(recipe, variant, cpu, alignment_correction)?;
                 print_warnings(diagnostics, result.warnings())?;
-                if result.needs_delivery_review() {
-                    return Err("Stack needs review. Choose --delivery-policy allow-warnings to deliver the fallback.".into());
-                }
                 let artifact = pancake::result_export::Artifact::Image {
                     format: pancake::image_io::ExportFormat::from_path(&output)?,
                     depth: result.settings().bit_depth,
@@ -379,15 +360,6 @@ impl QueueCommand {
                     .ok_or("The job has no saved result at its recorded location.")?;
                 return line(out, output.to_string_lossy().as_bytes());
             }
-            Self::Approve { id } => {
-                let job = batch.job(id)?.clone();
-                if job.phase != Phase::NeedsReview {
-                    return Err("Choose a result held for review.".into());
-                }
-                let output = commit_delivery(&mut batch, &job)?;
-                save_queue(path, &batch)?;
-                return line(out, output.to_string_lossy().as_bytes());
-            }
             Self::Relink { id, folder } => {
                 let replacements = missing_replacements(&batch.job(id)?.recipe, &folder)?;
                 batch.relink_job(id, &replacements)?;
@@ -460,33 +432,22 @@ fn run_queue(
     fs::create_dir_all(directory).map_err(message)?;
     let directory = directory.canonicalize().map_err(message)?;
     let mut failures = 0_usize;
-    let mut reviews = 0_usize;
     while let Some(job) = batch.start_next()? {
         save_queue(path, batch)?;
-        let name = &batch.tab(job.project)?.document.name;
-        let output = directory.join(format!("{}-{}.tif", safe_stem(name), job.id));
-        let outcome = if job.delivery.is_none() {
-            prepare_job(batch, &job, &output, cpu).and_then(|(variant, needs_review, warnings)| {
-                if needs_review {
-                    reviews = reviews.saturating_add(1);
-                    batch.hold_for_review(job.id, variant)?;
-                }
-                Ok((needs_review, warnings))
-            })
+        let prepared = if job.delivery.is_none() {
+            let name = &batch.tab(job.project)?.document.name;
+            let output = directory.join(format!("{}-{}.tif", safe_stem(name), job.id));
+            prepare_job(batch, &job, &output, cpu)
         } else {
-            Ok((false, Vec::new()))
+            Ok(Vec::new())
         };
-        let outcome = match outcome {
-            Ok((held, warnings)) => {
+        let outcome = match prepared {
+            Ok(warnings) => {
                 save_queue(path, batch)?;
                 print_warnings(diagnostics, &warnings)?;
-                if held {
-                    Ok(format!("{} needs review", job.id))
-                } else {
-                    let prepared = batch.job(job.id)?.clone();
-                    commit_delivery(batch, &prepared)
-                        .map(|file| format!("{} saved {}", job.id, file.display()))
-                }
+                let prepared = batch.job(job.id)?.clone();
+                commit_delivery(batch, &prepared)
+                    .map(|file| format!("{} saved {}", job.id, file.display()))
             }
             Err(error) => Err(error),
         };
@@ -512,11 +473,6 @@ fn run_queue(
             "{failures} stack(s) failed. See the queue for the error and retry by job ID."
         ));
     }
-    if reviews > 0 {
-        return Err(format!(
-            "{reviews} stack(s) need review. See the queue for the held results."
-        ));
-    }
     Ok(())
 }
 
@@ -528,10 +484,10 @@ fn prepare_job(
     job: &Entry,
     output: &Path,
     cpu: bool,
-) -> Result<(usize, bool, Vec<String>), String> {
+) -> Result<Vec<String>, String> {
     let sources: Vec<_> = job.recipe.included_paths().map(Path::to_path_buf).collect();
     let _new = super::delivery::fused_destination(output, &sources, false)?;
-    let result = render(&job.recipe, None, cpu, None, None)?;
+    let result = render(&job.recipe, None, cpu, None)?;
     let project = batch.project_mut(job.project)?;
     let mut recipe = job.recipe.clone();
     recipe.settings = *result.settings();
@@ -543,11 +499,7 @@ fn prepare_job(
     let variant = project.variants.len().saturating_sub(1);
     let pending = stage_delivery(&result, output, variant)?;
     batch.prepare_delivery(job.id, pending)?;
-    Ok((
-        variant,
-        result.needs_delivery_review(),
-        result.warnings().to_vec(),
-    ))
+    Ok(result.warnings().to_vec())
 }
 
 /// Reconcile the exact pending bytes and record the confirmed path.
@@ -585,7 +537,6 @@ fn render(
     recipe: &Recipe,
     variant: Option<&Variant>,
     cpu: bool,
-    policy: Option<ReviewPolicy>,
     correction: Option<AlignmentCorrection>,
 ) -> Result<StackResult, String> {
     let mut recipe = recipe.clone();
@@ -593,7 +544,6 @@ fn render(
         recipe.settings.device = DevicePreference::Cpu;
         recipe.settings.gpu_id = None;
     }
-    recipe.settings.review_policy = policy.unwrap_or(recipe.settings.review_policy);
     if correction.is_some() {
         recipe.settings.alignment_correction = None;
     }
@@ -707,11 +657,11 @@ mod tests {
         }
     }
 
-    /// A diagnostics failure must leave the exact sealed result awaiting approval.
+    /// A diagnostics failure must leave the exact sealed result ready to resume.
     /// # Errors
     /// Returns a fixture, journal, or unexpected publication error.
     #[test]
-    fn broken_diagnostics_preserve_pending_review() -> Result<(), Box<dyn std::error::Error>> {
+    fn broken_diagnostics_preserve_pending_delivery() -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let paths = ["near.png", "far.png"].map(|name| root.path().join(name));
         let image = RgbImage::new(32, 24, [0.4, 0.3, 0.2].repeat(32 * 24))?;
@@ -742,13 +692,13 @@ mod tests {
         let restored = Batch::decode(&read_document(&journal)?)?;
         let entry = restored.job(id)?;
         if interrupted.is_ok()
-            || entry.phase != Phase::NeedsReview
+            || entry.phase != Phase::Waiting
             || entry
                 .delivery
                 .as_ref()
                 .is_none_or(|file| file.path.exists() || !file.staged.is_file())
         {
-            return Err("Interrupted diagnostics discarded the queued review hold.".into());
+            return Err("Interrupted diagnostics discarded the sealed TIFF.".into());
         }
         Ok(())
     }

@@ -44,11 +44,6 @@ Output:
       --replace-output
           Permit replacing an existing fused image
 
-      --delivery-policy <DELIVERY_POLICY>
-          Hold rendered files for review on uncertain alignment or allow warnings
-
-          [possible values: require-review, allow-warnings]
-
       --depth-output <PATH>
           Save relative focus depth as a 16-bit grayscale PNG
 
@@ -769,11 +764,8 @@ Options:
       --no-auto-crop
           Keep the full canvas
 
-      --delivery-policy <DELIVERY_POLICY>
-          Choose require-review or allow-warnings for rendered delivery
-
       --settings-from <SETTINGS_FROM>
-          Copy numerical and delivery settings from an existing project
+          Copy numerical and export settings from an existing project
 
   -h, --help
           Print help
@@ -891,9 +883,6 @@ Options:
       --alignment-correction <FRAME,DX,DY>
           Move one included source in the variant's saved geometry
 
-      --delivery-policy <DELIVERY_POLICY>
-          Choose require-review or allow-warnings for this delivery
-
       --cpu
           Use the CPU on this machine
 
@@ -912,15 +901,14 @@ Add, inspect, or process a queue across separate invocations
 Usage: pancake-cli project queue --file <FILE> <COMMAND>
 
 Commands:
-  add      Add one or more saved projects with settings frozen at submission
-  list     Print all entries and their statuses as JSON
-  run      Process waiting entries and write each successful result as a TIFF
-  result   Print the exact rendered file produced by a completed job
-  approve  Publish the exact sealed result held for review
-  relink   Relink missing originals in this job's frozen recipe
-  retry    Retry one failed bracket with its frozen settings
-  remove   Remove a submission by identity
-  help     Print this message or the help of the given subcommand(s)
+  add     Add one or more saved projects with settings frozen at submission
+  list    Print all entries and their statuses as JSON
+  run     Process waiting entries and write each successful result as a TIFF
+  result  Print the exact rendered file produced by a completed job
+  relink  Relink missing originals in this job's frozen recipe
+  retry   Retry one failed bracket with its frozen settings
+  remove  Remove a submission by identity
+  help    Print this message or the help of the given subcommand(s)
 
 Options:
       --file <FILE>
@@ -991,22 +979,6 @@ Options:
 Print the exact rendered file produced by a completed job
 
 Usage: pancake-cli project queue --file <FILE> result <ID>
-
-Arguments:
-  <ID>
-          Job identity reported by list
-
-Options:
-  -h, --help
-          Print help
-```
-
-## `pancake-cli project queue approve`
-
-```text
-Publish the exact sealed result held for review
-
-Usage: pancake-cli project queue --file <FILE> approve <ID>
 
 Arguments:
   <ID>

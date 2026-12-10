@@ -58,13 +58,11 @@ the outcome of the entire request, including every artifact.
 Diagnostics go to standard error. An invalid request
 exits with code 2, and a failed operation exits with code 1. Ctrl+C requests
 cancellation at a processing boundary and exits with code 130 when acknowledged.
-A direct stack held for review exits with code 3 and reports `needs_review`.
-Requested rendered files stay unpublished. An editable `--project-output`
-can still be saved for inspection. Use `--delivery-policy allow-warnings`
-to explicitly deliver a fallback, or resolve the alignment findings and render
-again. An individual export counts as `saved` after the file commits. If delivery
-stops partway through, the final record keeps the saved paths, identifies the
-failed or cancelled artifact, and marks later files as `not_attempted`.
+Completed stacks with alignment or crop warnings still write the requested
+files and report those warnings. An individual export counts as `saved`
+after the file commits. If delivery stops partway through, the final record
+keeps the saved paths, identifies the failed or cancelled artifact, and marks
+later files as `not_attempted`.
 
 `--inspect-pixel X Y` returns the dominant source and original coordinates
 for a Parfait stack. Coordinates are zero-based in the reference canvas.
@@ -111,7 +109,7 @@ The CLI writes each completed diagnostic path to standard error so progress outp
   between fits, Auto checks the same candidates against nearby verified frames.
   For a short gap with an unresolved fit, Auto can use
   a nearby verified placement and report `provisional` in the registration
-  report. Provisional frames still require review before automatic delivery.
+  report.
 - Use `--alignment-correction 2,3.5,-2` to move the second included frame 3.5
   canvas pixels right and 2 pixels up relative to its estimated placement.
   The registration report records the applied map and `corrected` status.
@@ -140,11 +138,9 @@ its original position or a nearby verified placement. The CLI prints the frame,
 attempted reference, reason, and a next step to standard error. With
 `--alignment-ref previous`, Pancake uses the last verified reference and checks
 fit against the anchor. Automatic cropping retains the largest rectangle
-shared by the frames. If there is no usable common area, the CLI
-keeps the full canvas and holds delivery for review under the default policy.
-The same hold applies when a frame was used at its original position after
-a failed fit, or a frame has zero usable coverage. The registration report in
-a held result shows the recorded fit and crop.
+shared by the frames. If there is no usable common area, the CLI reports
+that warning and exports the full canvas. Use `--registration-report` to
+see the recorded fit and crop.
 
 ## Work with stack projects and queues
 
@@ -194,16 +190,11 @@ Use `queue run --one --output-directory results` to process one waiting stack.
 Each TIFF is named for the project and its job ID. Use `queue result ID` to
 look up its exact saved path. For moved originals, use `queue relink ID FOLDER`,
 then `queue retry ID` and resume with `queue run`. An interrupted render
-returns to waiting. If the queue already sealed its TIFF, it verifies and completes that delivery on resume. If an unrelated
-file occupies the destination, move it and retry the job. The queue preserves
-the previously sealed bytes.
-
-A job with failed registration or unusable common coverage has status
-`needs_review`. Use `queue list` to see its findings and sealed file path.
-After inspecting it, run `queue approve ID` to publish those exact bytes.
-Set `--delivery-policy allow-warnings` at project creation to opt into
-automatic delivery for that bracket. `queue remove ID` removes the submission
-and its unpublished staging file.
+returns to waiting. When you resume, the queue verifies and publishes any
+TIFFs it already sealed, including those held by earlier versions. If an
+unrelated file occupies the destination, move it and retry the job. The queue
+preserves the previously sealed bytes. `queue remove ID` removes the
+submission and its unpublished staging file.
 
 ## Review source quality
 
