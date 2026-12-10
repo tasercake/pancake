@@ -4816,14 +4816,19 @@ test("Retouch wheel zoom keeps the inspected detail under the pointer", { timeou
     `);
     await page("Input.dispatchMouseEvent", {type: "mouseMoved", ...position});
     await page("Input.dispatchMouseEvent", {type: "mouseWheel", ...position, deltaX: 0, deltaY: -120});
-    const [zoom, center] = await evaluate(`
+    const [zoom, center, viewport] = await evaluate(`
         (async () => {
             await until(() => viewerZoom() > 100);
-            return [viewerZoom() / 100, viewerCenter().map(Number)];
+            const bounds = control("viewer").getBoundingClientRect();
+            return [viewerZoom() / 100, viewerCenter().map(Number),
+                [bounds.x + bounds.width / 2, bounds.y + bounds.height / 2]];
         })()
     `);
-    assert.ok(Math.abs(center[0] + 45 / zoom - 141) <= 1, JSON.stringify(center));
-    assert.ok(Math.abs(center[1] + 24 / zoom - 88) <= 1, JSON.stringify(center));
+    // Use the viewport from the same presentation update as the zoom.
+    const dx = position.x - viewport[0];
+    const dy = position.y - viewport[1];
+    assert.ok(Math.abs(center[0] + dx / zoom - (96 + dx)) <= 1, JSON.stringify(center));
+    assert.ok(Math.abs(center[1] + dy / zoom - (64 + dy)) <= 1, JSON.stringify(center));
 });
 
 test("Retouch layer opacity previews leave history alone until release", { timeout: 40_000 }, async (t) => {
