@@ -36,7 +36,9 @@ and windows.
 3. Use **Fit**, **1:1**, or the zoom buttons to inspect the result.
    Click a thumbnail to inspect a source, or a retained result under **Results**
    to return to that stack. If the result has an alignment warning, open it
-   to see the affected frames and their references. [Desktop and browser alignment controls](desktop.md#adjust-a-stack)
+   to see the affected frames and their references. Choose **Show source**
+   or **Show reference** to open one of those originals.
+   [Desktop and browser alignment controls](desktop.md#adjust-a-stack)
 4. Open **Export** for the named result. Review the artifact, filename, and
    effective precision, then export. If your browser offers a save picker,
    choose the destination there. Otherwise Pancake requests a download with

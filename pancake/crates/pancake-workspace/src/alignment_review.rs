@@ -1,4 +1,4 @@
-//! A comparison bound to the checked or applied geometry of one bracket.
+//! A pre-stack comparison bound to one bracket's checked geometry.
 
 use std::cell::Cell;
 
@@ -17,8 +17,8 @@ pub struct Source<T> {
     pub file: T,
     /// Display name of this original.
     pub name: String,
-    /// Position in the current filmstrip when the original belongs to it.
-    pub visible: Option<usize>,
+    /// Position of this included original in the filmstrip.
+    pub visible: usize,
 }
 
 /// Frozen report and sources for a deliberate comparison.
@@ -28,8 +28,6 @@ pub struct Review<T> {
     report: StackReview,
     /// Exact original identities matching the report's processing order.
     sources: Vec<Source<T>>,
-    /// Identity of the completed result, when correcting applied alignment.
-    result: Option<u32>,
     /// Draft that owns the currently requested comparison raster.
     pending: Cell<Option<AlignmentCorrection>>,
 }
@@ -41,7 +39,7 @@ pub struct Request<'a, T> {
     pub id: i32,
     /// Original to decode.
     pub file: &'a T,
-    /// Geometry computed by the earlier review or stack.
+    /// Geometry computed by the pre-stack check.
     pub sample: AlignmentSample,
 }
 
@@ -54,7 +52,6 @@ impl<T> Review<T> {
         report: StackReview,
         sources: Vec<Source<T>>,
         mode: &str,
-        result: Option<u32>,
     ) -> UiResult<Self> {
         if sources.len() != report.frames.len() {
             return Err("The alignment report does not match its sources.".into());
@@ -82,13 +79,11 @@ impl<T> Review<T> {
             sources.get(index).map(|source| source.name.clone())
         })?;
         resources(window, &report)?;
-        window.set_property("review-from-result", result.is_some().into())?;
         window.set_property("review-selection", (-1_i32).into())?;
         window.set_property("review-open", true.into())?;
         Ok(Self {
             report,
             sources,
-            result,
             pending: Cell::new(None),
         })
     }
@@ -98,7 +93,7 @@ impl<T> Review<T> {
     pub fn position(&self, visible: usize) -> Option<usize> {
         self.sources
             .iter()
-            .position(|source| source.visible == Some(visible))
+            .position(|source| source.visible == visible)
     }
 
     /// Set the requested frame before dispatch so the old raster cannot carry a new label.
@@ -129,14 +124,13 @@ impl<T> Review<T> {
     ) -> UiResult<Option<Request<'_, T>>> {
         let correction = draft(window)?;
         let index = usize::try_from(correction.frame().saturating_sub(1))?;
-        let displayed =
-            if self.result.is_none() && value::<i32>(window, "alignment-index")? == 0_i32 {
-                self.report
-                    .without_estimated_alignment()?
-                    .with_alignment_correction(correction)?
-            } else {
-                self.report.with_alignment_correction(correction)?
-            };
+        let displayed = if value::<i32>(window, "alignment-index")? == 0_i32 {
+            self.report
+                .without_estimated_alignment()?
+                .with_alignment_correction(correction)?
+        } else {
+            self.report.with_alignment_correction(correction)?
+        };
         self.pending.set(Some(correction));
         publish_crop(window, &displayed)?;
         self.request(window, index, &displayed, true)
@@ -157,18 +151,6 @@ impl<T> Review<T> {
             return Err("Preview this shift before using it in a stack.".into());
         }
         Ok(correction)
-    }
-
-    /// Identify the completed result that owns the report.
-    #[must_use]
-    pub const fn result(&self) -> Option<u32> {
-        self.result
-    }
-
-    /// Read the original comparison geometry without changing the current draft.
-    #[must_use]
-    pub const fn report(&self) -> &StackReview {
-        &self.report
     }
 
     /// Check the file membership and order before changing the stack form.
@@ -214,10 +196,7 @@ impl<T> Review<T> {
                 window.set_property(snapshot, value::<SharedString>(window, field)?.into())?;
             }
         }
-        window.set_property(
-            "review-source-index",
-            source.visible.map_or(Ok(-1_i32), i32::try_from)?.into(),
-        )?;
+        window.set_property("review-source-index", i32::try_from(source.visible)?.into())?;
         let reference = frame
             .reference
             .and_then(|reference| self.sources.get(reference))

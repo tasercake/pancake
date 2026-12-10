@@ -220,6 +220,8 @@ def verify_alignment_warning(desktop):
                            "completed alignment warning", timeout=45)
     if warning.get_role() != role.PUSH_BUTTON or "Show alignment details" not in warning.get_name():
         raise RuntimeError("The compact warning must expose its role and action")
+    if desktop.control("alignment.review-applied"):
+        raise RuntimeError("Completed results should not offer an applied alignment comparison")
     begin = perf_counter()
     if not warning.grab_focus():
         raise RuntimeError("Alignment warnings must accept accessibility focus")
@@ -229,14 +231,17 @@ def verify_alignment_warning(desktop):
     name = frame.get_name()
     if any(text not in name for text in ("zz-low-detail.png", "Used at its original position", "Too little visible detail")):
         raise RuntimeError(f"The warning lost its original, placement, or explanation: {name!r}")
-    # The second finding's actions begin below the scroll viewport.
-    desktop.key(*(["Tab"] * 7))
-    desktop.wait(lambda: desktop.focused("alignment.compare.2"), "Tab to the flat original's comparison")
-    desktop.entry("alignment.compare.2", role.PUSH_BUTTON, "Compare applied alignment")
-    desktop.key("Return")
-    desktop.entry("review.close", role.PUSH_BUTTON, "Close alignment preview")
+    if desktop.control("alignment.compare.2"):
+        raise RuntimeError("Alignment warnings should not offer an applied alignment comparison")
+    # Reach the second finding through the warning's tab order.
+    desktop.key("Tab", "Tab", "Tab", "Tab")
+    desktop.wait(lambda: desktop.focused("alignment.source.2"), "Tab to the flat original's source action")
+    desktop.entry("alignment.source.2", role.PUSH_BUTTON, "Show source")
+    desktop.key("Escape")
+    desktop.wait(lambda: not desktop.control("alignment.details") and desktop.focused("alignment.warning"),
+                 "Escape to dismiss the alignment warning and restore focus")
     elapsed = perf_counter() - begin
-    print(f"AT-SPI identified the failed original and opened its comparison in {elapsed:.2f} seconds.")
+    print(f"AT-SPI identified the failed original and reached its source action in {elapsed:.2f} seconds.")
 
 
 def verify(pid):
@@ -302,8 +307,6 @@ def verify(pid):
     verify_quality(desktop)
     verify_close_confirmation(desktop, window)
     verify_alignment_warning(desktop)
-    desktop.key("Escape")
-    desktop.wait(lambda: not desktop.control("review.close"), "Escape to close the warning comparison")
     inspect = desktop.entry("mode.inspect-source", role.TOGGLE_BUTTON, "Inspect source")
     if not inspect.grab_focus():
         raise RuntimeError("Inspect source should accept accessibility focus")

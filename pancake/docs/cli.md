@@ -149,9 +149,11 @@ Use `project create` to save an ordered bracket before rendering. Open these
 files in [graphical project tabs](desktop.md#work-with-the-keyboard) or use
 `project run` to re-run a saved recipe.
 `project inspect` reads stack recipes and editable workfiles and prints the
-settings, exclusions, geometry, and named variants as JSON. Pass
-`--variant "Parfait 1"` to verify the saved originals, reuse the recorded
-registration, and check the rebuilt pixels and crop before exporting. Relative
+settings, exclusions, geometry, and named variants as JSON. Look under
+`geometry.review.frames` in a saved variant for per-frame alignment findings
+and applied transforms. Use `project run --variant "Parfait 1"` to verify
+the saved originals, reuse the recorded registration, and check the rebuilt
+pixels and crop before exporting. Relative
 source links resolve beside the workfile. Older variants without source
 identities can still be opened from a retained image. Use the current recipe
 without `--variant` to compute a new render. `--settings-from` copies the

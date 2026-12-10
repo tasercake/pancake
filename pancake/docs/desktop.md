@@ -89,7 +89,8 @@ dimensions, and records alignment outcomes as they are processed. If a file
 cannot be read, Pancake names it so you can relink or exclude it and retry.
 When a fit is uncertain, Pancake shows the placement it used. Auto can use a
 nearby verified frame's placement across a short gap. Open the warning on the
-finished result to see the affected frames and their references.
+finished result to see the affected frames and their references. Choose
+**Show source** or **Show reference** to open one of those originals.
 **Preview through frame** tells you which frames the displayed image
 includes. Click **Hold preview** to freeze the image or click a thumbnail to pin
 that source. Use **Back to live** to catch up or open the finished result.
@@ -194,9 +195,7 @@ Choose an included photo in the filmstrip or the frame picker. Switch
 between **Original** and **With alignment** at the same zoom and turn on
 **Show shared crop** when the comparison has usable margins. The details also
 show decoded image size and minimum fusion memory for large originals.
-With **Alignment Off**, the comparison still previews automatic alignment. For a
-completed result, choose **Review alignment** under **Results**, or open its warning and choose
-**Compare applied alignment** on the affected frame.
+With **Alignment Off**, the comparison still previews automatic alignment.
 
 Under **Alignment details**, enter a one-based reference frame number in the
 included processing order. You can also enter `auto`, `first`, `middle`, or
@@ -210,10 +209,7 @@ In the alignment comparison, enter horizontal and vertical pixel shifts and
 choose **Preview shift**. Positive values move the photo right and down. Pan or
 zoom in and switch between **Original** and **With alignment** to inspect the
 same detail. **Use shift in next stack** sets a shift for one included frame.
-Clear **Frame shift** under **Alignment details** to remove it. From a
-completed result, **Stack with shift** creates a new variant using that
-result's included originals and applied maps. You can repeat the correction
-on another frame in the new variant.
+Clear **Frame shift** under **Alignment details** to remove it.
 
 Pancake Stacker starts in the graphite theme. In **Preferences**, you can choose the
 light theme or enter an accent as a six-digit color such as `#dabb91`. Pancake Stacker

@@ -287,23 +287,11 @@ test("Start stack and Batch report frame problems during ordinary renders", { ti
     await evaluate('activate("batch.review.2").then(() => until(() => control("alignment.warning")))');
     await evaluate('activate("alignment.warning").then(() => until(() => control("alignment.frame.1")))');
     assert.match(await evaluate('control("alignment.frame.1").getAttribute("aria-label")'), /different dimensions/i);
-    const comparison = await evaluate(`
-        (async () => {
-            await activate("alignment.compare.1");
-            await until(() => control("review.frame") && viewerHasImage())
-                .catch(error => { throw new Error("The Batch alignment comparison did not load: " +
-                    JSON.stringify([viewerDescription(), names('[data-slint-id^="review."]'),
-                        control("dialog.error")?.textContent]), { cause: error }); });
-            return [control("review.caption").textContent, viewerHasImage()];
-        })()
-    `);
-    assert.deepEqual(comparison, ["02-smaller.png", true]);
-    await evaluate('control("review.close").focus()');
+    assert.equal(await evaluate('Boolean(control("alignment.compare.1"))'), false);
+    await evaluate('control("alignment.source.1").focus()');
     await pressKey(page, "Escape", "Escape", 27);
-    await evaluate(`until(() => control("batch.review.2") && document.activeElement?.dataset.slintId === "alignment.warning")
-        .catch(error => { throw new Error("The comparison did not restore Batch and the warning focus: " +
-            JSON.stringify([Boolean(control("batch.review.2")), Boolean(control("alignment.warning")),
-                document.activeElement?.dataset.slintId, Boolean(control("review.close"))]), { cause: error }); })`);
+    await evaluate(`until(() => !control("alignment.details") && control("batch.review.2")
+        && document.activeElement?.dataset.slintId === "alignment.warning")`);
     await evaluate('activate("batch.stack_mode").then(() => until(() => control("advanced")))');
     assert.equal(await evaluate('control("advanced").checked'), false);
     await evaluate('activate("stack.method").then(() => activate("method.exposure_fusion")).then(() => activate("stack.start"))');
@@ -1985,12 +1973,12 @@ test("Completed stacks keep actionable alignment warnings with the affected resu
             return {
                 warnings: names('[data-slint-id^="alignment."]'),
                 expanded: Boolean(control("alignment.details")),
-                caption: control("viewer.live-caption")?.textContent,
             };
         })()
     `);
     assert.equal(warning.expanded, false);
     assert.ok(warning.warnings.some(name => name.includes("1 frame unaligned")), JSON.stringify(warning));
+    assert.equal(await evaluate('Boolean(control("alignment.review-applied"))'), false);
     const started = performance.now();
     await evaluate('control("alignment.warning").focus()');
     await pressKey(page, "Enter", "Enter", 13);
@@ -1999,6 +1987,7 @@ test("Completed stacks keep actionable alignment warnings with the affected resu
         [Boolean(control("alignment.details")), names('[data-slint-id^="alignment.frame."]')]
     `);
     assert.ok(expanded[0], JSON.stringify(expanded));
+    assert.equal(await evaluate('Boolean(control("alignment.compare.1"))'), false);
     assert.ok(expanded[1].some(name => name.includes("Used at its original position")), JSON.stringify(expanded));
     assert.ok(expanded[1].some(name => name.includes("Covers 75.0% of the full canvas")), JSON.stringify(expanded));
     const expectedName = await evaluate('last("stack").files[1].name');
