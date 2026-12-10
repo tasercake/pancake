@@ -103,6 +103,9 @@ pub struct Brush {
 }
 
 impl Brush {
+    /// Maximum diameter admitted to the brush rasterizer.
+    pub(super) const MAX_DIAMETER: u16 = 2048;
+
     /// Fully opaque and hard brush with ordinary stamp spacing.
     #[must_use]
     pub const fn hard(diameter: u16) -> Self {
@@ -121,7 +124,7 @@ impl Brush {
     /// # Errors
     /// Rejects an invalid brush, a path above the sample budget or an invalid region.
     pub fn rasterize(self, bounds: Bounds, points: &[Dab]) -> Result<Mask, String> {
-        if !(1..=2048).contains(&self.diameter) || self.spacing == 0 {
+        if !(1..=Self::MAX_DIAMETER).contains(&self.diameter) || self.spacing == 0 {
             return Err("Brush diameter or spacing is outside the permitted range.".into());
         }
         let (first, rest) = points

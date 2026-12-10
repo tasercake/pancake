@@ -205,6 +205,9 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Maximum radius admitted to detail and shading filters.
+    const MAX_RADIUS: u16 = 64;
+
     /// Set the source offset to a canonical subpixel value.
     ///
     /// # Errors
@@ -219,7 +222,7 @@ impl Settings {
     /// # Errors
     /// Rejects bounds or parameters outside their supported ranges.
     fn validate(self) -> Result<(), String> {
-        if !(1..=64).contains(&self.radius)
+        if !(1..=Self::MAX_RADIUS).contains(&self.radius)
             || self.tone.exposure.unsigned_abs() > 1200
             || [
                 self.tone.contrast,

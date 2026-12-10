@@ -1369,7 +1369,7 @@ fn lightroom_install_can_repair_an_installed_copy() -> Result<(), Box<dyn Error>
     Ok(())
 }
 
-/// The shared retouch viewer emits a complete image-space gesture.
+/// The shared retouch viewer keeps its brush outline fixed and emits an image-space gesture.
 ///
 /// # Errors
 /// Returns an offscreen setup error or a pointer dispatch regression.
@@ -1378,7 +1378,7 @@ fn retouch_pointer_dispatches_stroke_without_panning() -> Result<(), Box<dyn Err
     run_offscreen_test(|| exercise_viewer(observe_retouch_stroke))
 }
 
-/// Exercise ordinary Slint pointer dispatch.
+/// Exercise Slint's brush outline, zoom, and pointer dispatch.
 ///
 /// # Errors
 /// Returns a viewer binding or pointer dispatch regression.
@@ -1421,6 +1421,17 @@ fn observe_retouch_stroke(
     );
 
     adapter.dispatch_event(WindowEvent::PointerMoved { position });
+    let fitted = render(adapter)?;
+    adapter.dispatch_event(WindowEvent::KeyPressed { text: "=".into() });
+    adapter.dispatch_event(WindowEvent::KeyReleased { text: "=".into() });
+    let zoomed = render(adapter)?;
+    if photo_width(&zoomed)? <= photo_width(&fitted)?
+        || brush_cursor_span(&fitted, x, y)? != brush_cursor_span(&zoomed, x, y)?
+    {
+        return Err(
+            "Zooming in should enlarge the image while keeping the brush outline fixed.".into(),
+        );
+    }
     adapter.dispatch_event(WindowEvent::PointerPressed {
         position,
         button: PointerEventButton::Left,
@@ -1437,4 +1448,24 @@ fn observe_retouch_stroke(
         return Err("Pointer up commits a stroke".into());
     }
     Ok(())
+}
+
+/// Measure the light stroke of the brush outline across its center.
+///
+/// # Errors
+/// Returns an offscreen probe with no visible outline.
+fn brush_cursor_span(pixels: &[Rgb8Pixel], x: usize, y: usize) -> Result<usize, &'static str> {
+    let row = pixels
+        .as_chunks::<WIDTH>()
+        .0
+        .get(y)
+        .and_then(|row| row.get(x.saturating_sub(32)..x.saturating_add(33)))
+        .ok_or("Missing brush outline probe.")?;
+    let outline = |pixel: &Rgb8Pixel| pixel.r > 140 && pixel.g > 140 && pixel.b > 140;
+    let (left, right) = row
+        .iter()
+        .position(outline)
+        .zip(row.iter().rposition(outline))
+        .ok_or("Missing brush outline.")?;
+    Ok(right.saturating_sub(left).saturating_add(1))
 }

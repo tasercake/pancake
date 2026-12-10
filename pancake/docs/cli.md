@@ -263,6 +263,12 @@ for applying a coverage mask and rebuilding a region. Leave out `--revision`
 to export the project's current edit. TIFF and PNG default to 16-bit channel
 precision for Retouch exports.
 
+`retouch edit … stroke` takes `--brush-size` and `--detail-scale` in image
+pixels by default. To use the same screen-pixel sizes as the graphical
+workspace, supply `--zoom` as screen pixels per image pixel. With
+`--brush-size 24 --zoom 2`, a 24-pixel brush at 200% covers 12 image pixels.
+The stroke points still use reference-canvas coordinates.
+
 Use the stable layer ID from `retouch inspect --json` with `retouch edit … layer`
 to change a layer's name, visibility, or opacity.
 

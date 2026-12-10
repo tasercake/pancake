@@ -24,7 +24,7 @@ struct State {
     layer: Option<i32>,
     /// Saved history branch labels.
     versions: std::collections::BTreeMap<String, i32>,
-    /// Brush geometry for the viewer's on-canvas outline.
+    /// Brush settings, with the outline diameter in screen pixels.
     brush: Brush,
     /// Navigation available at the committed revision.
     #[serde(flatten)]
@@ -75,22 +75,26 @@ fn percent(value: u16) -> f32 {
     f32::from(value) / f32::from(u16::MAX) * 100.0
 }
 
-/// Decode the shared viewer callback without mixing native and web event policy.
+/// Decode the shared viewer callback and capture the zoom for a new stroke.
 ///
 /// # Errors
 /// Rejects malformed argument types or invalid coordinates.
 pub fn input(args: &[Value]) -> UiResult<Input> {
-    let [action, content, a, b, c] = args else {
+    let [action, content, a, b, c, scale] = args else {
         return Err("Invalid Retouch input.".into());
     };
     let action = SharedString::try_from(action.clone()).map_err(|_| "Invalid Retouch action.")?;
     let content = SharedString::try_from(content.clone()).map_err(|_| "Invalid Retouch value.")?;
     let number =
         |value: &Value| f32::try_from(value.clone()).map_err(|_| "Invalid Retouch coordinate.");
+    let zoom = matches!(action.as_str(), "down" | "coordinate-stroke")
+        .then(|| number(scale))
+        .transpose()?;
     Ok(Input {
         action: action.as_str().into(),
         numbers: [number(a)?, number(b)?, number(c)?],
         text: content.as_str().into(),
+        zoom,
     })
 }
 

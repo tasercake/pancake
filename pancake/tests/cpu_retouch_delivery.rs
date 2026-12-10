@@ -98,6 +98,7 @@ fn encodes_the_retouched_revision_and_current_mask() -> TestResult {
         action: "layer".into(),
         numbers: [0.0; 3],
         text: "select".into(),
+        zoom: None,
     })?;
     let crop = editor.document().crop();
     let mask = encode(&editor, Artifact::SelectionMask, |_, _| true)?;

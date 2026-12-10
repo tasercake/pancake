@@ -765,6 +765,7 @@ impl Jobs {
                     action: "cancel".into(),
                     text: String::new(),
                     numbers: [0.0; 3],
+                    zoom: None,
                 }),
             )?;
         }

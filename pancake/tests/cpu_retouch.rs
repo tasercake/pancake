@@ -102,6 +102,7 @@ fn pinned_donor_supplies_the_stroke() -> Result<(), String> {
             action: action.into(),
             text: String::new(),
             numbers: [x, y, value],
+            zoom: None,
         })
     };
     let _update = send(&mut editor, "pin-donor", 1.0, 0.0, 0.0)?;
@@ -115,6 +116,55 @@ fn pinned_donor_supplies_the_stroke() -> Result<(), String> {
     let _update = send(&mut editor, "up", 2.0, 2.0, 1.0)?;
     if editor.document().layers().first().map(|layer| layer.donor) != Some(1) {
         return Err("The explicit donor was replaced by automatic selection.".into());
+    }
+    Ok(())
+}
+
+/// Pointer and typed strokes use the footprint and detail radius for their starting zoom.
+/// # Errors
+/// Returns an invalid command or a mismatched repair mask or radius.
+#[test]
+fn retouch_strokes_use_screen_sizes_at_the_starting_zoom() -> Result<(), String> {
+    use pancake::retouch::{Editor, Input};
+    use serde_json::json;
+
+    let bounds = Bounds::new(0, 0, 64, 64)?;
+    let base = Arc::new(RgbImage::new(64, 64, vec![0.0; 12_288])?);
+    let mut editor = Editor::new(Document::new(base, bounds)?);
+    let send =
+        |editor: &mut Editor, action: &str, text: &str, numbers: [f32; 3], zoom: Option<f32>| {
+            let input: Input = serde_json::from_value(json!({
+                "action": action, "text": text, "numbers": numbers, "zoom": zoom,
+            }))
+            .map_err(|error| error.to_string())?;
+            editor.input(&input)
+        };
+    let _mode = send(&mut editor, "mode", "detail", [0.0; 3], None)?;
+    let _size = send(&mut editor, "brush", "size", [12.0, 0.0, 0.0], None)?;
+    let _radius = send(&mut editor, "brush", "radius", [6.0, 0.0, 0.0], None)?;
+    let _hardness = send(&mut editor, "brush", "hardness", [100.0, 0.0, 0.0], None)?;
+    let _start = send(&mut editor, "down", "", [32.0, 32.0, 1.0], Some(0.5))?;
+    let _finish = send(&mut editor, "up", "", [32.0, 32.0, 1.0], Some(2.0))?;
+    let _typed = send(
+        &mut editor,
+        "coordinate-stroke",
+        "32 32",
+        [0.0; 3],
+        Some(2.0),
+    )?;
+
+    let project = Document::open(&editor.document().save()?)?;
+    let [wide, narrow] = project.layers() else {
+        return Err("Both strokes must be stored in the project.".into());
+    };
+    if wide.settings.radius != 12
+        || narrow.settings.radius != 3
+        || wide.mask.at(43, 32) != u16::MAX
+        || wide.mask.at(45, 32) != 0
+        || narrow.mask.at(35, 32) != u16::MAX
+        || narrow.mask.at(36, 32) != 0
+    {
+        return Err("The saved masks and detail radii must use the zoom at stroke start.".into());
     }
     Ok(())
 }
@@ -299,6 +349,7 @@ fn live_brush_cancel_restores_committed_view() -> Result<(), String> {
         action: action.into(),
         text: text.into(),
         numbers: [4.0, 4.0, 1.0],
+        zoom: None,
     };
     let _view = editor.input(&request("view", "edited"))?;
     let before = editor.preview([8, 8], None)?.1.pixels;
@@ -631,6 +682,7 @@ fn regional_fusion_respects_exclusions_and_cancellation() -> Result<(), String> 
         action: "assist".into(),
         text: "exclude".into(),
         numbers: [0.0; 3],
+        zoom: None,
     })?;
     let selection = Mask::rectangle(crop, Bounds::new(1, 1, 6, 6)?)?;
     png.clear();
@@ -690,6 +742,7 @@ fn workspace_clone_samples_the_visible_edit() -> Result<(), String> {
             action: action.into(),
             text: text.into(),
             numbers,
+            zoom: None,
         })
     };
     let _update = command("workspace-tool", "clone", [0.0; 3])?;
@@ -739,6 +792,7 @@ fn background_preview_requires_confirmation() -> Result<(), String> {
         action: "background".into(),
         text: text.into(),
         numbers: [0.0; 3],
+        zoom: None,
     };
 
     editor.preview_background(source)?;

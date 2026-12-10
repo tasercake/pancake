@@ -206,9 +206,15 @@ struct Stroke {
     /// Donor index from retouch inspect.
     #[arg(long)]
     donor: Option<u16>,
-    /// Brush diameter in pixels.
+    /// Brush diameter in image pixels, or in screen pixels with --zoom.
     #[arg(long)]
     brush_size: Option<u16>,
+    /// Texture radius in image pixels, or in screen pixels with --zoom.
+    #[arg(long)]
+    detail_scale: Option<u16>,
+    /// Screen pixels per image pixel. For example, use 2 for 200% zoom.
+    #[arg(long)]
+    zoom: Option<f32>,
     /// Stable layer ID to erase from.
     #[arg(long)]
     layer: Option<u32>,
@@ -251,6 +257,7 @@ impl Stroke {
                 action: action.into(),
                 text: value,
                 numbers: [number, 0.0, 0.0],
+                zoom: self.zoom,
             })
         };
         let requires_sample = matches!(self.tool.as_str(), "clone" | "heal");
@@ -263,6 +270,9 @@ impl Stroke {
         }
         if let Some(diameter) = self.brush_size {
             let _size = input("brush", "size".into(), f32::from(diameter))?;
+        }
+        if let Some(radius) = self.detail_scale {
+            let _radius = input("brush", "radius".into(), f32::from(radius))?;
         }
         if let Some(layer) = chosen {
             let _selected = input("layer", "select".into(), f32::from(layer))?;

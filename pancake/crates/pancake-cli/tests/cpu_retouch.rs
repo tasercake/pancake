@@ -134,6 +134,55 @@ fn edit_coordinate_stroke_and_layer_by_identity() -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+/// Resolve screen sizes using the same zoom conversion as the graphical workspace.
+/// # Errors
+/// Returns a subprocess, workfile, or stroke geometry error.
+#[test]
+fn edit_stroke_with_screen_sizes_and_zoom() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("retouch.pancake");
+    let paint = root.path().join("painted.pancake");
+    write_project(&project)?;
+    let stroke = |zoom: &str| {
+        Command::new(env!("CARGO_BIN_EXE_pancake-cli"))
+            .args(["retouch", "edit"])
+            .arg(&project)
+            .arg("--output")
+            .arg(&paint)
+            .args([
+                "stroke",
+                "1 1",
+                "--tool",
+                "heal",
+                "--sample",
+                "0 0",
+                "--brush-size",
+                "4",
+                "--detail-scale",
+                "6",
+                "--zoom",
+                zoom,
+            ])
+            .output()
+    };
+    let rejected = stroke("0")?;
+    if rejected.status.success() || paint.exists() {
+        return Err("An invalid zoom must not publish an edit.".into());
+    }
+    let painted = stroke("2")?;
+    if !painted.status.success() {
+        return Err(String::from_utf8(painted.stderr)?.into());
+    }
+    let document = Document::read_project(std::fs::File::open(paint)?)?;
+    let [layer] = document.layers() else {
+        return Err("Expected one repair from the zoomed stroke.".into());
+    };
+    if layer.settings.radius != 3 || layer.mask.at(1, 1) != u16::MAX || layer.mask.at(0, 1) != 0 {
+        return Err("The saved footprint and detail radius must use the supplied zoom.".into());
+    }
+    Ok(())
+}
+
 /// Export layered delivery files and a copy of the named editable revision together.
 /// # Errors
 /// Returns a fixture, codec, or preserved history error.

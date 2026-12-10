@@ -2003,6 +2003,7 @@ component ViewCanvas inherits Rectangle {
     in property <bool> touch-pan;
     in property <float> pressure: 1;
     in property <float> brush-size;
+    out property <length> brush-outline: max(3phx, root.brush-size * 1px);
     in property <image> detail-picture;
     in property <RepairRegion> detail-placement;
     callback repair(string, string, float, float, float);
@@ -2249,7 +2250,7 @@ component ViewCanvas inherits Rectangle {
     if root.link-cursor: Rectangle {
         x: gestures.mouse-x - self.width / 2;
         y: gestures.mouse-y - self.height / 2;
-        width: max(3phx, root.brush-size * root.zoom * 1px);
+        width: root.brush-outline;
         height: self.width;
         border-radius: self.width / 2;
         border-width: 1phx;
@@ -2347,6 +2348,7 @@ struct RepairSettings {
 
 component RetouchKnob inherits VerticalLayout {
     in property <string> label;
+    in property <string> description;
     in property <string> identifier;
     in property <string> display;
     in property <float> minimum;
@@ -2363,6 +2365,8 @@ component RetouchKnob inherits VerticalLayout {
     Slider {
         accessible-id: root.identifier;
         accessible-label: root.label;
+        accessible-description: root.description;
+        accessible-value-step: self.step;
         minimum: root.minimum;
         maximum: root.maximum;
         step: 1;
@@ -2465,6 +2469,7 @@ component RetouchToolbar inherits Rectangle {
                 enabled: root.enabled;
                 accessible-id: "retouch.size";
                 accessible-label: "Brush size";
+                accessible-description: "Diameter on screen in pixels.";
                 changed(value) => { root.adjust("brush", "size", value); }
             }
             if !root.sampling: DeskText {
@@ -2524,6 +2529,7 @@ component RetouchToolbar inherits Rectangle {
             if root.detail-scale: RetouchKnob {
                 width: 160px;
                 label: "Detail scale"; identifier: "retouch.radius"; minimum: 1; maximum: 64; value: root.settings.radius;
+                description: "Texture radius on screen in pixels.";
                 enabled: root.enabled;
                 display: "\{round(self.value)} px";
                 edit(v) => { root.adjust("brush", "radius", v); }
@@ -3375,7 +3381,7 @@ export component Workspace inherits Window {
     in property <bool> retouch-redo;
     in property <string> retouch-status: "Finish a stack or open a project.";
     callback retouch-toggle();
-    callback retouch-input(string, string, float, float, float);
+    callback retouch-input(string, string, float, float, float, float);
     callback refresh-viewer-pointer(float, float);
     callback retouch-file(string);
     callback retouch-updated();
@@ -4043,11 +4049,11 @@ export component Workspace inherits Window {
                 pressure-input: root.browser-host;
                 enabled: root.retouch-ready && !root.retouch-busy && root.workspace-shortcuts-active;
                 select(tool) => {
-                    root.retouch-input("workspace-tool", tool, 0, 0, 0);
+                    root.retouch-input("workspace-tool", tool, 0, 0, 0, canvas.zoom);
                     canvas.focus-viewer();
                 }
                 adjust(action, name, value) => {
-                    root.retouch-input(action, name, value, 0, 0);
+                    root.retouch-input(action, name, value, 0, 0, canvas.zoom);
                     if action == "tool" || action == "mode" { canvas.focus-viewer(); }
                 }
             }
@@ -4252,7 +4258,7 @@ export component Workspace inherits Window {
                                         (comparison-gestures.absolute-position.y + comparison-gestures.mouse-y) / 1px);
                                 }
                             }
-                            repair(action, data, a, b, c) => { root.retouch-input(action, data, a, b, c); }
+                            repair(action, data, a, b, c) => { root.retouch-input(action, data, a, b, c, self.zoom); }
                             cropped: root.result-cropped && !root.showing-hover && !root.showing-live;
                             selected-source: root.showing-alignment ? root.review-source-index
                                 : root.showing-source ? root.viewed-source-index : -1;
@@ -4427,7 +4433,7 @@ export component Workspace inherits Window {
                             if canvas.link-cursor: Rectangle {
                                 x: 1px + canvas.cursor-x - self.width / 2;
                                 y: canvas.cursor-y - self.height / 2;
-                                width: max(3phx, root.retouch-brush-size * canvas.zoom * 1px);
+                                width: canvas.brush-outline;
                                 height: self.width;
                                 border-radius: self.width / 2;
                                 border-width: 1phx;
@@ -4558,7 +4564,7 @@ export component Workspace inherits Window {
                             enabled: !root.retouch-busy;
                             clicked => {
                                 root.retouch-input("select-rectangle",
-                                    "\{region-x.text} \{region-y.text} \{region-width.text} \{region-height.text}", 0, 0, 0);
+                                    "\{region-x.text} \{region-y.text} \{region-width.text} \{region-height.text}", 0, 0, 0, canvas.zoom);
                             }
                         }
                     }
@@ -4584,7 +4590,7 @@ export component Workspace inherits Window {
                             text: root.retouch-sampling ? "Set sample" : "Apply points";
                             accessible-id: "retouch.points.apply";
                             enabled: !root.retouch-busy;
-                            clicked => { root.retouch-input("coordinate-stroke", points.text, 0, 0, 0); }
+                            clicked => { root.retouch-input("coordinate-stroke", points.text, 0, 0, 0, canvas.zoom); }
                         }
                     }
                     if !root.retouch-active && (root.frames.length > 0 || root.selected-result >= 0): Rectangle {
@@ -4745,7 +4751,7 @@ export component Workspace inherits Window {
                         redo: root.retouch-redo;
                         status: root.retouch-status;
                         dispatch(action, data, a, b, c) => {
-                            root.retouch-input(action, data, a, b, c);
+                            root.retouch-input(action, data, a, b, c, canvas.zoom);
                             if action == "workspace-tool" || (action == "tool" && data == "anchor") { canvas.focus-viewer(); }
                         }
                         file(operation) => { root.open-retouch-file(operation); }

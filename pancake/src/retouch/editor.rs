@@ -19,6 +19,9 @@ pub struct Input {
     pub numbers: [f32; 3],
     /// Text from a name field or choice row.
     pub text: String,
+    /// Screen pixels per image pixel at stroke start. Omit for image-pixel sizes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<f32>,
 }
 
 /// State changed by one controller command.
@@ -91,13 +94,13 @@ pub struct Editor {
     capture_labels: Vec<String>,
     /// Current layer for mask editing and reordering.
     layer: Option<usize>,
-    /// Current brush and blend.
+    /// Current brush and blend, with diameter in the input's sizing units.
     brush: Brush,
     /// Mode for new repairs.
     mode: Mode,
     /// Current brush, selection or source anchor tool.
     tool: GestureTool,
-    /// Numerical controls and local profile for a new repair.
+    /// Numerical controls and local profile, with radius in the input's sizing units.
     settings: Settings,
     /// Display selected by the photographer.
     pub(super) view: View,
@@ -717,9 +720,10 @@ impl Editor {
     /// Rejects invalid input or an operation without required pixels or selection.
     pub fn input(&mut self, input: &Input) -> Result<Update, String> {
         let [x, y, pressure] = input.numbers;
+        let zoom = input.zoom.unwrap_or(1.0);
         match input.action.as_str() {
             "down" => {
-                self.begin([x, y], pressure)?;
+                self.begin([x, y], pressure, zoom)?;
                 Ok(Update::Image)
             }
             "move" => {
@@ -743,7 +747,7 @@ impl Editor {
             }
             "workspace-tool" => self.select_workspace_tool(&input.text),
             "coordinate-stroke" => {
-                self.coordinate_stroke(&input.text)?;
+                self.coordinate_stroke(&input.text, zoom)?;
                 Ok(Update::Image)
             }
             "select-rectangle" => {
@@ -802,7 +806,7 @@ impl Editor {
     /// Apply a coordinate path through the same gesture used by the pointer.
     /// # Errors
     /// Returns invalid coordinates, an incompatible tool, or an edit error.
-    fn coordinate_stroke(&mut self, path: &str) -> Result<(), String> {
+    fn coordinate_stroke(&mut self, path: &str, zoom: f32) -> Result<(), String> {
         /// Largest set of points admitted to one pointer gesture.
         const LIMIT: usize = 2048;
         if path.len() > 32 * 1024 || self.tool == GestureTool::Pan {
@@ -827,7 +831,7 @@ impl Editor {
         let Some((&first, rest)) = points.split_first() else {
             return Err("Enter at least one stroke point.".into());
         };
-        self.begin(first, 1.0)?;
+        self.begin(first, 1.0, zoom)?;
         let (end, path) = rest
             .split_last()
             .map_or((first, &[][..]), |(last, path)| (*last, path));
@@ -841,11 +845,14 @@ impl Editor {
         edited
     }
 
-    /// Fix the donor, parameters, and active layer for the entire pointer gesture.
+    /// Snapshot the donor, image-space sizes, and active layer for the gesture.
     ///
     /// # Errors
-    /// Rejects invalid pointer coordinates, pressure, or clone offset.
-    fn begin(&mut self, point: [f32; 2], pressure: f32) -> Result<(), String> {
+    /// Rejects invalid zoom, pointer coordinates, pressure, or clone offset.
+    fn begin(&mut self, point: [f32; 2], pressure: f32, zoom: f32) -> Result<(), String> {
+        if !zoom.is_finite() || zoom <= 0.0 {
+            return Err("Retouch zoom must be a positive finite factor.".into());
+        }
         self.background = None;
         self.position = point;
         if self.tool == GestureTool::Anchor {
@@ -859,7 +866,16 @@ impl Editor {
         if self.tool == GestureTool::Pan {
             return Ok(());
         }
+        let brush = Brush {
+            diameter: number(
+                f32::from(self.brush.diameter) / zoom,
+                1,
+                Brush::MAX_DIAMETER,
+            )?,
+            ..self.brush
+        };
         let mut settings = self.settings;
+        settings.radius = number(f32::from(settings.radius) / zoom, 1, Settings::MAX_RADIUS)?;
         if self.mode != Mode::Tone {
             settings.tone = super::Tone::default();
         }
@@ -877,7 +893,7 @@ impl Editor {
             },
             mode: self.mode,
             tool: self.tool,
-            brush: self.brush,
+            brush,
             layer: self.layer,
             settings,
         });
@@ -1016,18 +1032,18 @@ impl Editor {
     /// Rejects unknown controls or invalid numeric values.
     fn brush_control(&mut self, control: &str, value: f32) -> Result<(), String> {
         match control {
-            "size" => self.brush.diameter = number(value, 1, 2048)?,
+            "size" => self.brush.diameter = number(value, 1, Brush::MAX_DIAMETER)?,
             "size-step" => {
                 let diameter =
                     f32::from(self.brush.diameter) * if value > 0.0 { 1.25 } else { 0.8 };
-                self.brush.diameter = number(diameter, 1, 2048)?;
+                self.brush.diameter = number(diameter, 1, Brush::MAX_DIAMETER)?;
             }
             "hardness" => self.brush.hardness = fraction(value)?,
             "opacity" => self.brush.opacity = fraction(value)?,
             "flow" => self.brush.flow = fraction(value)?,
             "spacing" => self.brush.spacing = fraction(value)?.max(1),
             "pressure" => self.brush.pressure_size = value > 0.0,
-            "radius" => self.settings.radius = number(value, 1, 64)?,
+            "radius" => self.settings.radius = number(value, 1, Settings::MAX_RADIUS)?,
             "tolerance" => self.settings.tolerance = fraction(value)?,
             _ => return Err("Unknown brush parameter.".into()),
         }

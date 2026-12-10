@@ -3182,6 +3182,53 @@ test("Retouch allows space-drag in either pane and shows actions for the chosen 
     assert.deepEqual(failures, []);
 });
 
+test("Retouch keeps screen sizes across zoom and sends the zoom with a stroke", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, failures } = await openFixture(t);
+    const center = await evaluate(`
+        (async () => {
+            await loadFixtureFrames();
+            const id = await stack();
+            await complete(id);
+            await activate("mode.retouch");
+            const fixture = await retouchState(id, 0, [0], false);
+            reply({ ...fixture, state: { ...fixture.state, workspace_tool: "heal" } });
+            await activate("retouch.brush_options");
+            await until(() => control("retouch.radius"));
+            const { x, y, width, height } = control("viewer").getBoundingClientRect();
+            return { x: x + width / 2, y: y + height / 2 };
+        })()
+    `);
+    const strokeZoom = async () => {
+        const before = await evaluate('requests.filter(r => r.input?.action === "down").length');
+        await page("Input.dispatchMouseEvent", { ...center, type: "mousePressed", button: "left", clickCount: 1 });
+        await page("Input.dispatchMouseEvent", { ...center, type: "mouseReleased", button: "left", clickCount: 1 });
+        return evaluate(`until(() => requests.filter(r => r.input?.action === "down").length > ${before})
+            .then(() => requests.findLast(r => r.input?.action === "down").input.zoom ?? null)`);
+    };
+    const fitZoom = await strokeZoom();
+    const before = await evaluate("viewerZoom()");
+    await evaluate('activate("viewer.zoom_in")');
+    await evaluate(`until(() => viewerZoom() > ${before})`);
+    const detailZoom = await strokeZoom();
+    assert.ok(fitZoom > 0 && detailZoom > fitZoom, JSON.stringify({ fitZoom, detailZoom }));
+    assert.equal(Math.round(detailZoom * 100), await evaluate("viewerZoom()"));
+
+    const { nodes } = await page("Accessibility.getFullAXTree");
+    for (const [id, label, size, command] of [
+        ["retouch.size", "Brush size", 30, "size"],
+        ["retouch.radius", "Detail scale", 4, "radius"],
+    ]) {
+        const slider = nodes.find(node => node.role?.value === "slider" && node.name?.value === label);
+        assert.equal(Number(slider?.value?.value), size);
+        assert.match(slider?.description?.value ?? "", /on screen in pixels/);
+        await evaluate(`control("${id}").focus()`);
+        await pressKey(page, "ArrowRight", "ArrowRight", 39);
+        await evaluate(`until(() => last("retouch-input")?.input?.text === "${command}")`);
+        assert.equal(await evaluate('last("retouch-input").input.numbers[0]'), size + 1);
+    }
+    assert.deepEqual(failures, []);
+});
+
 test("Retouch keeps the chosen tool settings in its toolbar on a narrow browser", { timeout: 40_000 }, async (t) => {
     const { evaluate, page, failures } = await openFixture(t);
     await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 780, deviceScaleFactor: 2, mobile: true });

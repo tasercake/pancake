@@ -279,6 +279,12 @@ sample on the edited image and then paint the repair. **Set sample point** lets
 you choose a different spot. Use **Restore original** to paint back part of the
 automatic stack. Completed repairs are separate, undoable layers.
 
+**Size** and **Detail scale** use screen pixels. Zoom in to paint a smaller
+area of the photo with the same brush outline. Use `[` or `]` with the image
+viewer focused to shrink or enlarge the brush. Pancake converts the settings
+to whole image pixels at the start of each stroke, within the supported
+brush and filter ranges.
+
 Draw a rectangle or lasso around a problem area. To smooth a background, select it, click
 **Preview smoother background**, and review the result before applying it.
 

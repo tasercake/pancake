@@ -1046,6 +1046,7 @@ fn exercise_retouch_export_routes(
                 64.0_f32.into(),
                 64.0_f32.into(),
                 1.0_f32.into(),
+                1.0_f32.into(),
             ],
         )?);
     }

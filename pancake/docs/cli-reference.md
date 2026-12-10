@@ -509,7 +509,13 @@ Options:
           Write the result and artifact outcomes as JSON
 
       --brush-size <BRUSH_SIZE>
-          Brush diameter in pixels
+          Brush diameter in image pixels, or in screen pixels with --zoom
+
+      --detail-scale <DETAIL_SCALE>
+          Texture radius in image pixels, or in screen pixels with --zoom
+
+      --zoom <ZOOM>
+          Screen pixels per image pixel. For example, use 2 for 200% zoom
 
       --layer <LAYER>
           Stable layer ID to erase from
