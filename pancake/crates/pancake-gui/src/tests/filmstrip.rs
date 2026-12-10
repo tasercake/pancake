@@ -899,7 +899,7 @@ fn exercise_delivery(
     let profile = tempfile::tempdir()?;
     let workspace = open(adapter, profile.path())?;
     workspace.set_property("device-index", 1_i32.into())?;
-    workspace.set_property("alignment-index", 0_i32.into())?;
+    workspace.set_property("alignment-enabled", false.into())?;
     for _iteration in 0_u8..2_u8 {
         drop(workspace.invoke("stack", &[])?);
         until(receive, || {

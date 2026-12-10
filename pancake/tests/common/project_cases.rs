@@ -43,7 +43,6 @@ fn stack_project_round_trip_keeps_the_full_recipe() -> Result<(), String> {
         alignment: AlignmentMode::Auto,
         alignment_reference: AlignmentReference::Frame(2),
         alignment_region: Some([13, 4, 88, 94]),
-        max_precision: true,
         slab_size: 12,
         slab_overlap: 3,
         auto_crop: true,

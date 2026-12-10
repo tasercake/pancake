@@ -202,8 +202,6 @@ pub(super) struct Alignment {
     fixed: Option<Reference>,
     /// One additional nearby fit available to bridge a failed link.
     nearby: Option<Reference>,
-    /// User preference for denser subpixel scoring.
-    max_precision: bool,
     /// Estimation scale selected manually or derived from image dimensions.
     scale_factor: u32,
     /// Optional region with informative registration detail.
@@ -292,7 +290,6 @@ impl Alignment {
             fixed: trusted.clone(),
             trusted,
             nearby: None,
-            max_precision: settings.max_precision,
             scale_factor,
             region: settings.alignment_region,
             sampling: settings.alignment_resampling,
@@ -870,9 +867,9 @@ impl Alignment {
         model: Model,
     ) -> Result<crate::registration::PairFit, String> {
         if let Some(region) = self.region {
-            fit_region(device, reference, source, model, self.max_precision, region).await
+            fit_region(device, reference, source, model, region).await
         } else {
-            fit_pair(device, reference, source, model, self.max_precision).await
+            fit_pair(device, reference, source, model).await
         }
     }
 
@@ -1267,7 +1264,6 @@ mod tests {
                 same_aspect: true,
             }),
             nearby: None,
-            max_precision: false,
             scale_factor: 6,
             region: None,
             sampling: Resampling::Cubic,

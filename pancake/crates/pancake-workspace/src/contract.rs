@@ -61,9 +61,6 @@ pub struct Contract {
     /// Method choices in inspector order.
     #[serde(skip)]
     pub methods: Vec<Choice>,
-    /// Registration choices in inspector order.
-    #[serde(skip)]
-    pub alignments: Vec<Choice>,
     /// Initial settings and export choices.
     defaults: Defaults,
     /// Export choices in inspector order.
@@ -100,7 +97,6 @@ pub fn load() -> Result<&'static Contract, &'static serde_json::Error> {
 fn load_workspace() -> Result<Contract, serde_json::Error> {
     let mut workspace: Contract = serde_json::from_str(include_str!("../../../workspace.json"))?;
     workspace.methods = choices(&Method::CHOICES);
-    workspace.alignments = choices(&AlignmentMode::CHOICES);
     workspace.formats = ExportFormat::CHOICES
         .iter()
         .map(|choice| Format {
@@ -164,25 +160,21 @@ impl Contract {
         let set = |name: &str, value: Value| view.set_global_property("SharedUi", name, value);
         let defaults = JobSettings::default();
         let default_method = self.method(defaults.method)?;
-        let default_alignment = self
-            .alignments
+        let labels = self
+            .methods
             .iter()
-            .find(|choice| choice.id.parse::<AlignmentMode>() == Ok(defaults.alignment))
-            .ok_or("Missing default alignment.")?;
-        for (name, choices, default) in [
-            ("method", self.methods.as_slice(), default_method),
-            ("alignment", self.alignments.as_slice(), default_alignment),
-        ] {
-            let labels = choices
-                .iter()
-                .map(|choice| SharedString::from(choice.label.as_str()));
-            let selected = choices
-                .iter()
-                .position(|choice| choice.id == default.id)
-                .ok_or("Missing default stack setting.")?;
-            set(&format!("{name}-labels"), model(labels).into())?;
-            set(&format!("default-{name}"), i32::try_from(selected)?.into())?;
-        }
+            .map(|choice| SharedString::from(choice.label.as_str()));
+        let selected = self
+            .methods
+            .iter()
+            .position(|choice| choice.id == default_method.id)
+            .ok_or("Missing default stack method.")?;
+        set("method-labels", model(labels).into())?;
+        set("default-method", i32::try_from(selected)?.into())?;
+        set(
+            "default-alignment-enabled",
+            (defaults.alignment == AlignmentMode::Auto).into(),
+        )?;
         let ids = self
             .methods
             .iter()

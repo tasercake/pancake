@@ -5,9 +5,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use pancake::config::recipe::StackRecipe;
-use pancake::config::{
-    AlignmentMode, AlignmentReference, BitDepth, DevicePreference, JobSettings, Method,
-};
+use pancake::config::{AlignmentMode, BitDepth, JobSettings, Method};
 use pancake::job::{SourcePixel, StackReview};
 use pancake::registration::Transform;
 use pancake_ui::{Accent, LiveMode, follow_start, thumbnail_band};
@@ -44,26 +42,10 @@ pub fn text(window: &ComponentInstance, name: &str, message: &str) -> UiResult {
     Ok(())
 }
 
-/// Capture the same form values from either instance of the workspace.
-/// # Errors
-/// Returns an invalid choice or stack field.
-pub fn settings(window: &ComponentInstance, device: DevicePreference) -> UiResult<JobSettings> {
-    settings_with_base(
-        window,
-        JobSettings {
-            device,
-            ..JobSettings::default()
-        },
-    )
-}
-
 /// Apply the shared controls over the current project's or imported recipe's settings.
 /// # Errors
 /// Returns an invalid choice or stack field.
-pub(super) fn settings_with_base(
-    window: &ComponentInstance,
-    base: JobSettings,
-) -> UiResult<JobSettings> {
+pub fn settings(window: &ComponentInstance, base: JobSettings) -> UiResult<JobSettings> {
     let contract = contract::load()?;
     let method = contract
         .methods
@@ -71,12 +53,11 @@ pub(super) fn settings_with_base(
         .ok_or("Invalid stacking method.")?
         .id
         .parse()?;
-    let alignment = contract
-        .alignments
-        .get(ordinal(Some(&window.get_property("alignment-index")?))?)
-        .ok_or("Invalid alignment mode.")?
-        .id
-        .parse()?;
+    let alignment = if value(window, "alignment-enabled")? {
+        AlignmentMode::Auto
+    } else {
+        AlignmentMode::Off
+    };
     let recipe = value::<SharedString>(window, "stack-recipe")?;
     let defaults = if recipe.is_empty() {
         base
@@ -86,25 +67,12 @@ pub(super) fn settings_with_base(
     let mut settings = JobSettings {
         method,
         alignment,
-        alignment_reference: {
-            let reference: SharedString = value(window, "alignment-reference")?;
-            if reference.trim().is_empty() {
-                AlignmentReference::default()
-            } else {
-                reference.trim().parse()?
-            }
-        },
-        alignment_region: {
-            let input: SharedString = value(window, "alignment-region")?;
-            pancake::config::parse_alignment_region(&input)?
-        },
         alignment_correction: {
             let input: SharedString = value(window, "alignment-correction")?;
             (!input.trim().is_empty())
                 .then(|| input.parse())
                 .transpose()?
         },
-        max_precision: value(window, "alignment-precision")?,
         kernel_size: contract.number(
             "kernel_size",
             &value::<SharedString>(window, "kernel-size")?,
@@ -162,25 +130,12 @@ pub fn apply_stack_recipe(window: &ComponentInstance, recipe: &StackRecipe) -> U
         .iter()
         .position(|choice| choice.id.parse() == Ok(settings.method))
         .ok_or("The recipe's stacking method is unavailable.")?;
-    let alignment = contract
-        .alignments
-        .iter()
-        .position(|choice| choice.id.parse() == Ok(settings.alignment))
-        .ok_or("The recipe's alignment mode is unavailable.")?;
     let encoded = String::from_utf8(recipe.bytes()?)?;
     window.set_property("method-index", i32::try_from(method)?.into())?;
-    window.set_property("alignment-index", i32::try_from(alignment)?.into())?;
-    text(
-        window,
-        "alignment-reference",
-        &settings.alignment_reference.to_string(),
+    window.set_property(
+        "alignment-enabled",
+        (settings.alignment == AlignmentMode::Auto).into(),
     )?;
-    let region = settings
-        .alignment_region
-        .map_or_else(String::new, |[left, top, right, bottom]| {
-            format!("{left},{top},{right},{bottom}")
-        });
-    text(window, "alignment-region", &region)?;
     text(
         window,
         "alignment-correction",
@@ -188,7 +143,6 @@ pub fn apply_stack_recipe(window: &ComponentInstance, recipe: &StackRecipe) -> U
             .alignment_correction
             .map_or_else(String::new, |shift| shift.to_string()),
     )?;
-    window.set_property("alignment-precision", settings.max_precision.into())?;
     window.set_property("crop-enabled", settings.auto_crop.into())?;
     window.set_property(
         "require-delivery-review",
@@ -217,11 +171,11 @@ pub fn apply_stack_recipe(window: &ComponentInstance, recipe: &StackRecipe) -> U
 /// Capture visible stack settings and carry forward delivery choices from a loaded recipe.
 ///
 /// # Errors
-/// Returns invalid controls, paths, or an invalid saved recipe.
+/// Returns invalid settings, paths, or an invalid saved recipe.
 pub fn capture_stack_recipe(
     window: &ComponentInstance,
     paths: Vec<String>,
-    device: DevicePreference,
+    settings: JobSettings,
 ) -> UiResult<StackRecipe> {
     let recipe = value::<SharedString>(window, "stack-recipe")?;
     let (outputs, project) = if recipe.is_empty() {
@@ -230,7 +184,7 @@ pub fn capture_stack_recipe(
         let previous = StackRecipe::read(recipe.as_bytes())?;
         (previous.outputs, previous.project)
     };
-    let mut recipe = StackRecipe::new(paths, settings(window, device)?, outputs)?;
+    let mut recipe = StackRecipe::new(paths, settings, outputs)?;
     recipe.project = project;
     Ok(recipe)
 }

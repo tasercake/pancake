@@ -129,14 +129,13 @@ impl<T> Review<T> {
     ) -> UiResult<Option<Request<'_, T>>> {
         let correction = draft(window)?;
         let index = usize::try_from(correction.frame().saturating_sub(1))?;
-        let displayed =
-            if self.result.is_none() && value::<i32>(window, "alignment-index")? == 0_i32 {
-                self.report
-                    .without_estimated_alignment()?
-                    .with_alignment_correction(correction)?
-            } else {
-                self.report.with_alignment_correction(correction)?
-            };
+        let displayed = if self.result.is_none() && !value::<bool>(window, "alignment-enabled")? {
+            self.report
+                .without_estimated_alignment()?
+                .with_alignment_correction(correction)?
+        } else {
+            self.report.with_alignment_correction(correction)?
+        };
         self.pending.set(Some(correction));
         publish_crop(window, &displayed)?;
         self.request(window, index, &displayed, true)

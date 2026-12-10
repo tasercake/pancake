@@ -181,36 +181,38 @@ def verify_quality(desktop):
 
 
 def select_alignment_off(desktop):
-    """Verify both alignment choices and switch to Off through the keyboard."""
+    """Verify the alignment and crop controls through the keyboard."""
     role = Atspi.Role
-    combo = desktop.entry("alignment", role.COMBO_BOX, "Alignment")
-    if not combo.grab_focus():
-        raise RuntimeError("Alignment must accept accessibility focus")
-    desktop.wait(lambda: desktop.focused("alignment"), "focus on Alignment")
+    state = Atspi.StateType
+    alignment = desktop.entry("alignment", role.CHECK_BOX, "Align images")
+    crop = desktop.entry("autocrop", role.CHECK_BOX, "Crop to alignment margins")
+    if not alignment.get_state_set().contains(state.CHECKED):
+        raise RuntimeError("Align images should be selected by default")
+    if crop.get_state_set().contains(state.CHECKED):
+        raise RuntimeError("Crop to alignment margins should be clear by default")
+    if not alignment.grab_focus():
+        raise RuntimeError("Align images must accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("alignment"), "focus on Align images")
+    desktop.key("Tab")
+    desktop.wait(lambda: desktop.focused("autocrop"), "Tab to Crop to alignment margins")
 
-    def choices():
-        return {node.get_name(): node.get_state_set().contains(Atspi.StateType.CHECKED)
-                for node in descendants(desktop.app()) if node.get_role() == role.RADIO_BUTTON}
-
-    desktop.key("Return")
-    initial = desktop.wait(choices, "the Alignment choices")
-    if initial != {"Off": False, "Auto": True}:
-        raise RuntimeError(f"Alignment must offer Off and select Auto by default: {initial!r}")
-    desktop.key("Up")
-    desktop.wait(lambda: choices() == {"Off": True, "Auto": False}, "keyboard selection of Off")
-    desktop.key("Escape")
-    desktop.wait(lambda: not choices() and desktop.focused("alignment"),
-                 "Escape to close the picker and return focus to Alignment")
+    desktop.key("Shift+Tab", "space")
+    desktop.wait(lambda: not alignment.get_state_set().contains(state.CHECKED)
+                 and not crop.get_state_set().contains(state.SENSITIVE),
+                 "switch alignment off and disable its crop control")
 
 
 def verify_alignment_warning(desktop):
     """Find and act on a real failed registration through the Linux accessibility tree."""
     role = Atspi.Role
-    model = desktop.entry("alignment", role.COMBO_BOX, "Alignment")
-    if not model.grab_focus():
-        raise RuntimeError("Alignment must accept accessibility focus")
-    desktop.wait(lambda: desktop.focused("alignment"), "focus on Alignment")
-    desktop.key("Down")
+    alignment = desktop.entry("alignment", role.CHECK_BOX, "Align images")
+    if not alignment.grab_focus():
+        raise RuntimeError("Align images must accept accessibility focus")
+    desktop.wait(lambda: desktop.focused("alignment"), "focus on Align images")
+    if not alignment.get_state_set().contains(Atspi.StateType.CHECKED):
+        desktop.key("space")
+    desktop.wait(lambda: alignment.get_state_set().contains(Atspi.StateType.CHECKED),
+                 "automatically align the bracket")
     start = desktop.entry("stack.start", role.PUSH_BUTTON, "Start stack")
     if not start.grab_focus():
         raise RuntimeError("Start stack must accept accessibility focus")
@@ -262,16 +264,18 @@ def verify(pid):
     desktop.wait(lambda: not desktop.control("recipe.open") and desktop.focused("file.menu"),
                  "Escape to dismiss File and restore its focus")
     select_alignment_off(desktop)
-    advanced = desktop.entry("advanced", role.CHECK_BOX, "Advanced settings")
-    if any(desktop.control(identity) for identity in ("alignment.open", "alignment.preview", "autocrop")):
-        raise RuntimeError("Alignment details should be hidden while Advanced settings is closed")
-    if not advanced.grab_focus():
-        raise RuntimeError("Advanced settings should accept accessibility focus")
-    desktop.wait(lambda: desktop.focused("advanced"), "focus on Advanced settings")
+    advanced = desktop.entry("advanced", role.PUSH_BUTTON, "Advanced settings")
+    if advanced.get_description() != "Show alignment and stack options." or desktop.control("alignment.preview"):
+        raise RuntimeError("Advanced settings should start collapsed")
+    desktop.key("Tab")
+    desktop.wait(lambda: desktop.focused("advanced"), "Tab past disabled crop to Advanced settings")
     desktop.key("space")
+    desktop.wait(lambda: advanced.get_description() == "Hide alignment and stack options.",
+                 "expand Advanced settings")
     desktop.entry("alignment.settings", role.PANEL, "Alignment details")
     desktop.entry("alignment.preview", role.PUSH_BUTTON, "Preview alignment…")
-    desktop.entry("autocrop", role.CHECK_BOX, "Crop aligned margins")
+    if any(desktop.control(identity) for identity in ("alignment.reference", "alignment.region", "alignment.precision")):
+        raise RuntimeError("Alignment details still exposes removed controls")
     desktop.key("Tab")
     desktop.wait(lambda: desktop.focused("alignment.preview"), "Tab to Preview alignment")
     desktop.key("Return")
