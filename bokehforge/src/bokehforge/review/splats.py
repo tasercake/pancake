@@ -9,7 +9,6 @@ from pathlib import Path
 from secrets import token_hex
 import signal
 import subprocess
-import sys
 from tempfile import TemporaryDirectory
 from threading import RLock, Thread
 
@@ -18,8 +17,7 @@ from filelock import FileLock, Timeout
 from .splat_library import SplatLibrary, file_revision, ply_count, read_object
 from .splat_methods import DEFAULT_METHOD, METHODS, input_path, seed_at, validate_batch
 from .splat_models.runtime import ModelRuntime
-from .splat_cuda import CudaSplats
-from .splat_streams import SplatStreams
+from .splat_render import SplatViews
 
 
 WORKER = Path(__file__).with_name("splat_models") / "worker.py"
@@ -42,8 +40,8 @@ class Splats:
                                     getattr(args, "splat_model_python", None))
         paths = [path.expanduser().resolve() for path in getattr(args, "splat_root", None) or []]
         self.library = SplatLibrary(self.store, paths)
-        self.streams = SplatStreams(self.store, getattr(args, "splat_lod_tool", None))
-        self.cuda = CudaSplats(self.store)
+        self.views = SplatViews(getattr(args, "splat_media_python", None),
+                                getattr(args, "splat_stun_server", None), getattr(args, "splat_turn_server", None))
         self.lock = RLock()
         self.jobs = {}
         self.queue = deque()
@@ -55,14 +53,14 @@ class Splats:
         self.serial = 0
         self.last_asset = None
         self.library.scan()
-        self.streams.prepare(self.library.assets.values())
         self._restore()
         self._publish()
 
     def _restore(self):
         for path in sorted((self.store / "jobs").glob("*.json")):
             job = read_object(path)
-            if not job or job.get("id") != path.stem:
+            method = job.get("method")
+            if job.get("id") != path.stem or not isinstance(method, str) or method not in METHODS:
                 continue
             if job["status"] in ACTIVE:
                 finished = sum(1 for _ in (self.store / "generated" / job["id"]).glob("[0-9]*/source.ply"))
@@ -87,14 +85,12 @@ class Splats:
             iris_missing = self.runtime.missing(key, iris=True) if key in {"triposplat", "idol"} else []
             result[key] = {**method, "missing": missing, "iris_missing": iris_missing}
         inputs = sorted(self.inputs.iterdir()) if self.inputs.is_dir() else []
-        choices = {"observations": [], "image": [], "mesh": [], "trajectory": []}
+        choices = {"image": [], "mesh": [], "trajectory": []}
         kinds = {".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image", ".glb": "mesh", ".json": "trajectory"}
         for path in inputs:
             if not path.resolve().is_relative_to(self.inputs):
                 continue
-            if path.is_dir() and next(path.glob("*/depth.npy"), None) is not None:
-                choices["observations"].append(path.name)
-            elif path.is_file() and path.suffix.lower() in kinds:
+            if path.is_file() and path.suffix.lower() in kinds:
                 choices[kinds[path.suffix.lower()]].append(path.name)
         return {"default": DEFAULT_METHOD, "methods": result, "inputs": str(self.inputs), "choices": choices}
 
@@ -113,22 +109,17 @@ class Splats:
             mesh_version = file_revision(asset.mesh.stat()) if asset.mesh else None
         except FileNotFoundError as exc:
             raise KeyError("Splat asset file unavailable") from exc
-        return {**asset.data, "bytes": state.st_size, "ply_version": file_revision(state), "mesh_version": mesh_version,
-                "stream": self.streams.ready(asset), "cuda": self.cuda.available(asset)}
+        return {**asset.data, "bytes": state.st_size, "ply_version": file_revision(state), "mesh_version": mesh_version}
 
-    def render_cuda(self, handler, asset_id, version):
-        with self.lock:
-            asset = self.library.get(asset_id)
-        if not self.cuda.available(asset) or version != file_revision(asset.path.stat()):
-            raise KeyError("This CUDA splat view is unavailable.")
-        self.cuda.serve(handler, asset)
+    def render(self, handler, asset_id, version, mesh_version):
+        asset = self.detail(asset_id)
+        if version != asset["ply_version"] or mesh_version != asset["mesh_version"]:
+            raise KeyError("The Gaussian asset changed. Refresh the library.")
+        self.views.serve(handler, asset)
 
-    def file(self, asset_id, part, version=None):
+    def file(self, asset_id, part):
         with self.lock:
-            asset = self.library.get(asset_id)
-        if part == "stream":
-            return self.streams.file(asset, version)
-        return asset.file(part)
+            return self.library.get(asset_id).file(part)
 
     def log(self, batch_id):
         with self.lock:
@@ -145,7 +136,6 @@ class Splats:
     def refresh(self):
         with self.lock:
             self.library.scan()
-            self.streams.prepare(self.library.assets.values())
             self.revision = token_hex(8)
             self.serial = 0
             self.last_asset = None
@@ -242,7 +232,6 @@ class Splats:
         seed = seed_at(job, index)
         method = job["method"]
         label = job["label"] if job["count"] == 1 else f"{job['label']} · {index + 1}"
-        python = sys.executable if method in {"rgbd", "rgbd-mesh"} else self.runtime.python
         log.write(f"\nAsset {index + 1} / {job['count']} · {method} · seed {seed}\n")
         with TemporaryDirectory(prefix=".building-", dir=destination) as staging:
             output = Path(staging)
@@ -254,7 +243,7 @@ class Splats:
                 if job["status"] != "running":
                     return
                 process = subprocess.Popen(
-                    [str(python), str(WORKER), str(request)], cwd=output, stdout=subprocess.PIPE,
+                    [str(self.runtime.python), str(WORKER), str(request)], cwd=output, stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                     env=self.runtime.environment(), start_new_session=os.name == "posix",
                 )
@@ -287,7 +276,6 @@ class Splats:
                 finished = destination / f"{index + 1:08d}"
                 output.replace(finished)
                 asset_id = self.library.add_generated(finished / "source.ply")
-                self.streams.prepare([self.library.get(asset_id)])
                 self.serial += 1
                 self.last_asset = asset_id
                 self._state(job, completed=index + 1, last_asset=asset_id, stage="Asset saved")
@@ -339,6 +327,6 @@ class Splats:
                         self._state(job, status="stopping", stage="Stackroom is stopping generation")
                     self._terminate()
             worker = self.worker
-        self.streams.close()
+        self.views.close()
         if worker is not None:
             worker.join()

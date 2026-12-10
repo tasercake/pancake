@@ -4,27 +4,46 @@
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="description" content="Focus stack photographs and fuse exposure brackets on your device.">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob:; connect-src 'self' https://pancake-demos.penukonda.me; object-src 'none'; base-uri 'none'">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' '@STARTUP_SCRIPT_HASH@'; style-src 'self' '@STARTUP_STYLE_HASH@'; img-src 'self' blob: data:; connect-src 'self' https://pancake-demos.penukonda.me; object-src 'none'; base-uri 'none'">
         <meta name="pancake-sample-catalog" content="https://pancake-demos.penukonda.me/pancake/v1/catalog.json">
         <title>Pancake Stacker</title>
-        <link rel="icon" href="./pancake-stacker-icon.png">
-        <link rel="preload" href="./slint-workspace_bg.wasm" as="fetch" crossorigin fetchpriority="high">
-        <link rel="stylesheet" href="./slint.css">
+        <link rel="icon" href="./favicon.png" sizes="48x48" type="image/png">
+        <link rel="preload" href="./slint-workspace_bg.wasm" as="fetch" type="application/wasm" crossorigin fetchpriority="high">
+        <link id="startup-host" rel="modulepreload" href="./slint-host.js">
         <link rel="modulepreload" href="./slint-workspace.js">
         <link rel="modulepreload" href="./workspace.json" as="json">
         <link rel="modulepreload" href="./slint-accessibility.js">
         <link rel="modulepreload" href="./slint-files.js">
         <link rel="modulepreload" href="./local-files.js">
         <link rel="modulepreload" href="./sample-catalog.js">
-        <script type="module" src="./slint-host.js"></script>
+        <link rel="modulepreload" href="./startup-wasm.js">
+        <style>@STARTUP_STYLE@</style>
     </head>
     <body>
+        <section id="startup" aria-label="Pancake Stacker" data-workspace-bytes="@WORKSPACE_BYTES@" data-engine-bytes="@ENGINE_BYTES@">
+            <div class="startup-panel">
+                <img class="startup-wordmark" src="data:image/webp;base64,@STARTUP_WORDMARK@" alt="" width="280" height="280">
+                <div class="startup-meter">
+                    <div class="startup-reading">
+                        <p id="status" role="status">Loading workspace…</p>
+                        <span id="startup-percent" aria-hidden="true">0%</span>
+                    </div>
+                    <progress id="startup-progress" aria-label="Startup progress" value="0" max="100"></progress>
+                </div>
+                <p id="startup-error" role="alert" hidden></p>
+                <div class="startup-actions" hidden>
+                    <button id="startup-continue" type="button" hidden>Open workspace</button>
+                    <button id="startup-reload" type="button">Reload</button>
+                </div>
+                <noscript><p>Enable JavaScript to open Pancake Stacker.</p></noscript>
+            </div>
+        </section>
         <main id="workspace" aria-label="Pancake Stacker" inert>
             <canvas id="canvas" aria-hidden="true"></canvas>
             <div id="accessibility"></div>
         </main>
         <input id="files" type="file" multiple hidden>
         <input id="folder" type="file" webkitdirectory multiple hidden>
-        <p id="status" role="status">Loading Pancake Stacker…</p>
+        <script type="module">@STARTUP_SCRIPT@</script>
     </body>
 </html>

@@ -1,4 +1,5 @@
 import init, { BrowserImage, BrowserRetouch, BrowserStacker, app_version, preview_alignment_file, preview_file, source_order } from "./engine.js";
+import { fetchStartupWasm } from "./startup-wasm.js";
 
 // Leave room for the shared stack working set, preview conversion and exports.
 const maxRetainedBytes = 512 * 1024 * 1024;
@@ -29,7 +30,15 @@ const nearby = new Map();
 const options = new URL(import.meta.url).searchParams;
 const sourceOnly = options.has("sources");
 const start = options.has("defer") ? Promise.withResolvers() : null;
-const wasm = (start ? start.promise.then(() => init()) : init()).then(() => {
+function loadBindings() {
+    if (sourceOnly) return init();
+    return init({
+        module_or_path: fetchStartupWasm(new URL("./engine_bg.wasm", import.meta.url),
+            received => postMessage({ type: "startup-download", received })),
+    });
+}
+const bindings = start ? start.promise.then(loadBindings) : loadBindings();
+const wasm = bindings.then(() => {
     if (!sourceOnly) postMessage({ type: "version", version: app_version() });
 });
 let engine = sourceOnly ? null : openDevice();

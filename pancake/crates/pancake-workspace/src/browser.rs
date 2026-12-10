@@ -99,6 +99,14 @@ impl BrowserView {
             .set_size(LogicalSize::new(width, height));
     }
 
+    /// Request a frame and notify the host once its commands have been submitted.
+    ///
+    /// The browser host calls this once after sizing and restoring the workspace.
+    pub fn notify_first_frame(&self, notify: Function) {
+        self.access.notify_after_frame(notify);
+        self.window.window().request_redraw();
+    }
+
     /// Forward an assistive-technology action to its current Slint item.
     #[must_use]
     pub fn accessibility_action(&self, node: u32, action: &str, value: &str) -> bool {

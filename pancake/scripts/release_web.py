@@ -18,16 +18,16 @@ REF = f"refs/heads/{BRANCH}"
 SUBJECT = "Deploy Pancake v"
 MAX_ASSET_BYTES = 25 * 1024 ** 2
 RUNTIME_ASSETS = (
-    "slint.css", "slint-host.js", "slint-files.js", "slint-accessibility.js",
+    "startup-wasm.js", "slint-host.js", "slint-files.js", "slint-accessibility.js",
     "slint-workspace.js", "slint-workspace_bg.wasm", "local-files.js", "sample-catalog.js", "workspace.json",
     "worker.js", "wiggle-worker.js", "engine.js", "engine_bg.wasm",
 )
 ENTRY_ASSETS = (
-    "slint-host.js", "slint.css", "slint-workspace_bg.wasm", "slint-workspace.js", "workspace.json",
-    "slint-accessibility.js", "slint-files.js", "local-files.js", "sample-catalog.js",
+    "slint-host.js", "slint-workspace_bg.wasm", "slint-workspace.js", "workspace.json",
+    "slint-accessibility.js", "slint-files.js", "local-files.js", "sample-catalog.js", "startup-wasm.js",
 )
 REQUIRED_ASSETS = (
-    "index.html", "404.html", "_headers", "LICENSE.txt", "RAWLER-LICENSE.txt", "OCTICONS-LICENSE.txt",
+    "index.html", "404.html", "_headers", "favicon.png", "LICENSE.txt", "RAWLER-LICENSE.txt", "OCTICONS-LICENSE.txt",
     "source.html", "fonts/IBMPlexMono-OFL.txt", "fonts/SpaceGrotesk-OFL.txt",
 )
 IMMUTABLE = "/runtime/*\n  Cache-Control: public, max-age=31536000, immutable\n"
@@ -53,7 +53,7 @@ def prepare_runtime(site, release=False):
     """Fingerprint the runtime and validate the staged browser distribution."""
     runtime = Path("runtime") / runtime_digest(site)
     index_path = require_asset(site, "index.html")
-    index = index_path.read_text()
+    index = index_path.read_text(encoding="utf-8")
     for name in ENTRY_ASSETS:
         original = f'"./{name}"'
         if original not in index:
@@ -62,7 +62,7 @@ def prepare_runtime(site, release=False):
     (site / runtime).mkdir(parents=True)
     for name in RUNTIME_ASSETS:
         (site / name).replace(site / runtime / name)
-    index_path.write_text(index)
+    index_path.write_text(index, encoding="utf-8")
     # Cloudflare can reuse the Link header as a 103 Early Hint.
     (site / "_headers").write_text(
         f"/\n  Link: </{runtime.as_posix()}/slint-workspace_bg.wasm>; rel=preload; as=fetch; crossorigin=anonymous\n"
@@ -84,7 +84,7 @@ def validate(site, release=True):
     runtime = runtimes[0]
     for name in RUNTIME_ASSETS:
         require_asset(runtime, name)
-    index = (site / "index.html").read_text()
+    index = (site / "index.html").read_text(encoding="utf-8")
     for name in ENTRY_ASSETS:
         if f'"./{runtime.relative_to(site).as_posix()}/{name}"' not in index:
             raise ValueError(f"index.html must reference the fingerprinted {name}")

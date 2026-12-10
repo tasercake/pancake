@@ -60,66 +60,39 @@ scroll to dolly. **Fly** enables free camera motion and roll. The controls
 below the viewer describe the keyboard shortcuts and restore the frame or
 switch to a saved camera.
 
-Stackroom refines each asset to full detail automatically. With a prepared
-stream, a coarse view appears first. You can move the camera as the viewer
-replaces preview Gaussians with their finer children. **Full detail** appears
-when every source Gaussian is available to the renderer at the stream's
-encoded precision, including the source color bands. For an asset without a usable
-stream, Stackroom loads its PLY and uses PlayCanvas GPU sorting when hardware
-WebGPU is available, or Spark over WebGL 2.
-[PlayCanvas Gaussian splat renderers](https://developer.playcanvas.com/user-manual/gaussian-splatting/rendering-architecture/renderers/)
+Stackroom renders the splats and any GLB backing mesh on the server. The
+browser receives WebRTC video while you move the camera. Stackroom targets
+30 fps and adjusts the video bitrate and resolution as bandwidth changes.
+When the view settles, Stackroom sends a full-detail, lossless still sized to
+the viewport in device pixels, up to the server's viewport limits. On a slow
+connection it can display a sharper preview while the lossless image arrives.
+**Show mesh** toggles the backing mesh. **Save PLY** downloads the original.
 
-On a Linux NVIDIA host, install the optional FlashGS renderer for large
-binary PLYs. Build it with the BokehForge Python environment, a compatible
-CUDA toolkit, a C++ compiler, and Git. Pass the same splat store that
-Stackroom opens.
+### Set up the server renderer
 
-```sh
-uv sync --frozen
-bash scripts/install-flashgs.sh /path/to/splat-store
-```
+Install Chrome or Chromium with hardware WebGPU and GStreamer with WebRTC, libnice,
+`rtpgccbwe`, `capssetter`, and the platform's hardware H.264 encoder. On Linux and Windows,
+use an NVIDIA GPU with NVENC and the `nvh264enc` plugin. On Linux, also
+install Xvfb and xauth for Chromium’s private virtual display. On macOS, Chromium
+uses Metal for rendering and GStreamer uses the `vtenc_h264_hw` VideoToolbox
+encoder. The media worker needs a Python interpreter with PyGObject and the
+GStreamer, GstRtp, GstSdp, and GstWebRTC introspection bindings. The viewer
+browser uses its ordinary H.264 video and WebP image support.
 
-Run the same command again after updating Stackroom to install the current
-renderer build.
+Check the plugins on the server with `gst-inspect-1.0 webrtcbin`,
+`gst-inspect-1.0 rtpgccbwe`, and `gst-inspect-1.0 nvh264enc` (or
+`gst-inspect-1.0 vtenc_h264_hw` on macOS). Some distributions package
+`rtpgccbwe` separately in the Rust RTP plugins.
 
-Open Stackroom at `http://127.0.0.1:8765/splats` in Chromium.
-**CUDA** beside the asset means the host is sorting and
-compositing the original Gaussians. Stackroom sends the rendered viewport
-over loopback as lossless RGB video at the viewport's resolution. The
-browser renderers handle remote connections, mesh-backed assets, and
-viewports where the CUDA renderer is unavailable.
-[FlashGS source](https://github.com/InternLandMark/FlashGS)
+Use `--splat-media-python PATH` if the GStreamer bindings are in a different
+Python environment. For example, on Ubuntu with the distribution's PyGObject
+packages, pass `--splat-media-python /usr/bin/python3`. Set `STACKROOM_CHROMIUM`
+if Chrome or Chromium is installed at a custom location. Set
+`STACKROOM_CHROMIUM_FLAGS` to a JSON array of additional launch flags when the
+host needs different GPU configuration. To reach a viewer outside your local
+network, configure `--splat-stun-server` or `--splat-turn-server` when the
+network requires ICE discovery or a relay.
 
-VIST3A exports all four bands of view-dependent color by default. Stackroom
-opens these PLYs directly in PlayCanvas on WebGPU or WebGL 2, which both render
-all four bands. Enable **Export DC color only** for a smaller VIST3A PLY with
-fixed color per Gaussian.
-
-**Save PLY** downloads the source file. For a hybrid
-asset, **Show mesh** toggles its GLB backing.
-
-Stackroom can prepare compact, progressively streamed views for binary PLYs
-with at least 65,536 Gaussians. With the Spark 2.4.0 encoder installed, it
-prepares them in the background at startup, on library refresh, and as new
-assets finish generating. The viewer opens the PLY directly until its cache
-is ready. Stackroom compresses its browser code and serves streamed pages as
-individually cacheable files so revisiting an asset can reuse those pages.
-For example, the 4,055,040-Gaussian FlashWorld beetle streams in about 152 MB
-from a 616 MB source PLY.
-Stream caches are saved in `viewer-cache/` under the splat store.
-[Spark streaming format and encoder](https://sparkjs.dev/docs/lod-getting-started/)
-
-Build the pinned encoder from a Spark checkout and point Stackroom to it.
-Stackroom also discovers it in `tools/spark-2.4.0/bin/` under the splat store.
-
-```sh
-git clone --branch v2.4.0 --depth 1 https://github.com/sparkjsdev/spark.git
-cargo install --locked --no-default-features --path spark/rust/build-lod --root /path/to/splat-store/tools/spark-2.4.0
-```
-
-Use `--splat-lod-tool PATH` when the `build-lod` executable lives elsewhere.
-
-The library lives in `.bokehforge/splats` under the shared data root. Use
 `--splat-store DIRECTORY` for a different volume and `--splat-root PLY_OR_DIRECTORY`
 to include saved files from other locations. Repeat `--splat-root` as needed.
 Use **Refresh** after adding files. The store can also contain a `library.json`
@@ -129,8 +102,7 @@ fields. Place `generation.json`, `trajectory.json`, and optionally `backing.glb`
 beside a PLY to supply its recipe, OpenGL camera-to-world poses, and mesh.
 
 In **Generate splats**, select FlashWorld, TRELLIS-text-xlarge, VIST3A-1.3B,
-TripoSplat, Idol, or calibrated RGB-D reconstruction with optional mesh
-backing. Use an editable research preset or enter your own prompt. For
+TripoSplat, or Idol. Use an editable research preset or enter your own prompt. For
 TripoSplat or Idol, choose an image relative to the input folder or leave the
 image blank to use Iris. **Model settings** exposes the method-specific
 dimensions, samplers, and conditioning controls. You can also attach a
@@ -158,32 +130,13 @@ Cancel a batch to stop it and keep the completed assets. The batch log shows
 setup, inference, and failures. Generated files live under `generated/` in
 the splat store.
 
-### Supply calibrated observations
+### Supply generation inputs
 
-Use `.bokehforge/splats/inputs` in the shared data root or set
-`--splat-inputs DIRECTORY`. For a calibrated project, put each observation
-in its own subdirectory. Use names such as `-16`, `overhead`, and `underside`.
-Both RGB-D methods use every calibrated observation by default. Enter numeric
-observation angles in **Model settings** to use a subset of the numeric
-folders. Include `camera.json`, `depth.npy`, and `color.npy` or `linear.exr`
-in each observation. Depth
-is positive axial camera-space distance in the same units as the pose.
-The registered color array is linear Rec.709 RGB, with the first row at the
-top. A camera record looks like this.
-
-```json
-{
-  "camera_to_world": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
-  "perspective_window": [-0.4, 0.4, -0.3, 0.3]
-}
-```
-
-The perspective window contains left, right, bottom, and top coordinates at
-unit depth in the OpenGL camera convention. Supply an optional `camera.json`
-at the project root to identify the reference pose. For a mesh-backed
-reconstruction, supply a binary glTF mesh in the same world space or set its
-scale, rotation, and translation in **Model settings**. Paths may contain
-`{seed}` to choose different observations, images, or poses for each asset.
+Put conditioning images, FlashWorld camera trajectories, and staging meshes
+under `.bokehforge/splats/inputs` in the shared data root or set
+`--splat-inputs DIRECTORY`. Enter filenames relative to that directory. Use
+`{seed}` in a filename to select a different input for each asset in a batch.
+Set the scale, rotation, and translation of a staging GLB in **Model settings**.
 
 ## Set up the stackers
 
