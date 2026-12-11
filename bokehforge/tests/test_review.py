@@ -373,7 +373,7 @@ def test_stacking_in_an_evaluation_pushes_progress_and_reuses_only_matching_outp
                 assert all(app.scene_details(scene, run)["outputs"][0]["status"] == "ready"
                            for scene in (demo_other, second, third))
 
-                post({**form, "run": run, "options": {"pancake": {"crop": False, "device": "cpu", "method": "parfait"}}})
+                post({**form, "run": run, "options": {"pancake": {"crop": True, "device": "cpu", "method": "parfait"}}})
                 summary = completed(summary["batch_id"])
                 assert (summary["ready"], summary["skipped"]) == (0, 1)
                 assert len(staged) == 12
@@ -1108,6 +1108,21 @@ def test_linux_lists_stackers_and_rejects_invalid_settings(tmp_path, monkeypatch
     alignment = tools["pancake"]["options"]["alignment"]
     assert alignment["default"] == "auto"
     assert alignment["choices"] == {"auto": "Auto", "off": "Off"}
+    crop = tools["pancake"]["options"]["crop"]
+    assert crop["default"] is True
+    assert crop["method_defaults"] == {"exposure_fusion": False}
+    assert tools["openfocus"]["options"]["alignment"]["default"] == "openfocus"
+
+    pancake = app.runs.stackers["pancake"]
+    frames = ["frames/000000.tif", "frames/000001.tif"]
+    assert "--auto-crop" in pancake.command(frames, "pancake.tif")
+    assert "--auto-crop" not in pancake.with_options({"crop": False}).command(frames, "pancake.tif")
+    exposure = pancake.with_options({"method": "exposure_fusion"})
+    assert "--auto-crop" not in exposure.command(frames, "pancake.tif")
+    openfocus = app.runs.stackers["openfocus"]
+    for options, expected in (({}, "openfocus"), ({"alignment": "none"}, "none")):
+        command = openfocus.with_options(options).command(frames, "openfocus.tif")
+        assert command[command.index("--align") + 1] == expected
 
     form = {"scope": "scene", "scene": app.scenes[0]["id"], "stackers": ["lapstack"]}
     for retired in ("focus-stack", "shinestacker"):
