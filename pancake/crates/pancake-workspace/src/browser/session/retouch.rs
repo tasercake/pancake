@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
+use slint::{ModelRc, VecModel};
 use slint_interpreter::{ComponentInstance, Value};
 
 use crate::presentation::{UiResult, ordinal, text, value, viewport};
@@ -30,8 +31,6 @@ pub(super) struct Snapshot {
     pub(super) dimensions: [usize; 2],
     /// The current selection has a mask to export.
     pub(super) has_selection: bool,
-    /// Layer whose mask is available in this revision.
-    pub(super) layer: i32,
 }
 
 /// Workfile copies known to represent the editor's acknowledged save point.
@@ -111,6 +110,40 @@ impl Retouch {
             self.active
         }?;
         self.snapshots.get(&document).cloned()
+    }
+
+    /// Freeze the active edit or the edited result still selected in Stack.
+    pub(super) fn target(&self, selected: Option<u32>) -> Option<Snapshot> {
+        let id = self.active.or(self.standalone).or(selected)?;
+        let snapshot = self.snapshots.get(&id)?;
+        (self.active == Some(id)
+            || self.standalone == Some(id)
+            || snapshot.revision > 0
+            || self.workfiles.contains_key(&id)
+            || self.dirty.contains(&id))
+        .then(|| snapshot.clone())
+    }
+
+    /// Preserve the revision and dirty badge when moving between workspaces.
+    /// # Errors
+    /// Returns an invalid workspace binding.
+    pub(super) fn present_target(
+        &self,
+        window: &ComponentInstance,
+        selected: Option<u32>,
+    ) -> UiResult {
+        let target = self.target(selected);
+        window.set_property("retouch-target", target.is_some().into())?;
+        window.set_property(
+            "retouch-dirty",
+            target
+                .is_some_and(|snapshot| {
+                    self.dirty.contains(&snapshot.document)
+                        || self.unbacked.contains(&snapshot.document)
+                })
+                .into(),
+        )?;
+        Ok(())
     }
 
     /// Acknowledge a published project without declaring newer edits saved.
@@ -289,13 +322,16 @@ enum Reply {
         /// Display resolution, present when actual bytes were sent.
         preview_height: Option<u32>,
     },
-    /// Automatic stack pixels for the comparison pane.
+    /// Pixels for the fixed Before view or the pinned source.
     #[serde(rename = "retouch-comparison", rename_all = "camelCase")]
     Comparison {
         /// Document being compared.
         document: u32,
         /// Source whose pixels are enclosed in this event.
         label: Option<String>,
+        /// The raster belongs to the immutable before view.
+        #[serde(default)]
+        original: bool,
         /// Whether these are exact viewport pixels.
         detailed: bool,
         /// Presented raster width.
@@ -376,11 +412,6 @@ pub(super) fn receive(
                     save_point,
                     dimensions: [width, height],
                     has_selection,
-                    layer: state
-                        .get("layer")
-                        .and_then(Json::as_i64)
-                        .and_then(|index| i32::try_from(index).ok())
-                        .unwrap_or(-1_i32),
                 },
             );
             if dirty {
@@ -392,32 +423,41 @@ pub(super) fn receive(
                 opened_workfile(session, window, document, stack_project.as_deref())?;
             }
             if session.retouch.active == Some(document) {
-                window.set_property(
-                    "retouch-dirty",
-                    (dirty || session.retouch.workfile_replaced(document)).into(),
-                )?;
                 window.set_property("retouch-busy", false.into())?;
                 view::state(window, &state.to_string())?;
                 if let (Some(width), Some(height)) = (preview_width, preview_height) {
                     view::picture(window, rgba(pixels, width, height)?, bounds, detailed)?;
                 }
             }
+            session
+                .retouch
+                .present_target(window, session.jobs.retained_id(window)?)?;
+            if session.retouch.active == Some(document) {
+                capture_rows(session, window, document)?;
+                session.jobs.retouch_thumbnails(window, &session.host)?;
+            }
             session.retouch.notify_unsaved(&session.host)?;
         }
         Reply::Comparison {
             document,
             label,
+            original,
             detailed,
             preview_width,
             preview_height,
         } => {
             if session.retouch.active == Some(document) {
-                view::comparison(
-                    window,
-                    rgba(pixels, preview_width, preview_height)?,
-                    detailed,
-                    label.as_deref().unwrap_or("Original stack"),
-                )?;
+                let raster = rgba(pixels, preview_width, preview_height)?;
+                if original {
+                    view::original(window, raster, detailed)?;
+                } else {
+                    view::comparison(
+                        window,
+                        raster,
+                        detailed,
+                        label.as_deref().unwrap_or("Original stack"),
+                    )?;
+                }
             }
         }
         Reply::NeedsOriginals { document, message } => {
@@ -486,6 +526,31 @@ fn opened_workfile(
     Ok(())
 }
 
+/// Match a partial stack's capture order to the browser's full source catalog.
+/// # Errors
+/// Returns an invalid thumbnail row model.
+fn capture_rows(session: &Session, window: &ComponentInstance, document: u32) -> UiResult {
+    let rows = session
+        .jobs
+        .originals_of(document)
+        .into_iter()
+        .flatten()
+        .map(|id| {
+            session
+                .sources
+                .iter()
+                .position(|source| source.id == id)
+                .and_then(|index| i32::try_from(index).ok())
+                .unwrap_or(-1_i32)
+        })
+        .collect::<Vec<_>>();
+    window.set_property(
+        "retouch-capture-rows",
+        ModelRc::new(VecModel::from(rows)).into(),
+    )?;
+    Ok(())
+}
+
 /// Toggle without changing the active committed revision.
 ///
 /// # Errors
@@ -505,7 +570,6 @@ pub(super) fn toggle(session: &mut Session, window: &ComponentInstance, _: &[Val
         session.retouch.active = None;
         window.set_property("retouch-active", false.into())?;
         window.set_property("retouch-busy", false.into())?;
-        window.set_property("retouch-dirty", false.into())?;
     } else if let Some(document) = session.retouch.standalone {
         session.retouch.active = Some(document);
         window.set_property("retouch-active", true.into())?;
@@ -516,7 +580,9 @@ pub(super) fn toggle(session: &mut Session, window: &ComponentInstance, _: &[Val
             .retouch
             .start(window, &session.host, result, recipe.as_ref(), None)?;
     }
-    Ok(())
+    session
+        .retouch
+        .present_target(window, session.jobs.retained_id(window)?)
 }
 
 /// Start Retouch with the selected result's quality finding already selected.
@@ -546,38 +612,6 @@ pub(super) fn input(session: &mut Session, window: &ComponentInstance, args: &[V
         return Ok(());
     }
     match input.action.as_str() {
-        "cancel-restack" => {
-            session
-                .retouch
-                .command(window, &session.host, json!({ "type": "retouch-cancel" }))
-        }
-        "preview-background" => {
-            window.set_property("retouch-busy", true.into())?;
-            text(window, "retouch-status", "Preparing background preview…")?;
-            session.retouch.command(
-                window,
-                &session.host,
-                json!({ "type": "retouch-background" }),
-            )
-        }
-        "restack" => {
-            window.set_property("retouch-busy", true.into())?;
-            text(window, "retouch-status", "Rebuilding the selected area…")?;
-            let method = if input.numbers[0] < 0.0 {
-                String::new()
-            } else {
-                let index = ordinal(Some(&Value::from(input.numbers[0])))?;
-                crate::contract::load()?
-                    .methods
-                    .get(index)
-                    .ok_or("Invalid repair method.")?
-                    .id
-                    .clone()
-            };
-            session.retouch.command(window, &session.host, json!({
-                "type": "retouch-restack", "frames": input.text, "method": method, "apply": input.numbers[1] > 0.0
-            }))
-        }
         "alternate" => {
             let index = ordinal(Some(&Value::from(input.numbers[0])))?;
             let alternate = session
@@ -587,10 +621,19 @@ pub(super) fn input(session: &mut Session, window: &ComponentInstance, args: &[V
             session.retouch.command(
                 window,
                 &session.host,
-                json!({
-                    "type": "retouch-alternate", "alternate": alternate
-                }),
-            )
+                json!({ "type": "retouch-alternate", "alternate": alternate }),
+            )?;
+            window.set_property("retouch-active-result", i32::try_from(index)?.into())?;
+            Ok(())
+        }
+        "capture" | "accept-suggestion" => {
+            session.retouch.command(
+                window,
+                &session.host,
+                json!({ "type": "retouch-input", "input": input }),
+            )?;
+            window.set_property("retouch-active-result", (-1_i32).into())?;
+            Ok(())
         }
         _ => session.retouch.command(
             window,
@@ -610,6 +653,18 @@ pub(super) fn file(session: &mut Session, window: &ComponentInstance, args: &[Va
         .and_then(|arg| slint::SharedString::try_from(arg.clone()).ok())
         .ok_or("Invalid file action.")?;
     match operation.as_str() {
+        "save-now" | "download-project" => {
+            let snapshot = session
+                .retouch
+                .target(session.jobs.retained_id(window)?)
+                .ok_or("Wait for the Retouch project to finish loading.")?;
+            session.jobs.save_current_retouch(
+                window,
+                &session.host,
+                snapshot,
+                operation == "download-project",
+            )
+        }
         "linked-originals" => {
             let document = session
                 .retouch

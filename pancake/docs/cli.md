@@ -219,9 +219,7 @@ results when attribution fits the working budget.
 `regions` identifies `weak_focus` and `possible_motion` candidates with a
 column, row, width, and height in the reference canvas. `related_frames` and
 `donor` refer to zero-based original indices. Measurements are advisory and
-remain attached to that exact bracket or result. Use
-`retouch inspect … --region X Y WIDTH HEIGHT` on a saved Retouch workfile,
-or open the area in the graphical
+remain attached to that exact bracket or result. Open the area in the graphical
 [Retouch workspace](desktop.md#review-bracket-and-stack-quality).
 
 ## Proof a region and compare saved renders
@@ -243,50 +241,48 @@ same capture canvas. TIFF and PNG proofs use 16-bit channels and the working
 ICC profile. EXR proofs use floating-point linear RGB. Existing files are
 protected. Each accepted output is reported after it commits.
 
-## Render a retouch project
+## Render a Retouch project
 
-Check a saved workfile and inspect its crop, captures, donors, layers, and revisions.
+Validate a saved workfile or inspect its active revision, repair history,
+captures, and donors.
 
 ```sh
 pancake-cli retouch validate portrait.pancake
 pancake-cli retouch inspect portrait.pancake --json
 ```
 
-Add `--region X Y WIDTH HEIGHT --output region.png` to inspect an exact part
-of the reference canvas. To paint from an original in a linked project, relink
-that capture using its zero-based position in the `captures` list. Inspect the
-new workfile for the donor ID. This example uses capture 0 and donor 1.
+Each edit writes a new workfile. To replay a recorded gesture, put its
+reference-canvas points and tool in a JSON file. Optional settings include
+`donor`, `size` in image pixels, `sample` for Clone or Heal, and `exposure` in
+hundredths of a stop for Tone. Use `retouch edit … select` with a grayscale PNG
+to commit a selection, or `deselect` to clear it.
+
+```json
+{"tool":"brush","donor":1,"size":24,"points":[[120,80],[125,84]]}
+```
 
 ```sh
-pancake-cli retouch edit portrait.pancake --output linked.pancake relink 0 frames/far.tif
-pancake-cli retouch edit linked.pancake --output paint.pancake stroke "120 80, 125 84" --donor 1
+pancake-cli retouch edit portrait.pancake --output paint.pancake stroke stroke.json
 pancake-cli retouch edit paint.pancake --output finished.pancake name Finished
 pancake-cli retouch render finished.pancake --revision Finished --output portrait.tif
 ```
 
-Each edit writes a new workfile. Use `retouch edit --help` to discover actions
-for applying a coverage mask and rebuilding a region. Leave out `--revision`
-to export the project's current edit. TIFF and PNG default to 16-bit channel
-precision for Retouch exports.
+Leave out `--revision` to export the active revision. TIFF and PNG default to
+16-bit integer precision in Retouch. `--selection-mask-output` writes the
+current selection as a 16-bit grayscale PNG with canvas placement.
+`--project-output` saves a copy with editable history and named versions.
+Each output needs a distinct destination. Existing masks and workfile copies
+require `--replace-diagnostics` to replace them. Use
+`retouch --originals FOLDER render …` to locate moved originals.
 
-`retouch edit … stroke` takes `--brush-size` and `--detail-scale` in image
-pixels by default. To use the same screen-pixel sizes as the graphical
-workspace, supply `--zoom` as screen pixels per image pixel. With
-`--brush-size 24 --zoom 2`, a 24-pixel brush at 200% covers 12 image pixels.
-The stroke points still use reference-canvas coordinates.
+## Stack selected originals
 
-Use the stable layer ID from `retouch inspect --json` with `retouch edit … layer`
-to change a layer's name, visibility, or opacity.
-
-To deliver separate editing files from the same revision, choose any of these destinations.
+`project run --selected` renders the chosen originals in their saved bracket
+order. When an existing result covers the selection, the new render uses its
+verified source maps and reference canvas. `--project-output` records the new
+render and keeps the original bracket available.
 
 ```sh
-pancake-cli retouch render finished.pancake --revision Finished --layered-tiff-output portrait-layers.tiff --patch-bundle-output portrait-patches.tar --project-output portrait-copy.pancake
+pancake-cli project run bracket.pancake --output foreground.tif \
+  --selected frames/near.tif frames/middle.tif --project-output bracket-with-foreground.pancake
 ```
-
-- `--layered-tiff-output` writes a 16-bit TIFF with the merged image and layer masks for compatible editors.
-- `--patch-bundle-output` writes a TAR archive with floating-point TIFF repair patches, grayscale PNG masks, and a placement manifest.
-- `--layer-mask-output` writes the 16-bit grayscale mask for the repair named by `--layer-mask-id`. Use the stable ID from `retouch inspect --json` for the same revision. The PNG records its position in the first-frame canvas.
-- `--project-output` writes an editable project copy with the selected revision, history, named versions, authored changes, and original file links. Use `retouch --originals FOLDER render …` to find moved photos when reopening a project.
-
-These options can accompany `--output` or be used on their own. Use distinct destinations. Existing specialist exports and project copies require `--replace-diagnostics` to replace them. Pancake protects the input workfile and its linked originals even with that option.

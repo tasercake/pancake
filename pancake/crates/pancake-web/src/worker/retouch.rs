@@ -150,17 +150,8 @@ enum ExportRequest {
         /// JPEG quality on the percent scale.
         quality: u8,
     },
-    /// TIFF containing the edited layers.
-    LayeredTiff,
-    /// Tar archive containing repaired image areas and masks.
-    PatchBundle,
-    /// Current temporary selection as PNG.
+    /// Current selected area as PNG.
     SelectionMask,
-    /// A repair layer's mask as PNG.
-    LayerMask {
-        /// Ordinal captured when the sheet opened.
-        index: u16,
-    },
     /// Editable workfile with verified image references.
     Project,
 }
@@ -180,10 +171,7 @@ impl ExportRequest {
                 depth: depth.parse::<BitDepth>()?,
                 quality,
             },
-            Self::LayeredTiff => Artifact::LayeredTiff,
-            Self::PatchBundle => Artifact::PatchBundle,
             Self::SelectionMask => Artifact::SelectionMask,
-            Self::LayerMask { index } => Artifact::LayerMask { index },
             Self::Project => Artifact::Project,
         })
     }
@@ -241,23 +229,6 @@ impl BrowserRetouch {
         self.editor.pin_original(donor, index).map_err(js_error)
     }
 
-    /// Whether the photographer chose an explicit source for background repair.
-    #[must_use]
-    #[expect(
-        clippy::missing_const_for_fn,
-        reason = "wasm_bindgen can only export non-const methods"
-    )]
-    pub fn has_pinned_source(&self) -> bool {
-        self.editor.pinned_source().is_some()
-    }
-
-    /// Resolve frame numbers using the shared desktop and browser grammar.
-    /// # Errors
-    /// Returns an out-of-range capture or malformed list.
-    pub fn repair_frames(text: &str, count: usize) -> Result<Vec<usize>, JsValue> {
-        pancake::retouch::repair_frame_range(text, count).map_err(js_error)
-    }
-
     /// Use a second result after the owner verifies the same file identities.
     ///
     /// # Errors
@@ -269,6 +240,15 @@ impl BrowserRetouch {
     ) -> Result<(), JsValue> {
         self.editor
             .pin_alternate(&base.result, &other.result)
+            .map_err(js_error)
+    }
+
+    /// Place a retained stack on a reopened editor's verified capture geometry.
+    /// # Errors
+    /// Returns an incompatible stack or missing original identity.
+    pub fn pin_workfile_alternate(&mut self, other: &BrowserImage) -> Result<(), JsValue> {
+        self.editor
+            .pin_workfile_alternate(&other.result)
             .map_err(js_error)
     }
 
@@ -414,6 +394,23 @@ impl BrowserRetouch {
     #[must_use]
     pub fn checkpoint(&self) -> BrowserCheckpoint {
         BrowserCheckpoint(self.editor.document().clone())
+    }
+
+    /// Open the exact region identified by the stack's quality report.
+    /// # Errors
+    /// Returns invalid geometry or a full selection history.
+    pub fn select_quality_region(&mut self, coordinates: &[u32]) -> Result<(), JsValue> {
+        let [x, y, width, height] = <[u32; 4]>::try_from(coordinates)
+            .map_err(|_| js_error("A quality finding needs four region coordinates."))?;
+        let [x, y, width, height] = [x, y, width, height].map(usize::try_from);
+        let region = pancake::registration::Bounds::new(
+            x.map_err(js_error)?,
+            y.map_err(js_error)?,
+            width.map_err(js_error)?,
+            height.map_err(js_error)?,
+        )
+        .map_err(js_error)?;
+        self.editor.select_rectangle(region).map_err(js_error)
     }
 
     /// State of the controls projected by the shared Slint presenter.
@@ -562,29 +559,6 @@ impl BrowserRetouch {
                 self.settings.method == Method::ExposureFusion,
             )
             .map_err(js_error)
-    }
-
-    /// Preview a background repair from a registered original.
-    ///
-    /// # Errors
-    /// Returns an unavailable original or an unsuitable selection.
-    pub fn preview_background(&mut self, frame: usize) -> Result<(), JsValue> {
-        if let Some(source) = self.editor.pinned_source() {
-            return self.editor.preview_background(source).map_err(js_error);
-        }
-        let source = self
-            .frames
-            .get(&frame)
-            .copied()
-            .or_else(|| {
-                self.editor
-                    .document()
-                    .capture_catalog()
-                    .and_then(|catalog| catalog.originals.get(frame))
-                    .and_then(|capture| capture.embedded)
-            })
-            .ok_or_else(|| js_error("Relink the last original frame to repair the background."))?;
-        self.editor.preview_background(source).map_err(js_error)
     }
 
     /// Record the encoded source fingerprints and exact reference-space transforms.
@@ -783,67 +757,6 @@ impl BrowserRetouch {
         self.editor.import_mask(&bytes).map_err(js_error)
     }
 
-    /// Reuse the browser runtime to fuse selected registered capture IDs.
-    ///
-    /// # Errors
-    /// Returns unavailable sources, invalid settings, or resource errors.
-    #[expect(
-        clippy::future_not_send,
-        reason = "The browser worker owns the variant renderer"
-    )]
-    pub async fn restack(
-        &mut self,
-        runtime: &BrowserStacker,
-        frames: Vec<u32>,
-        method: &str,
-        apply: bool,
-        cancel: Function,
-    ) -> Result<(), JsValue> {
-        let method = if method.is_empty() {
-            self.settings.method
-        } else {
-            method.parse().map_err(js_error)?
-        };
-        let settings = JobSettings {
-            method,
-            ..self.settings
-        };
-        let donors = frames
-            .into_iter()
-            .map(|frame| {
-                let frame = usize::try_from(frame).map_err(js_error)?;
-                self.frames
-                    .get(&frame)
-                    .copied()
-                    .or_else(|| {
-                        self.editor
-                            .document()
-                            .capture_catalog()
-                            .and_then(|catalog| catalog.originals.get(frame))
-                            .and_then(|capture| capture.embedded)
-                    })
-                    .ok_or_else(|| js_error("Relink the selected original before restacking it."))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let _id = self
-            .editor
-            .restack(&runtime.runtime, &settings, &donors, apply, |_, _| {
-                if cancel
-                    .call0(&JsValue::UNDEFINED)
-                    .ok()
-                    .and_then(|value| value.as_bool())
-                    == Some(true)
-                {
-                    Err("Restack cancelled.".into())
-                } else {
-                    Ok(())
-                }
-            })
-            .await
-            .map_err(js_error)?;
-        Ok(())
-    }
-
     /// Produce the viewport-size byte raster consumed by Slint.
     ///
     /// # Errors
@@ -853,17 +766,19 @@ impl BrowserRetouch {
         width: u32,
         height: u32,
         detail: &[usize],
-        original: bool,
+        view: &str,
     ) -> Result<BrowserPreview, JsValue> {
         let bounds = if let [x, y, w, h] = detail {
             Some(pancake::registration::Bounds::new(*x, *y, *w, *h).map_err(js_error)?)
         } else {
             None
         };
-        let (bounds, raster) = if original {
-            self.editor.comparison_preview([width, height], bounds)
-        } else {
-            self.editor.preview([width, height], bounds)
+        let viewport = [width, height];
+        let (bounds, raster) = match view {
+            "before" => self.editor.original_preview(viewport, bounds),
+            "source" => self.editor.comparison_preview(viewport, bounds),
+            "after" => self.editor.preview(viewport, bounds),
+            _ => Err("Unknown retouch preview.".into()),
         }
         .map_err(js_error)?;
         Ok(BrowserPreview {
@@ -872,6 +787,39 @@ impl BrowserRetouch {
             height: bounds.height(),
             sample_size: raster.size,
         })
+    }
+
+    /// Preview the exact committed artifact chosen by the delivery sheet.
+    ///
+    /// # Errors
+    /// Returns a stale edit, unsupported artifact, or failed render.
+    pub fn delivery_preview(
+        &self,
+        recipe: &str,
+        revision: usize,
+    ) -> Result<BrowserPreview, JsValue> {
+        if revision != self.editor.document().revision() {
+            return Err(js_error("The edited revision has changed."));
+        }
+        let artifact = serde_json::from_str::<ExportRequest>(recipe)
+            .map_err(js_error)?
+            .resolve()
+            .map_err(js_error)?;
+        let raster = delivery::preview(&self.editor, artifact, [720, 600]).map_err(js_error)?;
+        let crop = self.editor.document().crop();
+        Ok(BrowserPreview {
+            bytes: raster.pixels.into_flattened(),
+            width: crop.width(),
+            height: crop.height(),
+            sample_size: raster.size,
+        })
+    }
+
+    /// Store a self-contained local copy that can reopen without file grants.
+    /// # Errors
+    /// Returns an oversized or invalid workfile.
+    pub fn local_copy(&self) -> Result<Vec<u8>, JsValue> {
+        self.editor.document().save_local().map_err(js_error)
     }
 
     /// Encode the exact current revision or selection in the chosen format.

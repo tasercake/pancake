@@ -1,7 +1,6 @@
 //! Exact retouch output types, safe destination handling, and delivery codecs.
 
 use std::fs;
-use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -9,9 +8,7 @@ use pancake::config::BitDepth;
 use pancake::image_io::{ExportFormat, RgbImage};
 use pancake::registration::{Affine, Bounds};
 use pancake::retouch::delivery::{Artifact, encode, prepare};
-use pancake::retouch::{
-    CaptureCatalog, Document, Editor, Input, Mask, Mode, OriginalCapture, Settings,
-};
+use pancake::retouch::{CaptureCatalog, Document, Editor, Mask, Mode, OriginalCapture, Settings};
 
 /// Shared assertion result for the on-disk encoders and I/O tests.
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -23,25 +20,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn validates_exact_retouch_file_contract() -> TestResult {
     for (artifact, name, suffixes, mime) in [
         (photo(), "Edited.PNG", &["png"][..], "image/png"),
-        (
-            Artifact::LayeredTiff,
-            "Layers.TIFF",
-            &["tif", "tiff"],
-            "image/tiff",
-        ),
-        (
-            Artifact::PatchBundle,
-            "Patches.TAR",
-            &["tar"],
-            "application/x-tar",
-        ),
         (Artifact::SelectionMask, "Mask.PNG", &["png"], "image/png"),
-        (
-            Artifact::LayerMask { index: 0 },
-            "Layer.PNG",
-            &["png"],
-            "image/png",
-        ),
         (
             Artifact::Project,
             "Revision.PANCAKE",
@@ -84,7 +63,7 @@ fn validates_exact_retouch_file_contract() -> TestResult {
     Ok(())
 }
 
-/// Rendered outputs use the edited pixels and preserve layer, crop, and mask data.
+/// Rendered outputs use the edited pixels and preserve crop placement and selection coverage.
 /// # Errors
 /// Returns invalid output metadata, samples, codec bytes, or an unexpected mask.
 #[test]
@@ -94,22 +73,7 @@ fn encodes_the_retouched_revision_and_current_mask() -> TestResult {
         !editor.has_export_mask() && encode(&editor, Artifact::SelectionMask, |_, _| true).is_err(),
         "A mask must be available before it can be exported.",
     )?;
-    let _selection = editor.input(&Input {
-        action: "layer".into(),
-        numbers: [0.0; 3],
-        text: "select".into(),
-        zoom: None,
-    })?;
     let crop = editor.document().crop();
-    let mask = encode(&editor, Artifact::LayerMask { index: 0 }, |_, _| true)?;
-    require(
-        editor.has_export_mask() && Mask::read_png(&mask, crop)?.at(8, 4) == u16::MAX,
-        "A selected repair supplies its exact editable mask.",
-    )?;
-    require(
-        encode(&editor, Artifact::SelectionMask, |_, _| true).is_err(),
-        "Selection export must never substitute layer coverage.",
-    )?;
     let mut selection = Mask::empty(crop);
     selection.set(9, 4, 10_000)?;
     let mut encoded = Vec::new();
@@ -119,15 +83,8 @@ fn encodes_the_retouched_revision_and_current_mask() -> TestResult {
     let mask = Mask::read_png(&encoded, crop)?;
     require(
         mask.at(8, 4) == 0 && mask.at(9, 4) == 10_000,
-        "Selection export preserves the temporary selection's 16-bit coverage.",
+        "Selection export preserves the current selection's 16-bit coverage.",
     )?;
-    let layer = encode(&editor, Artifact::LayerMask { index: 0 }, |_, _| true)?;
-    let layer = Mask::read_png(&layer, crop)?;
-    require(
-        layer.at(8, 4) == u16::MAX && layer.at(9, 4) == 0,
-        "Layer mask export ignores the current area selection.",
-    )?;
-
     let photo = encode(&editor, photo(), |_, _| true)?;
     let image::DynamicImage::ImageRgb16(photo) = image::load_from_memory(&photo)? else {
         return Err("The edited photo is a 16-bit RGB PNG.".into());
@@ -137,35 +94,10 @@ fn encodes_the_retouched_revision_and_current_mask() -> TestResult {
             && photo.get_pixel_checked(1, 0).map(|p| p.0) == Some([32_768; 3]),
         "The flattened export contains the edited pixel at its crop-relative position.",
     )?;
-    let layered = encode(&editor, Artifact::LayeredTiff, |_, _| true)?;
-    let mut layered = tiff::decoder::Decoder::new(Cursor::new(layered))?;
-    let tag = layered.get_tag_u8_vec(tiff::tags::Tag::Unknown(37724))?;
+    let preview = pancake::retouch::delivery::preview(&editor, Artifact::SelectionMask, [3, 2])?;
     require(
-        tag.starts_with(b"Adobe Photoshop Document Data Block\0"),
-        "Layered TIFF preserves the Photoshop layer data.",
-    )?;
-    let tiff::decoder::DecodingResult::U16(raster) = layered.read_image()? else {
-        return Err("The layered composite must be 16-bit TIFF.".into());
-    };
-    require(
-        raster == photo.into_raw(),
-        "The TIFF composite matches the edited PNG.",
-    )?;
-
-    let bundle = encode(&editor, Artifact::PatchBundle, |_, _| true)?;
-    let mut archive = tar::Archive::new(bundle.as_slice());
-    let paths = archive
-        .entries()?
-        .map(|entry| entry?.path().map(std::borrow::Cow::into_owned))
-        .collect::<Result<Vec<_>, _>>()?;
-    require(
-        paths
-            == [
-                Path::new("0001.tiff"),
-                Path::new("0001.png"),
-                Path::new("manifest.json"),
-            ],
-        "The TAR contains the resolved patch, original mask, and placement manifest.",
+        preview.size == [3, 2] && preview.pixels.get(2) == Some(&[39, 39, 39, 255]),
+        "The export preview corresponds to the same 16-bit selection coverage.",
     )?;
     Ok(())
 }

@@ -15,8 +15,8 @@ use crate::registration::Bounds;
 use crate::result_view::DepthMap;
 
 use super::{
-    AssetRecord, DIGEST_BYTES, Document, LINKED_MAGIC, Manifest, read_array, read_manifest,
-    read_storage, sample_count, string, validate_manifest, write_manifest,
+    AssetRecord, DIGEST_BYTES, Document, LEGACY_LINKED, LINKED_MAGIC, Manifest, read_array,
+    read_manifest, read_storage, sample_count, string, validate_manifest, write_manifest,
 };
 use crate::retouch::storage::{RasterData, store};
 
@@ -129,8 +129,15 @@ impl Document {
         let used: BTreeSet<_> = manifest
             .history
             .iter()
-            .flat_map(|revision| &revision.layers)
-            .map(|layer| layer.donor)
+            .filter_map(|revision| revision.operation.as_ref())
+            .flat_map(super::OperationRecord::repairs)
+            .map(|repair| repair.donor)
+            .chain(manifest.history.iter().filter_map(|revision| {
+                match revision.operation.as_ref()? {
+                    super::OperationRecord::Alignment { donor, .. } => Some(*donor),
+                    _ => None,
+                }
+            }))
             .chain(links.keys().copied())
             .chain([0])
             .collect();
@@ -140,14 +147,22 @@ impl Document {
             .enumerate()
             .map(|(new, old)| (old, new))
             .collect();
-        for layer in manifest
+        for repair in manifest
             .history
             .iter_mut()
-            .flat_map(|revision| &mut revision.layers)
+            .filter_map(|revision| revision.operation.as_mut())
+            .flat_map(super::OperationRecord::repairs_mut)
         {
-            layer.donor = *remap
-                .get(&layer.donor)
+            repair.donor = *remap
+                .get(&repair.donor)
                 .ok_or("Invalid edit asset reference.")?;
+        }
+        for revision in &mut manifest.history {
+            if let Some(super::OperationRecord::Alignment { donor, .. }) = &mut revision.operation {
+                *donor = *remap
+                    .get(donor)
+                    .ok_or("Invalid aligned source reference.")?;
+            }
         }
         if let Some(catalog) = &mut manifest.captures {
             for capture in &mut Arc::make_mut(catalog).originals {
@@ -258,7 +273,9 @@ impl LinkedProject {
     /// Whether the header introduces referenced original files.
     #[must_use]
     pub fn header_is_linked(header: &[u8]) -> bool {
-        header.get(..LINKED_MAGIC.len()) == Some(LINKED_MAGIC.as_slice())
+        [LINKED_MAGIC, LEGACY_LINKED]
+            .iter()
+            .any(|magic| header.starts_with(magic))
     }
 
     /// Read a local cache hint from the manifest without decoding the editable payload.

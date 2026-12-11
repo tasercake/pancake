@@ -79,22 +79,7 @@ enum Operation {
         action: ResultEdit,
     },
     /// Re-run a saved bracket or one of its named variants.
-    Run {
-        /// A saved .pancake project with a bracket.
-        project: PathBuf,
-        /// Destination of the full-resolution fused image.
-        #[arg(long)]
-        output: PathBuf,
-        /// Name of a saved result to rebuild.
-        #[arg(long)]
-        variant: Option<String>,
-        /// Use the CPU on this machine.
-        #[arg(long)]
-        cpu: bool,
-        /// Replace an already existing fused image.
-        #[arg(long)]
-        replace_output: bool,
-    },
+    Run(ProjectRender),
     /// Add, inspect, or process a queue across separate invocations.
     Queue {
         /// File that stores durable queue status.
@@ -104,6 +89,31 @@ enum Operation {
         #[command(subcommand)]
         action: QueueCommand,
     },
+}
+
+/// A single rendered image and an optional recorded partial stack.
+#[derive(Debug, Args)]
+struct ProjectRender {
+    /// A saved .pancake project with a bracket.
+    project: PathBuf,
+    /// Destination of the full-resolution fused image.
+    #[arg(long)]
+    output: PathBuf,
+    /// Name of a saved result to rebuild.
+    #[arg(long)]
+    variant: Option<String>,
+    /// Stack these originals from the project in its capture order.
+    #[arg(long, num_args = 2.., value_name = "FRAME", conflicts_with = "variant")]
+    selected: Vec<PathBuf>,
+    /// Save the result and its verified geometry in a new project.
+    #[arg(long, requires = "selected")]
+    project_output: Option<PathBuf>,
+    /// Use the CPU on this machine.
+    #[arg(long)]
+    cpu: bool,
+    /// Replace an already existing fused image.
+    #[arg(long)]
+    replace_output: bool,
 }
 
 /// Edits to a completed stack in an editable project.
@@ -247,51 +257,92 @@ impl Operation {
                 }
                 write_document(&output, &project.encode()?, false)
             }
-            Self::Run {
-                project,
-                output,
-                variant,
-                cpu,
-                replace_output,
-            } => {
-                let project = read_resolved(&project)?;
-                let variant = variant
-                    .as_deref()
-                    .map(|name| project.named_variant(name).map(|(_, variant)| variant))
-                    .transpose()?;
-                let recipe = variant.map_or(&project.recipe, |variant| &variant.recipe);
-                let replace = super::delivery::fused_destination(
-                    &output,
-                    &recipe
-                        .included_paths()
-                        .map(Path::to_path_buf)
-                        .collect::<Vec<_>>(),
-                    replace_output,
-                )?;
-                let result = render(recipe, variant, cpu)?;
-                print_warnings(diagnostics, result.warnings())?;
-                let format = pancake::image_io::ExportFormat::from_path(&output)?;
-                let settings = result.settings();
-                let artifact = pancake::result_export::Artifact::Image {
-                    format,
-                    depth: if format.has_integer_precision() {
-                        settings.bit_depth
-                    } else {
-                        pancake::config::BitDepth::Eight
-                    },
-                    quality: settings.quality,
-                };
-                let encoded =
-                    pancake::result_export::prepare(&result, artifact, &output, |_, _| true)?;
-                if replace {
-                    encoded.publish()?;
-                } else {
-                    let _file = encoded.publish_no_replace()?;
-                }
-                line(out, output.to_string_lossy().as_bytes())
-            }
+            Self::Run(request) => request.run(out, diagnostics),
             Self::Queue { file, action } => action.execute(&file, out, diagnostics),
         }
+    }
+}
+
+impl ProjectRender {
+    /// Render the requested bracket, subset, or saved variant.
+    /// # Errors
+    /// Returns invalid placement, an unsafe destination, or a rendering error.
+    fn run(self, out: &mut impl Write, diagnostics: &mut impl Write) -> Result<(), String> {
+        let Self {
+            project,
+            output,
+            variant,
+            selected,
+            project_output,
+            cpu,
+            replace_output,
+        } = self;
+        let mut project = read_resolved(&project)?;
+        let variant = variant
+            .as_deref()
+            .map(|name| project.named_variant(name).map(|(_, variant)| variant))
+            .transpose()?;
+        let (recipe, replay) = if selected.is_empty() {
+            (
+                variant.map_or_else(|| project.recipe.clone(), |variant| variant.recipe.clone()),
+                None,
+            )
+        } else {
+            let directory = std::env::current_dir().map_err(message)?;
+            let chosen = selected
+                .iter()
+                .map(|path| {
+                    if path.is_absolute() {
+                        path.clone()
+                    } else {
+                        directory.join(path)
+                    }
+                })
+                .collect::<Vec<_>>();
+            project.selected_stack(&chosen)?
+        };
+        if project_output
+            .as_ref()
+            .is_some_and(|destination| destination == &output || destination.exists())
+        {
+            return Err("Choose an unused path for the new project.".into());
+        }
+        let replace = super::delivery::fused_destination(
+            &output,
+            &recipe
+                .included_paths()
+                .map(Path::to_path_buf)
+                .collect::<Vec<_>>(),
+            replace_output,
+        )?;
+        let result = render(&recipe, variant, replay, cpu)?;
+        print_warnings(diagnostics, result.warnings())?;
+        let format = pancake::image_io::ExportFormat::from_path(&output)?;
+        let settings = result.settings();
+        let artifact = pancake::result_export::Artifact::Image {
+            format,
+            depth: if format.has_integer_precision() {
+                settings.bit_depth
+            } else {
+                pancake::config::BitDepth::Eight
+            },
+            quality: settings.quality,
+        };
+        let encoded = pancake::result_export::prepare(&result, artifact, &output, |_, _| true)?;
+        if replace {
+            encoded.publish()?;
+        } else {
+            let _file = encoded.publish_no_replace()?;
+        }
+        if let Some(destination) = project_output {
+            project.add_variant(
+                project.next_render_name(),
+                recipe,
+                Some(pancake::project::Geometry::from_stack(&result)),
+            )?;
+            write_document(&destination, &project.encode()?, false)?;
+        }
+        line(out, output.to_string_lossy().as_bytes())
     }
 }
 
@@ -490,7 +541,7 @@ fn prepare_job(
     let first = sources
         .first()
         .ok_or("The job has no included originals.")?;
-    let result = render(&job.recipe, None, cpu)?;
+    let result = render(&job.recipe, None, None, cpu)?;
     let project = batch.project_mut(job.project)?;
     let name = project.next_render_name();
     let output = directory.join(format!("{}.tif", batch_render_stem(first, &name, job.id)));
@@ -541,7 +592,12 @@ fn print_warnings(diagnostics: &mut impl Write, warnings: &[String]) -> Result<(
 /// Render an immutable source order without publishing a final file.
 /// # Errors
 /// Returns an invalid recipe, original, geometry, or compute failure.
-fn render(recipe: &Recipe, variant: Option<&Variant>, cpu: bool) -> Result<StackResult, String> {
+fn render(
+    recipe: &Recipe,
+    variant: Option<&Variant>,
+    replay: Option<pancake::project::RenderReplay>,
+    cpu: bool,
+) -> Result<StackResult, String> {
     let mut recipe = recipe.clone();
     if cpu {
         recipe.settings.device = DevicePreference::Cpu;
@@ -550,6 +606,9 @@ fn render(recipe: &Recipe, variant: Option<&Variant>, cpu: bool) -> Result<Stack
     let config = recipe.job(None)?;
     let config = if let Some(variant) = variant {
         config.with_frozen_geometry(variant.frozen_geometry()?)?
+    } else if let Some(replay) = replay {
+        let fingerprints = replay.known_sources().map(<[_]>::to_vec);
+        config.with_applied_registration(replay.review, fingerprints)
     } else {
         config
     };

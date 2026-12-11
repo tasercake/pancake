@@ -12,7 +12,7 @@ use crate::presentation::{UiResult, names, text};
 struct State {
     /// Known descriptions of original captures after a project save or reopen.
     captures: Vec<String>,
-    /// Source shown beside the edit and reused by the brush.
+    /// Source used for subsequent repairs and the Source view.
     #[serde(default)]
     pinned_donor: Option<String>,
     /// Position of a pinned original in capture order.
@@ -21,13 +21,12 @@ struct State {
     /// Available admitted sources, including regional variants.
     #[serde(default)]
     donors: Vec<String>,
-    /// Layer display names and visibility.
-    layers: Vec<Layer>,
-    /// Selected layer ordinal.
-    layer: Option<i32>,
+    /// Source recommended before painting.
+    #[serde(default)]
+    suggested_donor: Option<String>,
     /// Saved history branch labels.
     versions: std::collections::BTreeMap<String, i32>,
-    /// Brush settings, with the outline diameter in screen pixels.
+    /// Brush settings, with the diameter in image pixels.
     brush: Brush,
     /// Navigation available at the committed revision.
     #[serde(flatten)]
@@ -36,24 +35,37 @@ struct State {
     status: String,
     /// Toolbar tool and the selected effect for stack painting.
     workspace_tool: String,
-    /// Which view of the edited image to display.
-    workspace_view: String,
     /// Compositing mode of the brush.
     mode: String,
     /// Brush, tone and texture settings.
     settings: Settings,
     /// Down on the edited pane will choose a sample.
     sampling: bool,
-    /// A region is available to rebuild.
-    selection: bool,
+    /// Geometry and presentation of the current area selection.
+    #[serde(flatten)]
+    area: SelectionView,
     /// Previews awaiting a decision.
     #[serde(flatten)]
     previews: Previews,
     /// Canvas point from which Clone or Heal sampled pixels.
     #[serde(default)]
     sample_point: Option<[f32; 2]>,
-    /// Opacity of the selected layer.
-    layer_opacity: u16,
+}
+
+/// Selection controls and the active source alignment gesture.
+#[derive(Debug, Deserialize)]
+struct SelectionView {
+    /// Source alignment preview is active.
+    #[serde(default)]
+    aligning: bool,
+    /// A region is currently selected.
+    selection: bool,
+    /// Whether the area overlay is enabled.
+    #[serde(default)]
+    selection_overlay: bool,
+    /// Bounds of the active selection in the reference canvas.
+    #[serde(default)]
+    selection_bounds: Option<[i32; 4]>,
 }
 
 /// History controls follow the current project revision.
@@ -63,6 +75,12 @@ struct History {
     undo: bool,
     /// Whether a later revision can be restored.
     redo: bool,
+    /// Description of the operation before the current history head.
+    #[serde(default)]
+    undo_action: Option<String>,
+    /// Description of the next operation available to redo.
+    #[serde(default)]
+    redo_action: Option<String>,
 }
 
 /// Temporary changes rendered before they enter the project history.
@@ -73,18 +91,6 @@ struct Previews {
     /// Pending tone changes ready to apply.
     #[serde(default)]
     tone_preview: bool,
-}
-
-/// Single selectable layer label.
-#[derive(Debug, Deserialize)]
-struct Layer {
-    /// Stable identity from the project history.
-    #[serde(default)]
-    id: Option<u32>,
-    /// User-editable title.
-    name: String,
-    /// Whether the layer is visible.
-    visible: bool,
 }
 
 /// Present a 16-bit mask value as a slider percentage.
@@ -104,7 +110,7 @@ pub fn input(args: &[Value]) -> UiResult<Input> {
     let content = SharedString::try_from(content.clone()).map_err(|_| "Invalid Retouch value.")?;
     let number =
         |value: &Value| f32::try_from(value.clone()).map_err(|_| "Invalid Retouch coordinate.");
-    let zoom = matches!(action.as_str(), "down" | "coordinate-stroke")
+    let zoom = (action.as_str() == "down")
         .then(|| number(scale))
         .transpose()?;
     Ok(Input {
@@ -140,7 +146,21 @@ pub fn state(window: &ComponentInstance, serialized: &str) -> UiResult {
         "retouch-captures",
         state.captures.into_iter().map(SharedString::from).collect(),
     )?;
-    publish_layers(window, &state.layers, state.layer)?;
+    text(
+        window,
+        "retouch-suggested-donor",
+        state.suggested_donor.as_deref().unwrap_or(""),
+    )?;
+    text(
+        window,
+        "retouch-undo-action",
+        state.history.undo_action.as_deref().unwrap_or(""),
+    )?;
+    text(
+        window,
+        "retouch-redo-action",
+        state.history.redo_action.as_deref().unwrap_or(""),
+    )?;
     let (versions, indices): (Vec<SharedString>, Vec<i32>) = state
         .versions
         .into_iter()
@@ -151,21 +171,11 @@ pub fn state(window: &ComponentInstance, serialized: &str) -> UiResult {
         "retouch-version-ids",
         ModelRc::new(VecModel::from(indices)).into(),
     )?;
-    window.set_property("retouch-layer", state.layer.unwrap_or(-1_i32).into())?;
     window.set_property("retouch-undo", state.history.undo.into())?;
     window.set_property("retouch-redo", state.history.redo.into())?;
     window.set_property("retouch-brush-size", f32::from(state.brush.diameter).into())?;
-    window.set_property(
-        "retouch-view-index",
-        match state.workspace_view.as_str() {
-            "changes" => 1_i32,
-            "solo" => 2_i32,
-            "mask" => 3_i32,
-            _ => 0_i32,
-        }
-        .into(),
-    )?;
     window.set_property("retouch-sampling", state.sampling.into())?;
+    window.set_property("retouch-aligning", state.area.aligning.into())?;
     let [x, y] = state.sample_point.unwrap_or_default();
     window.set_property(
         "retouch-sample-point",
@@ -177,7 +187,16 @@ pub fn state(window: &ComponentInstance, serialized: &str) -> UiResult {
         .into(),
     )?;
     window.set_property("retouch-tone-preview", state.previews.tone_preview.into())?;
-    window.set_property("retouch-selection", state.selection.into())?;
+    window.set_property("retouch-selection", state.area.selection.into())?;
+    window.set_property(
+        "retouch-selection-overlay",
+        state.area.selection_overlay.into(),
+    )?;
+    let bounds = ["x", "y", "width", "height"]
+        .into_iter()
+        .zip(state.area.selection_bounds.unwrap_or_default())
+        .map(|(field, value)| (field.into(), Value::from(value)));
+    window.set_property("retouch-selection-region", Struct::from_iter(bounds).into())?;
     window.set_property(
         "retouch-background-preview",
         state.previews.background_preview.into(),
@@ -199,51 +218,9 @@ pub fn state(window: &ComponentInstance, serialized: &str) -> UiResult {
         ("warmth".into(), f32::from(tone.warmth).into()),
         ("tint".into(), f32::from(tone.tint).into()),
         ("saturation".into(), f32::from(tone.saturation).into()),
-        ("layer-opacity".into(), percent(state.layer_opacity).into()),
     ]);
     window.set_property("retouch-settings", settings.into())?;
     text(window, "retouch-status", state.status.as_str())
-}
-
-/// Keep stable layer identities, selection, and visibility paired in the chooser.
-/// # Errors
-/// Returns a missing Slint binding.
-fn publish_layers(window: &ComponentInstance, layers: &[Layer], selected: Option<i32>) -> UiResult {
-    let layer_visible = selected
-        .and_then(|layer| usize::try_from(layer).ok())
-        .and_then(|layer| layers.get(layer))
-        .is_some_and(|layer| layer.visible);
-    names(
-        window,
-        "retouch-layer-identities",
-        layers
-            .iter()
-            .enumerate()
-            .map(|(index, layer)| {
-                layer
-                    .id
-                    .map_or_else(
-                        || format!("retouch.layer.legacy-{index}"),
-                        |id| format!("retouch.layer.{id}"),
-                    )
-                    .into()
-            })
-            .collect(),
-    )?;
-    let labels = layers
-        .iter()
-        .enumerate()
-        .map(|(index, layer)| {
-            if layer.visible {
-                format!("{} · {}", index.saturating_add(1), layer.name).into()
-            } else {
-                format!("{} · {} · hidden", index.saturating_add(1), layer.name).into()
-            }
-        })
-        .collect();
-    names(window, "retouch-layers", labels)?;
-    window.set_property("retouch-layer-visible", layer_visible.into())?;
-    Ok(())
 }
 
 /// Display the revision's pixels at the retained crop's first-frame position.
@@ -302,6 +279,22 @@ pub fn comparison(window: &ComponentInstance, image: Image, detail: bool, label:
     };
     window.set_property(slot, image.into())?;
     text(window, "retouch-comparison-label", label)
+}
+
+/// Transfer the fixed original independently of the selected source.
+///
+/// # Errors
+/// Returns a missing Slint view binding.
+pub fn original(window: &ComponentInstance, image: Image, detail: bool) -> UiResult {
+    window.set_property(
+        if detail {
+            "retouch-before-detail"
+        } else {
+            "retouch-before-picture"
+        },
+        image.into(),
+    )?;
+    Ok(())
 }
 
 /// Visible full-resolution capture area reported directly by the Slint viewer.

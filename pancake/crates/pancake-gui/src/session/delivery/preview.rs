@@ -18,6 +18,35 @@ use slint_interpreter::{ComponentInstance, Value};
 use super::{Queue, Session};
 use crate::preview::effect_image;
 
+/// Thread-safe reply route for an edited revision's export preview.
+pub(in crate::session) struct PreviewRequest {
+    /// Frozen preview serial.
+    serial: i32,
+    /// Window that requested the preview.
+    owner: slint::Weak<ComponentInstance>,
+}
+
+impl std::fmt::Debug for PreviewRequest {
+    /// Describe the request without exposing the window handle.
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        output
+            .debug_struct("PreviewRequest")
+            .field("serial", &self.serial)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PreviewRequest {
+    /// Deliver a completed raster via Slint's event loop.
+    pub(in crate::session) fn publish(self, raster: Result<Raster, String>) {
+        let _posted = self.owner.upgrade_in_event_loop(move |window| {
+            if let Err(error) = present(&window, self.serial, raster) {
+                let _shown = text(&window, "delivery-preview-status", &error.to_string());
+            }
+        });
+    }
+}
+
 /// One immutable artifact and viewport request, independent of active viewer state.
 #[derive(Debug)]
 pub(super) struct Request {
@@ -35,6 +64,24 @@ pub(super) struct Request {
 /// # Errors
 /// Returns a stale export target, unsupported output or disconnected worker.
 pub(super) fn request(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
+    if let Some(draft) = session.delivery.editor
+        && value::<bool>(window, "delivery-visible")?
+        && value::<slint::SharedString>(window, "delivery-scope")? == "retouch"
+    {
+        let artifact = delivery::retouch_preview_artifact(window)?;
+        let serial = value(window, "delivery-preview-serial")?;
+        window.set_property("delivery-preview-image", Image::default().into())?;
+        text(window, "delivery-preview-status", "Preparing preview…")?;
+        return session.retouch.preview(
+            draft.document,
+            draft.revision,
+            artifact,
+            PreviewRequest {
+                serial,
+                owner: window.as_weak(),
+            },
+        );
+    }
     let Some(index) = session.delivery.queue.as_ref().and_then(Queue::current) else {
         return Ok(());
     };

@@ -378,12 +378,14 @@ pub fn pressed(
         Scope::ClosePreferences => preferences_active,
         Scope::Workspace => workspace_active() && !is_editing(),
         Scope::StackHistory => {
-            (retouch() && matches!(window.get_property("retouch-undo"), Ok(Value::Bool(true))))
+            (retouch()
+                && !is_editing()
+                && matches!(window.get_property("retouch-undo"), Ok(Value::Bool(true))))
                 || (workspace_active()
                     && !is_editing()
                     && matches!(window.get_property("can-undo-stack"), Ok(Value::Bool(true))))
         }
-        Scope::Retouch => retouch(),
+        Scope::Retouch => retouch() && !is_editing(),
         Scope::SaveProject | Scope::CloseProject => workspace_active(),
         #[cfg(not(target_family = "wasm"))]
         Scope::CloseWindow => true,

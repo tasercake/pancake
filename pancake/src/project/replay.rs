@@ -86,6 +86,12 @@ impl RenderReplay {
         }
     }
 
+    /// Verified original identities retained when a new result reuses these maps.
+    #[must_use]
+    pub fn known_sources(&self) -> Option<&[[u8; 32]]> {
+        self.known_sources.as_deref()
+    }
+
     /// Admit an original only if its content matches the named render.
     /// # Errors
     /// Returns a changed or missing source identity.

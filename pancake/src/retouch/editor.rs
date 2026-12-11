@@ -6,7 +6,7 @@ use num_traits::ToPrimitive as _;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{Brush, Dab, Document, Donor, Layer, Mask, Mode, Refinement, Settings, View, mask};
+use super::{Brush, Dab, Document, Donor, Mask, Mode, Refinement, Settings, View, mask};
 use crate::preview::Raster;
 use crate::registration::Bounds;
 
@@ -39,8 +39,6 @@ enum GestureTool {
     /// Apply the active repair.
     #[default]
     Paint,
-    /// Subtract coverage from the current layer.
-    Erase,
     /// Fill a clipped selection.
     Rectangle,
     /// Draw a freehand selection.
@@ -64,11 +62,9 @@ struct Gesture {
     tool: GestureTool,
     /// Brush geometry and strength.
     brush: Brush,
-    /// Layer selection at the start of the gesture.
-    layer: Option<usize>,
     /// Area that may receive coverage throughout this gesture.
     selection: Option<Arc<Mask>>,
-    /// Layer parameters at the start of the gesture.
+    /// Sampling parameters at the start of the gesture.
     settings: Settings,
 }
 
@@ -88,18 +84,16 @@ pub struct Editor {
     pub(super) document: Document,
     /// Current brush or selection gesture.
     gesture: Option<Gesture>,
-    /// Current donor for a new layer.
+    /// Source used by diagnostic and assisted commands.
     donor: Donor,
     /// Explicit source for focus repairs and the synchronized comparison pane.
     pinned: Option<Donor>,
     /// Capture ordinal when the pinned source came from the original bracket.
     active_capture: Option<usize>,
-    /// Original picked for the most recent automatic brush stroke.
-    automatic: Option<Donor>,
+    /// Covering source recommended before painting.
+    suggestion: Option<Donor>,
     /// Original capture names from a live bracket before any sources are embedded.
     capture_labels: Vec<String>,
-    /// Current layer for mask editing and reordering.
-    layer: Option<usize>,
     /// Current brush and blend, with diameter in the input's sizing units.
     brush: Brush,
     /// Mode for new repairs.
@@ -114,18 +108,18 @@ pub struct Editor {
     pub(super) view: View,
     /// Temporary view restoration after comparing.
     before_peek: Option<View>,
-    /// Working selection or proposed assisted mask.
-    pub(super) selection: Option<Arc<Mask>>,
     /// Whether the selection is currently displayed as a translucent overlay.
     selection_visible: bool,
+    /// Feathered coverage previewed before a selection change is committed.
+    selection_preview: Option<Mask>,
+    /// Offset before opening the source alignment editor.
+    alignment_original: Option<[i32; 2]>,
+    /// Source offset at the beginning of the active drag.
+    alignment_start: [i32; 2],
     /// Pending background repair awaiting confirmation.
     background: Option<BackgroundPreview>,
     /// Whether the current tone settings are previewed over the target area.
     tone_preview: bool,
-    /// Temporary opacity during a continuous slider gesture.
-    opacity_preview: Option<(usize, u16)>,
-    /// Mask copied from inside the current project.
-    clipboard: Option<Arc<Mask>>,
     /// Last picked position used for diagnosis.
     position: [f32; 2],
     /// Anchor point to use on the next clone or heal stroke.
@@ -140,7 +134,7 @@ pub struct Editor {
     display_exposure: i16,
     /// Status displayed next to the tools.
     pub(super) status: String,
-    /// Layer ordinal to mask from one donor in generated variants.
+    /// Excluded area for a source when generating a variant.
     pub(super) exclusions: std::collections::BTreeMap<Donor, Arc<Mask>>,
 }
 
@@ -150,9 +144,19 @@ impl Editor {
     /// # Errors
     /// Rejects a rectangle that has no intersection with the editable image.
     pub fn select_rectangle(&mut self, rectangle: Bounds) -> Result<(), String> {
-        self.selection = Some(Arc::new(Mask::rectangle(self.document.crop(), rectangle)?));
+        let mask = Mask::rectangle(self.document.crop(), rectangle)?;
+        self.select("Rectangle selection", mask)
+    }
+
+    /// Commit one selected region and enable its visible overlay.
+    ///
+    /// # Errors
+    /// Returns a selection that cannot be recorded.
+    fn select(&mut self, action: &str, mask: Mask) -> Result<(), String> {
+        self.document.set_selection(action, Some(Arc::new(mask)))?;
+        self.selection_preview = None;
         self.selection_visible = true;
-        self.status = "Selected rectangle".into();
+        self.status = action.into();
         Ok(())
     }
 
@@ -173,9 +177,8 @@ impl Editor {
             donor: 0,
             pinned: None,
             active_capture: None,
-            automatic: None,
+            suggestion: None,
             capture_labels: Vec::new(),
-            layer: None,
             brush: Brush {
                 diameter: 36,
                 hardness: 39_321,
@@ -187,12 +190,12 @@ impl Editor {
             settings: Settings::default(),
             view: View::Result,
             before_peek: None,
-            selection: None,
-            selection_visible: false,
+            selection_visible: true,
+            selection_preview: None,
+            alignment_original: None,
+            alignment_start: [0; 2],
             background: None,
             tone_preview: false,
-            opacity_preview: None,
-            clipboard: None,
             position: [
                 real(crop.x().saturating_add(crop.width() / 2)).unwrap_or_default(),
                 real(crop.y().saturating_add(crop.height() / 2)).unwrap_or_default(),
@@ -202,7 +205,7 @@ impl Editor {
             sampled_donor: None,
             clone_source: None,
             display_exposure: 0,
-            status: "Paint to repair from an original, or choose a repair source.".into(),
+            status: "Choose a repair source from the filmstrip.".into(),
             exclusions: std::collections::BTreeMap::new(),
         }
     }
@@ -255,22 +258,11 @@ impl Editor {
     /// # Errors
     /// Returns an invalid starting coordinate.
     pub fn stack_brush_start(&self, input: &Input) -> Result<Option<[f32; 2]>, String> {
-        if !self.uses_stack_brush() {
-            return Ok(None);
+        if input.action == "suggest-source" && self.stack_paint() {
+            let [x, y, _] = input.numbers;
+            return Ok(Some([x, y]));
         }
-        match input.action.as_str() {
-            "down" => {
-                let [x, y, _] = input.numbers;
-                Ok(Some([x, y]))
-            }
-            "coordinate-stroke" => input
-                .text
-                .split(',')
-                .next()
-                .map(|pair| stroke_point(pair, self.document.crop()))
-                .transpose(),
-            _ => Ok(None),
-        }
+        Ok(None)
     }
 
     /// Whether the active brush transfers pixels from an aligned capture.
@@ -300,7 +292,7 @@ impl Editor {
             })
     }
 
-    /// Pick a covering capture for one stroke without changing the comparison.
+    /// Suggest a covering capture without changing the pinned source.
     ///
     /// # Errors
     /// Returns unavailable source pixels or invalid registration data.
@@ -317,6 +309,7 @@ impl Editor {
                 .filter_map(|index| available.get(index).copied())
                 .collect::<Vec<_>>()
         });
+        self.suggestion = None;
         let candidates =
             self.document
                 .rank(point, offline.as_deref().unwrap_or(sources), exposure)?;
@@ -326,8 +319,7 @@ impl Editor {
                 .donor_sample(candidate.donor, point)?
                 .is_some()
             {
-                self.donor = candidate.donor;
-                self.automatic = Some(candidate.donor);
+                self.suggestion = Some(candidate.donor);
                 return Ok(());
             }
         }
@@ -406,9 +398,10 @@ impl Editor {
         self.choose(donor)?;
         self.pinned = Some(donor);
         self.active_capture = None;
-        self.automatic = None;
+        self.suggestion = None;
         self.view = View::Result;
-        self.settings.set_offset([0.0, 0.0])?;
+        self.alignment_original = None;
+        self.settings.offset = self.document.source_alignment(donor);
         Ok(())
     }
 
@@ -421,7 +414,7 @@ impl Editor {
         Ok(())
     }
 
-    /// Admit a second render that uses the same registered capture geometry.
+    /// Admit a render in the same canvas or place it using a verified common original.
     ///
     /// # Errors
     /// Returns incompatible registration or unavailable donor storage.
@@ -430,29 +423,80 @@ impl Editor {
         base: &crate::job::StackResult,
         alternate: &crate::job::StackResult,
     ) -> Result<(), String> {
+        let identities = base.provenance().map(|record| record.sources.as_slice());
+        let compatible = base.canvas() == alternate.canvas()
+            && base.source_count() == alternate.source_count()
+            && (0..base.source_count())
+                .all(|index| base.source_mapping(index) == alternate.source_mapping(index));
         #[cfg(not(target_family = "wasm"))]
-        if base.sources() != alternate.sources() {
-            return Err("Choose a render made from the same captures and order.".into());
-        }
-        if base.canvas() != alternate.canvas()
-            || base.source_count() != alternate.source_count()
-            || (0..base.source_count())
-                .any(|i| base.source_mapping(i) != alternate.source_mapping(i))
-        {
-            return Err("Choose a render made from the same captures and alignment.".into());
-        }
+        let compatible = compatible && base.sources() == alternate.sources();
+        let shared = if compatible && identities.is_none() {
+            crate::registration::Transform::IDENTITY
+        } else {
+            let identities = identities
+                .ok_or("This stack has no verified original in common with the source.")?;
+            let common =
+                identities
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .filter_map(|(index, fingerprint)| {
+                        Some((fingerprint, base.source_mapping(index)?))
+                    });
+            alternate_placement(common, alternate)?
+        };
+        self.pin_alternate_placed(alternate, shared)
+    }
+
+    /// Restore a stack source using the reopened workfile's registered capture catalog.
+    ///
+    /// # Errors
+    /// Returns an unavailable catalog, common original, or compatible donor placement.
+    pub fn pin_workfile_alternate(
+        &mut self,
+        alternate: &crate::job::StackResult,
+    ) -> Result<(), String> {
+        let catalog = self
+            .document
+            .capture_catalog()
+            .ok_or("This project has no registered originals.")?;
+        let common = catalog.originals.iter().filter_map(|capture| {
+            Some((
+                capture.fingerprint?,
+                capture.source_sampling().ok()?.transform,
+            ))
+        });
+        self.pin_alternate_placed(alternate, alternate_placement(common, alternate)?)
+    }
+
+    /// Convert the alternate's full canvas to its stored crop and pin the raster.
+    /// # Errors
+    /// Returns an invalid crop translation or source placement.
+    fn pin_alternate_placed(
+        &mut self,
+        alternate: &crate::job::StackResult,
+        shared: crate::registration::Transform,
+    ) -> Result<(), String> {
         let crop = alternate.crop();
-        let map = crate::registration::Affine::from_matrix([
+        let crop_map = crate::registration::Affine::from_matrix([
             [1.0, 0.0, -real(crop.x())?],
             [0.0, 1.0, -real(crop.y())?],
         ])?;
+        let map = crate::registration::Transform::affine(crop_map)
+            .compose(shared)?
+            .validate_canvas(self.document.crop())?;
         let encoding = if alternate.encoded_color() {
             super::Encoding::Encoded
         } else {
             super::Encoding::Linear
         };
         let name = format!("{:?} result", alternate.settings().method);
-        let donor = self.admit_source(&name, alternate.shared_image(), map, encoding)?;
+        let donor = self.admit_source(
+            &name,
+            alternate.shared_image(),
+            crate::registration::Sampling::from((map, alternate.settings().alignment_resampling)),
+            encoding,
+        )?;
         self.pin(donor)
     }
 
@@ -475,26 +519,14 @@ impl Editor {
     /// Rejects a mask with invalid data, bounds, or placement.
     pub fn import_mask(&mut self, bytes: &[u8]) -> Result<(), String> {
         self.background = None;
-        self.selection = Some(Arc::new(Mask::read_png(bytes, self.document.crop())?));
-        self.selection_visible = true;
-        self.status = "Imported selection".into();
-        Ok(())
+        let mask = Mask::read_png(bytes, self.document.crop())?;
+        self.select("Import selection", mask)
     }
 
-    /// Whether a selection or current repair mask is available to export.
+    /// Whether the current selected area can be exported.
     #[must_use]
     pub fn has_export_mask(&self) -> bool {
-        self.active_mask().is_some()
-    }
-
-    /// Write the selection or current layer's mask.
-    ///
-    /// # Errors
-    /// Returns an unavailable selection or an encoding error.
-    pub fn export_mask(&self, writer: impl std::io::Write) -> Result<(), String> {
-        self.active_mask()
-            .ok_or("Select a region or a repair mask first.")?
-            .write_png(writer)
+        self.document.selection().is_some()
     }
 
     /// Explain the outcome of a batch of original file matches.
@@ -517,17 +549,10 @@ impl Editor {
     /// # Errors
     /// Returns an unavailable selection or an encoding error.
     pub fn export_selection(&self, writer: impl std::io::Write) -> Result<(), String> {
-        self.selection
-            .as_ref()
+        self.document
+            .selection()
             .ok_or("Select an area to export its mask.")?
             .write_png(writer)
-    }
-
-    /// Resolve the same mask for availability and actual export.
-    fn active_mask(&self) -> Option<&Mask> {
-        self.selection
-            .as_deref()
-            .or_else(|| self.current_layer().ok().map(|layer| layer.mask.as_ref()))
     }
 
     /// Render a registered viewport or the retained crop for display only.
@@ -542,7 +567,7 @@ impl Editor {
         let (bounds, viewport) = self.preview_dimensions(viewport, region)?;
         let gain = (f32::from(self.display_exposure) / 100.0).exp2();
         let mut picture = if let Some(gesture) = &self.gesture
-            && matches!(gesture.tool, GestureTool::Paint | GestureTool::Erase)
+            && gesture.tool == GestureTool::Paint
         {
             let mut draft = self.document.draft();
             let _applied = apply_brush(&mut draft, gesture)?;
@@ -556,20 +581,21 @@ impl Editor {
             ));
         } else if self.tone_preview {
             let mut draft = self.document.draft();
-            apply_tone(&mut draft, self.selection.as_deref(), self.settings)?;
+            apply_tone(
+                &mut draft,
+                self.document.selection().map(Arc::as_ref),
+                self.settings,
+            )?;
             draft.display_raster(bounds, View::Result, viewport, gain)?
-        } else if let Some((index, opacity)) = self.opacity_preview {
-            let mut draft = self.document.draft();
-            let mut layer = self.current_layer()?.clone();
-            layer.opacity = opacity;
-            draft.update_layer(index, layer)?;
-            draft.display_raster(bounds, self.view, viewport, gain)?
         } else {
             self.document
                 .display_raster(bounds, self.view, viewport, gain)?
         };
         if self.selection_visible
-            && let Some(selection) = &self.selection
+            && let Some(selection) = self
+                .selection_preview
+                .as_ref()
+                .or_else(|| self.document.selection().map(Arc::as_ref))
         {
             tint_selection(&mut picture, bounds, viewport, selection)?;
         }
@@ -579,35 +605,21 @@ impl Editor {
     /// Source and settings that determine the synchronized comparison pixels.
     #[must_use]
     pub const fn comparison_state(&self) -> (Option<Donor>, bool, [i32; 2], i16) {
-        let donor = if self.pinned.is_some() {
-            self.pinned
-        } else {
-            self.automatic
-        };
         (
-            donor,
+            self.pinned,
             self.pinned.is_some(),
             self.settings.offset,
             self.display_exposure,
         )
     }
 
-    /// Caption for the raster produced from the current comparison state.
+    /// Caption for the pinned source or the unedited stack.
     #[must_use]
     pub fn comparison_label(&self) -> String {
-        self.comparison_state()
-            .0
+        self.pinned
             .and_then(|id| self.document.donors().nth(id))
-            .map_or_else(
-                || "Original stack".into(),
-                |name| {
-                    if self.pinned.is_some() {
-                        name.into()
-                    } else {
-                        format!("Automatic · {name}")
-                    }
-                },
-            )
+            .unwrap_or("Original stack")
+            .into()
     }
 
     /// Explicit source chosen for successive repairs, if any.
@@ -640,6 +652,66 @@ impl Editor {
             .map(|raster| (bounds, raster))
     }
 
+    /// Render the immutable original regardless of the pinned source.
+    ///
+    /// # Errors
+    /// Returns invalid viewport geometry or a color conversion error.
+    pub fn original_preview(
+        &self,
+        viewport: [u32; 2],
+        region: Option<Bounds>,
+    ) -> Result<(Bounds, Raster), String> {
+        let (bounds, viewport) = self.preview_dimensions(viewport, region)?;
+        self.document
+            .display_raster(bounds, View::Original, viewport, 1.0)
+            .map(|raster| (bounds, raster))
+    }
+
+    /// Render the committed photo independently of a preview or selection overlay.
+    ///
+    /// # Errors
+    /// Returns invalid viewport geometry or a color conversion error.
+    pub fn committed_preview(&self, viewport: [u32; 2]) -> Result<Raster, String> {
+        self.document
+            .display_raster(self.document.crop(), View::Result, viewport, 1.0)
+    }
+
+    /// Preview the active selection's exact grayscale coverage.
+    ///
+    /// # Errors
+    /// Returns missing coverage or invalid preview geometry.
+    pub fn selection_preview(&self, viewport: [u32; 2]) -> Result<Raster, String> {
+        let mask = self
+            .document
+            .selection()
+            .ok_or("Select an area to export its mask.")?;
+        let bounds = self.document.crop();
+        let width =
+            usize::try_from(viewport[0].clamp(1, 8192)).map_err(|error| error.to_string())?;
+        let height =
+            usize::try_from(viewport[1].clamp(1, 8192)).map_err(|error| error.to_string())?;
+        let step = bounds
+            .width()
+            .div_ceil(width)
+            .max(bounds.height().div_ceil(height))
+            .max(1);
+        let size = [
+            bounds.width().div_ceil(step),
+            bounds.height().div_ceil(step),
+        ];
+        let pixels = (0..size[1])
+            .flat_map(|row| {
+                (0..size[0]).map(move |column| {
+                    let x = bounds.x().saturating_add(column.saturating_mul(step));
+                    let y = bounds.y().saturating_add(row.saturating_mul(step));
+                    let gray = mask.at(x, y).to_be_bytes()[0];
+                    [gray, gray, gray, 255]
+                })
+            })
+            .collect();
+        Ok(Raster { size, pixels })
+    }
+
     /// Use native pixel dimensions for a region presented at full resolution.
     ///
     /// # Errors
@@ -658,14 +730,14 @@ impl Editor {
         }
     }
 
-    /// Current tools, stable layer IDs, and history command availability.
+    /// Current tools, source identity, and history command availability.
     #[must_use]
     pub fn state(&self) -> String {
         let repair = self
             .position
             .map(|axis| axis.floor().to_usize().unwrap_or_default());
         let evidence = self.document.repair_at(repair[0], repair[1])
-            .map(|(name, donor, coverage)| json!({ "layer": name, "donor": donor, "coverage": coverage }));
+            .map(|(name, donor, coverage)| json!({ "repair": name, "donor": donor, "coverage": coverage }));
         let originals = self.document.capture_catalog().map_or_else(
             || self.capture_labels.iter().map(String::as_str).collect(),
             |catalog| {
@@ -678,27 +750,27 @@ impl Editor {
         );
         json!({
             "donors": self.document.donors().collect::<Vec<_>>(),
-            "captures": originals.iter().enumerate()
-                .map(|(index, name)| format!("{} · {name}", index.saturating_add(1))).collect::<Vec<_>>(),
+            "captures": originals,
             "pinned_donor": self.pinned.and_then(|id| self.document.donors().nth(id)),
             "active_capture": self.active_capture,
             "comparison_label": self.comparison_label(),
-            "layers": self.document.layers().iter().map(|layer| {
-                json!({ "id": layer.id(), "name": layer.name, "visible": layer.visible, "opacity": layer.opacity })
-            }).collect::<Vec<_>>(),
-            "layer": self.layer,
+            "suggested_donor": self.suggestion.and_then(|id| self.document.donors().nth(id)),
+            "undo_action": self.document.undo_action(),
+            "redo_action": self.document.redo_action(),
             "versions": self.document.versions(),
             "revision": self.document.revision(),
             "undo": self.document.can_undo(),
             "redo": self.document.can_redo(),
-            "selection": self.selection.is_some(),
+            "selection": self.document.selection().is_some(),
+            "selection_overlay": self.selection_visible,
+            "selection_bounds": self.document.selection().and_then(|mask| mask.active_bounds()).map(super::rect_values),
             "workspace_tool": self.workspace_tool(),
             "workspace_view": self.workspace_view(),
             "sampling": self.tool == GestureTool::Anchor,
+            "aligning": self.alignment_original.is_some(),
             "sample_point": self.anchor.filter(|_| self.tool == GestureTool::Paint && matches!(self.mode, Mode::Clone | Mode::Heal)),
             "background_preview": self.background.is_some(),
             "tone_preview": self.tone_preview,
-            "layer_opacity": self.opacity_preview.map_or_else(|| self.current_layer().map_or(super::OPAQUE, |layer| layer.opacity), |(_, opacity)| opacity),
             "brush": self.brush,
             "mode": self.mode,
             "settings": self.settings,
@@ -711,7 +783,6 @@ impl Editor {
     /// Keep labels on the actual active tool, including its sampling phase.
     const fn workspace_tool(&self) -> &'static str {
         match self.tool {
-            GestureTool::Erase => "erase",
             GestureTool::Rectangle => "rectangle",
             GestureTool::Lasso => "lasso",
             GestureTool::Pan => "hand",
@@ -729,8 +800,6 @@ impl Editor {
     const fn workspace_view(&self) -> &'static str {
         match self.view {
             View::Difference(_) => "changes",
-            View::Mask(_) => "mask",
-            View::Solo(_) => "solo",
             _ => "edited",
         }
     }
@@ -741,8 +810,8 @@ impl Editor {
     /// Returns a missing selection, unsuitable background, or invalid source.
     pub fn preview_background(&mut self, source: Donor) -> Result<(), String> {
         let selection = self
-            .selection
-            .as_ref()
+            .document
+            .selection()
             .ok_or("Select the background area first.")?;
         let mask = self.document.background(source, selection)?;
         if mask.occupied_bounds().is_none() {
@@ -761,11 +830,10 @@ impl Editor {
         Ok(())
     }
 
-    /// Display a committed area repair at the newly added layer.
+    /// Display a committed area repair.
     pub(super) fn show_area_repair(&mut self) {
         self.background = None;
         self.selection_visible = false;
-        self.layer = self.document.layers().len().checked_sub(1);
         self.view = View::Result;
     }
 
@@ -799,11 +867,11 @@ impl Editor {
     /// Rejects an unknown workspace tool.
     fn select_workspace_tool(&mut self, name: &str) -> Result<Update, String> {
         let (tool, mode, status) = match name {
-            "hand" => (GestureTool::Pan, self.mode, "Drag either image to pan."),
+            "hand" => (GestureTool::Pan, self.mode, "Drag to pan."),
             "brush" => (
                 GestureTool::Paint,
                 self.stack_mode,
-                "Paint an area to repair it from the stack.",
+                "Pin a source from the filmstrip, then paint the repair.",
             ),
             "clone" => (
                 if self.anchor.is_some() {
@@ -822,11 +890,6 @@ impl Editor {
                 },
                 Mode::Heal,
                 "Heal from the edited image. Use Set sample point to resample.",
-            ),
-            "erase" => (
-                GestureTool::Erase,
-                self.mode,
-                "Paint over the selected layer to erase its effect.",
             ),
             "restore" => (
                 GestureTool::Paint,
@@ -853,7 +916,6 @@ impl Editor {
         self.gesture = None;
         self.background = None;
         self.tone_preview = false;
-        self.opacity_preview = None;
         self.view = View::Result;
         self.tool = tool;
         self.mode = mode;
@@ -875,9 +937,11 @@ impl Editor {
             }
             "move" => {
                 self.draw([x, y], pressure)?;
-                if self.gesture.as_ref().is_some_and(|gesture| {
-                    matches!(gesture.tool, GestureTool::Paint | GestureTool::Erase)
-                }) {
+                if self
+                    .gesture
+                    .as_ref()
+                    .is_some_and(|gesture| gesture.tool == GestureTool::Paint)
+                {
                     Ok(Update::Image)
                 } else {
                     Ok(Update::State)
@@ -888,6 +952,9 @@ impl Editor {
                 Ok(Update::Image)
             }
             "cancel" => {
+                if let Some(original) = self.alignment_original.take() {
+                    self.settings.offset = original;
+                }
                 self.gesture = None;
                 self.background = None;
                 if self.tone_preview {
@@ -895,27 +962,9 @@ impl Editor {
                     self.status = "Tone preview cancelled".into();
                 }
                 self.tone_preview = false;
-                self.opacity_preview = None;
                 Ok(Update::Image)
             }
             "workspace-tool" => self.select_workspace_tool(&input.text),
-            "coordinate-stroke" => {
-                self.coordinate_stroke(&input.text, zoom)?;
-                Ok(Update::Image)
-            }
-            "select-rectangle" => {
-                let coordinates = input
-                    .text
-                    .split_ascii_whitespace()
-                    .map(str::parse::<usize>)
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| "Enter whole-number region coordinates.")?;
-                let &[x, y, width, height] = coordinates.as_slice() else {
-                    return Err("Enter a column, row, width, and height.".into());
-                };
-                self.select_rectangle(Bounds::new(x, y, width, height)?)?;
-                Ok(Update::Image)
-            }
             "background" => self.background_action(&input.text),
             "capture" => {
                 let index = ordinal(x)?;
@@ -937,16 +986,31 @@ impl Editor {
                 Ok(Update::Image)
             }
             "unpin-donor" => {
+                self.alignment_original = None;
                 self.pinned = None;
                 self.active_capture = None;
-                self.automatic = None;
+                self.suggestion = None;
                 self.view = View::Result;
                 self.settings.set_offset([0.0, 0.0])?;
-                self.status = "The Stack Brush will choose a source.".into();
+                self.status = "Choose a repair source from the filmstrip.".into();
                 Ok(Update::Image)
             }
             "brush" | "tone" | "view" | "tool" | "mode" => self.controls(input),
-            "layer" | "history" | "mask" => {
+            "dismiss" => self.dismiss(),
+            "align-drag" => {
+                self.align_drag(&input.text, [x, y])?;
+                Ok(Update::Image)
+            }
+            "suggest-source" | "accept-suggestion" => self.suggest(&input.action),
+            "sample" => {
+                if !matches!(self.mode, Mode::Clone | Mode::Heal) {
+                    return Err("Choose Clone or Heal to sample a point.".into());
+                }
+                self.tool = GestureTool::Anchor;
+                self.begin([x, y], pressure, zoom)?;
+                Ok(Update::Image)
+            }
+            "history" | "mask" => {
                 self.edits(input)?;
                 Ok(Update::Image)
             }
@@ -958,34 +1022,89 @@ impl Editor {
         }
     }
 
-    /// Apply a coordinate path through the same gesture used by the pointer.
+    /// Cancel an editor gesture or clear the committed selection.
     /// # Errors
-    /// Returns invalid coordinates, an incompatible tool, or an edit error.
-    fn coordinate_stroke(&mut self, path: &str, zoom: f32) -> Result<(), String> {
-        /// Largest set of points admitted to one pointer gesture.
-        const LIMIT: usize = 2048;
-        if path.len() > 32 * 1024 || self.tool == GestureTool::Pan {
-            return Err("Choose an editing tool and enter up to 2,048 points.".into());
+    /// Returns a selection history storage error.
+    fn dismiss(&mut self) -> Result<Update, String> {
+        if let Some(original) = self.alignment_original.take() {
+            self.settings.offset = original;
+            self.status = "Alignment cancelled".into();
+        } else if self.gesture.take().is_some()
+            || self.background.take().is_some()
+            || self.tone_preview
+        {
+            self.tone_preview = false;
+            self.settings.tone = super::Tone::default();
+            self.status = "Preview cancelled".into();
+        } else {
+            self.mask_action("clear", 0.0)?;
         }
-        let bounds = self.document.crop();
-        let points = path
-            .split(',')
-            .take(LIMIT + 1)
-            .map(|pair| stroke_point(pair, bounds))
-            .collect::<Result<Vec<_>, String>>()?;
+        Ok(Update::Image)
+    }
+
+    /// Explain a suggestion or pin its source after the photographer accepts it.
+    /// # Errors
+    /// Returns an unavailable suggested source.
+    fn suggest(&mut self, action: &str) -> Result<Update, String> {
+        match action {
+            "suggest-source" => {
+                let name = self
+                    .suggestion
+                    .and_then(|id| self.document.donors().nth(id))
+                    .ok_or("There is no covering source for the inspected area.")?;
+                self.status = format!("Suggested source · {name}");
+                Ok(Update::State)
+            }
+            "accept-suggestion" => {
+                let donor = self.suggestion.ok_or("Suggest a repair source first.")?;
+                let capture = self.document.capture_catalog().and_then(|catalog| {
+                    catalog
+                        .originals
+                        .iter()
+                        .position(|original| original.embedded == Some(donor))
+                });
+                self.pin(donor)?;
+                self.active_capture = capture;
+                Ok(Update::Image)
+            }
+            _ => Err("Unknown source suggestion action.".into()),
+        }
+    }
+
+    /// Replay a bounded recorded gesture in reference-canvas pixels.
+    /// # Errors
+    /// Returns an out-of-bounds path, incompatible tool, or edit error.
+    pub fn replay_gesture(&mut self, points: &[[f32; 2]]) -> Result<(), String> {
+        self.replay_path(points, 1.0)
+    }
+
+    /// Use the same begin, draw and finish operations for a recorded path.
+    /// # Errors
+    /// Returns an incompatible tool or an invalid stroke path.
+    fn replay_path(&mut self, points: &[[f32; 2]], zoom: f32) -> Result<(), String> {
+        let Some((&first, rest)) = points.split_first() else {
+            return Err("A gesture requires at least one point.".into());
+        };
         let count = points.len();
-        if count > LIMIT
+        if count > 2048
+            || self.tool == GestureTool::Pan
             || (self.tool == GestureTool::Anchor && count != 1)
             || (self.tool == GestureTool::Lasso && count < 3)
         {
             return Err(
-                "Enter one sample point, three or more lasso points, or up to 2,048 stroke points."
+                "Provide one sample, at least three lasso points, or up to 2,048 stroke points."
                     .into(),
             );
         }
-        let Some((&first, rest)) = points.split_first() else {
-            return Err("Enter at least one stroke point.".into());
-        };
+        let crop = self.document.crop();
+        let x = real(crop.x())?..real(crop.x().saturating_add(crop.width()))?;
+        let y = real(crop.y())?..real(crop.y().saturating_add(crop.height()))?;
+        if !points
+            .iter()
+            .all(|point| x.contains(&point[0]) && y.contains(&point[1]))
+        {
+            return Err("Gesture points must lie inside the editable image.".into());
+        }
         self.begin(first, 1.0, zoom)?;
         let (end, path) = rest
             .split_last()
@@ -1000,7 +1119,7 @@ impl Editor {
         edited
     }
 
-    /// Snapshot the donor, image-space sizes, and active layer for the gesture.
+    /// Snapshot source, brush, and selection at gesture start.
     ///
     /// # Errors
     /// Rejects invalid zoom, pointer coordinates, pressure, or clone offset.
@@ -1023,16 +1142,8 @@ impl Editor {
         if self.tool == GestureTool::Pan {
             return Ok(());
         }
-        let brush = Brush {
-            diameter: number(
-                f32::from(self.brush.diameter) / zoom,
-                1,
-                Brush::MAX_DIAMETER,
-            )?,
-            ..self.brush
-        };
+        let brush = self.brush;
         let mut settings = self.settings;
-        settings.radius = number(f32::from(settings.radius) / zoom, 1, Settings::MAX_RADIUS)?;
         if self.mode != Mode::Tone {
             settings.tone = super::Tone::default();
         }
@@ -1045,7 +1156,8 @@ impl Editor {
         self.gesture = Some(Gesture {
             points: vec![Dab::at(point[0], point[1], pressure)?],
             donor: if self.stack_paint() {
-                self.pinned.unwrap_or(self.donor)
+                self.pinned
+                    .ok_or("Choose a repair source before painting.")?
             } else if spatial {
                 self.sampled_donor.unwrap_or(self.donor)
             } else {
@@ -1054,8 +1166,7 @@ impl Editor {
             mode: self.mode,
             tool: self.tool,
             brush,
-            layer: self.layer,
-            selection: self.selection.clone(),
+            selection: self.document.selection().cloned(),
             settings,
         });
         Ok(())
@@ -1066,7 +1177,7 @@ impl Editor {
     /// # Errors
     /// Returns a rendering or source storage error.
     fn sample_edited_image(&mut self) -> Result<Donor, String> {
-        if !self.document.layers().iter().any(|layer| layer.visible) {
+        if self.document.repairs().is_empty() {
             return Ok(0);
         }
         let revision = self.document.revision();
@@ -1100,7 +1211,7 @@ impl Editor {
     /// Complete or discard the gesture as one update.
     ///
     /// # Errors
-    /// Returns invalid placement, layer reference, or resource limits.
+    /// Returns invalid placement, source reference, or resource limits.
     fn finish(&mut self, point: [f32; 2], pressure: f32) -> Result<(), String> {
         self.draw(point, pressure)?;
         let Some(gesture) = self.gesture.take() else {
@@ -1115,38 +1226,29 @@ impl Editor {
                     .ok_or("Missing selection start.")?
                     .point();
                 let rect = selection_rect(first, point, crop)?;
-                self.selection = Some(Arc::new(Mask::rectangle(crop, rect)?));
-                self.selection_visible = true;
-                self.status = "Rectangle selected".into();
+                self.select("Rectangle selection", Mask::rectangle(crop, rect)?)?;
             }
             GestureTool::Lasso => {
                 let step = gesture.points.len().div_ceil(512).max(1);
                 let vertices: Vec<_> = gesture.points.iter().step_by(step).copied().collect();
-                self.selection = Some(Arc::new(Mask::polygon(crop, &vertices)?));
-                self.selection_visible = true;
-                self.status = "Lasso selected".into();
+                self.select("Lasso selection", Mask::polygon(crop, &vertices)?)?;
             }
-            GestureTool::Erase | GestureTool::Paint => {
+            GestureTool::Paint => {
                 if !apply_brush(&mut self.document, &gesture)? {
                     self.status = "The stroke missed the selected area.".into();
                     return Ok(());
                 }
                 self.view = View::Result;
                 let mode = mode_name(gesture.mode);
-                self.status = if gesture.tool == GestureTool::Erase {
-                    "Erased from the selected layer".into()
+                self.status = if self.stack_paint() {
+                    let label = self
+                        .document
+                        .donors()
+                        .nth(gesture.donor)
+                        .ok_or("The repair source is unavailable.")?;
+                    format!("Painted from {label}")
                 } else {
-                    self.layer = self.document.layers().len().checked_sub(1);
-                    if self.stack_paint() {
-                        let label = self
-                            .document
-                            .donors()
-                            .nth(gesture.donor)
-                            .ok_or("The repair source is unavailable.")?;
-                        format!("{mode} applied from {label}")
-                    } else {
-                        format!("{mode} applied")
-                    }
+                    format!("{mode} applied")
                 };
             }
             GestureTool::Anchor | GestureTool::Pan => {}
@@ -1159,7 +1261,7 @@ impl Editor {
     /// # Errors
     /// Rejects an unsupported tool or malformed numeric setting.
     fn controls(&mut self, input: &Input) -> Result<Update, String> {
-        let [value, second, _] = input.numbers;
+        let [value, _, _] = input.numbers;
         let change = input.text.as_str();
         match input.action.as_str() {
             "brush" => {
@@ -1167,11 +1269,8 @@ impl Editor {
                 Ok(Update::State)
             }
             "tone" => {
-                self.tone_control(change, value, second)?;
-                if change == "offset" {
-                    self.compare("difference", 0.0)?;
-                    Ok(Update::Image)
-                } else if self.mode == Mode::Tone {
+                self.tone_control(change, value)?;
+                if self.mode == Mode::Tone {
                     self.tone_preview = self.settings.tone != super::Tone::default();
                     self.status = if self.tone_preview {
                         "Previewing tone adjustment"
@@ -1191,7 +1290,6 @@ impl Editor {
             "tool" => {
                 self.tool = match change {
                     "paint" => GestureTool::Paint,
-                    "erase" => GestureTool::Erase,
                     "rectangle" => GestureTool::Rectangle,
                     "lasso" => GestureTool::Lasso,
                     "anchor" => GestureTool::Anchor,
@@ -1242,7 +1340,7 @@ impl Editor {
     ///
     /// # Errors
     /// Rejects invalid tone controls or offsets.
-    fn tone_control(&mut self, control: &str, value: f32, second: f32) -> Result<(), String> {
+    fn tone_control(&mut self, control: &str, value: f32) -> Result<(), String> {
         let range = if control == "exposure" {
             1200.0
         } else {
@@ -1261,7 +1359,6 @@ impl Editor {
             "warmth" => self.settings.tone.warmth = amount,
             "tint" => self.settings.tone.tint = amount,
             "saturation" => self.settings.tone.saturation = amount,
-            "offset" => self.settings.set_offset([value, second])?,
             "reset" => self.settings = Settings::default(),
             _ => return Err("Unknown tone or alignment control.".into()),
         }
@@ -1271,7 +1368,7 @@ impl Editor {
     /// Choose a diagnostic or temporarily peek without touching image revisions.
     ///
     /// # Errors
-    /// Returns an unavailable layer, unknown view, or malformed input.
+    /// Returns an unavailable source, unknown view, or malformed input.
     fn compare(&mut self, view: &str, value: f32) -> Result<(), String> {
         self.view = match view {
             "edited" => View::Result,
@@ -1300,8 +1397,6 @@ impl Editor {
             "depth" => return Err("No automatic depth estimate is available.".into()),
             "coverage" => View::Coverage(self.donor),
             "sharpness" => View::Sharpness(self.donor),
-            "mask" => View::Mask(self.layer.ok_or("Choose a layer to inspect its mask.")?),
-            "solo" => View::Solo(self.layer.ok_or("Choose a layer to solo.")?),
             "peek-before" | "peek-donor" => {
                 if self.before_peek.is_none() {
                     self.before_peek = Some(self.view);
@@ -1326,192 +1421,152 @@ impl Editor {
         Ok(())
     }
 
-    /// Apply history navigation, layer operations or mask changes.
+    /// Apply an undoable command or navigate the published history.
     ///
     /// # Errors
-    /// Returns an unavailable editing command or failed history operation.
+    /// Returns an unavailable action, invalid geometry, or history error.
     fn edits(&mut self, input: &Input) -> Result<(), String> {
         self.view = View::Result;
         self.background = None;
-        self.opacity_preview = None;
-        if input.action == "history" || input.action == "layer" {
+        if input.action == "history" {
+            self.gesture = None;
+            self.selection_preview = None;
             self.tone_preview = false;
+            return self.history_action(&input.text, input.numbers[0]);
         }
-        let [value, argument, _] = input.numbers;
-        match input.action.as_str() {
-            "layer" => self.layer_action(&input.text, value, argument),
-            "history" => self.history_action(&input.text, value),
-            "mask" => self.mask_action(&input.text, value),
-            _ => Err("Unknown edit action.".into()),
-        }
+        self.mask_action(&input.text, input.numbers[0])
     }
 
-    /// Validate and publish one layer operation.
+    /// Name or navigate the edit graph and report the action that actually ran.
     ///
     /// # Errors
-    /// Rejects missing layers, invalid settings, or history limits.
-    fn layer_action(&mut self, action: &str, value: f32, argument: f32) -> Result<(), String> {
-        if action == "select" {
-            let index = ordinal(value)?;
-            let _layer = self
-                .document
-                .layers()
-                .get(index)
-                .ok_or("Choose a repair layer.")?;
-            self.layer = Some(index);
-            return Ok(());
-        }
-        let index = self.layer.ok_or("Choose a repair layer.")?;
-        match action {
-            "opacity-preview" => self.opacity_preview = Some((index, fraction(value)?)),
-            "remove" => {
-                self.document.remove_layer(index)?;
-                self.layer = None;
-            }
-            "duplicate" => {
-                self.document.duplicate_layer(index)?;
-                self.layer = Some(index.saturating_add(1));
-            }
-            "up" | "down" => {
-                let to = if action == "up" {
-                    index.saturating_add(1)
-                } else {
-                    index.saturating_sub(1)
-                };
-                if to < self.document.layers().len() {
-                    self.document.move_layer(index, to)?;
-                    self.layer = Some(to);
-                }
-            }
-            _ => {
-                let mut layer = self.current_layer()?.clone();
-                if let Some(name) = action.strip_prefix("rename:") {
-                    layer.name = super::label(name)?;
-                } else {
-                    match action {
-                        "toggle" => layer.visible = !layer.visible,
-                        "opacity" => {
-                            let opacity = fraction(value)?;
-                            if layer.opacity == opacity {
-                                return Ok(());
-                            }
-                            layer.opacity = opacity;
-                        }
-                        "update" => {
-                            layer.settings = self.settings;
-                            layer.mode = self.mode;
-                            layer.donor = self.donor;
-                        }
-                        "donor" => layer.donor = ordinal(argument)?,
-                        _ => return Err("Unknown layer operation.".into()),
-                    }
-                }
-                self.document.update_layer(index, layer)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Navigate or name the current branch.
-    ///
-    /// # Errors
-    /// Rejects nonexistent or invalid branch names and indices.
+    /// Rejects nonexistent versions or invalid version names.
     fn history_action(&mut self, action: &str, value: f32) -> Result<(), String> {
         if let Some(name) = action.strip_prefix("keep:") {
-            return self.document.keep(name);
+            self.document.keep(name)?;
+            self.status = format!("Named version · {name}");
+            return Ok(());
         }
-        let selected = self.current_layer().ok().map(Layer::id);
-        match action {
+        self.status = match action {
             "undo" => {
+                let action = self.document.undo_action().map(str::to_owned);
                 let _changed = self.document.undo();
+                action.map_or_else(|| "Nothing to undo".into(), |name| format!("Undid {name}"))
             }
             "redo" => {
+                let action = self.document.redo_action().map(str::to_owned);
                 let _changed = self.document.redo();
+                action.map_or_else(|| "Nothing to redo".into(), |name| format!("Redid {name}"))
             }
-            "restore" => self.document.select_revision(0)?,
-            "revision" => self.document.select_revision(ordinal(value)?)?,
+            "restore" => {
+                self.document.select_revision(0)?;
+                "Original stack".into()
+            }
+            "revision" => {
+                self.document.select_revision(ordinal(value)?)?;
+                "Opened version".into()
+            }
             _ => return Err("Unknown history operation.".into()),
+        };
+        self.alignment_original = None;
+        if let Some(donor) = self.pinned {
+            self.settings.offset = self.document.source_alignment(donor);
         }
-        self.layer = selected
-            .and_then(|id| {
-                self.document
-                    .layers()
-                    .iter()
-                    .position(|layer| layer.id() == id)
-            })
-            .or_else(|| self.document.layers().len().checked_sub(1));
         Ok(())
     }
 
-    /// Use, refine, or exchange the current selection and layer mask.
+    /// Manipulate the pinned sampling transform from the on-canvas overlay.
     ///
     /// # Errors
-    /// Rejects invalid selection geometry or missing coverage.
+    /// Returns an unavailable source, invalid input, or unsupported action.
+    fn align_drag(&mut self, action: &str, delta: [f32; 2]) -> Result<(), String> {
+        let donor = self.pinned.ok_or("Choose a repair source to align.")?;
+        match action {
+            "start-preview" => {
+                self.alignment_original = Some(self.settings.offset);
+                self.status = "Drag the source or use the arrow keys to align it.".into();
+            }
+            "begin" => self.alignment_start = self.settings.offset,
+            "move" | "nudge" => {
+                let origin = if action == "move" {
+                    self.alignment_start
+                } else {
+                    self.settings.offset
+                };
+                let [x, y] = origin.map(|value| value.to_f32().unwrap_or_default() / 256.0);
+                // The sampling shift has the opposite sign to the visible image displacement.
+                self.settings.set_offset([x - delta[0], y - delta[1]])?;
+            }
+            "apply" => {
+                self.document.align_source(donor, self.settings.offset)?;
+                self.alignment_original = None;
+                self.status = "Repair source aligned".into();
+            }
+            _ => return Err("Unknown source alignment action.".into()),
+        }
+        Ok(())
+    }
+
+    /// Change the active selection or commit the previewed adjustment.
+    ///
+    /// # Errors
+    /// Rejects invalid selection geometry or unavailable repair pixels.
     fn mask_action(&mut self, action: &str, value: f32) -> Result<(), String> {
         let crop = self.document.crop();
         match action {
-            "all" => {
-                self.selection = Some(Arc::new(Mask::full(crop)));
-                self.selection_visible = true;
-            }
+            "all" => self.select("Select all", Mask::full(crop))?,
             "clear" => {
-                self.selection = None;
-                self.selection_visible = false;
+                self.document.set_selection("Clear selection", None)?;
+                self.status = "Selection cleared".into();
             }
             "overlay" => self.selection_visible = !self.selection_visible,
-            "add" | "subtract" => {
-                let selection = self.selection.as_ref().ok_or("Select a region first.")?;
-                let layer = self.layer.ok_or("Choose a repair layer.")?;
-                self.document
-                    .edit_mask(layer, selection, action == "subtract")?;
+            "cancel-refine" => self.selection_preview = None,
+            "preview-feather" => {
+                let selection = self
+                    .document
+                    .selection()
+                    .ok_or("Select a region to refine.")?;
+                self.selection_preview =
+                    Some(selection.refine(number(value, 0, 64)?, Refinement::Feather)?);
             }
-            "invert" => Arc::make_mut(
-                self.selection
-                    .get_or_insert_with(|| Arc::new(Mask::empty(crop))),
-            )
-            .invert(),
-            "copy" => self.clipboard = Some(Arc::clone(&self.current_layer()?.mask)),
-            "paste" => {
-                let mask = Arc::clone(self.clipboard.as_ref().ok_or("Copy a layer mask first.")?);
-                let mut layer = self.current_layer()?.clone();
-                layer.mask = mask;
-                self.document
-                    .update_layer(self.layer.ok_or("Choose a repair layer.")?, layer)?;
+            "invert" => {
+                let mut mask = self
+                    .document
+                    .selection()
+                    .map_or_else(|| Mask::empty(crop), |mask| Mask::clone(mask));
+                mask.invert();
+                self.select("Invert selection", mask)?;
             }
             "feather" | "grow" | "contract" => {
-                let method = match action {
-                    "feather" => Refinement::Feather,
-                    "grow" => Refinement::Grow,
-                    _ => Refinement::Contract,
+                let (method, name) = match action {
+                    "feather" => (Refinement::Feather, "Feather selection"),
+                    "grow" => (Refinement::Grow, "Grow selection"),
+                    _ => (Refinement::Contract, "Shrink selection"),
                 };
                 let mask = self
-                    .selection
-                    .as_ref()
-                    .ok_or("Select a region to refine.")?;
-                self.selection = Some(Arc::new(mask.refine(number(value, 0, 64)?, method)?));
-            }
-            "show" => {
-                self.view = View::Mask(self.layer.ok_or("Choose a layer to show.")?);
+                    .document
+                    .selection()
+                    .ok_or("Select a region to refine.")?
+                    .refine(number(value, 0, 64)?, method)?;
+                self.select(name, mask)?;
             }
             "fill" => {
                 let mask = self
-                    .selection
-                    .as_deref()
-                    .cloned()
-                    .unwrap_or_else(|| Mask::full(crop));
+                    .document
+                    .selection()
+                    .map_or_else(|| Mask::full(crop), |mask| Mask::clone(mask));
                 self.document.apply(
                     mode_name(self.mode),
-                    self.donor,
+                    self.pinned.unwrap_or(self.donor),
                     self.mode,
                     self.settings,
                     mask,
                 )?;
-                self.layer = self.document.layers().len().checked_sub(1);
             }
             "tone" => {
                 if self.tone_preview {
-                    apply_tone(&mut self.document, self.selection.as_deref(), self.settings)?;
-                    self.layer = self.document.layers().len().checked_sub(1);
+                    let selection = self.document.selection().cloned();
+                    apply_tone(&mut self.document, selection.as_deref(), self.settings)?;
                     self.tone_preview = false;
                     self.settings.tone = super::Tone::default();
                     self.status = "Tone adjustment applied".into();
@@ -1545,15 +1600,19 @@ impl Editor {
                 );
             }
             "align" => {
-                let point =
-                    if let Some(area) = self.selection.as_deref().and_then(Mask::active_bounds) {
-                        [
-                            real(area.x().saturating_add(area.width() / 2))?,
-                            real(area.y().saturating_add(area.height() / 2))?,
-                        ]
-                    } else {
-                        self.position
-                    };
+                let point = if let Some(area) = self
+                    .document
+                    .selection()
+                    .map(Arc::as_ref)
+                    .and_then(Mask::active_bounds)
+                {
+                    [
+                        real(area.x().saturating_add(area.width() / 2))?,
+                        real(area.y().saturating_add(area.height() / 2))?,
+                    ]
+                } else {
+                    self.position
+                };
                 if let Some(shift) = self
                     .document
                     .align_patch(self.pinned.unwrap_or(self.donor), point)?
@@ -1565,7 +1624,7 @@ impl Editor {
                     self.status = format!("Estimated offset · {:.2}, {:.2} px", shift[0], shift[1]);
                 } else {
                     self.status =
-                        "Alignment uncertain. Choose a textured point or set the offset.".into();
+                        "Alignment uncertain. Choose a textured point or drag the source.".into();
                 }
             }
             "protect" => {
@@ -1577,8 +1636,9 @@ impl Editor {
             }
             "pattern" => {
                 let region = self
-                    .selection
-                    .as_deref()
+                    .document
+                    .selection()
+                    .map(Arc::as_ref)
                     .and_then(Mask::active_bounds)
                     .ok_or("Select the patch to repeat first.")?;
                 self.settings.repeat = Some(super::rect_values(region));
@@ -1591,18 +1651,18 @@ impl Editor {
             }
             "background" => {
                 let selection = self
-                    .selection
-                    .clone()
+                    .document
+                    .selection()
+                    .cloned()
                     .unwrap_or_else(|| Arc::new(Mask::full(self.document.crop())));
                 let suggested = self.document.background(self.donor, &selection)?;
-                self.selection = Some(Arc::new(suggested));
-                self.selection_visible = true;
+                self.select("Select background", suggested)?;
                 self.status = "Background mask suggested. Refine or fill the selection.".into();
             }
             "exclude" => {
                 let selection = self
-                    .selection
-                    .as_ref()
+                    .document
+                    .selection()
                     .ok_or("Select a region to exclude.")?;
                 let _old = self
                     .exclusions
@@ -1617,19 +1677,9 @@ impl Editor {
         }
         Ok(())
     }
-
-    /// Get the immutable coverage and layer controls selected in the inspector.
-    ///
-    /// # Errors
-    /// Returns an error if the layer selection is empty or stale.
-    fn current_layer(&self) -> Result<&Layer, String> {
-        self.layer
-            .and_then(|index| self.document.layers().get(index))
-            .ok_or_else(|| "Choose a repair layer.".into())
-    }
 }
 
-/// Apply the preview's exact pixels and mask to an editable layer.
+/// Apply the preview's exact pixels and coverage.
 ///
 /// # Errors
 /// Returns an invalid mask, source or history limit.
@@ -1646,7 +1696,7 @@ fn apply_background(document: &mut Document, preview: &BackgroundPreview) -> Res
 /// Rasterize the same canonical stroke parameters for live preview and commit.
 ///
 /// # Errors
-/// Returns invalid gesture geometry or inconsistent layer, source, or mask data.
+/// Returns invalid gesture geometry or inconsistent source or mask data.
 fn apply_brush(document: &mut Document, gesture: &Gesture) -> Result<bool, String> {
     let mut mask = gesture.brush.rasterize(document.crop(), &gesture.points)?;
     if let Some(selection) = &gesture.selection {
@@ -1655,21 +1705,14 @@ fn apply_brush(document: &mut Document, gesture: &Gesture) -> Result<bool, Strin
     if mask.active_bounds().is_none() {
         return Ok(false);
     }
-    if gesture.tool == GestureTool::Erase {
-        document.edit_mask(
-            gesture.layer.ok_or("Choose a layer to erase.")?,
-            &mask,
-            true,
-        )?;
-    } else {
-        document.apply(
-            mode_name(gesture.mode),
-            gesture.donor,
-            gesture.mode,
-            gesture.settings,
-            mask,
-        )?;
-    }
+    let action = match gesture.mode {
+        Mode::Clone => "Clone stroke",
+        Mode::Heal => "Healing stroke",
+        Mode::Restore => "Restore stroke",
+        Mode::Tone => "Tone stroke",
+        _ => "Stack brush stroke",
+    };
+    document.apply(action, gesture.donor, gesture.mode, gesture.settings, mask)?;
     Ok(true)
 }
 
@@ -1730,7 +1773,7 @@ fn real(value: usize) -> Result<f32, String> {
     super::real(value)
 }
 
-/// Convert a finite UI ordinal to a layer or donor index.
+/// Convert a finite UI ordinal to a source or version index.
 ///
 /// # Errors
 /// Rejects an unrepresentable index.
@@ -1764,25 +1807,30 @@ fn fraction(value: f32) -> Result<u16, String> {
     }
 }
 
-/// Read one in-bounds reference pixel from a typed stroke.
+/// Recover the transform between canvases using the exact bytes of a shared original.
 /// # Errors
-/// Returns malformed coordinates or a point outside the image.
-fn stroke_point(pair: &str, bounds: Bounds) -> Result<[f32; 2], String> {
-    let mut values = pair.split_ascii_whitespace();
-    let read = |value: Option<&str>| -> Result<usize, String> {
-        value
-            .and_then(|value| value.parse().ok())
-            .ok_or_else(|| "Enter each point as a column and row, separated by a space.".into())
-    };
-    let column = read(values.next())?;
-    let row = read(values.next())?;
-    if values.next().is_some()
-        || !(bounds.x()..bounds.x().saturating_add(bounds.width())).contains(&column)
-        || !(bounds.y()..bounds.y().saturating_add(bounds.height())).contains(&row)
-    {
-        return Err("Enter points inside the editable image.".into());
+/// Returns an unverified source or a singular or unrepresentable transform.
+fn alternate_placement(
+    mut common: impl Iterator<Item = ([u8; 32], crate::registration::Transform)>,
+    alternate: &crate::job::StackResult,
+) -> Result<crate::registration::Transform, String> {
+    let identities = &alternate
+        .provenance()
+        .ok_or("The source stack has no verified originals.")?
+        .sources;
+    let (base, donor) = common
+        .find_map(|(fingerprint, map)| {
+            let index = identities
+                .iter()
+                .position(|digest| *digest == fingerprint)?;
+            Some((map, alternate.source_mapping(index)?))
+        })
+        .ok_or("Choose a stack that shares a verified original with this image.")?;
+    if base == donor {
+        Ok(crate::registration::Transform::IDENTITY)
+    } else {
+        donor.inverse()?.compose(base)
     }
-    Ok([real(column)?, real(row)?])
 }
 
 /// Convert two pointer corners into a clipped, inclusive selection.
@@ -1794,7 +1842,7 @@ fn selection_rect(a: [f32; 2], b: [f32; 2], crop: Bounds) -> Result<Bounds, Stri
     Bounds::new(x.start, y.start, x.len(), y.len())
 }
 
-/// Use the same tool names in status and named layers.
+/// Use the same tool names in status and command labels.
 const fn mode_name(mode: Mode) -> &'static str {
     match mode {
         Mode::Pixels => "Pixels",

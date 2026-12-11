@@ -745,6 +745,38 @@ pub(super) fn start(session: &mut Session, window: &ComponentInstance) -> UiResu
     launch_recipe_config(session, window, recipe, config)
 }
 
+/// Stack the highlighted originals using the Stack workspace's source selection.
+/// # Errors
+/// Returns an invalid bracket, unavailable original, or job dispatch error.
+pub(super) fn stack_selected(
+    session: &mut Session,
+    window: &ComponentInstance,
+    _: &[Value],
+) -> UiResult {
+    ui::require_valid_settings(window)?;
+    sync(session, window)?;
+    let paths = session
+        .source_selection
+        .indices()
+        .iter()
+        .filter_map(|&index| session.sources.paths().get(index).cloned())
+        .collect::<Vec<_>>();
+    let project = &session
+        .projects
+        .batch
+        .tab(session.projects.active()?)?
+        .document;
+    let (recipe, replay) = project.selected_stack(&paths)?;
+    let config = recipe.job(None)?;
+    let config = if let Some(replay) = replay {
+        let identities = replay.known_sources().map(<[_]>::to_vec);
+        config.with_applied_registration(replay.review, identities)
+    } else {
+        config
+    };
+    launch_recipe_config(session, window, recipe, config)
+}
+
 /// Restore the pixels of a saved variant without changing the current draft.
 /// # Errors
 /// Returns a stale variant, unverified geometry, missing original, or worker failure.
@@ -1450,6 +1482,7 @@ fn linked_file(folder: &Path, path: &Path) -> Result<PathBuf, String> {
 /// # Errors
 /// Returns a failed result list binding.
 pub(super) fn show_results(session: &Session, window: &ComponentInstance) -> UiResult {
+    retouch_thumbnails(session, window)?;
     ui::show_results(
         window,
         &session.projects.batch,
@@ -1460,6 +1493,22 @@ pub(super) fn show_results(session: &Session, window: &ComponentInstance) -> UiR
             .map(|(index, entry)| (entry.variant, index)),
         &session.projects.restore_history,
     )
+}
+
+/// Bind bounded result thumbnails by the same stable row order as the stack list.
+/// # Errors
+/// Returns a failure to update the visible workspace model.
+pub(super) fn retouch_thumbnails(session: &Session, window: &ComponentInstance) -> UiResult {
+    let images = session
+        .results
+        .iter()
+        .map(|entry| entry.stack.thumbnail())
+        .collect::<Vec<_>>();
+    window.set_property(
+        "retouch-result-thumbnails",
+        slint::ModelRc::new(slint::VecModel::from(images)).into(),
+    )?;
+    Ok(())
 }
 
 /// Publish an ordinary completed stack when no persistent queue owns it.

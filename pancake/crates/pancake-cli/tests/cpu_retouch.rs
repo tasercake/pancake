@@ -155,32 +155,33 @@ fn edit_and_inspect_workfile() -> Result<(), Box<dyn std::error::Error>> {
     if !undo.status.success() || std::fs::read(&project)? != original {
         return Err(format!("Retouch edit failed: {:?}", undo.stderr).into());
     }
-    let preview = root.path().join("region.png");
     let inspected = command()
         .args(["retouch", "inspect"])
         .arg(&copy)
-        .args(["--json", "--region", "0", "0", "1", "1", "--output"])
-        .arg(&preview)
+        .arg("--json")
         .output()?;
     if !inspected.status.success() {
-        return Err(format!("Retouch inspection failed: {:?}", inspected.stderr).into());
+        return Err(String::from_utf8(inspected.stderr)?.into());
     }
-    let image = pancake::image_io::decode(&preview)?;
-    if [image.width(), image.height()] != [1, 1] {
-        return Err("The crop used incorrect coordinates.".into());
+    let summary: serde_json::Value = serde_json::from_slice(&inspected.stdout)?;
+    if summary.pointer("/project/revision") != Some(&0_i32.into())
+        || summary.pointer("/project/redo_action") != Some(&"Retouch".into())
+    {
+        return Err("Inspection lost the active edit history.".into());
     }
     Ok(())
 }
 
-/// Coordinate edits and layer changes address the same saved history and stable identity.
+/// A JSON gesture is durable, undoable, and validated before a workfile is written.
 /// # Errors
-/// Returns a failed command, workfile read, or revision mismatch.
+/// Returns a rejected round trip, script, or destination error.
 #[test]
-fn edit_coordinate_stroke_and_layer_by_identity() -> Result<(), Box<dyn std::error::Error>> {
+fn edit_brush_gesture_and_restore_history() -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let project = root.path().join("retouch.pancake");
     let paint = root.path().join("painted.pancake");
-    let hidden = root.path().join("hidden.pancake");
+    let earlier = root.path().join("earlier.pancake");
+    let gesture = root.path().join("stroke.json");
     write_project(&project)?;
     let edit = |source: &Path, output: &Path| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_pancake-cli"));
@@ -191,91 +192,48 @@ fn edit_coordinate_stroke_and_layer_by_identity() -> Result<(), Box<dyn std::err
             .arg(output);
         command
     };
-    let painted = edit(&project, &paint)
-        .args(["stroke", "0 0, 1 1", "--donor", "1", "--brush-size", "1"])
+    std::fs::write(&gesture, br#"{"tool":"brush","donor":1,"points":[[9,0]]}"#)?;
+    let rejected = edit(&project, &paint)
+        .arg("stroke")
+        .arg(&gesture)
         .output()?;
-    if !painted.status.success() {
-        return Err(String::from_utf8(painted.stderr)?.into());
-    }
-    let document = Document::read_project(std::fs::File::open(&paint)?)?;
-    let id = document.layers().last().ok_or("No painted layer.")?.id();
-    let changed = edit(&paint, &hidden)
-        .arg("layer")
-        .arg(id.to_string())
-        .args([
-            "--name",
-            "My repair",
-            "--visible",
-            "false",
-            "--opacity",
-            "32768",
-        ])
-        .output()?;
-    if !changed.status.success() {
-        return Err(String::from_utf8(changed.stderr)?.into());
-    }
-    let document = Document::read_project(std::fs::File::open(hidden)?)?;
-    let layer = document.layers().last().ok_or("No changed layer.")?;
-    if layer.id() != id || layer.name != "My repair" || layer.visible || layer.opacity != 32_768 {
-        return Err("The layer change lost its stable identity or properties.".into());
-    }
-    Ok(())
-}
-
-/// Resolve screen sizes using the same zoom conversion as the graphical workspace.
-/// # Errors
-/// Returns a subprocess, workfile, or stroke geometry error.
-#[test]
-fn edit_stroke_with_screen_sizes_and_zoom() -> Result<(), Box<dyn std::error::Error>> {
-    let root = tempfile::tempdir()?;
-    let project = root.path().join("retouch.pancake");
-    let paint = root.path().join("painted.pancake");
-    write_project(&project)?;
-    let stroke = |zoom: &str| {
-        Command::new(env!("CARGO_BIN_EXE_pancake-cli"))
-            .args(["retouch", "edit"])
-            .arg(&project)
-            .arg("--output")
-            .arg(&paint)
-            .args([
-                "stroke",
-                "1 1",
-                "--tool",
-                "heal",
-                "--sample",
-                "0 0",
-                "--brush-size",
-                "4",
-                "--detail-scale",
-                "6",
-                "--zoom",
-                zoom,
-            ])
-            .output()
-    };
-    let rejected = stroke("0")?;
     if rejected.status.success() || paint.exists() {
-        return Err("An invalid zoom must not publish an edit.".into());
+        return Err("An invalid gesture wrote a file.".into());
     }
-    let painted = stroke("2")?;
+    std::fs::write(
+        &gesture,
+        br#"{"tool":"brush","donor":1,"size":1,"points":[[0,0],[1,1]]}"#,
+    )?;
+    let painted = edit(&project, &paint)
+        .arg("stroke")
+        .arg(&gesture)
+        .output()?;
     if !painted.status.success() {
         return Err(String::from_utf8(painted.stderr)?.into());
     }
-    let document = Document::read_project(std::fs::File::open(paint)?)?;
-    let [layer] = document.layers() else {
-        return Err("Expected one repair from the zoomed stroke.".into());
-    };
-    if layer.settings.radius != 3 || layer.mask.at(1, 1) != u16::MAX || layer.mask.at(0, 1) != 0 {
-        return Err("The saved footprint and detail radius must use the supplied zoom.".into());
+    let painted = Document::read_project(std::fs::File::open(&paint)?)?;
+    if painted.repairs().len() != 1 || painted.render()?.samples().first() != Some(&1.0) {
+        return Err("The recorded stroke was not reproduced.".into());
+    }
+    let undone = edit(&paint, &earlier).arg("undo").output()?;
+    if !undone.status.success() {
+        return Err(String::from_utf8(undone.stderr)?.into());
+    }
+    let mut reopened = Document::read_project(std::fs::File::open(&earlier)?)?;
+    if !reopened.repairs().is_empty()
+        || !reopened.redo()
+        || reopened.render()?.samples() != painted.render()?.samples()
+    {
+        return Err("Undo and Redo did not survive the workfile round trip.".into());
     }
     Ok(())
 }
 
-/// Export layered delivery files and a copy of the named editable revision together.
+/// Export the flattened photo, its independent selection mask and the editable graph.
 /// # Errors
-/// Returns a fixture, codec, or preserved history error.
+/// Returns a failed publication or artifact that differs from the frozen revision.
 #[test]
-fn render_exports_layered_tiff_patch_bundle_and_project_copy()
+fn render_exports_photo_selection_and_editable_project_copy()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let project = root.path().join("retouch.pancake");
@@ -284,52 +242,30 @@ fn render_exports_layered_tiff_patch_bundle_and_project_copy()
         root.path(),
         &[
             "--revision",
-            "first repair",
+            "selected",
             "--output",
             "rendered.png",
-            "--layered-tiff-output",
-            "layers.tiff",
-            "--patch-bundle-output",
-            "patches.tar",
+            "--selection-mask-output",
+            "selection.png",
             "--project-output",
             "copy.pancake",
         ],
     )?;
-    let diagnostics = String::from_utf8(outcome.stderr)?;
-    if !outcome.status.success()
-        || !["layers.tiff", "patches.tar", "copy.pancake"]
-            .into_iter()
-            .all(|name| diagnostics.contains(name))
-        || !String::from_utf8(outcome.stdout)?.contains("revision 1")
-    {
-        return Err(format!("Retouch deliveries failed: {diagnostics}").into());
+    if !outcome.status.success() {
+        return Err(String::from_utf8(outcome.stderr)?.into());
     }
-    let layered = root.path().join("layers.tiff");
-    let tiff = std::fs::read(&layered)?;
-    let marker = b"Adobe Photoshop Document Data Block\0";
-    let layered_image = pancake::image_io::decode(&layered)?;
-    let flattened = pancake::image_io::decode(&root.path().join("rendered.png"))?;
-    if !tiff.windows(marker.len()).any(|bytes| bytes == marker)
-        || layered_image.samples().get(9..12) != Some(&[1.0, 1.0, 1.0])
-        || layered_image.samples() != flattened.samples()
-    {
-        return Err("The layered TIFF lost its layers or named revision pixels.".into());
-    }
-    let archive = std::fs::read(root.path().join("patches.tar"))?;
-    let archive = String::from_utf8_lossy(&archive);
-    if !["0001.tiff", "0001.png", "manifest.json"]
-        .into_iter()
-        .all(|name| archive.contains(name))
-    {
-        return Err("The patch bundle lost its raster, mask, or manifest.".into());
-    }
+    let photo = pancake::image_io::decode(&root.path().join("rendered.png"))?;
+    let crop = Bounds::new(0, 0, 2, 2)?;
+    let selection =
+        pancake::retouch::Mask::read_png(&std::fs::read(root.path().join("selection.png"))?, crop)?;
     let copy = Document::read_project(std::fs::File::open(root.path().join("copy.pancake"))?)?;
-    let original = Document::read_project(std::fs::File::open(project)?)?;
-    if copy.versions().get("first repair") != Some(&copy.revision())
-        || copy.layers().len() != 1
-        || original.revision() == copy.revision()
+    if photo.samples().get(9..12) != Some(&[1.0; 3][..])
+        || selection.at(0, 0) != u16::MAX
+        || selection.at(1, 1) != 0
+        || copy.versions().get("selected") != Some(&copy.revision())
+        || copy.repairs().len() != 1
     {
-        return Err("The project copy failed to preserve the named revision independently.".into());
+        return Err("Published artifacts did not share the exact named revision.".into());
     }
     Ok(())
 }
@@ -344,12 +280,17 @@ fn retouch_diagnostic_preflight_protects_the_project_and_destinations()
     let project = root.path().join("retouch.pancake");
     write_project(&project)?;
     let original = std::fs::read(&project)?;
-    let earlier = root.path().join("earlier.tar");
-    std::fs::write(&earlier, b"keep the earlier archive")?;
+    let earlier = root.path().join("earlier.png");
+    std::fs::write(&earlier, b"keep the earlier mask")?;
     std::fs::hard_link(&project, root.path().join("alias.pancake"))?;
     for (args, expected) in [
         (
-            &["--patch-bundle-output", "earlier.tar"][..],
+            &[
+                "--revision",
+                "selected",
+                "--selection-mask-output",
+                "earlier.png",
+            ][..],
             "already exists",
         ),
         (
@@ -358,10 +299,12 @@ fn retouch_diagnostic_preflight_protects_the_project_and_destinations()
         ),
         (
             &[
-                "--layered-tiff-output",
-                "same.tif",
+                "--revision",
+                "selected",
+                "--selection-mask-output",
+                "same.png",
                 "--output",
-                "./same.tif",
+                "./same.png",
             ][..],
             "same destination",
         ),
@@ -376,20 +319,22 @@ fn retouch_diagnostic_preflight_protects_the_project_and_destinations()
         }
     }
     if std::fs::read(project)? != original
-        || std::fs::read(&earlier)? != b"keep the earlier archive"
-        || root.path().join("same.tif").exists()
+        || std::fs::read(&earlier)? != b"keep the earlier mask"
+        || root.path().join("same.png").exists()
     {
         return Err("Retouch preflight allowed an unsafe publication.".into());
     }
     let replacement = render_in(
         root.path(),
         &[
-            "--patch-bundle-output",
-            "earlier.tar",
+            "--revision",
+            "selected",
+            "--selection-mask-output",
+            "earlier.png",
             "--replace-diagnostics",
         ],
     )?;
-    if !replacement.status.success() || std::fs::read(&earlier)? == b"keep the earlier archive" {
+    if !replacement.status.success() || std::fs::read(&earlier)? == b"keep the earlier mask" {
         return Err("Explicit diagnostic replacement failed.".into());
     }
     Ok(())
@@ -425,43 +370,18 @@ fn write_project(project: &Path) -> Result<(), Box<dyn std::error::Error>> {
         &[Dab::at(1.0, 1.0, 1.0)?],
     )?;
     edit.keep("first repair")?;
+    let first = edit.revision();
+    let mut editor = pancake::retouch::Editor::new(edit);
+    let mut mask = Vec::new();
+    pancake::retouch::Mask::rectangle(Bounds::new(0, 0, 2, 2)?, Bounds::new(0, 0, 1, 1)?)?
+        .write_png(&mut mask)?;
+    editor.import_mask(&mask)?;
+    let mut edit = editor.document().clone();
+    edit.keep("selected")?;
+    edit.select_revision(first)?;
     if !(edit.undo()) {
         return Err("The named revision can be exported while another revision is active".into());
     }
     edit.save_file(project)?;
-    Ok(())
-}
-
-/// Render the exact named layer's grayscale coverage from a saved revision.
-/// # Errors
-/// Returns a fixture, encoder, or wrong mask error.
-#[test]
-fn retouch_cli_exports_the_named_layer_mask() -> Result<(), Box<dyn std::error::Error>> {
-    let root = tempfile::tempdir()?;
-    write_project(&root.path().join("retouch.pancake"))?;
-    let outcome = render_in(
-        root.path(),
-        &[
-            "--revision",
-            "first repair",
-            "--layer-mask-id",
-            "1",
-            "--layer-mask-output",
-            "repair.png",
-        ],
-    )?;
-    if !outcome.status.success() {
-        return Err(String::from_utf8(outcome.stderr)?.into());
-    }
-    let bytes = std::fs::read(root.path().join("repair.png"))?;
-    if bytes.get(24..26) != Some(&[16, 0]) {
-        return Err("The repair mask must be a 16-bit grayscale PNG.".into());
-    }
-    let document =
-        Document::read_project(std::fs::File::open(root.path().join("retouch.pancake"))?)?;
-    let mask = pancake::retouch::Mask::read_png(&bytes, document.crop())?;
-    if mask.at(0, 0) != 0 || mask.at(1, 1) != u16::MAX {
-        return Err("The repair mask did not preserve painted and unpainted values.".into());
-    }
     Ok(())
 }

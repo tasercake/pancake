@@ -1428,11 +1428,9 @@ fn observe_retouch_stroke(
     adapter.dispatch_event(WindowEvent::KeyReleased { text: "=".into() });
     let zoomed = render(adapter)?;
     if photo_width(&zoomed)? <= photo_width(&fitted)?
-        || brush_cursor_span(&fitted, x, y)? != brush_cursor_span(&zoomed, x, y)?
+        || brush_cursor_span(&fitted, x, y)? >= brush_cursor_span(&zoomed, x, y)?
     {
-        return Err(
-            "Zooming in should enlarge the image while keeping the brush outline fixed.".into(),
-        );
+        return Err("Zooming in should enlarge the brush outline along with the image.".into());
     }
     adapter.dispatch_event(WindowEvent::PointerPressed {
         position,

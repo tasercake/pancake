@@ -624,7 +624,7 @@ fn execute(
     drop(initial_strip);
     control.checkpoint_position(Stage::Prepare, Some(Activity::default()))?;
     let settings = config.settings();
-    let dimensions = [first.width(), first.height()];
+    let dimensions = replay_dimensions(&config, &first);
     let working_bytes =
         capacity::native_budget(dimensions, config.inputs().len(), *settings, options)?;
     let runtime =
@@ -639,7 +639,7 @@ fn execute(
         settings,
         &first,
         options,
-        strip_input && runtime.physical_gpu(),
+        strip_input && runtime.physical_gpu() && config.replay().is_none(),
     );
     let readers = inputs::reader_count(
         settings,
@@ -676,6 +676,15 @@ fn execute(
         ))
     })?;
     finish_native(config, product, &runtime, options, control, identities)
+}
+
+/// Use the first original's dimensions or the frozen registration canvas.
+#[cfg(not(target_family = "wasm"))]
+fn replay_dimensions(config: &JobConfig, first: &RgbImage) -> [usize; 2] {
+    config.replay().map_or_else(
+        || [first.width(), first.height()],
+        |replay| replay.review.canvas,
+    )
 }
 
 /// Verify the final result and commit requested rendered delivery.

@@ -402,6 +402,7 @@ impl Session {
         }),
         ("toggle-all-sources", |s, w, _| s.selection.toggle_all(w)),
         ("stack", |s, w, _| projects::start(s, w)),
+        ("stack-selected", |s, w, _| projects::stack_selected(s, w)),
         ("preview-alignment", |s, w, _| {
             let mut settings = projects::framing_settings(s, w)?;
             settings.check_frames = true;
@@ -420,9 +421,6 @@ impl Session {
             s.select_result(w, ordinal(args.first())?)
         }),
         ("inspect-pixel", Self::inspect_pixel),
-        ("inspect-coordinates", |session, window, args| {
-            session.inspect_pixel(window, &view::typed_inspection_point(args)?)
-        }),
         ("select-result-view", |s, w, args| {
             s.jobs.select_effect(w, &s.host, ordinal(args.first())?)
         }),
@@ -670,7 +668,9 @@ impl Session {
         if let Some(previous) = self.jobs.receive(window, &self.host, serialized, pixels)? {
             self.restore(window, previous)?;
         }
-        projects::finished(self, window, serialized)
+        projects::finished(self, window, serialized)?;
+        self.retouch
+            .present_target(window, self.jobs.retained_id(window)?)
     }
 
     /// Accept project file, folder and persistence notifications.
@@ -1137,6 +1137,7 @@ impl Session {
         window.set_property("source-preview-failed", false.into())?;
         self.clear_hover(window)?;
         view::original(window)?;
+        self.retouch.present_target(window, None)?;
         self.preview(window, Target::Selected, file)?;
         self.warm(window, index)
     }
@@ -1375,7 +1376,8 @@ impl Session {
             self.retouch
                 .start(window, &self.host, result, recipe.as_ref(), None)?;
         }
-        Ok(())
+        self.retouch
+            .present_target(window, self.jobs.retained_id(window)?)
     }
 
     /// Move from hold or inspection to the most recently completed frame or result.
@@ -1540,7 +1542,7 @@ impl Session {
         let kind = i32::try_from(ordinal(args.first())?)?;
         let revision = self
             .retouch
-            .delivery_snapshot(false)
+            .target(self.jobs.retained_id(window)?)
             .ok_or("Open a Retouch revision before exporting.")?;
         self.jobs
             .open_retouch_delivery(window, revision, kind, false)
@@ -1616,6 +1618,8 @@ impl Session {
             } => {
                 self.retouch
                     .acknowledge_project(&self.host, &snapshot, receipt)?;
+                self.retouch
+                    .present_target(window, self.jobs.retained_id(window)?)?;
                 if continuing {
                     self.start_delivery_before_transition(window)?;
                 }

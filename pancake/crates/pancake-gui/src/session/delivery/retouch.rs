@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use pancake::retouch::delivery::Artifact;
 use pancake_workspace::delivery::{self, RetouchDraft};
-use pancake_workspace::presentation::{UiResult, ordinal, text, value};
+use pancake_workspace::presentation::{UiResult, ordinal, text};
 use slint_interpreter::{ComponentInstance, Value};
 
 use super::{Output, Session, close_sheet, refresh_receipts, show_recipe, show_sheet};
@@ -15,9 +15,11 @@ pub(super) struct Draft {
     /// Document fixed at the start of the sheet.
     pub(super) document: usize,
     /// Exact committed revision frozen by the sheet.
-    revision: usize,
+    pub(super) revision: usize,
     /// Continue an original leave request after the project actually saves.
     pub(super) continue_transition: bool,
+    /// An ordinary Save to a previously confirmed path without a sheet.
+    pub(super) direct: bool,
     /// Whether to deliver the original fused results after saving editable work.
     export_stacks: bool,
 }
@@ -34,17 +36,59 @@ pub(in crate::session) fn open(
         return Ok(());
     }
     let kind = i32::try_from(ordinal(args.first())?)?;
-    if !matches!(kind, 0_i32 | 4_i32..=7_i32 | 9_i32) {
+    if !matches!(kind, 0_i32 | 6_i32 | 7_i32) {
         return Err("Choose an available Retouch output.".into());
     }
-    let document = session
-        .retouch
-        .document()
-        .ok_or("Open a Retouch document first.")?;
-    if !value::<bool>(window, "retouch-ready")? {
-        return Err("Wait for the Retouch document to finish opening.".into());
-    }
+    let document =
+        super::super::retouch::target(session).ok_or("Open a Retouch document first.")?;
     begin(session, window, document, kind, None)
+}
+
+/// Save the latest exact revision to its own confirmed path.
+/// # Errors
+/// Returns an unavailable revision, invalid path, or publication dispatch error.
+pub(in crate::session) fn save_current(
+    session: &mut Session,
+    window: &ComponentInstance,
+) -> UiResult {
+    if session.delivery.writing() || session.file_panel.is_some() {
+        return Ok(());
+    }
+    let document =
+        super::super::retouch::target(session).ok_or("Open a Retouch document first.")?;
+    let revision = session
+        .retouch
+        .revision(document)
+        .ok_or("Wait for Retouch to finish updating.")?;
+    let Some((path, stamp)) = revision.workfile.as_ref().zip(revision.stamp.as_ref()) else {
+        return begin(session, window, document, 7_i32, None);
+    };
+    if !stamp.matches(path) {
+        begin(session, window, document, 7_i32, None)?;
+        return text(
+            window,
+            "delivery-status",
+            "This project file changed outside Pancake. Choose a new destination.",
+        );
+    }
+    let path =
+        pancake::result_export::validate_destination(path, &super::protected_sources(session))?;
+    let index = revision.index;
+    let plan = super::WritePlan {
+        output: Output::Retouch(document, index, Artifact::Project),
+        path,
+        prior: Some(std::sync::Arc::clone(stamp)),
+    };
+    super::start(session, window, plan, true)?;
+    session.delivery.editor = Some(Draft {
+        document,
+        revision: index,
+        direct: true,
+        continue_transition: false,
+        export_stacks: false,
+    });
+    text(window, "retouch-status", "Saving project…")?;
+    text(window, "stack-status", "Saving Retouch project…")
 }
 
 /// Keep the leave request while opening an editable project destination.
@@ -90,6 +134,7 @@ fn begin(
         revision: revision.index,
         continue_transition: leave.is_some(),
         export_stacks: leave.unwrap_or_default(),
+        direct: false,
     };
     let result = session
         .results
@@ -120,6 +165,7 @@ fn begin(
         ("Retouch project".into(), "pancake-retouched".into(), None)
     };
     let [width, height] = revision.size;
+    let has_selection = revision.has_selection;
     let title = format!("{label} · Revision {}", draft.revision);
     let project = kind == 7_i32;
     let (heading, summary) = if project {
@@ -154,14 +200,7 @@ fn begin(
     window.set_property("delivery-conflict", false.into())?;
     window.set_property("delivery-has-depth", false.into())?;
     window.set_property("delivery-has-attribution", false.into())?;
-    window.set_property(
-        "delivery-has-selection",
-        window.get_property("retouch-selection")?,
-    )?;
-    window.set_property(
-        "delivery-layer-index",
-        window.get_property("retouch-layer")?,
-    )?;
+    window.set_property("delivery-has-selection", has_selection.into())?;
     window.set_property(
         "delivery-has-profile",
         result
@@ -169,6 +208,11 @@ fn begin(
             .into(),
     )?;
     window.set_property("delivery-revealable", false.into())?;
+    text(
+        window,
+        "delivery-preview-target",
+        &format!("retouch/{}:{}", draft.document, draft.revision),
+    )?;
     show_sheet(session, window)
 }
 
@@ -223,6 +267,15 @@ pub(super) fn complete(
         session
             .retouch
             .record_project_copy(document, checkpoint, path.clone());
+    }
+    if draft.direct {
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        let message = format!("Saved {name}");
+        text(window, "retouch-status", &message)?;
+        text(window, "stack-status", &message)?;
     }
     receipts.insert(0, (artifact, path));
     refresh_receipts(session, window)?;

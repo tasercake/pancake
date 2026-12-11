@@ -76,12 +76,9 @@ In the desktop app, press **Ctrl+W** (**Cmd+W** on macOS) to close the selected
 project tab. Press **Ctrl+Shift+W** (**Cmd+Shift+W** on macOS) to close the
 window. Both actions ask before discarding unsaved work.
 
-In **Inspect source**, enter a pixel column and row and activate **Inspect
-pixel**. In **Retouch**, choose **Rectangle**, enter the column, row, width,
-and height, then activate **Set area**. For brush, lasso, or sample tools,
-enter the points as column and row pairs, with a comma between points.
-Activate **Apply points**, or **Set sample** for Clone and Heal. Coordinates
-use the zero-based reference canvas.
+In **Inspect source**, focus the image and use the arrow keys to inspect a
+pixel. Hold Shift to move farther. The viewer announces the selected original
+and the source position.
 
 **Open project…** also opens older settings saved as JSON. Use
 **Save project…** to save the opened bracket as a Pancake project.
@@ -246,81 +243,64 @@ originals of the same upright size. It keeps the surrounding pixels needed by
 the focus filter and displays the selected rectangle.
 
 To compare two saved renders in the current project, choose **Saved render A**
-and **Saved render B**, then click **Compare**. Use a rectangle inside both
-delivered crops. Leave the four fields empty to center a selection in their
-shared area. **Show A** and **Show B** keep the same zoom and pan. At **1:1**,
+and **Saved render B**, then click **Compare**. Use **Draw region** to mark a rectangle inside both delivered crops. Compare centers the region in their shared area when no rectangle is selected. **Show A** and **Show B** keep the same zoom and pan. At **1:1**,
 one image pixel occupies one display pixel. Use Fit, zoom, or drag to navigate
 the region. **Close proof** or Escape returns to the normal viewer. The proof
 limit is 1,048,576 requested pixels.
 
 ## Retouch a finished stack
 
-Select a result and click **Retouch**. On a wide workspace the edited image and
-original stack open side by side at the same zoom. Use **Compare** to show or
-hide the second pane. Hold Space and drag either image to pan. Wheel zoom keeps
-the detail under the pointer. **View** can show changes or isolate a layer or its
-mask. Click **Done** to return to the stack.
+Select a result and click **Retouch**. **After** shows the current edit, **Before**
+shows the automatic stack, and **Source** shows the thumbnail you pinned. All
+three keep the same zoom and pan. Hold the backslash key while the canvas has
+focus to peek at Before. Use **Back to Stack** to return to stacking.
 
-Choose an aligned original or a compatible alternate result under **Repair
-source**. Use **Previous** and **Next** or the arrow keys with the image focused
-to browse the original captures. The comparison caption names the displayed
-source. Automatic mode chooses one eligible original at the beginning of each
-stroke and shows the original it used. To build a foreground source, use
-**Choose frames…** or enter a frame range, choose a method, and click **Build
-repair source**. With a selection,
-**Rebuild selected area** applies the chosen frames and method directly as a
-layer. **Source options** lets you align a pinned source locally or exclude it
-inside a selected area for the next rebuild.
+The filmstrip has separate **Originals** and **Stack results** rails. Click a
+thumbnail to pin it for repairs. **Suggest source** uses the cursor position
+to recommend an original. **Use suggested source** pins that photo. For a
+partial stack, turn on **Select frames** in Stack and pick the originals. You
+can also select a range with Shift. Click **Stack selected frames**. Pancake keeps the full
+bracket and adds the partial stack to the project's results. Pin that result
+in Retouch to use it as a donor.
 
-The tool bar puts the brush, clone stamp, healing brush, eraser, restore, and
-selection tools above the image. Hover an icon to see its name. The tool bar
-shows the active tool's settings. Choose **Use automatic source** when you want
-the Stack Brush to suggest an original. To clone or heal, click a clean
-sample on the edited image and then paint the repair. The sample marker shows
-where you started and the source offset stays aligned across strokes. Use **Set
-sample point** to choose a different spot. **Restore original** paints back part
-of the automatic stack. Each repair gets a numbered layer. Undo and redo are
-available above the canvas, including while working with coordinates.
+Paint with a mouse, finger, pen, or keyboard. Hold Space and drag, switch to
+**Hand**, or use two fingers to pan and pinch. To paint or draw with the
+keyboard, focus the canvas, move the cursor with the arrow keys, press Enter
+to start, and press Enter again to finish. Escape cancels the current gesture.
+The brush size is in image pixels. Use the size slider or press `[` and `]`
+with the canvas focused. The outline grows on screen as you zoom in.
 
-Enter an exact brush size and press Enter. **Size** and **Detail scale** use
-screen pixels. Zoom in to paint a smaller
-area of the photo with the same brush outline. Use `[` or `]` with the image
-viewer focused to shrink or enlarge the brush. Pancake converts the settings
-to whole image pixels at the start of each stroke, within the supported
-brush and filter ranges.
+**Clone** and **Heal** sample the edited image. Use **Set sample point** or
+Alt/Option-click on the clean area, then paint. The source stays aligned across
+strokes until you resample. **Restore original** paints back the automatic
+stack. To adjust a pinned source, click **Align source** and drag its overlay,
+or use the arrow keys. Click **Apply alignment** or press Enter to commit it.
 
-Draw a rectangle or lasso to limit brush strokes and erasing to that area.
-Under **Mask options**, enter a radius in image pixels before feathering,
-growing, or shrinking the selection. Tone controls preview over the selected
-area or the whole image. Apply to keep the adjustment as a layer or cancel to
-return to the committed image. To smooth a background, select it, review the
-listed source, and click **Preview smoother background**. Pin a different
-source to preview its effect.
+Use **Rectangle** or **Lasso** to limit repairs to an area. Drag a rectangle
+corner to resize it. **Select all**, **Clear**, and **Overlay** are available
+above the canvas. **Refine** previews feathering before you apply it. Tone
+controls preview over the selection or the whole image until you apply them.
+Undo and redo cover repairs, selection changes, alignment, and applied tone.
+Use Ctrl+Z and Ctrl+Shift+Z (Cmd+Z and Cmd+Shift+Z on macOS), or the labeled
+toolbar buttons. **Versions** lets you name a revision and reopen it later.
 
-Use **File → Save project…**, **Save project…** in the Retouch toolbar, or Ctrl+S
-(Cmd+S on macOS) to keep the layers, masks, undo history, and saved versions.
-The toolbar shows **Unsaved edits** until the project is saved. The project
-links to the original photos and records the changes. When you use
-**File → Open project…**, Pancake uses its local cache or reconstructs the base
-from the verified originals. **File → Recover edits** opens the latest local
-checkpoint.
+**Save** or Ctrl+S (Cmd+S on macOS) keeps the complete edit history and named
+versions. Choose a destination on the first save. Later saves reuse that
+confirmed location. Use **File → Save project as…** for a new copy. Earlier
+workfiles open with their saved appearance, versions, and undo history. The
+first save uses a new file in the repair-history format. **File → Recover
+edits** opens the latest available local checkpoint.
 
 Use **Relink originals…** if a project cannot open because its photos moved.
-While editing, use **File → Relink multiple originals…** to match a group of
-moved files by their recorded content. **File → Relink original** lets you
-choose one frame by name and verifies the replacement file.
+While editing, **File → Relink multiple originals…** verifies the contents of
+a group of files. **File → Relink original** matches one capture by content.
 
-The **Export** sheet names the current Retouch revision and offers the flattened
-photo, 16-bit layered TIFF, a patch and mask archive, and separate **Selection
-mask** and **Layer mask** outputs when available. Each mask command exports its
-named target. Use layered TIFF to hand off named raster layers and masks.
-The TAR archive holds floating-point TIFF patches, 16-bit PNG masks, and a
-manifest with first-frame placement. For a rendered handoff, composite the
-visible patches bottom to top where their masks are nonzero. The patch colors
-already account for mask coverage and opacity. Use **Save project…** to preserve
-editable history after exporting any of these files.
-
-Retouch is available in the browser build with the same editing tools.
+**Export edited photo** uses the edited revision after you return to Stack.
+The export sheet identifies the revision and previews the flattened image or
+the current **Selection mask**. Use **File → Export original stack…** for an
+explicit unedited copy. The unsaved badge stays visible until you save the
+editable project. [Browser saving](browser.md#save-and-export-retouch-edits)
+describes the browser's local storage and download choices.
 
 ## Adjust a stack
 

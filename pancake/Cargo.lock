@@ -5600,7 +5600,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "tar",
  "tempfile",
  "tiff",
  "uuid",
@@ -5615,6 +5614,7 @@ dependencies = [
  "clap",
  "ctrlc",
  "pancake",
+ "serde",
  "serde_json",
  "tempfile",
 ]

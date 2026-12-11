@@ -32,6 +32,8 @@ const CANCELLED: &str = "Export cancelled.";
 
 pub(in crate::session) mod batch;
 mod preview;
+pub(super) use preview::PreviewRequest;
+pub(super) use retouch::save_current as save_current_retouch;
 mod retouch;
 pub(super) use batch::open as open_batch;
 pub(super) use retouch::{
@@ -220,6 +222,8 @@ struct WritePlan {
     output: Output,
     /// Exact named output after picker selection and validation.
     path: PathBuf,
+    /// Existing copy that must remain identical before automatic replacement.
+    prior: Option<Arc<super::retouch::WorkfileStamp>>,
 }
 
 /// Publication is tied to precisely one retained result or edited revision.
@@ -605,7 +609,7 @@ pub(super) fn open(session: &mut Session, window: &ComponentInstance, args: &[Va
         return Err("Missing export result.".into());
     };
     let selection = i32::try_from(index.clone()).map_err(|_| "Invalid export result.")?;
-    if selection == -1_i32 && session.retouch.is_active() {
+    if selection == -1_i32 && super::retouch::target(session).is_some() {
         return retouch::open(session, window, &[0_i32.into()]);
     }
     let indices = match selection {
@@ -729,7 +733,11 @@ fn save_impl(session: &mut Session, window: &ComponentInstance, args: &[Value]) 
         .ok_or("Choose a destination folder.")?;
     let path = folder.join(file_name);
     let path = result_export::validate_destination(&path, &protected_sources(session))?;
-    let plan = WritePlan { output, path };
+    let plan = WritePlan {
+        output,
+        path,
+        prior: None,
+    };
     text(window, "delivery-error", "")?;
     if collision(&plan.path)? {
         text(
@@ -817,6 +825,7 @@ fn start(
         path: plan.path.clone(),
         output: plan.output,
         replace,
+        prior: plan.prior.clone(),
         profile: session.delivery.profile.clone(),
         defaults: session.delivery.defaults.clone(),
         sources: protected_sources(session),
@@ -929,6 +938,8 @@ pub(super) struct Publication {
     output: Output,
     /// The photographer explicitly chose replacement for this path.
     replace: bool,
+    /// Identity required for ordinary Save to an existing project.
+    prior: Option<Arc<super::retouch::WorkfileStamp>>,
     /// Native profile for the remembered folder and photo recipe.
     profile: PathBuf,
     /// Preferences from the last accepted delivery.
@@ -989,6 +1000,13 @@ impl Publication {
         })?;
         staged.protect_sources(&self.sources)?;
         self.check_cancelled()?;
+        if self
+            .prior
+            .as_ref()
+            .is_some_and(|stamp| !stamp.matches(staged.destination()))
+        {
+            return Err("This project file changed outside Pancake. Use Save As to choose a new destination.".into());
+        }
         publish_desktop_action(&self.owner, &self.events, Update::Publishing);
         if self.replace {
             let actual = staged.destination().to_path_buf();
@@ -1064,11 +1082,20 @@ pub(super) fn advance(session: &mut Session, window: &ComponentInstance) -> UiRe
                 .take()
                 .ok_or("The export job is unavailable.")?;
             window.set_property("delivery-busy", false.into())?;
-            match outcome {
+            let direct = session.delivery.editor.is_some_and(|draft| draft.direct);
+            let result = match outcome {
                 Ok(written) => complete(session, window, &work.plan, written),
                 Err(error) if error == CANCELLED => text(window, "delivery-status", CANCELLED),
+                Err(error) if work.plan.prior.is_some() => {
+                    text(window, "retouch-status", &error)?;
+                    text(window, "stack-status", &error)
+                }
                 Err(error) => fail(window, &error),
+            };
+            if direct {
+                session.delivery.editor = None;
             }
+            result
         }
         None => Ok(()),
     }

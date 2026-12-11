@@ -252,7 +252,7 @@ Usage: pancake-cli retouch [OPTIONS] <COMMAND>
 
 Commands:
   new       Make a new editable project from a base and aligned donors
-  inspect   Inspect project history, layers and a bounded region
+  inspect   Inspect project history and completed repairs
   edit      Save an undoable edit to a new project file
   validate  Validate project geometry, history, and asset checksums
   render    Render a stored revision or the current project head
@@ -300,7 +300,7 @@ Options:
 ## `pancake-cli retouch inspect`
 
 ```text
-Inspect project history, layers and a bounded region
+Inspect project history and completed repairs
 
 Usage: pancake-cli retouch inspect [OPTIONS] <PROJECT>
 
@@ -318,12 +318,6 @@ Options:
       --originals <FOLDER>
           Locate moved original photos in this folder
 
-      --region <X> <Y> <WIDTH> <HEIGHT>
-          Optional crop in the reference canvas
-
-      --output <PNG>
-          Save the requested region as an eight-bit display PNG
-
   -h, --help
           Print help
 ```
@@ -336,19 +330,16 @@ Save an undoable edit to a new project file
 Usage: pancake-cli retouch edit [OPTIONS] --output <OUTPUT> <PROJECT> <COMMAND>
 
 Commands:
-  undo             Open the previous revision
-  redo             Reapply the next revision
-  name             Name the current revision
-  add-donor        Add an already aligned image to the donor list
-  relink           Relink an original capture by fingerprint and saved registration
-  apply-mask       Apply a PNG coverage mask as one named repair layer
-  stroke           Apply a brush stroke using exact reference-canvas points
-  layer            Change a repair by the layer ID reported by inspect
-  remove-layer     Remove the chosen layer in the new revision
-  duplicate-layer  Duplicate a repair layer
-  move-layer       Reorder a repair layer
-  rebuild          Recombine registered donors over a selected region
-  help             Print this message or the help of the given subcommand(s)
+  undo        Open the previous revision
+  redo        Reapply the next revision
+  name        Name the current revision
+  add-donor   Add an already aligned image to the donor list
+  relink      Relink an original capture by fingerprint and saved registration
+  apply-mask  Apply a PNG coverage mask as one named repair
+  stroke      Replay a brush gesture from a JSON file
+  select      Commit an image-sized PNG as the selection
+  deselect    Clear the current selection
+  help        Print this message or the help of the given subcommand(s)
 
 Arguments:
   <PROJECT>
@@ -479,7 +470,7 @@ Options:
 ## `pancake-cli retouch edit apply-mask`
 
 ```text
-Apply a PNG coverage mask as one named repair layer
+Apply a PNG coverage mask as one named repair
 
 Usage: pancake-cli retouch edit --output <OUTPUT> <PROJECT> apply-mask [OPTIONS] --donor <DONOR> <MASK>
 
@@ -495,7 +486,7 @@ Options:
           Write the result and artifact outcomes as JSON
 
       --name <NAME>
-          Label for the repair layer
+          Label for the repair
 
           [default: "Masked repair"]
 
@@ -514,95 +505,13 @@ Options:
 ## `pancake-cli retouch edit stroke`
 
 ```text
-Apply a brush stroke using exact reference-canvas points
+Replay a brush gesture from a JSON file
 
-Usage: pancake-cli retouch edit --output <OUTPUT> <PROJECT> stroke [OPTIONS] <POINTS>
-
-Arguments:
-  <POINTS>
-          Space-separated column and row for each point, with commas between points
-
-Options:
-      --donor <DONOR>
-          Donor index from retouch inspect
-
-      --json
-          Write the result and artifact outcomes as JSON
-
-      --brush-size <BRUSH_SIZE>
-          Brush diameter in image pixels, or in screen pixels with --zoom
-
-      --originals <FOLDER>
-          Locate moved original photos in this folder
-
-      --detail-scale <DETAIL_SCALE>
-          Texture radius in image pixels, or in screen pixels with --zoom
-
-      --zoom <ZOOM>
-          Screen pixels per image pixel. For example, use 2 for 200% zoom
-
-      --layer <LAYER>
-          Stable layer ID to erase from
-
-      --tool <TOOL>
-          Use a selected Retouch tool
-
-          [default: brush]
-          [possible values: brush, clone, heal, erase, restore, tone]
-
-      --sample <SAMPLE>
-          Pick a sample first for Clone or Heal
-
-      --exposure <EXPOSURE>
-          Tone adjustment in hundredths of an exposure stop
-
-  -h, --help
-          Print help
-```
-
-## `pancake-cli retouch edit layer`
-
-```text
-Change a repair by the layer ID reported by inspect
-
-Usage: pancake-cli retouch edit --output <OUTPUT> <PROJECT> layer [OPTIONS] <ID>
+Usage: pancake-cli retouch edit --output <OUTPUT> <PROJECT> stroke [OPTIONS] <GESTURE>
 
 Arguments:
-  <ID>
-          Stable layer identity in this project
-
-Options:
-      --json
-          Write the result and artifact outcomes as JSON
-
-      --name <NAME>
-          New layer name
-
-      --originals <FOLDER>
-          Locate moved original photos in this folder
-
-      --visible <VISIBLE>
-          Include the layer in the rendered result
-
-          [possible values: true, false]
-
-      --opacity <OPACITY>
-          Strength on the integer scale from 0 to 65535
-
-  -h, --help
-          Print help
-```
-
-## `pancake-cli retouch edit remove-layer`
-
-```text
-Remove the chosen layer in the new revision
-
-Usage: pancake-cli retouch edit --output <OUTPUT> <PROJECT> remove-layer [OPTIONS] <LAYER>
-
-Arguments:
-  <LAYER>
-          Zero-based layer index
+  <GESTURE>
+          JSON file with tool, points, and optional donor, sample, size and exposure
 
 Options:
       --json
@@ -615,16 +524,16 @@ Options:
           Print help
 ```
 
-## `pancake-cli retouch edit duplicate-layer`
+## `pancake-cli retouch edit select`
 
 ```text
-Duplicate a repair layer
+Commit an image-sized PNG as the selection
 
-Usage: pancake-cli retouch edit --output <OUTPUT> <PROJECT> duplicate-layer [OPTIONS] <LAYER>
+Usage: pancake-cli retouch edit --output <OUTPUT> <PROJECT> select [OPTIONS] <MASK>
 
 Arguments:
-  <LAYER>
-          Zero-based layer index
+  <MASK>
+          Grayscale selection coverage mask
 
 Options:
       --json
@@ -637,19 +546,12 @@ Options:
           Print help
 ```
 
-## `pancake-cli retouch edit move-layer`
+## `pancake-cli retouch edit deselect`
 
 ```text
-Reorder a repair layer
+Clear the current selection
 
-Usage: pancake-cli retouch edit --output <OUTPUT> <PROJECT> move-layer [OPTIONS] <FROM> <TO>
-
-Arguments:
-  <FROM>
-          Zero-based source index
-
-  <TO>
-          Zero-based destination index
+Usage: pancake-cli retouch edit --output <OUTPUT> <PROJECT> deselect [OPTIONS]
 
 Options:
       --json
@@ -657,36 +559,6 @@ Options:
 
       --originals <FOLDER>
           Locate moved original photos in this folder
-
-  -h, --help
-          Print help
-```
-
-## `pancake-cli retouch edit rebuild`
-
-```text
-Recombine registered donors over a selected region
-
-Usage: pancake-cli retouch edit --output <OUTPUT> <PROJECT> rebuild [OPTIONS] --region <X> <Y> <WIDTH> <HEIGHT> --donor <DONOR>
-
-Options:
-      --json
-          Write the result and artifact outcomes as JSON
-
-      --region <X> <Y> <WIDTH> <HEIGHT>
-          Region in reference-canvas pixels
-
-      --donor <DONOR>
-          Donor indices in capture order. Repeat for more frames
-
-      --originals <FOLDER>
-          Locate moved original photos in this folder
-
-      --method <METHOD>
-          Fusion method
-
-      --device <DEVICE>
-          Select the native runtime
 
   -h, --help
           Print help
@@ -744,20 +616,11 @@ Options:
       --bit-depth <BIT_DEPTH>
           Flattened TIFF or PNG integer-channel precision (default 16)
 
-      --layered-tiff-output <PATH>
-          Save a layered 16-bit TIFF with editable masks for compatible editors
-
-      --patch-bundle-output <PATH>
-          Save a TAR archive with resolved patches, masks, and placement metadata
-
       --project-output <PATH>
           Save an editable Pancake project copy with its named versions
 
-      --layer-mask-output <PATH>
-          Save one repair's 16-bit grayscale PNG mask with its canvas placement
-
-      --layer-mask-id <LAYER_MASK_ID>
-          Stable layer ID from retouch inspect, in the selected revision
+      --selection-mask-output <PATH>
+          Save the current selection as a 16-bit grayscale PNG
 
       --replace-diagnostics
           Permit replacing existing specialist deliveries or project copy files
@@ -936,6 +799,12 @@ Options:
 
       --variant <VARIANT>
           Name of a saved result to rebuild
+
+      --selected <FRAME> <FRAME>...
+          Stack these originals from the project in its capture order
+
+      --project-output <PROJECT_OUTPUT>
+          Save the result and its verified geometry in a new project
 
       --cpu
           Use the CPU on this machine

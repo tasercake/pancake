@@ -14,9 +14,7 @@ mod assist;
 mod captures;
 pub mod delivery;
 mod editor;
-mod layered;
 mod mask;
-mod patch_bundle;
 mod project;
 mod render;
 mod restack;
@@ -122,38 +120,6 @@ pub fn stack_brush_frames(
         .map(|sample| sample.frame);
     stack_brush_candidates(count, recorded)
 }
-
-/// Resolve a one-based frame range or an empty all-frames choice.
-/// # Errors
-/// Returns an empty capture catalog or an invalid range.
-pub fn repair_frame_range(query: &str, count: usize) -> Result<Vec<usize>, String> {
-    if count == 0 {
-        return Err("Relink the original frames to rebuild this area.".into());
-    }
-    if query.trim().is_empty() {
-        return Ok((0..count).collect());
-    }
-    let number = |field: &str| {
-        field
-            .trim()
-            .parse::<usize>()
-            .ok()
-            .filter(|number| (1..=count).contains(number))
-            .ok_or_else(|| "Enter frame numbers within the bracket, such as 1-3,5.".to_owned())
-    };
-    let mut frames = BTreeSet::new();
-    for field in query.split(',') {
-        let (first, last) = field.split_once('-').unwrap_or((field, field));
-        let first = number(first)?;
-        let last = number(last)?;
-        if first > last {
-            return Err("Use increasing frame ranges.".into());
-        }
-        frames.extend(first.saturating_sub(1)..last);
-    }
-    Ok(frames.into_iter().collect())
-}
-
 /// Stable donor ordinal within a project. Zero is the immutable original stack.
 pub type Donor = usize;
 
@@ -164,9 +130,9 @@ pub enum Mode {
     /// Mix donor samples directly.
     #[default]
     Pixels,
-    /// Mix a donor only where it lightens the layer input.
+    /// Mix a donor only where it lightens the edited image.
     Lighten,
-    /// Mix a donor only where it darkens the layer input.
+    /// Mix a donor only where it darkens the edited image.
     Darken,
     /// Replace local donor detail while retaining broad tones.
     Detail,
@@ -174,7 +140,7 @@ pub enum Mode {
     Seamless,
     /// Sample an offset on an immutable donor or a frozen composite.
     Clone,
-    /// Transfer sampled texture into the layer input's local shading.
+    /// Transfer sampled texture into the edited image's local shading.
     Heal,
     /// Transfer the donor's luminance while retaining destination chroma.
     Luminance,
@@ -205,7 +171,7 @@ pub struct Tone {
     pub saturation: i16,
 }
 
-/// Saved rendering parameters for a layer.
+/// Saved rendering parameters for a repair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     /// Fractional canvas offset in units of 1/256 image pixel.
@@ -312,48 +278,71 @@ struct Asset {
     file: Option<ProjectSource>,
 }
 
-/// A repair layer with an editable mask and source settings.
+/// One immutable repair and the pixels it affects in the reference canvas.
 #[derive(Clone, Debug)]
-pub struct Layer {
-    /// Durable, project-scoped control identity.
-    id: u32,
-    /// Human-readable layer name.
+pub struct Repair {
+    /// History description supplied by the author or the active tool.
     pub name: String,
-    /// Persisted source used by the operation.
+    /// Immutable source recorded when the edit was committed.
     pub donor: Donor,
     /// Compositing operation.
     pub mode: Mode,
-    /// Per-layer settings.
+    /// Sampling and blend settings at the time of the edit.
     pub settings: Settings,
-    /// Global layer strength.
-    pub opacity: u16,
-    /// Whether the layer contributes to the rendered result.
-    pub visible: bool,
-    /// Sparse coverage shared between history entries.
+    /// Strength retained when importing an older workfile.
+    pub strength: u16,
+    /// Sparse brush or adjustment coverage.
     pub mask: Arc<Mask>,
 }
 
-impl Layer {
-    /// Identify the same repair after a reorder, rename, or history change.
-    #[must_use]
-    pub const fn id(&self) -> u32 {
-        self.id
+/// Change relative to a revision's parent.
+#[derive(Clone, Debug)]
+enum Edit {
+    /// Starting image with no authored repairs.
+    Base,
+    /// Append one repair to the composite.
+    Repair(Arc<Repair>),
+    /// Change only the active selection.
+    Selection,
+    /// Change the placement for future repairs from this donor.
+    Alignment {
+        /// Source in the document asset table.
+        donor: Donor,
+        /// Reference-space sample shift in 1/256 image pixels.
+        offset: [i32; 2],
+    },
+    /// Import an older revision that could reorder, hide, or replace repairs.
+    Imported(Vec<Arc<Repair>>),
+}
+
+impl Edit {
+    /// Repairs newly referenced by this revision.
+    fn repairs(&self) -> &[Arc<Repair>] {
+        match self {
+            Self::Repair(repair) => std::slice::from_ref(repair),
+            Self::Imported(repairs) => repairs,
+            Self::Base | Self::Selection | Self::Alignment { .. } => &[],
+        }
     }
 }
 
-/// Snapshot of one committed revision.
+/// One committed edit or selection change.
 #[derive(Clone, Debug)]
 struct Revision {
     /// Parent revision when branching or undoing.
     parent: Option<usize>,
-    /// Complete ordered layer references.
-    layers: Vec<Layer>,
+    /// Human-readable action for history navigation.
+    name: String,
+    /// Source of the authored changes at this step.
+    edit: Edit,
+    /// Selection in effect after the action.
+    selection: Option<Arc<Mask>>,
 }
 
 /// Editable image, source catalog, and branching history.
 ///
-/// Pixels are immutable and shared with the stack result. Edits only change
-/// ordered layer descriptors and sparse masks until a region is rendered.
+/// Pixels are immutable and shared with the stack result. Committed repairs
+/// and selections record sparse coverage in a shared revision graph.
 #[derive(Clone, Debug)]
 pub struct Document {
     /// Retained base pixels in first-frame coordinates.
@@ -378,8 +367,6 @@ pub struct Document {
     redo: Vec<usize>,
     /// Explicitly kept revisions.
     names: BTreeMap<String, usize>,
-    /// Next unique layer identity, including layers in older revisions.
-    next_layer: u32,
 }
 
 impl Document {
@@ -442,12 +429,13 @@ impl Document {
             }],
             revisions: vec![Revision {
                 parent: None,
-                layers: Vec::new(),
+                name: "Original stack".into(),
+                edit: Edit::Base,
+                selection: None,
             }],
             current: 0,
             redo: Vec::new(),
             names: BTreeMap::new(),
-            next_layer: 1,
         })
     }
 
@@ -524,12 +512,95 @@ impl Document {
         ]
     }
 
-    /// Return the committed layers in compositing order.
+    /// Return the repairs on the current branch in compositing order.
     #[must_use]
-    pub fn layers(&self) -> &[Layer] {
+    pub fn repairs(&self) -> Vec<&Repair> {
+        self.repair_path().into_iter().map(Arc::as_ref).collect()
+    }
+
+    /// Walk the current edit chain back to its base or a compatibility snapshot.
+    fn repair_path(&self) -> Vec<&Arc<Repair>> {
+        let mut repairs = Vec::new();
+        let mut head = Some(self.current);
+        while let Some(revision) = head.and_then(|index| self.revisions.get(index)) {
+            repairs.extend(revision.edit.repairs().iter().rev());
+            if matches!(revision.edit, Edit::Imported(_) | Edit::Base) {
+                break;
+            }
+            head = revision.parent;
+        }
+        repairs.reverse();
+        repairs
+    }
+
+    /// Return the selection belonging to the current history step.
+    #[must_use]
+    pub fn selection(&self) -> Option<&Arc<Mask>> {
+        self.revisions.get(self.current)?.selection.as_ref()
+    }
+
+    /// State the most recent undoable action.
+    #[must_use]
+    pub fn undo_action(&self) -> Option<&str> {
+        let revision = self.revisions.get(self.current)?;
+        revision.parent.map(|_| revision.name.as_str())
+    }
+
+    /// State the action that would be redone.
+    #[must_use]
+    pub fn redo_action(&self) -> Option<&str> {
+        let index = *self.redo.last()?;
         self.revisions
-            .get(self.current)
-            .map_or(&[], |revision| revision.layers.as_slice())
+            .get(index)
+            .map(|revision| revision.name.as_str())
+    }
+
+    /// Make an area change undoable alongside repairs.
+    ///
+    /// # Errors
+    /// Returns mismatched geometry or an exceeded history budget.
+    pub(super) fn set_selection(
+        &mut self,
+        name: &str,
+        selection: Option<Arc<Mask>>,
+    ) -> Result<(), String> {
+        if let Some(mask) = &selection {
+            mask.validate(self.crop)?;
+        }
+        if selection.is_none() && self.selection().is_none() {
+            return Ok(());
+        }
+        self.commit(name.into(), Edit::Selection, selection)
+    }
+
+    /// Offset to use for future strokes with this source at the current revision.
+    #[must_use]
+    pub fn source_alignment(&self, source: Donor) -> [i32; 2] {
+        let mut head = Some(self.current);
+        while let Some(revision) = head.and_then(|index| self.revisions.get(index)) {
+            if let Edit::Alignment { donor, offset } = revision.edit
+                && donor == source
+            {
+                return offset;
+            }
+            head = revision.parent;
+        }
+        [0; 2]
+    }
+
+    /// Record one source alignment as part of the chronological edit history.
+    /// # Errors
+    /// Returns an unavailable donor or a full history.
+    fn align_source(&mut self, donor: Donor, offset: [i32; 2]) -> Result<(), String> {
+        let _source = self.asset(donor)?;
+        if self.source_alignment(donor) == offset {
+            return Ok(());
+        }
+        self.commit(
+            "Align source".into(),
+            Edit::Alignment { donor, offset },
+            self.selection().cloned(),
+        )
     }
 
     /// Return labels for immutable donors in their recorded order.
@@ -702,7 +773,7 @@ impl Document {
         self.add_with_encoding(name, image, base.map, base.encoding)
     }
 
-    /// Add a layer from one completed brush gesture.
+    /// Apply one completed brush gesture.
     ///
     /// # Errors
     /// Returns invalid stroke, donor, or history data.
@@ -718,10 +789,10 @@ impl Document {
         self.apply(name, donor, mode, Settings::default(), mask)
     }
 
-    /// Add a named layer with an explicitly prepared mask.
+    /// Commit a repair with explicitly prepared coverage.
     ///
     /// # Errors
-    /// Rejects an invalid layer, mask placement, or history limit.
+    /// Rejects an invalid source, mask placement, or history limit.
     pub fn apply(
         &mut self,
         name: &str,
@@ -730,91 +801,23 @@ impl Document {
         settings: Settings,
         mask: Mask,
     ) -> Result<(), String> {
-        let layer = Layer {
-            id: self.next_layer,
+        if mask.is_empty() {
+            return Ok(());
+        }
+        let repair = Repair {
             name: label(name)?,
             donor,
             mode,
             settings,
-            opacity: OPAQUE,
-            visible: true,
+            strength: OPAQUE,
             mask: Arc::new(mask),
         };
-        if layer.mask.is_empty() {
-            return Ok(());
-        }
-        let mut layers = self.layers().to_vec();
-        layers.push(layer);
-        self.commit_new_layer(layers)
-    }
-
-    /// Replace a layer descriptor in one undoable action.
-    ///
-    /// # Errors
-    /// Rejects a missing index, invalid layer, or history limit.
-    pub fn update_layer(&mut self, index: usize, mut layer: Layer) -> Result<(), String> {
-        let mut layers = self.layers().to_vec();
-        let previous = layers.get_mut(index).ok_or("Choose a repair layer.")?;
-        layer.id = previous.id;
-        *previous = layer;
-        self.commit(layers)
-    }
-
-    /// Remove one layer and retain it in undo history.
-    ///
-    /// # Errors
-    /// Returns an invalid index or history limit.
-    pub fn remove_layer(&mut self, index: usize) -> Result<(), String> {
-        let mut layers = self.layers().to_vec();
-        if index >= layers.len() {
-            return Err("Choose a repair layer.".into());
-        }
-        drop(layers.remove(index));
-        self.commit(layers)
-    }
-
-    /// Place one repair at another position in stacking order.
-    ///
-    /// # Errors
-    /// Returns an invalid index or history limit.
-    pub fn move_layer(&mut self, from: usize, to: usize) -> Result<(), String> {
-        let mut layers = self.layers().to_vec();
-        if from >= layers.len() || to >= layers.len() {
-            return Err("Layer order exceeds the layer list.".into());
-        }
-        if from == to {
-            return Ok(());
-        }
-        let item = layers.remove(from);
-        layers.insert(to, item);
-        self.commit(layers)
-    }
-
-    /// Duplicate a layer and its reference to immutable mask storage.
-    ///
-    /// # Errors
-    /// Returns an invalid index or history limit.
-    pub fn duplicate_layer(&mut self, index: usize) -> Result<(), String> {
-        let mut layers = self.layers().to_vec();
-        let mut layer = layers.get(index).ok_or("Choose a repair layer.")?.clone();
-        layer.name = label(&format!("{} copy", layer.name))?;
-        layer.id = self.next_layer;
-        layers.insert(index.saturating_add(1), layer);
-        self.commit_new_layer(layers)
-    }
-
-    /// Apply coverage to the selected layer, or erase that coverage.
-    ///
-    /// # Errors
-    /// Rejects incompatible mask placement, a missing layer, or a history limit.
-    pub fn edit_mask(&mut self, index: usize, other: &Mask, subtract: bool) -> Result<(), String> {
-        let mut layer = self
-            .layers()
-            .get(index)
-            .ok_or("Choose a repair layer.")?
-            .clone();
-        Arc::make_mut(&mut layer.mask).combine(other, subtract)?;
-        self.update_layer(index, layer)
+        self.validate_repair(&repair)?;
+        self.commit(
+            repair.name.clone(),
+            Edit::Repair(Arc::new(repair)),
+            self.selection().cloned(),
+        )
     }
 
     /// Name the current reproducible snapshot.
@@ -892,61 +895,51 @@ impl Document {
             asset_bytes: self.asset_bytes,
             revisions: vec![Revision {
                 parent: None,
-                layers: self.layers().to_vec(),
+                name: "Preview".into(),
+                edit: Edit::Imported(self.repair_path().into_iter().cloned().collect()),
+                selection: self.selection().cloned(),
             }],
             current: 0,
             redo: Vec::new(),
             names: BTreeMap::new(),
-            next_layer: self.next_layer,
         }
     }
 
-    /// Allocate a new identity only after a validated layer is committed.
+    /// Publish a single authored change after validating its storage budget.
     ///
     /// # Errors
-    /// Returns exhausted identities or invalid project history.
-    fn commit_new_layer(&mut self, layers: Vec<Layer>) -> Result<(), String> {
-        let next = self
-            .next_layer
-            .checked_add(1)
-            .ok_or("The project reached its layer identity limit.")?;
-        self.commit(layers)?;
-        self.next_layer = next;
-        Ok(())
-    }
-
-    /// Validate and publish all layer descriptors at once.
-    ///
-    /// # Errors
-    /// Rejects malformed layer descriptors or an exceeded history limit.
-    fn commit(&mut self, layers: Vec<Layer>) -> Result<(), String> {
+    /// Rejects an exceeded history limit.
+    fn commit(
+        &mut self,
+        name: String,
+        edit: Edit,
+        selection: Option<Arc<Mask>>,
+    ) -> Result<(), String> {
         if self.revisions.len() >= MAX_REVISIONS {
             return Err("The retouch project reached its history limit.".into());
         }
-        for layer in &layers {
-            self.validate_layer(layer)?;
-        }
-        let masks = self.revisions.iter().flat_map(|r| &r.layers).chain(&layers);
-        validate_history(masks)?;
-        let next = self.revisions.len();
-        self.revisions.push(Revision {
+        let revision = Revision {
             parent: Some(self.current),
-            layers,
-        });
-        self.current = next;
+            name,
+            edit,
+            selection,
+        };
+        validate_history(self.revisions.iter().chain(std::iter::once(&revision)))?;
+        self.current = self.revisions.len();
+        self.revisions.push(revision);
         self.redo.clear();
         Ok(())
     }
 
-    /// Validate references and mask placement before publication.
+    /// Validate a repair's immutable source, settings and placement.
     ///
     /// # Errors
-    /// Rejects an invalid name, donor, settings, or mask placement.
-    fn validate_layer(&self, layer: &Layer) -> Result<(), String> {
-        check_label(&layer.name)?;
-        let _asset = self.asset(layer.donor)?;
-        layer.settings.validate()?;
-        layer.mask.validate(self.crop)
+    /// Rejects an invalid description, donor, settings, or mask placement.
+    fn validate_repair(&self, repair: &Repair) -> Result<(), String> {
+        check_label(&repair.name)?;
+        let _asset = self.asset(repair.donor)?;
+        repair.settings.validate()?;
+        repair.mask.validate(self.crop)
     }
 
     /// Checked lookup that also validates malformed project references.
@@ -979,19 +972,27 @@ impl Document {
     }
 }
 
-/// Limit duplicate descriptors and unique mask storage across all history states.
+/// Bound visible repair references and unique sparse masks across the graph.
 ///
 /// # Errors
 /// Returns an error for excessive mask or history storage.
-fn validate_history<'a>(layers: impl Iterator<Item = &'a Layer>) -> Result<(), String> {
+fn validate_history<'a>(revisions: impl Iterator<Item = &'a Revision>) -> Result<(), String> {
+    let history_masks = revisions.flat_map(|revision| {
+        revision
+            .edit
+            .repairs()
+            .iter()
+            .map(|repair| &repair.mask)
+            .chain(revision.selection.iter())
+    });
     let mut masks = BTreeSet::new();
     let mut bytes = 0_usize;
-    for (index, layer) in layers.enumerate() {
+    for (index, mask) in history_masks.enumerate() {
         if index > 262_144 {
-            return Err("The project contains too many layer references.".into());
+            return Err("The project contains too many repair references.".into());
         }
-        if masks.insert(Arc::as_ptr(&layer.mask)) {
-            bytes = bytes.saturating_add(layer.mask.bytes());
+        if masks.insert(Arc::as_ptr(mask)) {
+            bytes = bytes.saturating_add(mask.bytes());
             if bytes > MAX_HISTORY_BYTES {
                 return Err("The retouch project reached its mask history storage limit.".into());
             }

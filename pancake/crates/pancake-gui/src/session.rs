@@ -259,7 +259,7 @@ impl Session {
         self.clear_effect();
         view::original(window)?;
         self.selected = None;
-        Ok(())
+        retouch::present_target(self, window)
     }
 
     /// Reveal the first capture when a source catalog is installed.
@@ -308,7 +308,7 @@ impl Session {
         })?;
         self.selected = Some(index);
         self.delivery.recent_result = Some(index);
-        Ok(())
+        retouch::present_target(self, window)
     }
 
     /// Refresh the selected stack's pixels while preserving the viewer's zoom.
@@ -867,6 +867,7 @@ fn register_workspace_actions(
         ("remove-selected-sources", remove_selected_sources),
         ("toggle-all-sources", toggle_all_sources),
         ("stack", start),
+        ("stack-selected", projects::stack_selected),
         ("preview-alignment", preview_alignment),
         ("select-review-frame", select_review_frame),
         ("edit-source-order", edit_source_order),
@@ -877,9 +878,6 @@ fn register_workspace_actions(
         ("resume", resume),
         ("cancel", cancel),
         ("inspect-pixel", inspect_pixel),
-        ("inspect-coordinates", |session, window, args| {
-            inspect_pixel(session, window, &view::typed_inspection_point(args)?)
-        }),
         ("close-request", close),
         ("preview-sponsor", preview_sponsor),
         ("dismiss-sponsor", dismiss_sponsor),
