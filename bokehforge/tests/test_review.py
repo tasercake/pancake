@@ -373,7 +373,7 @@ def test_stacking_in_an_evaluation_pushes_progress_and_reuses_only_matching_outp
                 assert all(app.scene_details(scene, run)["outputs"][0]["status"] == "ready"
                            for scene in (demo_other, second, third))
 
-                post({**form, "run": run, "options": {"pancake": {"crop": False, "device": "cpu", "method": "parfait"}}})
+                post({**form, "run": run, "options": {"pancake": {"crop": True, "device": "cpu", "method": "parfait"}}})
                 summary = completed(summary["batch_id"])
                 assert (summary["ready"], summary["skipped"]) == (0, 1)
                 assert len(staged) == 12
