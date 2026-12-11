@@ -17,7 +17,6 @@ use web_time::Instant;
 use super::super::previews::{Picture, Sample, rgba};
 use super::super::send;
 use super::Source;
-use crate::alignment_review::{self, Review, Source as ReviewSource};
 use crate::contract;
 use crate::live::{Frame, LiveView, Navigation, PreviousView};
 use crate::presentation::{self as view, Geometry, UiResult, text, value, viewport};
@@ -25,26 +24,6 @@ use crate::presentation::{self as view, Geometry, UiResult, text, value, viewpor
 mod delivery;
 pub(super) use delivery::{BatchDeliveryItem, BatchDeliverySettled, DeliveryOutcome, Next};
 use delivery::{Delivery, Kind, Receipt};
-
-/// Bind a browser raster reply to the exact current alignment request.
-/// # Errors
-/// Returns a workspace binding error while reporting a failed dispatch.
-fn dispatch_alignment(
-    window: &ComponentInstance,
-    host: &Function,
-    request: &alignment_review::Request<'_, u32>,
-) -> UiResult {
-    if let Err(error) = send(
-        host,
-        &json!({
-            "type": "alignment-preview", "id": request.id,
-            "file": request.file, "sample": request.sample,
-        }),
-    ) {
-        alignment_review::deliver(window, request.id, Err(error.to_string()))?;
-    }
-    Ok(())
-}
 
 /// A generation admitted by the shared job engine.
 #[derive(Debug)]
@@ -57,8 +36,6 @@ struct Generation {
     originals: Vec<Source>,
     /// Current catalog ordinals for the sources included in this request.
     indices: Vec<usize>,
-    /// Describes the actual mode if this generation was an alignment preview.
-    review_mode: Option<&'static str>,
 }
 
 /// A stack whose linear pixels and source geometry remain in the worker.
@@ -93,8 +70,6 @@ pub(super) struct Jobs {
     active: Option<Generation>,
     /// Active or pinned live preview.
     live: Option<LiveView>,
-    /// Exact report behind the pre-stack alignment preview.
-    review: Option<Review<u32>>,
     /// Immutable retained results in insertion order.
     results: Vec<Retained>,
     /// Most recently obtained stacked display image.
@@ -149,31 +124,6 @@ enum Reply {
         /// Registration of the exact result, if reported by the worker.
         #[serde(default)]
         review: Option<StackReview>,
-    },
-    /// Preflight completed without retaining a fused image.
-    FrameReview {
-        /// Identity of the reviewing generation.
-        id: u32,
-        /// Registration findings in processing order.
-        review: StackReview,
-    },
-    /// Two display rasters for the exact latest comparison request.
-    AlignmentPreview {
-        /// Workspace preview request serial.
-        id: i32,
-        /// Sample raster width.
-        #[serde(rename = "previewWidth")]
-        width: u32,
-        /// Sample raster height.
-        #[serde(rename = "previewHeight")]
-        height: u32,
-    },
-    /// The original could not be used to build the comparison.
-    AlignmentPreviewError {
-        /// Workspace preview request serial.
-        id: i32,
-        /// Filename or decoder diagnostic.
-        message: String,
     },
     /// An updated display sample for an already retained stack.
     ResultPreview {
@@ -288,7 +238,6 @@ impl Jobs {
         {
             return Ok(());
         }
-        let check_frames = settings.check_frames;
         settings.validate()?;
         let contract = contract::load()?;
         let method = contract.method(settings.method)?;
@@ -320,8 +269,6 @@ impl Jobs {
                 .map_or(PreviousView::Empty, PreviousView::Source)
         };
         self.clear_effect(host)?;
-        self.review = None;
-        window.set_property("review-open", false.into())?;
         text(window, "desktop-handoff-note", "")?;
         Self::dispatch_stack(host, id, &files, settings, false, replay)?;
         self.active = Some(Generation {
@@ -329,12 +276,8 @@ impl Jobs {
             label: method.label.as_str().into(),
             originals,
             indices,
-            review_mode: check_frames.then_some(view::review_mode(settings.alignment)),
         });
-        window.set_property("review-running", check_frames.into())?;
-        if !check_frames {
-            self.live = Some(LiveView::begin(window, previous, settings)?);
-        }
+        self.live = Some(LiveView::begin(window, previous, settings)?);
         view::job_status(
             window,
             &json!({"status": "Preparing stack…", "total": files.len(), "can_cancel": true}),
@@ -438,16 +381,8 @@ impl Jobs {
                     Err(error) => return self.stack_failed(window, &error.to_string()),
                 }
             }
-            Reply::FrameReview { id, review } if self.is_active(id) => {
-                self.show_frame_review(window, host, review)?;
-            }
             Reply::Cancelled { id } if self.is_active(id) => {
-                let label = if value::<bool>(window, "review-running")? {
-                    "Framing preview cancelled"
-                } else {
-                    "Stack cancelled"
-                };
-                text(window, "stack-status", label)?;
+                text(window, "stack-status", "Stack cancelled")?;
                 return self.abort(window);
             }
             Reply::StackError {
@@ -486,21 +421,6 @@ impl Jobs {
         bytes: &[u8],
     ) -> UiResult {
         match reply {
-            Reply::AlignmentPreview { id, width, height }
-                if alignment_review::accepts(window, id)? =>
-            {
-                let pictures = bytes
-                    .split_at_checked(bytes.len() / 2)
-                    .ok_or("Missing alignment preview.")
-                    .map_err(Into::into)
-                    .and_then(|(before, aligned)| -> UiResult<_> {
-                        Ok([rgba(before, width, height)?, rgba(aligned, width, height)?])
-                    });
-                alignment_review::deliver(window, id, pictures.map_err(|error| error.to_string()))?;
-            }
-            Reply::AlignmentPreviewError { id, message } => {
-                alignment_review::deliver(window, id, Err(message))?;
-            }
             Reply::ResultPreview { id, sample }
                 if self.preview.is_some_and(|request| request.0 == id) =>
             {
@@ -556,80 +476,6 @@ impl Jobs {
         self.active
             .as_ref()
             .is_some_and(|generation| generation.id == id)
-    }
-
-    /// Present the reviewed bracket and request its first comparison.
-    /// # Errors
-    /// Returns a missing source, invalid raster, or Slint binding error.
-    fn show_frame_review(
-        &mut self,
-        window: &ComponentInstance,
-        host: &Function,
-        review: StackReview,
-    ) -> UiResult {
-        let generation = self.active.take().ok_or("Missing reviewed bracket.")?;
-        let selected = Self::selection(window, "selected-source")?;
-        let preferred = generation
-            .indices
-            .iter()
-            .position(|&index| Some(index) == selected)
-            .unwrap_or(1);
-        let sources = generation
-            .originals
-            .into_iter()
-            .zip(generation.indices)
-            .map(|(source, visible)| ReviewSource {
-                name: source.name,
-                file: source.id,
-                visible,
-            })
-            .collect();
-        view::settle(window)?;
-        self.review = Some(Review::open(
-            window,
-            review,
-            sources,
-            generation.review_mode.unwrap_or("Alignment preview"),
-        )?);
-        self.compare_frame(window, host, preferred)?;
-        text(window, "stack-status", "Framing preview ready")
-    }
-
-    /// Resolve a filmstrip click by original identity.
-    /// # Errors
-    /// Returns a preview request or workspace error.
-    pub(super) fn compare_visible(
-        &self,
-        window: &ComponentInstance,
-        host: &Function,
-        visible: usize,
-    ) -> UiResult {
-        if let Some(index) = self
-            .review
-            .as_ref()
-            .and_then(|review| review.position(visible))
-        {
-            self.compare_frame(window, host, index)?;
-        }
-        Ok(())
-    }
-
-    /// Coalesce preview requests on the browser worker, applying only their matching reply.
-    /// # Errors
-    /// Returns an invalid frame or failed worker dispatch.
-    pub(super) fn compare_frame(
-        &self,
-        window: &ComponentInstance,
-        host: &Function,
-        index: usize,
-    ) -> UiResult {
-        if let Some(review) = &self.review
-            && value::<bool>(window, "review-open")?
-            && let Some(request) = review.select(window, index)?
-        {
-            dispatch_alignment(window, host, &request)?;
-        }
-        Ok(())
     }
 
     /// Retain a completed result and update the shared viewer.
@@ -689,12 +535,7 @@ impl Jobs {
         window: &ComponentInstance,
         message: &str,
     ) -> UiResult<Option<PreviousView>> {
-        let label = if value::<bool>(window, "review-running")? {
-            "Framing preview failed"
-        } else {
-            "Stack failed"
-        };
-        text(window, "stack-status", label)?;
+        text(window, "stack-status", "Stack failed")?;
         text(window, "error-message", message)?;
         self.abort(window)
     }
@@ -774,7 +615,6 @@ impl Jobs {
         host: &Function,
         index: usize,
     ) -> UiResult {
-        window.set_property("review-open", false.into())?;
         let result = self.results.get(index).ok_or("Result no longer exists.")?;
         view::result(window, index, &result.generation.label, result.geometry)?;
         view::alignment(window, result.review.as_ref(), |frame| {
@@ -954,16 +794,6 @@ impl Jobs {
         self.results.iter().any(|result| result.generation.id == id)
     }
 
-    /// Resolve one result to its immutable worker image, first capture and geometry.
-    pub(super) fn proof_target(&self, index: usize) -> Option<(u32, u32, Geometry)> {
-        let result = self.results.get(index)?;
-        Some((
-            result.generation.id,
-            result.generation.originals.first()?.id,
-            result.geometry,
-        ))
-    }
-
     /// Resolve the rectangle and worker identity under the same visible retained result.
     /// # Errors
     /// Returns a stale selection or missing report.
@@ -1134,7 +964,6 @@ impl Jobs {
                 .next()
                 .map_or_else(|| PathBuf::from("pancake"), Path::to_path_buf),
             generation: Generation {
-                review_mode: None,
                 id,
                 label: method.label.as_str().into(),
                 originals,

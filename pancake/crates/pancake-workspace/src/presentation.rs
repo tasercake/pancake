@@ -93,25 +93,6 @@ pub fn settings(window: &ComponentInstance, base: JobSettings) -> UiResult<JobSe
     Ok(settings)
 }
 
-/// Read framing controls even when a blending field is still being edited.
-/// # Errors
-/// Returns an invalid framing preference or workspace binding.
-pub fn framing_settings(window: &ComponentInstance, base: JobSettings) -> UiResult<JobSettings> {
-    if value::<bool>(window, "stack-settings-valid")? {
-        return settings(window, base);
-    }
-    Ok(JobSettings {
-        alignment: if value(window, "alignment-enabled")? {
-            AlignmentMode::Auto
-        } else {
-            AlignmentMode::Off
-        },
-        auto_crop: value(window, "crop-checked")?,
-        alignment_correction: None,
-        ..base
-    })
-}
-
 /// Check overlap only after both enabled slab fields are parsed.
 /// # Errors
 /// Returns an overlap that would leave no new frame in an adjacent slab.
@@ -120,17 +101,6 @@ pub(crate) const fn validate_slab_overlap(size: u32, overlap: u32) -> Result<(),
         return Err("Overlap must be smaller than the number of frames per slab.");
     }
     Ok(())
-}
-
-/// Translate a visible original to the active processing order, with a non-anchor default.
-#[must_use]
-pub fn review_frame(included: &[bool], chosen: i32) -> Option<u32> {
-    let chosen = usize::try_from(chosen).ok();
-    let active = included.iter().enumerate().filter(|(_, keep)| **keep);
-    let ordinal = chosen
-        .and_then(|chosen| active.clone().position(|(index, _)| index == chosen))
-        .unwrap_or(1);
-    u32::try_from(ordinal).ok()
 }
 
 /// Restore alignment and its crop choice, including recipes that crop without registration.
@@ -150,16 +120,6 @@ pub(crate) fn apply_alignment(window: &ComponentInstance, settings: JobSettings)
         (!aligned && settings.auto_crop).into(),
     )?;
     Ok(())
-}
-
-/// Describe the optional review mode independently of the real stack setting.
-#[must_use]
-pub const fn review_mode(alignment: AlignmentMode) -> &'static str {
-    if matches!(alignment, AlignmentMode::Off) {
-        "Alignment preview · Stack alignment Off"
-    } else {
-        "Alignment preview"
-    }
 }
 
 /// Read the shared format and precision controls.
@@ -236,7 +196,6 @@ pub fn source_membership(window: &ComponentInstance, included: Vec<bool>) -> UiR
         "included-sources",
         ModelRc::new(VecModel::from(included)).into(),
     )?;
-    window.set_property("review-open", false.into())?;
     names(window, "review-labels", Vec::new())
 }
 
@@ -307,7 +266,7 @@ pub fn alignment(
     review: Option<&StackReview>,
     name: impl Fn(usize) -> Option<String>,
 ) -> UiResult {
-    crate::quality_review::publish(window, review, false, name)?;
+    crate::quality_review::publish(window, review, name)?;
     let label = review.map_or_else(String::new, |review| {
         let failures = review
             .frames
@@ -642,26 +601,8 @@ pub fn job_status(
         }
     }
     let status = Status::deserialize(details)?;
-    if value::<bool>(window, "review-running")? {
-        let label = match details.get("state").and_then(serde_json::Value::as_str) {
-            Some("Pausing") => "Pausing preview…",
-            Some("Paused") => "Framing preview paused",
-            Some("Cancelling" | "Idle") => "Cancelling preview…",
-            _ if details.get("stop_requested") == Some(&serde_json::Value::Bool(true)) => {
-                "Cancelling preview…"
-            }
-            _ => "Checking frame boundaries…",
-        };
-        text(window, "stack-status", label)?;
-        text(
-            window,
-            "blend-count",
-            &format!("{} of {} checked", status.completed, status.total),
-        )?;
-    } else {
-        text(window, "stack-status", &status.label)?;
-        text(window, "blend-count", &status.blend_count)?;
-    }
+    text(window, "stack-status", &status.label)?;
+    text(window, "blend-count", &status.blend_count)?;
     let seconds = u32::try_from(elapsed.as_secs()).unwrap_or(u32::MAX);
     text(window, "elapsed-time", &pancake_ui::elapsed_label(seconds))?;
     text(window, "stack-details", &details.to_string())?;
@@ -694,7 +635,6 @@ pub fn job_status(
 /// Returns an invalid Slint binding.
 pub fn settle(window: &ComponentInstance) -> UiResult {
     window.set_property("running", false.into())?;
-    window.set_property("review-running", false.into())?;
     window.set_property("can-pause", false.into())?;
     window.set_property("can-resume", false.into())?;
     window.set_property("can-cancel", false.into())?;

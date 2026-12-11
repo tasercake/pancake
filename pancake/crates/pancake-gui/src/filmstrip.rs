@@ -10,7 +10,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 use pancake::image_io::decode;
-use pancake_workspace::alignment_review::Request as ReviewRequest;
 use pancake_workspace::presentation::{thumbnail_bands, thumbnail_rows};
 use slint::{ComponentHandle as _, Model as _, ModelRc, VecModel, Weak};
 use slint_interpreter::{ComponentInstance, Value};
@@ -127,13 +126,6 @@ impl Filmstrip {
         frame: Option<(i32, &Path)>,
     ) -> Result<(), &'static str> {
         self.viewer.inspect(result, frame, self.viewport)
-    }
-
-    /// Queue the latest requested comparison on the existing preview decoder.
-    /// # Errors
-    /// Returns a preview queue error.
-    pub(super) fn compare(&self, request: &ReviewRequest<'_, PathBuf>) -> Result<(), &'static str> {
-        self.viewer.compare(request)
     }
 
     /// Physical canvas size shared by source and result previews.

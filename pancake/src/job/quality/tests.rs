@@ -1,6 +1,5 @@
 //! Geometric support for quality evidence before rendering an aligned bracket.
 
-use crate::preview::AlignmentSample;
 use crate::registration::{Resampling, Sampling, Transform};
 
 use super::{Bounds, Method, Quality, RgbImage};
@@ -37,19 +36,6 @@ fn observes_the_projective_map_for_preflight() -> Result<(), String> {
         return Err(format!(
             "Expected the perspective denominator to change the sampled ramp. Before {before}, after {after}."
         ));
-    }
-    let sample = AlignmentSample {
-        canvas: [size; 2],
-        source: [size; 2],
-        transform: map.linear_rows(),
-        projective_transform: map.perspective_rows(),
-    };
-    let serialized = serde_json::to_vec(&sample).map_err(|error| error.to_string())?;
-    let restored: AlignmentSample =
-        serde_json::from_slice(&serialized).map_err(|error| error.to_string())?;
-    let [before, after] = restored.render(&image)?;
-    if before.pixels == after.pixels {
-        return Err("The preview request lost its perspective coefficients.".into());
     }
     Ok(())
 }

@@ -51,6 +51,13 @@ fn help_and_reference_include_subcommands() -> Result<(), Box<dyn Error>> {
     {
         return Err("The reference must describe nested commands.".into());
     }
+    let removed = cli().args(["proof", "--help"]).output()?;
+    if removed.status.success()
+        || !String::from_utf8_lossy(&removed.stderr).contains("unrecognized subcommand 'proof'")
+        || reference.contains("pancake-cli proof")
+    {
+        return Err("The regional proof command must be absent from the CLI.".into());
+    }
     let checked_in = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/cli-reference.md");
     let _verified = success(
         cli()

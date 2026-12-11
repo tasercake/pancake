@@ -1,21 +1,9 @@
 //! Evidence that lets photographers verify a bracket before or after fusion.
 
-use crate::preview::Raster;
 use crate::registration::AlignmentIssue;
 use serde::{Deserialize, Serialize};
 
 use super::QualityReport;
-
-/// Registered and unregistered display samples on the same canvas.
-#[derive(Debug)]
-pub struct AlignmentPreview {
-    /// Zero-based source ordinal.
-    pub frame: usize,
-    /// Image with only dimension normalization.
-    pub before: Raster,
-    /// Image with the estimated registration applied.
-    pub aligned: Raster,
-}
 
 /// What the estimator could determine about a frame's pose.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

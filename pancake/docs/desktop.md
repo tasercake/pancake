@@ -199,14 +199,6 @@ alignment margins** is also checked by default and keeps the largest rectangle
 shared by the frames. Clear it to keep the full canvas. Clear **Align images**
 to stack without automatic registration or its default crop.
 
-Choose **Preview framing…** beside the crop setting to inspect the bracket
-before stacking. Select an included photo and switch between **Original** and
-**Stack framing** at the same zoom. The comparison uses the current alignment
-settings. When cropping is enabled, it dims the area outside the output crop
-and shows the final dimensions. Use **Show crop boundary** to toggle the guide
-when a smaller shared area exists. The details show decoded image size and
-minimum fusion memory for large originals.
-
 Pancake chooses the reference automatically and uses the whole image. A loaded
 recipe can supply a reference or constrain alignment to a smaller region.
 [CLI alignment settings](cli.md#choose-settings)
@@ -218,12 +210,11 @@ default accent is white.
 
 ## Review bracket and stack quality
 
-Open **Quality…** below the viewer after **Preview framing…** or on a
-finished stack. The frame rows show sampled sharpness and isolated brightness
-changes within a focus sweep. For a finished Parfait stack with source
-attribution, they also show each frame's sampled share of the pixels where it
-has the highest blend weight. A frame with a small share can still supply an
-important detail.
+Open **Quality…** below the viewer on a finished stack. The frame rows show
+sampled sharpness and isolated brightness changes within a focus sweep. For a
+Parfait stack with source attribution, they also show each frame's sampled
+share of the pixels where it has the highest blend weight. A frame with a
+small share can still supply an important detail.
 
 **Areas to inspect** lists places with weak fine detail, possible movement, or
 a local brightness change between nearby frames. Select **Inspect** to highlight and
@@ -235,22 +226,6 @@ The checks sample visible detail in the common canvas. Flat areas can have
 too little evidence to assess, and a flagged area calls for visual review.
 A brightness change is measured against the adjacent frames. Exposure fusion
 brackets can have intentional differences in brightness.
-
-## Proof a region and compare saved renders
-
-Open **Proof** beside the viewer zoom controls. Select **Draw region** and drag
-over the image, or enter the column, row, width, and height in the inspector.
-Coordinates start at zero in the untrimmed capture canvas. **Render** processes
-the selected rectangle from the currently included originals using their
-original pixel spacing. Regional proof uses Parfait with **Slabs** off and
-originals of the same upright size. It keeps the surrounding pixels needed by
-the focus filter and displays the selected rectangle.
-
-To compare two saved renders in the current project, choose **Saved render A**
-and **Saved render B**, then click **Compare**. Use **Draw region** to mark a rectangle inside both delivered crops. Compare centers the region in their shared area when no rectangle is selected. **Show A** and **Show B** keep the same zoom and pan. At **1:1**,
-one image pixel occupies one display pixel. Use Fit, zoom, or drag to navigate
-the region. **Close proof** or Escape returns to the normal viewer. The proof
-limit is 1,048,576 requested pixels.
 
 ## Retouch a finished stack
 
@@ -330,7 +305,7 @@ Pancake starts with slabbing off.
 
 | If you see… | Try… |
 | --- | --- |
-| A shift, focus breathing, or a small change in viewpoint | Check **Align images** and use **Preview framing…**. |
+| A shift, focus breathing, or a small change in viewpoint | Check **Align images**. |
 | Uneven edges after alignment | Check **Crop to alignment margins** before stacking. |
 | Different brightness across a bracket with the same focus | Choose **Exposure fusion** to blend the bracket. |
 | A GPU processing error | Open **Preferences**, set **Processing device** to **CPU**, and try again. |
@@ -345,8 +320,7 @@ When two **Auto** alignment references disagree, Pancake checks both fits
 against the same visible detail in the anchor frame.
 
 If a frame cannot be aligned, Pancake keeps it in the stack at its original
-position or a nearby verified placement. **Preview framing…** shows the
-placement used for the render.
+position or a nearby verified placement.
 
 ## File formats
 
@@ -358,10 +332,8 @@ See [Export results](#export-results) for supported deliverables and precision.
 
 Desktop accepts frames up to 110 megapixels and 32,768 pixels on either
 axis. A bracket still needs enough working memory for its selected method,
-alignment, and slabs. In **Preview framing…**, the dimensions and memory
-estimates can help diagnose a refused job. If your GPU cannot allocate the
-original-size image, set **Processing device** in **Preferences** to **CPU**
-and run the same bracket. Pancake preserves the capture size, subject to the
+alignment, and slabs. If your GPU cannot allocate the original-size image,
+set **Processing device** in **Preferences** to **CPU** and run the same bracket. Pancake preserves the capture size, subject to the
 alignment crop you choose.
 
 Open a browser handoff with **File → Open project…**. Keep the original

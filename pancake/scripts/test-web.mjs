@@ -1416,57 +1416,12 @@ test("the browser's empty viewer offers every sample with a cover and opens orde
     assert.deepEqual(failures, []);
 });
 
-test("regional proof and saved A/B share an accessible stable viewport", { timeout: 75_000 }, async (t) => {
-    const setup = `
-        window.proofs = [];
-        window.Worker = class extends Worker {
-            constructor(...args) {
-                super(...args);
-                this.addEventListener("message", ({ data }) => {
-                    if (data.type === "proof-ready") {
-                        proofs.push([data.pair, data.previewWidth, data.previewHeight, data.bytes.length]);
-                    }
-                });
-            }
-        };
-    `;
-    const { evaluate, page, failures } = await openBrowser(t, setup, softwareWebGpu);
-    await evaluate(controls);
-    const center = await evaluate(`
-        (async () => {
-            await loadFixtureFrames();
-            await activate("proof.open");
-            await activate("proof.draw");
-            const r = control("viewer").getBoundingClientRect();
-            return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-        })()
-    `);
-    await page("Input.dispatchMouseEvent", { ...center, type: "mousePressed", button: "left", clickCount: 1 });
-    await page("Input.dispatchMouseEvent", { x: center.x + 80, y: center.y + 60, type: "mouseMoved", button: "left", buttons: 1 });
-    await page("Input.dispatchMouseEvent", { x: center.x + 80, y: center.y + 60, type: "mouseReleased", button: "left", clickCount: 1 });
-    const size = await evaluate('until(() => control("proof.region-size")).then(() => control("proof.region-size").textContent.match(/[0-9]+/g).map(Number))');
-    await evaluate(`
-        (async () => {
-            await activate("proof.render");
-            await until(() => proofs.length === 1);
-            await activate("proof.close");
-            for (const index of [0, 1]) {
-                await activate("stack.start");
-                await until(() => control("result." + index));
-            }
-            await activate("proof.open");
-            await activate("proof.compare");
-            await until(() => control("proof.show_a")?.getAttribute("aria-pressed") === "true");
-            control("proof.show_b").focus();
-        })()
-    `);
-    const pose = await evaluate("viewerDescription()");
-    await pressKey(page, "Enter", "Enter", 13);
-    await evaluate('until(() => control("proof.show_b")?.getAttribute("aria-pressed") === "true")');
-    assert.equal(await evaluate("viewerDescription()"), pose);
-    assert.deepEqual(await evaluate("proofs"), [[false, ...size, size[0] * size[1] * 4], [true, ...size, size[0] * size[1] * 8]]);
-    await pressKey(page, "Escape", "Escape", 27);
-    await evaluate('until(() => !control("proof.close"))');
+test("stack workspace omits the removed review workflows", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t);
+    await evaluate('loadFixtureFrames()');
+    assert.equal(await evaluate('Boolean(control("proof.open"))'), false);
+    assert.equal(await evaluate('Boolean(control("alignment.preview"))'), false);
+    assert.equal(await evaluate('Boolean(control("stack.start"))'), true);
     assert.deepEqual(failures, []);
 });
 
@@ -2527,107 +2482,6 @@ test("invalid method settings stay beside the active field without blocking anot
     assert.deepEqual(failures, []);
 });
 
-test("framing preview shows the active crop as soon as its raster is ready", { timeout: 40_000 }, async (t) => {
-    const { evaluate, failures } = await openFixture(t);
-    const preview = await evaluate(`(async () => {
-        await loadFixtureFrames();
-        await activate("alignment.preview");
-        const frame = { size: [192, 128], status: "aligned", confidence: 1,
-            transform: [[1, 0, 0], [0, 1, 0]], error: null };
-        reply({ type: "frame-review", id: last("stack").id,
-            review: { canvas: [192, 128], crop: [8, 6, 176, 116], frames: [frame, frame] } });
-        await until(() => last("alignment-preview"));
-        const { bytes, previewWidth, previewHeight } = await samplePixels();
-        const pair = new Uint8Array(bytes.length * 2);
-        pair.set(bytes);
-        pair.set(bytes, bytes.length);
-        reply({ type: "alignment-preview", id: last("alignment-preview").id,
-            bytes: pair, previewWidth, previewHeight });
-        await until(() => control("review.crop")?.matches(":enabled"));
-        return [control("review.crop").checked, control("review.crop-note")?.textContent];
-    })()`);
-    assert.deepEqual(preview, [true, "Output crop · 176 × 116 px"]);
-    assert.deepEqual(failures, []);
-});
-
-test("framing preview is beside crop and returns focus on Escape", { timeout: 40_000 }, async (t) => {
-    const { evaluate, page, failures } = await openBrowser(t, undefined, softwareWebGpu);
-    await evaluate(controls);
-    await evaluate('loadFixtureFrames()');
-    await evaluate('control("alignment").focus()');
-    await pressKey(page, " ", "Space", 32);
-    await evaluate('until(() => control("alignment")?.checked === false && control("autocrop")?.disabled)');
-    await pressKey(page, "Tab", "Tab", 9);
-    assert.equal(await evaluate('document.activeElement.dataset.slintId'), "alignment.preview");
-    const section = await evaluate(`
-        (() => {
-            const group = control("alignment.settings");
-            return [group.getAttribute("role"), group.getAttribute("aria-label"),
-                group.contains(control("alignment.preview")), group.contains(control("autocrop")),
-                control("advanced").getAttribute("aria-expanded")];
-        })()
-    `);
-    assert.deepEqual(section, ["group", "Alignment and framing", true, true, "false"]);
-    await pressKey(page, "Enter", "Enter", 13);
-    await evaluate('until(() => control("review.caption") && viewerHasImage())');
-    assert.match(await evaluate('control("review.summary").textContent'), /Alignment preview · Stack alignment Off/);
-    await evaluate('activate("frame.1").then(() => until(() => control("review.caption")?.textContent.startsWith("focus-near.png") && viewerHasImage()))');
-    assert.deepEqual(await evaluate('["frame.0", "frame.1"].map(name => control(name).getAttribute("aria-pressed"))'),
-        ["false", "true"]);
-    await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 720, deviceScaleFactor: 1, mobile: true });
-    await evaluate('until(() => control("review.summary")?.getBoundingClientRect().right <= 390)');
-    const reviewLayout = await evaluate(`
-        (() => {
-            const viewer = control("viewer").getBoundingClientRect();
-            const summary = control("review.summary")?.getBoundingClientRect();
-            return summary ? [viewer.bottom, summary.top, summary.bottom] : null;
-        })()
-    `);
-    assert.ok(reviewLayout && reviewLayout[0] <= reviewLayout[1] && reviewLayout[2] < 515,
-        `the compact report should be visible below the viewer: ${JSON.stringify(reviewLayout)}`);
-    await page("Emulation.setDeviceMetricsOverride", { width: 1170, height: 730, deviceScaleFactor: 1, mobile: false });
-    await evaluate('until(() => id("canvas").getBoundingClientRect().width === 1170)');
-    await evaluate('control("review.aligned").focus()');
-    await pressKey(page, "Escape", "Escape", 27);
-    await evaluate('until(() => !control("review.caption") && control("advanced")?.getAttribute("aria-expanded") === "false" && document.activeElement?.dataset.slintId === "alignment.preview")');
-    assert.deepEqual(failures, []);
-});
-
-test("bounded alignment pictures render and late pictures cannot replace the selected frame", { timeout: 40_000 }, async (t) => {
-    const { evaluate, failures } = await openFixture(t);
-    const shown = await evaluate(`
-        (async () => {
-            await loadFixtureFrames();
-            await activate("advanced");
-            await activate("alignment.preview");
-            const id = last("stack").id;
-            const canvas = [4800, 3200];
-            const frame = { size: canvas, status: "stationary", confidence: 1, transform: [[1, 0, 0], [0, 1, 0]], error: null };
-            const partial = { ...frame, status: "aligned", covered_pixels: 11520000 };
-            reply({type: "frame-review", id, review: { canvas, crop: [0, 0, ...canvas], frames: [frame, partial] }});
-            await until(() => last("alignment-preview"));
-            const earlier = last("alignment-preview").id;
-            await activate("frame.1");
-            await until(() => last("alignment-preview").id !== earlier);
-            const latest = last("alignment-preview").id;
-            const { bytes, previewWidth, previewHeight } = await samplePixels();
-            const pair = new Uint8Array(bytes.length * 2);
-            pair.set(bytes);
-            pair.set(bytes, bytes.length);
-            const send = id => reply({type: "alignment-preview", id, bytes: pair, previewWidth, previewHeight});
-            send(earlier);
-            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-            const acceptedOld = viewerHasImage();
-            send(latest);
-            await until(() => viewerHasImage());
-            return [acceptedOld, control("review.caption").textContent.includes("focus-near.png"),
-                control("viewer.actual").disabled, control("review.finding")?.textContent];
-        })()
-    `);
-    assert.deepEqual(shown, [false, true, true, "Covers 75.0% of the full canvas."]);
-    assert.deepEqual(failures, []);
-});
-
 test("Alignment and crop checkboxes reach the shared stack request", { timeout: 40_000 }, async (t) => {
     const { evaluate, page, failures } = await openFixture(t);
     await evaluate('loadFixtureFrames()');
@@ -2673,25 +2527,6 @@ test("Alignment and crop checkboxes reach the shared stack request", { timeout: 
     assert.deepEqual(settings.map(job => [job.alignment, job.auto_crop]), [
         ["auto", true], ["off", false], ["auto", false],
     ]);
-    assert.deepEqual(failures, []);
-});
-
-test("framing preview has no manual alignment controls", { timeout: 40_000 }, async (t) => {
-    const { evaluate, failures } = await openFixture(t);
-    const actions = await evaluate(`
-        (async () => {
-            await loadFixtureFrames();
-            await activate("alignment.preview");
-            const canvas = [192, 128];
-            const frame = { size: canvas, status: "stationary", confidence: 1, transform: [[1, 0, 0], [0, 1, 0]], error: null };
-            reply({ type: "frame-review", id: last("stack").id,
-                review: { canvas, crop: [0, 0, ...canvas], frames: [frame, frame] } });
-            await until(() => control("review.close"));
-            return ["review.shift-x", "review.shift-y", "review.preview-shift",
-                "review.apply-shift", "alignment.correction"].filter(control);
-        })()
-    `);
-    assert.deepEqual(actions, []);
     assert.deepEqual(failures, []);
 });
 
@@ -4333,7 +4168,7 @@ test("the Retouch worker paints, undoes, saves and reopens the same revision", {
     assert.deepEqual(result, [1, true, true, true, false, 16, 16, 2, true, 3, "repairs.pancake", [73, 73, 42, 0]]);
 });
 
-test("frame review and deliberate repair sources run in the shared browser worker", { timeout: 60_000 }, async (t) => {
+test("deliberate repair sources run in the shared browser worker", { timeout: 60_000 }, async (t) => {
     const { evaluate } = await openBrowser(t, undefined, softwareWebGpu);
     assert.deepEqual(await evaluate(`
         (async () => {
@@ -4356,9 +4191,6 @@ test("frame review and deliberate repair sources run in the shared browser worke
                     new File([await (await fetch("./fixtures/" + name)).blob()], name)));
                 const sourceIds = [100, 101];
                 const stack = { type: "stack", files, sourceIds };
-                const preflight = await request({
-                    ...stack, id: 20, settings: { check_frames: true, review_frame: 1, alignment: "auto", alignment_reference: "2" },
-                }, "frame-review");
                 await request({ ...stack, id: 21, settings: { method: "parfait" } }, "result");
                 await request({ ...stack, id: 22, settings: { method: "exposure_fusion" } }, "result");
                 const edit = { document: 21, result: 21, viewport: [192, 128] };
@@ -4367,14 +4199,12 @@ test("frame review and deliberate repair sources run in the shared browser worke
                     action: "capture", text: "", numbers: [1, 0, 0],
                 } }, "retouch-state");
                 const alternate = await request({ ...edit, type: "retouch-alternate", alternate: 22 }, "retouch-state");
-                return [preflight.review.frames[1].status, preflight.preview[0],
-                    preflight.bytes.length === 2 * 4 * preflight.preview[1] * preflight.preview[2],
-                    chosen.state.pinned_donor, alternate.state.pinned_donor, alternate.state.revision];
+                return [chosen.state.pinned_donor, alternate.state.pinned_donor, alternate.state.revision];
             } finally {
                 worker.terminate();
             }
         })()
-    `), ["reference", 1, true, "focus-far.png", "ExposureFusion result", 0]);
+    `), ["focus-far.png", "ExposureFusion result", 0]);
 });
 
 test("Retouch keeps stacking available until there is a result to edit", { timeout: 40_000 }, async (t) => {

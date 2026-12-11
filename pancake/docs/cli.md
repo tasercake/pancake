@@ -222,25 +222,6 @@ column, row, width, and height in the reference canvas. `related_frames` and
 remain attached to that exact bracket or result. Open the area in the graphical
 [Retouch workspace](desktop.md#review-bracket-and-stack-quality).
 
-## Proof a region and compare saved renders
-
-Use four comma-separated values for the zero-based column, row, width, and
-height in the capture canvas. The proof uses original-scale Parfait with
-Slabs off and equally sized upright originals. Use `--project bracket.pancake`
-to reuse a project's included originals, order, Parfait settings, and alignment.
-The selected rectangle can contain up to 1,048,576 pixels.
-
-```sh
-pancake-cli proof render --cpu --input "frames/*.tif" --region 320,160,512,384 --output proof.tif
-pancake-cli proof compare --a first.pancake --b second.pancake --region 320,160,512,384 --output-a a.tif --output-b b.tif
-```
-
-The comparison opens the automatic render in each Retouch project at the same
-coordinates inside both delivered crops. Use projects from the
-same capture canvas. TIFF and PNG proofs use 16-bit channels and the working
-ICC profile. EXR proofs use floating-point linear RGB. Existing files are
-protected. Each accepted output is reported after it commits.
-
 ## Render a Retouch project
 
 Validate a saved workfile or inspect its active revision, repair history,

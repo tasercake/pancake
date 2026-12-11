@@ -4,15 +4,12 @@ use i_slint_core::InternalToken;
 use slint_interpreter::{CompilationResult, ComponentDefinition, ComponentInstance};
 use std::error::Error;
 
-pub mod alignment_review;
-
 pub mod branding;
 pub mod contract;
 pub mod delivery;
 pub mod live;
 pub mod presentation;
 pub mod projects;
-pub mod proof;
 pub mod quality_review;
 pub mod retouch;
 pub mod selection;

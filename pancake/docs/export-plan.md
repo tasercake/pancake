@@ -58,7 +58,7 @@ parts that require a file manager, a system picker, or browser file permissions.
 | Selection mask | An active area selection | A 16-bit grayscale PNG with placement in the first-frame canvas. |
 | Editable project | The active bracket or Retouch document | A `.pancake` workfile with source links and settings. Retouch saves keep the revision graph, masks, and authored changes. Browser-local fallback copies embed the required pixels for reopening without file grants. |
 
-Source inspection and alignment previews remain available in the viewer.
+Source inspection remains available in the viewer.
 Source attribution delivers the exact retained data behind source inspection.
 Extend the same catalog for future output types such as rendered alignment
 intermediates and direct editor handoffs. The Lightroom Classic handoff

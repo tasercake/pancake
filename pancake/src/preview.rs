@@ -6,8 +6,6 @@ use std::path::Path;
 use moxcms::TransformF32Executor;
 
 use crate::image_io::RgbImage;
-use crate::job::AlignmentPreview;
-use crate::registration::{Affine, Bounds, Transform};
 
 mod resize;
 
@@ -158,100 +156,6 @@ impl Raster {
         writer.finish().map_err(|error| error.to_string())?;
         Ok(bytes)
     }
-}
-
-/// Viewport-independent geometry for rebuilding a single alignment comparison.
-#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
-pub struct AlignmentSample {
-    /// Canvas shared by both pictures.
-    pub canvas: [usize; 2],
-    /// Upright source dimensions used to fit the map.
-    pub source: [usize; 2],
-    /// Applied map from canvas pixels back to the source.
-    pub transform: [[f32; 3]; 2],
-    /// Complete perspective coefficients when the map is not affine.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub projective_transform: Option<[[f32; 3]; 3]>,
-}
-
-impl AlignmentSample {
-    /// Produce the original and transformed raster from an existing map.
-    /// # Errors
-    /// Returns an invalid map, changed source geometry, or raster failure.
-    pub fn render(self, source: &RgbImage) -> Result<[Raster; 2], String> {
-        if self.source != [source.width(), source.height()] {
-            return Err("The source dimensions changed. Preview this bracket again.".into());
-        }
-        let [width, height] = self.canvas;
-        let canvas = Bounds::new(0, 0, width, height)?;
-        let color = crate::color::WorkingColor::new(source)?;
-        let pair = alignment_pair(
-            0,
-            source,
-            canvas,
-            Transform::restore(self.transform, self.projective_transform)?,
-            color.display_profile(),
-        )?;
-        Ok([pair.before, pair.aligned])
-    }
-}
-
-/// Sample both alignment views on the same bounded first-frame grid.
-/// # Errors
-/// Returns invalid transforms, raster dimensions, or display profiles.
-pub(crate) fn alignment_pair(
-    index: usize,
-    image: &RgbImage,
-    canvas: Bounds,
-    transform: impl Into<Transform>,
-    profile: Option<&[u8]>,
-) -> Result<AlignmentPreview, String> {
-    use num_traits::ToPrimitive as _;
-    let full = [canvas.width(), canvas.height()];
-    let step = full.into_iter().max().unwrap_or(1).div_ceil(720).max(1);
-    let size = full.map(|axis| axis.div_ceil(step));
-    let identity = Affine::IDENTITY.placed_source(full, [image.width(), image.height()])?;
-    let last_x = f32::from(
-        u16::try_from(image.width().saturating_sub(1)).map_err(|error| error.to_string())?,
-    );
-    let last_y = f32::from(
-        u16::try_from(image.height().saturating_sub(1)).map_err(|error| error.to_string())?,
-    );
-    let samples = image.samples().as_chunks::<3>().0;
-    let display = crate::color::display_transform(profile)?;
-    let sample = |map: Transform| -> Result<Raster, String> {
-        let mut pixels = Vec::new();
-        pixels
-            .try_reserve_exact(size[0].saturating_mul(size[1]))
-            .map_err(|e| e.to_string())?;
-        for y in (0..canvas.height()).step_by(step) {
-            for x in (0..canvas.width()).step_by(step) {
-                let [x, y] = [x, y].map(|axis| u16::try_from(axis).map_or_default(f32::from));
-                let pixel = map.point(x, y).and_then(|[sx, sy]| {
-                    sx.round()
-                        .to_usize()
-                        .zip(sy.round().to_usize())
-                        .filter(|_| (0.0..=last_x).contains(&sx) && (0.0..=last_y).contains(&sy))
-                        .and_then(|(x, y)| {
-                            samples.get(y.saturating_mul(image.width()).saturating_add(x))
-                        })
-                });
-                pixels.push(if let Some(&sample) = pixel {
-                    let [red, green, blue] =
-                        crate::color::display_sample(display.as_deref(), sample)?;
-                    [channel(red)?, channel(green)?, channel(blue)?, 255]
-                } else {
-                    [0; 4]
-                });
-            }
-        }
-        Ok(Raster { size, pixels })
-    };
-    Ok(AlignmentPreview {
-        frame: index,
-        before: sample(identity.into())?,
-        aligned: sample(transform.into())?,
-    })
 }
 
 /// Preserve aspect ratio while covering both display axes without enlarging the source.

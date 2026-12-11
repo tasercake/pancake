@@ -7,12 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
-use pancake::preview::AlignmentSample;
-use pancake_workspace::alignment_review::{self, Request as ReviewRequest};
 use slint::{ComponentHandle as _, Image, Weak};
 use slint_interpreter::{ComponentInstance, Value};
 
-use crate::preview::{ImageKey, Preview, PreviewRaster, Recent, effect_image, viewport};
+use crate::preview::{ImageKey, Preview, PreviewRaster, Recent, viewport};
 use crate::show_error;
 
 /// Viewer selections and transient mouse previews share a priority decoder.
@@ -95,23 +93,6 @@ impl SourceViewer {
         size: [u32; 2],
     ) -> Result<(), &'static str> {
         self.0.submit(Target::Inspect(result), frame, size)
-    }
-
-    /// Coalesce alignment comparisons independently of normal source views.
-    /// # Errors
-    /// Returns a preview queue error.
-    pub(super) fn compare(&self, request: &ReviewRequest<'_, PathBuf>) -> Result<(), &'static str> {
-        self.0
-            .state
-            .lock()
-            .map_err(|_| "The preview queue is unavailable.")?
-            .comparison = Some(Comparison {
-            id: request.id,
-            path: request.file.clone(),
-            sample: request.sample,
-        });
-        self.0.ready.notify_one();
-        Ok(())
     }
 
     /// Requeue both active previews at the new size without changing selection.
@@ -232,8 +213,6 @@ struct Pending {
     hover: Option<Request>,
     /// Latest focus attribution preview, if any.
     inspect: Option<Request>,
-    /// Newest comparison request. The workspace validates its serial on delivery.
-    comparison: Option<Comparison>,
     /// Up to two neighbors to predecode when there is no interactive request.
     neighbors: VecDeque<(PathBuf, [u32; 2])>,
     /// Drop the cache before reading more sources.
@@ -259,21 +238,8 @@ enum Work {
     Reset,
     /// Decode or reuse a requested preview.
     Preview(Request),
-    /// Build a pair from an original and its saved measurements.
-    Compare(Comparison),
     /// Prepare a neighboring frame for a later interactive request.
     Warm(PathBuf, [u32; 2]),
-}
-
-/// One preview of an exact frame on the frozen registration canvas.
-#[derive(Debug)]
-struct Comparison {
-    /// Workspace request serial.
-    id: i32,
-    /// Original source to decode on the preview worker.
-    path: PathBuf,
-    /// Existing map and comparison dimensions.
-    sample: AlignmentSample,
 }
 
 impl Mailbox {
@@ -338,7 +304,6 @@ impl Mailbox {
         state.selected = None;
         state.hover = None;
         state.inspect = None;
-        state.comparison = None;
         state.neighbors.clear();
         state.reset = true;
         drop(state);
@@ -357,7 +322,6 @@ impl Mailbox {
                     && state.selected.is_none()
                     && state.hover.is_none()
                     && state.inspect.is_none()
-                    && state.comparison.is_none()
                     && state.neighbors.is_empty()
             })
             .ok()?;
@@ -365,8 +329,6 @@ impl Mailbox {
             None
         } else if std::mem::take(&mut state.reset) {
             Some(Work::Reset)
-        } else if let Some(comparison) = state.comparison.take() {
-            Some(Work::Compare(comparison))
         } else {
             state
                 .selected
@@ -415,12 +377,6 @@ fn decode_requests(mailbox: &Arc<Mailbox>, window: &Weak<ComponentInstance>) {
                 let _warmed = load(&path, size, &mut cache);
                 continue;
             }
-            Work::Compare(comparison) => {
-                if !publish_comparison(window, &comparison) {
-                    return;
-                }
-                continue;
-            }
         };
         let preview = load(&request.path, request.viewport, &mut cache);
         if request.revision != mailbox.revision.load(Ordering::Acquire) {
@@ -440,28 +396,6 @@ fn decode_requests(mailbox: &Arc<Mailbox>, window: &Weak<ComponentInstance>) {
             return;
         }
     }
-}
-
-/// Decode off the UI thread and convert only an accepted result to Slint images.
-fn publish_comparison(window: &Weak<ComponentInstance>, request: &Comparison) -> bool {
-    let id = request.id;
-    let pair =
-        pancake::image_io::decode(&request.path).and_then(|image| request.sample.render(&image));
-    window
-        .upgrade_in_event_loop(move |window| {
-            if alignment_review::accepts(&window, id).is_ok_and(|current| current) {
-                let pictures = pair.and_then(|[before, aligned]| {
-                    Ok([
-                        effect_image(before.size, &before.pixels)?,
-                        effect_image(aligned.size, &aligned.pixels)?,
-                    ])
-                });
-                if let Err(error) = alignment_review::deliver(&window, id, pictures) {
-                    show_error(&window, &error.to_string());
-                }
-            }
-        })
-        .is_ok()
 }
 
 /// Check that a queued preview still belongs to what the user is viewing.

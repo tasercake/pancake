@@ -307,7 +307,6 @@ impl Header {
             provenance: self.provenance,
             quality: self.quality,
             warnings: self.warnings,
-            review_preview: None,
         })
     }
 }

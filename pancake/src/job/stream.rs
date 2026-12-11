@@ -19,9 +19,7 @@ use crate::runtime::SelectedRuntime;
 
 use super::quality::Quality;
 use super::registration::{Alignment, FrameAdmission, SourceMap};
-use super::{
-    Activity, AlignmentPreview, JobControl, JobError, JobSnapshot, JobState, LivePreview, Stage,
-};
+use super::{Activity, JobControl, JobError, JobSnapshot, JobState, LivePreview, Stage};
 
 use inspection::{Inspection, SlabWeights};
 
@@ -881,8 +879,6 @@ pub(super) struct Product {
     pub(super) sharpness: Option<f32>,
     /// Advisory bracket evidence in the delivered coordinate system.
     pub(super) quality: Option<super::QualityReport>,
-    /// Before and after thumbnails from a review request.
-    pub(super) review_preview: Option<AlignmentPreview>,
 }
 
 /// The second fusion pass and optional attribution composed as each slab arrives.
@@ -1102,10 +1098,6 @@ async fn preflight(
         control,
     )
     .await?;
-    let selected = settings
-        .review_frame
-        .and_then(|frame| usize::try_from(frame).ok());
-    let mut review_preview = None;
     let mut quality = Quality::new(canvas, frames.count, settings.method);
     control.plan_work(frames.count)?;
     for index in 0..frames.count {
@@ -1138,18 +1130,6 @@ async fn preflight(
             image.as_ref().ok().copied().zip(sampling),
             alignment.motion_comparable(index),
         );
-        if Some(index) == selected
-            && let Ok(image) = image
-            && let Some(map) = map
-        {
-            review_preview = Some(crate::preview::alignment_pair(
-                index,
-                image,
-                canvas,
-                map,
-                color.display_profile(),
-            )?);
-        }
         control.complete_checked_frame(alignment.frame_finding(index))?;
         progress(control.snapshot()?);
     }
@@ -1172,7 +1152,6 @@ async fn preflight(
         transforms,
         sharpness: None,
         quality: Some(quality.finish(canvas, None)),
-        review_preview,
     })
 }
 
@@ -1238,7 +1217,6 @@ async fn finish(
         transforms,
         sharpness: quality,
         quality: None,
-        review_preview: None,
     })
 }
 

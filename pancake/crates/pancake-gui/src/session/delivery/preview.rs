@@ -92,7 +92,7 @@ pub(super) fn request(session: &mut Session, window: &ComponentInstance, _: &[Va
         .results
         .get(index)
         .ok_or("The export result is unavailable.")?;
-    let (loaded, path) = entry.stack.proof_source();
+    let (loaded, path) = entry.stack.snapshot();
     let serial = value(window, "delivery-preview-serial")?;
     let artifact = delivery::preview_artifact(window)?;
     if session.delivery.preview.is_none() {

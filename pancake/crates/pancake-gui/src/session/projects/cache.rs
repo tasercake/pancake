@@ -42,8 +42,8 @@ pub(in crate::session) struct Cached {
 }
 
 impl Cached {
-    /// Capture an existing image reference or sealed backing path for a proof worker.
-    pub(in crate::session) fn proof_source(&self) -> (Option<Arc<StackResult>>, PathBuf) {
+    /// Capture an existing image reference or sealed backing path for a background reader.
+    pub(in crate::session) fn snapshot(&self) -> (Option<Arc<StackResult>>, PathBuf) {
         (self.loaded.borrow().upgrade(), self.path.clone())
     }
 

@@ -508,45 +508,6 @@ pub(super) fn sync(session: &mut Session, window: &ComponentInstance) -> UiResul
     persist(session, window)
 }
 
-/// Apply the inspector to the current bracket for a preview, proof, or project save.
-/// # Errors
-/// Returns a missing project or invalid inspector setting.
-pub(super) fn settings(
-    session: &Session,
-    window: &ComponentInstance,
-    device: DevicePreference,
-) -> UiResult<JobSettings> {
-    let projects = &session.projects;
-    let active = projects.profile.batch.tab(projects.active()?)?;
-    view::settings(
-        window,
-        JobSettings {
-            device,
-            gpu_id: None,
-            ..active.document.recipe.settings
-        },
-    )
-}
-
-/// Use the current automatic framing controls independently of blend inputs.
-/// # Errors
-/// Returns an invalid project or framing binding.
-pub(super) fn framing_settings(
-    session: &Session,
-    window: &ComponentInstance,
-) -> UiResult<JobSettings> {
-    let projects = &session.projects;
-    let active = projects.profile.batch.tab(projects.active()?)?;
-    view::framing_settings(
-        window,
-        JobSettings {
-            device: DevicePreference::Gpu,
-            gpu_id: None,
-            ..active.document.recipe.settings
-        },
-    )
-}
-
 /// Copy the saved draft before a source edit.
 /// # Errors
 /// Returns a missing active project.

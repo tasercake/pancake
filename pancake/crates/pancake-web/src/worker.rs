@@ -7,11 +7,10 @@ use std::rc::Rc;
 use js_sys::{Array, Function, Promise, Uint8Array};
 use pancake::config::{BitDepth, DevicePreference, JobSettings, order_sources};
 use pancake::image_io::{ExportFormat, MAX_ENCODED_BYTES, RgbImage, decode_bytes};
-use pancake::job::region::{ProofRegion, Request as ProofRequest, render as render_proof};
 use pancake::job::{
     Generation, JobControl, JobSnapshot, LivePreview, StackResult, run_browser_replay,
 };
-use pancake::preview::{AlignmentSample, Quality, Raster, viewport_size};
+use pancake::preview::{Quality, Raster, viewport_size};
 use pancake::project::RenderReplay;
 use pancake::registration::Bounds;
 use pancake::result_export::{self, Artifact};
@@ -25,8 +24,6 @@ mod backing;
 use web_sys::File;
 mod retouch;
 
-/// Bounded logical allowance for inputs and regional working planes on WebGPU.
-const PROOF_WORKING_BYTES: usize = 3 * 1024 * 1024 * 1024;
 mod source_header;
 
 /// Read the bundled application's version without attaching a compute device.
@@ -66,56 +63,6 @@ pub struct BrowserStacker {
 
 #[wasm_bindgen]
 impl BrowserStacker {
-    /// Start a source-resolution proof and return the normal cancellation ticket.
-    /// # Errors
-    /// Returns an invalid source, region, or job setting.
-    pub fn start_proof(
-        &self,
-        files: &Array,
-        settings_json: &str,
-        coordinates: &str,
-        on_progress: Function,
-    ) -> Result<StackTask, JsValue> {
-        let files = files
-            .iter()
-            .map(|value| {
-                value
-                    .dyn_into::<File>()
-                    .map_err(|_| js_error("Expected a local file."))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let settings: JobSettings = serde_json::from_str(settings_json).map_err(js_error)?;
-        settings.validate().map_err(js_error)?;
-        let region = proof_region(coordinates)?;
-        let frames = files.len();
-        let control = JobControl::observed(
-            Generation::from_counter(1),
-            frames,
-            Rc::new(move |snapshot| notify_update(&on_progress, snapshot)),
-        )
-        .map_err(js_error)?;
-        let job = control.clone();
-        let runtime = self.runtime.clone();
-        let done = future_to_promise(async move {
-            let request = ProofRequest {
-                settings: &settings,
-                region,
-                frames,
-                working_bytes: PROOF_WORKING_BYTES,
-            };
-            let output = render_proof(request, &runtime, &job, async |index| {
-                let file = files.get(index).ok_or("Missing proof frame.")?;
-                read_file(file)
-                    .await
-                    .map_err(|error| pancake::job::input_failure(&file.name(), &error))
-            })
-            .await
-            .map_err(js_error)?;
-            proof_preview(&output).map(JsValue::from)
-        });
-        Ok(StackTask { control, done })
-    }
-
     /// Acquire and qualify a WebGPU device.
     ///
     /// # Errors
@@ -228,14 +175,7 @@ impl BrowserStacker {
                 let file = files
                     .get(index)
                     .ok_or("source frame index is out of range")?;
-                read_stack_file(
-                    file,
-                    index,
-                    settings.check_frames,
-                    &mut fingerprints,
-                    replay,
-                )
-                .await
+                read_stack_file(file, index, &mut fingerprints, replay).await
             };
             let mut publish_preview = |preview| {
                 if let Some(notify) = &on_preview {
@@ -259,15 +199,13 @@ impl BrowserStacker {
             )
             .await
             .map_err(|error| js_stack_error(&error))?;
-            if !settings.check_frames {
-                let sources = fingerprints
-                    .into_iter()
-                    .collect::<Option<_>>()
-                    .ok_or_else(|| js_error("The render is missing a capture identity."))?;
-                result
-                    .record_provenance(sources, replay)
-                    .map_err(js_error)?;
-            }
+            let sources = fingerprints
+                .into_iter()
+                .collect::<Option<_>>()
+                .ok_or_else(|| js_error("The render is missing a capture identity."))?;
+            result
+                .record_provenance(sources, replay)
+                .map_err(js_error)?;
             let source_labels = if result.source_inspection_bytes() == 0 {
                 Vec::new()
             } else {
@@ -398,17 +336,6 @@ impl ExportRequest {
 
 #[wasm_bindgen]
 impl BrowserImage {
-    /// Read only display pixels of the requested region from this exact retained image.
-    /// # Errors
-    /// Returns invalid coordinates, placement, or raster allocations.
-    pub fn proof_region(&self, coordinates: &str) -> Result<BrowserPreview, JsValue> {
-        let region = proof_region(coordinates)?;
-        let cropped = region
-            .copy_pixels(self.result.image(), self.result.crop())
-            .map_err(js_error)?;
-        proof_preview(&cropped)
-    }
-
     /// Stream a sealed result to browser-owned storage in bounded blocks.
     /// # Errors
     /// Returns an unavailable writer or invalid result metadata.
@@ -445,31 +372,6 @@ impl BrowserImage {
     /// Returns a serialization failure.
     pub fn frame_review(&self) -> Result<String, JsValue> {
         self.result.frame_review().json().map_err(js_error)
-    }
-
-    /// Packing metadata for the two before and after review rasters.
-    #[must_use]
-    pub fn alignment_preview_size(&self) -> Option<Vec<usize>> {
-        self.result.alignment_preview().map(|pair| {
-            let [width, height] = pair.before.size;
-            vec![pair.frame, width, height]
-        })
-    }
-
-    /// Consecutive RGBA rasters, both sampled on the same registration grid.
-    #[must_use]
-    pub fn alignment_preview_pixels(&self) -> Vec<u8> {
-        self.result
-            .alignment_preview()
-            .map_or_else(Vec::new, |pair| {
-                pair.before
-                    .pixels
-                    .iter()
-                    .chain(&pair.aligned.pixels)
-                    .flatten()
-                    .copied()
-                    .collect()
-            })
     }
 
     /// Whether a compatible image encoder has a common profile to embed.
@@ -759,22 +661,6 @@ impl BrowserPreview {
     }
 }
 
-/// Parse and check a bounded absolute rectangle sent by the proof pane.
-/// # Errors
-/// Returns malformed or out-of-range coordinates.
-fn proof_region(coordinates: &str) -> Result<ProofRegion, JsValue> {
-    ProofRegion::new(serde_json::from_str(coordinates).map_err(js_error)?).map_err(js_error)
-}
-
-/// Display the entire bounded proof without scaling its capture pixels.
-/// # Errors
-/// Returns an invalid display shape or failed color conversion.
-fn proof_preview(image: &RgbImage) -> Result<BrowserPreview, JsValue> {
-    let width = u32::try_from(image.width()).map_err(js_error)?;
-    let height = u32::try_from(image.height()).map_err(js_error)?;
-    browser_preview(image, Quality::Viewport([width, height]), true).map_err(js_error)
-}
-
 /// Decode one source and return a bounded display preview.
 ///
 /// # Errors
@@ -798,31 +684,6 @@ pub async fn preview_file(
         display_quality([width, height])
     };
     browser_preview(&frame, quality, rgba.unwrap_or(false)).map_err(js_error)
-}
-
-/// Build a comparison using geometry from a prior review or render.
-/// # Errors
-/// Returns an invalid request, source, or sampled raster.
-#[wasm_bindgen]
-#[expect(
-    clippy::future_not_send,
-    reason = "The comparison uses a worker-owned browser File"
-)]
-pub async fn preview_alignment_file(file: File, geometry: &str) -> Result<BrowserPreview, JsValue> {
-    let sample: AlignmentSample = serde_json::from_str(geometry).map_err(js_error)?;
-    let source = read_file(&file).await.map_err(js_error)?;
-    let [before, aligned] = sample.render(&source).map_err(js_error)?;
-    Ok(BrowserPreview {
-        sample_size: before.size,
-        width: sample.canvas[0],
-        height: sample.canvas[1],
-        bytes: before
-            .pixels
-            .into_iter()
-            .chain(aligned.pixels)
-            .flatten()
-            .collect(),
-    })
 }
 
 /// Sample the same display raster for both the Slint transport and encoded preview callers.
@@ -870,7 +731,6 @@ async fn read_file(file: &File) -> Result<RgbImage, String> {
 async fn read_stack_file(
     file: &File,
     index: usize,
-    check_frames: bool,
     fingerprints: &mut [Option<[u8; 32]>],
     replay: Option<&RenderReplay>,
 ) -> Result<RgbImage, String> {
@@ -878,20 +738,18 @@ async fn read_stack_file(
     let bytes = read_encoded_file(file)
         .await
         .map_err(|detail| pancake::job::input_failure(&name, &detail))?;
-    if !check_frames {
-        let identity = pancake::retouch::fingerprint(&bytes);
-        if let Some(replay) = replay {
-            replay.verify_source(index, identity, &name)?;
-        }
-        let previous = fingerprints
-            .get_mut(index)
-            .ok_or("Missing source identity.")?;
-        if previous
-            .replace(identity)
-            .is_some_and(|before| before != identity)
-        {
-            return Err(format!("{name} changed during the render."));
-        }
+    let identity = pancake::retouch::fingerprint(&bytes);
+    if let Some(replay) = replay {
+        replay.verify_source(index, identity, &name)?;
+    }
+    let previous = fingerprints
+        .get_mut(index)
+        .ok_or("Missing source identity.")?;
+    if previous
+        .replace(identity)
+        .is_some_and(|before| before != identity)
+    {
+        return Err(format!("{name} changed during the render."));
     }
     decode_bytes(&name, bytes).map_err(|detail| pancake::job::input_failure(&name, &detail))
 }

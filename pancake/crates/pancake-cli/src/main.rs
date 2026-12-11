@@ -1,7 +1,6 @@
 //! Headless Pancake argument parsing and job execution.
 
 pub mod projects;
-pub mod proof;
 pub mod reporting;
 pub mod retouch;
 
@@ -211,8 +210,6 @@ struct Arguments {
 /// Public commands alongside the original flag-based stack invocation.
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Render a 1:1 area of a focus bracket or compare saved render snapshots.
-    Proof(proof::ProofArgs),
     /// Inspect, edit or render a Pancake project.
     Retouch(retouch::RetouchArgs),
     /// Manage saved brackets and batch queues.
@@ -457,7 +454,6 @@ fn main() -> ExitCode {
         }
     };
     match arguments.command.take() {
-        Some(Command::Proof(command)) => return proof::dispatch(command),
         Some(Command::Retouch(command)) => return retouch::run(command),
         Some(Command::Project(command)) => return projects::dispatch(command),
         Some(Command::Reference { check }) => {

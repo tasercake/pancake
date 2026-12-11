@@ -11,7 +11,6 @@ Usage: pancake-cli [OPTIONS] --input <PATH>...
        pancake-cli <COMMAND>
 
 Commands:
-  proof      Render a 1:1 area of a focus bracket or compare saved render snapshots
   retouch    Inspect, edit or render a Pancake project
   project    Manage saved brackets and batch queues
   reference  Print the Markdown command reference generated from this executable
@@ -156,91 +155,6 @@ To stack two images, run
   pancake-cli --input near.tif far.tif --output stacked.tif
 For projects and batch jobs, see pancake-cli project --help.
 For saved edits, see pancake-cli retouch --help.
-```
-
-## `pancake-cli proof`
-
-```text
-Render a 1:1 area of a focus bracket or compare saved render snapshots
-
-Usage: pancake-cli proof <COMMAND>
-
-Commands:
-  render   Render a selected area with unslabbed Parfait
-  compare  Compare two automatic renders recorded in Retouch projects
-  help     Print this message or the help of the given subcommand(s)
-
-Options:
-  -h, --help
-          Print help
-```
-
-## `pancake-cli proof render`
-
-```text
-Render a selected area with unslabbed Parfait
-
-Usage: pancake-cli proof render [OPTIONS] --region <COLUMN,ROW,WIDTH,HEIGHT> --output <PATH>
-
-Options:
-      --input <PATH>...
-          Files or quoted globs in the source bracket
-
-      --project <PATH>
-          Use a saved project's included files, order, and processing settings
-
-      --keep-order
-          Use the literal order of explicitly listed inputs
-
-      --cpu
-          Run the proof on the CPU
-
-      --alignment-mode <MODE>
-          Align automatically (default) or leave frames unregistered
-
-          [possible values: off, auto]
-
-      --alignment-ref <FRAME>
-          Choose the first, middle, previous, automatic (default), or numbered reference
-
-      --kernel-size <PIXELS>
-          Focus measurement window diameter in pixels. Range: 1–63. Default: 3.
-
-      --region <COLUMN,ROW,WIDTH,HEIGHT>
-          Absolute rectangle in the untrimmed canvas at original pixel scale
-
-      --output <PATH>
-          Write the proof as a 16-bit TIFF, 16-bit PNG, or floating-point EXR
-
-  -h, --help
-          Print help
-```
-
-## `pancake-cli proof compare`
-
-```text
-Compare two automatic renders recorded in Retouch projects
-
-Usage: pancake-cli proof compare --a <PATH> --b <PATH> --region <COLUMN,ROW,WIDTH,HEIGHT> --output-a <PATH> --output-b <PATH>
-
-Options:
-      --a <PATH>
-          Retouch project for render A
-
-      --b <PATH>
-          Retouch project for render B
-
-      --region <COLUMN,ROW,WIDTH,HEIGHT>
-          Absolute rectangle contained in both saved crops
-
-      --output-a <PATH>
-          Save A's pixels as TIFF, PNG, or EXR
-
-      --output-b <PATH>
-          Save B's pixels as TIFF, PNG, or EXR
-
-  -h, --help
-          Print help
 ```
 
 ## `pancake-cli retouch`

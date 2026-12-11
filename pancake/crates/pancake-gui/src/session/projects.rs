@@ -351,7 +351,7 @@ fn capture_sources(session: &Session, settings: JobSettings) -> Recipe {
     Recipe { settings, frames }
 }
 
-/// Apply the inspector to the active recipe's settings for a stack, preview, or proof.
+/// Apply the inspector to the active recipe's settings for a stack or project save.
 /// # Errors
 /// Returns an unusable inspector value.
 pub(super) fn settings(session: &Session, window: &ComponentInstance) -> UiResult<JobSettings> {
@@ -366,25 +366,6 @@ pub(super) fn settings(session: &Session, window: &ComponentInstance) -> UiResul
         existing.gpu_id = None;
     }
     view::settings(window, existing)
-}
-
-/// Use the automatic framing controls independently of incomplete blend settings.
-/// # Errors
-/// Returns an invalid project or workspace binding.
-pub(super) fn framing_settings(
-    session: &Session,
-    window: &ComponentInstance,
-) -> UiResult<JobSettings> {
-    let mut defaults = session
-        .projects
-        .batch
-        .tab(session.projects.active()?)?
-        .document
-        .recipe
-        .settings;
-    defaults.device = device(window)?;
-    defaults.gpu_id = None;
-    view::framing_settings(window, defaults)
 }
 
 /// Open a parent folder as one tab per contained bracket.
@@ -1010,7 +991,7 @@ pub(in crate::session) fn batch_output_items(
                 .ok_or("This batch render is unavailable.")?;
             let result = Cached::restore(&directory, variant)?
                 .ok_or_else(|| format!("{} is unavailable on this device.", job.label))?;
-            let (loaded, cache) = result.proof_source();
+            let (loaded, cache) = result.snapshot();
             Ok(delivery::batch::Item {
                 job,
                 loaded,
@@ -1037,7 +1018,7 @@ pub(in crate::session) fn project_output_items(
                 .sources()
                 .first()
                 .ok_or("The result has no original source.")?;
-            let (loaded, cache) = entry.stack.proof_source();
+            let (loaded, cache) = entry.stack.snapshot();
             Ok(delivery::batch::Item {
                 job: pancake_workspace::delivery::project_photo(
                     id,
@@ -1300,7 +1281,6 @@ fn remove_result_view(
     let forgotten = session.retouch.forget(editor);
     session.previews.clear();
     session.resident_result = None;
-    session.review = None;
     session.clear_effect();
     session.clear_live_view(window)?;
     if let Some(selected) = session.selected.take() {

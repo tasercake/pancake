@@ -219,35 +219,6 @@ pub(super) struct Alignment {
 }
 
 impl Alignment {
-    /// Prepare the selected fixed reference and its initial evidence.
-    ///
-    /// # Errors
-    /// Returns cancellation or an unreadable original.
-    #[expect(
-        clippy::future_not_send,
-        reason = "The source decoder and GPU work belong to the job owner"
-    )]
-    pub(super) async fn new(
-        device: &cubecl::Device,
-        settings: &JobSettings,
-        frames: &mut Frames<impl AsyncFnMut(usize) -> Result<Original, String>>,
-        canvas: Bounds,
-        scale_factor: u32,
-        budget: usize,
-        control: &JobControl,
-    ) -> Result<Self, JobError> {
-        Self::prepare(
-            device,
-            settings,
-            (frames, None, &mut StagedOriginals::default()),
-            canvas,
-            scale_factor,
-            budget,
-            control,
-        )
-        .await
-    }
-
     /// Prepare the reference with the original already decoded for the canvas, when available.
     /// # Errors
     /// Returns cancellation or an unreadable original.

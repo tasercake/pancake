@@ -25,7 +25,6 @@ use crate::selection::Selection;
 
 mod jobs;
 mod projects;
-mod proof;
 mod retouch;
 mod samples;
 use jobs::{DeliveryOutcome, Jobs, Next};
@@ -90,34 +89,6 @@ enum Transition {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 enum Event {
-    /// A new 1:1 proof or A/B pair transferred by the compute worker.
-    #[serde(rename_all = "camelCase")]
-    ProofReady {
-        /// Proof pane request identity.
-        id: i32,
-        /// Number of original pixels per output row.
-        preview_width: u32,
-        /// Number of original rows.
-        preview_height: u32,
-        /// Whether the payload includes a second matched image.
-        pair: bool,
-    },
-    /// The current regional proof reached another capture boundary.
-    ProofProgress {
-        /// Proof pane request identity.
-        id: i32,
-        /// Confirmed original frames already included.
-        completed: usize,
-        /// Number of original frames in the proof bracket.
-        total: usize,
-    },
-    /// The requested crop or regional stack could not be rendered.
-    ProofError {
-        /// Proof pane request identity.
-        id: i32,
-        /// Diagnostic from the exact requested operation.
-        message: String,
-    },
     /// WebGPU has passed the production runtime qualification.
     Ready,
     /// Release version of the compute package.
@@ -344,7 +315,6 @@ pub(super) struct Session {
 impl Session {
     /// Shared Slint callbacks and the operation each invokes on the browser host.
     const ACTIONS: &'static [(&'static str, Action)] = &[
-        ("proof-command", proof::command),
         ("import-files", |s, w, _| s.open(w, "open-files", None)),
         ("import-folder", |s, w, _| s.open(w, "open-folder", None)),
         ("project-command", projects::command),
@@ -403,15 +373,6 @@ impl Session {
         ("toggle-all-sources", |s, w, _| s.selection.toggle_all(w)),
         ("stack", |s, w, _| projects::start(s, w)),
         ("stack-selected", |s, w, _| projects::stack_selected(s, w)),
-        ("preview-alignment", |s, w, _| {
-            let mut settings = projects::framing_settings(s, w)?;
-            settings.check_frames = true;
-            settings.alignment_correction = None;
-            s.jobs.start(w, &s.host, &s.sources, settings, None)
-        }),
-        ("select-review-frame", |s, w, args| {
-            s.jobs.compare_frame(w, &s.host, ordinal(args.first())?)
-        }),
         ("edit-source-order", Self::edit_source_order),
         ("pause", |s, _, _| s.jobs.control(&s.host, "pause")),
         ("resume", |s, _, _| s.jobs.control(&s.host, "resume")),
@@ -521,28 +482,6 @@ impl Session {
         pixels: &[u8],
     ) -> UiResult<bool> {
         match serde_json::from_str(serialized)? {
-            Event::ProofReady {
-                id,
-                preview_width,
-                preview_height,
-                pair,
-            } => {
-                crate::proof::show_bytes(
-                    window,
-                    id,
-                    [preview_width, preview_height],
-                    pair,
-                    pixels,
-                )?;
-            }
-            Event::ProofProgress {
-                id,
-                completed,
-                total,
-            } => {
-                crate::proof::progress(window, id, completed, total)?;
-            }
-            Event::ProofError { id, message } => crate::proof::fail(window, id, &message)?,
             Event::Ready => {
                 window.set_property("compute-ready", true.into())?;
                 window.set_property("retry-device-available", false.into())?;
@@ -1113,9 +1052,6 @@ impl Session {
         range: bool,
         toggle: bool,
     ) -> UiResult {
-        if value::<bool>(window, "review-open")? {
-            return self.jobs.compare_visible(window, &self.host, index);
-        }
         self.selection.activate(window, index, range, toggle)?;
         self.focus_source(window, index)
     }

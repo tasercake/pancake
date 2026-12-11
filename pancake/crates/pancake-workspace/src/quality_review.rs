@@ -6,14 +6,13 @@ use slint_interpreter::{ComponentInstance, Struct, Value};
 
 use crate::presentation::UiResult;
 
-/// Publish advisory rows from one exact result or an independent preflight report.
+/// Publish advisory rows for the exact stack result.
 ///
 /// # Errors
 /// Returns an invalid workspace binding or a report that exceeds its bounded coordinate space.
 pub fn publish(
     window: &ComponentInstance,
     review: Option<&StackReview>,
-    preflight: bool,
     original: impl Fn(usize) -> Option<String>,
 ) -> UiResult {
     let quality = review.and_then(|review| {
@@ -35,18 +34,15 @@ pub fn publish(
         }
     }
     let count = i32::try_from(warnings.saturating_add(regions.len()))?;
-    let [frame_model, region_model, finding_count] = if preflight {
-        [
-            "quality-preview-frames",
-            "quality-preview-regions",
-            "quality-preview-count",
-        ]
-    } else {
-        ["quality-frames", "quality-regions", "quality-count"]
-    };
-    window.set_property(frame_model, ModelRc::new(VecModel::from(frames)).into())?;
-    window.set_property(region_model, ModelRc::new(VecModel::from(regions)).into())?;
-    window.set_property(finding_count, count.into())?;
+    window.set_property(
+        "quality-frames",
+        ModelRc::new(VecModel::from(frames)).into(),
+    )?;
+    window.set_property(
+        "quality-regions",
+        ModelRc::new(VecModel::from(regions)).into(),
+    )?;
+    window.set_property("quality-count", count.into())?;
     Ok(())
 }
 

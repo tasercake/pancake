@@ -11,7 +11,6 @@ mod inputs;
 mod lifecycle;
 mod live;
 mod quality;
-pub mod region;
 mod registration;
 #[cfg(not(target_family = "wasm"))]
 mod source_identity;
@@ -35,7 +34,7 @@ use crate::{
     runtime::{RuntimeOverride, SelectedRuntime, select_runtime},
 };
 pub use quality::{FrameQuality, QualityIssue, QualityRegion, QualityReport};
-pub use review::{AlignmentPreview, FrameReview, MemoryEstimate, RegistrationStatus, StackReview};
+pub use review::{FrameReview, MemoryEstimate, RegistrationStatus, StackReview};
 
 #[cfg(target_family = "wasm")]
 pub use browser::{run_browser, run_browser_live, run_browser_replay};
@@ -157,8 +156,6 @@ pub struct StackResult {
     quality: Option<QualityReport>,
     /// Nonfatal format/observer diagnostics for the caller.
     warnings: Vec<String>,
-    /// The requested registered and unregistered review image.
-    review_preview: Option<AlignmentPreview>,
     /// Content identity for reopening a named render.
     provenance: Option<crate::project::Provenance>,
 }
@@ -316,12 +313,6 @@ impl StackResult {
         }
         self.provenance = Some(provenance);
         Ok(())
-    }
-
-    /// Read synchronized alignment samples without copying their payloads.
-    #[must_use]
-    pub const fn alignment_preview(&self) -> Option<&AlignmentPreview> {
-        self.review_preview.as_ref()
     }
 
     /// Read the validated settings used by this job.
@@ -715,7 +706,6 @@ fn finish_native(
         sharpness: product.sharpness,
         quality: product.quality,
         warnings: Vec::new(),
-        review_preview: product.review_preview,
         provenance: None,
     };
     if let Some(identities) = identities {

@@ -95,7 +95,8 @@ fn older_settings_migrate_to_an_editable_project() -> Result<(), String> {
                     "alignment_reference": "previous",
                     "alignment_region": region,
                     "max_scale_step": 0.05_f64,
-                    "max_precision": precision
+                    "max_precision": precision,
+                    "review_frame": null
                 }
             }))
             .map_err(|error| error.to_string())?;
@@ -122,6 +123,7 @@ fn older_settings_migrate_to_an_editable_project() -> Result<(), String> {
                     .eq(["near.tif", "far.tif"].map(std::path::Path::new))
                 || settings.get("max_scale_step").is_some()
                 || settings.get("max_precision").is_some()
+                || settings.get("review_frame").is_some()
             {
                 return Err(format!(
                     "unexpected settings after migrating {stored}: {saved}"

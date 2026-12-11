@@ -1,10 +1,5 @@
 # Use Pancake Stacker in the browser
 
-The browser includes the same [regional proof and saved render comparison](desktop.md#proof-a-region-and-compare-saved-renders)
-as the desktop workspace. Regional proof uses the included local originals
-and runs on the available WebGPU device. Saved comparisons use the exact
-retained pixels in the current project.
-
 Open a [browser build](../DEVELOPING.md#build-and-verify-the-browser-app) in
 a recent Chromium browser with WebGL 2 and WebGPU available. Browser builds run on your device and
 keep your source photos and results on the computer.
@@ -32,11 +27,9 @@ and windows.
    **Crop to alignment margins** are checked by default. Clear the crop
    checkbox to keep the full canvas. For a focus bracket you can also
    [configure slabbing](desktop.md#adjust-a-stack) in **Advanced settings**.
-   Choose **Preview framing…** beside the crop setting to check the output
-   boundaries before stacking. **Start stack** uses all included files by
-   default. When multiple frames are highlighted, choose whether to stack
-   all included files or the highlighted frames.
-   [Preview framing](desktop.md#browse-sources-and-adjust-the-workspace)
+   **Start stack** uses all included files by default. When multiple frames
+   are highlighted, choose whether to stack all included files or the
+   highlighted frames.
 3. Use **Fit**, **1:1**, or the zoom buttons to inspect the result.
    Click a thumbnail to inspect a source, or a retained result under **Results**
    to return to that stack. Choose **Rebuild result** when a saved render is

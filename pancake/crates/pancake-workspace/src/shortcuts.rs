@@ -342,17 +342,6 @@ pub fn pressed(
     };
     let inner = WindowInner::from_pub(window.window());
     let popup_count = interactive_popups(&inner.active_popups()).count();
-    if shortcut.scope == Scope::ClosePreferences
-        && popup_count == 0
-        && !repeat
-        && window
-            .invoke("dismiss-view-preview", &[])
-            .ok()
-            .and_then(|value| bool::try_from(value).ok())
-            .unwrap_or(false)
-    {
-        return true;
-    }
     let preferences_active = popup_count == 1
         && matches!(
             window.get_property("preferences-open"),

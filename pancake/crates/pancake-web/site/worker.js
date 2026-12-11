@@ -1,4 +1,4 @@
-import init, { BrowserImage, BrowserRetouch, BrowserStacker, app_version, preview_alignment_file, preview_file, source_order } from "./engine.js";
+import init, { BrowserImage, BrowserRetouch, BrowserStacker, app_version, preview_file, source_order } from "./engine.js";
 import { fetchStartupWasm } from "./startup-wasm.js";
 
 // Leave room for the shared stack working set, preview conversion and exports.
@@ -16,7 +16,6 @@ let writingCheckpoint = false;
 let retouchTail = Promise.resolve();
 let retainedBytes = 0;
 let active = null;
-let afterProof = null;
 let previewing = null;
 let sourceInspector = null;
 let viewport = [1, 1];
@@ -72,10 +71,6 @@ self.addEventListener("message", ({ data }) => {
             }
             decodeNextPreview();
             break;
-        case "alignment-preview":
-            previews.set("alignment", data);
-            decodeNextPreview();
-            break;
         case "warm-previews":
             nearby.clear();
             for (const request of data.requests) {
@@ -105,23 +100,7 @@ self.addEventListener("message", ({ data }) => {
             if (!sourceOnly && !active) engine = openDevice();
             break;
         case "stack":
-            if (active?.proof) {
-                if (!afterProof) afterProof = data;
-                else postMessage({ type: "stack-error", id: data.id, message: "A stack is already waiting for the regional proof." });
-            } else if (engine && !active) void stack(data);
-            break;
-        case "proof-render":
-            if (engine && !active) void renderProof(data);
-            else postMessage({ type: "proof-error", id: data.id, message: "Wait for the current render before starting a proof." });
-            break;
-        case "proof-compare":
-            enqueueResult(() => compareProof(data));
-            break;
-        case "proof-cancel":
-            if (active?.proof && active.id === data.id) {
-                active.cancelled = true;
-                active.task?.cancel();
-            }
+            void stack(data);
             break;
         case "live-preview-received":
             if (active?.id === data.id) {
@@ -132,12 +111,7 @@ self.addEventListener("message", ({ data }) => {
         case "pause":
         case "resume":
         case "cancel":
-            if (active?.proof) {
-                if (data.type === "cancel" && afterProof?.id === data.id) {
-                    afterProof = null;
-                    postMessage({ type: "cancelled", id: data.id });
-                }
-            } else if (active?.id === data.id) control(data.type, active);
+            if (active?.id === data.id) control(data.type, active);
             break;
         case "export":
         case "export-preview":
@@ -233,55 +207,6 @@ function sendRaster(message, raster) {
     }
 }
 
-async function renderProof({ id, files, settings, region }) {
-    const request = { id, proof: true, cancelled: false, task: null };
-    active = request;
-    try {
-        const stacker = await engine;
-        if (request.cancelled) return;
-        request.task = stacker.start_proof(files, JSON.stringify(settings), JSON.stringify(region), serialized => {
-            if (request.cancelled) return;
-            const { completed, total } = JSON.parse(serialized);
-            postMessage({ type: "proof-progress", id, completed, total });
-        });
-        const preview = await request.task.done;
-        if (request.cancelled) preview.free();
-        else sendRaster({ type: "proof-ready", id, pair: false }, preview);
-    } catch (error) {
-        if (!request.cancelled) postMessage({ type: "proof-error", id, message: diagnostic(error) });
-    } finally {
-        request.task?.free();
-        active = null;
-        const next = afterProof;
-        afterProof = null;
-        if (next) void stack(next);
-        else decodeNextPreview();
-    }
-}
-
-async function compareProof({ id, results, region }) {
-    let left;
-    let right;
-    try {
-        const coordinates = JSON.stringify(region);
-        left = (await cachedResult(results[0]))?.proof_region(coordinates);
-        right = (await cachedResult(results[1]))?.proof_region(coordinates);
-        if (!left || !right) throw new Error("Open both saved renders before comparing them.");
-        const [previewWidth, previewHeight] = left.raster_dimensions();
-        const a = left.take_bytes();
-        const b = right.take_bytes();
-        const bytes = new Uint8Array(a.length + b.length);
-        bytes.set(a);
-        bytes.set(b, a.length);
-        sendBytes({ type: "proof-ready", id, pair: true, previewWidth, previewHeight }, bytes);
-    } catch (error) {
-        postMessage({ type: "proof-error", id, message: diagnostic(error) });
-    } finally {
-        left?.free();
-        right?.free();
-    }
-}
-
 function inspectSource(request) {
     try {
         if (!sourceInspector) {
@@ -307,12 +232,10 @@ function sendLatestPreview(request) {
 
 function decodeNextPreview() {
     if (active || previewing) return;
-    const request = previews.get("alignment") || previews.get("source") || previews.get("inspect") || previews.get("hover")
+    const request = previews.get("source") || previews.get("inspect") || previews.get("hover")
         || thumbnails.values().next().value || nearby.values().next().value;
     if (!request) return;
-    if (request.type === "alignment-preview") {
-        previews.delete("alignment");
-    } else if (request.type === "preview") {
+    if (request.type === "preview") {
         nearby.delete(request.id);
         for (const [target, queued] of previews) {
             if (queued.id === request.id) previews.delete(target);
@@ -323,11 +246,6 @@ function decodeNextPreview() {
 
     const { id, file, type } = request;
     const done = wasm.then(async () => {
-        if (type === "alignment-preview") {
-            const pair = await preview_alignment_file(file, JSON.stringify(request.sample));
-            sendRaster({ type, id }, pair);
-            return;
-        }
         const preview = await preview_file(file, type === "thumbnail", ...(request.viewport ?? [1, 1]), true);
         const [width, height] = preview.dimensions();
         const geometry = { width, height, baseWidth: width, baseHeight: height, x: 0, y: 0 };
@@ -388,13 +306,6 @@ async function stack({ id, files, settings, sourceIds, background = false, repla
         try {
             const review = JSON.parse(image.frame_review());
             const provenance = JSON.parse(image.provenance());
-            if (settings.check_frames) {
-                const preview = image.alignment_preview_size();
-                sendBytes({ type: "frame-review", id, review, preview: preview ? Array.from(preview) : null },
-                    image.alignment_preview_pixels());
-                image.free();
-                return;
-            }
             const geometry = JSON.parse(image.geometry());
             const size = geometry.width * geometry.height * 12 + geometry.depthBytes + geometry.inspectionBytes;
             const names = files.map(file => file.name);

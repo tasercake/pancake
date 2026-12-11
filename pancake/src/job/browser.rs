@@ -199,7 +199,6 @@ async fn execute(
             sharpness: product.sharpness,
             quality: product.quality,
             warnings: Vec::new(),
-            review_preview: product.review_preview,
             provenance: None,
         })
     }

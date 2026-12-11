@@ -460,25 +460,12 @@ def verify(pid):
     if advanced.get_description() != "Show blending options.":
         raise RuntimeError("Advanced settings should start collapsed")
     desktop.entry("alignment.settings", role.PANEL, "Alignment and framing")
-    desktop.entry("alignment.preview", role.PUSH_BUTTON, "Preview framing…")
+    if any(desktop.control(identity) for identity in ("proof.open", "alignment.preview")):
+        raise RuntimeError("The removed review buttons are still accessible")
     if any(desktop.control(identity) for identity in ("alignment.reference", "alignment.region", "alignment.precision")):
         raise RuntimeError("Framing still exposes removed controls")
     if desktop.control("delivery.require_review"):
         raise RuntimeError("Advanced settings still exposes the delivery review checkbox")
-    desktop.key("Tab")
-    desktop.wait(lambda: desktop.focused("alignment.preview"), "Tab past disabled crop to Preview framing")
-    desktop.key("Return")
-    close_preview = desktop.entry("review.close", role.PUSH_BUTTON, "Close alignment preview")
-    desktop.entry("review.frame", role.COMBO_BOX, "Frame to compare")
-    if any(desktop.control(f"review.{suffix}")
-           for suffix in ("shift-x", "shift-y", "preview-shift", "apply-shift")):
-        raise RuntimeError("Framing still exposes manual alignment controls")
-    if not close_preview.grab_focus():
-        raise RuntimeError("Close alignment preview should accept accessibility focus")
-    desktop.wait(lambda: desktop.focused("review.close"), "focus on Close alignment preview")
-    desktop.key("Escape")
-    desktop.wait(lambda: not desktop.control("review.close") and desktop.focused("alignment.preview"),
-                 "Escape to close the comparison and return to Preview framing")
     desktop.key("Tab")
     desktop.wait(lambda: desktop.focused("advanced"), "Tab to Advanced settings")
     desktop.key("space")

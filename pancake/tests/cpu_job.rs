@@ -101,7 +101,6 @@ fn frame_review_distinguishes_stationary_and_uncertain() -> Result<(), String> {
         alignment_reference: pancake::config::AlignmentReference::Frame(1),
         alignment_region: Some([10, 10, 90, 90]),
         check_frames: true,
-        review_frame: Some(1),
         ..JobSettings::default()
     };
     let result = run(
@@ -120,14 +119,9 @@ fn frame_review_distinguishes_stationary_and_uncertain() -> Result<(), String> {
         result.sources() == expected_paths.as_slice(),
         "explicit capture order was changed",
     )?;
-    let previews = result
-        .alignment_preview()
-        .ok_or("missing alignment preview")?;
     require(
-        previews.frame == 1
-            && previews.before.pixels == previews.aligned.pixels
-            && report.crop.is_some(),
-        "stationary review must keep its samples and provide a valid crop",
+        report.crop.is_some(),
+        "Frame checks must report a valid crop",
     )?;
     require(
         report.frames.iter().map(|frame| frame.status).eq([

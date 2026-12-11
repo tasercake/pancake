@@ -295,8 +295,10 @@ pub struct JobSettings {
     pub alignment_resampling: crate::registration::Resampling,
     /// Complete a bracket and alignment review without running fusion or publishing an image.
     pub check_frames: bool,
-    /// Optional zero-based frame to show in the before and after review.
-    pub review_frame: Option<u32>,
+    /// Accept the retired framing preview selection when reading older saved settings.
+    #[doc(hidden)]
+    #[serde(rename = "review_frame", skip_serializing)]
+    pub retired_review_frame: serde::de::IgnoredAny,
     /// Focus measurement window diameter in pixels.
     pub kernel_size: u32,
     /// Number of pyramid levels requested for exposure fusion.
@@ -348,7 +350,7 @@ impl Default for JobSettings {
             alignment_correction: None,
             alignment_resampling: crate::registration::Resampling::Cubic,
             check_frames: false,
-            review_frame: None,
+            retired_review_frame: serde::de::IgnoredAny,
             kernel_size: options::KERNEL_SIZE.default,
             pyramid_levels: options::PYRAMID_LEVELS.default,
             scale_factor: options::SCALE_FACTOR.default,

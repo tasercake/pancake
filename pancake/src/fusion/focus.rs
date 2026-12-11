@@ -156,18 +156,6 @@ impl ParfaitAccumulator {
             .saturating_add(usize::from(coefficients).saturating_mul(8))
     }
 
-    /// Full source neighborhood for a regional proof using this same stencil.
-    pub(crate) fn context_halo(kernel: u16) -> usize {
-        let window = kernel | 1;
-        let broad = parfait::Context::width(window) / 2;
-        // Two separable axes use the same support. Each energy sample can
-        // reach a wide probe or two neighboring sites in a one-pixel strip.
-        // Each blend-weight tap depends on this entire footprint.
-        usize::from(broad.max(window / 2))
-            .saturating_add(usize::from(parfait::Context::probe(window).max(2)))
-            .saturating_add(parfait::WEIGHT_RADIUS)
-    }
-
     /// Validate the normal stack first, keeping source inspection within its working budget.
     /// # Errors
     /// Returns an invalid shape, focus window, or insufficient fusion budget.

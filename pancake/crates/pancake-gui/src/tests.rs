@@ -25,64 +25,6 @@ use super::sponsor::Prompt;
 
 mod filmstrip;
 
-/// Closing the shared proof pane removes its transient render and rejects a delayed pair.
-/// # Errors
-/// Returns an offscreen rendering, proof, or focus binding error.
-#[test]
-fn proof_close_keeps_late_comparison_pixels_out_of_the_view() -> Result<(), Box<dyn Error>> {
-    run_offscreen_test(exercise_proof_close)
-}
-
-/// Present an exact pair on the actual Slint surface, then use its dismissal action.
-/// # Errors
-/// Returns an invalid preview, dismissal, or result identity.
-fn exercise_proof_close() -> Result<(), Box<dyn Error>> {
-    use pancake_workspace::presentation::value as property;
-    use pancake_workspace::proof;
-    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Offscreen(Rc::downgrade(&adapter), None)))?;
-    adapter.set_size(PhysicalSize::new(
-        u32::try_from(WIDTH)?,
-        u32::try_from(HEIGHT)?,
-    ));
-    super::branding::register_fonts()?;
-    let workspace = super::create_workspace()?;
-    let owner = workspace.as_weak();
-    workspace.set_callback("proof-command", move |args| {
-        if let Some(view) = owner.upgrade()
-            && matches!(proof::action(args), Ok(proof::Action::Close))
-        {
-            let _closed = proof::close(&view);
-        }
-        Value::Void
-    })?;
-    workspace.show()?;
-    workspace.set_property("proof-open", true.into())?;
-    let identity = proof::begin(&workspace, "Reading saved renders")?;
-    let pixels = [5_u8, 160, 4, u8::MAX].repeat(4);
-    proof::show_bytes(&workspace, identity, [2, 1], true, &pixels)?;
-    let _shown = render(&adapter)?;
-    if property::<Image>(&workspace, "proof-b-image")?.size().width != 2 {
-        return Err("The paired proof did not retain both pictures.".into());
-    }
-    if !pancake_workspace::shortcuts::pressed(
-        &workspace,
-        "Escape",
-        pancake_workspace::shortcuts::Modifiers::empty(),
-        false,
-        None,
-    ) {
-        return Err("Escape did not dismiss the focused proof pane.".into());
-    }
-    workspace.set_property("proof-open", true.into())?;
-    proof::show_bytes(&workspace, identity, [2, 1], true, &pixels)?;
-    if property::<Image>(&workspace, "proof-a-image")?.size().width != 0 {
-        return Err("A closed proof request replaced a later open pane.".into());
-    }
-    workspace.hide()?;
-    Ok(())
-}
-
 /// Count successful stacks across launches and preserve each prompt's opt-out independently.
 /// # Errors
 /// Returns a temporary profile or persistence failure.

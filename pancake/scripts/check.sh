@@ -274,8 +274,7 @@ case $gate in
         # Library tests create temporary TIFFs and construct ICC profiles that read the host clock.
         # The layout and sanitizer suites run these tests through CubeCL's native CPU JIT.
         # The Intel Darwin target uses color-conversion intrinsics that Miri can interpret.
-        jit_tests='test(=job::region::tests::projective_proof_keeps_the_full_warps_absolute_coordinates)'
-        jit_tests+=' | test(=registration::estimate::tests::coarse_recovery_returns_to_the_finest_supported_sampling_grid)'
+        jit_tests='test(=registration::estimate::tests::coarse_recovery_returns_to_the_finest_supported_sampling_grid)'
         jit_tests+=' | test(=job::stream::input_tests::preflight_reuses_the_decoded_first_original)'
         jit_tests+=' | test(=job::stream::input_tests::stack_reuses_an_original_decoded_during_reference_selection)'
         MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-symbolic-alignment-check -Zmiri-disable-isolation" \

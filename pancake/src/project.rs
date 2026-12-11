@@ -74,7 +74,6 @@ impl Recipe {
     #[must_use]
     pub fn new(paths: impl IntoIterator<Item = PathBuf>, mut settings: JobSettings) -> Self {
         settings.check_frames = false;
-        settings.review_frame = None;
         Self {
             frames: paths
                 .into_iter()
@@ -131,7 +130,7 @@ impl Recipe {
     /// Returns invalid settings or duplicate and unusable references.
     fn validate(&self) -> Result<(), String> {
         self.settings.validate()?;
-        if self.settings.check_frames || self.settings.review_frame.is_some() {
+        if self.settings.check_frames {
             return Err("A project recipe must describe a render.".into());
         }
         if self.frames.len() > usize::try_from(MAX_INPUT_COUNT).unwrap_or_default() {
