@@ -189,7 +189,7 @@ impl Context {
         // Reuse the contextual plane for the per-pixel correction after its vote is read.
         measure_weights::launch(
             client,
-            groups.clone(),
+            groups,
             dim,
             frame.clone().into_arg(),
             state.weights.clone().into_arg(),
@@ -203,6 +203,20 @@ impl Context {
             local_radius,
         );
         Self::smooth_log_votes(state, shape, frame, coverage);
+        Self::blend(state, shape, frame, coverage, submission);
+    }
+
+    /// Complete the vertical vote and blend the frame into the running result.
+    fn blend(
+        state: &FocusState,
+        shape: ImageShape,
+        frame: &TensorHandle,
+        coverage: Option<&TensorHandle>,
+        submission: Submission,
+    ) {
+        let client = &state.client;
+        let (groups, dim) = elementwise(client, shape.area);
+        let coverage_arg = || coverage.map(|mask| mask.clone().binding().into_buffer_arg());
         let sources = state
             .inspection
             .as_ref()
