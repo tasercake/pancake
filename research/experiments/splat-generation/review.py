@@ -426,7 +426,8 @@ def render_asset(source, folder, runtime, all_views, packet_revision):
             return {**record, "evidence": "reused"}
     views = folder / "views"
     views.mkdir()
-    with TemporaryDirectory(prefix="splat-review-") as tmp:
+    # Chromium helpers can finish writing the disposable profile after the last frame arrives.
+    with TemporaryDirectory(prefix="splat-review-", ignore_cleanup_errors=True) as tmp:
         path = source
         header = ply_header(path)
         if not header.vertex_first:
