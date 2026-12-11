@@ -48,6 +48,13 @@ uv run --project bokehforge --frozen python research/experiments/splat-generatio
   --store /path/to/stackroom-splat-store artifacts/macro-trial
 ```
 
+The audit checks each PLY against its recorded prompt, seed, output hash,
+Gaussian count, and degree-two color coefficients before grading.
+
+```sh
+uv run --project bokehforge --frozen python research/experiments/splat-generation/audit_macro_batch.py artifacts/macro-trial
+```
+
 Each numbered directory contains one standalone `source.ply`, its receipt,
 and the calibrated review cameras. The runner stops on a generation failure.
 For a blind review, give one fresh reviewer the rubric and the ten PLY paths in
