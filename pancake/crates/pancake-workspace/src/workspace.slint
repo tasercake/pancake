@@ -1616,8 +1616,6 @@ export global WorkspacePolicy {
     pure callback source-step(int, int, int) -> int;
     pure callback integer-error(string, string) -> string;
     pure callback slab-overlap-error(string, string) -> string;
-    pure callback repair-flags(string, int) -> [bool];
-    pure callback repair-toggle(string, int, int) -> string;
 }
 
 struct DeliveryOutputs {
@@ -1633,7 +1631,7 @@ struct DeliveryOutputs {
 }
 
 export global DeliveryPolicy {
-    pure callback outputs(string, bool, bool, bool, bool, int) -> DeliveryOutputs;
+    pure callback outputs(string, bool, bool, bool, int) -> DeliveryOutputs;
 }
 
 struct ShortcutHelp {
@@ -1818,6 +1816,7 @@ component SourceStrip inherits Rectangle {
     in property <[string]> frame-identities;
     in property <[SourcePhoto]> thumbnails;
     in property <int> selected-index;
+    in property <bool> selecting-many;
     in property <[bool]> selected-frames;
     in property <[bool]> included-sources;
     in property <int> included-count;
@@ -1942,7 +1941,7 @@ component SourceStrip inherits Rectangle {
                     return accept;
                 }
                 if (event.text == Key.Space || event.text == Key.Return) && root.selected-index >= 0 {
-                    root.select-frame(root.selected-index, event.modifiers.shift, event.modifiers.control);
+                    root.select-frame(root.selected-index, event.modifiers.shift, event.modifiers.control || root.selecting-many);
                     return accept;
                 }
                 return reject;
@@ -1972,7 +1971,7 @@ component SourceStrip inherits Rectangle {
                         included: index >= root.included-sources.length || root.included-sources[index];
                         working: root.working-index == index;
                         accessible-id: "frame.\{index < root.frame-identities.length ? root.frame-identities[index] : "\{index}"}";
-                        activate(shift, toggle) => { strip-keys.focus(); root.select-frame(index, shift, toggle); }
+                        activate(shift, toggle) => { strip-keys.focus(); root.select-frame(index, shift, toggle || root.selecting-many); }
                         context => { root.frame-menu(index); }
                         preview(inside) => { root.preview-frame(index, inside); }
                     }
@@ -2117,21 +2116,44 @@ component ViewCanvas inherits Rectangle {
     in property <int> frame-height: image-height;
     in property <int> selected-source: -1;
     in property <bool> inspect;
+    in property <bool> proof-drawing;
+    private property <bool> proof-keyboard-started;
+    private property <float> proof-origin-x;
+    private property <float> proof-origin-y;
+    callback proof-drawn(int, int, int, int, bool);
+    changed proof-drawing => { if !root.proof-drawing { root.proof-keyboard-started = false; } }
+
     in property <bool> retouch;
     in property <bool> retouch-ready;
     in property <bool> retouch-busy;
+    in property <bool> edit-view: true;
+    in property <bool> aligning;
+    in property <RepairRegion> selection-region;
     in property <string> retouch-tool;
     in property <bool> sampling;
     in property <RepairPoint> sample-point;
-    in property <bool> touch-pan;
     in property <float> pressure: 1;
     in property <float> brush-size;
-    out property <length> brush-outline: max(3phx, root.brush-size * 1px);
+    out property <length> brush-outline: max(3phx, root.brush-size * root.zoom * 1px);
     in property <image> detail-picture;
     in property <RepairRegion> detail-placement;
     callback repair(string, string, float, float, float);
     callback refresh-cursor();
     private property <bool> painting;
+    private property <bool> keyboard-drawing;
+    private property <bool> keyboard-cursor;
+    private property <float> keyboard-column;
+    private property <float> keyboard-row;
+    private property <bool> moving-source;
+    private property <float> alignment-x;
+    private property <float> alignment-y;
+    private property <bool> suppress-touch;
+    private property <int> stroke-finger;
+    private property <float> pinch-scale;
+    private property <float> pinch-column;
+    private property <float> pinch-row;
+    out property <bool> peeking;
+    forward-focus: viewer-keys;
     private property <bool> panning;
     private property <bool> space-pan;
     private property <string> lasso-path;
@@ -2187,8 +2209,8 @@ component ViewCanvas inherits Rectangle {
         : { x: 0, y: 0, width: 0, height: 0 };
     private property <float> mouse-column: (gestures.mouse-x - root.picture-x) / (root.zoom * 1px);
     private property <float> mouse-row: (gestures.mouse-y - root.picture-y) / (root.zoom * 1px);
-    out property <bool> link-cursor: root.retouch-ready && gestures.has-hover && !root.panning && !root.navigation-held
-        && !root.sampling && root.retouch-tool != "rectangle" && root.retouch-tool != "lasso";
+    out property <bool> link-cursor: root.retouch-ready && root.edit-view && !root.peeking && !root.panning && !root.navigation-held
+        && (gestures.has-hover || root.keyboard-cursor) && !root.sampling && root.retouch-tool != "rectangle" && root.retouch-tool != "lasso";
     out property <bool> cursor-over: gestures.has-hover && !gestures.pressed;
     out property <length> cursor-x: gestures.mouse-x;
     out property <length> cursor-y: gestures.mouse-y;
@@ -2205,6 +2227,7 @@ component ViewCanvas inherits Rectangle {
     background: Desk.matte;
     accessible-role: groupbox;
     accessible-id: "viewer";
+    accessible-action-default => { root.focus-viewer(); }
     accessible-label: !root.has-image ? "Image viewer"
         : root.retouch-ready ? "Edited image"
         : root.selected-source >= 0 ? "Image viewer, source preview" : "Image viewer, stack preview";
@@ -2277,6 +2300,42 @@ component ViewCanvas inherits Rectangle {
         root.panning = false;
     }
 
+    // Reference coordinates remain stable when zoom, focus or the comparison changes.
+    public function suggest-source() {
+        let x = root.keyboard-cursor ? root.keyboard-column : root.over-image ? root.mouse-column - 0.5 : root.center-x - 0.5;
+        let y = root.keyboard-cursor ? root.keyboard-row : root.over-image ? root.mouse-row - 0.5 : root.center-y - 0.5;
+        root.repair("suggest-source", "", x, y, 0);
+    }
+
+    private property <bool> over-image: root.mouse-column >= root.image-x
+        && root.mouse-column < root.image-x + root.image-width
+        && root.mouse-row >= root.image-y && root.mouse-row < root.image-y + root.image-height;
+
+    function move-keyboard-cursor(dx: float, dy: float) {
+        if !root.keyboard-cursor {
+            root.keyboard-column = root.center-x - 0.5;
+            root.keyboard-row = root.center-y - 0.5;
+            root.keyboard-cursor = true;
+        }
+        root.keyboard-column = clamp(root.keyboard-column + dx, root.image-x, root.image-x + root.image-width - 1);
+        root.keyboard-row = clamp(root.keyboard-row + dy, root.image-y, root.image-y + root.image-height - 1);
+        if !root.fit-mode {
+            let half-width = root.width / (2 * root.zoom * 1px);
+            let half-height = root.height / (2 * root.zoom * 1px);
+            root.manual-x = clamp(root.manual-x, root.keyboard-column - half-width + 8 / root.zoom, root.keyboard-column + half-width - 8 / root.zoom);
+            root.manual-y = clamp(root.manual-y, root.keyboard-row - half-height + 8 / root.zoom, root.keyboard-row + half-height - 8 / root.zoom);
+        }
+        if root.keyboard-drawing { root.repair("move", "", root.keyboard-column, root.keyboard-row, 1); }
+    }
+
+    function cancel-gesture() {
+        if root.painting || root.keyboard-drawing { root.repair("cancel", "", 0, 0, 0); }
+        root.painting = false;
+        root.keyboard-drawing = false;
+        root.stop-pan();
+        root.moving-source = false;
+    }
+
     public function scroll-zoom(delta: length, x: length, y: length) {
         let scale = min(root.max-scale, delta > 0px ? root.zoom * SharedUi.wheel-step : root.zoom / SharedUi.wheel-step);
         if !root.retouch || scale <= root.fit-scale {
@@ -2329,10 +2388,85 @@ component ViewCanvas inherits Rectangle {
                 }
                 return accept;
             }
+            if root.proof-drawing && root.shortcuts-enabled && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                if event.text == Key.LeftArrow || event.text == Key.RightArrow
+                    || event.text == Key.UpArrow || event.text == Key.DownArrow {
+                    let step = event.modifiers.shift ? 8 : 1;
+                    root.move-keyboard-cursor(event.text == Key.LeftArrow ? -step : event.text == Key.RightArrow ? step : 0,
+                        event.text == Key.UpArrow ? -step : event.text == Key.DownArrow ? step : 0);
+                    if root.proof-keyboard-started {
+                        root.proof-drawn(round(root.proof-origin-x), round(root.proof-origin-y),
+                            round(root.keyboard-column), round(root.keyboard-row), false);
+                    }
+                    return accept;
+                }
+                if event.text == Key.Return {
+                    if !root.keyboard-cursor { root.move-keyboard-cursor(0, 0); }
+                    if root.proof-keyboard-started {
+                        root.proof-drawn(round(root.proof-origin-x), round(root.proof-origin-y),
+                            round(root.keyboard-column), round(root.keyboard-row), true);
+                    } else {
+                        root.proof-origin-x = root.keyboard-column;
+                        root.proof-origin-y = root.keyboard-row;
+                        root.proof-keyboard-started = true;
+                    }
+                    return accept;
+                }
+            }
+            if root.inspect && root.shortcuts-enabled && !event.modifiers.control && !event.modifiers.alt
+                && !event.modifiers.meta && (event.text == Key.LeftArrow || event.text == Key.RightArrow
+                    || event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                let step = event.modifiers.shift ? 8 : 1;
+                root.move-keyboard-cursor(event.text == Key.LeftArrow ? -step : event.text == Key.RightArrow ? step : 0,
+                    event.text == Key.UpArrow ? -step : event.text == Key.DownArrow ? step : 0);
+                root.inspect-pixel(round(root.keyboard-column), round(root.keyboard-row));
+                return accept;
+            }
             if root.retouch && root.shortcuts-enabled {
                 if event.text == Key.Escape {
-                    root.painting = false;
-                    root.repair("cancel", "", 0, 0, 0);
+                    if root.painting || root.keyboard-drawing { root.cancel-gesture(); }
+                    else { root.repair("dismiss", "", 0, 0, 0); }
+                    return accept;
+                }
+                if event.text == "\\" && !event.modifiers.control && !event.modifiers.meta {
+                    root.peeking = true;
+                    return accept;
+                }
+                if !event.modifiers.control && !event.modifiers.meta && !event.modifiers.alt
+                    && (event.text == Key.LeftArrow || event.text == Key.RightArrow
+                        || event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                    let step = event.modifiers.shift ? 12 / root.zoom : 1 / root.zoom;
+                    let dx = event.text == Key.LeftArrow ? -step : event.text == Key.RightArrow ? step : 0;
+                    let dy = event.text == Key.UpArrow ? -step : event.text == Key.DownArrow ? step : 0;
+                    if root.aligning {
+                        let nudge = event.modifiers.shift ? 8 : 1;
+                        root.repair("align-drag", "nudge", dx == 0 ? 0 : dx < 0 ? -nudge : nudge,
+                            dy == 0 ? 0 : dy < 0 ? -nudge : nudge, 0);
+                    } else if root.navigation-held && !root.fit-mode {
+                        root.manual-x = clamp(root.manual-x + dx, 0, root.frame-width);
+                        root.manual-y = clamp(root.manual-y + dy, 0, root.frame-height);
+                    } else if root.retouch-ready && root.edit-view {
+                        root.move-keyboard-cursor(dx, dy);
+                    }
+                    return accept;
+                }
+                if event.text == Key.Return && root.aligning {
+                    root.repair("align-drag", "apply", 0, 0, 0);
+                    return accept;
+                }
+                if event.text == Key.Return && root.retouch-ready && root.edit-view
+                    && !root.retouch-busy && !root.navigation-held && !root.peeking {
+                    if !root.keyboard-cursor { root.move-keyboard-cursor(0, 0); }
+                    if event.modifiers.alt && (root.retouch-tool == "clone" || root.retouch-tool == "heal") {
+                        root.repair("sample", "", root.keyboard-column, root.keyboard-row, 1);
+                    } else if root.keyboard-drawing {
+                        root.repair("up", "", root.keyboard-column, root.keyboard-row, 1);
+                        root.keyboard-drawing = false;
+                    } else {
+                        root.repair("down", "", root.keyboard-column, root.keyboard-row, 1);
+                        root.keyboard-drawing = !root.sampling;
+                        if root.sampling { root.repair("up", "", root.keyboard-column, root.keyboard-row, 1); }
+                    }
                     return accept;
                 }
                 if (event.modifiers.control || event.modifiers.meta) && (event.text == "z" || event.text == "Z") {
@@ -2364,14 +2498,15 @@ component ViewCanvas inherits Rectangle {
         changed has-focus => {
             if !self.has-focus {
                 root.space-pan = false;
-                root.stop-pan();
-                if root.painting {
-                    root.painting = false;
-                    root.repair("cancel", "", 0, 0, 0);
-                }
+                root.peeking = false;
+                root.cancel-gesture();
             }
         }
         key-released(event) => {
+            if event.text == "\\" && root.peeking {
+                root.peeking = false;
+                return accept;
+            }
             if event.text == Key.Space && root.space-pan {
                 root.space-pan = false;
                 if root.retouch-ready { root.refresh-cursor(); }
@@ -2381,15 +2516,23 @@ component ViewCanvas inherits Rectangle {
         }
     }
 
-    if root.link-cursor: Rectangle {
-        x: gestures.mouse-x - self.width / 2;
-        y: gestures.mouse-y - self.height / 2;
-        width: root.brush-outline;
+    if root.link-cursor || (root.keyboard-cursor && (root.inspect || root.proof-drawing || (root.retouch-ready && root.edit-view))): Rectangle {
+        x: (root.keyboard-cursor ? root.picture-x + (root.keyboard-column + 0.5) * root.zoom * 1px : gestures.mouse-x) - self.width / 2;
+        y: (root.keyboard-cursor ? root.picture-y + (root.keyboard-row + 0.5) * root.zoom * 1px : gestures.mouse-y) - self.height / 2;
+        width: root.retouch-tool == "rectangle" || root.retouch-tool == "lasso" || root.sampling ? 10px : root.brush-outline;
         height: self.width;
         border-radius: self.width / 2;
         border-width: 1phx;
-        border-color: Desk.foreground;
-        background: transparent;
+        border-color: #171717;
+        Rectangle {
+            x: 1phx; y: 1phx;
+            width: parent.width - 2phx;
+            height: self.width;
+            border-radius: self.width / 2;
+            border-width: 1phx;
+            border-color: #ffffff;
+            background: transparent;
+        }
     }
 
     if root.retouch-ready && root.sample-point.valid: Rectangle {
@@ -2407,10 +2550,10 @@ component ViewCanvas inherits Rectangle {
     }
 
     if root.painting && root.retouch-tool == "rectangle": Rectangle {
-        x: min(gestures.pressed-x, gestures.mouse-x);
-        y: min(gestures.pressed-y, gestures.mouse-y);
-        width: abs(gestures.mouse-x - gestures.pressed-x);
-        height: abs(gestures.mouse-y - gestures.pressed-y);
+        x: min(root.rectangle-anchor-x, gestures.mouse-x);
+        y: min(root.rectangle-anchor-y, gestures.mouse-y);
+        width: abs(gestures.mouse-x - root.rectangle-anchor-x);
+        height: abs(gestures.mouse-y - root.rectangle-anchor-y);
         background: transparent;
         border-width: 1phx;
         border-color: Desk.accent;
@@ -2426,40 +2569,114 @@ component ViewCanvas inherits Rectangle {
         commands: root.lasso-path;
     }
 
+    private property <length> rectangle-anchor-x;
+    private property <length> rectangle-anchor-y;
+    private property <float> left-edge: root.selection-region.x + 0.5;
+    private property <float> right-edge: root.selection-region.x + root.selection-region.width - 0.5;
+    private property <float> top-edge: root.selection-region.y + 0.5;
+    private property <float> bottom-edge: root.selection-region.y + root.selection-region.height - 0.5;
+
+    if root.retouch-tool == "rectangle" && root.edit-view
+        && root.selection-region.width > 0 && !root.painting: Rectangle {
+        x: root.picture-x + root.selection-region.x * root.zoom * 1px;
+        y: root.picture-y + root.selection-region.y * root.zoom * 1px;
+        width: root.selection-region.width * root.zoom * 1px;
+        height: root.selection-region.height * root.zoom * 1px;
+        border-width: 1phx;
+        border-color: Desk.accent;
+        for corner in [0, 1, 2, 3]: Rectangle {
+            x: corner == 0 || corner == 2 ? -4px : parent.width - 4px;
+            y: corner < 2 ? -4px : parent.height - 4px;
+            width: 8px;
+            height: 8px;
+            background: Desk.accent;
+            border-color: Desk.matte;
+            border-width: 1phx;
+        }
+    }
+
+    ScaleRotateGestureHandler {
+        enabled: root.retouch-ready;
+        started => {
+            if root.painting { root.suppress-touch = root.stroke-finger != 0; }
+            root.cancel-gesture();
+            root.pinch-scale = root.zoom;
+            root.pinch-column = root.center-x + (self.center.x - root.width / 2) / (root.zoom * 1px);
+            root.pinch-row = root.center-y + (self.center.y - root.height / 2) / (root.zoom * 1px);
+        }
+        updated => {
+            let scale = clamp(root.pinch-scale * self.scale, root.fit-scale, root.max-scale);
+            root.manual-x = clamp(root.pinch-column - (self.center.x - root.width / 2) / (scale * 1px), 0, root.frame-width);
+            root.manual-y = clamp(root.pinch-row - (self.center.y - root.height / 2) / (scale * 1px), 0, root.frame-height);
+            root.detail-scale = scale;
+        }
+        cancelled => { root.suppress-touch = false; }
+    }
+
     gestures := TouchArea {
         enabled: root.has-image;
         mouse-cursor: root.navigation-cursor;
         pointer-event(event) => {
             if event.kind == PointerEventKind.down {
+                root.keyboard-cursor = false;
                 root.focus-viewer();
-                if !root.retouch || root.navigation-held || root.touch-pan || event.modifiers.shift
-                    || event.button != PointerEventButton.left {
+                if root.suppress-touch && event.touch-finger-id != 0 { return; }
+                if root.aligning && event.button == PointerEventButton.left {
+                    root.alignment-x = root.mouse-column;
+                    root.alignment-y = root.mouse-row;
+                    root.moving-source = true;
+                    root.repair("align-drag", "begin", 0, 0, 0);
+                    return;
+                }
+                if !root.retouch || root.navigation-held || event.modifiers.shift
+                    || event.button != PointerEventButton.left || !root.edit-view || root.peeking {
                     root.start-pan();
                 }
-                if !root.panning && root.retouch-ready && !root.retouch-busy
-                    && root.mouse-column >= root.image-x && root.mouse-column < root.image-x + root.image-width
-                    && root.mouse-row >= root.image-y && root.mouse-row < root.image-y + root.image-height {
+                if !root.panning && root.retouch-ready && !root.retouch-busy && root.over-image {
+                    if event.modifiers.alt && (root.retouch-tool == "clone" || root.retouch-tool == "heal") {
+                        root.repair("sample", "", root.mouse-column - 0.5, root.mouse-row - 0.5, root.pressure);
+                        return;
+                    }
+                    root.stroke-finger = event.touch-finger-id;
                     root.painting = true;
                     if root.retouch-tool == "lasso" {
                         root.lasso-path = "M \{self.mouse-x / 1px} \{self.mouse-y / 1px}";
                         root.lasso-points = 1;
                     }
-                    root.repair("down", "", root.mouse-column - 0.5, root.mouse-row - 0.5, root.pressure);
+                    let hit-left = abs(root.mouse-column - root.left-edge) * root.zoom < 10;
+                    let hit-right = abs(root.mouse-column - root.right-edge) * root.zoom < 10;
+                    let hit-top = abs(root.mouse-row - root.top-edge) * root.zoom < 10;
+                    let hit-bottom = abs(root.mouse-row - root.bottom-edge) * root.zoom < 10;
+                    let resizing = root.retouch-tool == "rectangle" && root.selection-region.width > 0
+                        && (hit-left || hit-right) && (hit-top || hit-bottom);
+                    let x = resizing ? (hit-left ? root.right-edge : root.left-edge) : root.mouse-column;
+                    let y = resizing ? (hit-top ? root.bottom-edge : root.top-edge) : root.mouse-row;
+                    root.rectangle-anchor-x = root.picture-x + x * root.zoom * 1px;
+                    root.rectangle-anchor-y = root.picture-y + y * root.zoom * 1px;
+                    root.repair("down", "", x - 0.5, y - 0.5, root.pressure);
                 }
             } else if event.kind == PointerEventKind.up {
+                if root.painting && root.stroke-finger != event.touch-finger-id {
+                    root.suppress-touch = true;
+                    root.cancel-gesture();
+                    return;
+                }
                 if root.painting {
                     root.repair("up", "", root.mouse-column - 0.5, root.mouse-row - 0.5, root.pressure);
                     root.painting = false;
                 }
+                root.suppress-touch = false;
+                root.moving-source = false;
                 root.panning = false;
             } else if event.kind == PointerEventKind.cancel {
-                if root.painting { root.repair("cancel", "", 0, 0, 0); }
-                root.painting = false;
-                root.panning = false;
+                root.cancel-gesture();
+                root.suppress-touch = false;
             }
         }
         moved => {
-            if root.painting {
+            if root.moving-source {
+                root.repair("align-drag", "move", root.mouse-column - root.alignment-x, root.mouse-row - root.alignment-y, 0);
+            } else if root.painting {
                 if root.retouch-tool == "lasso" && root.lasso-points < 2048 {
                     root.lasso-path = root.lasso-path + " L \{self.mouse-x / 1px} \{self.mouse-y / 1px}";
                     root.lasso-points += 1;
@@ -2473,7 +2690,6 @@ component ViewCanvas inherits Rectangle {
             root.scroll-zoom(event.delta-y, self.mouse-x, self.mouse-y);
             accept
         }
-
     }
 }
 
@@ -2491,7 +2707,6 @@ struct RepairSettings {
     warmth: float,
     tint: float,
     saturation: float,
-    layer-opacity: float,
 }
 
 component RetouchKnob inherits VerticalLayout {
@@ -2554,7 +2769,6 @@ component RetouchToolbar inherits Rectangle {
         { id: "brush", name: "Stack brush", glyph: Glyph.brush },
         { id: "clone", name: "Clone stamp", glyph: Glyph.clone },
         { id: "heal", name: "Healing brush", glyph: Glyph.heal },
-        { id: "erase", name: "Layer eraser", glyph: Glyph.eraser },
         { id: "restore", name: "Restore original", glyph: Glyph.restore },
         { id: "rectangle", name: "Rectangle selection", glyph: Glyph.rectangle },
         { id: "lasso", name: "Lasso selection", glyph: Glyph.lasso },
@@ -2573,8 +2787,8 @@ component RetouchToolbar inherits Rectangle {
         color: Desk.secondary;
         accessible-id: "retouch.active-tool";
         text: root.tools[root.tool == "hand" ? 0 : root.tool == "clone" ? 2 : root.tool == "heal" ? 3
-            : root.tool == "erase" ? 4 : root.tool == "restore" ? 5 : root.tool == "rectangle" ? 6
-            : root.tool == "lasso" ? 7 : root.tool == "tone" ? 8 : 1].name;
+            : root.tool == "restore" ? 4 : root.tool == "rectangle" ? 5
+            : root.tool == "lasso" ? 6 : root.tool == "tone" ? 7 : 1].name;
     }
     HorizontalLayout {
         y: 0px;
@@ -2584,7 +2798,8 @@ component RetouchToolbar inherits Rectangle {
         spacing: 3px;
         alignment: start;
         for tool in root.tools: ViewCommand {
-            width: 32px;
+            width: root.width >= 760px ? 88px : 39px;
+            text: root.width >= 760px ? ["Hand", "Brush", "Clone", "Heal", "Restore", "Box", "Lasso", "Tone"][tool.id == "hand" ? 0 : tool.id == "clone" ? 2 : tool.id == "heal" ? 3 : tool.id == "restore" ? 4 : tool.id == "rectangle" ? 5 : tool.id == "lasso" ? 6 : tool.id == "tone" ? 7 : 1] : "";
             glyph: tool.glyph;
             flat: true;
             checkable: true;
@@ -2613,31 +2828,21 @@ component RetouchToolbar inherits Rectangle {
                 enabled: root.enabled && !root.sampling;
                 clicked => { root.adjust("tool", "anchor", 0); }
             }
-            if !root.sampling && root.width >= 380px: DeskText { text: "Size"; }
-            if !root.sampling: Slider {
-                width: root.width < 440px ? 62px : 88px;
-                minimum: 1;
-                maximum: 2048;
-                step: 1;
-                value: root.brush-size;
+            if !root.sampling && !root.tone-tool: Slider {
+                width: root.width < 440px ? 62px : 112px;
+                minimum: 0;
+                maximum: 100;
+                value: sqrt(max(0, root.brush-size - 1) / 2047) * 100;
                 enabled: root.enabled;
                 accessible-id: "retouch.size";
                 accessible-label: "Brush size";
-                accessible-description: "Diameter on screen in pixels.";
-                changed(value) => { root.adjust("brush", "size", value); }
+                accessible-description: "\{round(root.brush-size)} image pixels";
+                changed(value) => { root.adjust("brush", "size", round(1 + 2047 * (value / 100) * (value / 100))); }
             }
-            if !root.sampling: DeskInput {
-                width: 52px;
-                text: "\{round(root.brush-size)}";
-                enabled: root.enabled;
-                accessible-id: "retouch.size-input";
-                accessible-label: "Brush diameter in screen pixels";
-                accepted => {
-                    if self.text.is-float() {
-                        root.adjust("brush", "size", max(1, min(2048, round(self.text.to-float()))));
-                    }
-                    self.text = "\{round(root.brush-size)}";
-                }
+            if !root.sampling && !root.tone-tool: DeskText {
+                text: "\{round(root.brush-size)} px";
+                accessible-id: "retouch.size-value";
+                accessible-label: "Brush diameter in image pixels";
             }
             if root.tool == "brush": DeskChoice {
                 width: root.width < 440px ? 114px : 148px;
@@ -2697,7 +2902,7 @@ component RetouchToolbar inherits Rectangle {
             if root.detail-scale: RetouchKnob {
                 width: 160px;
                 label: "Detail scale"; identifier: "retouch.radius"; minimum: 1; maximum: 64; value: root.settings.radius;
-                description: "Texture radius on screen in pixels.";
+                description: "Texture radius in image pixels.";
                 enabled: root.enabled;
                 display: "\{round(self.value)} px";
                 edit(v) => { root.adjust("brush", "radius", v); }
@@ -2744,435 +2949,120 @@ component RetouchToolbar inherits Rectangle {
     }
 }
 
-component RetouchInspector inherits Rectangle {
-    in property <[string]> layer-identities;
+// Give each Retouch thumbnail its own keyboard stop and a visible focus indicator.
+component RepairSourceTile inherits FrameTile {
+    in property <bool> available;
+    accessible-enabled: root.available;
+    forward-focus: source-keys;
+    source-keys := FocusScope {
+        enabled: root.available;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.activate(false, false);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if source-keys.has-focus: Rectangle {
+        width: root.tile-width;
+        height: SharedUi.filmstrip-photo-height * 1px;
+        border-width: 2px;
+        border-color: Desk.accent;
+        border-radius: 4px;
+    }
+}
+
+component RetouchSourceRail inherits Rectangle {
+    in property <[string]> originals;
+    in property <[int]> capture-rows;
+    in property <[SourcePhoto]> thumbnails;
+    in property <[string]> results;
+    in property <[image]> result-thumbnails;
+    in property <int> original: -1;
+    in property <int> result: -1;
+    in property <int> base-result: -1;
     in property <bool> ready;
-    in property <bool> busy;
-    in property <bool> file-enabled;
-    in property <[string]> captures;
-    in property <[string]> donors;
-    in property <[string]> alternate-results;
-    in property <[string]> methods;
-    in property <string> pinned-donor;
-    in property <string> comparison-label;
-    in property <int> active-capture: -1;
-    in property <[string]> layers;
-    in property <int> layer;
-    in property <bool> layer-visible;
-    in property <[string]> versions;
-    in property <[int]> version-ids;
-    in property <int> view-index;
-    in property <RepairSettings> settings;
-    in property <bool> selection;
-    in property <bool> previewing-background;
-    private property <bool> mask-options;
-    private property <bool> layer-options;
-    private property <bool> rebuilding;
-    private property <bool> source-options;
-    private property <string> frame-range;
-    private property <[bool]> included-frames: WorkspacePolicy.repair-flags(root.frame-range, root.captures.length);
-    callback dispatch(string, string, float, float, float);
-    callback file(string);
-    callback export-image();
+    out property <int> first-source: max(0, floor(-rail.content-x / 100px));
+    out property <int> visible-count: ceil(rail.visible-width / 100px) + 1;
+    callback choose-original(int);
+    callback choose-result(int);
+    callback browse(int);
 
-    changed busy => { if !root.busy { root.rebuilding = false; } }
-
-    background: Desk.pane;
+    background: Desk.film;
+    height: 116px;
+    accessible-id: "retouch.sources";
+    accessible-label: "Repair sources";
     accessible-role: groupbox;
-    accessible-label: "Retouch inspector";
-    ScrollView {
-        horizontal-scrollbar-policy: always-off;
-        VerticalLayout {
-            padding: 12px;
-            spacing: 8px;
-            alignment: start;
-            if root.ready && root.layers.length > 0: VerticalLayout {
-                spacing: 6px;
-                Rule { }
-                SectionLabel { text: "Layers"; }
-                if root.layers.length > 0: ListView {
-                    height: min(128px, root.layers.length * 32px);
-                    horizontal-scrollbar-policy: always-off;
-                    accessible-id: "retouch.layer";
-                    accessible-role: groupbox;
-                    accessible-label: "Repair layers";
-                    for name[index] in root.layers: ViewCommand {
-                        height: 32px;
-                        text: name;
-                        flat: true;
-                        left-aligned: true;
-                        checkable: true;
-                        checked: root.layer == index;
-                        accessible-id: root.layer-identities[index];
-                        clicked => { root.dispatch("layer", "select", index, 0, 0); }
-                    }
-                }
-                if root.layer >= 0: HorizontalLayout {
-                    spacing: 6px;
-                    ViewCommand {
-                        text: root.layer-visible ? "Hide layer" : "Show layer";
-                        accessible-id: "retouch.layer_visibility";
-                        clicked => { root.dispatch("layer", "toggle", 0, 0, 0); }
-                    }
-                    ViewCommand {
-                        text: "Layer options";
-                        flat: true;
-                        glyph: Glyph.chevron;
-                        checkable: true;
-                        checked: root.layer-options;
-                        clicked => { root.layer-options = !root.layer-options; }
-                    }
-                }
-                if root.layer >= 0: ViewCommand {
-                    text: "Export layer mask…";
-                    accessible-id: "retouch.export-layer-mask";
-                    enabled: root.file-enabled;
-                    clicked => { root.file("export-layer-mask"); }
-                }
-                if root.layer-options && root.layer >= 0: VerticalLayout {
-                    spacing: 6px;
-                    RetouchKnob {
-                        label: "Layer opacity"; identifier: "retouch.layer_opacity"; maximum: 100;
-                        value: root.settings.layer-opacity;
-                        display: "\{round(self.value)}%";
-                        edit(v) => { root.dispatch("layer", "opacity-preview", v, 0, 0); }
-                        commit(v) => { root.dispatch("layer", "opacity", v, 0, 0); }
-                    }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        ViewCommand { text: "↑"; accessible-label: "Move layer up"; clicked => { root.dispatch("layer", "up", 0, 0, 0); } }
-                        ViewCommand { text: "↓"; accessible-label: "Move layer down"; clicked => { root.dispatch("layer", "down", 0, 0, 0); } }
-                        ViewCommand { text: "Duplicate"; clicked => { root.dispatch("layer", "duplicate", 0, 0, 0); } }
-                        ViewCommand { text: "Remove"; clicked => { root.dispatch("layer", "remove", 0, 0, 0); } }
-                    }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        layer-name := DeskInput { accessible-id: "retouch.layer_name"; accessible-label: "Layer name"; }
-                        ViewCommand { text: "Rename"; enabled: layer-name.text != ""; clicked => { root.dispatch("layer", "rename:" + layer-name.text, 0, 0, 0); } }
-                    }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        DeskText { text: "Mask"; }
-                        ViewCommand { text: "Copy"; accessible-label: "Copy layer mask"; clicked => { root.dispatch("mask", "copy", 0, 0, 0); } }
-                        ViewCommand { text: "Paste"; accessible-label: "Paste layer mask"; clicked => { root.dispatch("mask", "paste", 0, 0, 0); } }
-                    }
-                }
-                if root.layers.length > 0: HorizontalLayout {
-                    spacing: 6px;
-                    version-name := DeskInput { accessible-id: "retouch.version_name"; accessible-label: "Version name"; }
-                    ViewCommand {
-                        text: "Name version";
-                        enabled: version-name.text != "";
-                        clicked => { root.dispatch("history", "keep:" + version-name.text, 0, 0, 0); }
-                    }
-                }
-                if root.versions.length > 0: DeskChoice {
-                    model: root.versions;
-                    accessible-id: "retouch.versions";
-                    accessible-label: "Kept versions";
-                    selected(_) => { root.dispatch("history", "revision", root.version-ids[self.current-index], 0, 0); }
+    forward-focus: rail-keys;
+
+    changed original => {
+        if root.original >= 0 { rail.content-x = min(0px, -root.original * 100px); }
+    }
+
+    rail-keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+                root.browse(event.text == Key.LeftArrow ? -1 : 1);
+                return accept;
+            }
+            return reject;
+        }
+        rail := ScrollView {
+            horizontal-scrollbar-policy: as-needed;
+            vertical-scrollbar-policy: always-off;
+            width: parent.width - result-rail.width;
+            content-width: max(self.visible-width, root.originals.length * 100px + 8px);
+            content-height: self.visible-height;
+            accessible-role: groupbox;
+            accessible-label: "Repair source thumbnails";
+            SectionLabel { x: 8px; y: 4px; text: "Originals"; }
+            for name[index] in root.originals: RepairSourceTile {
+                x: 6px + index * 100px;
+                y: 24px;
+                tile-width: 88px;
+                filename: name;
+                number: "\{index + 1}";
+                property <int> thumbnail-row: root.capture-rows.length > index ? root.capture-rows[index] : index;
+                photo: self.thumbnail-row >= 0 && self.thumbnail-row < root.thumbnails.length ? root.thumbnails[self.thumbnail-row].picture : @image-url("");
+                load-failed: self.thumbnail-row < 0 || (self.thumbnail-row < root.thumbnails.length && root.thumbnails[self.thumbnail-row].failed);
+                current: root.original == index;
+                selected: self.current;
+                included: true;
+                accessible-id: "retouch.source.original.\{index}";
+                available: root.ready;
+                activate(_, _) => {
+                    if root.ready { root.choose-original(index); }
                 }
             }
-            if root.ready: VerticalLayout {
-                spacing: 6px;
-                SectionLabel { text: "Repair source"; }
-                DeskText {
-                    text: root.pinned-donor != "" ? root.pinned-donor
-                        : root.comparison-label == "Original stack" ? "Automatic" : root.comparison-label;
-                    accessible-id: "retouch.source-status";
-                    color: Desk.secondary;
-                    overflow: elide;
-                }
-                if root.captures.length > 0: DeskChoice {
-                    model: root.captures;
-                    current-index: -1;
-                    browse-before-choosing: true;
-                    placeholder: "Choose an aligned original";
-                    enabled: !root.busy;
-                    accessible-id: "retouch.donor_original";
-                    accessible-label: "Choose an aligned original";
-                    choose-index(index) => { root.dispatch("capture", "", index, 0, 0); return true; }
-                }
-                if root.captures.length > 1: HorizontalLayout {
-                    spacing: 4px;
-                    ViewCommand {
-                        text: "Previous"; accessible-label: "Previous aligned original";
-                        enabled: !root.busy && root.active-capture > 0;
-                        clicked => { root.dispatch("capture", "", root.active-capture - 1, 0, 0); }
-                    }
-                    ViewCommand {
-                        text: "Next"; accessible-label: "Next aligned original";
-                        enabled: !root.busy && root.active-capture + 1 < root.captures.length;
-                        clicked => { root.dispatch("capture", "", root.active-capture + 1, 0, 0); }
-                    }
-                }
-                if root.alternate-results.length > 1: DeskChoice {
-                    model: root.alternate-results;
-                    current-index: -1;
-                    browse-before-choosing: true;
-                    placeholder: "Choose an alternate result";
-                    enabled: !root.busy;
-                    accessible-id: "retouch.donor_result";
-                    accessible-label: "Choose an alternate result";
-                    choose-index(index) => { root.dispatch("alternate", "", index, 0, 0); return true; }
-                }
-                if root.donors.length > 1: DeskChoice {
-                    model: root.donors;
-                    current-index: -1;
-                    browse-before-choosing: true;
-                    placeholder: "Choose a saved repair source";
-                    enabled: !root.busy;
-                    accessible-id: "retouch.donor_saved";
-                    accessible-label: "Choose a saved repair source";
-                    choose-index(index) => { root.dispatch("pin-donor", "", index, 0, 0); return true; }
-                }
-                if root.pinned-donor != "": VerticalLayout {
-                    spacing: 4px;
-                    ViewCommand {
-                        text: "Use automatic source";
-                        flat: true;
-                        enabled: !root.busy;
-                        clicked => { root.dispatch("unpin-donor", "", 0, 0, 0); }
-                    }
-                    ViewCommand {
-                        text: "Source options";
-                        flat: true;
-                        glyph: Glyph.chevron;
-                        checkable: true;
-                        checked: root.source-options;
-                        clicked => { root.source-options = !root.source-options; }
-                    }
-                }
-                if root.source-options && root.pinned-donor != "": VerticalLayout {
-                    spacing: 4px;
-                    ViewCommand {
-                        text: "Align source in area";
-                        enabled: root.selection && !root.busy;
-                        clicked => { root.dispatch("assist", "align", 0, 0, 0); }
-                    }
-                    ViewCommand {
-                        text: "Exclude source in area";
-                        enabled: root.selection && !root.busy;
-                        clicked => { root.dispatch("assist", "exclude", 0, 0, 0); }
-                    }
-                    ViewCommand {
-                        text: "Clear source exclusion";
-                        enabled: !root.busy;
-                        clicked => { root.dispatch("assist", "include", 0, 0, 0); }
-                    }
-                }
-            }
-            if root.ready: HorizontalLayout {
-                spacing: 6px;
-                DeskText { text: "View"; width: 45px; }
-                DeskChoice {
-                    model: root.layer < 0 ? ["Edited image", "Changes only"]
-                        : ["Edited image", "Changes only", "Selected layer", "Layer mask"];
-                    choice-ids: ["retouch.view.edited", "retouch.view.changes", "retouch.view.layer", "retouch.view.mask"];
-                    current-index: root.view-index;
-                    accessible-id: "retouch.view";
-                    accessible-label: "Retouch view";
-                    choose-index(index) => {
-                        let choices = ["edited", "changes", "solo", "mask"];
-                        root.dispatch("view", choices[index], 0, 0, 0);
-                        return true;
-                    }
-                }
-            }
-            if root.ready: VerticalLayout {
-                spacing: 8px;
-                SectionLabel { text: "Repair an area"; }
-                if !root.selection: DeskText {
-                    text: "Select an area to fix gaps in focus or smooth its background.";
-                    color: Desk.secondary;
-                    wrap: word-wrap;
-                }
-                if !root.selection: HorizontalLayout {
-                    spacing: 6px;
-                    ViewCommand {
-                        text: "Select area";
-                        glyph: Glyph.rectangle;
-                        accessible-id: "retouch.select_area";
-                        enabled: !root.busy;
-                        clicked => { root.dispatch("workspace-tool", "rectangle", 0, 0, 0); }
-                    }
-                    ViewCommand {
-                        text: "Import mask…";
-                        enabled: root.file-enabled;
-                        clicked => { root.file("import-mask"); }
-                    }
-                }
-                if root.selection && !root.previewing-background: ViewCommand {
-                    text: "Preview smoother background";
-                    accessible-id: "retouch.background";
-                    accessible-description: "Keep sharp edges while smoothing the selected background";
-                    enabled: !root.busy;
-                    clicked => { root.dispatch("preview-background", "", 0, 0, 0); }
-                }
-                if root.selection && !root.previewing-background && (root.pinned-donor != "" || root.captures.length > 0): DeskText {
-                    text: "Background source: \{root.pinned-donor != "" ? root.pinned-donor : root.captures[root.captures.length - 1]}";
-                    color: Desk.secondary;
-                    wrap: word-wrap;
-                }
-                if root.rebuilding && root.busy: ViewCommand {
-                    text: "Stop rebuilding";
-                    accessible-id: "retouch.cancel_restack";
-                    clicked => { root.dispatch("cancel-restack", "", 0, 0, 0); }
-                }
-                if root.previewing-background: HorizontalLayout {
-                    spacing: 6px;
-                    ViewCommand {
-                        text: "Apply";
-                        primary: true;
-                        accessible-id: "retouch.background_apply";
-                        accessible-label: "Apply background repair";
-                        clicked => { root.dispatch("background", "apply", 0, 0, 0); }
-                    }
-                    ViewCommand {
-                        text: "Cancel";
-                        accessible-id: "retouch.background_cancel";
-                        accessible-label: "Cancel background preview";
-                        clicked => { root.dispatch("background", "cancel", 0, 0, 0); }
-                    }
-                }
-                if root.selection && !root.previewing-background: HorizontalLayout {
-                    spacing: 6px;
-                    ViewCommand {
-                        text: "Clear selection";
-                        flat: true;
-                        clicked => { root.dispatch("mask", "clear", 0, 0, 0); }
-                    }
-                    ViewCommand {
-                        text: "Mask options";
-                        accessible-id: "retouch.mask-options";
-                        flat: true;
-                        glyph: Glyph.chevron;
-                        checkable: true;
-                        checked: root.mask-options;
-                        clicked => { root.mask-options = !root.mask-options; }
-                    }
-                }
-                if root.mask-options && root.selection && !root.previewing-background: VerticalLayout {
-                    spacing: 4px;
-                    HorizontalLayout {
-                        spacing: 6px;
-                        DeskText { text: "Radius (image px)"; }
-                        mask-radius := DeskInput {
-                            text: "4";
-                            accessible-id: "retouch.mask-radius";
-                            accessible-label: "Mask refinement radius in image pixels";
-                        }
-                    }
-                    DeskChoice {
-                        model: ["Refine selection", "Feather edges", "Grow selection", "Shrink selection", "Invert selection", "Select all"];
-                        choice-ids: ["", "retouch.selection.feather", "retouch.selection.grow", "retouch.selection.shrink",
-                            "retouch.selection.invert", "retouch.selection.all"];
-                        browse-before-choosing: true;
-                        accessible-id: "retouch.selection_options";
-                        accessible-label: "Refine selection";
-                        selected(_) => {
-                            let commands = ["feather", "grow", "contract", "invert", "all"];
-                            if self.current-index > 0 {
-                                let radius = mask-radius.text.is-float() ? max(0, min(64, round(mask-radius.text.to-float()))) : 4;
-                                root.dispatch("mask", commands[self.current-index - 1], radius, 0, 0);
-                                self.current-index = 0;
-                            }
-                        }
-                    }
-                    if root.layer >= 0: HorizontalLayout {
-                        spacing: 6px;
-                        ViewCommand { text: "Add to layer"; clicked => { root.dispatch("mask", "add", 0, 0, 0); } }
-                        ViewCommand { text: "Subtract"; accessible-label: "Subtract selection from layer mask"; clicked => { root.dispatch("mask", "subtract", 0, 0, 0); } }
-                    }
-                    ViewCommand { text: "Export selection mask…"; clicked => { root.file("export-selection-mask"); } }
-                }
-                Rule { }
-                SectionLabel { text: "Stack selected frames"; }
-                ViewCommand {
-                    text: "Choose frames…";
-                    enabled: root.captures.length > 0 && !root.busy;
-                    accessible-id: "retouch.choose_frames";
-                    clicked => { rebuild-frames-popup.show(); }
-                }
-                rebuild-frames-popup := PopupWindow {
-                    width: 250px;
-                    height: min(336px, 62px + root.captures.length * 32px);
-                    close-policy: close-on-click-outside;
-                    Rectangle {
-                        background: Desk.pane;
-                        border-width: 1px;
-                        border-color: Desk.boundary;
-                        VerticalLayout {
-                            padding: 8px;
-                            spacing: 4px;
-                            ListView {
-                                vertical-stretch: 1;
-                                horizontal-scrollbar-policy: always-off;
-                                for label[index] in root.captures: DeskCheck {
-                                    height: 32px;
-                                    text: label;
-                                    accessible-id: "retouch.rebuild_frame.\{index}";
-                                    displayed-checked: root.included-frames[index];
-                                    toggled => {
-                                        root.frame-range = WorkspacePolicy.repair-toggle(root.frame-range, root.captures.length, index);
-                                    }
-                                }
-                            }
-                            ViewCommand {
-                                text: "Done";
-                                accessible-id: "retouch.choose_frames.done";
-                                clicked => { rebuild-frames-popup.close(); }
-                            }
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 6px;
-                    DeskText { text: "Frames"; width: 52px; }
-                    repair-frames := DeskInput {
-                        text <=> root.frame-range;
-                        enabled: !root.busy;
-                        accessible-id: "retouch.frame_range";
-                        accessible-label: "Frame range, for example 1-12,18";
-                    }
-                }
-                DeskText { text: root.frame-range == "" ? "All frames included" : "Included frames: \{root.frame-range}"; overflow: elide; color: Desk.secondary; }
-                repair-method := DeskChoice {
-                    model: root.methods;
-                    current-index: SharedUi.default-method;
-                    enabled: !root.busy;
-                    accessible-id: "retouch.restack_method";
-                    accessible-label: "Repair stacking method";
-                }
-                ViewCommand {
-                    text: "Build repair source";
-                    accessible-id: "retouch.build_donor";
-                    enabled: !root.busy && root.captures.length > 0;
-                    clicked => {
-                        root.rebuilding = true;
-                        root.dispatch("restack", repair-frames.text, repair-method.current-index, 0, 0);
-                    }
-                }
-                ViewCommand {
-                    text: "Rebuild selected area";
-                    accessible-id: "retouch.rebuild";
-                    enabled: root.selection && !root.busy && !root.previewing-background;
-                    clicked => {
-                        root.rebuilding = true;
-                        root.dispatch("restack", repair-frames.text, repair-method.current-index, 1, 0);
-                    }
-                }
-                Rule { }
-                HorizontalLayout {
-                    spacing: 6px;
-                    SectionLabel { text: "Output"; }
-                    ViewCommand {
-                        text: "Export…";
-                        glyph: Glyph.export;
-                        accessible-id: "retouch.output";
-                        enabled: root.file-enabled;
-                        clicked => { root.export-image(); }
-                    }
+        }
+        result-rail := ScrollView {
+            x: parent.width - self.width;
+            width: root.results.length > 0 ? min(parent.width * 0.42, max(116px, root.results.length * 100px + 8px)) : 0px;
+            visible: root.results.length > 0;
+            horizontal-scrollbar-policy: as-needed;
+            vertical-scrollbar-policy: always-off;
+            content-width: max(self.visible-width, root.results.length * 100px + 8px);
+            content-height: self.visible-height;
+            accessible-role: groupbox;
+            accessible-label: "Stack result thumbnails";
+            Rectangle { x: 0px; y: 0px; width: 1px; height: 104px; background: Desk.boundary; }
+            SectionLabel { x: 8px; y: 4px; text: "Stack results"; }
+            for name[index] in root.results: RepairSourceTile {
+                x: index * 100px + 8px;
+                y: 24px;
+                tile-width: 88px;
+                filename: index == root.base-result ? "\{name} · Before" : name;
+                number: "\{index + 1}";
+                photo: index < root.result-thumbnails.length ? root.result-thumbnails[index] : @image-url("");
+                load-failed: false;
+                current: root.result == index;
+                selected: self.current;
+                included: true;
+                accessible-id: "retouch.source.result.\{index}";
+                available: root.ready && index != root.base-result;
+                activate(_, _) => {
+                    if root.ready && index != root.base-result { root.choose-result(index); }
                 }
             }
         }
@@ -3470,9 +3360,16 @@ export component Workspace inherits Window {
     callback save-preferences(string, string);
     callback save-accent(string);
     out property <{ first: int, count: int, working: int }> thumbnail-viewport: {
-        first: source-strip.first-visible,
-        count: source-strip.visible-count,
+        first: root.retouch-active ? root.retouch-thumbnail-region.first : source-strip.first-visible,
+        count: root.retouch-active ? root.retouch-thumbnail-region.count : source-strip.visible-count,
         working: root.working-frame,
+    };
+    private property <{ first: int, count: int }> retouch-thumbnail-region: {
+        let start = repair-rail.first-source;
+        let end = min(root.retouch-captures.length - 1, start + repair-rail.visible-count - 1);
+        let first = root.retouch-capture-rows.length > start ? root.retouch-capture-rows[start] : start;
+        let last = root.retouch-capture-rows.length > end && end >= 0 ? root.retouch-capture-rows[end] : end;
+        { first: max(0, first), count: max(0, last - max(0, first) + 1) }
     };
     callback thumbnail-range();
     changed thumbnail-viewport => { root.thumbnail-range(); }
@@ -3482,7 +3379,6 @@ export component Workspace inherits Window {
     callback select-source(int, bool, bool);
     callback hover-source(int);
     callback inspect-pixel(int, int);
-    callback inspect-coordinates(string, string);
     callback select-result(int);
     callback stack-updated();
     callback live-view-action();
@@ -3549,6 +3445,7 @@ export component Workspace inherits Window {
     callback export-before-transition();
     callback save-edits-before-transition();
     callback stack();
+    callback stack-selected();
     callback preview-alignment();
     callback select-review-frame(int);
     callback edit-source-order(string, int);
@@ -3576,7 +3473,6 @@ export component Workspace inherits Window {
     in property <bool> delivery-has-depth;
     in property <bool> delivery-has-attribution;
     in property <bool> delivery-has-selection;
-    in property <int> delivery-layer-index: -1;
     in property <bool> delivery-has-profile;
     in property <bool> delivery-busy;
     in property <bool> delivery-revealable;
@@ -3591,7 +3487,7 @@ export component Workspace inherits Window {
     in property <string> delivery-preview-status;
     out property <int> delivery-preview-serial;
     private property <string> delivery-invoker;
-    private property <string> delivery-preview-key: root.delivery-visible && root.delivery-scope == "result"
+    private property <string> delivery-preview-key: root.delivery-visible && (root.delivery-scope == "result" || root.delivery-scope == "retouch")
         ? "\{root.delivery-preview-target}/\{root.delivery-kind}" + (root.delivery-kind == 2
             ? "/\{root.delivery-magnitude}/\{root.delivery-pivot}" : "") : "";
     private property <bool> delivery-preview-inline: root.width < 720px;
@@ -3610,14 +3506,13 @@ export component Workspace inherits Window {
 
     private property <bool> delivery-available: root.results.length > 0
         && !root.delivery-visible && !root.host-busy && root.prompt == "";
-    private property <bool> retouch-delivery-available: root.retouch-ready && !root.retouch-busy
+    private property <bool> retouch-delivery-available: (root.retouch-ready || root.retouch-target) && !root.retouch-busy
         && !root.retouch-tone-preview && !root.retouch-background-preview
         && !root.delivery-visible && !root.host-busy && root.prompt == "";
     private property <bool> delivery-editable: !root.delivery-busy && !root.delivery-conflict
         && !root.delivery-can-acknowledge;
     private property <DeliveryOutputs> delivery-output: DeliveryPolicy.outputs(root.delivery-scope,
-        root.delivery-has-depth, root.delivery-has-attribution, root.delivery-has-selection,
-        root.delivery-layer-index >= 0, root.delivery-kind);
+        root.delivery-has-depth, root.delivery-has-attribution, root.delivery-has-selection, root.delivery-kind);
     private property <string> delivery-base-stem;
     private property <string> delivery-suggested-stem;
     private property <string> delivery-edited-name: root.delivery-name.to-lowercase();
@@ -3625,7 +3520,7 @@ export component Workspace inherits Window {
         || root.delivery-edited-name.ends-with(".tif") || root.delivery-edited-name.ends-with(".tiff")
         || root.delivery-edited-name.ends-with(".jpg") || root.delivery-edited-name.ends-with(".jpeg")
         || root.delivery-edited-name.ends-with(".exr") || root.delivery-edited-name.ends-with(".apng")
-        || root.delivery-edited-name.ends-with(".tar") || root.delivery-edited-name.ends-with(".pancake");
+        || root.delivery-edited-name.ends-with(".pancake");
     private property <string> delivery-suffix: root.delivery-explicit-suffix ? ""
         : root.delivery-kind != 0 ? ".\{root.delivery-output.suffix}"
         : ".\{SharedUi.output-extensions[root.delivery-format]}";
@@ -3643,12 +3538,16 @@ export component Workspace inherits Window {
     in property <bool> retouch-active;
     in property <bool> retouch-standalone;
     in property <bool> retouch-dirty;
-    private property <int> retouch-comparison-choice: -1;
-    private property <bool> show-retouch-comparison: root.retouch-active &&
-        (root.retouch-comparison-choice == -1 ? !root.compact : root.retouch-comparison-choice == 1);
+    in property <bool> retouch-target;
+    private property <int> retouch-comparison-choice: 0;
+    private property <bool> retouch-peeking;
+    private property <float> retouch-current-zoom: 1;
+    private property <int> retouch-displayed-view: root.retouch-peeking ? 1 : root.retouch-comparison-choice;
+    in property <bool> retouch-aligning;
+    in property <image> retouch-before-picture;
+    in property <image> retouch-before-detail;
     in property <bool> retouch-ready;
     in property <bool> retouch-busy;
-    in property <bool> retouch-touch-pan;
     in property <float> retouch-pressure: 1;
     in property <image> retouch-picture;
     in property <image> retouch-compare-picture;
@@ -3665,23 +3564,25 @@ export component Workspace inherits Window {
     in property <[string]> retouch-donors;
     in property <string> retouch-pinned-donor;
     in property <int> retouch-active-capture: -1;
-    out property <int> retouch-capture-count: root.retouch-captures.length;
     in-out property <int> retouch-capture: 0;
-    in property <[string]> retouch-layers;
-    in property <[string]> retouch-layer-identities;
+    in property <[int]> retouch-capture-rows;
+    in property <[image]> retouch-result-thumbnails;
+    in property <int> retouch-active-result: -1;
+    in property <string> retouch-suggested-donor;
     in property <[string]> retouch-versions;
     in property <[int]> retouch-version-ids;
     in property <string> retouch-tool: "brush";
     in property <string> retouch-brush-mode: "pixels";
-    in property <int> retouch-view-index;
     in property <RepairSettings> retouch-settings;
     in property <bool> retouch-sampling;
     in property <RepairPoint> retouch-sample-point;
     in property <bool> retouch-tone-preview;
     in property <bool> retouch-selection;
+    in property <RepairRegion> retouch-selection-region;
     in property <bool> retouch-background-preview;
-    in property <int> retouch-layer: -1;
-    in property <bool> retouch-layer-visible;
+    in property <bool> retouch-selection-overlay: true;
+    in property <string> retouch-undo-action;
+    in property <string> retouch-redo-action;
     in property <float> retouch-brush-size: 36;
     in property <bool> retouch-undo;
     in property <bool> retouch-redo;
@@ -3695,7 +3596,7 @@ export component Workspace inherits Window {
     private property <bool> project-file-enabled: root.actions.edit && !root.retouch-busy;
     private property <bool> project-save-enabled: root.project-file-enabled && root.retouch-ready;
     private property <bool> toolbar-export-available:
-        root.proof-open ? false : root.retouch-active && root.delivery-retouch-enabled ? root.retouch-delivery-available
+        root.proof-open ? false : (root.retouch-active || root.retouch-target) && root.delivery-retouch-enabled ? root.retouch-delivery-available
         : root.retouch-active || !root.delivery-enabled ? root.legacy-export-available
         : root.delivery-available && root.selected-result >= 0 && !root.showing-hover && !root.showing-alignment;
     private property <bool> show-samples-in-viewer: root.browser-host && root.frames.length == 0
@@ -3712,6 +3613,11 @@ export component Workspace inherits Window {
         { label: "Save project…", identifier: "project.save", enabled: root.retouch-active ? root.project-save-enabled
             : root.can-switch-project && (root.frames.length > 0 || root.project-has-recipe || root.results.length > 0),
             shortcut-action: "save-project" },
+        { label: "Save project as…", identifier: "retouch.save-as", enabled: root.project-file-enabled, hidden: !root.retouch-active && !root.retouch-target },
+        { label: "Download editable project", identifier: "retouch.download", enabled: root.retouch-delivery-available,
+            hidden: !root.browser-host || (!root.retouch-active && !root.retouch-target) },
+        { label: "Export original stack…", identifier: "retouch.export-original", enabled: root.delivery-available,
+            hidden: !root.retouch-target || root.selected-result < 0 },
         { label: "Relink originals…", identifier: "project.relink", enabled: root.can-switch-project && root.project-has-recipe,
             hidden: !root.projects-enabled || root.retouch-active },
         { label: "Recover edits", identifier: "retouch.recover", enabled: root.project-file-enabled },
@@ -3732,6 +3638,7 @@ export component Workspace inherits Window {
     property <[string]> methods: SharedUi.method-labels;
     property <[string]> method-ids: SharedUi.method-ids;
     in-out property <string> page: "workspace";
+    private property <bool> choosing-stack-frames;
     private property <bool> show-source-strip: root.page == "workspace" && !root.retouch-active;
     in property <[ShortcutHelp]> workspace-shortcut-help;
     in property <[ShortcutHelp]> viewer-shortcut-help;
@@ -3879,8 +3786,8 @@ export component Workspace inherits Window {
     }
 
     public function save-project() {
-        if root.retouch-active {
-            if root.project-save-enabled { root.open-retouch-file("save"); }
+        if root.retouch-active || root.retouch-target {
+            if root.project-file-enabled { root.retouch-file("save-now"); }
         } else if root.can-switch-project && (root.frames.length > 0 || root.project-has-recipe || root.results.length > 0) {
             root.project-command("save", 0);
         }
@@ -3892,7 +3799,7 @@ export component Workspace inherits Window {
 
     function open-export-options-from(invoker: string) {
         root.delivery-invoker = invoker;
-        if root.retouch-active && root.delivery-retouch-enabled {
+        if (root.retouch-active || root.retouch-target) && root.delivery-retouch-enabled {
             if root.retouch-delivery-available { root.delivery-open-retouch(0); }
         } else if root.retouch-active || !root.delivery-enabled {
             if root.legacy-export-available { root.page = "export"; }
@@ -3910,9 +3817,7 @@ export component Workspace inherits Window {
     }
 
     function open-retouch-file(operation: string) {
-        let kind = operation == "layered" ? 4 : operation == "bundle" ? 5
-            : operation == "export-selection-mask" ? 6 : operation == "save" ? 7
-            : operation == "export-layer-mask" ? 9 : -1;
+        let kind = operation == "export-selection-mask" ? 6 : operation == "save" || operation == "save-as" ? 7 : -1;
         if root.delivery-retouch-enabled && kind >= 0 {
             if root.retouch-delivery-available { root.delivery-open-retouch(kind); }
         } else { root.retouch-file(operation); }
@@ -3924,6 +3829,9 @@ export component Workspace inherits Window {
         else if identifier == "import.folder" { root.import-folder(); }
         else if identifier == "project.import" { root.project-command("import", 0); }
         else if identifier == "project.save" { root.save-project(); }
+        else if identifier == "retouch.save-as" { root.open-retouch-file("save-as"); }
+        else if identifier == "retouch.download" { root.retouch-file("download-project"); }
+        else if identifier == "retouch.export-original" { root.open-result-export(root.selected-result, "file.menu"); }
         else if identifier == "project.relink" { root.project-command("relink", 0); }
         else if identifier == "import.samples" { root.import-samples(); }
         else if identifier == "retouch.open" { root.open-retouch-file("open"); }
@@ -3973,6 +3881,18 @@ export component Workspace inherits Window {
         root.proof-open = false;
         root.focus-return-id = "proof.open";
         root.focus-return-serial += 1;
+    }
+
+    function mark-proof(x1: int, y1: int, x2: int, y2: int, committed: bool) {
+        root.proof-selection = { x: min(x1, x2), y: min(y1, y2),
+            width: abs(x2 - x1) + 1, height: abs(y2 - y1) + 1 };
+        if committed {
+            root.proof-column = "\{root.proof-selection.x}";
+            root.proof-row = "\{root.proof-selection.y}";
+            root.proof-width = "\{root.proof-selection.width}";
+            root.proof-height = "\{root.proof-selection.height}";
+            root.choosing-proof-region = false;
+        }
     }
 
     function submit-proof(command: string) {
@@ -4127,6 +4047,11 @@ export component Workspace inherits Window {
         }
     }
 
+    changed retouch-active => {
+        root.retouch-comparison-choice = 0;
+        root.retouch-peeking = false;
+    }
+
     changed show-source-strip => {
         if !root.show-source-strip && root.hovered-source >= 0 {
             hover-restore.running = false;
@@ -4228,8 +4153,8 @@ export component Workspace inherits Window {
                         clicked => { root.toggle-source-inspection(); }
                     }
                     ViewCommand {
-                        text: root.retouch-active ? "Done" : "Retouch";
-                        accessible-label: root.retouch-active ? "Finish retouching" : "Retouch";
+                        text: root.retouch-active ? "Back to Stack" : "Retouch";
+                        accessible-label: root.retouch-active ? "Back to Stack" : "Retouch";
                         accessible-description: root.retouch-active || root.selected-result >= 0 || root.retouch-standalone
                             ? "" : "Finish a stack or open a project to retouch.";
                         flat: true;
@@ -4240,7 +4165,9 @@ export component Workspace inherits Window {
                         clicked => { root.retouch-toggle(); }
                     }
                     ViewCommand {
-                        text: SharedUi.text-export;
+                        text: root.retouch-active || root.retouch-target
+                            ? (root.compact ? "Export edit" : "Export edited photo") : SharedUi.text-export;
+                        accessible-label: root.retouch-active || root.retouch-target ? "Export edited photo" : "Export";
                         flat: true;
                         glyph: root.compact ? Glyph.none : Glyph.export;
                         accessible-id: "export.start";
@@ -4431,35 +4358,110 @@ export component Workspace inherits Window {
                 alignment: start;
                 ViewCommand {
                     text: "Undo"; accessible-id: "retouch.undo";
+                    accessible-description: root.retouch-undo-action;
                     enabled: root.retouch-ready && root.retouch-undo && !root.retouch-busy;
                     clicked => { root.retouch-history("undo"); }
                 }
                 ViewCommand {
                     text: "Redo"; accessible-id: "retouch.redo";
+                    accessible-description: root.retouch-redo-action;
                     enabled: root.retouch-ready && root.retouch-redo && !root.retouch-busy;
                     clicked => { root.retouch-history("redo"); }
                 }
-                ViewCommand {
-                    text: "Compare"; accessible-id: "retouch.compare";
-                    accessible-label: "Show comparison pane";
-                    enabled: root.retouch-ready; checkable: true; checked: root.show-retouch-comparison;
-                    clicked => { root.retouch-comparison-choice = root.show-retouch-comparison ? 0 : 1; }
+                for name[index] in ["After", "Before", "Source"]: ViewCommand {
+                    text: name;
+                    accessible-id: ["retouch.compare.after", "retouch.compare.before", "retouch.compare.source"][index];
+                    enabled: root.retouch-ready && (index != 2 || root.retouch-pinned-donor != "");
+                    checkable: true;
+                    checked: root.retouch-displayed-view == index;
+                    clicked => { root.retouch-comparison-choice = index; }
                 }
                 ViewCommand {
-                    text: "Save project…"; accessible-id: "retouch.save-now";
+                    text: "Save"; accessible-id: "retouch.save-now";
+                    accessible-label: "Save project";
                     accessible-description: ShortcutBindings.description("save-project");
                     enabled: root.retouch-delivery-available;
                     clicked => { root.save-project(); }
                 }
             }
             if root.retouch-active: HorizontalLayout {
+                height: 34px;
+                padding-left: 8px;
+                spacing: 5px;
+                alignment: start;
+                ViewCommand {
+                    text: "Select all"; enabled: root.retouch-ready && !root.retouch-busy;
+                    accessible-id: "retouch.select-all";
+                    clicked => { root.retouch-input("mask", "all", 0, 0, 0, canvas.zoom); }
+                }
+                ViewCommand {
+                    text: "Clear"; accessible-label: "Clear selection";
+                    accessible-id: "retouch.clear-selection";
+                    enabled: root.retouch-selection && !root.retouch-busy;
+                    clicked => { root.retouch-input("mask", "clear", 0, 0, 0, canvas.zoom); }
+                }
+                ViewCommand {
+                    text: "Overlay";
+                    accessible-label: "Selection overlay";
+                    checkable: true;
+                    checked: root.retouch-selection-overlay;
+                    enabled: root.retouch-selection && !root.retouch-busy;
+                    clicked => { root.retouch-input("mask", "overlay", 0, 0, 0, canvas.zoom); }
+                }
+                ViewCommand {
+                    text: "Refine"; enabled: root.retouch-selection && !root.retouch-busy;
+                    accessible-id: "retouch.mask-options";
+                    clicked => { retouch-refinement.show(); }
+                }
+                if !root.compact: ViewCommand {
+                    text: "Suggest source";
+                    accessible-id: "retouch.suggest-source";
+                    enabled: root.retouch-ready && root.retouch-tool == "brush" && !root.retouch-busy;
+                    clicked => { canvas.suggest-source(); }
+                }
+                ViewCommand {
+                    text: "Versions"; enabled: root.retouch-ready && !root.retouch-busy;
+                    accessible-id: "retouch.versions-menu";
+                    clicked => { retouch-versions-menu.show(); }
+                }
+            }
+            if root.retouch-active && (root.retouch-pinned-donor != "" || root.retouch-suggested-donor != ""): HorizontalLayout {
+                height: 32px;
+                spacing: 5px;
+                padding-left: 8px;
+                padding-right: 8px;
+                if root.retouch-suggested-donor != "": ViewCommand {
+                    text: "Use suggested source";
+                    accessible-description: root.retouch-suggested-donor;
+                    clicked => { root.retouch-input("accept-suggestion", "", 0, 0, 0, canvas.zoom); }
+                }
+                if root.retouch-pinned-donor != "": DeskText {
+                    text: "Repair source · \{root.retouch-pinned-donor}";
+                    accessible-id: "retouch.source-status";
+                    overflow: elide;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if root.retouch-pinned-donor != "": ViewCommand {
+                    text: root.retouch-aligning ? "Apply alignment" : "Align source";
+                    accessible-id: "retouch.align-source";
+                    clicked => {
+                        if root.retouch-aligning {
+                            root.retouch-input("align-drag", "apply", 0, 0, 0, canvas.zoom);
+                        } else {
+                            root.retouch-input("align-drag", "start-preview", 0, 0, 0, canvas.zoom);
+                            canvas.focus-viewer();
+                        }
+                    }
+                }
+            }
+            if root.retouch-active || root.retouch-dirty: HorizontalLayout {
                 padding-left: 8px;
                 padding-right: 8px;
                 spacing: 8px;
                 height: 25px;
                 DeskText {
                     horizontal-stretch: 1;
-                    text: root.retouch-status;
+                    text: root.retouch-active ? root.retouch-status : "";
                     overflow: elide;
                     color: Desk.secondary;
                     accessible-id: "retouch.status";
@@ -4475,9 +4477,9 @@ export component Workspace inherits Window {
                 property <bool> compact-files: root.compact && root.sidebar-visible && !root.retouch-active;
                 property <length> source-width: (root.sidebar-visible && !root.retouch-active)
                     ? (self.compact-files ? self.width : SharedUi.source-panel-width * 1px) : 0px;
-                property <length> inspector-width: root.compact ? self.width
-                    : root.retouch-active ? 288px : SharedUi.inspector-width * 1px;
-                property <length> viewer-height: !root.compact || self.compact-files ? self.height
+                property <length> inspector-width: root.retouch-active ? 0px
+                    : root.compact ? self.width : SharedUi.inspector-width * 1px;
+                property <length> viewer-height: root.retouch-active || !root.compact || self.compact-files ? self.height
                     : self.height * (root.showing-batch ? 0.37 : 0.56);
                 if (root.sidebar-visible && !root.retouch-active): Rectangle {
                     x: 0px;
@@ -4674,7 +4676,7 @@ export component Workspace inherits Window {
                 VerticalLayout {
                     x: work-area.source-width;
                     y: 0px;
-                    width: max(0px, work-area.width - self.x - (root.compact ? 0px : work-area.inspector-width + 1px));
+                    width: max(0px, work-area.width - self.x - (root.compact || root.retouch-active ? 0px : work-area.inspector-width + 1px));
                     height: work-area.viewer-height;
                     Rectangle {
                         vertical-stretch: 1;
@@ -4682,7 +4684,7 @@ export component Workspace inherits Window {
                         canvas := ViewCanvas {
                             x: 0px;
                             y: 0px;
-                            width: ((root.inspecting-source && !root.showing-alignment && !root.retouch-active) || root.show-retouch-comparison)
+                            width: (root.inspecting-source && !root.showing-alignment && !root.retouch-active)
                                 ? (parent.width - 1px) / 2 : parent.width;
                             height: parent.height;
                             alignment-preview: root.showing-alignment || root.showing-proof;
@@ -4694,13 +4696,15 @@ export component Workspace inherits Window {
                                 root.retouch-detail-request = self.detail-request;
                             }
                             changed viewport => { root.preview-viewport = self.viewport; }
+                            changed peeking => { root.retouch-peeking = self.peeking; }
+                            changed zoom => { root.retouch-current-zoom = self.zoom; }
                             changed detail-request => {
                                 root.retouch-detail-request = self.detail-request;
                                 if root.retouch-active && root.retouch-ready { root.resize-preview(); }
                             }
                             primary-image: root.showing-proof ? (root.proof-show-b ? root.proof-b-image : root.proof-a-image)
                                 : root.showing-alignment ? (root.show-aligned ? root.review-aligned : root.review-before)
-                                : root.retouch-active && root.retouch-ready ? root.retouch-picture : root.showing-live ? root.live-picture : root.showing-source ? root.viewed-photo.picture : root.preview;
+                                : root.retouch-active && root.retouch-ready ? (root.retouch-displayed-view == 1 ? root.retouch-before-picture : root.retouch-displayed-view == 2 ? root.retouch-compare-picture : root.retouch-picture) : root.showing-live ? root.live-picture : root.showing-source ? root.viewed-photo.picture : root.preview;
                             live-preview: root.showing-live;
                             fit-only: root.fit-live;
                             loading-label: root.showing-alignment ? root.review-loading
@@ -4713,16 +4717,20 @@ export component Workspace inherits Window {
                             image-y: root.showing-proof || root.showing-alignment ? 0 : root.retouch-active && root.retouch-ready ? root.retouch-y : root.showing-live || root.showing-source ? 0 : root.preview-y;
                             frame-width: root.showing-proof ? root.proof-view-width : root.showing-alignment ? root.review-width : root.retouch-active && root.retouch-ready ? max(root.base-width, root.retouch-x + root.retouch-width) : root.showing-live ? root.live-width : root.showing-source ? root.viewed-photo.width : root.base-width;
                             frame-height: root.showing-proof ? root.proof-view-height : root.showing-alignment ? root.review-height : root.retouch-active && root.retouch-ready ? max(root.base-height, root.retouch-y + root.retouch-height) : root.showing-live ? root.live-height : root.showing-source ? root.viewed-photo.height : root.base-height;
+                            proof-drawing: root.choosing-proof-region && !root.showing-proof;
+                            proof-drawn(x1, y1, x2, y2, committed) => { root.mark-proof(x1, y1, x2, y2, committed); }
                             inspect: root.inspecting-source && !root.retouch-active && !root.showing-alignment;
                             retouch: root.retouch-active;
                             retouch-ready: root.retouch-active && root.retouch-ready;
+                            edit-view: root.retouch-displayed-view == 0;
+                            aligning: root.retouch-aligning;
+                            selection-region: root.retouch-selection-region;
                             retouch-busy: root.retouch-busy;
                             retouch-tool: root.retouch-tool;
                             sampling: root.retouch-sampling;
                             sample-point: root.retouch-sample-point;
-                            touch-pan: root.retouch-touch-pan;
                             pressure: root.retouch-pressure;
-                            detail-picture: root.retouch-detail;
+                            detail-picture: root.retouch-displayed-view == 1 ? root.retouch-before-detail : root.retouch-displayed-view == 2 ? root.retouch-compare-detail : root.retouch-detail;
                             detail-placement: root.retouch-detail-placement;
                             brush-size: root.retouch-brush-size;
                             refresh-cursor => {
@@ -4730,10 +4738,6 @@ export component Workspace inherits Window {
                                     root.refresh-viewer-pointer(
                                         (self.absolute-position.x + self.cursor-x) / 1px,
                                         (self.absolute-position.y + self.cursor-y) / 1px);
-                                } else if comparison-gestures.has-hover && !comparison-gestures.pressed {
-                                    root.refresh-viewer-pointer(
-                                        (comparison-gestures.absolute-position.x + comparison-gestures.mouse-x) / 1px,
-                                        (comparison-gestures.absolute-position.y + comparison-gestures.mouse-y) / 1px);
                                 }
                             }
                             repair(action, data, a, b, c) => { root.retouch-input(action, data, a, b, c, self.zoom); }
@@ -4744,7 +4748,6 @@ export component Workspace inherits Window {
                                 if root.retouch-active && !root.retouch-busy && root.retouch-captures.length > 0 {
                                     let index = max(0, min(root.retouch-captures.length - 1, root.retouch-active-capture + step));
                                     root.retouch-input("capture", "", index, 0, 0, self.zoom);
-                                    root.retouch-comparison-choice = 1;
                                 } else if !root.showing-proof { root.change-source(step, false, false); }
                             }
                             dismiss-review => {
@@ -4838,28 +4841,22 @@ export component Workspace inherits Window {
                                 canvas.image-y, canvas.image-y + max(0, canvas.image-height - 1));
                             property <int> origin-column;
                             property <int> origin-row;
-                            function mark() {
-                                root.proof-selection = {x: min(self.origin-column, self.capture-column),
-                                    y: min(self.origin-row, self.capture-row), width: abs(self.capture-column - self.origin-column) + 1,
-                                    height: abs(self.capture-row - self.origin-row) + 1};
-                            }
                             pointer-event(event) => {
                                 if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
                                     self.origin-column = self.capture-column;
                                     self.origin-row = self.capture-row;
-                                    self.mark();
+                                    root.mark-proof(self.origin-column, self.origin-row, self.capture-column, self.capture-row, false);
                                 } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
-                                    self.mark();
-                                    root.proof-column = "\{root.proof-selection.x}";
-                                    root.proof-row = "\{root.proof-selection.y}";
-                                    root.proof-width = "\{root.proof-selection.width}";
-                                    root.proof-height = "\{root.proof-selection.height}";
-                                    root.choosing-proof-region = false;
+                                    root.mark-proof(self.origin-column, self.origin-row, self.capture-column, self.capture-row, true);
                                 } else if event.kind == PointerEventKind.cancel {
                                     root.choosing-proof-region = false;
                                 }
                             }
-                            moved => { if self.pressed { self.mark(); } }
+                            moved => {
+                                if self.pressed {
+                                    root.mark-proof(self.origin-column, self.origin-row, self.capture-column, self.capture-row, false);
+                                }
+                            }
                         }
                         if root.showing-alignment && root.show-aligned && root.show-review-crop
                             && root.review-loading == "" && root.review-crop-width > 0: Rectangle {
@@ -4925,88 +4922,17 @@ export component Workspace inherits Window {
                             height: edited-label.preferred-height + 8px;
                             background: Desk.pane;
                             edited-label := DeskText {
-                                text: ["Edited", "Changes", "Selected layer", "Layer mask"][root.retouch-view-index];
+                                text: ["After", "Before", "Source"][root.retouch-displayed-view];
                             }
                         }
-                        if root.show-retouch-comparison: Rectangle {
-                            x: canvas.width;
-                            width: parent.width - self.x;
-                            height: parent.height;
-                            background: Desk.matte;
-                            clip: true;
-                            accessible-role: groupbox;
-                            accessible-id: "retouch.original";
-                            accessible-label: root.retouch-comparison-label;
-                            if root.retouch-ready: Image {
-                                x: 1px + canvas.picture-x + root.retouch-x * canvas.zoom * 1px;
-                                y: canvas.picture-y + root.retouch-y * canvas.zoom * 1px;
-                                width: root.retouch-width * canvas.zoom * 1px;
-                                height: root.retouch-height * canvas.zoom * 1px;
-                                source: root.retouch-compare-picture;
-                                image-fit: fill;
-                                accessible-role: none;
-                            }
-                            if root.retouch-ready && !canvas.fit-mode && root.retouch-detail-placement.width > 0: Image {
-                                x: 1px + canvas.picture-x + root.retouch-detail-placement.x * canvas.zoom * 1px;
-                                y: canvas.picture-y + root.retouch-detail-placement.y * canvas.zoom * 1px;
-                                width: root.retouch-detail-placement.width * canvas.zoom * 1px;
-                                height: root.retouch-detail-placement.height * canvas.zoom * 1px;
-                                source: root.retouch-compare-detail;
-                                image-fit: fill;
-                                accessible-role: none;
-                            }
-                            if canvas.link-cursor: Rectangle {
-                                x: 1px + canvas.cursor-x - self.width / 2;
-                                y: canvas.cursor-y - self.height / 2;
-                                width: canvas.brush-outline;
-                                height: self.width;
-                                border-radius: self.width / 2;
-                                border-width: 1phx;
-                                border-color: Desk.foreground;
-                            }
-                            Rectangle {
-                                x: 0px;
-                                width: 1px;
-                                height: parent.height;
-                                background: Desk.divider;
-                            }
-                            Rectangle {
-                                x: 8px;
-                                y: 8px;
-                                width: min(parent.width - 16px, panel-label.preferred-width + 14px);
-                                height: panel-label.preferred-height + 8px;
-                                background: Desk.pane;
-                                panel-label := DeskText {
-                                    text: root.retouch-comparison-label;
-                                    overflow: elide;
-                                }
-                            }
-                        }
-                        comparison-gestures := TouchArea {
-                            x: canvas.width;
-                            width: parent.width - self.x;
-                            height: parent.height;
-                            visible: root.show-retouch-comparison;
-                            enabled: root.show-retouch-comparison && root.retouch-ready;
-                            mouse-cursor: self.pressed ? MouseCursor.grabbing
-                                : canvas.navigation-held ? MouseCursor.grab : MouseCursor.default;
-                            pointer-event(event) => {
-                                if event.kind == PointerEventKind.down {
-                                    canvas.start-pan();
-                                } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
-                                    canvas.stop-pan();
-                                }
-                            }
-                            moved => {
-                                if self.pressed {
-                                    canvas.drag-pan(self.pressed-x - self.mouse-x, self.pressed-y - self.mouse-y);
-                                }
-                            }
-                            scroll-event(event) => {
-                                if event.delta-y == 0px { return reject; }
-                                canvas.scroll-zoom(event.delta-y, self.mouse-x, self.mouse-y);
-                                accept
-                            }
+                        if root.retouch-active && root.retouch-aligning: Image {
+                            x: canvas.picture-x + root.retouch-x * 1px * canvas.zoom;
+                            y: canvas.picture-y + root.retouch-y * 1px * canvas.zoom;
+                            width: root.retouch-width * 1px * canvas.zoom;
+                            height: root.retouch-height * 1px * canvas.zoom;
+                            source: root.retouch-compare-picture;
+                            image-fit: fill;
+                            opacity: 0.5;
                         }
                         if !root.compact && root.result-controls-visible && !root.retouch-active && !root.showing-alignment: ResultViews {
                             x: max(0px, parent.width - self.width - 12px);
@@ -5032,120 +4958,7 @@ export component Workspace inherits Window {
                             select(mode) => { root.select-result-view(mode); }
                         }
                     }
-                    if root.inspecting-source && !root.retouch-active: HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        height: 36px;
-                        spacing: 6px;
-                        alignment: start;
-                        accessible-role: groupbox;
-                        accessible-label: "Inspect a pixel by coordinates";
-                        DeskText { text: "X"; }
-                        column := DeskInput {
-                            width: 60px;
-                            text: "\{root.preview-x}";
-                            accessible-id: "inspect.column";
-                            accessible-label: "Pixel column";
-                        }
-                        DeskText { text: "Y"; }
-                        row := DeskInput {
-                            width: 60px;
-                            text: "\{root.preview-y}";
-                            accessible-id: "inspect.row";
-                            accessible-label: "Pixel row";
-                        }
-                        ViewCommand {
-                            text: "Inspect pixel";
-                            accessible-id: "inspect.commit";
-                            clicked => { root.inspect-coordinates(column.text, row.text); }
-                        }
-                    }
-                    if root.retouch-active && root.retouch-ready && root.retouch-tool == "rectangle": HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        height: 54px;
-                        spacing: 4px;
-                        accessible-role: groupbox;
-                        accessible-label: "Select a rectangle by coordinates";
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            DeskText { text: "X"; accessible-id: "retouch.region.label.x"; }
-                            region-x := DeskInput {
-                                min-width: 38px;
-                                text: "\{root.retouch-x}";
-                                accessible-id: "retouch.region.x";
-                                accessible-label: "Rectangle column";
-                            }
-                        }
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            DeskText { text: "Y"; accessible-id: "retouch.region.label.y"; }
-                            region-y := DeskInput {
-                                min-width: 38px;
-                                text: "\{root.retouch-y}";
-                                accessible-id: "retouch.region.y";
-                                accessible-label: "Rectangle row";
-                            }
-                        }
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            DeskText { text: "Width"; accessible-id: "retouch.region.label.width"; }
-                            region-width := DeskInput {
-                                min-width: 38px;
-                                text: "\{root.retouch-width}";
-                                accessible-id: "retouch.region.width";
-                                accessible-label: "Rectangle width";
-                            }
-                        }
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            DeskText { text: "Height"; accessible-id: "retouch.region.label.height"; }
-                            region-height := DeskInput {
-                                min-width: 38px;
-                                text: "\{root.retouch-height}";
-                                accessible-id: "retouch.region.height";
-                                accessible-label: "Rectangle height";
-                            }
-                        }
-                        ViewCommand {
-                            text: "Set area";
-                            accessible-id: "retouch.region.set";
-                            accessible-label: "Set rectangle selection";
-                            enabled: !root.retouch-busy;
-                            clicked => {
-                                root.retouch-input("select-rectangle",
-                                    "\{region-x.text} \{region-y.text} \{region-width.text} \{region-height.text}", 0, 0, 0, canvas.zoom);
-                            }
-                        }
-                    }
-                    if root.retouch-active && root.retouch-ready && root.retouch-tool != "hand"
-                        && root.retouch-tool != "rectangle": HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        height: 36px;
-                        spacing: 4px;
-                        accessible-role: groupbox;
-                        accessible-label: "Edit by coordinates";
-                        DeskText {
-                            text: root.retouch-sampling ? "Sample (x y)" : "Points (x y, …)";
-                            accessible-id: "retouch.points.format";
-                        }
-                        points := DeskInput {
-                            min-width: 60px;
-                            horizontal-stretch: 1;
-                            text: "\{root.retouch-x} \{root.retouch-y}";
-                            accessible-id: "retouch.points";
-                            accessible-label: root.retouch-sampling ? "Sample point" : "Stroke points";
-                            accessible-description: "Enter a column and row for each point. Separate points with commas.";
-                            enabled: !root.retouch-busy;
-                        }
-                        ViewCommand {
-                            text: root.retouch-sampling ? "Set sample" : "Apply points";
-                            accessible-id: "retouch.points.apply";
-                            enabled: !root.retouch-busy;
-                            clicked => { root.retouch-input("coordinate-stroke", points.text, 0, 0, 0, canvas.zoom); }
-                        }
-                    }
+
                     if !root.retouch-active && (root.frames.length > 0 || root.selected-result >= 0): Rectangle {
                         height: SharedUi.viewer-status-height * 1px;
                         background: Desk.pane;
@@ -5229,7 +5042,7 @@ export component Workspace inherits Window {
                     background: Desk.divider;
                 }
                 Rectangle {
-                    visible: !work-area.compact-files;
+                    visible: !root.retouch-active && !work-area.compact-files;
                     x: root.compact ? 0px : parent.width - work-area.inspector-width;
                     y: root.compact ? work-area.viewer-height : 0px;
                     width: work-area.inspector-width;
@@ -5304,37 +5117,6 @@ export component Workspace inherits Window {
                                 root.project-command(action, id);
                             }
                         }
-                    if !root.showing-batch && root.retouch-active: RetouchInspector {
-                        ready: root.retouch-ready;
-                        busy: root.retouch-busy;
-                        file-enabled: root.project-file-enabled;
-                        captures: root.retouch-captures;
-                        donors: root.retouch-donors;
-                        alternate-results: root.results;
-                        methods: root.methods;
-                        pinned-donor: root.retouch-pinned-donor;
-                        comparison-label: root.retouch-comparison-label;
-                        active-capture: root.retouch-active-capture;
-                        layers: root.retouch-layers;
-                        layer-identities: root.retouch-layer-identities;
-                        layer: root.retouch-layer;
-                        layer-visible: root.retouch-layer-visible;
-                        versions: root.retouch-versions;
-                        version-ids: root.retouch-version-ids;
-                        view-index: root.retouch-view-index;
-                        settings: root.retouch-settings;
-                        selection: root.retouch-selection;
-                        previewing-background: root.retouch-background-preview;
-                        dispatch(action, data, a, b, c) => {
-                            root.retouch-input(action, data, a, b, c, canvas.zoom);
-                            if action == "capture" || action == "pin-donor" || action == "alternate" {
-                                root.retouch-comparison-choice = 1;
-                            }
-                            if action == "workspace-tool" || (action == "tool" && data == "anchor") { canvas.focus-viewer(); }
-                        }
-                        file(operation) => { root.open-retouch-file(operation); }
-                        export-image => { root.open-export-options(); }
-                    }
                     if root.proof-open: ScrollView {
                         horizontal-scrollbar-policy: always-off;
                         VerticalLayout {
@@ -5342,31 +5124,9 @@ export component Workspace inherits Window {
                             padding: 12px;
                             spacing: 8px;
                             SectionLabel { text: "Proof region"; }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                VerticalLayout {
-                                    spacing: 4px;
-                                    DeskText { text: "Column"; }
-                                    DeskInput { text <=> root.proof-column; accessible-id: "proof.column"; accessible-label: "Proof region column"; }
-                                }
-                                VerticalLayout {
-                                    spacing: 4px;
-                                    DeskText { text: "Row"; }
-                                    DeskInput { text <=> root.proof-row; accessible-id: "proof.row"; accessible-label: "Proof region row"; }
-                                }
-                            }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                VerticalLayout {
-                                    spacing: 4px;
-                                    DeskText { text: "Width"; }
-                                    DeskInput { text <=> root.proof-width; accessible-id: "proof.width"; accessible-label: "Proof region width"; }
-                                }
-                                VerticalLayout {
-                                    spacing: 4px;
-                                    DeskText { text: "Height"; }
-                                    DeskInput { text <=> root.proof-height; accessible-id: "proof.height"; accessible-label: "Proof region height"; }
-                                }
+                            if root.proof-selection.width > 0: DeskText {
+                                text: "\{root.proof-selection.width} × \{root.proof-selection.height} px";
+                                accessible-id: "proof.region-size";
                             }
                             HorizontalLayout {
                                 spacing: 6px;
@@ -5982,6 +5742,28 @@ export component Workspace inherits Window {
                 clicked => { root.source-import-status = ""; }
             }
         }
+        if root.show-source-strip && !root.running: HorizontalLayout {
+            height: 30px;
+            padding-left: 8px;
+            alignment: start;
+            ViewCommand {
+                text: "Select frames";
+                accessible-id: "stack.choose-frames";
+                accessible-description: "Toggle each original in the filmstrip.";
+                checkable: true;
+                checked: root.choosing-stack-frames;
+                enabled: root.workspace-shortcuts-active && root.frames.length >= 2;
+                clicked => { root.choosing-stack-frames = !root.choosing-stack-frames; }
+            }
+            ViewCommand {
+                text: "Stack selected frames";
+                accessible-id: "stack.selected";
+                accessible-description: "Select two or more originals in the filmstrip with Shift or Control.";
+                enabled: root.selection-count >= 2 && root.stack-settings-valid && root.compute-ready
+                    && root.workspace-shortcuts-active && !root.batch-busy && !root.host-busy && !root.proof-open;
+                clicked => { root.choosing-stack-frames = false; root.stack-selected(); }
+            }
+        }
         // Keep the scroll position when Retouch or another page hides the rail.
         source-strip := SourceStrip {
             visible: root.show-source-strip;
@@ -5990,6 +5772,7 @@ export component Workspace inherits Window {
             thumbnails: root.thumbnails;
             selected-index: root.showing-alignment ? root.review-source-index : root.selected-source;
             selected-frames: root.selected-frames;
+            selecting-many: root.choosing-stack-frames;
             included-sources: root.included-sources;
             included-count: root.included-count;
             comparing: root.showing-alignment;
@@ -6004,6 +5787,29 @@ export component Workspace inherits Window {
             move-selection(step, shift, toggle) => { root.change-source(step, shift, toggle); }
             toggle-list => { root.sidebar-visible = !root.sidebar-visible; }
         }
+        repair-rail := RetouchSourceRail {
+            visible: root.retouch-active && root.page == "workspace";
+            height: self.visible ? 116px : 0px;
+            originals: root.retouch-captures.length > 0 ? root.retouch-captures : root.retouch-donors;
+            capture-rows: root.retouch-capture-rows;
+            thumbnails: root.thumbnails;
+            results: root.results;
+            result-thumbnails: root.retouch-result-thumbnails;
+            original: root.retouch-active-capture;
+            result: root.retouch-active-result;
+            base-result: root.selected-result;
+            ready: root.retouch-ready && !root.retouch-busy && root.workspace-shortcuts-active;
+            choose-original(index) => {
+                root.retouch-input(root.retouch-captures.length > 0 ? "capture" : "pin-donor",
+                    "", index, 0, 0, root.retouch-current-zoom);
+            }
+            choose-result(index) => { root.retouch-input("alternate", "", index, 0, 0, root.retouch-current-zoom); }
+            browse(step) => {
+                let index = clamp(root.retouch-active-capture + step, 0, root.retouch-captures.length - 1);
+                if root.retouch-captures.length > 0 { self.choose-original(index); }
+            }
+        }
+
         if root.page == "export": VerticalLayout {
             padding: 20px;
             spacing: 12px;
@@ -6773,6 +6579,89 @@ export component Workspace inherits Window {
                             accessible-id: "export.confirm";
                             clicked => { root.save-delivery(); }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    retouch-refinement := PopupWindow {
+        width: 270px;
+        height: 126px;
+        x: 8px;
+        y: (root.height - self.height) / 2;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Desk.pane;
+            border-width: 1px;
+            border-color: Desk.boundary;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 6px;
+                SectionLabel { text: "Feather selection"; }
+                feather-radius := Slider {
+                    minimum: 1;
+                    maximum: 64;
+                    value: 4;
+                    accessible-id: "retouch.mask-radius";
+                    accessible-label: "Feather selection radius";
+                    changed(value) => { root.retouch-input("mask", "preview-feather", value, 0, 0, root.retouch-current-zoom); }
+                }
+                HorizontalLayout {
+                    spacing: 5px;
+                    ViewCommand {
+                        text: "Apply";
+                        accessible-id: "retouch.selection.feather";
+                        clicked => {
+                            root.retouch-input("mask", "feather", round(feather-radius.value), 0, 0, root.retouch-current-zoom);
+                            retouch-refinement.close();
+                        }
+                    }
+                    ViewCommand {
+                        text: "Cancel";
+                        clicked => { retouch-refinement.close(); }
+                    }
+                    ViewCommand {
+                        text: "Export mask…";
+                        clicked => { retouch-refinement.close(); root.open-retouch-file("export-selection-mask"); }
+                    }
+                }
+            }
+        }
+    }
+    private property <bool> retouch-refinement-open: retouch-refinement.is-open;
+    changed retouch-refinement-open => {
+        if !root.retouch-refinement-open { root.retouch-input("mask", "cancel-refine", 0, 0, 0, root.retouch-current-zoom); }
+    }
+    retouch-versions-menu := PopupWindow {
+        width: 270px;
+        height: 120px;
+        x: 8px;
+        y: (root.height - self.height) / 2;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Desk.pane;
+            border-width: 1px;
+            border-color: Desk.boundary;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 6px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    version-name := DeskInput { accessible-label: "Version name"; accessible-id: "retouch.version_name"; }
+                    ViewCommand {
+                        text: "Name version";
+                        enabled: version-name.text != "";
+                        clicked => { root.retouch-input("history", "keep:" + version-name.text, 0, 0, 0, root.retouch-current-zoom); }
+                    }
+                }
+                if root.retouch-versions.length > 0: DeskChoice {
+                    model: root.retouch-versions;
+                    accessible-label: "Saved versions";
+                    accessible-id: "retouch.versions";
+                    selected(_) => {
+                        root.retouch-input("history", "revision", root.retouch-version-ids[self.current-index], 0, 0, root.retouch-current-zoom);
+                        retouch-versions-menu.close();
                     }
                 }
             }

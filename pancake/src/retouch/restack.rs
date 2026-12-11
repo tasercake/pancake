@@ -203,8 +203,9 @@ impl Editor {
         checkpoint: impl FnMut(usize, usize) -> Result<(), String>,
     ) -> Result<usize, String> {
         let selection = self
-            .selection
-            .clone()
+            .document
+            .selection()
+            .cloned()
             .unwrap_or_else(|| Arc::new(Mask::full(self.document.crop())));
         let output = self
             .document

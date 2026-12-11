@@ -189,7 +189,35 @@ pub fn request_retouch(window: &ComponentInstance, args: &[Value]) -> UiResult<R
     let [kind, format, depth, quality, stem] = args else {
         return Err("Export options are incomplete.".into());
     };
-    let artifact = match output_kind(window, kind, &["retouch", "project"])? {
+    let artifact = retouch_artifact(window, kind, format, depth, quality)?;
+    build_retouch_draft(artifact, &edited_stem(stem)?)
+}
+
+/// Resolve the current Retouch preview independently of the destination filename.
+///
+/// # Errors
+/// Returns an invalid artifact or export setting.
+pub fn retouch_preview_artifact(window: &ComponentInstance) -> UiResult<RetouchArtifact> {
+    retouch_artifact(
+        window,
+        &window.get_property("delivery-kind")?,
+        &window.get_property("delivery-format")?,
+        &window.get_property("delivery-depth")?,
+        &window.get_property("delivery-quality")?,
+    )
+}
+
+/// Resolve one photo, selection mask, or editable project.
+/// # Errors
+/// Returns an unavailable artifact or invalid encoder options.
+fn retouch_artifact(
+    window: &ComponentInstance,
+    kind: &Value,
+    format: &Value,
+    depth: &Value,
+    quality: &Value,
+) -> UiResult<RetouchArtifact> {
+    Ok(match output_kind(window, kind, &["retouch", "project"])? {
         0 => {
             let (format, depth, quality) = photo_options(format, depth, quality)?;
             RetouchArtifact::Image {
@@ -198,16 +226,10 @@ pub fn request_retouch(window: &ComponentInstance, args: &[Value]) -> UiResult<R
                 quality,
             }
         }
-        4 => RetouchArtifact::LayeredTiff,
-        5 => RetouchArtifact::PatchBundle,
         6 => RetouchArtifact::SelectionMask,
         7 => RetouchArtifact::Project,
-        9 => RetouchArtifact::LayerMask {
-            index: u16::try_from(value::<i32>(window, "delivery-layer-index")?)?,
-        },
         _ => return Err("This Retouch revision does not support the selected output.".into()),
-    };
-    build_retouch_draft(artifact, &edited_stem(stem)?)
+    })
 }
 
 /// Apply the catalog's eligibility to a request before looking up its encoder.
@@ -220,10 +242,7 @@ fn output_kind(window: &ComponentInstance, kind: &Value, scopes: &[&str]) -> UiR
         scope: &scope,
         depth: value(window, "delivery-has-depth")?,
         attribution: value(window, "delivery-has-attribution")?,
-        masks: catalog::Masks {
-            selection: value(window, "delivery-has-selection")?,
-            layer: value::<i32>(window, "delivery-layer-index")? >= 0_i32,
-        },
+        selection: value(window, "delivery-has-selection")?,
     };
     if !scopes.contains(&available.scope) || !available.includes(kind) {
         return Err("This output is unavailable for the selected result or revision.".into());
@@ -390,8 +409,6 @@ mod tests {
     #[test]
     fn retouch_names_preserve_the_requested_archive_or_workfile_type() -> UiResult {
         for (artifact, stem, expected) in [
-            (RetouchArtifact::LayeredTiff, "edit.TIFF", "edit.TIFF"),
-            (RetouchArtifact::PatchBundle, "edit", "edit.tar"),
             (RetouchArtifact::SelectionMask, "edit", "edit.png"),
             (RetouchArtifact::Project, "work.PANCAKE", "work.PANCAKE"),
         ] {
@@ -399,7 +416,7 @@ mod tests {
                 return Err(format!("Expected {expected} for {artifact:?}.").into());
             }
         }
-        if build_retouch_draft(RetouchArtifact::PatchBundle, "edit.png").is_ok()
+        if build_retouch_draft(RetouchArtifact::SelectionMask, "edit.jpg").is_ok()
             || build_retouch_draft(RetouchArtifact::Project, "edit.tar").is_ok()
         {
             return Err("Accepted a Retouch artifact under a different output type.".into());

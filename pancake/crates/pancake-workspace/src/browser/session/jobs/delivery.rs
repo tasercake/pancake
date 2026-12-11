@@ -29,6 +29,8 @@ pub(in crate::browser::session) use batch::{
 pub(in crate::browser::session) enum DeliveryOutcome {
     /// The writable stream closed successfully.
     Saved,
+    /// A durable editable project in the browser profile.
+    SavedLocal,
     /// A download was requested through the browser.
     Download,
     /// The picker or export was cancelled before committing.
@@ -70,14 +72,8 @@ pub(super) enum Kind {
     SourceAttribution,
     /// Flattened photo of the edited revision.
     EditedImage,
-    /// Revision retaining repair layers in TIFF.
-    Layered,
-    /// Patched regions and masks collected in a TAR.
-    Patches,
     /// Temporary area selection in the edit canvas.
     Selection,
-    /// Coverage of a named repair layer.
-    LayerMask,
     /// Editable project with external capture references.
     Project,
 }
@@ -97,10 +93,7 @@ impl Kind {
     const fn edited(artifact: EditorArtifact) -> Self {
         match artifact {
             EditorArtifact::Image { .. } => Self::EditedImage,
-            EditorArtifact::LayeredTiff => Self::Layered,
-            EditorArtifact::PatchBundle => Self::Patches,
             EditorArtifact::SelectionMask => Self::Selection,
-            EditorArtifact::LayerMask { .. } => Self::LayerMask,
             EditorArtifact::Project => Self::Project,
         }
     }
@@ -113,10 +106,7 @@ impl Kind {
             Self::Wiggle => "Wiggle animation",
             Self::SourceAttribution => "Source attribution",
             Self::EditedImage => "Retouched image",
-            Self::Layered => "Layered TIFF",
-            Self::Patches => "Patches and masks",
             Self::Selection => "Selection mask",
-            Self::LayerMask => "Layer mask",
             Self::Project => "Editable project",
         }
     }
@@ -404,7 +394,7 @@ impl Jobs {
         if self.delivery.busy() {
             return Ok(());
         }
-        if !matches!(kind, 0_i32 | 4_i32..=7_i32 | 9_i32) {
+        if !matches!(kind, 0_i32 | 6_i32 | 7_i32) {
             return Err("Choose an available Retouch output.".into());
         }
         let project = kind == 7_i32;
@@ -453,7 +443,11 @@ impl Jobs {
         window.set_property("delivery-has-attribution", false.into())?;
         window.set_property("delivery-has-profile", false.into())?;
         window.set_property("delivery-has-selection", snapshot.has_selection.into())?;
-        window.set_property("delivery-layer-index", snapshot.layer.into())?;
+        text(
+            window,
+            "delivery-preview-target",
+            &format!("retouch/{}:{}", snapshot.document, snapshot.revision),
+        )?;
         self.delivery.target = Some(Target::Edit {
             snapshot,
             continuing,
@@ -462,6 +456,45 @@ impl Jobs {
         });
         window.set_property("delivery-visible", true.into())?;
         Ok(())
+    }
+
+    /// Update the current workfile directly, using the browser's project storage when needed.
+    pub(in crate::browser::session) fn save_current_retouch(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+        snapshot: Snapshot,
+        download: bool,
+    ) -> UiResult {
+        if self.delivery.busy() {
+            return Ok(());
+        }
+        let id = self.request_id()?;
+        let name = snapshot
+            .project_name
+            .clone()
+            .filter(|name| name.ends_with(".pancake"))
+            .unwrap_or_else(|| format!("retouch-r{}.pancake", snapshot.revision));
+        let artifact = EditorArtifact::Project;
+        let command = json!({
+            "type": "export", "id": id, "result": snapshot.document, "document": snapshot.document,
+            "savePoint": snapshot.save_point, "name": name, "mime": artifact.mime(), "suffixes": artifact.suffixes(),
+            "artifact": wire_retouch(artifact), "quickProject": true, "downloadProject": download,
+        });
+        self.delivery.target = Some(Target::Edit {
+            snapshot,
+            project: true,
+            continuing: false,
+            awaiting_download: false,
+        });
+        self.publish_delivery(window, host, id, Output::Edit(artifact), &command)?;
+        let label = if download {
+            "Preparing project download…"
+        } else {
+            "Saving project…"
+        };
+        text(window, "retouch-status", label)?;
+        text(window, "stack-status", label)
     }
 
     /// Restore remembered image choices and clear prior delivery messages.
@@ -573,9 +606,6 @@ impl Jobs {
         window: &ComponentInstance,
         host: &Function,
     ) -> UiResult {
-        let Some(Target::Stack(sequence)) = self.delivery.target.as_ref() else {
-            return Ok(());
-        };
         if !view::value::<bool>(window, "delivery-visible")? {
             return Ok(());
         }
@@ -584,23 +614,32 @@ impl Jobs {
         if self.delivery.preview.is_some() {
             return Ok(());
         }
-        let index = *sequence
-            .results
-            .front()
-            .ok_or("The export result is unavailable.")?;
-        let result = self
-            .results
-            .get(index)
-            .ok_or("The export result is unavailable.")?
-            .generation
-            .id;
-        let artifact = shared::preview_artifact(window)?;
         let serial = view::value(window, "delivery-preview-serial")?;
         let id = self.request_id()?;
-        send(
-            host,
-            &json!({"type": "export-preview", "id": id, "result": result, "artifact": wire_artifact(artifact)}),
-        )?;
+        let command = match self.delivery.target.as_ref() {
+            Some(Target::Stack(sequence)) => {
+                let result = sequence
+                    .results
+                    .front()
+                    .and_then(|index| self.results.get(*index))
+                    .ok_or("The export result is unavailable.")?
+                    .generation
+                    .id;
+                let artifact = shared::preview_artifact(window)?;
+                json!({"type": "export-preview", "id": id, "result": result, "artifact": wire_artifact(artifact)})
+            }
+            Some(Target::Edit {
+                snapshot,
+                project: false,
+                ..
+            }) => {
+                let artifact = shared::retouch_preview_artifact(window)?;
+                json!({"type": "retouch-export-preview", "id": id, "document": snapshot.document,
+                    "result": snapshot.document, "revision": snapshot.revision, "artifact": wire_retouch(artifact)})
+            }
+            _ => return Ok(()),
+        };
+        send(host, &command)?;
         self.delivery.preview = Some((id, serial));
         Ok(())
     }
@@ -757,7 +796,6 @@ impl Jobs {
                 } = shared::request_retouch(window, args)?;
                 if (artifact == EditorArtifact::Project) != *project
                     || (artifact == EditorArtifact::SelectionMask && !snapshot.has_selection)
-                    || matches!(artifact, EditorArtifact::LayerMask { index } if i32::from(index) != snapshot.layer)
                 {
                     return Err("This Retouch revision has no matching output.".into());
                 }
@@ -834,14 +872,32 @@ impl Jobs {
         };
         window.set_property("delivery-busy", false.into())?;
         window.set_property("host-busy", false.into())?;
+        let quick_project = matches!(request.output, Output::Edit(EditorArtifact::Project))
+            && !view::value::<bool>(window, "delivery-visible")?;
+        if quick_project {
+            let message = match outcome {
+                DeliveryOutcome::Cancelled => "Save cancelled.".into(),
+                DeliveryOutcome::Failed => format!("{detail} Use Save As to choose a destination."),
+                DeliveryOutcome::Saved => format!("Saved {detail}"),
+                DeliveryOutcome::SavedLocal => {
+                    "Saved in this browser. Use Save As for a copy.".into()
+                }
+                DeliveryOutcome::Download => format!("Download requested for {detail}"),
+            };
+            text(window, "retouch-status", &message)?;
+            text(window, "stack-status", &message)?;
+        }
         match outcome {
             DeliveryOutcome::Cancelled => text(window, "delivery-status", "Export cancelled.")?,
             DeliveryOutcome::Failed => {
                 text(window, "delivery-status", "Export failed.")?;
                 text(window, "delivery-error", detail)?;
             }
-            DeliveryOutcome::Saved | DeliveryOutcome::Download => {
-                let confirmed = matches!(outcome, DeliveryOutcome::Saved);
+            DeliveryOutcome::Saved | DeliveryOutcome::SavedLocal | DeliveryOutcome::Download => {
+                let confirmed = matches!(
+                    outcome,
+                    DeliveryOutcome::Saved | DeliveryOutcome::SavedLocal
+                );
                 let receipt = if confirmed {
                     Receipt::Saved {
                         id,
@@ -947,10 +1003,7 @@ impl Jobs {
                                 },
                             )?;
                         }
-                        EditorArtifact::LayeredTiff
-                        | EditorArtifact::PatchBundle
-                        | EditorArtifact::SelectionMask
-                        | EditorArtifact::LayerMask { .. } => {}
+                        EditorArtifact::SelectionMask => {}
                     }
                 }
             }
@@ -1244,10 +1297,7 @@ fn wire_retouch(artifact: EditorArtifact) -> Json {
             depth,
             quality,
         }),
-        EditorArtifact::LayeredTiff => json!({ "kind": "layered-tiff" }),
-        EditorArtifact::PatchBundle => json!({ "kind": "patch-bundle" }),
         EditorArtifact::SelectionMask => json!({ "kind": "selection-mask" }),
-        EditorArtifact::LayerMask { index } => json!({ "kind": "layer-mask", "index": index }),
         EditorArtifact::Project => json!({ "kind": "project" }),
     }
 }

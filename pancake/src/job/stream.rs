@@ -317,9 +317,9 @@ impl Plan {
         settings: &JobSettings,
         count: usize,
         first: &RgbImage,
+        [width, height]: [usize; 2],
         resources: Resources,
     ) -> Result<Self, String> {
-        let [width, height] = [first.width(), first.height()];
         let (kernel_size, pyramid_levels, scale_factor) = if settings.auto {
             let auto = automatic_parameters(width, height, count)?;
             (
@@ -397,7 +397,7 @@ impl Plan {
             && settings.alignment == AlignmentMode::Auto
             && slabs.len() == 1
             && ParfaitAccumulator::check_budget(
-                first.samples().len() / 3,
+                width.saturating_mul(height),
                 u16::try_from(kernel_size).unwrap_or_default(),
                 mask_budget,
                 tracking,
@@ -1006,7 +1006,8 @@ pub(super) async fn process(
         .await;
     }
     let device = runtime.device();
-    let plan = Plan::new(settings, frames.count, &first, resources)?;
+    let dimensions = replay.map_or_else(|| [first.width(), first.height()], |review| review.canvas);
+    let plan = Plan::new(settings, frames.count, &first, dimensions, resources)?;
     let metadata = first.metadata.clone();
     let depth = resources
         .preview_depth
@@ -1379,6 +1380,7 @@ pub(crate) async fn fuse_registered(
         &options,
         frames,
         first,
+        [first.width(), first.height()],
         Resources {
             bytes: budget,
             preview_depth: false,

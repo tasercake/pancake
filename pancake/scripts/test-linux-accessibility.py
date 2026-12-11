@@ -91,12 +91,12 @@ class Desktop:
             raise RuntimeError(f"Did not observe {description}")
         return result
 
-    def entry(self, identity, role, name):
+    def entry(self, identity, role, name=None):
         def named():
             node = self.control(identity)
-            return node if node is not None and node.get_name() == name else None
+            return node if node is not None and (name is None or node.get_name() == name) else None
 
-        node = self.wait(named, name)
+        node = self.wait(named, name or identity)
         if node.get_role() != role:
             raise RuntimeError(f"{identity} exposes {node.get_role_name()} {node.get_name()!r}")
         return node
@@ -311,18 +311,19 @@ def verify_retouch_keyboard(desktop):
         raise RuntimeError("Retouch must accept focus")
     desktop.wait(lambda: desktop.focused("mode.retouch"), "focus on Retouch")
     desktop.key("Return")
-    points = desktop.entry("retouch.points", role.ENTRY, "Stroke points")
-    desktop.entry("retouch.save-now", role.PUSH_BUTTON, "Save project…")
-    if not points.grab_focus():
-        raise RuntimeError("Stroke points must accept focus")
-    desktop.wait(lambda: desktop.focused("retouch.points"), "focus on stroke points")
-    desktop.key("ctrl+a")
-    subprocess.run(["xdotool", "type", "30 30, 40 30"], check=True)
-    desktop.key("Tab", "Return")
+    source = desktop.entry("retouch.source.original.0", role.TOGGLE_BUTTON)
+    desktop.entry("retouch.save-now", role.PUSH_BUTTON, "Save project")
+    if not source.grab_focus():
+        raise RuntimeError("The original thumbnail must accept focus")
+    desktop.wait(lambda: desktop.focused("retouch.source.original.0"), "focus on repair source")
+    desktop.key("Return")
+    desktop.wait(lambda: desktop.control("retouch.source-status"), "show the pinned source")
+    viewer = desktop.entry("viewer", role.PANEL)
+    if not viewer.grab_focus():
+        raise RuntimeError("The Retouch canvas must accept keyboard focus")
+    desktop.wait(lambda: desktop.focused("viewer"), "focus on the Retouch canvas")
+    desktop.key("Right", "Return", "Right", "Right", "Return")
     desktop.entry("retouch.dirty", role.LABEL, "Unsaved edits")
-    if not points.grab_focus():
-        raise RuntimeError("Stroke points must accept focus after painting")
-    desktop.wait(lambda: desktop.focused("retouch.points"), "return focus to stroke points")
     desktop.key("ctrl+z")
     redo = desktop.entry("retouch.redo", role.PUSH_BUTTON, "Redo")
     desktop.wait(lambda: redo.get_state_set().contains(Atspi.StateType.SENSITIVE), "Retouch redo after keyboard undo")
@@ -332,10 +333,10 @@ def verify_retouch_keyboard(desktop):
     desktop.entry("export.sheet", role.PANEL, "Save project")
     desktop.key("Escape")
     desktop.wait(lambda: not desktop.control("export.sheet"), "the Retouch save sheet closes with Escape")
-    done = desktop.entry("mode.retouch", role.TOGGLE_BUTTON, "Finish retouching")
+    done = desktop.entry("mode.retouch", role.TOGGLE_BUTTON, "Back to Stack")
     if not done.grab_focus():
         raise RuntimeError("Finish retouching must accept focus")
-    desktop.wait(lambda: desktop.focused("mode.retouch"), "focus on Finish retouching")
+    desktop.wait(lambda: desktop.focused("mode.retouch"), "focus on Back to Stack")
     desktop.key("Return")
     desktop.entry("mode.retouch", role.TOGGLE_BUTTON, "Retouch")
 
@@ -463,9 +464,12 @@ def verify(pid):
         raise RuntimeError("Inspect source should accept accessibility focus")
     desktop.wait(lambda: desktop.focused("mode.inspect-source"), "focus on Inspect source")
     desktop.key("Return")
-    desktop.entry("inspect.column", role.ENTRY, "Pixel column")
-    desktop.entry("inspect.row", role.ENTRY, "Pixel row")
-    desktop.entry("inspect.commit", role.PUSH_BUTTON, "Inspect pixel")
+    viewer = desktop.entry("viewer", role.PANEL)
+    if not viewer.grab_focus():
+        raise RuntimeError("The source inspector canvas must accept focus")
+    desktop.key("Right", "Down")
+    if desktop.control("inspect.column") or desktop.control("inspect.row"):
+        raise RuntimeError("The source inspector exposes coordinate fields")
     desktop.key("Escape")
     verify_result_actions(desktop)
     verify_retouch_keyboard(desktop)

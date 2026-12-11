@@ -26,17 +26,8 @@ pub enum Artifact {
         /// JPEG quality percentage.
         quality: u8,
     },
-    /// An RGB16 composite and editable Photoshop layer and mask records.
-    LayeredTiff,
-    /// A TAR of float TIFF patches, grayscale PNG masks, and placement metadata.
-    PatchBundle,
     /// The current selection as a 16-bit grayscale mask.
     SelectionMask,
-    /// A named repair's mask from the exact revision captured by the caller.
-    LayerMask {
-        /// Ordinal of the layer within the addressed revision.
-        index: u16,
-    },
     /// The editable revision graph and verified source links.
     Project,
 }
@@ -46,9 +37,7 @@ impl Artifact {
     const fn file_type(self) -> (&'static str, &'static [&'static str], &'static str) {
         match self {
             Self::Image { format, .. } => format.file_type(),
-            Self::LayeredTiff => ExportFormat::Tiff.file_type(),
-            Self::PatchBundle => ("tar", &["tar"], "application/x-tar"),
-            Self::SelectionMask | Self::LayerMask { .. } => ExportFormat::Png.file_type(),
+            Self::SelectionMask => ExportFormat::Png.file_type(),
             Self::Project => ("pancake", &["pancake"], "application/octet-stream"),
         }
     }
@@ -122,6 +111,23 @@ impl Artifact {
     }
 }
 
+/// Preview exactly the committed artifact, independently of canvas tools.
+///
+/// # Errors
+/// Returns unavailable output or a failed render.
+pub fn preview(
+    editor: &Editor,
+    artifact: Artifact,
+    viewport: [u32; 2],
+) -> Result<crate::preview::Raster, String> {
+    artifact.validate()?;
+    match artifact {
+        Artifact::Image { .. } => editor.committed_preview(viewport),
+        Artifact::SelectionMask => editor.selection_preview(viewport),
+        Artifact::Project => Err("The project is an editable workfile.".into()),
+    }
+}
+
 /// Encode a Retouch artifact into bounded bytes for delivery by the host.
 ///
 /// Progress reports encoding boundaries and returning false cancels the operation.
@@ -179,15 +185,7 @@ fn encode_into(
             let image = document.render()?;
             format.encode(output, &image, depth, quality)?;
         }
-        Artifact::LayeredTiff => document.write_layered_tiff(output)?,
-        Artifact::PatchBundle => document.write_patch_bundle(output)?,
         Artifact::SelectionMask => editor.export_selection(output)?,
-        Artifact::LayerMask { index } => document
-            .layers()
-            .get(usize::from(index))
-            .ok_or("This revision has no matching layer mask.")?
-            .mask
-            .write_png(output)?,
         Artifact::Project => document.write_linked_project(output)?,
     }
     checkpoint(&mut progress, 1)

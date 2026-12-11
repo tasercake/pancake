@@ -103,3 +103,21 @@ exclusions, and settings and selects CPU processing. Keep the project with the
 original photos or relink them in Pancake Stacker. Use **Download desktop app**
 if you need to install it.
 [Work at capture resolution](desktop.md#work-at-capture-resolution)
+
+
+## Save and export Retouch edits
+
+Retouch uses the same canvas, source filmstrip, selection tools, and keyboard
+shortcuts as the desktop app. On a phone or tablet, use one finger to paint or
+draw a selection. Use two fingers to pan or pinch to zoom.
+
+**Save** updates the writable file you previously chose when the browser
+still has access. When the browser cannot write that file, Save keeps an
+editable copy in this browser's storage. Use **File → Recover edits** to find
+the latest local copy or recovery checkpoint. Use **Save project as…** to
+pick a new destination, or **File → Download editable project** to take a
+portable copy with you. A browser download is reported when requested.
+
+**Export edited photo** uses the selected result's edited revision, including
+after **Back to Stack**. **File → Export original stack…** delivers the
+automatic result. Saving the editable project clears the unsaved-edits badge.

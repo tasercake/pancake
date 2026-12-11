@@ -34,7 +34,7 @@ pub struct RetouchArgs {
 enum Command {
     /// Make a new editable project from a base and aligned donors.
     New(edit::New),
-    /// Inspect project history, layers and a bounded region.
+    /// Inspect project history and completed repairs.
     Inspect(edit::Inspect),
     /// Save an undoable edit to a new project file.
     Edit(edit::Edit),
@@ -71,9 +71,6 @@ struct Render {
     /// Optional deliveries that retain more than the merged raster.
     #[command(flatten)]
     diagnostics: DiagnosticPaths,
-    /// Stable layer ID from retouch inspect, in the selected revision.
-    #[arg(long, requires = "layer_mask")]
-    layer_mask_id: Option<u32>,
     /// Permit replacing existing specialist deliveries or project copy files.
     #[arg(long, requires = "retouch_diagnostics")]
     replace_diagnostics: bool,
@@ -83,22 +80,12 @@ struct Render {
 #[derive(Args, Debug)]
 #[group(id = "retouch_diagnostics", multiple = true)]
 struct DiagnosticPaths {
-    /// Save a layered 16-bit TIFF with editable masks for compatible editors.
-    #[arg(long = "layered-tiff-output", value_name = "PATH")]
-    layered_tiff: Option<PathBuf>,
-    /// Save a TAR archive with resolved patches, masks, and placement metadata.
-    #[arg(long = "patch-bundle-output", value_name = "PATH")]
-    patch_bundle: Option<PathBuf>,
     /// Save an editable Pancake project copy with its named versions.
     #[arg(long = "project-output", value_name = "PATH")]
     project_copy: Option<PathBuf>,
-    /// Save one repair's 16-bit grayscale PNG mask with its canvas placement.
-    #[arg(
-        long = "layer-mask-output",
-        value_name = "PATH",
-        requires = "layer_mask_id"
-    )]
-    layer_mask: Option<PathBuf>,
+    /// Save the current selection as a 16-bit grayscale PNG.
+    #[arg(long = "selection-mask-output", value_name = "PATH")]
+    selection_mask: Option<PathBuf>,
 }
 
 /// Parse and execute headless Retouch using the usual output streams.
@@ -122,13 +109,13 @@ pub fn run(arguments: RetouchArgs) -> ExitCode {
                 .get("revision")
                 .and_then(Value::as_u64)
                 .unwrap_or_default();
-            let layers = summary
-                .get("layers")
+            let repairs = summary
+                .get("repairs")
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len);
             super::report(
                 &mut output,
-                format_args!("revision {revision} · {layers} layers\n"),
+                format_args!("revision {revision} · {repairs} repairs\n"),
                 ExitCode::SUCCESS,
             )
         }
@@ -160,7 +147,7 @@ fn execute(
 ) -> Result<Value, String> {
     match command {
         Command::New(request) => request.run(receipts),
-        Command::Inspect(request) => request.run(originals, receipts),
+        Command::Inspect(request) => request.run(originals),
         Command::Edit(request) => request.run(originals, receipts),
         Command::Validate { project } => Ok(edit::summary(&open_project(&project, originals)?)),
         Command::Render(request) => request.deliver(originals, diagnostics, receipts),
@@ -255,23 +242,6 @@ impl Render {
         let sources: Vec<_> = std::iter::once(self.project.clone())
             .chain(editor.document().source_paths().map(Path::to_path_buf))
             .collect();
-        let layer_mask = self
-            .diagnostics
-            .layer_mask
-            .map(|path| {
-                let id = self
-                    .layer_mask_id
-                    .ok_or("Choose a layer with --layer-mask-id.")?;
-                let index = editor
-                    .document()
-                    .layers()
-                    .iter()
-                    .position(|layer| layer.id() == id)
-                    .and_then(|index| u16::try_from(index).ok())
-                    .ok_or("This revision has no matching layer ID.")?;
-                Ok::<_, String>((Some(path), Artifact::LayerMask { index }))
-            })
-            .transpose()?;
         let image = self
             .output
             .map(|path| {
@@ -291,12 +261,14 @@ impl Render {
                 ))
             })
             .transpose()?;
+        if self.diagnostics.selection_mask.is_some() && !editor.has_export_mask() {
+            return Err("The selected revision has no selection to export.".into());
+        }
         let files = delivery::preflight(
             None,
             &sources,
-            image.into_iter().chain(layer_mask).chain([
-                (self.diagnostics.layered_tiff, Artifact::LayeredTiff),
-                (self.diagnostics.patch_bundle, Artifact::PatchBundle),
+            image.into_iter().chain([
+                (self.diagnostics.selection_mask, Artifact::SelectionMask),
                 (self.diagnostics.project_copy, Artifact::Project),
             ]),
             |artifact| match artifact {
@@ -331,11 +303,8 @@ impl Render {
 /// Describe the selected revision's artifact before any write starts.
 fn retouch_receipt(artifact: Artifact, path: &Path) -> Value {
     let (name, depth) = match artifact {
-        Artifact::LayeredTiff => ("layered_tiff", Some(16)),
-        Artifact::PatchBundle => ("patch_bundle", None),
         Artifact::Project => ("project", None),
         Artifact::SelectionMask => ("selection_mask", Some(16)),
-        Artifact::LayerMask { .. } => ("layer_mask", Some(16)),
         Artifact::Image { format, depth, .. } => {
             ("image", Some(reporting::precision(format, depth)))
         }

@@ -986,7 +986,7 @@ pub(super) fn start(session: &mut Session, window: &ComponentInstance) -> UiResu
     ui::require_valid_settings(window)?;
     sync(session, window)?;
     let id = session.projects.active()?;
-    let mut recipe = session
+    let recipe = session
         .projects
         .profile
         .batch
@@ -994,13 +994,45 @@ pub(super) fn start(session: &mut Session, window: &ComponentInstance) -> UiResu
         .document
         .recipe
         .clone();
+    start_recipe(session, window, id, recipe, None)
+}
+
+/// Launch a partial stack without editing the active project's ordered bracket.
+pub(super) fn stack_selected(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    ui::require_valid_settings(window)?;
+    sync(session, window)?;
+    let paths = session
+        .selection
+        .indices()
+        .iter()
+        .filter_map(|&index| {
+            session
+                .sources
+                .get(index)
+                .map(|source| source.link().to_path_buf())
+        })
+        .collect::<Vec<_>>();
+    let id = session.projects.active()?;
+    let project = &session.projects.profile.batch.tab(id)?.document;
+    let (recipe, replay) = project.selected_stack(&paths)?;
+    start_recipe(session, window, id, recipe, replay.as_ref())
+}
+
+/// Freeze the exact selected recipe and optional saved geometry before dispatch.
+fn start_recipe(
+    session: &mut Session,
+    window: &ComponentInstance,
+    id: u32,
+    mut recipe: Recipe,
+    replay: Option<&pancake::project::RenderReplay>,
+) -> UiResult {
     recipe.validate_stack()?;
     let sources = source_files(session, id, &recipe)?;
     recipe.settings.device = DevicePreference::Gpu;
     recipe.settings.gpu_id = None;
     session
         .jobs
-        .start(window, &session.host, &sources, recipe.settings, None)?;
+        .start(window, &session.host, &sources, recipe.settings, replay)?;
     let worker = session
         .jobs
         .active_id()

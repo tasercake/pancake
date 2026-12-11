@@ -6,7 +6,7 @@ use moxcms::TransformF32Executor;
 use num_traits::ToPrimitive as _;
 
 use super::{
-    Asset, Document, Donor, Encoding, Layer, Mode, Settings, Tone, axes, intersection, mask, real,
+    Asset, Document, Donor, Encoding, Mode, Repair, Settings, Tone, axes, intersection, mask, real,
 };
 use crate::color::{converter, linear_srgb, resolve};
 use crate::image_io::RgbImage;
@@ -18,7 +18,7 @@ type Pixel = [f32; 3];
 /// Requested display or diagnostic on the same canvas as the edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
-    /// Composite all visible repair layers.
+    /// Composite all committed repairs.
     Result,
     /// Show the automatic stack before the repairs.
     Original,
@@ -35,16 +35,10 @@ pub enum View {
         /// Show the difference against the edited result.
         difference: bool,
     },
-    /// Show the grayscale coverage of an edit layer.
-    Mask(usize),
     /// Show a binary mask of the donor's actual coverage.
     Coverage(Donor),
     /// Show an aligned donor on the left side of a vertical wipe.
     Wipe(Donor, usize),
-    /// Show just one repair layer over the automatic stack.
-    Solo(usize),
-    /// Bake layers up to the given layer, including that layer when hidden.
-    Through(usize),
     /// Inspect local texture strength of a donor.
     Sharpness(Donor),
     /// Estimated relative focus depth of the automatic stack.
@@ -245,16 +239,15 @@ impl Document {
     /// Return the last visible repair at a point, with its recorded donor and coverage.
     #[must_use]
     pub fn repair_at(&self, x: usize, y: usize) -> Option<(&str, Donor, u16)> {
-        self.layers().iter().rev().find_map(|layer| {
+        self.repairs().into_iter().rev().find_map(|repair| {
             let coverage =
-                mask::coverage(mask::alpha(layer.mask.at(x, y)) * mask::alpha(layer.opacity));
-            let asset = self.assets.get(layer.donor)?;
-            let point = source_point(layer.settings, [real(x).ok()?, real(y).ok()?]);
-            (layer.visible
-                && coverage > 0
-                && (matches!(layer.mode, Mode::Tone | Mode::Restore)
+                mask::coverage(mask::alpha(repair.mask.at(x, y)) * mask::alpha(repair.strength));
+            let asset = self.assets.get(repair.donor)?;
+            let point = source_point(repair.settings, [real(x).ok()?, real(y).ok()?]);
+            (coverage > 0
+                && (matches!(repair.mode, Mode::Tone | Mode::Restore)
                     || donor_color(asset, point).ok().flatten().is_some()))
-            .then_some((layer.name.as_str(), layer.donor, coverage))
+            .then_some((repair.name.as_str(), repair.donor, coverage))
         })
     }
 }
@@ -266,47 +259,46 @@ struct Preparation<'a> {
     /// Output encoding used by the automatic stack and edited result.
     output: Color,
     /// Layers participating in this render, in order.
-    layers: Vec<PreparedLayer<'a>>,
+    repairs: Vec<PreparedRepair<'a>>,
     /// Donor needed by a comparison or diagnostic view.
     diagnostic: Option<(&'a Asset, Color)>,
-    /// Total dependency radius required by participating layers.
+    /// Total dependency radius required by participating repairs.
     halo: usize,
 }
 
 impl<'a> Preparation<'a> {
-    /// Resolve the render's layer sources and conversions before allocating pixels.
+    /// Resolve the render's repair sources and conversions before allocating pixels.
     ///
     /// # Errors
     /// Rejects malformed, unsupported, or oversized profile data.
     fn new(document: &'a Document, view: View) -> Result<Self, String> {
         let base = document.asset(0)?;
         let output = Color::new(base)?;
-        let mut layers = Vec::new();
+        let mut repairs = Vec::new();
         let mut halo = 0_usize;
-        for (index, layer) in document.layers().iter().enumerate() {
-            let present = match view {
+        for repair in document.repairs() {
+            let present = matches!(
+                view,
                 View::Result
-                | View::Difference(_)
-                | View::Wipe(_, _)
-                | View::Aligned {
-                    difference: true, ..
-                } => layer.visible,
-                View::Solo(selected) => selected == index,
-                View::Through(last) => index == last || index < last && layer.visible,
-                _ => false,
-            };
-            if present && layer.opacity > 0 {
-                halo = halo.saturating_add(radius(layer));
+                    | View::Difference(_)
+                    | View::Wipe(_, _)
+                    | View::Aligned {
+                        difference: true,
+                        ..
+                    }
+            );
+            if present && repair.strength > 0 {
+                halo = halo.saturating_add(radius(repair));
                 let donor =
-                    document.asset(if matches!(layer.mode, Mode::Restore | Mode::Tone) {
+                    document.asset(if matches!(repair.mode, Mode::Restore | Mode::Tone) {
                         0
                     } else {
-                        layer.donor
+                        repair.donor
                     })?;
                 let same_encoding =
                     donor.encoding == base.encoding && donor.data.profile() == base.data.profile();
-                layers.push(PreparedLayer {
-                    layer,
+                repairs.push(PreparedRepair {
+                    repair,
                     donor,
                     same_encoding,
                     color: if same_encoding {
@@ -332,7 +324,7 @@ impl<'a> Preparation<'a> {
         Ok(Self {
             view,
             output,
-            layers,
+            repairs,
             diagnostic,
             halo,
         })
@@ -359,8 +351,8 @@ impl<'a> Preparation<'a> {
             bounds: expanded,
             pixels,
         };
-        for layer in &self.layers {
-            layer.apply(&self.output, &mut tile)?;
+        for repair in &self.repairs {
+            repair.apply(&self.output, &mut tile)?;
         }
         let mut pixels = Vec::new();
         pixels
@@ -370,7 +362,7 @@ impl<'a> Preparation<'a> {
         for y in ys {
             for x in xs.clone() {
                 let current = tile.at(x, y).ok_or("Retouch output is missing a pixel.")?;
-                pixels.push(self.display(document, current, x, y)?);
+                pixels.push(self.display(current, x, y)?);
             }
         }
         Ok(Tile {
@@ -382,21 +374,8 @@ impl<'a> Preparation<'a> {
     /// Compose optional diagnostic display against the same retained crop.
     ///
     /// # Errors
-    /// Returns an invalid layer, pixel coordinate, or profile transform.
-    fn display(
-        &self,
-        document: &Document,
-        current: Pixel,
-        x: usize,
-        y: usize,
-    ) -> Result<Pixel, String> {
-        if let View::Mask(index) = self.view {
-            let layer = document
-                .layers()
-                .get(index)
-                .ok_or("Choose a repair layer to inspect.")?;
-            return Ok([mask::alpha(layer.mask.at(x, y)); 3]);
-        }
+    /// Returns an invalid repair, pixel coordinate, or profile transform.
+    fn display(&self, current: Pixel, x: usize, y: usize) -> Result<Pixel, String> {
         let Some((asset, color)) = &self.diagnostic else {
             return Ok(current);
         };
@@ -442,10 +421,10 @@ impl<'a> Preparation<'a> {
     }
 }
 
-/// Prepare the source and destination transform for one editable layer.
-struct PreparedLayer<'a> {
+/// Prepare the source and destination transform for one editable repair.
+struct PreparedRepair<'a> {
     /// Description and sparse coverage.
-    layer: &'a Layer,
+    repair: &'a Repair,
     /// Immutable aligned source.
     donor: &'a Asset,
     /// Whether opaque donor samples can be transferred exactly.
@@ -454,14 +433,14 @@ struct PreparedLayer<'a> {
     color: Option<Color>,
 }
 
-impl PreparedLayer<'_> {
-    /// Resolve every covered pixel against the unchanged prefix of this layer.
+impl PreparedRepair<'_> {
+    /// Resolve every covered pixel against the unchanged prefix of this repair.
     ///
     /// # Errors
     /// Returns geometry, sample, or profile errors.
     fn apply(&self, output: &Color, tile: &mut Tile) -> Result<(), String> {
         let Some(bounds) = self
-            .layer
+            .repair
             .mask
             .active_bounds()
             .and_then(|rect| intersection(tile.bounds, rect))
@@ -473,7 +452,7 @@ impl PreparedLayer<'_> {
         for y in ys {
             for x in xs.clone() {
                 let coverage =
-                    mask::alpha(self.layer.mask.at(x, y)) * mask::alpha(self.layer.opacity);
+                    mask::alpha(self.repair.mask.at(x, y)) * mask::alpha(self.repair.strength);
                 if coverage == 0.0 {
                     continue;
                 }
@@ -500,13 +479,13 @@ impl PreparedLayer<'_> {
         rgb: Pixel,
         coverage: f32,
     ) -> Result<Option<Pixel>, String> {
-        let settings = self.layer.settings;
+        let settings = self.repair.settings;
         let color_weight = protection(settings, rgb);
         if color_weight == 0.0 {
             return Ok(None);
         }
         let weight = coverage * color_weight;
-        let mode = self.layer.mode;
+        let mode = self.repair.mode;
         let source = if mode == Mode::Restore {
             point
         } else {
@@ -575,10 +554,10 @@ fn expand(region: Bounds, clip: Bounds, radius: usize) -> Result<Bounds, String>
     )
 }
 
-/// Neighborhood support for modes that read adjacent layer-input samples.
-fn radius(layer: &Layer) -> usize {
-    match layer.mode {
-        Mode::Detail | Mode::Heal | Mode::Seamless => usize::from(layer.settings.radius),
+/// Neighborhood support for modes that read adjacent repair-input samples.
+fn radius(repair: &Repair) -> usize {
+    match repair.mode {
+        Mode::Detail | Mode::Heal | Mode::Seamless => usize::from(repair.settings.radius),
         _ => 0,
     }
 }
@@ -886,8 +865,6 @@ impl Document {
             View::Result
                 | View::Original
                 | View::Donor(_)
-                | View::Through(_)
-                | View::Solo(_)
                 | View::Wipe(_, _)
                 | View::Aligned {
                     difference: false,
@@ -913,14 +890,14 @@ impl Document {
                     .saturating_mul(step)
                     .saturating_add(1);
                 let region = Bounds::new(px, py, w, h)?;
-                let needs_layers = prepared.layers.iter().any(|layer| {
-                    layer
-                        .layer
+                let needs_repairs = prepared.repairs.iter().any(|repair| {
+                    repair
+                        .repair
                         .mask
                         .active_bounds()
                         .is_some_and(|mask| intersection(mask, region).is_some())
                 });
-                let exact_tile = needs_layers
+                let exact_tile = needs_repairs
                     .then(|| prepared.region(self, region))
                     .transpose()?;
                 for row in 0..view_height {
@@ -931,7 +908,7 @@ impl Document {
                             tile.at(cx, cy)
                                 .ok_or("The preview tile has a missing sample.")?
                         } else {
-                            prepared.display(self, exact(base, self.crop, cx, cy)?, cx, cy)?
+                            prepared.display(exact(base, self.crop, cx, cy)?, cx, cy)?
                         };
                         let index = y
                             .saturating_add(row)

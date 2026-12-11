@@ -428,26 +428,6 @@ pub fn inspection_point(args: &[Value]) -> UiResult<Option<[usize; 2]>> {
     Ok(Some([ordinal(Some(x))?, ordinal(Some(y))?]))
 }
 
-/// Read editable coordinates before dispatching a lookup through either host.
-///
-/// # Errors
-/// Rejects malformed input outside the addressable image canvas.
-pub fn typed_inspection_point(args: &[Value]) -> UiResult<[Value; 2]> {
-    let [column, row] = args else {
-        return Err("Enter a pixel column and row.".into());
-    };
-    let read = |value: &Value| -> UiResult<Value> {
-        let text =
-            SharedString::try_from(value.clone()).map_err(|_| "Enter a whole pixel coordinate.")?;
-        let coordinate: u16 = text
-            .trim()
-            .parse()
-            .map_err(|_| "Enter a nonnegative whole pixel coordinate.")?;
-        Ok(i32::from(coordinate).into())
-    };
-    Ok([read(column)?, read(row)?])
-}
-
 /// Show the contribution and original-space marker. Returns whether the frame changed.
 /// # Errors
 /// Returns an out-of-range frame or a workspace binding error.

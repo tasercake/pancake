@@ -159,17 +159,17 @@ fn pinned_donor_supplies_the_stroke() -> Result<(), String> {
     }
     let _update = send(&mut editor, "down", 2.0, 2.0, 1.0)?;
     let _update = send(&mut editor, "up", 2.0, 2.0, 1.0)?;
-    if editor.document().layers().first().map(|layer| layer.donor) != Some(1) {
+    if editor.document().repairs().first().map(|layer| layer.donor) != Some(1) {
         return Err("The explicit donor was replaced by automatic selection.".into());
     }
     Ok(())
 }
 
-/// Pointer and typed strokes use the footprint and detail radius for their starting zoom.
+/// Pointer and replayed strokes use the same image-space footprint at different zooms.
 /// # Errors
 /// Returns an invalid command or a mismatched repair mask or radius.
 #[test]
-fn retouch_strokes_use_screen_sizes_at_the_starting_zoom() -> Result<(), String> {
+fn retouch_strokes_keep_image_size_across_zoom() -> Result<(), String> {
     use pancake::retouch::{Editor, Input};
     use serde_json::json;
 
@@ -184,32 +184,33 @@ fn retouch_strokes_use_screen_sizes_at_the_starting_zoom() -> Result<(), String>
             .map_err(|error| error.to_string())?;
             editor.input(&input)
         };
+    let donor = editor.add_donor(
+        "Detail",
+        Arc::new(RgbImage::new(64, 64, vec![0.5; 12_288])?),
+        Affine::IDENTITY,
+        Encoding::Linear,
+    )?;
+    editor.pin(donor)?;
     let _mode = send(&mut editor, "mode", "detail", [0.0; 3], None)?;
     let _size = send(&mut editor, "brush", "size", [12.0, 0.0, 0.0], None)?;
     let _radius = send(&mut editor, "brush", "radius", [6.0, 0.0, 0.0], None)?;
     let _hardness = send(&mut editor, "brush", "hardness", [100.0, 0.0, 0.0], None)?;
     let _start = send(&mut editor, "down", "", [32.0, 32.0, 1.0], Some(0.5))?;
     let _finish = send(&mut editor, "up", "", [32.0, 32.0, 1.0], Some(2.0))?;
-    let _typed = send(
-        &mut editor,
-        "coordinate-stroke",
-        "32 32",
-        [0.0; 3],
-        Some(2.0),
-    )?;
+    editor.replay_gesture(&[[32.0, 32.0]])?;
 
     let project = Document::open(&editor.document().save()?)?;
-    let [wide, narrow] = project.layers() else {
+    let repairs = project.repairs();
+    let [wide, narrow] = repairs.as_slice() else {
         return Err("Both strokes must be stored in the project.".into());
     };
-    if wide.settings.radius != 12
-        || narrow.settings.radius != 3
-        || wide.mask.at(43, 32) != u16::MAX
-        || wide.mask.at(45, 32) != 0
-        || narrow.mask.at(35, 32) != u16::MAX
-        || narrow.mask.at(36, 32) != 0
+    if wide.settings.radius != 6
+        || narrow.settings.radius != 6
+        || wide.mask.at(35, 32) != narrow.mask.at(35, 32)
+        || wide.mask.at(35, 32) == 0
+        || wide.mask.at(39, 32) != 0
     {
-        return Err("The saved masks and detail radii must use the zoom at stroke start.".into());
+        return Err("The image-space mask and radius must stay fixed across zooms.".into());
     }
     Ok(())
 }
@@ -332,47 +333,11 @@ fn mask_and_named_versions() -> Result<(), String> {
         .get("Raised exposure")
         .ok_or("Missing named version")?;
     document.select_revision(revision)?;
-    if document.layers().len() != 1 {
+    if document.repairs().len() != 1 {
         return Err("Named branch remains reachable".into());
     }
-    if document.layers().first().map(|layer| layer.name.as_str()) != Some("Raise exposure") {
+    if document.repairs().first().map(|layer| layer.name.as_str()) != Some("Raise exposure") {
         return Err("Branch restores the selected repair".into());
-    }
-    Ok(())
-}
-
-/// A layered TIFF exposes the same 16-bit composite to ordinary TIFF readers.
-///
-/// # Errors
-/// Returns an error when the rendered edit differs from the expected result.
-#[test]
-fn layered_export_keeps_merged_pixels() -> Result<(), Box<dyn std::error::Error>> {
-    use pancake::retouch::{Mask, Settings};
-
-    let crop = Bounds::new(0, 0, 3, 2)?;
-    let mut document = Document::new(Arc::new(RgbImage::new(3, 2, vec![0.0; 18])?), crop)?;
-    let donor = document.add_donor(
-        "Detail",
-        Arc::new(RgbImage::new(3, 2, vec![0.5; 18])?),
-        Affine::IDENTITY,
-    )?;
-    let mask = Mask::rectangle(crop, Bounds::new(1, 0, 1, 1)?)?;
-    document.apply("Repair", donor, Mode::Pixels, Settings::default(), mask)?;
-    let mut output = std::io::Cursor::new(Vec::new());
-    document.write_layered_tiff(&mut output)?;
-    let mut decoder = tiff::decoder::Decoder::new(std::io::Cursor::new(output.into_inner()))?;
-    let tag = decoder.get_tag_u8_vec(tiff::tags::Tag::Unknown(37724))?;
-    if !tag.starts_with(b"Adobe Photoshop Document Data Block\0") {
-        return Err("The TIFF carries Photoshop image-source data".into());
-    }
-    let tiff::decoder::DecodingResult::U16(samples) = decoder.read_image()? else {
-        return Err("The merged TIFF image must be 16-bit.".into());
-    };
-    if samples.get(3..6) != Some(&[32_768, 32_768, 32_768][..]) {
-        return Err("The merged raster contains the retouched pixel".into());
-    }
-    if samples.first() != Some(&0) {
-        return Err("Untouched pixels retain black".into());
     }
     Ok(())
 }
@@ -389,7 +354,8 @@ fn live_brush_cancel_restores_committed_view() -> Result<(), String> {
     let crop = Bounds::new(0, 0, 8, 8)?;
     let mut editor = Editor::new(Document::new(image, crop)?);
     let donor = Arc::new(RgbImage::new(8, 8, vec![0.75; 192])?);
-    let _id = editor.add_donor("Near focus", donor, Affine::IDENTITY, Encoding::Linear)?;
+    let id = editor.add_donor("Near focus", donor, Affine::IDENTITY, Encoding::Linear)?;
+    editor.pin(id)?;
     let request = |action: &str, text: &str| Input {
         action: action.into(),
         text: text.into(),
@@ -566,69 +532,6 @@ fn donor_resize_uses_the_stack_kernel() -> Result<(), String> {
     Ok(())
 }
 
-/// A patch bundle carries floating-point pixels and an independently editable mask.
-///
-/// # Errors
-/// Returns invalid fixture data or missing, misaligned or quantized bundle data.
-#[test]
-fn patch_bundle_keeps_mask_and_extended_samples() -> Result<(), Box<dyn std::error::Error>> {
-    use std::io::Read as _;
-
-    let crop = Bounds::new(8, 3, 2, 2)?;
-    let base = Arc::new(RgbImage::new(2, 2, vec![0.5; 12])?);
-    let mut document = Document::new(base, crop)?;
-    let donor = document.add_donor(
-        "Extended sample",
-        Arc::new(RgbImage::new(
-            2,
-            2,
-            vec![
-                1.25, -0.25, 0.5, 1.25, -0.25, 0.5, 1.25, -0.25, 0.5, 1.25, -0.25, 0.5,
-            ],
-        )?),
-        Affine::from_matrix([[1.0, 0.0, -8.0], [0.0, 1.0, -3.0]])?,
-    )?;
-    document.paint(
-        "Texture",
-        donor,
-        Mode::Pixels,
-        Brush::hard(1),
-        &[Dab::at(9.0, 4.0, 1.0)?],
-    )?;
-    let mut bytes = Vec::new();
-    document.write_patch_bundle(&mut bytes)?;
-    let mut entries = std::collections::BTreeMap::new();
-    for file in tar::Archive::new(bytes.as_slice()).entries()? {
-        let mut file = file?;
-        let path = file.path()?.into_owned();
-        let mut data = Vec::new();
-        let _written = file.read_to_end(&mut data)?;
-        let _previous = entries.insert(path, data);
-    }
-    let entry = |path: &str| {
-        entries
-            .get(std::path::Path::new(path))
-            .ok_or("Missing patch bundle entry.")
-    };
-    let metadata: serde_json::Value = serde_json::from_slice(entry("manifest.json")?)?;
-    if metadata.pointer("/layers/0/bounds") != Some(&serde_json::to_value([9_usize, 4, 1, 1])?) {
-        return Err("The bundle must preserve reference placement.".into());
-    }
-    let mut patch =
-        tiff::decoder::Decoder::new(std::io::Cursor::new(entry("0001.tiff")?.as_slice()))?;
-    let tiff::decoder::DecodingResult::F32(samples) = patch.read_image()? else {
-        return Err("The patch lost its floating-point format.".into());
-    };
-    if samples != [1.25, -0.25, 0.5] {
-        return Err("The patch changed the resolved donor samples.".into());
-    }
-    let mask = pancake::retouch::Mask::read_png(entry("0001.png")?, crop)?;
-    if mask.at(9, 4) != u16::MAX || mask.at(8, 3) != 0 {
-        return Err("The mask lost its coverage or placement.".into());
-    }
-    Ok(())
-}
-
 /// Automatic depth has its own fixed canvas and remains available after reopen.
 ///
 /// # Errors
@@ -735,11 +638,12 @@ fn regional_fusion_respects_exclusions_and_cancellation() -> Result<(), String> 
     editor.import_mask(&png)?;
     let runtime = select_runtime(DevicePreference::Cpu, None, 256 * 1024 * 1024, None)?;
     let settings = JobSettings::default();
+    let current = editor.document().revision();
     let cancelled = editor.restack_native(&runtime, &settings, &[near, far], true, |_, _| {
         Err("Cancelled the regional computation.".into())
     });
     if cancelled.is_ok()
-        || editor.document().revision() != 0
+        || editor.document().revision() != current
         || editor.document().donors().len() != 3
     {
         return Err("A cancelled restack changed the project.".into());
@@ -748,7 +652,7 @@ fn regional_fusion_respects_exclusions_and_cancellation() -> Result<(), String> 
     let output = editor.document().render()?;
     if output.samples().get(81..84) != Some(&[0.5; 3][..])
         || output.samples().first() != Some(&0.25)
-        || editor.document().layers().len() != 1
+        || editor.document().repairs().len() != 1
     {
         return Err(
             "The region must use the remaining donor and preserve pixels outside selection.".into(),
@@ -802,7 +706,7 @@ fn workspace_clone_samples_the_visible_edit() -> Result<(), String> {
     let _update = command("up", "", [5.0, 5.0, 1.0])?;
     let edited = editor.document().render()?;
     if edited.samples().get(135..138) != Some(&[0.25; 3][..])
-        || editor.document().layers().len() != 2
+        || editor.document().repairs().len() != 2
         || editor.document().donors().len() != 2
     {
         return Err(
@@ -852,7 +756,7 @@ fn background_preview_requires_confirmation() -> Result<(), String> {
     let _applied = editor.input(&command("apply"))?;
     if editor
         .document()
-        .layers()
+        .repairs()
         .first()
         .map(|layer| layer.name.as_str())
         != Some("Smooth background")
@@ -895,34 +799,31 @@ fn edit_command(
     Ok(())
 }
 
-/// A stroke that crosses the selection only modifies covered pixels.
+/// Paint and Restore respect the current selection while creating independent edits.
 /// # Errors
-/// Returns a gesture error or paint or erasure outside the selection.
+/// Returns a paint error or a stroke that crosses the selection.
 #[test]
-fn retouch_selection_clips_paint_and_eraser() -> Result<(), String> {
+fn retouch_selection_clips_paint_and_restore() -> Result<(), String> {
     let mut editor = workspace_edit()?;
-    edit_command(&mut editor, "pin-donor", "", [1.0, 0.0, 0.0])?;
+    editor.pin(1)?;
     edit_command(&mut editor, "brush", "size", [3.0, 0.0, 0.0])?;
     editor.select_rectangle(Bounds::new(8, 4, 6, 8)?)?;
-    edit_command(&mut editor, "coordinate-stroke", "5 8, 17 8", [0.0; 3])?;
-    let layer = editor
-        .document()
-        .layers()
-        .first()
-        .ok_or("No brush layer.")?;
-    if layer.mask.at(5, 8) != 0 || layer.mask.at(11, 8) == 0 || layer.mask.at(17, 8) != 0 {
-        return Err("The brush crossed the selection boundary.".into());
-    }
+    editor.replay_gesture(&[[5.0, 8.0], [17.0, 8.0]])?;
     editor.select_rectangle(Bounds::new(8, 4, 3, 8)?)?;
-    edit_command(&mut editor, "workspace-tool", "erase", [0.0; 3])?;
-    edit_command(&mut editor, "coordinate-stroke", "9 8, 15 8", [0.0; 3])?;
-    let layer = editor
-        .document()
-        .layers()
-        .first()
-        .ok_or("The painted layer was lost.")?;
-    if layer.mask.at(9, 8) != 0 || layer.mask.at(12, 8) == 0 {
-        return Err("The eraser crossed the selection boundary.".into());
+    edit_command(&mut editor, "workspace-tool", "restore", [0.0; 3])?;
+    editor.replay_gesture(&[[9.0, 8.0], [15.0, 8.0]])?;
+    let repairs = editor.document().repairs();
+    let [paint, restore] = repairs.as_slice() else {
+        return Err("Expected two repairs.".into());
+    };
+    if paint.mask.at(5, 8) != 0
+        || paint.mask.at(11, 8) == 0
+        || paint.mask.at(17, 8) != 0
+        || restore.mask.at(9, 8) == 0
+        || restore.mask.at(12, 8) != 0
+        || restore.mode != Mode::Restore
+    {
+        return Err("The paint or Restore brush crossed the selection boundary.".into());
     }
     Ok(())
 }
@@ -936,8 +837,9 @@ fn retouch_selection_excludes_an_entire_stroke() -> Result<(), String> {
     edit_command(&mut editor, "pin-donor", "", [1.0, 0.0, 0.0])?;
     edit_command(&mut editor, "brush", "size", [1.0, 0.0, 0.0])?;
     editor.select_rectangle(Bounds::new(18, 8, 4, 4)?)?;
-    edit_command(&mut editor, "coordinate-stroke", "2 2, 5 2", [0.0; 3])?;
-    if editor.document().can_undo() || !editor.document().layers().is_empty() {
+    let current = editor.document().revision();
+    editor.replay_gesture(&[[2.0, 2.0], [5.0, 2.0]])?;
+    if editor.document().revision() != current || !editor.document().repairs().is_empty() {
         return Err("An excluded stroke created an edit.".into());
     }
     Ok(())
@@ -968,10 +870,11 @@ fn retouch_clone_keeps_its_alignment_between_strokes() -> Result<(), String> {
     let mut editor = workspace_edit()?;
     edit_command(&mut editor, "workspace-tool", "clone", [0.0; 3])?;
     edit_command(&mut editor, "brush", "size", [1.0, 0.0, 0.0])?;
-    edit_command(&mut editor, "coordinate-stroke", "3 4", [0.0; 3])?;
-    edit_command(&mut editor, "coordinate-stroke", "8 8", [0.0; 3])?;
-    edit_command(&mut editor, "coordinate-stroke", "9 9", [0.0; 3])?;
-    let [first, second] = editor.document().layers() else {
+    edit_command(&mut editor, "sample", "", [3.0, 4.0, 1.0])?;
+    editor.replay_gesture(&[[8.0, 8.0]])?;
+    editor.replay_gesture(&[[9.0, 9.0]])?;
+    let repairs = editor.document().repairs();
+    let [first, second] = repairs.as_slice() else {
         return Err("Expected two separate clone strokes.".into());
     };
     if first.settings.offset != second.settings.offset {
@@ -995,49 +898,262 @@ fn retouch_tone_previews_before_a_single_commit() -> Result<(), String> {
     }
     edit_command(&mut editor, "mask", "tone", [0.0; 3])?;
     edit_command(&mut editor, "mask", "tone", [0.0; 3])?;
-    if editor.document().layers().len() != 1 || editor.preview([24, 16], None)?.1.pixels != preview
+    if editor.document().repairs().len() != 1 || editor.preview([24, 16], None)?.1.pixels != preview
     {
         return Err("Apply should commit the preview exactly once.".into());
     }
     Ok(())
 }
 
-/// Undoing a layer adjustment preserves the selected surviving layer.
+/// A stroke, a selection change, and a Restore operation replay in chronological order.
 /// # Errors
-/// Returns an editor failure or a lost layer selection.
+/// Returns an invalid edit or inconsistent undo and redo.
 #[test]
-fn retouch_undo_keeps_the_layer_selected() -> Result<(), String> {
+fn retouch_undo_preserves_the_pinned_source() -> Result<(), String> {
     let mut editor = workspace_edit()?;
-    edit_command(&mut editor, "pin-donor", "", [1.0, 0.0, 0.0])?;
-    edit_command(&mut editor, "coordinate-stroke", "8 8", [0.0; 3])?;
-    edit_command(&mut editor, "layer", "opacity", [65.0, 0.0, 0.0])?;
+    editor.pin(1)?;
+    editor.replay_gesture(&[[8.0, 8.0]])?;
+    editor.select_rectangle(Bounds::new(2, 2, 20, 12)?)?;
+    edit_command(&mut editor, "workspace-tool", "restore", [0.0; 3])?;
+    editor.replay_gesture(&[[8.0, 8.0]])?;
+    let rendered = editor.document().render()?;
     edit_command(&mut editor, "history", "undo", [0.0; 3])?;
-    let state: serde_json::Value =
-        serde_json::from_str(&editor.state()).map_err(|error| error.to_string())?;
-    if state.get("layer").and_then(serde_json::Value::as_i64) != Some(0_i64) {
-        return Err("Undo lost the selected layer even though it still exists.".into());
+    edit_command(&mut editor, "history", "undo", [0.0; 3])?;
+    if editor.pinned_source() != Some(1)
+        || editor.document().selection().is_some()
+        || editor.document().repairs().len() != 1
+    {
+        return Err("Undo lost the pin or skipped a history operation.".into());
+    }
+    edit_command(&mut editor, "history", "redo", [0.0; 3])?;
+    edit_command(&mut editor, "history", "redo", [0.0; 3])?;
+    if editor.document().render()?.samples() != rendered.samples() {
+        return Err("Redo did not reproduce the restored pixels.".into());
     }
     Ok(())
 }
 
-/// An automatic repair reports its actual source and compares that source.
+/// Suggesting an original leaves the composite and Before alone until the user pins it.
 /// # Errors
-/// Returns an editor failure or an unnamed or stale comparison.
+/// Returns an unexpected automatic edit or stale comparison.
 #[test]
-fn retouch_automatic_source_is_visible_for_the_stroke() -> Result<(), String> {
+fn retouch_suggestion_requires_acceptance() -> Result<(), String> {
     let mut editor = workspace_edit()?;
-    let before = editor.comparison_preview([24, 16], None)?.1.pixels;
+    let before = editor.original_preview([24, 16], None)?.1.pixels;
     editor.prepare_stack_brush([8.0, 8.0], &[1], false)?;
-    edit_command(&mut editor, "coordinate-stroke", "8 8", [0.0; 3])?;
-    let state: serde_json::Value =
-        serde_json::from_str(&editor.state()).map_err(|error| error.to_string())?;
-    if !state
-        .get("status")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|status| status.contains("Far capture"))
-        || before == editor.comparison_preview([24, 16], None)?.1.pixels
+    if editor.pinned_source().is_some() || editor.document().can_undo() {
+        return Err("A suggestion selected a donor or made an edit.".into());
+    }
+    edit_command(&mut editor, "accept-suggestion", "", [0.0; 3])?;
+    editor.replay_gesture(&[[8.0, 8.0]])?;
+    if editor.pinned_source() != Some(1)
+        || editor.original_preview([24, 16], None)?.1.pixels != before
+        || editor.comparison_preview([24, 16], None)?.1.pixels == before
+        || editor
+            .document()
+            .repairs()
+            .first()
+            .map(|repair| repair.donor)
+            != Some(1)
     {
-        return Err("An automatic stroke needs to credit and show its donor.".into());
+        return Err("The chosen source must supply the repair while Before stays constant.".into());
+    }
+    Ok(())
+}
+
+/// Archived layer snapshots retain ordered compositing, visibility, named versions and redo.
+/// # Errors
+/// Returns an invalid fixture or a change to the legacy render or history.
+#[test]
+fn imports_legacy_history_with_exact_order_and_visibility() -> Result<(), Box<dyn std::error::Error>>
+{
+    use serde_json::{Value, json};
+    use sha2::{Digest as _, Sha256};
+
+    let crop = Bounds::new(0, 0, 2, 2)?;
+    let mut original = Document::new(Arc::new(RgbImage::new(2, 2, vec![0.0; 12])?), crop)?;
+    let white = original.add_donor(
+        "White",
+        Arc::new(RgbImage::new(2, 2, vec![1.0; 12])?),
+        Affine::IDENTITY,
+    )?;
+    let gray = original.add_donor(
+        "Gray",
+        Arc::new(RgbImage::new(2, 2, vec![0.25; 12])?),
+        Affine::IDENTITY,
+    )?;
+    original.paint(
+        "White pixels",
+        white,
+        Mode::Pixels,
+        Brush::hard(1),
+        &[Dab::at(0.0, 0.0, 1.0)?],
+    )?;
+    original.paint(
+        "Gray pixels",
+        gray,
+        Mode::Pixels,
+        Brush::hard(1),
+        &[Dab::at(0.0, 0.0, 1.0)?],
+    )?;
+    let modern = original.save()?;
+    let length = u32::from_le_bytes(
+        modern
+            .get(8..12)
+            .ok_or("Missing header length")?
+            .try_into()?,
+    );
+    let end = 44 + usize::try_from(length)?;
+    let mut manifest: Value =
+        serde_json::from_slice(modern.get(44..end).ok_or("Missing manifest")?)?;
+    let legacy = |step: usize, id: u32, visible: bool, opacity: u16| -> Result<Value, String> {
+        let mut record = manifest
+            .pointer(&format!("/history/{step}/operation/repair"))
+            .and_then(Value::as_object)
+            .cloned()
+            .ok_or("Missing repair")?;
+        let _strength = record.remove("strength");
+        record.extend([
+            ("id".into(), json!(id)),
+            ("visible".into(), json!(visible)),
+            ("opacity".into(), json!(opacity)),
+        ]);
+        Ok(Value::Object(record))
+    };
+    let white = legacy(1, 1, true, u16::MAX)?;
+    let gray = legacy(2, 2, true, u16::MAX)?;
+    let hidden_white = legacy(1, 1, false, u16::MAX)?;
+    let manifest = manifest.as_object_mut().ok_or("Missing workfile object.")?;
+    manifest.extend([
+        (
+            "history".into(),
+            json!([
+                { "parent": null, "layers": [] },
+                { "parent": 0_usize, "layers": [white] },
+                { "parent": 1_usize, "layers": [gray, white] },
+                { "parent": 2_usize, "layers": [gray, hidden_white] },
+            ]),
+        ),
+        ("current".into(), json!(2_usize)),
+        ("redo".into(), json!([3_usize])),
+        ("versions".into(), json!({ "Gray edit": 3_usize })),
+    ]);
+    let manifest = serde_json::to_vec(&manifest)?;
+    let mut file = b"PCAKE\0\x02\n".to_vec();
+    file.extend(u32::try_from(manifest.len())?.to_le_bytes());
+    file.extend(Sha256::digest(&manifest));
+    file.extend(&manifest);
+    file.extend(modern.get(end..).ok_or("Missing assets")?);
+    let mut reopened = Document::open(&file)?;
+    if reopened.render()?.samples().first() != Some(&1.0)
+        || !reopened.redo()
+        || reopened.render()?.samples().first() != Some(&0.25)
+        || !reopened.undo()
+        || reopened.versions().get("Gray edit") != Some(&3)
+    {
+        return Err(
+            "The old file did not preserve its compositing, undo, redo and version.".into(),
+        );
+    }
+    let saved = reopened.save()?;
+    let mut migrated = Document::open(&saved)?;
+    if !Document::uses_repair_history(saved.as_slice())?
+        || !migrated.redo()
+        || migrated.render()?.samples().first() != Some(&0.25)
+    {
+        return Err("The migrated project lost its imported branch.".into());
+    }
+    Ok(())
+}
+
+/// An authored alignment is durable and changes future repairs without changing earlier pixels.
+/// # Errors
+/// Returns an invalid edit or mismatched saved placement.
+#[test]
+fn source_alignment_is_a_reversible_workfile_edit() -> Result<(), String> {
+    let mut editor = workspace_edit()?;
+    editor.pin(1)?;
+    let original = editor.document().render()?;
+    edit_command(&mut editor, "align-drag", "start-preview", [0.0; 3])?;
+    edit_command(&mut editor, "align-drag", "nudge", [3.0, -2.0, 0.0])?;
+    if editor.document().can_undo() {
+        return Err("An alignment preview entered history.".into());
+    }
+    edit_command(&mut editor, "align-drag", "apply", [0.0; 3])?;
+    if editor.document().source_alignment(1) != [-768_i32, 512_i32]
+        || editor.document().undo_action() != Some("Align source")
+        || editor.document().render()?.samples() != original.samples()
+    {
+        return Err("The committed alignment changed the prior pixels or lost its offset.".into());
+    }
+    edit_command(&mut editor, "history", "undo", [0.0; 3])?;
+    let mut reopened = Document::open(&editor.document().save()?)?;
+    if reopened.source_alignment(1) != [0_i32; 2]
+        || !reopened.redo()
+        || reopened.source_alignment(1) != [-768_i32, 512_i32]
+    {
+        return Err("Undo and redo did not preserve the source placement.".into());
+    }
+    Ok(())
+}
+
+/// A partial stack keeps its full bracket's reference canvas even if its first frame changes.
+/// # Errors
+/// Returns a missing reference canvas or a failed repair from a partial stack.
+#[test]
+fn partial_stack_retains_reference_canvas_and_becomes_a_donor()
+-> Result<(), Box<dyn std::error::Error>> {
+    use pancake::config::{AlignmentMode, BitDepth, DevicePreference, JobSettings};
+    use pancake::job::{Options, run};
+    use pancake::project::{Geometry, Project, Recipe};
+    use pancake::retouch::Editor;
+
+    let directory = tempfile::tempdir()?;
+    let paths = ["first.png", "middle.png", "last.png"].map(|file| directory.path().join(file));
+    for (index, (path, [width, height])) in
+        paths.iter().zip([[32, 24], [48, 36], [48, 36]]).enumerate()
+    {
+        let level = f32::from(u8::try_from(index + 1)?) / 4.0;
+        let image = RgbImage::new(width, height, vec![level; width * height * 3])?;
+        pancake::image_io::export(path, &image, BitDepth::Sixteen, 95, &[])?;
+    }
+    let recipe = Recipe::new(
+        paths.clone(),
+        JobSettings {
+            alignment: AlignmentMode::Off,
+            device: DevicePreference::Cpu,
+            ..JobSettings::default()
+        },
+    );
+    let mut project = Project::new("Full bracket", recipe.clone());
+    let base = run(recipe.job(None)?, &Options::default(), |_| {})?;
+    project.add_variant(
+        "Full".into(),
+        recipe.clone(),
+        Some(Geometry::from_stack(&base)),
+    )?;
+    let (subset, replay) = project.selected_stack(&[paths[2].clone(), paths[1].clone()])?;
+    let replay = replay.ok_or("Missing verified registration.")?;
+    let verified = replay.known_sources().map(<[_]>::to_vec);
+    let subset = run(
+        subset
+            .job(None)?
+            .with_applied_registration(replay.review, verified),
+        &Options::default(),
+        |_| {},
+    )?;
+    if subset.canvas() != base.canvas()
+        || subset.source_mapping(0) != base.source_mapping(1)
+        || project.recipe != recipe
+        || subset.sources() != paths.get(1..).ok_or("No test subset.")?
+    {
+        return Err("The subset changed the frozen placement, file order, or full recipe.".into());
+    }
+    let mut editor = Editor::new(Document::from_stack(&base)?);
+    editor.pin_alternate(&base, &subset)?;
+    editor.replay_gesture(&[[8.0, 8.0]])?;
+    if editor.document().repairs().len() != 1 {
+        return Err("The partial stack could not supply a repair.".into());
     }
     Ok(())
 }

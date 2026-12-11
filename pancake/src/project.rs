@@ -232,6 +232,40 @@ pub struct Variant {
 }
 
 impl Variant {
+    /// Project a verified registration onto an ordered subset of the original captures.
+    fn subset_replay(&self, recipe: &Recipe) -> Option<RenderReplay> {
+        let geometry = self.frozen_geometry().ok()?;
+        let identities = &geometry.provenance.as_ref()?.sources;
+        let available = self.recipe.included_paths().collect::<Vec<_>>();
+        let positions = recipe
+            .included_paths()
+            .map(|path| available.iter().position(|entry| *entry == path))
+            .collect::<Option<Vec<_>>>()?;
+        let frames = positions
+            .iter()
+            .map(|&index| {
+                let mut frame = geometry.review.frames.get(index)?.clone();
+                frame.reference = frame
+                    .reference
+                    .and_then(|reference| positions.iter().position(|&row| row == reference));
+                frame.error.is_none().then_some(frame)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let sources = positions
+            .iter()
+            .map(|&index| identities.get(index).copied())
+            .collect::<Option<Vec<_>>>()?;
+        let review = StackReview {
+            canvas: geometry.review.canvas,
+            crop: None,
+            frames,
+            crop_limited: false,
+            resources: None,
+            quality: None,
+        };
+        Some(RenderReplay::corrected(review, Some(sources)))
+    }
+
     /// Obtain the exact geometry and content required for a verified rebuild.
     /// # Errors
     /// Returns an older variant that can only be opened from its saved pixels.
@@ -276,6 +310,56 @@ pub struct Project {
 }
 
 impl Project {
+    /// Build a temporary recipe from selected originals in their project order.
+    /// Reuse a verified render's canvas and registration when it covers the selection.
+    ///
+    /// # Errors
+    /// Returns unknown or fewer than two distinct selected originals, or invalid settings.
+    pub fn selected_stack(
+        &self,
+        paths: &[PathBuf],
+    ) -> Result<(Recipe, Option<RenderReplay>), String> {
+        let selected = paths.iter().collect::<BTreeSet<_>>();
+        if selected.len() < 2
+            || selected.len() != paths.len()
+            || selected
+                .iter()
+                .any(|path| !self.recipe.frames.iter().any(|frame| &frame.path == *path))
+        {
+            return Err("Select at least two distinct originals from this project.".into());
+        }
+        let mut recipe = self.recipe.clone();
+        // The reference selector is an ordinal in the full included bracket.
+        let reference = match recipe.settings.alignment_reference {
+            AlignmentReference::Frame(ordinal) => usize::try_from(ordinal)
+                .ok()
+                .and_then(|index| index.checked_sub(1))
+                .and_then(|index| recipe.included_paths().nth(index))
+                .map(Path::to_path_buf),
+            _ => None,
+        };
+        for frame in &mut recipe.frames {
+            frame.included = selected.contains(&frame.path);
+        }
+        if matches!(
+            recipe.settings.alignment_reference,
+            AlignmentReference::Frame(_)
+        ) {
+            recipe.settings.alignment_reference = reference
+                .as_ref()
+                .and_then(|path| recipe.included_paths().position(|entry| entry == path))
+                .and_then(|index| u32::try_from(index.checked_add(1)?).ok())
+                .map_or(AlignmentReference::Middle, AlignmentReference::Frame);
+        }
+        recipe.validate_stack()?;
+        let replay = self
+            .variants
+            .iter()
+            .rev()
+            .find_map(|variant| variant.subset_replay(&recipe));
+        Ok((recipe, replay))
+    }
+
     /// Create a draft with no completed variants.
     #[must_use]
     pub fn new(name: impl Into<String>, recipe: Recipe) -> Self {

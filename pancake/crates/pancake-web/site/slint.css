@@ -1,6 +1,6 @@
 html, body { margin: 0; background: #1e1e1e; color: #f2f2f2; }
 #workspace { position: relative; width: 100vw; height: 100dvh; }
-canvas { display: block; width: 100%; height: 100%; }
+canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 #accessibility { position: absolute; inset: 0; overflow: hidden; pointer-events: none; color: transparent; }
 #accessibility [data-slint-id], #accessibility [role], #accessibility span {
     position: absolute;

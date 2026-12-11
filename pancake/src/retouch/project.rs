@@ -10,19 +10,23 @@ use crate::image_io::RgbImage;
 use crate::registration::{Resampling, Transform};
 
 use super::{
-    Document, Encoding, Layer, MAX_ASSET_BYTES, MAX_ASSETS, MAX_HISTORY_BYTES, MAX_REVISIONS, Mask,
-    Mode, Revision, Settings, check_label, rect_from, rect_values, validate_history,
+    Document, Edit, Encoding, MAX_ASSET_BYTES, MAX_ASSETS, MAX_HISTORY_BYTES, MAX_REVISIONS, Mask,
+    Mode, Repair, Revision, Settings, check_label, rect_from, rect_values, validate_history,
 };
 
 mod linked;
 pub use linked::{LinkedProject, ProjectSource};
 
 /// File signature and major schema version.
-const MAGIC: [u8; 8] = *b"PCAKE\0\x02\n";
+const MAGIC: [u8; 8] = *b"PCAKE\0\x04\n";
 /// Earlier workfiles serialized layer order without IDs.
 const LEGACY_MAGIC: [u8; 8] = *b"PCAKE\0\x01\n";
 /// Editable project with external source references and committed edit assets.
-const LINKED_MAGIC: [u8; 8] = *b"PCAKE\0\x03\n";
+const LINKED_MAGIC: [u8; 8] = *b"PCAKE\0\x05\n";
+/// Earlier embedded checkpoint with layer identities.
+const LEGACY_CHECKPOINT: [u8; 8] = *b"PCAKE\0\x02\n";
+/// Earlier linked workfile with ordered layer snapshots.
+const LEGACY_LINKED: [u8; 8] = *b"PCAKE\0\x03\n";
 /// Cap data presented to the manifest decoder before parsing.
 const MAX_MANIFEST_BYTES: usize = 192 * 1024 * 1024;
 /// Maximum project raster plus metadata storage.
@@ -108,14 +112,102 @@ struct AssetRecord {
 struct RevisionRecord {
     /// Earlier snapshot that supplies Undo.
     parent: Option<usize>,
-    /// Ordered operations over the original stack.
-    layers: Vec<LayerRecord>,
+    /// Chronological operation introduced by this revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    operation: Option<OperationRecord>,
+    /// Selection in effect after the operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection: Option<usize>,
+    /// Label exposed by Undo and Redo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    /// Compatibility data for the earlier layer-based schema.
+    #[serde(default, skip_serializing)]
+    layers: Option<Vec<LegacyLayerRecord>>,
 }
 
-/// Paint parameters plus a shared mask reference.
+/// Versioned authored operations or an imported compositing checkpoint.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum OperationRecord {
+    /// Initial automatic stack.
+    Base,
+    /// Newly applied pixels and coverage.
+    Repair(RepairRecord),
+    /// An area change, with its coverage recorded beside the operation.
+    Selection,
+    /// Future placement of a source recorded in subpixel units.
+    Alignment {
+        /// Source in the document asset table.
+        donor: usize,
+        /// Reference-space sample shift in 1/256 image pixels.
+        offset: [i32; 2],
+    },
+    /// Exact ordered repair state imported from an earlier workfile.
+    Imported(Vec<RepairRecord>),
+}
+
+impl OperationRecord {
+    /// Asset references introduced by the revision.
+    const fn repairs(&self) -> &[RepairRecord] {
+        match self {
+            Self::Repair(repair) => std::slice::from_ref(repair),
+            Self::Imported(repairs) => repairs.as_slice(),
+            Self::Base | Self::Selection | Self::Alignment { .. } => &[],
+        }
+    }
+
+    /// Update the saved asset addresses when compacting a linked workfile.
+    const fn repairs_mut(&mut self) -> &mut [RepairRecord] {
+        match self {
+            Self::Repair(repair) => std::slice::from_mut(repair),
+            Self::Imported(repairs) => repairs.as_mut_slice(),
+            Self::Base | Self::Selection | Self::Alignment { .. } => &mut [],
+        }
+    }
+}
+
+/// Sampling parameters and sparse coverage for one immutable repair.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct LayerRecord {
+struct RepairRecord {
+    /// History label.
+    name: String,
+    /// Immutable source asset.
+    donor: usize,
+    /// Compositing operation.
+    mode: Mode,
+    /// Sampling and adjustment settings.
+    settings: Settings,
+    /// Overall strength retained from earlier projects.
+    strength: u16,
+    /// Index into the shared mask table.
+    mask: usize,
+}
+
+impl RepairRecord {
+    /// Resolve checked sparse coverage and source addresses.
+    ///
+    /// # Errors
+    /// Returns an invalid source, settings, description, or mask reference.
+    fn restore(self, document: &Document, masks: &[Arc<Mask>]) -> Result<Arc<Repair>, String> {
+        let repair = Repair {
+            name: self.name,
+            donor: self.donor,
+            mode: self.mode,
+            settings: self.settings,
+            strength: self.strength,
+            mask: masks.get(self.mask).ok_or("Unknown repair mask.")?.clone(),
+        };
+        document.validate_repair(&repair)?;
+        Ok(Arc::new(repair))
+    }
+}
+
+/// Decode an old editable layer before converting it to an immutable repair.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyLayerRecord {
     /// Project-scoped identity. Earlier workfiles used only the layer order.
     #[serde(default)]
     id: Option<u32>,
@@ -143,6 +235,15 @@ impl Document {
     pub fn save(&self) -> Result<Vec<u8>, String> {
         let mut output = crate::result_export::EncodedBytes::new(MAX_PROJECT_BYTES);
         self.write_linked_project(&mut output)?;
+        Ok(output.into_inner())
+    }
+
+    /// Encode an editable local copy with all pixels needed to reopen it.
+    /// # Errors
+    /// Returns invalid project data or an encoded size limit.
+    pub fn save_local(&self) -> Result<Vec<u8>, String> {
+        let mut output = crate::result_export::EncodedBytes::new(MAX_PROJECT_BYTES);
+        self.write_project(&mut output)?;
         Ok(output.into_inner())
     }
 
@@ -240,6 +341,15 @@ impl Document {
         Ok(document)
     }
 
+    /// Check whether an editable file already uses the repair-history schema.
+    /// # Errors
+    /// Returns a read failure on an existing project.
+    pub fn uses_repair_history(mut input: impl Read) -> std::io::Result<bool> {
+        let mut header = [0; MAGIC.len()];
+        input.read_exact(&mut header)?;
+        Ok([MAGIC, LINKED_MAGIC].contains(&header))
+    }
+
     /// Identify a binary Retouch workfile while leaving version validation to the reader.
     ///
     /// Consumes at most the signature bytes. Openers that need the same stream
@@ -315,7 +425,7 @@ impl Document {
         })
     }
 
-    /// Build every layer reference after the schema and hashes have been checked.
+    /// Resolve the history after the schema and hashes have been checked.
     ///
     /// # Errors
     /// Rejects invalid geometry, asset handles, or history data.
@@ -348,58 +458,38 @@ impl Document {
             })?;
         }
         let mut history = Vec::with_capacity(manifest.history.len());
-        let mut next = manifest
-            .history
-            .iter()
-            .flat_map(|revision| &revision.layers)
-            .filter_map(|layer| layer.id)
-            .max()
-            .unwrap_or_default()
-            .checked_add(1)
-            .ok_or("The project reached its layer identity limit.")?;
         for revision in manifest.history {
-            let mut identities = std::collections::BTreeSet::new();
-            let layers = revision
-                .layers
-                .into_iter()
-                .map(|layer| {
-                    let mask = manifest
-                        .masks
-                        .get(layer.mask)
-                        .ok_or("Unknown layer mask.")?;
-                    let layer = Layer {
-                        id: if let Some(id) = layer.id {
-                            id
-                        } else {
-                            let id = next;
-                            next = next
-                                .checked_add(1)
-                                .ok_or("The project reached its layer identity limit.")?;
-                            id
-                        },
-                        name: layer.name,
-                        donor: layer.donor,
-                        mode: layer.mode,
-                        settings: layer.settings,
-                        opacity: layer.opacity,
-                        visible: layer.visible,
-                        mask: Arc::clone(mask),
-                    };
-                    if layer.id == 0 || !identities.insert(layer.id) {
-                        return Err("The project repeats a layer identity.".into());
-                    }
-                    document.validate_layer(&layer)?;
-                    Ok::<Layer, String>(layer)
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+            let masks = &manifest.masks;
+            let edit = match revision
+                .operation
+                .ok_or("The project has a missing edit operation.")?
+            {
+                OperationRecord::Base => Edit::Base,
+                OperationRecord::Repair(repair) => Edit::Repair(repair.restore(&document, masks)?),
+                OperationRecord::Selection => Edit::Selection,
+                OperationRecord::Alignment { donor, offset } => Edit::Alignment { donor, offset },
+                OperationRecord::Imported(repairs) => Edit::Imported(
+                    repairs
+                        .into_iter()
+                        .map(|repair| repair.restore(&document, masks))
+                        .collect::<Result<_, _>>()?,
+                ),
+            };
+            let selection = revision
+                .selection
+                .map(|index| masks.get(index).cloned().ok_or("Unknown selection mask."))
+                .transpose()?;
             history.push(Revision {
                 parent: revision.parent,
-                layers,
+                name: revision
+                    .name
+                    .ok_or("The project has a missing edit description.")?,
+                edit,
+                selection,
             });
         }
-        validate_history(history.iter().flat_map(|r| &r.layers))?;
+        validate_history(history.iter())?;
         document.revisions = history;
-        document.next_layer = next;
         document.current = manifest.current;
         document.redo = manifest.redo;
         document.names = manifest.versions;
@@ -432,32 +522,44 @@ impl Document {
     fn manifest(&self) -> Manifest {
         let mut mask_ids = std::collections::BTreeMap::new();
         let mut masks = Vec::new();
+        let mut mask_index = |mask: &Arc<Mask>| {
+            *mask_ids.entry(Arc::as_ptr(mask)).or_insert_with(|| {
+                let index = masks.len();
+                masks.push(Arc::clone(mask));
+                index
+            })
+        };
         let history = self
             .revisions
             .iter()
-            .map(|revision| RevisionRecord {
-                parent: revision.parent,
-                layers: revision
-                    .layers
-                    .iter()
-                    .map(|layer| {
-                        let mask = *mask_ids.entry(Arc::as_ptr(&layer.mask)).or_insert_with(|| {
-                            let index = masks.len();
-                            masks.push(Arc::clone(&layer.mask));
-                            index
-                        });
-                        LayerRecord {
-                            id: Some(layer.id),
-                            name: layer.name.clone(),
-                            donor: layer.donor,
-                            mode: layer.mode,
-                            settings: layer.settings,
-                            opacity: layer.opacity,
-                            visible: layer.visible,
-                            mask,
-                        }
-                    })
-                    .collect(),
+            .map(|revision| {
+                let mut repair_record = |repair: &Repair| RepairRecord {
+                    name: repair.name.clone(),
+                    donor: repair.donor,
+                    mode: repair.mode,
+                    settings: repair.settings,
+                    strength: repair.strength,
+                    mask: mask_index(&repair.mask),
+                };
+                let operation = match &revision.edit {
+                    Edit::Base => OperationRecord::Base,
+                    Edit::Repair(repair) => OperationRecord::Repair(repair_record(repair)),
+                    Edit::Selection => OperationRecord::Selection,
+                    Edit::Alignment { donor, offset } => OperationRecord::Alignment {
+                        donor: *donor,
+                        offset: *offset,
+                    },
+                    Edit::Imported(repairs) => OperationRecord::Imported(
+                        repairs.iter().map(|repair| repair_record(repair)).collect(),
+                    ),
+                };
+                RevisionRecord {
+                    parent: revision.parent,
+                    operation: Some(operation),
+                    selection: revision.selection.as_ref().map(&mut mask_index),
+                    name: Some(revision.name.clone()),
+                    layers: None,
+                }
             })
             .collect();
         Manifest {
@@ -528,7 +630,8 @@ fn write_manifest(
 /// Rejects incorrect file signatures, sizes, or checksums.
 fn read_manifest(input: &mut impl Read) -> Result<Manifest, String> {
     let magic = read_array::<8>(input)?;
-    if ![MAGIC, LEGACY_MAGIC, LINKED_MAGIC].contains(&magic) {
+    let legacy = [LEGACY_MAGIC, LEGACY_CHECKPOINT, LEGACY_LINKED].contains(&magic);
+    if !legacy && ![MAGIC, LINKED_MAGIC].contains(&magic) {
         return Err("Unknown Pancake project format or version.".into());
     }
     let length = usize::try_from(u32::from_le_bytes(read_array::<4>(input)?)).map_err(string)?;
@@ -545,7 +648,71 @@ fn read_manifest(input: &mut impl Read) -> Result<Manifest, String> {
     if bytes.len() != length || <[u8; DIGEST_BYTES]>::from(Sha256::digest(&bytes)) != expected {
         return Err("Project manifest is incomplete or its checksum differs.".into());
     }
-    serde_json::from_slice(&bytes).map_err(string)
+    let mut manifest: Manifest = serde_json::from_slice(&bytes).map_err(string)?;
+    if legacy {
+        upgrade_history(&mut manifest)?;
+    } else if manifest
+        .history
+        .iter()
+        .any(|revision| revision.layers.is_some())
+    {
+        return Err("This project version requires authored edit operations.".into());
+    }
+    Ok(manifest)
+}
+
+/// Convert each older state to its exact ordered set of contributing repairs.
+///
+/// # Errors
+/// Rejects mixed schemas or invalid old descriptors, including hidden ones.
+fn upgrade_history(manifest: &mut Manifest) -> Result<(), String> {
+    let mut count = 0_usize;
+    for (index, revision) in manifest.history.iter_mut().enumerate() {
+        if revision.operation.is_some() || revision.name.is_some() || revision.selection.is_some() {
+            return Err("Invalid legacy edit history.".into());
+        }
+        let old = revision
+            .layers
+            .take()
+            .ok_or("Missing legacy edit history.")?;
+        if index == 0 && !old.is_empty() {
+            return Err("Invalid original stack revision.".into());
+        }
+        let mut identities = std::collections::BTreeSet::new();
+        let mut repairs = Vec::new();
+        for record in old {
+            count = count.saturating_add(1);
+            if count > 262_145
+                || record
+                    .id
+                    .is_some_and(|id| id == 0 || !identities.insert(id))
+                || record.donor >= manifest.assets.len()
+                || record.mask >= manifest.masks.len()
+            {
+                return Err("Invalid legacy repair reference.".into());
+            }
+            check_label(&record.name)?;
+            record.settings.validate()?;
+            if record.visible {
+                repairs.push(RepairRecord {
+                    name: record.name,
+                    donor: record.donor,
+                    mode: record.mode,
+                    settings: record.settings,
+                    strength: record.opacity,
+                    mask: record.mask,
+                });
+            }
+        }
+        let (name, operation) = if index == 0 {
+            ("Original stack", OperationRecord::Base)
+        } else {
+            ("Imported repair", OperationRecord::Imported(repairs))
+        };
+        revision.name = Some(name.into());
+        revision.operation = Some(operation);
+    }
+    Ok(())
 }
 
 /// Check addressing and aggregate resource costs before allocating raster chunks.
@@ -618,8 +785,30 @@ fn validate_manifest(manifest: &Manifest, backed: bool) -> Result<(), String> {
         current = redo;
     }
     for (index, revision) in manifest.history.iter().enumerate() {
-        if index == 0 && (revision.parent.is_some() || !revision.layers.is_empty())
-            || index > 0 && revision.parent.is_none_or(|parent| parent >= index)
+        let operation = revision
+            .operation
+            .as_ref()
+            .ok_or("Missing edit operation.")?;
+        check_label(
+            revision
+                .name
+                .as_deref()
+                .ok_or("Missing history description.")?,
+        )?;
+        if index == 0
+            && (revision.parent.is_some()
+                || !matches!(operation, OperationRecord::Base)
+                || revision.selection.is_some())
+            || index > 0
+                && (revision.parent.is_none_or(|parent| parent >= index)
+                    || matches!(operation, OperationRecord::Base))
+            || revision
+                .selection
+                .is_some_and(|mask| mask >= manifest.masks.len())
+            || matches!(operation, OperationRecord::Alignment { donor, .. } if *donor >= manifest.assets.len())
+            || operation.repairs().iter().any(|record| {
+                record.mask >= manifest.masks.len() || record.donor >= manifest.assets.len()
+            })
         {
             return Err("Invalid retouch history branch.".into());
         }

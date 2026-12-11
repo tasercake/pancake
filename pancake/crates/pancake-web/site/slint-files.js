@@ -377,6 +377,33 @@ export function mountFiles(root, receive) {
         return stackDatabase;
     }
 
+    async function storeEditCopy(key, file) {
+        const database = await stackStore();
+        await new Promise((resolve, reject) => {
+            const transaction = database.transaction("session", "readwrite");
+            transaction.oncomplete = resolve;
+            transaction.onabort = () => reject(transaction.error);
+            const store = transaction.objectStore("session");
+            store.put(file, key);
+            store.put(key, "latest-edit");
+        });
+    }
+
+    async function latestEditCopy() {
+        const database = await stackStore();
+        return new Promise((resolve, reject) => {
+            const store = database.transaction("session").objectStore("session");
+            const latest = store.get("latest-edit");
+            latest.onerror = () => reject(latest.error);
+            latest.onsuccess = () => {
+                if (!latest.result) { resolve(null); return; }
+                const item = store.get(latest.result);
+                item.onsuccess = () => resolve(item.result ?? null);
+                item.onerror = () => reject(item.error);
+            };
+        });
+    }
+
     async function restoreStackSession() {
         try {
             const database = await stackStore();
@@ -417,7 +444,7 @@ export function mountFiles(root, receive) {
         openFiles, openFolder,
         samples, openSample, cancelSample, clearHistory, file, chooseDestination, protectSources, retain, rememberExport,
         protectRetouchSource, clearRetouchSources: () => retouchSources.clear(),
-        restoreStackSession, storeStackSession, optionalFile: id => records.get(id)?.file ?? null,
+        restoreStackSession, storeStackSession, storeEditCopy, latestEditCopy, optionalFile: id => records.get(id)?.file ?? null,
         projectOriginals: () => Array.from(records.values(), ({ file }) => file),
     };
 }

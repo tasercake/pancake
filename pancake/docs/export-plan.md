@@ -54,12 +54,9 @@ parts that require a file manager, a system picker, or browser file permissions.
 | Wiggle animation | A finished result with a depth grid | A looping APNG using the shared Wiggle scene renderer and the chosen magnitude, speed, and pivot. Show the emitted dimensions and reject work beyond the safe encoding budget. |
 | Source attribution | A finished result with retained per-pixel attribution | A 16-bit RGB data PNG in result crop coordinates, with exact dominant frame indices, Parfait weights when present, and embedded metadata for original-frame registration. |
 | Multiple retained results | Two or more retained results, or a leave-workspace continuation | Deliver the fused images in a named sequence. Carry the photo recipe forward and show receipts as files are written. A grouped folder or archive can reuse this sequence where the host can commit it safely. |
-| Retouched image | The active Retouch document | The same flat encoders and precision choices, applied to the selected revision. |
-| Layered TIFF | The active Retouch document | A 16-bit TIFF with the visible revision's named raster layers and masks for external editors. |
-| Patches and masks | The active Retouch document | A TAR with float TIFF patches, 16-bit PNG masks, layer order, and placement in the first-frame canvas. |
+| Retouched image | The active or selected Retouch revision | The same flat encoders and precision choices, applied to the selected revision. |
 | Selection mask | An active area selection | A 16-bit grayscale PNG with placement in the first-frame canvas. |
-| Layer mask | The selected repair layer in the chosen revision | A 16-bit grayscale PNG with placement in the first-frame canvas. |
-| Editable project | The active bracket or Retouch document | A `.pancake` workfile with source links and settings. Retouch saves keep the revision graph, masks, and authored changes. Originals and rendered base caches stay outside the workfile. |
+| Editable project | The active bracket or Retouch document | A `.pancake` workfile with source links and settings. Retouch saves keep the revision graph, masks, and authored changes. Browser-local fallback copies embed the required pixels for reopening without file grants. |
 
 Source inspection and alignment previews remain available in the viewer.
 Source attribution delivers the exact retained data behind source inspection.
@@ -99,12 +96,12 @@ currently uses a written image and Lightroom Import.
 - CLI diagnostic switches reuse the same artifact functions and stage writes
   independently. Existing fused-image command output and exit behavior remain
   compatible. The diagnostic path validates its destination before rendering.
-- Retouch's typed delivery contract reuses its existing revision, TIFF, TAR,
-  mask, and project encoders. The same contract supplies the sheet options,
-  destination rules, MIME types, and worker dispatch. Reopen from verified
-  originals or a matching local render cache in the project worker. Keep Retouch render
-  CLI output compatible and add layer, patch, and project destinations that
-  use the selected stored revision.
+- Retouch uses the same photo, selection mask, and project definitions for
+  the desktop sheet, browser worker, and CLI. Previews and delivery address
+  the frozen revision. Save updates its last confirmed workfile, and Save As
+  chooses a destination. Recover a browser-local working copy through the
+  project opener.
+
 
 ### Shared sheet and result state
 
@@ -194,7 +191,7 @@ Use frame indices to distinguish originals with the same basename.
 | Same-method results and source, Depth map, and Wiggle views | Sheet and receipt identify the frozen result and requested artifact. Verify photo precision, grayscale depth, APNG frame count and loop, and source attribution data and geometry from the written bytes. |
 | Options, failure, and recovery | JPEG and OpenEXR show effective precision. Cancelling options preserves the previous recipe. Denied writes settle to failure and preserve the chosen input. |
 | One and several unsaved results | New, Close, and replacement retain the original continuation. Completion advances through the named sequence. Failed and cancelled operations preserve results. A specialist receipt does not clear an unsaved fused image. |
-| Retouch or standalone projects | Export targets the named revision even if there is no stack row. Verify flat and layered TIFF, TAR and masks, and a reopened project. Reject a mismatched suffix for every type. A flattened export keeps unsaved edits protected. A successful project save can advance the pending transition. |
+| Retouch or standalone projects | Export targets the named revision even if there is no stack row. Verify flattened image bytes, selection-mask coverage, and an editable workfile after reopening. Reject a mismatched suffix for every type. A flattened export keeps unsaved edits protected. A successful project save can advance the pending transition. |
 | Native and browser | Focused Rust tests, native GUI software-renderer tests, Chromium worker and accessibility tests, and native system-picker checks on Linux, macOS, and Windows. Use pinned workspace checks before merge. |
 
 Implement the encoder and shared contract first. Build the Slint sheet, native

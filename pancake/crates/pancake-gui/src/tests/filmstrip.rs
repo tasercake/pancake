@@ -1078,9 +1078,19 @@ fn exercise_retouch_export_routes(
         Ok(workspace.get_property("retouch-ready")? == Value::Bool(true))
     })?;
     check_project_options(workspace, receive, folder)?;
-    drop(workspace.invoke("select-source", &[1_i32.into(), false.into(), false.into()])?);
+    drop(workspace.invoke(
+        "retouch-input",
+        &[
+            Value::String("capture".into()),
+            Value::String("".into()),
+            1.0_f32.into(),
+            0.0_f32.into(),
+            0.0_f32.into(),
+            1.0_f32.into(),
+        ],
+    )?);
     until(receive, || {
-        Ok(workspace.get_property("retouch-busy")? == Value::Bool(false))
+        Ok(workspace.get_property("retouch-pinned-donor")? != Value::String("".into()))
     })?;
     for action in ["down", "up"] {
         drop(workspace.invoke(
@@ -1128,11 +1138,91 @@ fn exercise_retouch_export_routes(
         );
     }
     drop(workspace.invoke("delivery-dismiss", &[])?);
+    select_retouch_region(workspace, receive)?;
+    let kind = 6_i32;
+    drop(workspace.invoke("delivery-open-retouch", &[kind.into()])?);
+    if workspace.get_property("delivery-revealable")? != false.into() {
+        return Err("A new sheet must clear the previous delivery receipt.".into());
+    }
+    write_retouch_output(workspace, kind, "selection")?;
+    until(receive, || {
+        Ok(workspace.get_property("delivery-busy")? == false.into())
+    })?;
+    drop(workspace.invoke("delivery-dismiss", &[])?);
+    check_retouch_masks(folder, [photo.width(), photo.height()])?;
+    check_retouch_workfile(workspace, receive, folder)?;
+    drop(workspace.invoke("retouch-toggle", &[])?);
+    drop(workspace.invoke("open-export-options", &[])?);
+    if workspace.get_property("delivery-scope")? != Value::String("retouch".into())
+        || workspace.get_property("retouch-dirty")? != true.into()
+    {
+        return Err("Back to Stack lost the edited export or the dirty badge.".into());
+    }
+    drop(workspace.invoke("delivery-dismiss", &[])?);
+    drop(workspace.invoke("delivery-open", &[0_i32.into()])?);
+    if workspace.get_property("delivery-title")? != result_name(workspace, 0)?.into() {
+        return Err("An explicit result export should address its original stack.".into());
+    }
+    drop(workspace.invoke("delivery-dismiss", &[])?);
+    Ok(())
+}
+
+/// Draw a small rectangular selection through the native edit dispatcher.
+/// # Errors
+/// Returns a callback or editor update error.
+fn select_retouch_region(
+    workspace: &ComponentInstance,
+    receive: &Receiver<Event>,
+) -> Result<(), Box<dyn Error>> {
+    for (action, tool, coordinate) in [
+        ("workspace-tool", "rectangle", 0.0_f32),
+        ("down", "", 10.0),
+        ("up", "", 13.0),
+    ] {
+        drop(workspace.invoke(
+            "retouch-input",
+            &[
+                Value::String(action.into()),
+                Value::String(tool.into()),
+                coordinate.into(),
+                coordinate.into(),
+                1.0_f32.into(),
+                1.0_f32.into(),
+            ],
+        )?);
+    }
+    until(receive, || {
+        Ok(workspace.get_property("retouch-selection")? == true.into())
+    })?;
+    Ok(())
+}
+
+/// Verify Save updates the previously confirmed project and retains undo history.
+/// # Errors
+/// Returns a write failure or a mismatching reopened project.
+fn check_retouch_workfile(
+    workspace: &ComponentInstance,
+    receive: &Receiver<Event>,
+    folder: &Path,
+) -> Result<(), Box<dyn Error>> {
+    drop(workspace.invoke("retouch-file", &[Value::String("save-now".into())])?);
+    if workspace.get_property("delivery-scope")? != Value::String("project".into()) {
+        return Err("The first project save should let the photographer choose a path.".into());
+    }
+    write_retouch_output(workspace, 7, "editable")?;
+    until(receive, || {
+        Ok(workspace.get_property("delivery-busy")? == false.into()
+            && workspace.get_property("retouch-dirty")? == false.into())
+    })?;
+    let path = folder.join("editable.pancake");
+    let original = std::fs::read(&path)?;
+
+    drop(workspace.invoke("delivery-dismiss", &[])?);
     drop(workspace.invoke(
         "retouch-input",
         &[
-            Value::String("select-rectangle".into()),
-            Value::String("10 10 4 4".into()),
+            Value::String("mask".into()),
+            Value::String("clear".into()),
             0.0_f32.into(),
             0.0_f32.into(),
             0.0_f32.into(),
@@ -1140,52 +1230,48 @@ fn exercise_retouch_export_routes(
         ],
     )?);
     until(receive, || {
-        Ok(workspace.get_property("retouch-selection")? == true.into())
+        Ok(workspace.get_property("retouch-selection")? == false.into())
     })?;
-    for (kind, stem, name) in [
-        (4_i32, "layers", "layers.tif"),
-        (5_i32, "patches", "patches.tar"),
-        (6_i32, "selection", "selection.png"),
-        (9_i32, "layer-mask", "layer-mask.png"),
-    ] {
-        drop(workspace.invoke("delivery-open-retouch", &[kind.into()])?);
-        if workspace.get_property("delivery-revealable")? != Value::Bool(false) {
-            return Err("A fresh sheet should not offer to reveal a hidden receipt.".into());
-        }
-        write_retouch_output(workspace, kind, stem)?;
-        until(receive, || {
-            Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
-        })?;
-        if !folder.join(name).is_file() {
-            return Err(format!("The Retouch artifact {name} did not publish.").into());
-        }
-        drop(workspace.invoke("delivery-dismiss", &[])?);
+    drop(workspace.invoke("retouch-file", &[Value::String("save-now".into())])?);
+    until(receive, || {
+        Ok(workspace.get_property("delivery-busy")? == false.into()
+            && workspace.get_property("retouch-dirty")? == false.into())
+    })?;
+    if workspace.get_property("delivery-visible")? != false.into()
+        || std::fs::read(&path)? == original
+    {
+        return Err("An ordinary project save should update its confirmed path.".into());
     }
-    check_retouch_masks(folder, [photo.width(), photo.height()])?;
-    drop(workspace.invoke("delivery-open", &[0_i32.into()])?);
-    if workspace.get_property("delivery-title")? != result_name(workspace, 0)?.into() {
-        return Err("An explicit result export should address its original stack.".into());
+    let saved = pancake::retouch::Document::open_path_with_sources(&path, None, None)?;
+    if saved.selection().is_some() || saved.undo_action() != Some("Clear selection") {
+        return Err("The subsequent save did not write the cleared selection.".into());
     }
-    drop(workspace.invoke("delivery-dismiss", &[])?);
-    drop(workspace.invoke("retouch-toggle", &[])?);
+    drop(workspace.invoke(
+        "retouch-input",
+        &[
+            Value::String("history".into()),
+            Value::String("undo".into()),
+            0.0_f32.into(),
+            0.0_f32.into(),
+            0.0_f32.into(),
+            1.0_f32.into(),
+        ],
+    )?);
+    until(receive, || {
+        Ok(workspace.get_property("retouch-dirty")? == true.into())
+    })?;
     Ok(())
 }
 
-/// Compare decoded selection and layer masks at points uniquely covered by each.
+/// Decode the selection-only PNG and check its original canvas placement.
 /// # Errors
-/// Returns a missing or invalid PNG, or bytes from the wrong mask.
+/// Returns invalid PNG data or incorrect coverage.
 fn check_retouch_masks(folder: &Path, [width, height]: [usize; 2]) -> Result<(), Box<dyn Error>> {
     let crop = pancake::registration::Bounds::new(0, 0, width, height)?;
     let selection =
         pancake::retouch::Mask::read_png(&std::fs::read(folder.join("selection.png"))?, crop)?;
-    let layer =
-        pancake::retouch::Mask::read_png(&std::fs::read(folder.join("layer-mask.png"))?, crop)?;
-    if selection.at(11, 11) != u16::MAX
-        || selection.at(64, 64) != 0
-        || layer.at(11, 11) != 0
-        || layer.at(64, 64) == 0
-    {
-        return Err("Each mask export must address its own coverage.".into());
+    if selection.at(11, 11) != u16::MAX || selection.at(64, 64) != 0 {
+        return Err("Selection export used the wrong committed coverage.".into());
     }
     Ok(())
 }

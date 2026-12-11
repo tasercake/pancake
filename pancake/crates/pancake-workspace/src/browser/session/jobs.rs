@@ -10,7 +10,7 @@ use pancake::job::StackReview;
 use pancake::project::RenderReplay;
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
-use slint::{Image, Model as _, ModelRc, SharedString};
+use slint::{Image, Model as _, ModelRc, SharedString, VecModel};
 use slint_interpreter::ComponentInstance;
 use web_time::Instant;
 
@@ -76,6 +76,10 @@ pub(super) struct Retained {
     embedded_profile: bool,
     /// Registration evidence of this retained result.
     review: Option<StackReview>,
+    /// Bounded result thumbnail retained with its stable identity.
+    thumbnail: Option<Image>,
+    /// Thumbnail request has already been sent.
+    thumbnail_requested: bool,
     /// Confirmed destinations and the latest unconfirmed request for each artifact.
     receipts: BTreeMap<Kind, Vec<Receipt>>,
 }
@@ -241,6 +245,14 @@ enum Reply {
         id: u32,
         /// Operation status or diagnostic.
         message: String,
+    },
+    /// Small Retouch filmstrip thumbnail keyed to the retained pixel result.
+    RetouchResultThumbnail {
+        result: u32,
+        #[serde(rename = "previewWidth")]
+        width: u32,
+        #[serde(rename = "previewHeight")]
+        height: u32,
     },
     /// Capability or protocol event handled outside stack presentation.
     #[serde(other)]
@@ -497,6 +509,20 @@ impl Jobs {
                 self.preview = None;
                 text(window, "error-message", &message)?;
             }
+            Reply::RetouchResultThumbnail {
+                result,
+                width,
+                height,
+            } => {
+                if let Some(entry) = self
+                    .results
+                    .iter_mut()
+                    .find(|entry| entry.generation.id == result)
+                {
+                    entry.thumbnail = Some(rgba(bytes, width, height)?);
+                    self.present_retouch_thumbnails(window)?;
+                }
+            }
             Reply::ExportPreview { id, width, height } => {
                 self.receive_export_preview(window, host, id, rgba(bytes, width, height))?;
             }
@@ -634,6 +660,8 @@ impl Jobs {
             geometry,
             embedded_profile,
             review,
+            thumbnail: None,
+            thumbnail_requested: false,
             receipts: BTreeMap::new(),
         });
         self.display = Some((index, picture));
@@ -860,6 +888,48 @@ impl Jobs {
             .map(|result| result.generation.id))
     }
 
+    /// Load existing result thumbnails only when opening Retouch.
+    pub(super) fn retouch_thumbnails(
+        &mut self,
+        window: &ComponentInstance,
+        host: &Function,
+    ) -> UiResult {
+        self.present_retouch_thumbnails(window)?;
+        for entry in &mut self.results {
+            if !entry.thumbnail_requested {
+                send(
+                    host,
+                    &json!({"type": "retouch-result-thumbnail", "result": entry.generation.id}),
+                )?;
+                entry.thumbnail_requested = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Present thumbnails with the current result row order.
+    fn present_retouch_thumbnails(&self, window: &ComponentInstance) -> UiResult {
+        let photos = self
+            .results
+            .iter()
+            .map(|entry| entry.thumbnail.clone().unwrap_or_default())
+            .collect::<Vec<_>>();
+        window.set_property(
+            "retouch-result-thumbnails",
+            ModelRc::new(VecModel::from(photos)).into(),
+        )?;
+        Ok(())
+    }
+
+    /// Source grants in the processing order of a retained result.
+    pub(super) fn originals_of(&self, id: u32) -> Option<impl Iterator<Item = u32> + '_> {
+        let result = self
+            .results
+            .iter()
+            .find(|result| result.generation.id == id)?;
+        Some(result.generation.originals.iter().map(|source| source.id))
+    }
+
     /// Resolve a result row to its stable worker identity.
     pub(super) fn id_at(&self, index: usize) -> Option<u32> {
         self.results.get(index).map(|result| result.generation.id)
@@ -1066,6 +1136,8 @@ impl Jobs {
             geometry,
             embedded_profile: record.embedded_profile,
             review: Some(record.review.clone()),
+            thumbnail: None,
+            thumbnail_requested: false,
             receipts: BTreeMap::new(),
         }))
     }

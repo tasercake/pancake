@@ -145,6 +145,15 @@ async fn execute(
             .await
             .and_then(Original::into_rgb)
             .map_err(|message| JobError::Unreadable { frame: 0, message })?;
+        if let Some(review) = replay {
+            browser_capacity(
+                review.canvas,
+                count,
+                *settings,
+                true,
+                runtime.max_allocation_bytes(),
+            )?;
+        }
         control.record_canvas()?;
         let resources = stream::Resources {
             bytes: BROWSER_WORKING_BYTES,

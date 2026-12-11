@@ -5,12 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
 
-use pancake::config::{AlignmentMode, DevicePreference, JobSettings, Method};
+use pancake::config::{AlignmentMode, DevicePreference, Method};
 use pancake::job::StackResult;
 use pancake::preview::Raster;
 use pancake::registration::{Affine, Bounds};
@@ -69,19 +68,6 @@ enum Work {
     Alternate(Arc<StackResult>),
     /// Ordered coalesced pointer samples, rendered only once when caught up.
     Samples(Vec<Input>),
-    /// Preview smoothing using the end of the focus sweep.
-    Background,
-    /// Create a variant from selected captures.
-    Restack {
-        /// Sorted frame indices in the original stack.
-        frames: Vec<usize>,
-        /// Configuration used to select the same job kernels.
-        settings: JobSettings,
-        /// Apply as a layer at the selected region.
-        apply: bool,
-        /// Cancellation remains writable by the window while fusing.
-        stop: Arc<AtomicBool>,
-    },
     /// Import or publish an explicitly chosen file.
     File(Operation, PathBuf),
     /// Open an editable project using the permitted originals and profile-local cache.
@@ -103,6 +89,15 @@ enum Work {
         revision: usize,
         /// Progress and atomic publication owned by the desktop delivery flow.
         publication: Publication,
+    },
+    /// Render the artifact captured by the open delivery sheet.
+    Preview {
+        /// Displayed immutable revision.
+        revision: usize,
+        /// Kind of output for the preview.
+        artifact: Artifact,
+        /// Sheet request identity and UI owner.
+        view: delivery::PreviewRequest,
     },
     /// Restore the last published workspace checkpoint.
     Recover,
@@ -145,6 +140,8 @@ struct Display {
     raster: Raster,
     /// Named comparison on the same crop and sampling grid.
     comparison: Option<Comparison>,
+    /// Fixed Before raster with the same viewing transform.
+    original: Option<Raster>,
     /// Location and dimensions in document pixels.
     bounds: [usize; 4],
     /// Whether this is the exact-resolved viewport rather than the Fit image.
@@ -194,15 +191,54 @@ struct Patch {
     saved: [usize; 4],
 }
 
+/// Filesystem identity of an opened or confirmed writable project.
+#[derive(Debug)]
+pub(super) struct WorkfileStamp {
+    /// An open identity handle detects rename and replacement on supported platforms.
+    identity: same_file::Handle,
+    /// Attributes needed to also detect an in-place rewrite.
+    modified: std::time::SystemTime,
+    /// Size in bytes of the confirmed copy.
+    size: u64,
+}
+
+impl WorkfileStamp {
+    /// Read the same entry immediately before staging or replacing a known file.
+    /// # Errors
+    /// Returns an unavailable file or filesystem metadata.
+    pub(super) fn read(path: &Path) -> std::io::Result<Self> {
+        let identity = same_file::Handle::from_path(path)?;
+        let metadata = identity.as_file().metadata()?;
+        Ok(Self {
+            identity,
+            modified: metadata.modified()?,
+            size: metadata.len(),
+        })
+    }
+
+    /// Keep automatic replacement scoped to the copy last seen by the editor.
+    pub(super) fn matches(&self, path: &Path) -> bool {
+        Self::read(path).is_ok_and(|next| {
+            next.identity == self.identity
+                && next.modified == self.modified
+                && next.size == self.size
+        })
+    }
+}
+
 /// Worker-owned identity of the editable revision shown in the workspace.
 #[derive(Debug)]
 pub(super) struct Revision {
     /// Chosen project path, if the document came from a named workfile.
     pub(super) workfile: Option<Arc<Path>>,
+    /// Proof that this path is a current-format writable copy.
+    pub(super) stamp: Option<Arc<WorkfileStamp>>,
     /// Committed head shown in the Retouch editor.
     pub(super) index: usize,
     /// Pixel dimensions of the revision's output crop.
     pub(super) size: [usize; 2],
+    /// The captured revision includes a selected area.
+    pub(super) has_selection: bool,
 }
 
 /// Association between a worker result and the opening gesture that requested it.
@@ -231,6 +267,8 @@ struct Project {
     folder: Option<PathBuf>,
     /// Source workfile or most recent editable project save.
     workfile: Option<Arc<Path>>,
+    /// Last confirmed current-format file identity.
+    stamp: Option<Arc<WorkfileStamp>>,
     /// Paths protected against aliasing by an export destination.
     original_paths: Arc<[PathBuf]>,
     /// Latest logical crash checkpoint.
@@ -254,6 +292,7 @@ impl Project {
             fingerprints: BTreeMap::new(),
             folder: None,
             workfile: None,
+            stamp: None,
             journal: None,
         }
     }
@@ -288,9 +327,16 @@ impl Project {
     /// # Errors
     /// Returns unreadable or invalid workfile data.
     fn open(path: &Path, originals: Option<&Path>, cache: &Path) -> Result<Self, String> {
+        let stamp = WorkfileStamp::read(path).ok();
+        let current = std::fs::File::open(path)
+            .and_then(Document::uses_repair_history)
+            .unwrap_or(false);
         let document = Document::open_path_with_sources(path, originals, Some(cache))?;
         let mut project = Self::new(document, None);
         project.workfile = Some(path.into());
+        project.stamp = stamp
+            .filter(|stamp| current && stamp.matches(path))
+            .map(Arc::new);
         if let Some(folder) = path.parent() {
             project.folder = Some(folder.to_path_buf());
             let document = project.editor.document();
@@ -524,11 +570,11 @@ impl Project {
         match work {
             Work::Input(input) => self.edit(&input),
             Work::Alternate(other) => {
-                let base = self
-                    .base
-                    .as_ref()
-                    .ok_or("Choose an original or build a donor for this workfile.")?;
-                self.editor.pin_alternate(base, &other)?;
+                if let Some(base) = self.base.as_ref() {
+                    self.editor.pin_alternate(base, &other)?;
+                } else {
+                    self.editor.pin_workfile_alternate(&other)?;
+                }
                 Ok(true)
             }
             Work::Samples(samples) => {
@@ -538,53 +584,18 @@ impl Project {
                 }
                 Ok(render)
             }
-            Work::Background => {
-                self.preview_background()?;
-                Ok(true)
-            }
             Work::File(kind, path) => self.file(kind, &path),
             Work::RelinkAll(paths) => {
                 self.relink_all(&paths)?;
                 Ok(false)
-            }
-            Work::Restack {
-                frames,
-                mut settings,
-                apply,
-                stop,
-            } => {
-                if let Some(recipe) = self.editor.document().stack_project() {
-                    settings = JobSettings {
-                        method: settings.method,
-                        ..recipe.recipe.settings
-                    };
-                }
-                let check = || {
-                    if stop.load(Ordering::Acquire) {
-                        Err("Restack cancelled.".into())
-                    } else {
-                        Ok(())
-                    }
-                };
-                let donors = frames
-                    .into_iter()
-                    .map(|frame| {
-                        check()?;
-                        self.frame(frame)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let runtime = select_runtime(DevicePreference::Cpu, None, COMPUTE_BYTES, None)?;
-                let _source =
-                    self.editor
-                        .restack_native(&runtime, &settings, &donors, apply, |_, _| check())?;
-                Ok(true)
             }
             Work::View => Ok(true),
             Work::Start(..)
             | Work::Forget
             | Work::Recover
             | Work::Open { .. }
-            | Work::Deliver { .. } => Err("Invalid editor command order.".into()),
+            | Work::Deliver { .. }
+            | Work::Preview { .. } => Err("Invalid editor command order.".into()),
         }
     }
 
@@ -610,6 +621,7 @@ impl Project {
         if artifact == Artifact::Project {
             self.saved = self.editor.document().save_point();
             self.workfile = Some(path.as_path().into());
+            self.stamp = WorkfileStamp::read(&path).ok().map(Arc::new);
         }
         Ok(path)
     }
@@ -715,22 +727,6 @@ impl Project {
         self.editor.report_relinked(linked, missing)
     }
 
-    /// Use the far end of the focus sweep for the background preview.
-    ///
-    /// # Errors
-    /// Returns missing captures or an unrepairable background selection.
-    fn preview_background(&mut self) -> Result<(), String> {
-        if let Some(source) = self.editor.pinned_source() {
-            return self.editor.preview_background(source);
-        }
-        let index = self
-            .capture_count()
-            .checked_sub(1)
-            .ok_or("Open a project with original frames to repair the background.")?;
-        let source = self.frame(index)?;
-        self.editor.preview_background(source)
-    }
-
     /// Read or publish the selected document through the shared image and project encoders.
     ///
     /// # Errors
@@ -782,7 +778,6 @@ pub(super) struct Jobs {
     /// Standalone workfile available after leaving Retouch.
     standalone: bool,
     /// Active assisted operation cancellation, when applicable.
-    stop: Option<Arc<AtomicBool>>,
     /// Opened documents whose latest work has not been saved.
     dirty: BTreeSet<usize>,
     /// Originals protected while any document that refers to them is retained.
@@ -822,7 +817,6 @@ impl Jobs {
             patches,
             active: None,
             standalone: false,
-            stop: None,
             dirty: BTreeSet::new(),
             original_paths: BTreeMap::new(),
             revisions: BTreeMap::new(),
@@ -861,7 +855,6 @@ impl Jobs {
     /// # Errors
     /// Returns a window or worker communication error.
     pub(super) fn close(&mut self, window: &ComponentInstance) -> UiResult {
-        self.cancel();
         if self.active.is_some() {
             self.request(
                 window,
@@ -915,6 +908,7 @@ impl Jobs {
         window.set_property("retouch-standalone", false.into())?;
         window.set_property("retouch-dirty", self.needs_save(document).into())?;
         window.set_property("retouch-active", true.into())?;
+        window.set_property("retouch-active-result", (-1_i32).into())?;
         window.set_property("retouch-ready", false.into())?;
         window.set_property("inspecting-source", false.into())?;
         text(window, "retouch-status", "Opening Retouch…")?;
@@ -1077,11 +1071,28 @@ impl Jobs {
         }
     }
 
-    /// Stop a region fusion at its next validated work boundary.
-    fn cancel(&self) {
-        if let Some(stop) = &self.stop {
-            stop.store(true, Ordering::Release);
-        }
+    /// Preview an exact document even when the workspace is showing Stack.
+    ///
+    /// # Errors
+    /// Returns a disconnected editor worker.
+    pub(super) fn preview(
+        &self,
+        document: usize,
+        revision: usize,
+        artifact: Artifact,
+        view: delivery::PreviewRequest,
+    ) -> UiResult {
+        self.send.send(Request {
+            document,
+            viewport: [1, 1],
+            detail: None,
+            work: Work::Preview {
+                revision,
+                artifact,
+                view,
+            },
+        })?;
+        Ok(())
     }
 
     /// Send exactly one command for the current document.
@@ -1211,6 +1222,18 @@ fn apply(
             );
             render = false;
         }
+        Work::Preview {
+            revision,
+            artifact,
+            view,
+        } => {
+            view.publish(export_preview(
+                projects.get(&request.document),
+                revision,
+                artifact,
+            ));
+            render = false;
+        }
         command => {
             let project = projects
                 .get_mut(&request.document)
@@ -1241,14 +1264,30 @@ fn apply(
         dirty: document.save_point() != project.saved,
         revision: Revision {
             workfile: project.workfile.clone(),
+            stamp: project.stamp.clone(),
             index: document.revision(),
             size: [crop.width(), crop.height()],
+            has_selection: document.selection().is_some(),
         },
         original_paths: Arc::clone(&project.original_paths),
         saved: project.saved,
         recovery_error,
         publication,
     })
+}
+
+/// Render a preview only while the requested revision is still active.
+/// # Errors
+/// Returns a stale revision, unavailable output, or rendering failure.
+fn export_preview(
+    project: Option<&Project>,
+    revision: usize,
+    artifact: Artifact,
+) -> Result<Raster, String> {
+    let project = project
+        .filter(|project| project.editor.document().revision() == revision)
+        .ok_or("The edited revision has changed.")?;
+    encoding::preview(&project.editor, artifact, [720, 600])
 }
 
 /// Deliver the frozen revision and report the destination only after publication.
@@ -1294,6 +1333,13 @@ fn render_display(
 ) -> Result<Display, String> {
     let detail = detail.and_then(|[x, y, w, h]| Bounds::new(x, y, w, h).ok());
     let (bounds, raster) = editor.preview(viewport, detail)?;
+    let original = (!matches!(compare, ComparisonUpdate::Keep))
+        .then(|| {
+            editor
+                .original_preview(viewport, detail)
+                .map(|(_, raster)| raster)
+        })
+        .transpose()?;
     let comparison = if matches!(compare, ComparisonUpdate::Keep) {
         None
     } else {
@@ -1312,6 +1358,7 @@ fn render_display(
     Ok(Display {
         raster,
         comparison,
+        original,
         bounds: [bounds.x(), bounds.y(), bounds.width(), bounds.height()],
         detail: detail.is_some(),
     })
@@ -1396,6 +1443,13 @@ pub(super) fn receive(session: &mut Session, window: &ComponentInstance, _: &[Va
                         use super::super::preview::effect_image;
                         let image = effect_image(display.raster.size, &display.raster.pixels)?;
                         view::picture(window, image, display.bounds, display.detail)?;
+                        if let Some(original) = display.original {
+                            view::original(
+                                window,
+                                effect_image(original.size, &original.pixels)?,
+                                display.detail,
+                            )?;
+                        }
                         if let Some(Comparison {
                             label,
                             raster,
@@ -1411,6 +1465,7 @@ pub(super) fn receive(session: &mut Session, window: &ComponentInstance, _: &[Va
                         }
                     }
                 }
+                present_target(session, window)?;
             }
             Err(error) if opening || session.retouch.active == Some(key) => {
                 window.set_property("retouch-busy", false.into())?;
@@ -1429,13 +1484,77 @@ pub(super) fn receive(session: &mut Session, window: &ComponentInstance, _: &[Va
     Ok(())
 }
 
+/// Identify the edit attached to the selected result or independently opened project.
+pub(super) fn target(session: &Session) -> Option<usize> {
+    session.retouch.document().or_else(|| {
+        if session.retouch.standalone {
+            return Some(PROJECT);
+        }
+        let document = session
+            .selected
+            .and_then(|index| session.results.get(index))?
+            .editor;
+        session
+            .retouch
+            .revision(document)
+            .filter(|revision| {
+                revision.index > 0
+                    || revision.workfile.is_some()
+                    || session.retouch.needs_save(document)
+            })
+            .map(|_| document)
+    })
+}
+
+/// Publish edited output identity independently of the active editing mode.
+///
+/// # Errors
+/// Returns an unavailable window property.
+pub(super) fn present_target(session: &Session, window: &ComponentInstance) -> UiResult {
+    let document = target(session);
+    window.set_property("retouch-target", document.is_some().into())?;
+    window.set_property(
+        "retouch-dirty",
+        document
+            .is_some_and(|key| session.retouch.needs_save(key))
+            .into(),
+    )?;
+    Ok(())
+}
+
+/// Map capture ordinals from the retained result to the active thumbnail catalog.
+///
+/// # Errors
+/// Returns a failed visible model binding.
+fn capture_rows(session: &Session, window: &ComponentInstance, stack: &StackResult) -> UiResult {
+    let rows = stack
+        .sources()
+        .iter()
+        .map(|path| {
+            session
+                .sources
+                .paths()
+                .iter()
+                .position(|source| path == source)
+                .and_then(|index| i32::try_from(index).ok())
+                .unwrap_or(-1_i32)
+        })
+        .collect::<Vec<_>>();
+    window.set_property(
+        "retouch-capture-rows",
+        slint::ModelRc::new(slint::VecModel::from(rows)).into(),
+    )?;
+    super::projects::retouch_thumbnails(session, window)
+}
+
 /// Close an existing editor or start from the visible stack.
 ///
 /// # Errors
 /// Returns invalid window state or a worker communication error.
 pub(super) fn toggle(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
     if value::<bool>(window, "retouch-active")? {
-        return session.retouch.close(window);
+        session.retouch.close(window)?;
+        return present_target(session, window);
     }
     if session.retouch.standalone {
         session.retouch.active = Some(PROJECT);
@@ -1447,9 +1566,11 @@ pub(super) fn toggle(session: &mut Session, window: &ComponentInstance, _: &[Val
         .and_then(|index| session.results.get(index).map(|result| (index, result)))
     {
         let recipe = super::projects::edit_recipe(session, index)?;
+        let stack = result.stack.load()?;
+        capture_rows(session, window, &stack)?;
         session
             .retouch
-            .start(window, result.editor, result.stack.load()?, recipe, None)
+            .start(window, result.editor, stack, recipe, None)
     } else {
         Ok(())
     }
@@ -1473,9 +1594,11 @@ fn quality_area(session: &mut Session, window: &ComponentInstance, args: &[Value
         pancake_workspace::quality_review::area(Some(stack.frame_review()), region)?;
     let area = Bounds::new(x, y, width, height)?;
     let recipe = super::projects::edit_recipe(session, index)?;
+    let stack = stack.load()?;
+    capture_rows(session, window, &stack)?;
     session
         .retouch
-        .start(window, result.editor, stack.load()?, recipe, Some(area))
+        .start(window, result.editor, stack, recipe, Some(area))
 }
 
 /// Make the actual dirty project available for the original leave request.
@@ -1534,51 +1657,7 @@ pub(super) fn input(session: &mut Session, window: &ComponentInstance, args: &[V
         return Ok(());
     }
     let input = view::input(args)?;
-    let current = session.retouch.active.and_then(|document| {
-        session
-            .results
-            .iter()
-            .find(|result| result.editor == document)
-    });
     match input.action.as_str() {
-        "cancel-restack" => {
-            session.retouch.cancel();
-            text(window, "retouch-status", "Cancelling region fusion…")
-        }
-        "preview-background" => {
-            window.set_property("retouch-busy", true.into())?;
-            text(window, "retouch-status", "Preparing background preview…")?;
-            session.retouch.request(window, Work::Background)
-        }
-        "restack" => {
-            let total = if let Some(result) = current {
-                result.stack.sources().len()
-            } else {
-                usize::try_from(value::<i32>(window, "retouch-capture-count")?)?
-            };
-            let frames = pancake::retouch::repair_frame_range(&input.text, total)?;
-            let mut settings =
-                current.map_or_else(JobSettings::default, |result| *result.stack.settings());
-            settings.method = if input.numbers[0] < 0.0 {
-                settings.method
-            } else {
-                method(input.numbers[0])?
-            };
-            session.retouch.cancel();
-            let stop = Arc::new(AtomicBool::new(false));
-            session.retouch.stop = Some(Arc::clone(&stop));
-            window.set_property("retouch-busy", true.into())?;
-            text(window, "retouch-status", "Rebuilding the selected area…")?;
-            session.retouch.request(
-                window,
-                Work::Restack {
-                    frames,
-                    settings,
-                    apply: input.numbers[1] > 0.0,
-                    stop,
-                },
-            )
-        }
         "alternate" => {
             let index = ordinal(Some(&Value::from(input.numbers[0])))?;
             let other = session
@@ -1590,7 +1669,14 @@ pub(super) fn input(session: &mut Session, window: &ComponentInstance, args: &[V
             }
             session
                 .retouch
-                .request(window, Work::Alternate(other.stack.load()?))
+                .request(window, Work::Alternate(other.stack.load()?))?;
+            window.set_property("retouch-active-result", i32::try_from(index)?.into())?;
+            Ok(())
+        }
+        "capture" | "accept-suggestion" => {
+            session.retouch.request(window, Work::Input(input))?;
+            window.set_property("retouch-active-result", (-1_i32).into())?;
+            Ok(())
         }
         _ => session.retouch.request(window, Work::Input(input)),
     }
@@ -1624,6 +1710,7 @@ pub(super) fn file(session: &mut Session, window: &ComponentInstance, args: &[Va
             return session.open_file_panel(window, Picker::Folder, FileRequest::RelinkProject);
         }
         "open" => (Operation::Open, Picker::Files),
+        "save-now" => return delivery::save_current_retouch(session, window),
         "save" => return delivery::open_retouch(session, window, &[7_i32.into()]),
         "relink" => {
             let index = usize::try_from(value::<i32>(window, "retouch-capture")?)?;
@@ -1634,9 +1721,6 @@ pub(super) fn file(session: &mut Session, window: &ComponentInstance, args: &[Va
         "export-mask" | "export-selection-mask" => {
             return delivery::open_retouch(session, window, &[6_i32.into()]);
         }
-        "export-layer-mask" => return delivery::open_retouch(session, window, &[9_i32.into()]),
-        "bundle" => return delivery::open_retouch(session, window, &[5_i32.into()]),
-        "layered" => return delivery::open_retouch(session, window, &[4_i32.into()]),
         _ => return Err("Unsupported retouch file action.".into()),
     };
     session.open_file_panel(
@@ -1665,21 +1749,6 @@ fn bounded_read(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
         return Err("Retouch input exceeds the encoded size budget.".into());
     }
     Ok(bytes)
-}
-
-/// Resolve a numerical selection against the existing workspace method catalog.
-///
-/// # Errors
-/// Returns an invalid index or a missing or invalid method catalog.
-fn method(index: f32) -> Result<Method, Box<dyn std::error::Error>> {
-    let contract = super::contract::load()?;
-    let index = ordinal(Some(&Value::from(index)))?;
-    let id = &contract
-        .methods
-        .get(index)
-        .ok_or("Invalid restack method.")?
-        .id;
-    Ok(id.parse()?)
 }
 
 #[cfg(test)]

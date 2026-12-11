@@ -35,6 +35,8 @@ pub(in crate::session) struct Cached {
     profile: bool,
     /// Persistent profile-local file for the immutable render.
     path: PathBuf,
+    /// Bounded thumbnail for the Retouch filmstrip.
+    thumbnail: RefCell<slint::Image>,
     /// A visible preview or processor can share already-loaded exact pixels.
     loaded: RefCell<Weak<StackResult>>,
 }
@@ -74,6 +76,7 @@ impl Cached {
             .ok_or("Could not allocate a result backing identifier.")?
             .to_owned();
         let (_file, path) = file.keep().map_err(message)?;
+        let thumbnail = Self::make_thumbnail(stack, &path);
         Ok((
             Self {
                 settings: *stack.settings(),
@@ -85,6 +88,7 @@ impl Cached {
                 attribution: stack.source_inspection_bytes(),
                 profile: stack.image().icc_profile().is_some(),
                 path,
+                thumbnail: RefCell::new(thumbnail),
                 loaded: RefCell::new(Arc::downgrade(stack)),
             },
             key,
@@ -117,9 +121,35 @@ impl Cached {
             depth: geometry.depth_bytes > 0,
             attribution: geometry.attribution_bytes,
             profile: geometry.embedded_profile,
+            thumbnail: RefCell::new(
+                slint::Image::load_from_path(&path.with_extension("png")).unwrap_or_default(),
+            ),
             path,
             loaded: RefCell::new(Weak::new()),
         }))
+    }
+
+    /// Show the cached thumbnail without decoding the full result.
+    pub(in crate::session) fn thumbnail(&self) -> slint::Image {
+        self.thumbnail.borrow().clone()
+    }
+
+    /// Create one color-managed thumbnail, keeping its small sidecar bounded.
+    fn make_thumbnail(stack: &StackResult, path: &Path) -> slint::Image {
+        let Ok(preview) = crate::preview::PreviewRaster::thumbnail(stack.image()) else {
+            return slint::Image::default();
+        };
+        let image = preview.into_preview().picture;
+        if let Some(source) = image.to_rgba8() {
+            let _saved = image::save_buffer(
+                path.with_extension("png"),
+                source.as_bytes(),
+                source.width(),
+                source.height(),
+                image::ColorType::Rgba8,
+            );
+        }
+        image
     }
 
     /// Read one full image and its diagnostics, sharing a currently resident copy.
@@ -131,6 +161,9 @@ impl Cached {
         }
         let source = fs::File::open(&self.path).map_err(message)?;
         let stack = Arc::new(StackResult::read_cache(io::BufReader::new(source))?);
+        if self.thumbnail.borrow().size().width == 0 {
+            *self.thumbnail.borrow_mut() = Self::make_thumbnail(&stack, &self.path);
+        }
         *self.loaded.borrow_mut() = Arc::downgrade(&stack);
         Ok(stack)
     }

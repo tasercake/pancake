@@ -1431,18 +1431,23 @@ test("regional proof and saved A/B share an accessible stable viewport", { timeo
     `;
     const { evaluate, page, failures } = await openBrowser(t, setup, softwareWebGpu);
     await evaluate(controls);
-    await evaluate(`
+    const center = await evaluate(`
         (async () => {
             await loadFixtureFrames();
             await activate("proof.open");
-            await until(() => control("proof.column"));
-            for (const [field, value] of [["column","11"],["row","17"],["width","21"],["height","19"]]) {
-                const input = control("proof." + field);
-                input.value = value;
-                input.dispatchEvent(new Event("input", { bubbles: true }));
-            }
+            await activate("proof.draw");
+            const r = control("viewer").getBoundingClientRect();
+            return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        })()
+    `);
+    await page("Input.dispatchMouseEvent", { ...center, type: "mousePressed", button: "left", clickCount: 1 });
+    await page("Input.dispatchMouseEvent", { x: center.x + 80, y: center.y + 60, type: "mouseMoved", button: "left", buttons: 1 });
+    await page("Input.dispatchMouseEvent", { x: center.x + 80, y: center.y + 60, type: "mouseReleased", button: "left", clickCount: 1 });
+    const size = await evaluate('until(() => control("proof.region-size")).then(() => control("proof.region-size").textContent.match(/[0-9]+/g).map(Number))');
+    await evaluate(`
+        (async () => {
             await activate("proof.render");
-            await until(() => control("proof.status")?.textContent === "21 × 19 px");
+            await until(() => proofs.length === 1);
             await activate("proof.close");
             for (const index of [0, 1]) {
                 await activate("stack.start");
@@ -1458,7 +1463,7 @@ test("regional proof and saved A/B share an accessible stable viewport", { timeo
     await pressKey(page, "Enter", "Enter", 13);
     await evaluate('until(() => control("proof.show_b")?.getAttribute("aria-pressed") === "true")');
     assert.equal(await evaluate("viewerDescription()"), pose);
-    assert.deepEqual(await evaluate("proofs"), [[false, 21, 19, 21 * 19 * 4], [true, 21, 19, 21 * 19 * 8]]);
+    assert.deepEqual(await evaluate("proofs"), [[false, ...size, size[0] * size[1] * 4], [true, ...size, size[0] * size[1] * 8]]);
     await pressKey(page, "Escape", "Escape", 27);
     await evaluate('until(() => !control("proof.close"))');
     assert.deepEqual(failures, []);
@@ -1616,11 +1621,13 @@ const fixtures = `
     window.retouchState = async (generation, revision, savePoint, dirty) => ({
         type: "retouch-state", document: generation, revision, savePoint, dirty, hasSelection: true,
         state: {
-            captures: [], layers: [], versions: {},
+            captures: (requests.find(request => request.type === "stack" && request.id === generation)?.files || [])
+                .map(file => file.name),
+            donors: ["Original stack"], versions: {},
             brush: { diameter: 30, hardness: 39321, opacity: 65535, flow: 65535, spacing: 8192, pressure_size: false },
             undo: true, redo: false, status: "Retouch revision",
             workspace_tool: "brush", workspace_view: "edited", mode: "pixels",
-            sampling: false, selection: false, background_preview: false, layer_opacity: 65535,
+            sampling: false, selection: false, background_preview: false, selection_overlay: true,
             settings: { offset: [0, 0], radius: 4, tolerance: 65535, anchor_color: null, repeat: null,
                 tone: { exposure: 0, contrast: 0, highlights: 0, shadows: 0, warmth: 0, tint: 0, saturation: 0 } },
         },
@@ -2919,35 +2926,26 @@ test("Inspect source follows the latest hover and previews the original behind t
     assert.deepEqual(failures, []);
 });
 
-test("source inspection coordinates can be entered and invoked from the keyboard", { timeout: 40_000 }, async (t) => {
+test("source inspection moves the cursor on the canvas with the keyboard", { timeout: 40_000 }, async (t) => {
     const { page, evaluate, failures } = await openFixture(t);
-    await evaluate(`
+    const point = await evaluate(`
         (async () => {
             await loadFixtureFrames();
             const id = await stack();
             reply({ type: "result", id, ...await samplePixels(), geometry: { ...geometry, inspectionBytes: 98304 } });
             await statusIs("Stack complete");
             await activate("mode.inspect-source");
-            await until(() => control("inspect.column"));
-            control("inspect.column").focus();
-            control("inspect.column").select();
+            const r = control("viewer").getBoundingClientRect();
+            return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
         })()
     `);
-    await page("Input.insertText", { text: "12" });
-    assert.equal(await evaluate('control("inspect.column").value'), "12");
-    await pressKey(page, "Tab", "Tab", 9);
-    assert.equal(await evaluate('document.activeElement.dataset.slintId'), "inspect.row");
-    await evaluate('control("inspect.row").select()');
-    await page("Input.insertText", { text: "16" });
-    assert.equal(await evaluate('control("inspect.row").value'), "16");
-    await pressKey(page, "Tab", "Tab", 9);
-    assert.equal(await evaluate('document.activeElement.dataset.slintId'), "inspect.commit");
-    await pressKey(page, "Enter", "Enter", 13);
+    await page("Input.dispatchMouseEvent", { ...point, type: "mousePressed", button: "left", clickCount: 1 });
+    await page("Input.dispatchMouseEvent", { ...point, type: "mouseReleased", button: "left", clickCount: 1 });
+    await evaluate('control("viewer").click(); id("canvas").focus()');
+    await pressKey(page, "ArrowRight", "ArrowRight", 39);
     await evaluate('until(() => last("inspect-pixel"))');
-    assert.deepEqual(await evaluate('last("inspect-pixel").point'), [12, 16]);
-    const tree = await page("Accessibility.getFullAXTree");
-    assert.ok(tree.nodes.some(node => node.role?.value === "textbox" && node.name?.value === "Pixel column"));
-    assert.ok(tree.nodes.some(node => node.role?.value === "button" && node.name?.value === "Inspect pixel"));
+    assert.ok(await evaluate('last("inspect-pixel").point.every(Number.isInteger)'));
+    assert.equal(await evaluate('Boolean(control("inspect.column") || control("inspect.row"))'), false);
     assert.deepEqual(failures, []);
 });
 
@@ -3119,7 +3117,7 @@ test("unavailable WebGPU explains the failure and hands the same bracket to desk
     assert.deepEqual(failures, []);
 });
 
-test("keyboard Retouch submits an exact stroke through the normal editor", { timeout: 40_000 }, async (t) => {
+test("keyboard Retouch draws a stroke and uses application Undo and Redo", { timeout: 40_000 }, async (t) => {
     const { page, evaluate, failures } = await openFixture(t);
     await page("Page.bringToFront");
     await evaluate(`
@@ -3128,21 +3126,27 @@ test("keyboard Retouch submits an exact stroke through the normal editor", { tim
             const id = await stack();
             await complete(id);
             await activate("mode.retouch");
-            const fixture = await retouchState(id, 0, [0], false);
-            reply({ ...fixture, state: { ...fixture.state, workspace_tool: "brush" } });
-            await until(() => control("retouch.points")?.matches(":enabled"));
-            control("retouch.points").focus();
-            control("retouch.points").select();
+            window.keyboardFixture = await retouchState(id, 1, [1, 2], true);
+            keyboardFixture.state.pinned_donor = "focus-far.png";
+            reply(keyboardFixture);
+            await until(() => control("retouch.size")?.matches(":enabled"));
         })()
     `);
-    const points = "10 10, 15 12, 22 16";
-    await page("Input.insertText", { text: points });
-    assert.equal(await evaluate('control("retouch.points").value'), points);
-    await pressKey(page, "Tab", "Tab", 9);
-    assert.equal(await evaluate("document.activeElement.dataset.slintId"), "retouch.points.apply");
+    const { nodes } = await page("Accessibility.getFullAXTree");
+    assert.match(nodes.find(node => node.name?.value === "Brush size")?.description?.value ?? "", /30 image pixels/);
+    await evaluate('control("viewer").click(); id("canvas").focus()');
+    await pressKey(page, "ArrowRight", "ArrowRight", 39);
     await pressKey(page, "Enter", "Enter", 13);
-    await evaluate('until(() => last("retouch-input")?.input?.action === "coordinate-stroke")');
-    assert.equal(await evaluate('last("retouch-input").input.text'), points);
+    await pressKey(page, "ArrowRight", "ArrowRight", 39);
+    await pressKey(page, "Enter", "Enter", 13);
+    await evaluate('until(() => last("retouch-input")?.input.action === "up")');
+    assert.ok(await evaluate('requests.some(r => r.input?.action === "down")'));
+    const primary = await evaluate('navigator.platform.startsWith("Mac") ? 4 : 2');
+    await pressKey(page, "z", "KeyZ", 90, primary);
+    await evaluate('until(() => last("retouch-input")?.input.text === "undo")');
+    await evaluate('reply({ ...keyboardFixture, state: { ...keyboardFixture.state, redo: true } })');
+    await pressKey(page, "Z", "KeyZ", 90, primary | 8);
+    await evaluate('until(() => last("retouch-input")?.input.text === "redo")');
     assert.deepEqual(failures, []);
 });
 
@@ -3572,160 +3576,23 @@ test("Retouch pins an original independently of Compare and keeps the edited exp
             const before = control("retouch.compare.before");
             if (!source || !before) return false;
             await activate("retouch.compare.before");
+            await until(() => control("retouch.compare.before")?.getAttribute("aria-pressed") === "true");
             await activate("retouch.source.original.0");
             await until(() => last("retouch-input")?.input?.action === "capture");
             const kept = control("retouch.compare.before")?.getAttribute("aria-pressed") === "true";
             await activate("mode.retouch");
             await activate("export.start");
+            await until(() => control("export.sheet"));
             return [kept, control("export.artifact")?.getAttribute("aria-valuetext")];
         })()
     `), [true, "Flattened photo"]);
 });
 
-test("Retouch opens to a comparison and keeps its project commands in File", { timeout: 40_000 }, async (t) => {
-    const { evaluate, failures } = await openFixture(t);
-    assert.deepEqual(await evaluate(`
-        (async () => {
-            await loadFixtureFrames();
-            const generation = await stack();
-            await complete(generation);
-            const projectBeforeRetouch = Boolean(control("retouch.open"));
-            await activate("mode.retouch");
-            const fixture = await retouchState(generation, 0, [0, 1], false);
-            reply(fixture);
-            await until(() => control("retouch.status")?.textContent === "Retouch revision");
-            await activate("retouch.view");
-            await activate("retouch.view.changes");
-            await until(() => last("retouch-input")?.input?.text === "changes");
-            reply({ ...fixture, state: { ...fixture.state, workspace_view: "changes" } });
-            await until(() => control("retouch.view")?.getAttribute("aria-valuetext") === "Changes only");
-            reply(fixture);
-            await until(() => control("retouch.view")?.getAttribute("aria-valuetext") === "Edited image");
-            const workspace = [
-                projectBeforeRetouch, Boolean(control("retouch.original")),
-                Boolean(control("retouch.tool.clone")), Boolean(control("retouch.view")),
-                Boolean(control("project.save")), Boolean(control("retouch.donor")),
-                Boolean(control("retouch.depth")), Boolean(control("retouch.split")),
-                Boolean(control("retouch.rebuild")), Boolean(control("retouch.frame_range")),
-                Boolean(control("frames.count")),
-            ];
-            await activate("file.menu");
-            await until(() => control("project.save"));
-            return [...workspace, !control("project.save").disabled, Boolean(control("retouch.portable"))];
-        })()
-    `), [false, true, true, true, false, false, false, false, true, true, false, true, false]);
-    assert.deepEqual(failures, []);
-});
 
-test("Retouch allows space-drag in either pane and shows actions for the chosen tool", { timeout: 40_000 }, async (t) => {
-    const { evaluate, page, failures } = await openFixture(t);
-    const [edited, original] = await evaluate(`
-        (async () => {
-            await loadFixtureFrames();
-            const id = await stack();
-            await complete(id);
-            await activate("mode.retouch");
-            window.retFixture = await retouchState(id, 0, [0, 1], false);
-            reply(retFixture);
-            await until(() => control("retouch.original") && control("retouch.size"));
-            await activate("viewer.zoom_in");
-            await until(() => !viewerFit());
-            const center = name => {
-                const rect = control(name).getBoundingClientRect();
-                return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-            };
-            return [center("viewer"), center("retouch.original")];
-        })()
-    `);
-    const hover = point => page("Input.dispatchMouseEvent", { ...point, type: "mouseMoved", button: "none" });
-    const space = { key: " ", code: "Space", windowsVirtualKeyCode: 32 };
-    await page("Input.dispatchMouseEvent", { ...original, type: "mousePressed", button: "left", clickCount: 1 });
-    await page("Input.dispatchMouseEvent", { ...original, type: "mouseReleased", button: "left", clickCount: 1 });
-    await hover(edited);
-    await page("Input.dispatchKeyEvent", { type: "keyDown", text: " ", ...space });
-    await evaluate('until(() => getComputedStyle(document.querySelector("#canvas")).cursor === "grab")');
-    await hover(original);
-    await evaluate('until(() => getComputedStyle(document.querySelector("#canvas")).cursor === "grab")');
-    const center = await evaluate('viewerCenter()');
-    await page("Input.dispatchMouseEvent", { ...original, type: "mousePressed", button: "left", clickCount: 1 });
-    await page("Input.dispatchMouseEvent", { x: original.x + 25, y: original.y, type: "mouseMoved", button: "left", buttons: 1 });
-    await page("Input.dispatchMouseEvent", { x: original.x + 25, y: original.y, type: "mouseReleased", button: "left", clickCount: 1 });
-    await page("Input.dispatchKeyEvent", { type: "keyUp", ...space });
-    await evaluate('until(() => !["grab", "grabbing"].includes(getComputedStyle(document.querySelector("#canvas")).cursor))');
-    assert.notDeepEqual(await evaluate('viewerCenter()'), center);
-    assert.equal(await evaluate('requests.some(r => r.input?.action === "down")'), false);
-    assert.deepEqual(await evaluate(`
-        (async () => {
-            await activate("retouch.tool.rectangle");
-            await until(() => last("retouch-input")?.input?.text === "rectangle");
-            reply({ ...retFixture, state: { ...retFixture.state, workspace_tool: "rectangle" } });
-            await until(() => !control("retouch.size"));
-            const before = control("retouch.rebuild").disabled;
-            const selected = { ...retFixture, state: { ...retFixture.state, workspace_tool: "rectangle", selection: true } };
-            reply(selected);
-            await activate("retouch.rebuild");
-            await until(() => last("retouch-restack"));
-            const { frames, method, apply } = last("retouch-restack");
-            reply(selected);
-            await activate("retouch.background");
-            await until(() => last("retouch-background"));
-            const applyWhileComputing = Boolean(control("retouch.background_apply"));
-            reply({ ...selected, state: { ...selected.state, background_preview: true } });
-            await until(() => control("retouch.background_apply") && control("retouch.background_cancel"));
-            await activate("retouch.background_apply");
-            await until(() => last("retouch-input")?.input?.action === "background");
-            return [before, frames, method, apply, applyWhileComputing, last("retouch-input").input.text];
-        })()
-    `), [true, "", "parfait", true, false, "apply"]);
-    assert.deepEqual(failures, []);
-});
 
-test("Retouch keeps screen sizes across zoom and sends the zoom with a stroke", { timeout: 40_000 }, async (t) => {
-    const { evaluate, page, failures } = await openFixture(t);
-    const center = await evaluate(`
-        (async () => {
-            await loadFixtureFrames();
-            const id = await stack();
-            await complete(id);
-            await activate("mode.retouch");
-            const fixture = await retouchState(id, 0, [0], false);
-            reply({ ...fixture, state: { ...fixture.state, workspace_tool: "heal" } });
-            await activate("retouch.brush_options");
-            await until(() => control("retouch.radius"));
-            const { x, y, width, height } = control("viewer").getBoundingClientRect();
-            return { x: x + width / 2, y: y + height / 2 };
-        })()
-    `);
-    const strokeZoom = async () => {
-        const before = await evaluate('requests.filter(r => r.input?.action === "down").length');
-        await page("Input.dispatchMouseEvent", { ...center, type: "mousePressed", button: "left", clickCount: 1 });
-        await page("Input.dispatchMouseEvent", { ...center, type: "mouseReleased", button: "left", clickCount: 1 });
-        return evaluate(`until(() => requests.filter(r => r.input?.action === "down").length > ${before})
-            .then(() => requests.findLast(r => r.input?.action === "down").input.zoom ?? null)`);
-    };
-    const fitZoom = await strokeZoom();
-    const before = await evaluate("viewerZoom()");
-    await evaluate('activate("viewer.zoom_in")');
-    await evaluate(`until(() => viewerZoom() > ${before})`);
-    const detailZoom = await strokeZoom();
-    assert.ok(fitZoom > 0 && detailZoom > fitZoom, JSON.stringify({ fitZoom, detailZoom }));
-    assert.equal(Math.round(detailZoom * 100), await evaluate("viewerZoom()"));
 
-    const { nodes } = await page("Accessibility.getFullAXTree");
-    for (const [id, label, size, command] of [
-        ["retouch.size", "Brush size", 30, "size"],
-        ["retouch.radius", "Detail scale", 4, "radius"],
-    ]) {
-        const slider = nodes.find(node => node.role?.value === "slider" && node.name?.value === label);
-        assert.equal(Number(slider?.value?.value), size);
-        assert.match(slider?.description?.value ?? "", /on screen in pixels/);
-        await evaluate(`control("${id}").focus()`);
-        await pressKey(page, "ArrowRight", "ArrowRight", 39);
-        await evaluate(`until(() => last("retouch-input")?.input?.text === "${command}")`);
-        assert.equal(await evaluate('last("retouch-input").input.numbers[0]'), size + 1);
-    }
-    assert.deepEqual(failures, []);
-});
+
+
 
 test("Retouch keeps the chosen tool settings in its toolbar on a narrow browser", { timeout: 40_000 }, async (t) => {
     const { evaluate, page, failures } = await openFixture(t);
@@ -3778,7 +3645,7 @@ test("File opens a verified workfile and relinks the chosen original", { timeout
             const fixture = await retouchState(request.document, 0, [0, 1], false);
             fixture.state.captures = ["original-a.png", "original-b.png"];
             reply({ ...fixture, opening: true });
-            await until(() => control("retouch.toolbar") && control("retouch.original"));
+            await until(() => control("retouch.toolbar") && control("retouch.compare.before"));
             await activate("file.menu");
             await until(() => control("project.save"));
             const canSave = !control("project.save").disabled;
@@ -4407,6 +4274,7 @@ test("the Retouch worker paints, undoes, saves and reopens the same revision", {
                 const started = await request({ type: "retouch-start", project, ...bounds }, "retouch-state");
                 const edit = (action, text, numbers = [16, 16, 1]) =>
                     ({ type: "retouch-input", ...bounds, input: { action, text, numbers } });
+                await request(edit("capture", "", [1, 0, 0]), "retouch-state");
                 const draft = await request(edit("down", ""), "retouch-state");
                 if (draft.state.revision !== 0) throw new Error("A draft published a revision.");
                 const painted = await request(edit("up", ""), "retouch-state");
@@ -4421,7 +4289,7 @@ test("the Retouch worker paints, undoes, saves and reopens the same revision", {
                 const file = await deliver({ kind: "project" }, "repairs.pancake", redone.savePoint, 9);
                 const header = new DataView(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength);
                 const manifestEnd = 44 + header.getUint32(8, true);
-                if (file.bytes[6] !== 3 || file.bytes.length !== manifestEnd) {
+                if (file.bytes[6] !== 5 || file.bytes.length !== manifestEnd) {
                     throw new Error("A project containing only a source-brush mask has an unexpected image payload. " +
                         [file.bytes[6], file.bytes.length, manifestEnd].join(" / "));
                 }
@@ -4441,37 +4309,20 @@ test("the Retouch worker paints, undoes, saves and reopens the same revision", {
                 const linked = await request({ ...relink, file: moved }, "retouch-state");
                 const comparison = await request({
                     type: "retouch-view", ...bounds, detail: [8, 8, 16, 16],
-                }, event => event.type === "retouch-comparison" && event.document === bounds.document && event.detailed);
-                const bundle = await deliver({ kind: "patch-bundle" }, "patches.tar", file.savePoint, 10);
-                const selected = await request(edit("layer", "select", [0, 0, 0]), "retouch-state");
-                if (selected.state.layer !== 0) throw new Error("Selecting the repair layer must expose its mask.");
-                const mask = await deliver({ kind: "layer-mask", index: 0 }, "layer-mask.png", selected.savePoint, 12);
+                }, event => event.type === "retouch-comparison" && event.document === bounds.document && event.detailed && !event.original);
                 const image = await deliver({ kind: "image", suffix: "tif", depth: "16", quality: 95 }, "retouched.tiff", file.savePoint, 13);
-                const layers = await deliver({ kind: "layered-tiff" }, "layers.tif", file.savePoint, 14);
-                const rebuild = { ...bounds, document: 10 };
-                await request({ type: "retouch-start", ...rebuild }, "retouch-state");
-                const rebuilt = await request({
-                    type: "retouch-restack", ...rebuild, frames: "", method: "", apply: true,
-                }, "retouch-state");
-                if (!(rebuilt.bytes[0] > 0 && rebuilt.bytes[0] < 255)) {
-                    throw new Error("The default rebuild did not blend both originals with Parfait.");
-                }
                 const same = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
-                return [painted.state.layers.length, same(started.bytes, undone.bytes),
+                return [painted.revision, same(started.bytes, undone.bytes),
                     same(painted.bytes, redone.bytes), same(painted.bytes, reopened.bytes), reopened.dirty,
-                    comparison.previewWidth, comparison.previewHeight, comparison.bytes[0] === (frameIndex === 0 ? 0 : 255),
-                    new TextDecoder().decode(bundle.bytes.slice(257, 262)), reopened.state.captures.length,
+                    comparison.previewWidth, comparison.previewHeight, reopened.state.captures.length,
                     refused.message.includes("differs"), linked.state.donors.length,
-                    reopened.projectName,
-                    Array.from(mask.bytes.slice(0, 8)), Array.from(image.bytes.slice(0, 4)),
-                    Array.from(layers.bytes.slice(0, 4))];
+                    reopened.projectName, Array.from(image.bytes.slice(0, 4))];
             } finally {
                 worker.terminate();
             }
         })()
     `);
-    assert.deepEqual(result, [1, true, true, true, false, 16, 16, true, "ustar", 2, true, 3, "repairs.pancake",
-        [137, 80, 78, 71, 13, 10, 26, 10], [73, 73, 42, 0], [73, 73, 42, 0]]);
+    assert.deepEqual(result, [1, true, true, true, false, 16, 16, 2, true, 3, "repairs.pancake", [73, 73, 42, 0]]);
 });
 
 test("frame review and deliberate repair sources run in the shared browser worker", { timeout: 60_000 }, async (t) => {
@@ -4508,15 +4359,14 @@ test("frame review and deliberate repair sources run in the shared browser worke
                     action: "capture", text: "", numbers: [1, 0, 0],
                 } }, "retouch-state");
                 const alternate = await request({ ...edit, type: "retouch-alternate", alternate: 22 }, "retouch-state");
-                const subset = await request({ ...edit, type: "retouch-restack", frames: "1", method: "parfait", apply: false }, "retouch-state");
                 return [preflight.review.frames[1].status, preflight.preview[0],
                     preflight.bytes.length === 2 * 4 * preflight.preview[1] * preflight.preview[2],
-                    chosen.state.pinned_donor, alternate.state.pinned_donor, subset.state.pinned_donor, subset.state.revision];
+                    chosen.state.pinned_donor, alternate.state.pinned_donor, alternate.state.revision];
             } finally {
                 worker.terminate();
             }
         })()
-    `), ["reference", 1, true, "focus-far.png", "ExposureFusion result", "Parfait · 1 frames", 0]);
+    `), ["reference", 1, true, "focus-far.png", "ExposureFusion result", 0]);
 });
 
 test("Retouch keeps stacking available until there is a result to edit", { timeout: 40_000 }, async (t) => {
@@ -4553,101 +4403,28 @@ test("Retouch keeps editing and saving in reach at phone width", { timeout: 40_0
             ];
         })()
     `);
-    assert.deepEqual(controls, [390, true, true, true, true, "Stack brush", "Unsaved edits"]);
-    await evaluate('activate("retouch.compare")');
-    await evaluate('until(() => control("retouch.original"))');
-    assert.ok(await evaluate('control("viewer").getBoundingClientRect().width < 200'));
+    assert.deepEqual(controls, [390, true, true, true, false, "Stack brush", "Unsaved edits"]);
+    await evaluate('activate("retouch.compare.before")');
+    assert.equal(await evaluate('Math.round(control("viewer").getBoundingClientRect().width)'), 390);
 });
 
-test("Retouch source browsing reaches the end of a bracket without committing intermediate sources", { timeout: 40_000 }, async (t) => {
-    const { evaluate, page } = await openFixture(t);
-    await evaluate(`
-        (async () => {
-            await loadFixtureFrames();
-            const id = await stack();
-            await complete(id);
-            await activate("mode.retouch");
-            const fixture = await retouchState(id, 0, [0, 1], false);
-            const captures = Array.from({length: 32}, (_, index) => (index + 1) + " · Capture " + (index + 1));
-            reply({ ...fixture, state: { ...fixture.state, captures } });
-            await until(() => control("retouch.donor_original")?.matches(":enabled"));
-            control("retouch.donor_original").focus();
-        })()
-    `);
-    await pressKey(page, "Enter", "Enter", 13);
-    await evaluate(`until(() => {
-        const first = document.querySelector('[aria-label="1 · Capture 1"]');
-        if (!first) return false;
-        first.focus({preventScroll: true});
-        return true;
-    })`);
-    await pressKey(page, "End", "End", 35);
-    await evaluate(`
-        until(() => [...document.querySelectorAll('[aria-label="32 · Capture 32"]')].some(node => {
-            const bounds = node.getBoundingClientRect();
-            return bounds.height > 0 && bounds.top >= 0 && bounds.bottom <= innerHeight;
-        }))
-    `);
-    await evaluate(`document.querySelector('[aria-label="32 · Capture 32"]').focus({preventScroll: true})`);
-    assert.notEqual(await evaluate('last("retouch-input")?.input?.action'), "capture");
-    await pressKey(page, "Enter", "Enter", 13);
-    await evaluate('until(() => last("retouch-input")?.input?.numbers[0] === 31)');
-    const choice = await evaluate('until(() => control("retouch.donor_original")).then(() => control("retouch.donor_original").getAttribute("aria-valuetext"))');
-    assert.notEqual(choice, "32 · Capture 32", "the picker cannot claim a source before the worker confirms it");
+
+
+test("Stack selected frames uses highlighted originals and keeps the complete bracket", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t);
+    await evaluate(longFilmstrip);
+    await evaluate('loadLongFilmstrip()');
+    await evaluate('activate("frame.0").then(() => activate("stack.choose-frames")).then(() => activate("frame.1"))');
+    await evaluate('activate("stack.selected")');
+    assert.equal(await evaluate('last("stack").files.length'), 2);
+    await evaluate('complete(last("stack").id)');
+    assert.equal(await evaluate('control("frames.count").textContent'), "40 frames");
+    await evaluate('stack()');
+    assert.equal(await evaluate('last("stack").files.length'), 40);
+    assert.deepEqual(failures, []);
 });
 
-test("Retouch offers a visual way to choose the rebuild frames", { timeout: 40_000 }, async (t) => {
-    const { evaluate } = await openFixture(t);
-    const visible = await evaluate(`
-        (async () => {
-            await loadFixtureFrames();
-            const id = await stack();
-            await complete(id);
-            await activate("mode.retouch");
-            const fixture = await retouchState(id, 0, [0, 1], false);
-            reply({ ...fixture, state: { ...fixture.state, captures: ["1 · focus-far.png", "2 · focus-near.png"] } });
-            await until(() => control("retouch.donor_original")?.matches(":enabled"));
-            return Boolean(control("retouch.choose_frames"));
-        })()
-    `);
-    assert.equal(visible, true);
-    await evaluate(`
-        (async () => {
-            await activate("retouch.choose_frames");
-            await activate("retouch.rebuild_frame.0");
-            await activate("retouch.choose_frames.done");
-            await activate("retouch.build_donor");
-            await until(() => last("retouch-restack")?.frames === "2");
-        })()
-    `);
-});
 
-test("Retouch coordinate editing names its inputs and keeps document shortcuts active", { timeout: 40_000 }, async (t) => {
-    const { evaluate, page } = await openFixture(t);
-    const labels = await evaluate(`
-        (async () => {
-            await loadFixtureFrames();
-            const id = await stack();
-            await complete(id);
-            await activate("mode.retouch");
-            const fixture = await retouchState(id, 1, [1, 2], true);
-            reply({ ...fixture, state: { ...fixture.state, workspace_tool: "rectangle" } });
-            await until(() => control("retouch.region.set"));
-            const ids = ["x", "y", "width", "height"];
-            const labels = ids.map(id => control("retouch.region.label." + id)?.textContent);
-            reply(fixture);
-            await until(() => control("retouch.points"));
-            labels.push(control("retouch.points.format")?.textContent);
-            control("retouch.points").focus();
-            return labels;
-        })()
-    `);
-    assert.deepEqual(labels, ["X", "Y", "Width", "Height", "Points (x y, …)"]);
-    await pressKey(page, "z", "KeyZ", 90, 2);
-    await evaluate('until(() => last("retouch-input")?.input?.text === "undo")');
-    await pressKey(page, "s", "KeyS", 83, 2);
-    await evaluate('until(() => control("export.sheet")?.getAttribute("aria-label") === "Save project")');
-});
 
 test("Retouch shows the sample and keeps brush options open through a tool change", { timeout: 40_000 }, async (t) => {
     const { evaluate } = await openFixture(t);
@@ -4668,28 +4445,7 @@ test("Retouch shows the sample and keeps brush options open through a tool chang
     `), [true, true]);
 });
 
-test("Retouch layers have distinct rows and mask export names its exact target", { timeout: 40_000 }, async (t) => {
-    const { evaluate } = await openFixture(t);
-    const layerState = await evaluate(`
-        (async () => {
-            await loadFixtureFrames();
-            const id = await stack();
-            await complete(id);
-            await activate("mode.retouch");
-            const fixture = await retouchState(id, 2, [2, 3], true);
-            reply({ ...fixture, hasLayerMask: true, state: { ...fixture.state, layer: 1, selection: true,
-                layers: [1, 2].map(id => ({ id, name: "Pixels", visible: true, opacity: 65535 })) } });
-            await until(() => control("retouch.layer.1") && control("retouch.layer.2")
-                && control("retouch.export-layer-mask")?.matches(":enabled"));
-            const labels = [...document.querySelectorAll('[data-slint-id^="retouch.layer."]')]
-                .map(node => node.getAttribute("aria-label"));
-            return [labels.includes("1 · Pixels"), labels.includes("2 · Pixels"), Boolean(control("retouch.export-layer-mask"))];
-        })()
-    `);
-    assert.deepEqual(layerState, [true, true, true]);
-    await evaluate('activate("retouch.export-layer-mask")');
-    await evaluate('until(() => control("export.artifact")?.getAttribute("aria-valuetext") === "Layer mask")');
-});
+
 
 test("Retouch save can leave without a separate automatic-stack export", { timeout: 40_000 }, async (t) => {
     const { evaluate } = await openFixture(t, `
@@ -4803,42 +4559,27 @@ test("Retouch refreshes both comparison resolutions when the donor changes at zo
         await request({ type: "retouch-input", ...bounds, detail: [8, 8, 12, 12],
             input: { action: "capture", text: "", numbers: [1, 0, 0] } }, "retouch-state");
         await wait(pin, "retouch-comparison");
-        const first = events.slice(pin).find(event => event.type === "retouch-comparison");
+        const first = events.slice(pin).find(event => event.type === "retouch-comparison" && !event.original);
         if (first.detailed) return [[first.detailed, first.bytes[0]]];
         const detail = await wait(events.indexOf(first) + 1, "retouch-comparison");
         return [first, detail].map(event => [event.detailed, event.bytes[0]]);
     `), [[false, 255], [true, 255]]);
 });
 
-test("Retouch worker exports selection and layer masks independently", { timeout: 40_000 }, async (t) => {
+test("Retouch selection mask previews and exports the frozen edit", { timeout: 40_000 }, async (t) => {
     assert.deepEqual(await checkRetouchWorker(t, `
-        await edit("capture", "", [1, 0, 0]);
-        await edit("brush", "size", [3, 0, 0]);
-        await edit("coordinate-stroke", "21 17");
-        const selected = await edit("select-rectangle", "2 2 3 3");
-        const pixels = async (artifact, id) => {
-            const file = await request({ type: "retouch-export", ...bounds, id,
-                artifact, name: artifact.kind + ".png", savePoint: selected.savePoint }, "retouch-file");
-            const image = await createImageBitmap(new Blob([file.bytes], { type: "image/png" }));
-            const canvas = new OffscreenCanvas(image.width, image.height);
-            const painter = canvas.getContext("2d");
-            painter.drawImage(image, 0, 0);
-            image.close();
-            return [painter.getImageData(3, 3, 1, 1).data[0], painter.getImageData(21, 17, 1, 1).data[0]];
-        };
-        return [await pixels({ kind: "selection-mask" }, 12), await pixels({ kind: "layer-mask", index: 0 }, 13)];
-    `), [[255, 0], [0, 255]]);
+        const selected = await edit("mask", "all");
+        const preview = await request({ type: "retouch-export-preview", ...bounds, id: 11,
+            artifact: { kind: "selection-mask" }, revision: selected.revision }, "export-preview");
+        const file = await request({ type: "retouch-export", ...bounds, id: 12,
+            artifact: { kind: "selection-mask" }, name: "selection.png", savePoint: selected.savePoint }, "retouch-file");
+        const undone = await edit("history", "undo");
+        const redone = await edit("history", "redo");
+        return [preview.id, preview.bytes[0], [...file.bytes.slice(0, 8)], undone.state.selection, redone.state.selection];
+    `), [11, 255, [137, 80, 78, 71, 13, 10, 26, 10], false, true]);
 });
 
-test("Retouch background repair uses the named pinned original", { timeout: 40_000 }, async (t) => {
-    const result = await checkRetouchWorker(t, `
-        await edit("capture", "", [0, 0, 0]);
-        await edit("select-rectangle", "4 4 20 20");
-        const preview = await request({ ...bounds, type: "retouch-background" }, "retouch-state");
-        return [preview.state.background_preview, preview.state.status];
-    `, ["#777777", "#999999"]);
-    assert.deepEqual(result, [true, "Previewing smoother background from near.png"]);
-});
+
 
 test("Retouch wheel zoom keeps the inspected detail under the pointer", { timeout: 40_000 }, async (t) => {
     const { evaluate, page } = await openFixture(t);
@@ -4871,17 +4612,15 @@ test("Retouch wheel zoom keeps the inspected detail under the pointer", { timeou
     assert.ok(Math.abs(center[1] + dy / zoom - (64 + dy)) <= 1, JSON.stringify(center));
 });
 
-test("Retouch layer opacity previews leave history alone until release", { timeout: 40_000 }, async (t) => {
-    const result = await checkRetouchWorker(t, `
-        await edit("capture", "", [1, 0, 0]);
-        await edit("coordinate-stroke", "16 16");
-        const preview = await edit("layer", "opacity-preview", [45, 0, 0]);
-        const nextPreview = await edit("layer", "opacity-preview", [35, 0, 0]);
-        const applied = await edit("layer", "opacity", [35, 0, 0]);
-        return [preview.revision, nextPreview.revision, applied.revision,
-            nextPreview.bytes[4 * (16 * 32 + 16)] === applied.bytes[4 * (16 * 32 + 16)]];
-    `);
-    assert.deepEqual(result, [1, 1, 2, true]);
+test("Retouch feathering previews leave history alone until Apply", { timeout: 40_000 }, async (t) => {
+    assert.deepEqual(await checkRetouchWorker(t, `
+        await edit("workspace-tool", "rectangle");
+        await edit("down", "", [4, 4, 1]);
+        const selection = await edit("up", "", [12, 12, 1]);
+        const preview = await edit("mask", "preview-feather", [4, 0, 0]);
+        const applied = await edit("mask", "feather", [4, 0, 0]);
+        return [selection.revision, preview.revision, applied.revision, applied.state.undo_action];
+    `), [1, 1, 2, "Feather selection"]);
 });
 
 test("Retouch offers to relink a bracket in one file selection", { timeout: 40_000 }, async (t) => {
@@ -4936,12 +4675,11 @@ test("Retouch mask refinements let the photographer choose the radius", { timeou
             radius.focus();
             radius.value = "12";
             radius.dispatchEvent(new Event("input", { bubbles: true }));
-            await activate("retouch.selection_options");
             await activate("retouch.selection.feather");
-            await until(() => last("retouch-input")?.input.text === "feather");
+            await until(() => requests.some(request => request.input?.text === "feather"));
         })()
     `);
-    assert.equal(await evaluate('last("retouch-input").input.numbers[0]'), 12);
+    assert.equal(await evaluate('requests.findLast(request => request.input?.text === "feather").input.numbers[0]'), 12);
 });
 
 test("New opens an independent stack and an invalid field does not block navigation", { timeout: 40_000 }, async t => {
@@ -5155,5 +4893,75 @@ test("Export all requests every download from one confirmation without file pick
         await activate("export.acknowledge");
         await until(() => !unsaved());
     })()`);
+    assert.deepEqual(failures, []);
+});
+
+test("Retouch Save commits a browser-local project and leaves the download explicit", { timeout: 40_000 }, async t => {
+    const { evaluate, failures } = await openFixture(t, "window.showSaveFilePicker = undefined;");
+    const saved = await evaluate(`
+        (async () => {
+            await loadFixtureFrames();
+            const result = await stack();
+            await complete(result);
+            await activate("mode.retouch");
+            reply(await retouchState(result, 1, [1, 2], true));
+            await activate("retouch.save-now");
+            await until(() => last("retouch-export")?.localProject).catch(() => { throw new Error("Save did not request a browser-local copy"); });
+            const request = last("retouch-export");
+            reply({ type: "retouch-file", id: request.id, document: result, revision: 1,
+                savePoint: request.savePoint, bytes: new Uint8Array([80, 67, 65, 75, 69]) });
+            await until(() => control("retouch.status")?.textContent.includes("Saved in this browser")).catch(() => { throw new Error("The browser did not confirm Save: " + control("retouch.status")?.textContent); });
+            if (control("retouch.dirty") || !last("retouch-saved")) throw new Error("No confirmed local Save");
+            await activate("mode.retouch");
+            await activateFile("retouch.recover");
+            await until(() => last("retouch-recover")?.local).catch(() => { throw new Error("The browser did not recover the stored copy: " + JSON.stringify(last("retouch-recover"))); });
+            const copy = last("retouch-recover").local;
+            return [copy.name, [...new Uint8Array(await copy.arrayBuffer())]];
+        })()
+    `);
+    assert.deepEqual(saved, ["retouch-r1.pancake", [80, 67, 65, 75, 69]]);
+    assert.deepEqual(failures, []);
+});
+
+test("Retouch commits one-finger painting and cancels a stroke when two fingers pinch", { timeout: 60_000 }, async t => {
+    const { page, evaluate, failures } = await openBrowser(t, `
+        window.editEvents = [];
+        window.Worker = class extends Worker {
+            constructor(...args) {
+                super(...args);
+                this.addEventListener("message", ({ data }) => {
+                    if (data.type === "retouch-state") editEvents.push([data.revision, data.state.pinned_donor]);
+                });
+            }
+        };
+    `, softwareWebGpu);
+    await evaluate(controls);
+    await page("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 2 });
+    const center = await evaluate(`
+        (async () => {
+            await loadFixtureFrames();
+            await activate("stack.start");
+            await statusIs("Stack complete");
+            await activate("mode.retouch");
+            await activate("retouch.source.original.0");
+            await until(() => editEvents.at(-1)?.[1]);
+            const box = control("viewer").getBoundingClientRect();
+            return { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
+        })()
+    `);
+    const touch = (type, touchPoints) => page("Input.dispatchTouchEvent", { type, touchPoints });
+    const first = { ...center, id: 1 };
+    await touch("touchStart", [first]);
+    await touch("touchMove", [{ ...first, x: first.x + 32 }]);
+    await touch("touchEnd", []);
+    await evaluate('until(() => editEvents.at(-1)?.[0] === 1)');
+    const zoom = await evaluate("viewerZoom()");
+    const second = { x: center.x + 28, y: center.y, id: 2 };
+    await touch("touchStart", [first]);
+    await touch("touchStart", [first, second]);
+    await touch("touchMove", [{ ...first, x: first.x - 25 }, { ...second, x: second.x + 25 }]);
+    await touch("touchEnd", []);
+    await evaluate(`until(() => viewerZoom() > ${zoom})`);
+    assert.equal(await evaluate("Math.max(...editEvents.map(([revision]) => revision))"), 1);
     assert.deepEqual(failures, []);
 });
