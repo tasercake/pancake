@@ -49,4 +49,4 @@ Reducing image-to-octree guidance from 6 to 3 and using 24 sampling steps with t
 
 The 1024-resolution TRELLIS.2 cascade used a FLUX.2 conditioning photograph, ray-traced material response in degree-three harmonics and registered photographic color. The morel scored 58. The glass marble lost its internal ribbon and scored 6. This trial was rejected.
 
-The generator combined two internally generated photographic studies, registered their edited result to an octree and lifted silhouette ridges and visible photographic detail into new Gaussians. The beetle scored 53 and the nut 40. The rope scored 13 and the watch 25. This trial was rejected.
+The generator combined two internally generated photographic studies, registered their edited result to an octree and lifted silhouette ridges and visible photographic detail into new Gaussians. The beetle scored 53 and the nut 40. The rope scored 13 and the watch 25. The watch export retained 309,424 of 441,843 Gaussians, and its rendered body had gaps around the gears. This trial was rejected.
