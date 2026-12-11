@@ -224,6 +224,8 @@ pub(super) struct Alignment {
     scale_factor: u32,
     /// Optional region with informative registration detail.
     region: Option<[u8; 4]>,
+    /// Try a short, independently checked affine fit for Parfait.
+    local_affine: bool,
     /// Resampler frozen with this recipe.
     sampling: Resampling,
     /// Previously applied maps, indexed by monotonic source order.
@@ -329,6 +331,8 @@ impl Alignment {
             nearby: None,
             scale_factor,
             region: settings.alignment_region,
+            local_affine: settings.method == crate::config::Method::Parfait
+                && settings.alignment_resampling == Resampling::Cubic,
             sampling: settings.alignment_resampling,
             transforms: Vec::with_capacity(frames.count),
             frozen: None,
@@ -882,7 +886,8 @@ impl Alignment {
                 .map(|fit| (fit.map, fit.confidence))
                 .ok_or(AlignmentIssue::DifferentFraming);
         }
-        let (fit, simplest) = fit_preferred_models(device, reference, source, self.region).await;
+        let (fit, simplest) =
+            fit_preferred_models(device, reference, source, self.region, self.local_affine).await;
         let seed = fit
             .as_ref()
             .map_or(Affine::IDENTITY, |pair| pair.estimate.transform);
@@ -1314,6 +1319,7 @@ mod tests {
             nearby: None,
             scale_factor: 6,
             region: None,
+            local_affine: true,
             sampling: Resampling::Cubic,
             transforms: Vec::new(),
             frozen: None,

@@ -86,7 +86,12 @@ pub(crate) fn fit(
     let down = Affine::IDENTITY.rescale_source(full, small)?;
     let up = Affine::IDENTITY.rescale_source(small, full)?;
     let proxy_seed = down.compose(seed)?.compose(up)?;
-    let matches = collect(reference, source, proxy_seed, center, span);
+    let search = if proxy_seed == Affine::IDENTITY {
+        (24, 3)
+    } else {
+        (9, 2)
+    };
+    let matches = collect(reference, source, proxy_seed, center, span, search);
     let Some((rows, confidence)) = consensus(&matches, span) else {
         return Ok(None);
     };
@@ -106,24 +111,35 @@ pub(crate) fn fit(
     clippy::redundant_pub_crate,
     reason = "the registration job shares this item without exposing it as a public API"
 )]
-#[expect(
-    clippy::many_single_char_names,
-    reason = "the equations use conventional homogeneous matrix and coordinate notation"
-)]
 pub(crate) fn fit_supported(
     reference: &Thumbnail,
     source: &Thumbnail,
     model: Model,
+) -> Result<Option<PerspectiveFit>, String> {
+    if model == Model::Translation {
+        return supported_translation(reference, source);
+    }
+    supported_affine(reference, source, (24, 3))
+}
+
+/// Fit an affine within the requested search radius and check independent cells.
+/// # Errors
+/// Returns invalid normalized coordinates or a singular map.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the equations use conventional homogeneous matrix and coordinate notation"
+)]
+pub(super) fn supported_affine(
+    reference: &Thumbnail,
+    source: &Thumbnail,
+    search: (i16, u16),
 ) -> Result<Option<PerspectiveFit>, String> {
     let w = f32::from(reference.extent.width);
     let h = f32::from(reference.extent.height);
     let side = w.max(h) * 0.5;
     let center = [0.5_f32.mul_add(w, -0.5), 0.5_f32.mul_add(h, -0.5)];
     let span = f64::from(side);
-    if model == Model::Translation {
-        return supported_translation(reference, source);
-    }
-    let matches = collect(reference, source, Affine::IDENTITY, center, span);
+    let matches = collect(reference, source, Affine::IDENTITY, center, span, search);
     let training = matches
         .iter()
         .copied()
@@ -178,7 +194,8 @@ pub(crate) fn fit_supported(
     let proxy_map = coords.compose(raw)?.compose(coords.inverse()?)?;
     let lifted = super::change_extent(proxy_map, reference.extent, reference.canvas)?;
     let coordinates = super::Coordinates::new(reference.canvas);
-    let affine = coordinates.convert(model, coordinates.parameters(model, lifted))?;
+    let affine =
+        coordinates.convert(Model::Affine, coordinates.parameters(Model::Affine, lifted))?;
     Ok(
         super::is_plausible(affine, coordinates).then_some(PerspectiveFit {
             map: affine.into(),
@@ -401,17 +418,13 @@ fn collect(
     seed: Affine,
     center: [f32; 2],
     span: f64,
+    (radius, stride): (i16, u16),
 ) -> Vec<Match> {
     let Some(grid) = SharedGrid::new(reference, source) else {
         return Vec::new();
     };
     let mut matches = Vec::new();
     let reverse = seed.inverse().unwrap_or(Affine::IDENTITY);
-    let (radius, stride) = if seed == Affine::IDENTITY {
-        (24, 3)
-    } else {
-        (9, 2)
-    };
     let normalized = |[x, y]: [f32; 2]| {
         [
             f64::from(x - center[0]) / span,
@@ -570,15 +583,20 @@ impl Search {
         let [x, y] = self.guess;
         let offsets =
             (self.radius.saturating_neg()..=self.radius).step_by(usize::from(self.stride));
-        let trials = offsets.clone().flat_map(|dy| {
-            offsets
-                .clone()
-                .map(move |dx| [x + f32::from(dx), y + f32::from(dy)])
-        });
-        let mut best = ([x, y], score(x, y).unwrap_or(-1.0));
+        let trials = offsets
+            .clone()
+            .flat_map(|dy| offsets.clone().map(move |dx| (dx, dy)));
+        let center = score(x, y);
+        let mut best = ([x, y], center.unwrap_or(-1.0));
         let mut scores = Vec::new();
-        for at in trials {
-            if let Some(score) = score(at[0], at[1]) {
+        for (dx, dy) in trials {
+            let at = [x + f32::from(dx), y + f32::from(dy)];
+            let measured = if dx == 0 && dy == 0 {
+                center
+            } else {
+                score(at[0], at[1])
+            };
+            if let Some(score) = measured {
                 scores.push((at, score));
                 if score > best.1 {
                     best = (at, score);
@@ -589,6 +607,9 @@ impl Search {
             let [x, y] = best.0;
             for dy in [-step, 0.0, step] {
                 for dx in [-step, 0.0, step] {
+                    if dx == 0.0 && dy == 0.0 {
+                        continue;
+                    }
                     if let Some(score) = score(x + dx, y + dy)
                         && score > best.1
                     {
@@ -793,4 +814,34 @@ fn entry(matrix: &[[f64; 9]; 8], row: usize, col: usize) -> Option<f64> {
 )]
 const fn finite_float(value: f64) -> f32 {
     value as f32
+}
+
+#[cfg(test)]
+mod tests {
+    /// A stationary patch needs one score at its central coordinate.
+    /// # Errors
+    /// Returns an incorrect match or a repeated evaluation of the same center.
+    #[test]
+    fn stationary_patch_scores_its_center_once() -> Result<(), String> {
+        let visits = std::cell::Cell::new(0_u32);
+        let search = super::Search {
+            guess: [5.0, 8.0],
+            radius: 2,
+            stride: 1,
+        };
+        let found = search.find(|x, y| {
+            let distance = (x - 5.0).hypot(y - 8.0);
+            if distance == 0.0 {
+                visits.set(visits.get().saturating_add(1));
+            }
+            Some(1.0 - distance)
+        });
+        if found != Some(([5.0, 8.0], 1.0)) || visits.get() != 1 {
+            return Err(format!(
+                "Found {found:?} after {} center evaluations.",
+                visits.get()
+            ));
+        }
+        Ok(())
+    }
 }

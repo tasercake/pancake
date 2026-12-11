@@ -8,6 +8,7 @@ use super::{
 };
 
 mod perspective;
+mod stationary;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -431,7 +432,7 @@ struct PairProxies {
 }
 
 /// Try translation before affine motion, retaining the prepared pair between fits.
-/// The flag reports whether translation supplied the accepted fit directly.
+/// The flag indicates that the fit already has sufficient independent support.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "The registration job shares this helper within Pancake"
@@ -441,7 +442,34 @@ pub(crate) async fn fit_preferred_models(
     reference: &Thumbnail,
     source: &Thumbnail,
     region: Option<[u8; 4]>,
+    local_affine: bool,
 ) -> (Result<PairFit, String>, bool) {
+    if region.is_none() && stationary::agrees(reference, source) {
+        return (Ok(PairFit::UNCHANGED), true);
+    }
+    if local_affine
+        && region.is_none()
+        && reference.extent == source.extent
+        && reference.canvas == source.canvas
+        && reference.support.is_none()
+        && source.support.is_none()
+        && let Ok(Some(fit)) = perspective::supported_affine(reference, source, (5, 2))
+        && fit.confidence >= 0.85
+        && let Some(transform) = fit.map.as_affine()
+    {
+        let estimate = Estimate {
+            transform,
+            confidence: fit.confidence,
+            stationary: false,
+        };
+        return (
+            Ok(PairFit {
+                estimate,
+                issue: None,
+            }),
+            true,
+        );
+    }
     let mut prepared = PairProxies::default();
     let mut fit = async |model| {
         if let Some(region) = region {
@@ -1008,12 +1036,16 @@ impl Refiner {
         if baseline >= 0.9998 && self.identical {
             return Ok(PairFit::UNCHANGED);
         }
-        let (translation, ambiguous_peak) =
-            seed(&mut self.pair, self.coordinates, self.area).await?;
-        if ambiguous_peak && prior.is_none() {
-            return Ok(PairFit::rejected(AlignmentIssue::Ambiguous));
-        }
-        let starting = self.model_seed(prior.unwrap_or(translation)).await?;
+        let initial = if let Some(parameters) = prior {
+            parameters
+        } else {
+            let (parameters, ambiguous) = seed(&mut self.pair, self.coordinates, self.area).await?;
+            if ambiguous {
+                return Ok(PairFit::rejected(AlignmentIssue::Ambiguous));
+            }
+            parameters
+        };
+        let starting = self.model_seed(initial).await?;
         let direct = if self.model == Model::Affine && self.interior {
             self.direct_affine(starting, baseline).await.ok().flatten()
         } else {

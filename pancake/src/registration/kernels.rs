@@ -637,6 +637,12 @@ impl Pair {
         }
     }
 
+    /// Report whether this pair has run its wide translation search.
+    #[cfg(test)]
+    pub(super) const fn has_spectral_seeds(&self) -> bool {
+        self.peaks.is_some()
+    }
+
     /// Find a coarse spectral translation on the same prepared device pair.
     ///
     /// # Errors

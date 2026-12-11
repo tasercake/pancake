@@ -145,6 +145,8 @@ impl Alignment {
             nearby: None,
             scale_factor: settings.scale_factor,
             region: settings.alignment_region,
+            local_affine: settings.method == crate::config::Method::Parfait
+                && settings.alignment_resampling == crate::registration::Resampling::Cubic,
             sampling: settings.alignment_resampling,
             transforms: Vec::with_capacity(source_count),
             frozen: Some(maps),

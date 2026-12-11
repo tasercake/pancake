@@ -292,5 +292,98 @@ fn direct_refinement_recovers_seeded_affine() -> Result<(), String> {
             return Err(format!("Expected {truth:?}, received {map:?}."));
         }
     }
+    let (fit, verified) = cubecl::future::block_on(super::fit_preferred_models(
+        &device, &reference, &source, None, true,
+    ));
+    let fit = fit?;
+    if !verified || fit.issue.is_some() {
+        return Err(format!(
+            "A locally verified affine still requested a wider search: {fit:?}."
+        ));
+    }
+    for point in [[8.0, 8.0], [103.0, 79.0]] {
+        let [x, y] = truth.point(point[0], point[1]);
+        let [u, v] = fit.estimate.transform.point(point[0], point[1]);
+        if (x - u).hypot(y - v) > 0.35 {
+            return Err(format!(
+                "The local affine missed its independent landmark at {point:?}."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A finer level uses the supplied translation without repeating the wide FFT search.
+/// # Errors
+/// Returns a failed fit, inaccurate refined shift, or redundant spectral search.
+#[test]
+fn translated_prior_refines_without_computing_another_spectrum() -> Result<(), String> {
+    use super::{Pair, Refiner, ScoreArea};
+    let size = [64, 48];
+    let pattern = |x: f32, y: f32| {
+        0.2_f32.mul_add(
+            (0.31_f32.mul_add(x, 0.17 * y)).sin(),
+            0.3_f32.mul_add((0.11_f32.mul_add(x, -0.23 * y)).cos(), 0.5),
+        )
+    };
+    let fixed = Thumbnail::from_test_luma(size, |x, y| pattern(f32::from(x), f32::from(y)))?;
+    let moving = Thumbnail::from_test_luma(size, |x, y| pattern(f32::from(x) - 2.0, f32::from(y)))?;
+    let device = cubecl::Device::cpu().map_err(|error| error.to_string())?;
+    let mut search = Refiner {
+        pair: Pair::new(&device, &fixed.pixels, &moving.pixels, fixed.extent),
+        coordinates: Coordinates::new(fixed.extent),
+        model: Model::Translation,
+        area: ScoreArea::Interior,
+        interior: true,
+        identical: false,
+    };
+    let prior = Parameters([2.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    let fit = cubecl::future::block_on(search.fit(Some(prior)))?;
+    let [x, y] = fit.estimate.transform.point(0.0, 0.0);
+    if fit.issue.is_some() || (x - 2.0).abs().max(y.abs()) > 0.1 {
+        return Err(format!("Expected two-pixel translation, got {fit:?}."));
+    }
+    if search.pair.has_spectral_seeds() {
+        return Err("Repeated wide search despite a supplied finer-level seed.".to_owned());
+    }
+    Ok(())
+}
+
+/// A change in fine contrast alone must not move well-constrained coarse landmarks.
+/// # Errors
+/// Returns an invalid proxy, registration failure, or spurious motion.
+#[test]
+fn changing_fine_contrast_preserves_stationary_landmarks() -> Result<(), String> {
+    let size = [160, 128];
+    let make = |detail: f32, shift: f32| {
+        Thumbnail::from_test_luma(size, |x, y| {
+            let u = f32::from(x) - shift;
+            let v = f32::from(y);
+            let broad = 0.18_f32.mul_add(
+                (u.mul_add(0.09, v * 0.05)).sin(),
+                0.13_f32.mul_add((u.mul_add(-0.03, v * 0.13)).cos(), 0.5),
+            );
+            let phase = if (x ^ y).is_multiple_of(2) { 1.0 } else { -1.0 };
+            detail.mul_add(phase, broad)
+        })
+    };
+    let fixed = make(0.10, 0.0)?;
+    let device = cubecl::Device::cpu().map_err(|error| error.to_string())?;
+    for (shift, stationary) in [(0.0, true), (2.25, false)] {
+        let moving = make(0.01, shift)?;
+        let (fit, _) = cubecl::future::block_on(super::fit_preferred_models(
+            &device, &fixed, &moving, None, true,
+        ));
+        let fit = fit?;
+        let [dx, dy] = fit.estimate.transform.point(80.0, 64.0);
+        if fit.issue.is_some()
+            || (dx - 80.0 - shift).hypot(dy - 64.0) > 0.25
+            || fit.estimate.stationary != stationary
+        {
+            return Err(format!(
+                "Expected stationary={stationary} at shift {shift}, got {fit:?}."
+            ));
+        }
+    }
     Ok(())
 }
