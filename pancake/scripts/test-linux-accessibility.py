@@ -75,6 +75,9 @@ class Desktop:
             return GLib.SOURCE_REMOVE
 
         def expired():
+            # The bus can coalesce notifications while the workspace redraws.
+            # Read the current tree at the deadline before reporting a failure.
+            advance()
             loop.quit()
             return GLib.SOURCE_CONTINUE
 
