@@ -100,7 +100,7 @@ function outputDescription(output) {
   const settings = tools.get(output.stacker_name)?.options ?? {};
   const changed = Object.entries(output.options ?? {}).flatMap(([name, value]) => {
     const setting = settings[name];
-    if (name === "method" || !setting || value === setting.default ||
+    if (name === "method" || !setting || value === settingDefault(setting, output.options.method) ||
         (setting.when && ![].concat(setting.when[1]).includes(output.options[setting.when[0]]))) return [];
     const label = setting.choices?.[value] ?? (typeof value === "boolean" ? (value ? "On" : "Off") : value);
     return [`${setting.label} ${label}`];
@@ -1668,6 +1668,10 @@ function applyRuns(history) {
   }
 }
 
+function settingDefault(setting, method) {
+  return setting.method_defaults?.[method] ?? setting.default;
+}
+
 function toolSetting(key, setting, saved) {
   const label = part("label", undefined, "tool-setting");
   const control = part(setting.choices ? "select" : "input");
@@ -1689,7 +1693,7 @@ function toolSetting(key, setting, saved) {
   }
   const text = part("span", setting.label);
   label.append(...(control.type === "checkbox" ? [control, text] : [text, control]));
-  return { label, control, when: setting.when };
+  return { label, control, setting, followsMethod: Boolean(setting.method_defaults && saved === undefined) };
 }
 
 function toolOption(tool, prepared, previous) {
@@ -1713,19 +1717,25 @@ function toolOption(tool, prepared, previous) {
     [key, toolSetting(key, setting, saved?.[key])]));
   grid.append(...Array.from(settings.values(), ({ label }) => label));
   const update = () => {
-    for (const { label, control, when } of settings.values()) {
+    const fusion = settings.get("method")?.control;
+    for (const { label, control, setting, followsMethod } of settings.values()) {
+      const { when } = setting;
+      if (followsMethod) control.checked = settingDefault(setting, fusion?.value);
       const hidden = Boolean(when && ![].concat(when[1]).includes(settings.get(when[0]).control.value));
       label.hidden = hidden;
       control.disabled = hidden;
     }
-    const fusion = settings.get("method")?.control;
     const method = fusion?.selectedOptions[0]?.text ?? tool.method;
     const hint = ready ? "" :
       tool.setup_hint ? " · Local installation required" : " · Sets up on first run";
     subtitle.textContent = method + hint;
     subtitle.title = tool.setup_hint && !tool.available ? tool.setup_hint : subtitle.textContent;
   };
-  details.addEventListener("change", update);
+  details.addEventListener("change", (event) => {
+    const entry = settings.get(event.target.dataset.setting);
+    if (entry) entry.followsMethod = false;
+    update();
+  });
   details.append(summary, grid);
   if (tool.setup_hint && !tool.available) details.append(part("p", tool.setup_hint, "tool-setup-hint muted"));
   card.append(label, details);

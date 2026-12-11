@@ -16,6 +16,7 @@ class Setting:
     minimum: int | float | None = None
     maximum: int | float | None = None
     when: tuple[str, str | tuple[str, ...]] | None = None
+    method_defaults: dict[str, bool] | None = None
 
     def validate(self, value):
         if self.choices is not None:
@@ -43,7 +44,7 @@ SETTINGS = {
             "parfait": "Parfait", "exposure_fusion": "Exposure Fusion",
         }),
         "alignment": Setting("Alignment", "auto", {"auto": "Auto", "off": "Off"}),
-        "crop": Setting("Crop to registered area", False),
+        "crop": Setting("Crop to registered area", True, method_defaults={"exposure_fusion": False}),
     },
     "lapstack": {
         "device": Setting("Processing device", "auto", AUTO_CPU),
@@ -57,7 +58,7 @@ SETTINGS = {
             "openfocus_a": "OpenFocus A", "openfocus_b": "OpenFocus B", "openfocus_c": "OpenFocus C",
             "guided_filter": "Guided filter", "gfgfgf": "GFG-FGF", "dct": "DCT", "dtcwt": "DTCWT",
         }),
-        "alignment": Setting("Alignment", "none", {
+        "alignment": Setting("Alignment", "openfocus", {
             "none": "Off", "ecc": "ECC", "homography": "Homography",
             "openfocus": "OpenFocus", "both": "Homography and ECC",
         }),
@@ -108,7 +109,8 @@ class Stacker:
         options = {}
         for name, setting in settings.items():
             try:
-                options[name] = setting.validate(supplied.get(name, setting.default))
+                default = (setting.method_defaults or {}).get(options.get("method"), setting.default)
+                options[name] = setting.validate(supplied.get(name, default))
             except ValueError as exc:
                 raise ValueError(f"{self.label} · {setting.label}: {exc}") from exc
         if self.id == "helicon" and options["method"] == "c":
