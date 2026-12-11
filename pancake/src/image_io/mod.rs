@@ -1,6 +1,8 @@
 //! Bounded image decoding and full-precision RGB frames shared by both front ends.
 
 mod export;
+#[cfg(any(test, target_family = "wasm"))]
+mod jpeg_codes;
 mod npy;
 mod raw;
 mod strips;
@@ -10,6 +12,8 @@ mod tiled;
 mod tests;
 
 pub use export::{ExportFormat, PreparedExport, encode_bytes, export, prepare_export};
+#[cfg(any(test, target_family = "wasm"))]
+pub use jpeg_codes::{CameraCodes, MAX_PREFETCH_JPEG_BYTES, decode_camera_codes};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use strips::CompactImport;
 pub(crate) use strips::PackedRgb16;
@@ -154,12 +158,25 @@ impl RgbImage {
         samples: Vec<f32>,
         icc_profile: Option<Vec<u8>>,
     ) -> Result<Self, String> {
+        Self::from_normalized_codes(width, height, samples, SampleEncoding::U16, icc_profile)
+    }
+
+    /// Admit an integer raster already converted to finite normalized samples.
+    /// # Errors
+    /// Returns invalid geometry or an incomplete decoded raster.
+    fn from_normalized_codes(
+        width: usize,
+        height: usize,
+        samples: Vec<f32>,
+        sample_encoding: SampleEncoding,
+        icc_profile: Option<Vec<u8>>,
+    ) -> Result<Self, String> {
         validate_sample_count(width, height, samples.len())?;
         Ok(Self {
             width,
             height,
             samples,
-            sample_encoding: SampleEncoding::U16,
+            sample_encoding,
             icc_profile,
             metadata: metadata::PhotoMetadata::default(),
             grayscale_array: false,
@@ -659,13 +676,29 @@ fn raster_to_rgb(
         ColorType::Rgb32F | ColorType::Rgba32F => SampleEncoding::Float,
         _ => return Err("unsupported native sample precision".to_owned()),
     };
-    let mut frame = RgbImage::new(width, height, image.into_rgb32f().into_raw())?;
+    let samples = match image {
+        DynamicImage::ImageRgb8(rgb) => rgb
+            .into_raw()
+            .into_iter()
+            .map(|sample| f32::from(sample) / f32::from(u8::MAX))
+            .collect(),
+        image => image.into_rgb32f().into_raw(),
+    };
+    if sample_encoding != SampleEncoding::Float {
+        return RgbImage::from_normalized_codes(
+            width,
+            height,
+            samples,
+            sample_encoding,
+            icc_profile,
+        );
+    }
+    let mut frame = RgbImage::new(width, height, samples)?;
     // Float TIFF workflows can encode 0–255 values instead of normalized 0–1.
     // Limit the compatibility conversion to that range; retain arbitrary HDR.
-    if format == Some(ImageFormat::Tiff) && sample_encoding == SampleEncoding::Float {
+    if format == Some(ImageFormat::Tiff) {
         normalize_float_codes(&mut frame.samples);
     }
-    frame.sample_encoding = sample_encoding;
     frame.icc_profile = icc_profile;
     Ok(frame)
 }

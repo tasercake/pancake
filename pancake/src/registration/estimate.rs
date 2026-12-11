@@ -1014,7 +1014,16 @@ impl Refiner {
             return Ok(PairFit::rejected(AlignmentIssue::Ambiguous));
         }
         let starting = self.model_seed(prior.unwrap_or(translation)).await?;
-        let parameters = self.run(starting, baseline).await?;
+        let direct = if self.model == Model::Affine && self.interior {
+            self.direct_affine(starting, baseline).await.ok().flatten()
+        } else {
+            None
+        };
+        let parameters = if let Some(parameters) = direct {
+            parameters
+        } else {
+            self.run(starting, baseline).await?
+        };
         let chosen = self.coordinates.convert(self.model, parameters)?;
         let [original, score] = self
             .pair
@@ -1103,6 +1112,48 @@ impl Refiner {
             .await
     }
 
+    /// Refine the seeded affine and photometric model before sampling it densely.
+    /// # Errors
+    /// Returns an invalid proposed map or a device measurement error.
+    async fn direct_affine(
+        &mut self,
+        (mut parameters, seed_score): (Parameters, f32),
+        baseline: f32,
+    ) -> Result<Option<Parameters>, String> {
+        let mut gain = 1.0_f32;
+        let mut bias = 0.0_f32;
+        for _ in 0..8_u8 {
+            let map = self.coordinates.convert(Model::Affine, parameters)?;
+            if !is_plausible(map, self.coordinates) {
+                return Ok(None);
+            }
+            let evidence = self.pair.affine_update(map, gain, bias, self.area).await?;
+            let Some([dx, dy, xx, xy, yx, yy, dg, db]) = solve_affine_update(&evidence) else {
+                return Ok(None);
+            };
+            let corrections = [dx, dy, xx, xy, yx, yy];
+            for (value, delta) in parameters.0.iter_mut().zip(corrections) {
+                *value += delta.clamp(-2.0, 2.0);
+            }
+            gain += dg.clamp(-0.25, 0.25);
+            bias += db.clamp(-0.125, 0.125);
+            if !(0.25..=4.0).contains(&gain) || bias.abs() > 1.0 {
+                return Ok(None);
+            }
+            if corrections.into_iter().fold(0.0_f32, |v, d| v.max(d.abs())) < 0.025
+                && dg.abs().max(db.abs()) < 0.002
+            {
+                break;
+            }
+        }
+        let score = one(&self.scores(&[parameters]).await?)?;
+        // The faster proposal still passes the normal shared-support validation.
+        Ok(
+            (score >= seed_score.max(baseline + MIN_MEASURABLE_GAIN).max(0.94))
+                .then_some(parameters),
+        )
+    }
+
     /// Refine translation and model coefficients at progressively finer steps.
     ///
     /// # Errors
@@ -1185,6 +1236,33 @@ impl Refiner {
             .filter(|&(_, next_score)| next_score > score + 1e-6)
             .max_by(|(_, a), (_, b)| a.total_cmp(b)))
     }
+}
+
+/// Recover an affine and photometric update from the packed symmetric normal equation.
+fn solve_affine_update(moments: &[f64; 45]) -> Option<[f32; 8]> {
+    let mut matrix = [[0.0_f64; 9]; 8];
+    let mut remaining = moments.iter().copied();
+    for row in 0..8_usize {
+        for column in row..8_usize {
+            let value = remaining.next()?;
+            *matrix.get_mut(row)?.get_mut(column)? = value;
+            *matrix.get_mut(column)?.get_mut(row)? = value;
+        }
+        *matrix.get_mut(row)?.last_mut()? = remaining.next()?;
+    }
+    if remaining.next()? < 30.0_f64 {
+        return None;
+    }
+    let step = perspective::solve_matrix(matrix, 8)?;
+    let mut update = [0.0_f32; 8];
+    for (output, input) in update.iter_mut().zip(step) {
+        let rounded = num_traits::ToPrimitive::to_f32(&input)?;
+        if !rounded.is_finite() {
+            return None;
+        }
+        *output = rounded;
+    }
+    Some(update)
 }
 
 /// Confirm transform scale, orthogonality, skew, rotation and center drift.

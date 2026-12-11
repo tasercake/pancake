@@ -168,6 +168,7 @@ pub(crate) async fn warp_resident(
     output: Bounds,
     budget: usize,
     original: ResidentRgb,
+    points: Option<&[u32]>,
 ) -> Result<Option<(Vec<f32>, ResidentRgb)>, String> {
     let expected = output.extent.samples()?;
     let client = device.client();
@@ -198,8 +199,57 @@ pub(crate) async fn warp_resident(
     let warp = WarpPiece::new(&client, input, source, transform, output, Resampling::Cubic);
     let result = warp.submit(&client, 0, expected, Some(tiles));
     drop(warp);
-    let pixels = read(&client, result.clone(), expected).await?;
+    let pixels = if let Some(points) = points {
+        read_rgb_points(&client, result.clone(), expected, points).await?
+    } else {
+        read(&client, result.clone(), expected).await?
+    };
     Ok(Some((pixels, ResidentRgb::new(output.extent, result))))
+}
+
+/// Download selected packed RGB pixels without transferring the full warped image.
+/// # Errors
+/// Returns invalid sample indices or a device readback error.
+async fn read_rgb_points(
+    client: &Client,
+    input: TensorHandle,
+    samples: usize,
+    points: &[u32],
+) -> Result<Vec<f32>, String> {
+    if points.is_empty()
+        || points
+            .iter()
+            .any(|&point| usize::try_from(point).map_or(true, |point| point >= samples / 3))
+    {
+        return Err("Invalid sparse warp sample indices.".into());
+    }
+    let count = points.len().saturating_mul(3);
+    let mut bytes = Bytes::from_bytes_vec(Vec::new());
+    bytes.extend_from_byte_slice(u32::as_bytes(points));
+    let points =
+        TensorHandle::new_contiguous([points.len()], client.create(bytes), u32::cube_type());
+    let output = TensorHandle::empty(client, [count], f32::cube_type());
+    let dimension = CubeDim::new(client, count);
+    let cubes = cubecl::calculate_cube_count_elemwise(client, count, dimension);
+    gather_rgb::launch(
+        client,
+        cubes,
+        dimension,
+        input.into_arg(),
+        points.into_arg(),
+        output.clone().into_arg(),
+    );
+    read(client, output, count).await
+}
+
+/// Copy three consecutive channels per selected pixel.
+#[cube(launch, expand_only)]
+fn gather_rgb(input: &Tensor<f32>, points: &Tensor<u32>, output: &mut Tensor<f32>) {
+    if ABSOLUTE_POS >= output.len() {
+        terminate!();
+    }
+    let point = usize::cast_from(points[ABSOLUTE_POS / 3]);
+    output[ABSOLUTE_POS] = input[point * 3 + ABSOLUTE_POS % 3];
 }
 
 /// Device input and mapping for a warp in absolute destination coordinates.
@@ -294,8 +344,8 @@ impl WarpPiece {
     reason = "the four scalars are entries of the sampling Jacobian"
 )]
 fn filter_scales([[a, b], [c, d]]: [[f32; 2]; 2]) -> [f32; 2] {
-    let x = a.hypot(b);
-    let y = c.hypot(d);
+    let x = libm::hypotf(a, b);
+    let y = libm::hypotf(c, d);
     let cross = a.mul_add(c, b * d).abs();
     // For orthogonal rows the footprint is separable. A shear enlarges both
     // cutoffs so its most compressed direction cannot leak an alias.
@@ -770,6 +820,212 @@ impl Pair {
     }
 }
 
+/// Geometry coefficients followed by gain and offset in the affine optimizer.
+const AFFINE_FIT_TERMS: usize = 8;
+/// Upper triangle, gradient and count for one block of robust observations.
+const AFFINE_FIT_VALUES: usize = 45;
+/// Use a small fixed stride to limit work until the dense acceptance check.
+const AFFINE_FIT_STRIDE: usize = 3;
+/// Keep each work item small enough to retain its normal equation in registers.
+const AFFINE_FIT_BLOCK: usize = 16;
+
+impl Pair {
+    /// Collect a gain- and bias-aware affine update in one device readback.
+    /// # Errors
+    /// Returns an oversized proxy or unsuccessful device result.
+    pub(super) async fn affine_update(
+        &self,
+        map: Affine,
+        gain: f32,
+        bias: f32,
+        area: ScoreArea,
+    ) -> Result<[f64; AFFINE_FIT_VALUES], String> {
+        self.stream
+            .attach(self.collect_affine_update(map, gain, bias, area))
+            .await
+    }
+
+    /// Run the robust normal equations on this immutable prepared pair.
+    /// # Errors
+    /// Returns an oversized proxy or invalid device moments.
+    async fn collect_affine_update(
+        &self,
+        map: Affine,
+        gain: f32,
+        bias: f32,
+        area: ScoreArea,
+    ) -> Result<[f64; AFFINE_FIT_VALUES], String> {
+        let [width, height] = [self.extent.width, self.extent.height].map(usize::from);
+        let margin_x = area.margin(width);
+        let margin_y = area.margin(height);
+        let columns = width
+            .saturating_sub(margin_x.saturating_mul(2))
+            .div_ceil(AFFINE_FIT_STRIDE);
+        let rows = height
+            .saturating_sub(margin_y.saturating_mul(2))
+            .div_ceil(AFFINE_FIT_STRIDE);
+        let samples = columns
+            .checked_mul(rows)
+            .ok_or("Oversized affine update lattice.")?;
+        let blocks = samples.div_ceil(AFFINE_FIT_BLOCK);
+        let total = blocks
+            .checked_mul(AFFINE_FIT_VALUES)
+            .ok_or("Oversized affine update.")?;
+        let metadata = [width, height, margin_x, margin_y, columns, samples, blocks]
+            .map(|entry| u32::try_from(entry).map_err(|error| error.to_string()))
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
+        let [[a, b, tx], [c, d, ty]] = map.matrix();
+        let center_x = 0.5_f32.mul_add(f32::from(self.extent.width), -0.5);
+        let center_y = 0.5_f32.mul_add(f32::from(self.extent.height), -0.5);
+        let inverse_span = center_x.max(center_y).max(1.0).recip();
+        let parameters = upload(
+            &self.client,
+            &[
+                a,
+                b,
+                tx,
+                c,
+                d,
+                ty,
+                gain,
+                bias,
+                center_x,
+                center_y,
+                inverse_span,
+            ],
+        );
+        let layout = TensorHandle::new_contiguous(
+            [metadata.len()],
+            self.client.create_from_slice(u32::as_bytes(&metadata)),
+            u32::cube_type(),
+        );
+        let output = TensorHandle::empty(&self.client, [total], f32::cube_type());
+        let dimension = CubeDim::new(&self.client, blocks.min(64));
+        let groups = cubecl::calculate_cube_count_elemwise(&self.client, blocks, dimension);
+        affine_moments::launch(
+            &self.client,
+            groups,
+            dimension,
+            self.reference.clone().into_arg(),
+            self.source.clone().into_arg(),
+            parameters.into_arg(),
+            layout.into_arg(),
+            output.clone().into_arg(),
+        );
+        read_with(&self.client, output, total, |readback| {
+            let mut moments = [0.0_f64; AFFINE_FIT_VALUES];
+            for record in readback.as_chunks::<AFFINE_FIT_VALUES>().0 {
+                for (sum, &value) in moments.iter_mut().zip(record) {
+                    *sum += f64::from(value);
+                }
+            }
+            moments
+        })
+        .await
+    }
+}
+
+/// Bilinear moving intensity and the exact gradient inside the selected cell.
+#[cube(expand_only)]
+fn intensity_gradient(
+    source: &Tensor<f32>,
+    x: f32,
+    y: f32,
+    width: usize,
+    height: usize,
+) -> (f32, f32, f32) {
+    let column = usize::cast_from(x);
+    let row = usize::cast_from(y);
+    let next_x = (column + 1).min(width - 1);
+    let next_y = (row + 1).min(height - 1);
+    let u = x - f32::cast_from(column);
+    let v = y - f32::cast_from(row);
+    let upper_left = source[row * width + column];
+    let upper_dx = source[row * width + next_x] - upper_left;
+    let lower_left = source[next_y * width + column];
+    let lower_dx = source[next_y * width + next_x] - lower_left;
+    let upper = upper_left + u * upper_dx;
+    let lower = lower_left + u * lower_dx;
+    let dy = lower - upper;
+    (upper + v * dy, upper_dx + v * (lower_dx - upper_dx), dy)
+}
+
+/// Fit small affine increments with a continuous robust weight on each residual.
+#[cube(launch, expand_only)]
+fn affine_moments(
+    reference: &Tensor<f32>,
+    source: &Tensor<f32>,
+    parameters: &Tensor<f32>,
+    layout: &Tensor<u32>,
+    output: &mut Tensor<f32>,
+) {
+    let block = ABSOLUTE_POS;
+    if block >= usize::cast_from(layout[6]) {
+        terminate!();
+    }
+    let width = usize::cast_from(layout[0]);
+    let height = usize::cast_from(layout[1]);
+    let margin_x = usize::cast_from(layout[2]);
+    let margin_y = usize::cast_from(layout[3]);
+    let columns = usize::cast_from(layout[4]);
+    let samples = usize::cast_from(layout[5]);
+    let gain = parameters[6];
+    let bias = parameters[7];
+    let center_x = parameters[8];
+    let center_y = parameters[9];
+    let inv_span = parameters[10];
+    let rows = affine_rows(parameters, 0);
+    let last_x = f32::cast_from(width - 1);
+    let last_y = f32::cast_from(height - 1);
+    let start = block * AFFINE_FIT_BLOCK;
+    let end = (start + AFFINE_FIT_BLOCK).min(samples);
+    let mut moments = Array::<f32>::new(AFFINE_FIT_VALUES);
+    for i in 0..AFFINE_FIT_VALUES {
+        moments[i] = 0.0_f32;
+    }
+    for site in start..end {
+        let column = margin_x + (site % columns) * AFFINE_FIT_STRIDE;
+        let row = margin_y + (site / columns) * AFFINE_FIT_STRIDE;
+        let x = f32::cast_from(column);
+        let y = f32::cast_from(row);
+        let (mapped_x, mapped_y) = mapped_position(rows, x, y);
+        if mapped_x >= 0.0 && mapped_x <= last_x && mapped_y >= 0.0 && mapped_y <= last_y {
+            let (intensity, ix, iy) = intensity_gradient(source, mapped_x, mapped_y, width, height);
+            let residual = reference[row * width + column] - (gain * intensity + bias);
+            let contrast = residual / 0.06_f32;
+            let weight = 1.0_f32 / (1.0_f32 + contrast * contrast);
+            let u = (x - center_x) * inv_span;
+            let v = (y - center_y) * inv_span;
+            let dx = gain * ix;
+            let dy = gain * iy;
+            let mut jacobian = Array::<f32>::new(AFFINE_FIT_TERMS);
+            jacobian[0] = dx;
+            jacobian[1] = dy;
+            jacobian[2] = u * dx;
+            jacobian[3] = v * dx;
+            jacobian[4] = u * dy;
+            jacobian[5] = v * dy;
+            jacobian[6] = intensity;
+            jacobian[7] = 1.0_f32;
+            let mut index = 0_usize;
+            for a in 0..AFFINE_FIT_TERMS {
+                let coefficient = weight * jacobian[a];
+                for b in a..AFFINE_FIT_TERMS {
+                    moments[index] += coefficient * jacobian[b];
+                    index += 1;
+                }
+                moments[index] += coefficient * residual;
+                index += 1;
+            }
+            moments[index] += 1.0_f32;
+        }
+    }
+    for i in 0..AFFINE_FIT_VALUES {
+        output[block * AFFINE_FIT_VALUES + i] = moments[i];
+    }
+}
+
 /// Reduce block moments in fixed order and evaluate normalized correlation.
 #[expect(
     clippy::as_conversions,
@@ -1145,4 +1401,42 @@ fn correlation_moments(
     output[record + 3] = sum_bb;
     output[record + 4] = sum_ab;
     output[record + 5] = supported_count;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filter_scales;
+
+    /// A sparse readback retains exact float bits and requested pixel order.
+    /// # Errors
+    /// Returns unavailable CPU runtime, failed readback, or wrong samples.
+    #[test]
+    fn warp_readback_gathers_packed_rgb() -> Result<(), String> {
+        let device = cubecl::Device::cpu().map_err(|error| error.to_string())?;
+        let client = device.client();
+        let pixels = [0.0, -0.0, 0.25, 0.125, 0.5, 1.0, 0.75, 0.625, 0.875];
+        let input = super::upload(&client, &pixels);
+        let sparse = cubecl::future::block_on(super::read_rgb_points(&client, input, 9, &[2, 0]))?;
+        let expected = [0.75_f32, 0.625, 0.875, 0.0, -0.0, 0.25].map(f32::to_bits);
+        if sparse.into_iter().map(f32::to_bits).ne(expected) {
+            return Err("Sparse warp readback changed packed RGB values or order.".into());
+        }
+        Ok(())
+    }
+
+    /// Keep identical affine cutoffs for the native and Wasm warp samplers.
+    /// # Errors
+    /// Returns a cutoff whose bits differ from the portable result.
+    #[test]
+    fn affine_filter_cutoff_has_portable_rounding() -> Result<(), String> {
+        let matrix = [
+            [f32::from_bits(0x3f8f_9484), f32::from_bits(0xbb97_5cf6)],
+            [f32::from_bits(0x3bcd_af14), f32::from_bits(0x3f8e_6253)],
+        ];
+        let actual = filter_scales(matrix).map(f32::to_bits);
+        if actual != [0x3f8f_b09c, 0x3f8e_7eea] {
+            return Err(format!("Unexpected affine cutoff bits {actual:08x?}."));
+        }
+        Ok(())
+    }
 }

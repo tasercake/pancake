@@ -1,8 +1,54 @@
 //! Geometric support for quality evidence before rendering an aligned bracket.
 
-use crate::registration::{Resampling, Sampling, Transform};
+use crate::registration::{Affine, Coverage, Resampling, Sampling, Transform};
 
 use super::{Bounds, Method, Quality, RgbImage};
+
+/// Sparse warp measurements preserve the entire report under cropped coverage.
+/// # Errors
+/// Returns invalid fixture geometry, a missing point, or an advisory mismatch.
+#[test]
+fn sparse_warp_preserves_advisory_measurements() -> Result<(), String> {
+    let extent = [201, 165];
+    let [width, height] = extent;
+    let canvas = Bounds::new(0, 0, width, height)?;
+    let map = Affine::from_matrix([[1.0, 0.0, 10.0], [0.0, 1.0, -16.0]])?;
+    let coverage = Coverage::union(canvas, [(map, extent)])?;
+    let mut full = Quality::new(canvas, 3, Method::Parfait);
+    let mut sparse = Quality::new(canvas, 3, Method::Parfait);
+    let points = sparse.readback_points().ok_or("Missing advisory points.")?;
+    if points.is_empty() || points.len() >= width.saturating_mul(height) {
+        return Err("The advisory sample set did not reduce the full image.".into());
+    }
+    for frame in 0..3_usize {
+        let scale = [0.25, 0.5, 0.75]
+            .get(frame)
+            .copied()
+            .ok_or("Missing scale.")?;
+        let pixels = (0..height)
+            .flat_map(|y| {
+                (0..width).map(move |x| {
+                    if (x.saturating_add(y) % 3) == 0 {
+                        [scale, 0.25, 0.5]
+                    } else {
+                        [0.0, scale, 0.75]
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut sampled = Vec::new();
+        for &point in &points {
+            let position = usize::try_from(point).map_err(|error| error.to_string())?;
+            sampled.extend(pixels.get(position).ok_or("Sample outside fixture.")?);
+        }
+        full.registered(frame, pixels.as_flattened(), &coverage, true);
+        sparse.registered_samples(frame, &points, &sampled, &coverage, true);
+    }
+    if full.finish(canvas, None) != sparse.finish(canvas, None) {
+        return Err("Sparse warp measurements changed the advisory report.".into());
+    }
+    Ok(())
+}
 
 /// A changing denominator moves the observed brightness to the true source locations.
 /// # Errors

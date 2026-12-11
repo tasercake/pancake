@@ -17,7 +17,7 @@ fn sampled_gaussian(window: u16, sigma: f32) -> Vec<f32> {
     let center = (f32::from(window) - 1.0) * 0.5;
     let offsets = (0..window).map(|i| {
         let delta = (f32::from(i) - center) / sigma;
-        (-0.5 * delta * delta).exp()
+        libm::expf(-0.5 * delta * delta)
     });
     let mut coefficients = offsets.collect::<Vec<_>>();
     let total = coefficients.iter().sum::<f32>();

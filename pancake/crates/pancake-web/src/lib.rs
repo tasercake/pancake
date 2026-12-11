@@ -4,4 +4,4 @@
 mod worker;
 
 #[cfg(target_family = "wasm")]
-pub use worker::{app_version, preview_file, source_order};
+pub use worker::{app_version, decode_stack_camera, preview_file, source_order};

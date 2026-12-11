@@ -737,6 +737,11 @@ fn solve(matches: impl Iterator<Item = Match>, terms: usize) -> Option<[f64; 8]>
             }
         }
     }
+    solve_matrix(matrix, terms)
+}
+
+/// Solve an assembled normal equation with pivoting and finite-result checks.
+pub(super) fn solve_matrix(mut matrix: [[f64; 9]; 8], terms: usize) -> Option<[f64; 8]> {
     for column in 0..terms {
         let pivot = (column..terms).max_by(|&a, &b| {
             let value = |row| entry(&matrix, row, column).unwrap_or_default().abs();

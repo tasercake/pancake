@@ -178,7 +178,7 @@ impl Candidate {
 }
 
 /// Resources available when admitting a fitted frame into fusion.
-pub(super) struct FrameAdmission {
+pub(super) struct FrameAdmission<'a> {
     /// Working bytes for the proxy and RGB warp.
     pub(super) budget: usize,
     /// Allow the original upload to pass through for unchanged geometry.
@@ -187,6 +187,22 @@ pub(super) struct FrameAdmission {
     pub(super) warp_resident: bool,
     /// Whether fusion has enough storage for a fitted partial footprint.
     pub(super) allow_partial: bool,
+    /// Advisory sample positions when fusion can consume RGB on the device.
+    pub(super) readback: Option<&'a [u32]>,
+}
+
+/// Host access to a normalized source and its optional retained device raster.
+pub(super) enum NormalizedFrame {
+    /// Full host raster and a reusable upload when available.
+    Full(Vec<f32>, Option<ResidentRgb>),
+    /// Packed advisory pixels in plan order and the full raster on the device.
+    Sampled(Vec<f32>, ResidentRgb),
+}
+
+impl From<(Vec<f32>, Option<ResidentRgb>)> for NormalizedFrame {
+    fn from((pixels, resident): (Vec<f32>, Option<ResidentRgb>)) -> Self {
+        Self::Full(pixels, resident)
+    }
 }
 
 /// Input-by-input alignment and compact reference image ownership.
@@ -371,8 +387,8 @@ impl Alignment {
         index: usize,
         image: RgbImage,
         control: &JobControl,
-        admission: FrameAdmission,
-    ) -> Result<(Vec<f32>, Option<ResidentRgb>), JobError> {
+        admission: FrameAdmission<'_>,
+    ) -> Result<NormalizedFrame, JobError> {
         let stage = if self.enabled || self.correction_for(index).is_some() || self.frozen.is_some()
         {
             Stage::Register
@@ -386,7 +402,8 @@ impl Alignment {
             // Slab overlaps reuse the first pass's geometry and outcome.
             return self
                 .render_recorded(device, image, previous, &admission)
-                .await;
+                .await
+                .map(NormalizedFrame::from);
         }
         if index != self.transforms.len() {
             return Err("registration inputs were not presented in order".into());
@@ -396,7 +413,7 @@ impl Alignment {
                 .render_recorded(device, image, &map, &admission)
                 .await?;
             self.transforms.push(map);
-            return Ok(rendered);
+            return Ok(rendered.into());
         }
         let mut candidate = self
             .estimate(
@@ -438,11 +455,16 @@ impl Alignment {
                 self.canvas,
                 admission.budget,
                 reusable,
+                admission.readback,
             )
             .await
         {
             self.record(candidate, original, size, None);
-            return Ok((pixels, Some(resident)));
+            return Ok(if admission.readback.is_some() {
+                NormalizedFrame::Sampled(pixels, resident)
+            } else {
+                NormalizedFrame::Full(pixels, Some(resident))
+            });
         }
         let pixels = match self
             .render(device, &image, original, admission.budget, corrected)
@@ -461,7 +483,10 @@ impl Alignment {
         };
         let resident = candidate.resident.take();
         self.record(candidate, original, size, None);
-        Ok((pixels.unwrap_or_else(|| image.into_samples()), resident))
+        Ok(NormalizedFrame::Full(
+            pixels.unwrap_or_else(|| image.into_samples()),
+            resident,
+        ))
     }
 
     /// Render the map used for fusion, returning no buffer for a direct original.

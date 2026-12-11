@@ -18,7 +18,7 @@ use crate::result_view::{DepthEstimator, DepthMap};
 use crate::runtime::SelectedRuntime;
 
 use super::quality::Quality;
-use super::registration::{Alignment, FrameAdmission, SourceMap};
+use super::registration::{Alignment, FrameAdmission, NormalizedFrame, SourceMap};
 use super::{Activity, JobControl, JobError, JobSnapshot, JobState, LivePreview, Stage};
 
 use inspection::{Inspection, SlabWeights};
@@ -595,6 +595,8 @@ struct Originals<'a, Load> {
     depth: Option<DepthEstimator>,
     /// Bounded advisory evidence accumulated alongside the actual blend.
     quality: Quality,
+    /// Sparse advisory readback for a retained GPU warp without other host consumers.
+    readback: Option<Vec<u32>>,
     /// Whether registration can share the original upload with fusion.
     retain_input: bool,
     /// Reference RGB interpretation shared by every frame fed to fusion.
@@ -816,7 +818,8 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
             }
             Original::Rgb(image) => image,
         };
-        let (pixels, resident) = self
+        let readback = self.readback.as_deref().filter(|_| !reuse);
+        let frame = self
             .alignment
             .normalize(
                 self.device,
@@ -828,11 +831,34 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
                     retain_input: self.retain_input,
                     warp_resident: matches!(accumulator, Accumulator::Parfait(_)),
                     allow_partial: accumulator.accepts_partial_coverage(),
+                    readback,
                 },
             )
             .await?;
         let coverage = self.alignment.coverage_for_frame(index)?;
         self.control.checkpoint_async(Stage::Fuse).await?;
+        let (pixels, resident) = match frame {
+            NormalizedFrame::Full(pixels, resident) => (pixels, resident),
+            NormalizedFrame::Sampled(samples, resident) => {
+                let points = readback.ok_or("Missing advisory warp readback positions.")?;
+                self.quality.registered_samples(
+                    index,
+                    points,
+                    &samples,
+                    &coverage,
+                    self.alignment.motion_comparable(index),
+                );
+                return accumulator
+                    .add_frame(
+                        Cow::Borrowed(&[]),
+                        Some(resident),
+                        &coverage,
+                        capture_weights,
+                    )
+                    .await
+                    .map_err(JobError::from);
+            }
+        };
         self.quality.registered(
             index,
             &pixels,
@@ -1026,8 +1052,17 @@ pub(super) async fn process(
         .await?
     };
     control.checkpoint_async(Stage::Prepare).await?;
+    let quality = Quality::new(plan.canvas, frames.count, settings.method);
+    let readback = (retain_input
+        && depth.is_none()
+        && settings.method == Method::Parfait
+        && settings.alignment == AlignmentMode::Auto)
+        .then(|| quality.readback_points())
+        .flatten()
+        .filter(|points| !points.is_empty());
     let mut originals = Originals {
-        quality: Quality::new(plan.canvas, frames.count, settings.method),
+        quality,
+        readback,
         frames,
         plan: &plan,
         control,

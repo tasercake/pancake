@@ -59,7 +59,79 @@ const WEIGHT_TAPS: [(usize, f32); 40] = [
 
 #[cfg(test)]
 mod tests {
-    use super::{WEIGHT_RADIUS, WEIGHT_TAPS};
+    use cubecl::{prelude::*, std::tensor::TensorHandle};
+
+    use super::{WEIGHT_RADIUS, WEIGHT_TAPS, round_energy, sum_contrast};
+
+    /// Evaluate the rounding boundary in the compute runtime.
+    #[cube(launch, expand_only)]
+    fn contrast_boundary(input: &Tensor<f32>, output: &mut Tensor<f32>) {
+        if ABSOLUTE_POS < output.len() {
+            output[ABSOLUTE_POS] = round_energy(input[ABSOLUTE_POS]);
+        }
+    }
+
+    /// Check that the two weak sides of a contrast probe contribute together.
+    #[cube(launch, expand_only)]
+    fn contrast_pairing(input: &Tensor<f32>, output: &mut Tensor<f32>) {
+        if ABSOLUTE_POS == 0 {
+            output[0] = sum_contrast(input[0], input[1], input[2], input[3]);
+        }
+    }
+
+    /// Preserve a full low bit of contrast when each of two sides supplies half.
+    /// # Errors
+    /// Returns a runtime error or a lost contrast term.
+    #[test]
+    fn contrast_sum_retains_two_half_bit_terms() -> Result<(), String> {
+        let device = cubecl::Device::cpu().map_err(|error| error.to_string())?;
+        let client = device.client();
+        let half_bit = f32::from_bits(0x3380_0000);
+        let input = super::upload(&client, &[1.0, 0.0, half_bit, half_bit]);
+        let output = TensorHandle::empty(&client, [1_usize], f32::cube_type());
+        contrast_pairing::launch(
+            &client,
+            CubeCount::Static(1, 1, 1),
+            CubeDim::new_single(),
+            input.into_arg(),
+            output.clone().into_arg(),
+        );
+        let values =
+            cubecl::future::block_on(super::super::super::tensor::read_image(&client, output, 1))?;
+        if values.into_iter().map(f32::to_bits).ne([0x3f80_0001]) {
+            return Err("Adding weak contrast terms separately lost their combined energy.".into());
+        }
+        Ok(())
+    }
+
+    /// Preserve the low significand bit of a bounded contrast intermediate.
+    /// # Errors
+    /// Returns a device error or a changed contrast value.
+    #[test]
+    fn contrast_boundary_preserves_valid_bits() -> Result<(), String> {
+        let device = cubecl::Device::cpu().map_err(|error| error.to_string())?;
+        let client = device.client();
+        let bits = [0x38fc_bd17, 0x38fc_bd19, 0x3f80_0001, 0x427f_ffff];
+        let input = super::upload(&client, &bits.map(f32::from_bits));
+        let output = TensorHandle::empty(&client, [bits.len()], f32::cube_type());
+        let (groups, dim) = super::elementwise(&client, bits.len());
+        contrast_boundary::launch(
+            &client,
+            groups,
+            dim,
+            input.into_arg(),
+            output.clone().into_arg(),
+        );
+        let values = cubecl::future::block_on(super::super::super::tensor::read_image(
+            &client,
+            output,
+            bits.len(),
+        ))?;
+        if values.into_iter().map(f32::to_bits).ne(bits) {
+            return Err("Contrast rounding discarded a valid significand bit.".into());
+        }
+        Ok(())
+    }
 
     /// On a flat guide, the blend filter should nearly cancel alternating
     /// confidence samples. A symmetric 41-tap triangle has DC gain 441,
@@ -215,7 +287,9 @@ impl Context {
         submission: Submission,
     ) {
         let client = &state.client;
-        let (groups, dim) = elementwise(client, shape.area);
+        // Keep fewer lanes in each group for the unrolled vertical guide and composition.
+        let dim = CubeDim::new(client, shape.area.min(64));
+        let groups = cubecl::calculate_cube_count_elemwise(client, shape.area, dim);
         let coverage_arg = || coverage.map(|mask| mask.clone().binding().into_buffer_arg());
         let sources = state
             .inspection
@@ -695,6 +769,25 @@ fn variation_at(
     }
 }
 
+/// Keep rounding boundaries at full precision using the upper bound on contrast energy.
+/// Each squared signal difference is at most 16 and their weighted sum is at most 64.
+#[cube(expand_only)]
+fn round_energy(value: f32) -> f32 {
+    f32::reinterpret(u32::min(u32::reinterpret(value), 0x4280_0000))
+}
+
+/// Combine pairs before adding all four terms to keep weak contrast contributions.
+#[cube(expand_only)]
+fn sum_contrast(first: f32, second: f32, third: f32, fourth: f32) -> f32 {
+    round_energy(round_energy(first + second) + round_energy(third + fourth))
+}
+
+/// Keep the fixed contrast rounding used for the unmasked guide.
+#[cube(expand_only)]
+fn round_unmasked_energy(value: f32) -> f32 {
+    f32::reinterpret(u32::reinterpret(value) & 0xffff_fffe)
+}
+
 /// Measure surrounding contrast, enclosed regions and changes through the center.
 #[cube(expand_only)]
 fn background_variation(
@@ -739,11 +832,24 @@ fn background_variation(
             f32::min(horizontal, vertical),
             f32::max(f32::min(left, right), f32::min(top, bottom)),
         );
-        variation += (f32::min(horizontal, second)
-            + f32::min(vertical, second)
-            + f32::min(left, right)
-            + f32::min(top, bottom))
-            * weight;
+        let a = f32::min(horizontal, second);
+        let b = f32::min(vertical, second);
+        let c = f32::min(left, right);
+        let d = f32::min(top, bottom);
+        #[comptime]
+        match coverage {
+            ComptimeOption::Some(_) => {
+                let energy = sum_contrast(a, b, c, d);
+                variation = round_energy(variation + round_energy(energy * weight));
+            }
+            ComptimeOption::None => {
+                let pair = round_unmasked_energy(a + b);
+                let triple = round_unmasked_energy(pair + c);
+                let energy = round_unmasked_energy(triple + d);
+                variation =
+                    round_unmasked_energy(variation + round_unmasked_energy(energy * weight));
+            }
+        }
     }
     (variation * 0.25, enclosed, through)
 }

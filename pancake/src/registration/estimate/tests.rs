@@ -202,3 +202,95 @@ fn plausibility_measures_drift_at_the_reference_center() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Recover a known update from symmetric device records with coupled terms.
+/// # Errors
+/// Returns a singular equation, a missing test entry or incorrect parameters.
+#[test]
+fn packed_affine_equations_preserve_geometry_and_photometry() -> Result<(), String> {
+    let step: [f64; 8] = [0.25, -0.5, 0.125, -0.25, 0.75, 1.0, -0.125, 0.25];
+    let mut records = [0.0_f64; 45];
+    let mut destination = records.iter_mut();
+    for (row, &target) in step.iter().enumerate() {
+        for column in row..step.len() {
+            *destination.next().ok_or("Missing matrix entry.")? =
+                if row == column { 16.0_f64 } else { 1.0_f64 };
+        }
+        *destination.next().ok_or("Missing right-hand side.")? =
+            15.0_f64.mul_add(target, step.iter().sum());
+    }
+    *destination.next().ok_or("Missing support count.")? = 100.0_f64;
+    let result = super::solve_affine_update(&records).ok_or("Could not solve test geometry.")?;
+    let expected: [f32; 8] = [0.25, -0.5, 0.125, -0.25, 0.75, 1.0, -0.125, 0.25];
+    if result.map(f32::to_bits) != expected.map(f32::to_bits) {
+        return Err(format!("Expected {expected:?}, got {result:?}."));
+    }
+    Ok(())
+}
+
+/// Refine a seeded affine across a change in exposure on the portable compute path.
+/// # Errors
+/// Returns an unavailable device, invalid fixture, rejected proposal, or wrong geometry.
+#[test]
+fn direct_refinement_recovers_seeded_affine() -> Result<(), String> {
+    use super::{Pair, Refiner, ScoreArea, one};
+
+    let size = [112, 88];
+    let extent = Extent::new(size[0], size[1])?;
+    let coordinates = Coordinates::new(extent);
+    let span = coordinates.span;
+    let truth = coordinates.convert(
+        Model::Affine,
+        Parameters([
+            1.72,
+            -1.26,
+            0.028 * span,
+            -0.012 * span,
+            0.018 * span,
+            -0.017 * span,
+        ]),
+    )?;
+    let inverse = truth.inverse()?;
+    let pattern = |x: f32, y: f32| {
+        let u = x - coordinates.x;
+        let v = y - coordinates.y;
+        [
+            (0.09_f32, 0.41_f32.mul_add(v, 0.32 * u).sin()),
+            (0.11_f32, (-0.26_f32).mul_add(v, 0.21 * u).sin()),
+            (0.12_f32, 0.07_f32.mul_add(v, 0.40 * u).cos()),
+            (0.08_f32, (-0.53_f32).mul_add(v, 0.16 * u).cos()),
+        ]
+        .into_iter()
+        .fold(0.5, |sum, (amplitude, value)| amplitude.mul_add(value, sum))
+    };
+    let reference = Thumbnail::from_test_luma(size, |x, y| pattern(f32::from(x), f32::from(y)))?;
+    let source = Thumbnail::from_test_luma(size, |x, y| {
+        let [u, v] = inverse.point(f32::from(x), f32::from(y));
+        (pattern(u, v) - 0.06) / 1.17
+    })?;
+    let device = cubecl::Device::cpu().map_err(|error| error.to_string())?;
+    let mut refiner = Refiner {
+        pair: Pair::new(&device, &reference.pixels, &source.pixels, extent),
+        coordinates,
+        model: Model::Affine,
+        area: ScoreArea::Interior,
+        interior: true,
+        identical: false,
+    };
+    let predicted = cubecl::future::block_on(async {
+        let baseline = one(&refiner.scores(&[Parameters::default()]).await?)?;
+        let initial = Parameters([1.0, -1.0, 0.0, 0.0, 0.0, 0.0]);
+        let seed_score = one(&refiner.scores(&[initial]).await?)?;
+        refiner.direct_affine((initial, seed_score), baseline).await
+    })?
+    .ok_or("Direct refinement rejected the known affine.")?;
+    let map = coordinates.convert(Model::Affine, predicted)?;
+    for [x, y] in [[0.0, 0.0], [111.0, 0.0], [0.0, 87.0], [111.0, 87.0]] {
+        let [actual_x, actual_y] = map.point(x, y);
+        let [expected_x, expected_y] = truth.point(x, y);
+        if (actual_x - expected_x).hypot(actual_y - expected_y) > 0.08 {
+            return Err(format!("Expected {truth:?}, received {map:?}."));
+        }
+    }
+    Ok(())
+}

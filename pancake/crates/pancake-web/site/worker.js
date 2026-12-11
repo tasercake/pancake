@@ -1,4 +1,5 @@
-import init, { BrowserImage, BrowserRetouch, BrowserStacker, app_version, preview_file, source_order } from "./engine.js";
+import init, { BrowserImage, BrowserRetouch, BrowserStacker, app_version, decode_stack_camera, preview_file, source_order } from "./engine.js";
+import { stackDecodeQueue } from "./local-files.js";
 import { fetchStartupWasm } from "./startup-wasm.js";
 
 // Leave room for the shared stack working set, preview conversion and exports.
@@ -21,20 +22,23 @@ let sourceInspector = null;
 let viewport = [1, 1];
 const previews = new Map();
 let wiggle = null;
+let fileDecoders = null;
 const thumbnails = new Map();
 const nearby = new Map();
 
 // Source inspection can decode on a separate worker while this one owns a stack.
-const sourceOnly = new URL(import.meta.url).searchParams.has("sources");
-const bindings = sourceOnly ? init() : init({
+const workerMode = new URL(import.meta.url).searchParams;
+const sourceOnly = workerMode.has("sources");
+const decodeOnly = workerMode.has("decode");
+const bindings = (sourceOnly || decodeOnly) ? init() : init({
     // Let the workspace preload lead while both modules are downloading.
     module_or_path: fetchStartupWasm(new URL("./engine_bg.wasm", import.meta.url),
         received => postMessage({ type: "startup-download", received }), "low"),
 });
 const wasm = bindings.then(() => {
-    if (!sourceOnly) postMessage({ type: "version", version: app_version() });
+    if (!sourceOnly && !decodeOnly) postMessage({ type: "version", version: app_version() });
 });
-let engine = sourceOnly ? null : openDevice();
+let engine = (sourceOnly || decodeOnly) ? null : openDevice();
 
 function openDevice() {
     const opening = wasm.then(() => BrowserStacker.open());
@@ -46,6 +50,10 @@ function openDevice() {
 }
 
 self.addEventListener("message", ({ data }) => {
+    if (decodeOnly) {
+        void prepareCameraFile(data);
+        return;
+    }
     switch (data.type) {
         case "order-sources":
             void wasm.then(() => {
@@ -273,8 +281,56 @@ async function control(action, request) {
     }
 }
 
+async function prepareCameraFile(file) {
+    try {
+        await wasm;
+        const frame = await decode_stack_camera(file);
+        if (frame) postMessage(frame, frame.filter(ArrayBuffer.isView).map(array => array.buffer));
+        else postMessage(null);
+    } catch {
+        postMessage(null);
+    }
+}
+
+function openFileDecoders() {
+    const count = Math.min(3, Math.max(0, (navigator.hardwareConcurrency ?? 1) - 2));
+    const readers = [];
+    for (let index = 0; index < count; ++index) {
+        try {
+            const worker = new Worker(new URL("./worker.js?decode", import.meta.url), { type: "module" });
+            let received = null;
+            let available = true;
+            function finish(frame) {
+                const notify = received;
+                received = null;
+                notify?.(frame ?? undefined);
+            }
+            worker.addEventListener("message", ({ data }) => finish(data));
+            worker.addEventListener("error", () => {
+                available = false;
+                finish(undefined);
+            });
+            readers.push(async (file) => {
+                if (!available || received || !/\.jpe?g$/i.test(file.name)) return undefined;
+                return new Promise(resolve => {
+                    received = resolve;
+                    try {
+                        worker.postMessage(file);
+                    } catch {
+                        finish(undefined);
+                    }
+                });
+            });
+        } catch {
+            break;
+        }
+    }
+    return readers;
+}
+
 async function stack({ id, files, settings, sourceIds, background = false, replay }) {
     const request = { id, task: null, cancelled: false, previewInFlight: false, latestPreview: null };
+    let prefetch;
     active = request;
     try {
         await previewing?.done;
@@ -293,6 +349,10 @@ async function stack({ id, files, settings, sourceIds, background = false, repla
             }
         }
         evictResults(0, [], true);
+        if (!settings.check_frames && files.length >= 8 && files.some(file => /\.jpe?g$/i.test(file.name))) {
+            fileDecoders ??= openFileDecoders();
+            prefetch = stackDecodeQueue(files, fileDecoders);
+        }
         request.task = stacker.start(files, serializedSettings, (serialized) => {
             const snapshot = JSON.parse(serialized);
             request.cancelled = snapshot.state === "Idle" && snapshot.cancel_acknowledged;
@@ -300,7 +360,7 @@ async function stack({ id, files, settings, sourceIds, background = false, repla
         }, background ? undefined : (info, bytes) => {
             request.latestPreview = { ...JSON.parse(info), bytes };
             sendLatestPreview(request);
-        }, background, replay ? JSON.stringify(replay) : undefined);
+        }, background, replay ? JSON.stringify(replay) : undefined, prefetch?.load);
         const image = await request.task.done;
         // Commit ownership only after the stack fits and its preview is ready.
         try {
@@ -345,6 +405,7 @@ async function stack({ id, files, settings, sourceIds, background = false, repla
             postMessage({ type: "stack-error", id, message, frame: error?.frame });
         }
     } finally {
+        prefetch?.close();
         request.task?.free();
         active = null;
         decodeNextPreview();

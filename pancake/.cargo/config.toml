@@ -2,6 +2,9 @@
 rustflags = ["-Dwarnings"]
 rustdocflags = ["-Dwarnings"]
 
+[target.wasm32-unknown-unknown]
+rustflags = ["-Dwarnings", "-Ctarget-feature=+simd128"]
+
 [alias]
 lint = "clippy --locked --workspace --all-targets --all-features -- -D warnings"
 test-all = "test --locked --workspace --all-features"

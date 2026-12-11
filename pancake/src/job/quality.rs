@@ -1,5 +1,8 @@
 //! Bounded advisory source checks which leave the fusion samples and weights intact.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+
 use num_traits::ToPrimitive as _;
 use serde::{Deserialize, Serialize};
 
@@ -315,6 +318,45 @@ impl Quality {
                 .contains(point)
                 .then(|| pixels.get(point).copied().map(luma))
                 .flatten()
+        });
+    }
+
+    /// List every pixel the advisory measures can request in packed raster order.
+    pub(super) fn readback_points(&self) -> Option<Vec<u32>> {
+        let points = RefCell::new(BTreeSet::new());
+        for cell in &self.cells {
+            let _ = measure(self.canvas, cell.bounds, &|x, y| {
+                let point = y.saturating_mul(self.canvas.width()).saturating_add(x);
+                let _ = points.borrow_mut().insert(point);
+                // Visiting a covered probe includes all possible samples on its traces.
+                Some(0.0)
+            });
+        }
+        points
+            .into_inner()
+            .into_iter()
+            .map(|point| u32::try_from(point).ok())
+            .collect()
+    }
+
+    /// Measure the same advisory evidence from just the selected registered pixels.
+    pub(super) fn registered_samples(
+        &mut self,
+        index: usize,
+        points: &[u32],
+        samples: &[f32],
+        coverage: &Coverage,
+        verified: bool,
+    ) {
+        let width = self.canvas.width();
+        let pixels = samples.as_chunks::<3>().0;
+        self.observe(index, verified, |x, y| {
+            let point = y.saturating_mul(width).saturating_add(x);
+            if !coverage.contains(point) {
+                return None;
+            }
+            let found = points.binary_search(&u32::try_from(point).ok()?).ok()?;
+            pixels.get(found).copied().map(luma)
         });
     }
 

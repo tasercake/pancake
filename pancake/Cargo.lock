@@ -5591,6 +5591,7 @@ dependencies = [
  "getrandom 0.4.3",
  "glob",
  "image",
+ "libm",
  "moxcms",
  "num-traits",
  "png",

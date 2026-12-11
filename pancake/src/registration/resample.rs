@@ -347,6 +347,9 @@ fn taps(center: f32, scale: f32, length: usize) -> (usize, usize) {
     (usize::cast_from(first), usize::cast_from(last) + 1)
 }
 
+/// Cache the horizontal weights for the common bounded resampling footprint.
+const CACHED_WARP_TAPS: usize = 16;
+
 /// Low-pass each reduced axis and normalize only over observed source samples.
 #[cube(expand_only)]
 pub(super) fn low_pass(
@@ -363,6 +366,13 @@ pub(super) fn low_pass(
     let (pitch, base) = layout;
     let (start_y, end_y) = taps(y, scale_y, height);
     let (start_x, end_x) = taps(x, scale_x, width);
+    let reuse_horizontal = end_x - start_x <= CACHED_WARP_TAPS;
+    let mut horizontal = Array::<f32>::new(CACHED_WARP_TAPS);
+    if reuse_horizontal {
+        for sx in start_x..end_x {
+            horizontal[sx - start_x] = lanczos(x - f32::cast_from(sx), scale_x);
+        }
+    }
     let mut sum = 0.0_f32;
     let mut norm = 0.0_f32;
     let center = (base + usize::cast_from(y) * pitch + usize::cast_from(x)) * 3 + channel;
@@ -372,7 +382,12 @@ pub(super) fn low_pass(
         let wy = lanczos(y - f32::cast_from(sy), scale_y);
         let start = base + sy * pitch;
         for sx in start_x..end_x {
-            let weight = wy * lanczos(x - f32::cast_from(sx), scale_x);
+            let wx = if reuse_horizontal {
+                horizontal[sx - start_x]
+            } else {
+                lanczos(x - f32::cast_from(sx), scale_x)
+            };
+            let weight = wy * wx;
             let value = input[(start + sx) * 3 + channel];
             // Scale HDR extremes before accumulation so signed lobes remain finite.
             sum += weight * (value * (1.0_f32 / 4096.0_f32));

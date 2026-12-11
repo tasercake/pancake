@@ -144,7 +144,7 @@ pub(super) fn context_coefficients(window: u16) -> Vec<f32> {
         .map(|tap| {
             let offset = (f32::from(tap) - radius) / radius;
             let taper = |position: f32| {
-                let gaussian = (-0.5 * (position / 0.46).powi(2)).exp();
+                let gaussian = libm::expf(-0.5 * (position / 0.46).powi(2));
                 gaussian * position.mul_add(-position, 1.0).max(0.0).powi(4)
             };
             0.002_f32.mul_add(taper(offset), taper(2.0 * offset))

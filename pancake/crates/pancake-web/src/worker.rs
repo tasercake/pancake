@@ -4,9 +4,12 @@ use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use js_sys::{Array, Function, Promise, Uint8Array};
+use js_sys::{Array, Function, Promise, Uint8Array, Uint32Array};
 use pancake::config::{BitDepth, DevicePreference, JobSettings, order_sources};
-use pancake::image_io::{ExportFormat, MAX_ENCODED_BYTES, RgbImage, decode_bytes};
+use pancake::image_io::{
+    CameraCodes, ExportFormat, MAX_ENCODED_BYTES, MAX_PREFETCH_JPEG_BYTES, RgbImage, decode_bytes,
+    decode_camera_codes,
+};
 use pancake::job::{
     Generation, JobControl, JobSnapshot, LivePreview, StackResult, run_browser_replay,
 };
@@ -21,7 +24,7 @@ use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
 mod backing;
-use web_sys::File;
+use web_sys::{File, WorkerGlobalScope};
 mod retouch;
 
 mod source_header;
@@ -123,6 +126,10 @@ impl BrowserStacker {
     ///
     /// # Errors
     /// Rejects invalid file handles or settings.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Append an optional prefetch callback to the existing worker binding"
+    )]
     pub fn start(
         &self,
         files: &Array,
@@ -131,6 +138,7 @@ impl BrowserStacker {
         on_preview: Option<Function>,
         observe_state: Option<bool>,
         replay_json: Option<String>,
+        prefetch: Option<Function>,
     ) -> Result<StackTask, JsValue> {
         let files = files
             .iter()
@@ -175,7 +183,14 @@ impl BrowserStacker {
                 let file = files
                     .get(index)
                     .ok_or("source frame index is out of range")?;
-                read_stack_file(file, index, &mut fingerprints, replay).await
+                read_stack_file(
+                    file,
+                    index,
+                    &mut fingerprints,
+                    replay,
+                    prefetch.as_ref().filter(|_| !settings.check_frames),
+                )
+                .await
             };
             let mut publish_preview = |preview| {
                 if let Some(notify) = &on_preview {
@@ -733,14 +748,37 @@ async fn read_stack_file(
     index: usize,
     fingerprints: &mut [Option<[u8; 32]>],
     replay: Option<&RenderReplay>,
+    prefetch: Option<&Function>,
 ) -> Result<RgbImage, String> {
     let name = file.name();
-    let bytes = read_encoded_file(file)
+    if let Some(load) = prefetch
+        && let Some((frame, identity)) = read_prepared_camera(load, index).await
+    {
+        record_source_identity(index, &name, identity, fingerprints, replay)?;
+        return Ok(frame);
+    }
+    let read_error = |detail: String| pancake::job::input_failure(&name, &detail);
+    let encoded = read_encoded_view(file).await.map_err(read_error)?;
+    let bytes = copy_encoded_view(&encoded).map_err(read_error)?;
+    let identity = browser_fingerprint(&encoded)
         .await
-        .map_err(|detail| pancake::job::input_failure(&name, &detail))?;
-    let identity = pancake::retouch::fingerprint(&bytes);
+        .unwrap_or_else(|| pancake::retouch::fingerprint(&bytes));
+    record_source_identity(index, &name, identity, fingerprints, replay)?;
+    decode_bytes(&name, bytes).map_err(|detail| pancake::job::input_failure(&name, &detail))
+}
+
+/// Confirm source identity in original order regardless of which worker decoded it.
+/// # Errors
+/// Returns an unknown or changed input identity.
+fn record_source_identity(
+    index: usize,
+    name: &str,
+    identity: [u8; 32],
+    fingerprints: &mut [Option<[u8; 32]>],
+    replay: Option<&RenderReplay>,
+) -> Result<(), String> {
     if let Some(replay) = replay {
-        replay.verify_source(index, identity, &name)?;
+        replay.verify_source(index, identity, name)?;
     }
     let previous = fingerprints
         .get_mut(index)
@@ -751,7 +789,85 @@ async fn read_stack_file(
     {
         return Err(format!("{name} changed during the render."));
     }
-    decode_bytes(&name, bytes).map_err(|detail| pancake::job::input_failure(&name, &detail))
+    Ok(())
+}
+
+/// Read a ready RGB8 transfer or let the regular decoder handle this request.
+#[expect(
+    clippy::future_not_send,
+    reason = "The prepared source buffers are worker-local"
+)]
+async fn read_prepared_camera(load: &Function, index: usize) -> Option<(RgbImage, [u8; 32])> {
+    let index_value = JsValue::from(u32::try_from(index).ok()?);
+    let request = load.call1(&JsValue::NULL, &index_value).ok()?;
+    let value = JsFuture::from(Promise::resolve(&request)).await.ok()?;
+    let parts = value.dyn_into::<Array>().ok()?;
+    if parts.length() != 4 || index == 0 {
+        return None;
+    }
+    let dimensions = parts.get(0).dyn_into::<Uint32Array>().ok()?;
+    if dimensions.length() != 2 {
+        return None;
+    }
+    let mut size = [0_u32; 2];
+    dimensions.copy_to(&mut size);
+    let rgb = parts.get(1).dyn_into::<Uint8Array>().ok()?;
+    let digest = parts.get(3).dyn_into::<Uint8Array>().ok()?;
+    if CameraCodes::rgb_len(size)? != rgb.length() || digest.length() != 32 {
+        return None;
+    }
+    let mut identity = [0_u8; 32];
+    digest.copy_to(&mut identity);
+    let profile = parts.get(2);
+    let profile = if profile.is_null() {
+        None
+    } else {
+        let bytes = profile.dyn_into::<Uint8Array>().ok()?;
+        if bytes.length() > 4 * 1024 * 1024 {
+            return None;
+        }
+        Some(bytes.to_vec())
+    };
+    let frame = CameraCodes {
+        size,
+        rgb: rgb.to_vec(),
+        profile,
+    }
+    .into_image()
+    .ok()?;
+    Some((frame, identity))
+}
+
+/// Prepare a bounded subsequent JPEG for transfer from a decode worker.
+/// # Errors
+/// Rejects an unreadable original or a failed JPEG decode.
+#[expect(
+    clippy::future_not_send,
+    reason = "The file and transfer buffers stay in the decode worker"
+)]
+#[wasm_bindgen]
+pub async fn decode_stack_camera(file: File) -> Result<JsValue, JsValue> {
+    if file.size() > f64::from(MAX_PREFETCH_JPEG_BYTES) {
+        return Ok(JsValue::NULL);
+    }
+    let view = read_encoded_view(&file).await.map_err(js_error)?;
+    let bytes = copy_encoded_view(&view).map_err(js_error)?;
+    let identity = browser_fingerprint(&view)
+        .await
+        .unwrap_or_else(|| pancake::retouch::fingerprint(&bytes));
+    let Some(frame) = decode_camera_codes(&file.name(), bytes).map_err(js_error)? else {
+        return Ok(JsValue::NULL);
+    };
+    let parts = Array::new();
+    let _ = parts.push(&Uint32Array::from(frame.size.as_slice()));
+    let _ = parts.push(&Uint8Array::from(frame.rgb.as_slice()));
+    let profile = frame
+        .profile
+        .as_deref()
+        .map_or(JsValue::NULL, |data| Uint8Array::from(data).into());
+    let _ = parts.push(&profile);
+    let _ = parts.push(&Uint8Array::from(identity.as_slice()));
+    Ok(parts.into())
 }
 
 /// Read a bounded encoded File into an owned Rust byte buffer.
@@ -763,6 +879,17 @@ async fn read_stack_file(
     reason = "The file and read promise stay on one Web Worker"
 )]
 async fn read_encoded_file(file: &File) -> Result<Vec<u8>, String> {
+    copy_encoded_view(&read_encoded_view(file).await?)
+}
+
+/// Obtain one bounded browser-owned file buffer for decoding or verification.
+/// # Errors
+/// Returns an unreadable source or a source larger than the encoded input limit.
+#[expect(
+    clippy::future_not_send,
+    reason = "The browser-owned buffer stays in its worker"
+)]
+async fn read_encoded_view(file: &File) -> Result<Uint8Array, String> {
     let name = file.name();
     if file.size() > f64::from(MAX_ENCODED_BYTES) {
         return Err(format!("{name} exceeds the encoded image size limit"));
@@ -770,7 +897,13 @@ async fn read_encoded_file(file: &File) -> Result<Vec<u8>, String> {
     let buffer = JsFuture::from(file.array_buffer())
         .await
         .map_err(|_| format!("could not read {name}"))?;
-    let encoded = Uint8Array::new(&buffer);
+    Ok(Uint8Array::new(&buffer))
+}
+
+/// Copy encoded source bytes into the decoder's memory.
+/// # Errors
+/// Returns an unaddressable or unavailable decoder allocation.
+fn copy_encoded_view(encoded: &Uint8Array) -> Result<Vec<u8>, String> {
     let length = usize::try_from(encoded.length()).map_err(|error| error.to_string())?;
     let mut bytes = Vec::new();
     bytes
@@ -779,6 +912,27 @@ async fn read_encoded_file(file: &File) -> Result<Vec<u8>, String> {
     bytes.resize(length, 0);
     encoded.copy_to(&mut bytes);
     Ok(bytes)
+}
+
+/// Use the browser's native SHA-256 implementation on the same encoded source view.
+#[expect(
+    clippy::future_not_send,
+    reason = "Web Crypto runs in the worker that owns the encoded buffer"
+)]
+async fn browser_fingerprint(encoded: &Uint8Array) -> Option<[u8; 32]> {
+    let scope = js_sys::global().dyn_into::<WorkerGlobalScope>().ok()?;
+    let subtle = scope.crypto().ok()?.subtle();
+    let request = subtle
+        .digest_with_str_and_js_u8_array("SHA-256", encoded)
+        .ok()?;
+    let output = JsFuture::from(request).await.ok()?;
+    let view = Uint8Array::new(&output);
+    if view.length() != 32 {
+        return None;
+    }
+    let mut digest = [0_u8; 32];
+    view.copy_to(&mut digest);
+    Some(digest)
 }
 
 /// Use the default shared grid when a standalone caller has no viewport.

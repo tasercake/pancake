@@ -160,7 +160,7 @@ impl Alignment {
         device: &cubecl::Device,
         image: RgbImage,
         map: &SourceMap,
-        admission: &FrameAdmission,
+        admission: &FrameAdmission<'_>,
     ) -> Result<(Vec<f32>, Option<ResidentRgb>), JobError> {
         if map.size != [image.width(), image.height()] {
             return Err("A source changed dimensions while its registration was reused.".into());

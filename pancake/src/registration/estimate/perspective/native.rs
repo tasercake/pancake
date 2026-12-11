@@ -1,9 +1,41 @@
 //! Fine verification on bounded, retained samples from the unscaled reference.
 
+use std::cell::Cell;
+
 use num_traits::ToPrimitive as _;
 
 use super::{Match, Search, Template, finite_float, patch_offsets, residual};
 use crate::registration::{Affine, Bounds, Frame, Transform};
+
+/// Use a prime pitch so nearby rows of an ordinary image do not share cache slots.
+const LUMA_SLOTS: usize = 257;
+
+/// Small per-source cache for the native samples shared by overlapping patch searches.
+struct LumaCache {
+    /// Source pixel index and its exact floating-point luminance.
+    slots: [Cell<(usize, f32)>; LUMA_SLOTS],
+}
+
+impl LumaCache {
+    /// Use a sentinel outside the addressable raster for each initially empty slot.
+    fn new() -> Self {
+        Self {
+            slots: std::array::from_fn(|_| Cell::new((usize::MAX, 0.0))),
+        }
+    }
+
+    /// Reuse exact luma or decode the requested source pixel on a miss.
+    fn get(&self, index: usize, read: impl FnOnce() -> Option<f32>) -> Option<f32> {
+        let slot = self.slots.get(index % LUMA_SLOTS)?;
+        let (key, value) = slot.get();
+        if key == index {
+            return Some(value);
+        }
+        let value = read()?;
+        slot.set((index, value));
+        Some(value)
+    }
+}
 
 /// Distributed native-resolution patches retained for a verified reference.
 #[derive(Debug)]
@@ -35,7 +67,8 @@ impl FineDetail {
         }
         let projected = placement(frame, canvas)?;
         let size = [canvas.extent.width, canvas.extent.height].map(f32::from);
-        let sample = |x, y| luma(frame, projected.point(x, y));
+        let cache = LumaCache::new();
+        let sample = |x, y| luma(frame, projected.point(x, y), &cache);
         let mut patches = Vec::new();
         for row in 0_u8..6 {
             for col in 0_u8..7 {
@@ -76,7 +109,8 @@ impl FineDetail {
         map: Transform,
     ) -> Option<Transform> {
         let placed = placement(frame, canvas)?;
-        let sample = |x, y| luma(frame, placed.point(x, y));
+        let cache = LumaCache::new();
+        let sample = |x, y| luma(frame, placed.point(x, y), &cache);
         let matches = self
             .patches
             .iter()
@@ -185,7 +219,7 @@ fn placement(frame: Frame<'_>, canvas: Bounds) -> Option<Affine> {
 }
 
 /// Read luma at a valid native pixel center without extrapolating a boundary.
-fn luma(frame: Frame<'_>, [x, y]: [f32; 2]) -> Option<f32> {
+fn luma(frame: Frame<'_>, [x, y]: [f32; 2], cache: &LumaCache) -> Option<f32> {
     let [last_x, last_y] = [
         frame.extent.width.saturating_sub(1),
         frame.extent.height.saturating_sub(1),
@@ -200,11 +234,13 @@ fn luma(frame: Frame<'_>, [x, y]: [f32; 2]) -> Option<f32> {
         let index = usize::from(row)
             .saturating_mul(usize::from(frame.extent.width))
             .saturating_add(usize::from(col));
-        let &[red, green, blue] = frame.samples.as_chunks::<3>().0.get(index)?;
-        Some(0.299_f32.mul_add(
-            red.clamp(-1e12, 1e12),
-            0.587_f32.mul_add(green.clamp(-1e12, 1e12), 0.114 * blue.clamp(-1e12, 1e12)),
-        ))
+        cache.get(index, || {
+            let &[red, green, blue] = frame.samples.as_chunks::<3>().0.get(index)?;
+            Some(0.299_f32.mul_add(
+                red.clamp(-1e12, 1e12),
+                0.587_f32.mul_add(green.clamp(-1e12, 1e12), 0.114 * blue.clamp(-1e12, 1e12)),
+            ))
+        })
     };
     let [ul, ur, ll, lr] = [
         sample(left, top)?,
@@ -215,4 +251,36 @@ fn luma(frame: Frame<'_>, [x, y]: [f32; 2]) -> Option<f32> {
     let upper = (ur - ul).mul_add(x.fract(), ul);
     let lower = (lr - ll).mul_add(x.fract(), ll);
     Some((lower - upper).mul_add(y.fract(), upper))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::LumaCache;
+
+    /// Reuse the native luma of overlapping taps and keep keys distinct on collision.
+    /// # Errors
+    /// Returns a wrong value or an unnecessary second conversion.
+    #[test]
+    fn native_luma_cache_reuses_overlapping_taps() -> Result<(), String> {
+        let cache = LumaCache::new();
+        let reads = Cell::new(0_u8);
+        let read = |value: f32| {
+            reads.set(reads.get().saturating_add(1));
+            Some(value)
+        };
+        let index = 11;
+        let collision = index + super::LUMA_SLOTS;
+        let results = [
+            cache.get(index, || read(0.25)),
+            cache.get(index, || read(0.75)),
+            cache.get(collision, || read(1.0)),
+            cache.get(index, || read(0.25)),
+        ];
+        if results != [Some(0.25), Some(0.25), Some(1.0), Some(0.25)] || reads.get() != 3 {
+            return Err("Overlapping native patch taps were not reused correctly.".into());
+        }
+        Ok(())
+    }
 }
