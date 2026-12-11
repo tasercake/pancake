@@ -1082,7 +1082,8 @@ pub(super) fn advance(session: &mut Session, window: &ComponentInstance) -> UiRe
                 .take()
                 .ok_or("The export job is unavailable.")?;
             window.set_property("delivery-busy", false.into())?;
-            match outcome {
+            let direct = session.delivery.editor.is_some_and(|draft| draft.direct);
+            let result = match outcome {
                 Ok(written) => complete(session, window, &work.plan, written),
                 Err(error) if error == CANCELLED => text(window, "delivery-status", CANCELLED),
                 Err(error) if work.plan.prior.is_some() => {
@@ -1090,7 +1091,11 @@ pub(super) fn advance(session: &mut Session, window: &ComponentInstance) -> UiRe
                     text(window, "stack-status", &error)
                 }
                 Err(error) => fail(window, &error),
+            };
+            if direct {
+                session.delivery.editor = None;
             }
+            result
         }
         None => Ok(()),
     }

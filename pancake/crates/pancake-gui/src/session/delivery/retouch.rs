@@ -74,6 +74,12 @@ pub(in crate::session) fn save_current(
     let path =
         pancake::result_export::validate_destination(path, &super::protected_sources(session))?;
     let index = revision.index;
+    let plan = super::WritePlan {
+        output: Output::Retouch(document, index, Artifact::Project),
+        path,
+        prior: Some(std::sync::Arc::clone(stamp)),
+    };
+    super::start(session, window, plan, true)?;
     session.delivery.editor = Some(Draft {
         document,
         revision: index,
@@ -81,12 +87,6 @@ pub(in crate::session) fn save_current(
         continue_transition: false,
         export_stacks: false,
     });
-    let plan = super::WritePlan {
-        output: Output::Retouch(document, index, Artifact::Project),
-        path,
-        prior: Some(std::sync::Arc::clone(stamp)),
-    };
-    super::start(session, window, plan, true)?;
     text(window, "retouch-status", "Saving project…")?;
     text(window, "stack-status", "Saving Retouch project…")
 }

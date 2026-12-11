@@ -758,12 +758,13 @@ fn until(
     ready: impl Fn() -> Result<bool, Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     let start = Instant::now();
+    let caller = std::panic::Location::caller();
     // Use real time for worker callbacks. Hover transitions use the simulated clock.
     let timeout = Duration::from_secs(60);
     while !ready()? {
         let event = events
             .recv_timeout(timeout.saturating_sub(start.elapsed()))
-            .map_err(|error| format!("Waiting at {}: {error}", std::panic::Location::caller()))?;
+            .map_err(|error| format!("Waiting at {caller}: {error}"))?;
         event();
     }
     Ok(())

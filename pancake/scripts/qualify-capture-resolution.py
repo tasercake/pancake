@@ -94,7 +94,7 @@ def qualify(cli, destination, profile):
     write_capture(second, width, height, SHIFT)
     project, fused = folder / "stack.pancake", folder / "fused.tif"
     report = json.loads(call(
-        cli, "--cpu", "--keep-order", "--alignment-ref", "first",
+        cli, "--cpu", "--keep-order", "--alignment-ref", "first", "--no-auto-crop",
         "--registration-report", "--json", "--input", first, second,
         "--output", fused, "--bit-depth", "16", "--project-output", project,
     ))
@@ -106,8 +106,10 @@ def qualify(cli, destination, profile):
 
     linked, painted = folder / "linked.pancake", folder / "painted.pancake"
     call(cli, "retouch", "edit", project, "--output", linked, "relink", 1, second)
-    call(cli, "retouch", "edit", linked, "--output", painted,
-         "stroke", f"{width - 48} {height - 24}", "--donor", 1)
+    gesture = folder / "stroke.json"
+    gesture.write_text(json.dumps({"tool": "brush", "donor": 1,
+                                   "points": [[width - 48, height - 24]]}), encoding="utf-8")
+    call(cli, "retouch", "edit", linked, "--output", painted, "stroke", gesture)
     finished = folder / "retouched.tif"
     call(cli, "retouch", "render", painted, "--output", finished)
     check_tiff(finished, width, height)

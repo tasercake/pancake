@@ -335,10 +335,12 @@ def verify_retouch_keyboard(desktop):
     desktop.wait(lambda: not desktop.control("export.sheet"), "the Retouch save sheet closes with Escape")
     done = desktop.entry("mode.retouch", role.TOGGLE_BUTTON, "Back to Stack")
     if not done.grab_focus():
-        raise RuntimeError("Finish retouching must accept focus")
+        raise RuntimeError("Back to Stack must accept focus")
     desktop.wait(lambda: desktop.focused("mode.retouch"), "focus on Back to Stack")
     desktop.key("Return")
     desktop.entry("mode.retouch", role.TOGGLE_BUTTON, "Retouch")
+    desktop.entry("export.start", role.PUSH_BUTTON, "Export edited photo")
+    desktop.entry("retouch.dirty", role.LABEL, "Unsaved edits")
 
 
 def verify_source_controls(desktop):
@@ -346,10 +348,16 @@ def verify_source_controls(desktop):
     role = Atspi.Role
     desktop.entry("viewer.actual", role.PUSH_BUTTON, "Actual pixels (1:1)")
     sidebar = desktop.entry("layout.sidebar", role.TOGGLE_BUTTON, "Source files")
-    if not sidebar.grab_focus():
-        raise RuntimeError("Source files should accept accessibility focus")
-    desktop.wait(lambda: desktop.focused("layout.sidebar"), "focus on Source files")
-    desktop.key("space")
+
+    def sidebar_open():
+        return sidebar.get_state_set().contains(Atspi.StateType.PRESSED)
+
+    if not sidebar_open():
+        if not sidebar.grab_focus():
+            raise RuntimeError("Source files should accept accessibility focus")
+        desktop.wait(lambda: desktop.focused("layout.sidebar"), "focus on Source files")
+        desktop.key("space")
+    desktop.wait(sidebar_open, "the pressed Source files toggle")
 
     def named_source():
         return next((node for node in descendants(desktop.app())
@@ -387,6 +395,7 @@ def verify_source_controls(desktop):
         raise RuntimeError("Source files should accept focus again")
     desktop.wait(lambda: desktop.focused("layout.sidebar"), "return focus to Source files")
     desktop.key("space")
+    desktop.wait(lambda: not sidebar_open(), "the released Source files toggle")
     desktop.wait(lambda: not desktop.control(source_id), "close Source files")
 
 
