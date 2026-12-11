@@ -119,7 +119,7 @@ pub(crate) fn fit_supported(
     if model == Model::Translation {
         return supported_translation(reference, source);
     }
-    supported_affine(reference, source, (24, 3))
+    supported_affine(reference, source, Affine::IDENTITY, (24, 3))
 }
 
 /// Fit an affine within the requested search radius and check independent cells.
@@ -132,6 +132,7 @@ pub(crate) fn fit_supported(
 pub(super) fn supported_affine(
     reference: &Thumbnail,
     source: &Thumbnail,
+    seed: Affine,
     search: (i16, u16),
 ) -> Result<Option<PerspectiveFit>, String> {
     let w = f32::from(reference.extent.width);
@@ -139,7 +140,7 @@ pub(super) fn supported_affine(
     let side = w.max(h) * 0.5;
     let center = [0.5_f32.mul_add(w, -0.5), 0.5_f32.mul_add(h, -0.5)];
     let span = f64::from(side);
-    let matches = collect(reference, source, Affine::IDENTITY, center, span, search);
+    let matches = collect(reference, source, seed, center, span, search);
     let training = matches
         .iter()
         .copied()

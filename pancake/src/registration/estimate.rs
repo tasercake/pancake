@@ -444,7 +444,7 @@ pub(crate) async fn fit_preferred_models(
     region: Option<[u8; 4]>,
     local_affine: bool,
 ) -> (Result<PairFit, String>, bool) {
-    if region.is_none() && stationary::agrees(reference, source) {
+    if local_affine && region.is_none() && stationary::agrees(reference, source) {
         return (Ok(PairFit::UNCHANGED), true);
     }
     if local_affine
@@ -453,7 +453,7 @@ pub(crate) async fn fit_preferred_models(
         && reference.canvas == source.canvas
         && reference.support.is_none()
         && source.support.is_none()
-        && let Ok(Some(fit)) = perspective::supported_affine(reference, source, (5, 2))
+        && let Ok(Some(fit)) = fit_local_affine(device, reference, source).await
         && fit.confidence >= 0.85
         && let Some(transform) = fit.map.as_affine()
     {
@@ -487,6 +487,47 @@ pub(crate) async fn fit_preferred_models(
     } else {
         (fit(Model::Affine).await, false)
     }
+}
+
+/// Verify an affine on fine landmarks, using a reduced grid to capture wider motion.
+/// # Errors
+/// Returns invalid proxy dimensions or a device reduction error.
+async fn fit_local_affine(
+    device: &cubecl::Device,
+    fixed: &Thumbnail,
+    moving: &Thumbnail,
+) -> Result<Option<perspective::PerspectiveFit>, String> {
+    if fixed.extent.width.min(fixed.extent.height) >= 192 {
+        let extent = Extent::new(
+            usize::from(fixed.extent.width.div_ceil(4)),
+            usize::from(fixed.extent.height.div_ceil(4)),
+        )?;
+        let planes = reduce_luma_batch(
+            device,
+            [&fixed.pixels, &moving.pixels],
+            fixed.extent,
+            extent,
+        )
+        .await?;
+        let [left, right] = planes.map(|pixels| Thumbnail {
+            extent,
+            canvas: fixed.canvas,
+            pixels,
+            support: None,
+        });
+        if let Some(coarse) =
+            perspective::supported_affine(&left, &right, Affine::IDENTITY, (6, 2))?
+            && let Some(map) = coarse.map.as_affine()
+        {
+            let seed = change_extent(map, fixed.canvas, fixed.extent)?;
+            if let Some(fine) = perspective::supported_affine(fixed, moving, seed, (2, 1))?
+                && fine.confidence >= 0.85
+            {
+                return Ok(Some(fine));
+            }
+        }
+    }
+    perspective::supported_affine(fixed, moving, Affine::IDENTITY, (5, 2))
 }
 
 /// Fit motion with reusable state for the same full-size proxy pair.

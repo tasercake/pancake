@@ -387,3 +387,42 @@ fn changing_fine_contrast_preserves_stationary_landmarks() -> Result<(), String>
     }
     Ok(())
 }
+
+/// A zoom and a shift beyond the finest search radius must have independent support.
+/// # Errors
+/// Returns an invalid fixture or a misplaced landmark.
+#[test]
+fn local_affine_resolves_motion_wider_than_one_patch() -> Result<(), String> {
+    let size = [384, 256];
+    let pattern = |x: f32, y: f32| {
+        let a = y.mul_add(0.047, x * 0.113).sin();
+        let b = y.mul_add(-0.149, x * 0.062).cos();
+        let c = x.mul_add(0.034, 0.00037 * x * y).cos();
+        0.12_f32.mul_add(c, 0.13_f32.mul_add(b, 0.14_f32.mul_add(a, 0.5)))
+    };
+    let map = Affine::from_matrix([[1.024, 0.008, 7.2], [-0.006, 1.014, -4.1]])?;
+    let inverse = map.inverse()?;
+    let reference = Thumbnail::from_test_luma(size, |x, y| pattern(f32::from(x), f32::from(y)))?;
+    let moving = Thumbnail::from_test_luma(size, |x, y| {
+        let [u, v] = inverse.point(f32::from(x), f32::from(y));
+        pattern(u, v)
+    })?;
+    let device = cubecl::Device::cpu().map_err(|error| error.to_string())?;
+    let (fit, verified) = cubecl::future::block_on(super::fit_preferred_models(
+        &device, &reference, &moving, None, true,
+    ));
+    let fit = fit?;
+    if !verified || fit.issue.is_some() {
+        return Err("The distributed fit did not verify the wider motion.".into());
+    }
+    for point in [[20.0, 18.0], [350.0, 226.0]] {
+        let [x, y] = map.point(point[0], point[1]);
+        let [u, v] = fit.estimate.transform.point(point[0], point[1]);
+        if (x - u).hypot(y - v) > 0.65 {
+            return Err(format!(
+                "The verified map misplaced landmark {point:?}: {fit:?}."
+            ));
+        }
+    }
+    Ok(())
+}
