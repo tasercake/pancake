@@ -9,40 +9,76 @@ from pathlib import Path
 
 SANA_REPO = "Efficient-Large-Model/Sana_Sprint_1.6B_1024px_diffusers"
 SANA_REVISION = "19683c58b7ea290e55cedd8950ae1d86ada7ef96"
-MATTE_REPO = "ZhengPeng7/BiRefNet"
-MATTE_REVISION = "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4"
-ZERO_REPO = "sudo-ai/zero123plus-v1.2"
-ZERO_REVISION = "2da07e89919e1a130c9b5add1584c70c7aa065fd"
-PIPE_REPO = "sudo-ai/zero123plus-pipeline"
-PIPE_REVISION = "983e66d28a3637ddd8e3e2fd8165cdff32230872"
-PIPE_SHA256 = "d33babc5d138b832294da9e18496c52d0ea7006b47464d4e5b1bd60cd7e37acd"
-ZIP_REPO = "cvg/ZipSplat"
-ZIP_REVISION = "73ab63f048fcc15ee54ada4ef9cdd79b925611a8"
-ZIP_WEIGHT_REPO = "veichta/zipsplat"
-ZIP_WEIGHT_REVISION = "35733db63a77d6b2b88389a5979383a3403abd84"
-ZIP_WEIGHT_FILE = "zipsplat-da3g-504.tar"
-ZIP_WEIGHT_SHA256 = "85d28887dbaee3f2116cf464ab0a15053a40b2f88bff69aa09e7b0f6fda46fd4"
-ZERO_COMPONENTS = {
-    "text_encoder/model.safetensors": "bc1827c465450322616f06dea41596eac7d493f4e95904dcb51f0fc745c4e13f",
-    "unet/diffusion_pytorch_model.safetensors": "481a8c8d268810095c6bc85ea71b44a0bb9a5ea6457d6c8792275f43989442a3",
-    "vae/diffusion_pytorch_model.safetensors": "3e4c08995484ee61270175e9e7a072b66a6e4eeb5f0c266667fe1f45b90daf9a",
-    "vision_encoder/model.safetensors": "ae616c24393dd1854372b0639e5541666f7521cbe219669255e865cb7f89466a",
+SANA_FILES = (
+    "LICENSE",
+    "model_index.json",
+    "scheduler/scheduler_config.json",
+    "text_encoder/config.json",
+    "text_encoder/model-00001-of-00002.safetensors",
+    "text_encoder/model-00002-of-00002.safetensors",
+    "text_encoder/model.safetensors.index.json",
+    "tokenizer/special_tokens_map.json",
+    "tokenizer/tokenizer.json",
+    "tokenizer/tokenizer.model",
+    "tokenizer/tokenizer_config.json",
+    "transformer/config.json",
+    "transformer/diffusion_pytorch_model.safetensors",
+    "vae/config.json",
+    "vae/diffusion_pytorch_model.safetensors",
+)
+CAPTION_REPO = "black-forest-labs/FLUX.2-klein-4B"
+CAPTION_REVISION = "e7b7dc27f91deacad38e78976d1f2b499d76a294"
+CAPTION_FILES = (
+    "LICENSE.md",
+    "text_encoder/config.json",
+    "text_encoder/generation_config.json",
+    "text_encoder/model-00001-of-00002.safetensors",
+    "text_encoder/model-00002-of-00002.safetensors",
+    "text_encoder/model.safetensors.index.json",
+    "tokenizer/added_tokens.json",
+    "tokenizer/chat_template.jinja",
+    "tokenizer/merges.txt",
+    "tokenizer/special_tokens_map.json",
+    "tokenizer/tokenizer.json",
+    "tokenizer/tokenizer_config.json",
+    "tokenizer/vocab.json",
+)
+TRIPO_REPO = "VAST-AI/TripoSplat"
+TRIPO_REVISION = "56a96e603204ec410c4da60c13ea4fa09a2169a9"
+TRIPO_SOURCE = "VAST-AI-Research/TripoSplat"
+TRIPO_SOURCE_REVISION = "d8db9e018b413dd9c4a9fe22463781bf98e8e68d"
+TRIPO_MODULES = {
+    "LICENSE": "9bca624970eb854fb4391320d52f91af0b4965970b309abed48d7159f9a262b9",
+    "model.py": "e8cb5aaa95c5cb4907b37621c3f8148965131b7703ed52178edffdeabdf5b623",
+    "triposplat.py": "df17e9648f6e12988837311a207f06d24e302e5526632bc7d1596b68b8c89a35",
 }
-WEIGHTS = {
-    SANA_REPO: SANA_REVISION, MATTE_REPO: MATTE_REVISION, ZERO_REPO: ZERO_REVISION,
-    PIPE_REPO: PIPE_REVISION, ZIP_REPO: ZIP_REVISION, ZIP_WEIGHT_REPO: ZIP_WEIGHT_REVISION,
+TRIPO_COMPONENTS = {
+    "background_removal/birefnet.safetensors": "9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154",
+    "clip_vision/dino_v3_vit_h.safetensors": "a29ef35101a16966972a0d50732a6f3a608ff7cfffb2afa9bbe9007cb842cc53",
+    "diffusion_models/triposplat_fp16.safetensors": "c870b97ac1d6bc9177608a5ec625e19ef9f3c5019aa68f64b0fb7803abcd6d20",
+    "vae/flux2-vae.safetensors": "d64f3a68e1cc4f9f4e29b6e0da38a0204fe9a49f2d4053f0ec1fa1ca02f9c4b5",
+    "vae/triposplat_vae_decoder_fp16.safetensors": "ed0d0c3d43b599e326845d0ec70f3cf77be9a55e2d97627ac3b34d2830763cc8",
 }
-
-# The retained six-view trial with bounded DC and first-order SH refinement.
+WEIGHTS = {CAPTION_REPO: CAPTION_REVISION, SANA_REPO: SANA_REVISION, TRIPO_REPO: TRIPO_REVISION}
 GENERATION_SETTINGS = {
-    "image_steps": 4, "image_guidance": 4.5, "view_steps": 28, "view_guidance": 4.,
-    "refine_steps": 16, "appearance_steps": 18, "appearance_fit_dc": True,
-    "photography_prompt": "Isolated studio macro photograph, entire object sharp on smooth gray.",
+    "image_size": 1024,
+    "image_guidance": 4.5,
+    "image_steps": 4,
+    "shape_steps": 32,
+    "shape_guidance": 6.0,
+    "shape_shift": 3.0,
+    "gaussians": 262144,
+    "appearance_steps": 56,
+    "caption_max_tokens": 900,
 }
 MAX_GAUSSIANS = 600_000
 EXPORT_SETTINGS = {
-    "foreground": "connected", "foreground_matte": True, "minimum_opacity_logit": -5.4,
-    "max_gaussians": MAX_GAUSSIANS, "max_sh_degree": 3, "maximum_relative_sigma": .072,
+    "foreground": "connected",
+    "foreground_matte": True,
+    "minimum_opacity_logit": -5.4,
+    "max_gaussians": MAX_GAUSSIANS,
+    "max_sh_degree": 3,
+    "maximum_relative_sigma": 0.072,
 }
 
 
@@ -71,7 +107,7 @@ class ModelRuntime:
         self.store = store
         self.archive = root
         self.photo = follow / "MaterialSplat"
-        self.views = follow / "Zero123Plus"
+        self.shape = follow / "TripoSplat"
         self.managed = not (python or config.get("python"))
         self.managed_python = base / "model-env/bin/python"
         self.pending_python = base / ".stackroom-python-pending"
@@ -97,24 +133,24 @@ class ModelRuntime:
 
     def missing(self):
         photo = (
-            "sana/model_index.json", "sana/text_encoder/model-00001-of-00002.safetensors",
-            "sana/text_encoder/model-00002-of-00002.safetensors", "sana/transformer/diffusion_pytorch_model.safetensors",
-            "sana/vae/diffusion_pytorch_model.safetensors", "matte/model.safetensors", "subject-parser/venv/bin/python",
-            "python-deps/kornia", "python-deps/kornia_rs",
+            *(f"caption/{name}" for name in CAPTION_FILES),
+            *(f"sana/{name}" for name in SANA_FILES),
         )
-        views = ("pipeline.py", "weights/model_index.json", "ZipSplat/zipsplat", ZIP_WEIGHT_FILE,
-                 *(f"weights/{name}" for name in ZERO_COMPONENTS))
-        files = (self.python, *(self.photo / name for name in photo), *(self.views / name for name in views))
-        return [str(path) for path in files if not path.exists()]
+        shape = [
+            *(self.shape / "code" / name for name in TRIPO_MODULES),
+            *(self.shape / "weights" / name for name in TRIPO_COMPONENTS),
+        ]
+        files = [self.python, *(self.photo / name for name in photo), *shape]
+        return [str(path) for path in files if not path.is_file()]
 
     def job_settings(self):
-        return {"photo": str(self.photo), "views": str(self.views)}
+        return {"photo": str(self.photo), "shape": str(self.shape)}
 
     def environment(self):
         env = {
             **os.environ, "HF_HUB_OFFLINE": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1",
             "PYTHONHASHSEED": "0", "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1",
-            "PYTHONPATH": str(self.photo / "python-deps"), "HF_MODULES_CACHE": str(self.store / "hf-modules"),
+            "PYTHONPATH": "", "HF_MODULES_CACHE": str(self.store / "hf-modules"),
         }
         env.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
         env.setdefault("MAX_JOBS", "3")

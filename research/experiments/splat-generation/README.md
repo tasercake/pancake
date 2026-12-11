@@ -6,8 +6,9 @@ log for details. After setup, the queued prompt runs automatically. Later jobs
 reuse the installed files and compiled CUDA extension.
 
 Use a Linux x86-64 host with a CUDA-capable NVIDIA GPU, a working NVIDIA driver,
-a C++ compiler, Git, and uv. Initial setup needs internet access and disk space
-for the models. Stackroom installs the pinned Python 3.11.9 environment with
+a C++ compiler and Git. Initial setup needs internet access and disk space
+for the models. Stackroom uses the host's uv or downloads a verified local copy.
+It installs the pinned Python 3.11.9 environment with
 PyTorch 2.6.0 and CUDA 12.4 runtime libraries. When gsplat needs compiling,
 Stackroom installs the CUDA 12.5.1 build components locally. Set `CUDA_HOME`
 to use an existing toolkit. By default, the installation lives under
@@ -25,10 +26,44 @@ uv run --project bokehforge --frozen python research/experiments/splat-generatio
 uv run --project bokehforge --frozen bokehforge review --splat-model-archive "$archive"
 ```
 
-Stackroom generates splats offline with SANA Sprint, BiRefNet, Zero123++ v1.2,
-and the 504-pixel ZipSplat model. It reconstructs directional Gaussians from six
-posed views and fits their color with geometry held fixed. The export is a
-standalone Z-up PLY in metres. Its generation receipt records the seed, model
-revisions, effective settings, and PLY digest.
+Stackroom expands the prompt into a visual specimen description using the local
+Qwen3 language model packaged with FLUX.2 klein. SANA Sprint generates a studio
+photograph from the prompt and description. TripoSplat
+infers a 3D Gaussian representation from it. Surface normals determine the
+direction of a broad reflection lobe, and the worker refines color where the
+registered photograph agrees with the rendered surface. The export is a
+standalone degree-two PLY in metres with Z up. Its receipt records the seed,
+model revisions, effective settings, and PLY digest.
 
-The Zero123++ model weights use CC BY-NC 4.0. [Upstream license](https://github.com/SUDO-AI-3D/zero123plus/blob/7d0315c31be6eb906b34cf07d91310f8e12e9b95/README.md#license).
+The pinned TripoSplat inference code and model weights use the MIT license.
+[Upstream license](https://github.com/VAST-AI-Research/TripoSplat/blob/d8db9e018b413dd9c4a9fe22463781bf98e8e68d/LICENSE).
+
+## Reproduce the ten-case macro benchmark
+
+From the repository root, run the installed generator once on each fixed prompt
+and seed. Use a new output directory for each trial.
+
+```sh
+uv run --project bokehforge --frozen python research/experiments/splat-generation/macro_batch.py \
+  --store /path/to/stackroom-splat-store artifacts/macro-trial
+```
+
+The audit checks each PLY against its recorded prompt, seed, output hash,
+Gaussian count, and degree-two color coefficients before grading.
+
+```sh
+uv run --project bokehforge --frozen python research/experiments/splat-generation/audit_macro_batch.py artifacts/macro-trial
+```
+
+Each numbered directory contains one standalone `source.ply`, its receipt,
+and the calibrated review cameras. The runner stops on a generation failure.
+For a blind review, give one fresh reviewer the rubric and the ten PLY paths in
+numeric order. Keep trial names out of the paths. The grading helper includes
+a pinned diagnostic photograph and a native-pixel photographic crop for each
+fixed prompt. It caches the photographs in the grading data directory. The
+generator has no dependency on the photographs. The minimum of the ten valid
+scores is the trial score.
+If the reviewer returns `-1`, obtain the missing evidence and submit the same
+PLY again. An incomplete measurement cannot replace the installed generator.
+
+[Fixed prompts and seeds](macro-cases.json) · [Asset grading rubric](../../../bokehforge/docs/research/synth-asset-grading.md) · [Measured results](macro-results.md)

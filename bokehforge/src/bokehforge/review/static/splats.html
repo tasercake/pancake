@@ -87,6 +87,9 @@
         <label class="control">Prompt
           <textarea id="splat-prompt" name="prompt" rows="4" maxlength="8192" required></textarea>
         </label>
+        <label class="control">Seed (optional)
+          <input id="splat-seed" name="seed" type="number" min="0" max="4294967295" step="1" placeholder="Random">
+        </label>
         <p id="splat-form-message" role="status" hidden></p>
         <button class="primary" id="splat-start" type="submit" disabled>Generate</button>
       </form>

@@ -13,11 +13,23 @@ import tarfile
 from tempfile import TemporaryDirectory
 from time import monotonic
 from urllib.request import urlopen
+from zipfile import ZipFile
 
 from runtime import (
-    MATTE_REPO, MATTE_REVISION, PIPE_REPO, PIPE_REVISION, PIPE_SHA256, SANA_REPO, SANA_REVISION,
-    ZIP_REPO, ZIP_REVISION, ZIP_WEIGHT_FILE, ZIP_WEIGHT_REPO, ZIP_WEIGHT_REVISION, ZIP_WEIGHT_SHA256,
-    ZERO_COMPONENTS, ZERO_REPO, ZERO_REVISION, ModelRuntime, sha256,
+    CAPTION_FILES,
+    CAPTION_REPO,
+    CAPTION_REVISION,
+    SANA_FILES,
+    SANA_REPO,
+    SANA_REVISION,
+    TRIPO_COMPONENTS,
+    TRIPO_MODULES,
+    TRIPO_REPO,
+    TRIPO_REVISION,
+    TRIPO_SOURCE,
+    TRIPO_SOURCE_REVISION,
+    ModelRuntime,
+    sha256,
 )
 
 
@@ -26,64 +38,55 @@ def stage(message):
 
 
 def prepare(runtime):
-    from huggingface_hub import hf_hub_download, snapshot_download
-    from tqdm import tqdm
+    from huggingface_hub import snapshot_download
 
-    class DownloadProgress(tqdm):
-        last = 0.
-
-        def update(self, n=1):
-            super().update(n)
-            if getattr(self, "total", None) and (monotonic() - DownloadProgress.last >= 1 or self.n == self.total):
-                DownloadProgress.last = monotonic()
-                stage(f"{self.desc or 'Downloading model files'} ({self.n / self.total:.0%})")
-
-    photo, views = runtime.photo, runtime.views
     stage("Downloading SANA Sprint")
-    snapshot_download(SANA_REPO, revision=SANA_REVISION, local_dir=photo / "sana", token=False, tqdm_class=DownloadProgress,
-                      allow_patterns=["model_index.json", "*.json", "*.model", "*.safetensors", "LICENSE*"])
-    stage("Downloading BiRefNet")
-    snapshot_download(MATTE_REPO, revision=MATTE_REVISION, local_dir=photo / "matte", token=False, tqdm_class=DownloadProgress,
-                      allow_patterns=["model.safetensors", "config.json", "birefnet.py", "BiRefNet_config.py"])
-    stage("Downloading Zero123++")
-    snapshot_download(ZERO_REPO, revision=ZERO_REVISION, local_dir=views / "weights", token=False, tqdm_class=DownloadProgress,
-                      allow_patterns=["*.json", "*.safetensors", "tokenizer/merges.txt"])
-    hf_hub_download(PIPE_REPO, "pipeline.py", revision=PIPE_REVISION, local_dir=views, token=False)
-    stage("Downloading ZipSplat weights")
-    hf_hub_download(ZIP_WEIGHT_REPO, ZIP_WEIGHT_FILE, revision=ZIP_WEIGHT_REVISION, local_dir=views, token=False)
-    stage("Checking ZipSplat source")
-    checkout = views / "ZipSplat"
-    if not checkout.exists():
-        with TemporaryDirectory(prefix=".zipsplat-", dir=views) as work:
-            clone = Path(work) / "checkout"
-            subprocess.run(["git", "clone", "--filter=blob:none", "--no-checkout",
-                            f"https://github.com/{ZIP_REPO}.git", str(clone)], check=True)
-            subprocess.run(["git", "-C", str(clone), "sparse-checkout", "set", "--no-cone",
-                            "/zipsplat/", "/LICENSE"], check=True)
-            subprocess.run(["git", "-C", str(clone), "checkout", "--detach", ZIP_REVISION], check=True)
-            clone.rename(checkout)
-    actual = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
-    if actual != ZIP_REVISION:
-        raise ValueError(f"Expected ZipSplat at {ZIP_REVISION}; found {actual}")
-
-    stage("Verifying model files")
-    digests = {views / "pipeline.py": PIPE_SHA256, views / ZIP_WEIGHT_FILE: ZIP_WEIGHT_SHA256}
-    digests.update({views / "weights" / name: digest for name, digest in ZERO_COMPONENTS.items()})
-    for path, expected in digests.items():
-        if sha256(path) != expected:
-            raise ValueError(f"Digest mismatch at {path}")
-
-    stage("Installing the prompt parser and image dependencies")
-    parser_env = photo / "subject-parser/venv"
-    if not (parser_env / "bin/python").is_file():
-        subprocess.run(["uv", "venv", "--python", "3.11.9", str(parser_env)], check=True)
-    subprocess.run(["uv", "pip", "sync", "--python", str(parser_env / "bin/python"),
-                    str(Path(__file__).with_name("requirements-subject-parser.txt"))], check=True)
-    subprocess.run(["uv", "pip", "install", "--no-deps", "--python", sys.executable, "--target",
-                    str(photo / "python-deps"), "kornia==0.8.2", "kornia-rs==0.1.9"], check=True)
+    snapshot_download(
+        SANA_REPO,
+        revision=SANA_REVISION,
+        local_dir=runtime.photo / "sana",
+        token=False,
+        allow_patterns=list(SANA_FILES),
+    )
+    stage("Downloading the local specimen-description model")
+    snapshot_download(
+        CAPTION_REPO,
+        revision=CAPTION_REVISION,
+        local_dir=runtime.photo / "caption",
+        token=False,
+        allow_patterns=list(CAPTION_FILES),
+    )
+    stage("Downloading TripoSplat")
+    weights = runtime.shape / "weights"
+    snapshot_download(
+        TRIPO_REPO,
+        revision=TRIPO_REVISION,
+        local_dir=weights,
+        token=False,
+        allow_patterns=[*TRIPO_COMPONENTS, "LICENSE*"],
+    )
+    stage("Verifying TripoSplat weights")
+    for name, expected in TRIPO_COMPONENTS.items():
+        if sha256(weights / name) != expected:
+            raise ValueError(f"Digest mismatch for {name}")
+    stage("Installing TripoSplat inference code")
+    code = runtime.shape / "code"
+    code.mkdir(exist_ok=True)
+    with TemporaryDirectory(dir=code) as staging:
+        for name, expected in TRIPO_MODULES.items():
+            destination = code / name
+            if destination.is_file() and sha256(destination) == expected:
+                continue
+            url = f"https://raw.githubusercontent.com/{TRIPO_SOURCE}/{TRIPO_SOURCE_REVISION}/{name}"
+            pending = Path(staging) / name
+            with urlopen(url, timeout=60) as response:
+                pending.write_bytes(response.read())
+            if sha256(pending) != expected:
+                raise ValueError(f"Digest mismatch for {name}")
+            pending.replace(destination)
     if missing := runtime.missing():
         raise FileNotFoundError(f"The pinned runtime is incomplete. Missing {missing[0]}")
-    print(f"Prepared the prompt-to-splat models at {views.parent}")
+    print(f"Prepared the prompt-to-splat models at {runtime.archive}")
 
 
 # NVIDIA CUDA 12.5.1 redistributable manifest.
@@ -93,6 +96,48 @@ CUDA_COMPONENTS = {
     "cccl": ("12.5.39", "837c4e27939478ffa3d2ad18f9a109b83c05afbe891769732c5c615e53081fc1"),
 }
 
+UV_WHEEL = (
+    "https://files.pythonhosted.org/packages/c2/d4/769cfcf65177efd076a2eae04bcf0c8dd472ec76c564d31e69f01e071964/"
+    "uv-0.6.4-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+)
+UV_DIGEST = "9bddf058398fc3ac5826294223869d0afb30f7494063d8117bd3402c993cfd12"
+
+
+def download_checked(url, destination, digest, label):
+    stage(label)
+    with urlopen(url, timeout=60) as response, destination.open("wb") as output:
+        size = int(response.headers.get("Content-Length", 0))
+        last = monotonic()
+        while chunk := response.read(1024 * 1024):
+            output.write(chunk)
+            if size and monotonic() - last >= 1:
+                stage(f"{label} ({output.tell() / size:.0%})")
+                last = monotonic()
+    if sha256(destination) != digest:
+        raise ValueError(f"Digest mismatch for {destination.name}")
+
+
+def package_installer(directory):
+    if existing := shutil.which("uv"):
+        return existing
+    destination = directory / "uv-0.6.4"
+    if not (destination / "uv").is_file():
+        directory.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=directory) as work:
+            work = Path(work)
+            wheel = work / "uv.whl"
+            download_checked(UV_WHEEL, wheel, UV_DIGEST, "Downloading the Python package installer")
+            staged = work / "installer"
+            staged.mkdir()
+            with ZipFile(wheel) as archive:
+                for member in ("uv-0.6.4.data/scripts/uv", "uv-0.6.4.dist-info/licenses/LICENSE-APACHE",
+                               "uv-0.6.4.dist-info/licenses/LICENSE-MIT"):
+                    with archive.open(member) as source, (staged / Path(member).name).open("wb") as output:
+                        shutil.copyfileobj(source, output)
+            (staged / "uv").chmod(0o755)
+            staged.rename(destination)
+    return str(destination / "uv")
+
 
 def install_toolkit(destination):
     with TemporaryDirectory(prefix=".cuda-", dir=destination.parent) as work:
@@ -100,21 +145,11 @@ def install_toolkit(destination):
         toolkit = work / "toolkit"
         for name, (version, digest) in CUDA_COMPONENTS.items():
             label = f"Downloading CUDA {name}"
-            stage(label)
             component = f"cuda_{name}"
             prefix = f"{component}-linux-x86_64-{version}-archive"
             url = f"https://developer.download.nvidia.com/compute/cuda/redist/{component}/linux-x86_64/{prefix}.tar.xz"
             archive = work / f"{prefix}.tar.xz"
-            with urlopen(url, timeout=60) as response, archive.open("wb") as output:
-                size = int(response.headers.get("Content-Length", 0))
-                last = monotonic()
-                while chunk := response.read(1024 * 1024):
-                    output.write(chunk)
-                    if size and monotonic() - last >= 1:
-                        stage(f"{label} ({output.tell() / size:.0%})")
-                        last = monotonic()
-            if sha256(archive) != digest:
-                raise ValueError(f"Digest mismatch for CUDA {name}")
+            download_checked(url, archive, digest, label)
             with tarfile.open(archive) as release:
                 release.extractall(work, filter="data")
             for part in ("bin", "include", "lib", "nvvm"):
@@ -133,16 +168,25 @@ def check_cuda():
 
 
 def install_python(runtime):
-    if not shutil.which("uv"):
-        raise RuntimeError("Install uv on the Stackroom host to set up the pinned CUDA Python environment.")
-    stage("Installing the pinned CUDA Python environment")
     python = runtime.managed_python
     runtime.pending_python.parent.mkdir(parents=True, exist_ok=True)
     runtime.pending_python.touch()
+    uv = package_installer(runtime.pending_python.parent)
+    stage("Installing the pinned CUDA Python environment")
     if not python.is_file():
-        subprocess.run(["uv", "venv", "--python", "3.11.9", str(python.parent.parent)], check=True)
-    subprocess.run(["uv", "pip", "sync", "--python", str(python),
-                    str(Path(__file__).with_name("requirements-linux-cu124.txt"))], check=True)
+        subprocess.run([uv, "venv", "--python", "3.11.9", str(python.parent.parent)], check=True)
+    command = [uv, "pip", "sync", "--color", "never", "--python", str(python),
+               str(Path(__file__).with_name("requirements-linux-cu124.txt"))]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
+        for line in process.stdout:
+            message = line.strip()
+            if re.fullmatch(r"(?:Downloading|Downloaded) [\w.-]+(?: \([\d.]+ [KMGT]?i?B\))?", message):
+                stage(f"{message} for the CUDA Python environment")
+            elif re.match(r"(?:Resolved|Prepared|Installed|Audited) \d+ packages?\b", message):
+                stage(message)
+            print(line, end="", flush=True)
+        if code := process.wait():
+            raise subprocess.CalledProcessError(code, command)
     runtime.pending_python.unlink()
 
 
@@ -173,6 +217,10 @@ def bootstrap(runtime):
         runtime.pending_models.parent.mkdir(parents=True, exist_ok=True)
         runtime.pending_models.touch()
         env.pop("HF_HUB_OFFLINE", None)
+        # Hub uses tqdm for both HTTP and Xet byte callbacks. Enable these even on
+        # the job pipe and terminate the stage before any terminal cursor escapes.
+        env.update(TQDM_POSITION="-1", TQDM_MININTERVAL="1",
+                   TQDM_BAR_FORMAT="STACKROOM_STAGE {desc} ({n_fmt}/{total_fmt}{unit})\n")
         subprocess.run([*command, "--models"], env=env, check=True)
         runtime.pending_models.unlink()
     if not runtime.environment().get("BOKEHFORGE_GSPLAT_EXTENSION"):

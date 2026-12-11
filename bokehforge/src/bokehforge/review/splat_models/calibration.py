@@ -6,8 +6,8 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from ..splat_library import PLY_SCALARS, ply_header
-from .harmonics import DC, basis, sampling_directions
-from .runtime import MAX_GAUSSIANS
+from .harmonics import DC, directional_rotation
+from .ply_writer import write_gaussians
 
 
 Y_UP_TO_Z_UP = np.array([[-1., 0., 0.], [0., 0., 1.], [0., 1., 0.]])
@@ -114,26 +114,14 @@ def calibrate(raw, output, extent_m, seed, config, metadata):
     center[2] = lower[2]
     points = (points - center) * scale
     orientation = (Rotation.from_matrix(rotation) * Rotation.from_quat(quat[ids], scalar_first=True)).as_quat(scalar_first=True)
-    quadrature = sampling_directions(64)
-    channels = (degree + 1)**2 - 1
-    canonical = basis(quadrature)[:, 1:channels + 1]
-    original = basis(quadrature @ rotation)[:, 1:channels + 1]
-    sh_transform = np.linalg.lstsq(canonical, original, rcond=None)[0].astype(np.float32)
+    sh_transform = directional_rotation(rotation, degree).astype(np.float32)
     sh = sh_transform @ terms[ids]
+    if degree < 2 or not np.any(sh[:, 3:8]):
+        raise ValueError("The generated foreground needs fitted degree-two color")
     # SH rotation is a change of coordinates, so the native angular energy is preserved.
     cap = np.log(extent_m * config["maximum_relative_sigma"])
     log_scales = np.minimum(logs[ids] + np.log(scale), cap)
-    names = ("x", "y", "z", *(f"f_dc_{i}" for i in range(3)), *(f"f_rest_{i}" for i in range(3 * channels)),
-             "opacity", *(f"scale_{i}" for i in range(3)), *(f"rot_{i}" for i in range(4)))
-    header = ["ply", "format binary_little_endian 1.0", "comment Z-up metric 3D Gaussian splat",
-              f"element vertex {len(ids)}", *(f"property float {name}" for name in names), "end_header", ""]
-    with output.open("wb") as stream:
-        stream.write("\n".join(header).encode("ascii"))
-        for i in range(0, len(ids), 65536):
-            batch = slice(i, i + 65536)
-            rest = sh[batch].transpose(0, 2, 1).reshape(-1, 3 * channels)
-            block = np.column_stack((points[batch], dc[ids[batch]], rest, opacity[ids[batch]],
-                                     log_scales[batch], orientation[batch]))
-            block.astype("<f4").tofile(stream)
+    write_gaussians(output, points, dc[ids], sh, opacity[ids], log_scales, orientation,
+                    comment="Z-up metric 3D Gaussian splat")
     return span * scale, {"kept_gaussians": len(ids), "source_gaussians": len(rows), "sh_degree": degree,
                           "source_to_metres": scale, "bound_extent_m": float((span * scale).max())}

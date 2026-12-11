@@ -106,16 +106,19 @@ prompt, then click **Generate**. Include the subject's longest dimension in the
 prompt to set its physical size. For example, describe a green jewel beetle
 that is 32 mm long. Stackroom uses 25 mm when the prompt omits a size.
 
-Stackroom generates a studio image, synthesizes six posed views, and
-reconstructs a standalone Gaussian PLY with view-dependent color. The host
-automatically assigns a seed and records it with the model revisions and
-generation settings. [Pinned CUDA model setup](../../research/experiments/splat-generation/README.md)
+Stackroom expands the prompt with a local description of the specimen’s shape and
+materials, generates a studio photograph, and infers an octree of Gaussians from it.
+It fits color against the generated photograph and saves a standalone PLY with
+degree-two spherical harmonics for view-dependent color. Leave **Seed** blank for a random seed, or enter the seed shown
+on a saved asset to repeat its generation with the same prompt and model settings.
+Stackroom records the seed and model revisions with the PLY. [Pinned CUDA model setup](../../research/experiments/splat-generation/README.md)
 
 The first click on **Generate** queues the prompt and sets up missing
 model files and the pinned CUDA environment on the host. Setup progress appears
 in the job list while the files install. The job starts as soon as setup
-finishes. Later jobs reuse the installed environment and models. The host needs
-a working NVIDIA driver, build tools, uv, and internet access for initial setup.
+finishes. Later jobs reuse the installed environment and models. Initial setup
+needs a working NVIDIA driver, build tools and internet access on the Linux
+x86-64 host. Stackroom installs its own copy of uv when the host lacks one.
 
 Jobs run serially on the Stackroom host. Cancel a queued or running job from
 the job list. The log shows model setup, inference, and any failures. Completed

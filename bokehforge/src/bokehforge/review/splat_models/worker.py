@@ -1,358 +1,190 @@
-"""Generate one native SH1 splat from a prompt in the pinned CUDA runtime."""
+"""Generate a learned octree scaffold from a fresh studio image and fit surface radiance."""
 
 import gc
-import importlib.util
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 from time import monotonic
 
-import cv2
 import numpy as np
-from PIL import Image
-from scipy import ndimage
-from scipy.spatial.transform import Rotation
 import torch
 
-from photo_conditioning import (
-    UnusableForeground, central_subject_alpha, center_subject, frame_photo,
-    image_from_text, photographic_prompt, subject_phrase,
-)
+from anchor_fit import match_photo
+from harmonics import estimate_radiance, unit
+from photo_conditioning import image_from_text
+from ply_writer import write_gaussians
 from runtime import (
-    GENERATION_SETTINGS, MAX_GAUSSIANS, PIPE_SHA256, WEIGHTS, ZIP_REVISION, ZIP_WEIGHT_FILE,
-    load_cached_extension, sha256,
+    GENERATION_SETTINGS,
+    TRIPO_MODULES,
+    TRIPO_SOURCE_REVISION,
+    WEIGHTS,
+    load_cached_extension,
+    sha256,
 )
-
-
-STUDIO_SIZE = 1024
-MATTE_SIZE = 512
-VIEW_SIZE = 320
-ROWS, COLUMNS = 3, 2
-AZIMUTHS = [30., 90., 150., 210., 270., 330.]
-ELEVATIONS = [20., -10., 20., -10., 20., -10.]
-FOV = 30.
-MASK_MARGIN = 4
-MINIMUM_VOTES = 3
-CV_TO_GL = np.diag([1., -1., -1., 1.])
-SH_AXES = np.array([[0., -1., 0.], [0., 0., 1.], [-1., 0., 0.]])
 
 
 def stage(label):
-    print(f"STACKROOM_STAGE {label}", flush=True)
+    print("STACKROOM_STAGE " + label, flush=True)
 
 
-def cameras():
-    yaw = np.deg2rad(np.asarray(AZIMUTHS) + 90.)
-    pitch = np.deg2rad(ELEVATIONS)
-    back = np.column_stack((np.cos(pitch) * np.cos(yaw), np.cos(pitch) * np.sin(yaw), np.sin(pitch)))
-    right = np.cross((0., 0., 1.), back)
-    right /= np.linalg.norm(right, axis=1, keepdims=True)
-    nominal = np.broadcast_to(np.eye(4), (len(back), 4, 4)).copy()
-    nominal[:, :3, :3] = np.stack((right, np.cross(back, right), back), axis=-1)
-    nominal[:, :3, 3] = back
-    opencv = nominal @ CV_TO_GL
-    return nominal, np.linalg.inv(opencv[0]) @ opencv
+def fit_photo_color(xyz, scale, rot, alpha, sh, photo):
+    from gsplat.rendering import rasterization
 
+    load_cached_extension()
+    extent = float(np.ptp(xyz, axis=0).max())
+    if extent <= 1e-8:
+        raise ValueError("The decoded object has no measurable extent")
+    size_ratio = 0.43 / extent
+    center = (xyz.max(0) + xyz.min(0)) * 0.5
 
-def border_mask(rgb):
-    height, width = rgb.shape[:2]
-    y, x = np.ogrid[:height, :width]
-    border = (x < 5) | (y < 5) | (x >= width-5) | (y >= height-5)
-    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
-    distance = np.linalg.norm(lab - np.median(lab[border], axis=0), axis=-1)
-    threshold = max(9., float(np.quantile(distance[border], .99)) * 1.8)
-    strong = (distance > 2.2 * threshold) & ~border
-    if strong.sum() < 40:
-        return None
-    label = np.full(distance.shape, cv2.GC_PR_BGD, dtype=np.uint8)
-    label[(distance > threshold) & ~border] = cv2.GC_PR_FGD
-    label[border | (distance < .4 * threshold)] = cv2.GC_BGD
-    label[strong] = cv2.GC_FGD
-    bg, fg = np.zeros((1, 65)), np.zeros((1, 65))
-    try:
-        cv2.setRNGSeed(6732)
-        cv2.grabCut(rgb, label, None, bg, fg, 2, cv2.GC_INIT_WITH_MASK)
-    except cv2.error:
-        return None
-    components, count = ndimage.label((label == cv2.GC_PR_FGD) | (label == cv2.GC_FGD))
-    sizes = np.bincount(components.ravel(), minlength=count+1)
-    sizes[0] = 0
-    kept = np.flatnonzero(sizes >= max(24, .033 * sizes.max()))
-    mask = ndimage.binary_closing(np.isin(components, kept))
-    # Large mattes touching the tile edge typically include a backdrop or a cast shadow.
-    edge = (x < 11) | (y < 11) | (x >= width-11) | (y >= height-11)
-    if not .015 <= mask.mean() <= .78 or np.count_nonzero(mask & edge) > .05 * mask.sum():
-        return None
-    return mask
+    def cuda_tensor(a):
+        return torch.as_tensor(a, device="cuda", dtype=torch.float32).contiguous()
 
+    points = cuda_tensor((xyz - center) * size_ratio)
+    sigmas = cuda_tensor(scale * size_ratio)
+    quats = cuda_tensor(rot)
+    opacity = cuda_tensor(alpha)
+    native = cuda_tensor(sh)
 
-def recover_masks(views, model_path):
-    import torch.nn.functional as F
-    from transformers import AutoModelForImageSegmentation
-
-    model = AutoModelForImageSegmentation.from_pretrained(
-        model_path, local_files_only=True, trust_remote_code=True
-    ).cuda().eval()
-    masks = []
-    with torch.inference_mode():
-        for image in views:
-            original_shape = image.shape[:2]
-            rgb = torch.as_tensor(image, device="cuda").permute(2, 0, 1)[None].float() / 255
-            rgb = F.interpolate(rgb, size=(MATTE_SIZE, MATTE_SIZE), mode="bilinear", align_corners=False)
-            mean = rgb.new_tensor([.485, .456, .406])[None, :, None, None]
-            sigma = rgb.new_tensor([.229, .224, .225])[None, :, None, None]
-            alpha = model((rgb - mean) / sigma)[-1].sigmoid()
-            alpha = F.interpolate(alpha, size=original_shape, mode="bilinear", align_corners=False)[0, 0].cpu().numpy()
-            alpha = central_subject_alpha(np.rint(alpha * 255).astype(np.uint8))
-            mask = alpha >= 115
-            if not .003 <= mask.mean() <= .92:
-                raise ValueError("The learned atlas matte has no usable foreground")
-            masks.append(mask)
-    del model
-    torch.cuda.empty_cache()
-    return masks
-
-
-def atlas_masks(views, model_path):
-    masks = [border_mask(image) for image in views]
-    missing = [index for index, mask in enumerate(masks) if mask is None]
-    if missing:
-        print(f"Recovering atlas masks {[index + 1 for index in missing]} with pinned BiRefNet", flush=True)
-        recovered = recover_masks([views[index] for index in missing], model_path)
-        for index, mask in zip(missing, recovered, strict=True):
-            masks[index] = mask
-    return np.stack(masks), [index + 1 for index in missing]
-
-
-def load_atlas_pipeline(models):
-    from diffusers import EulerAncestralDiscreteScheduler
-
-    code = models / "pipeline.py"
-    if sha256(code) != PIPE_SHA256:
-        raise ValueError("Zero123++ pipeline source digest mismatch")
-    spec = importlib.util.spec_from_file_location("bokehforge_zero123plus_pipeline", code)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    pipe = module.Zero123PlusPipeline.from_pretrained(
-        models / "weights", local_files_only=True, use_safetensors=True, torch_dtype=torch.float16,
-    )
-    pipe.scheduler = EulerAncestralDiscreteScheduler.from_config(pipe.scheduler.config, timestep_spacing="trailing")
-    pipe.set_progress_bar_config(disable=True)
-    return pipe
-
-
-def image_prompt_for(brief, photo_models, settings):
-    description = photographic_prompt(brief, "").strip()
-    subject = subject_phrase(description, photo_models)
-    prefix = settings["photography_prompt"]
-    return f"One isolated {subject}. {prefix} {description}" if subject else f"{prefix} {description}"
-
-
-def generate_views(brief, seed, output, photo_models, models, settings):
-    image_prompt = image_prompt_for(brief, photo_models, settings)
-    studio_settings = {**settings, "image_size": STUDIO_SIZE}
-    stage("Generating a studio image from the prompt")
-    image = image_from_text(photo_models, image_prompt, seed, output / "studio.png", studio_settings)
-    gc.collect()
-    torch.cuda.empty_cache()
-    first_matte = "birefnet"
-    try:
-        image = center_subject(image, photo_models / "matte", {"framing_fraction": .85})
-    except UnusableForeground:
-        mask = border_mask(np.asarray(image.convert("RGB")))
-        alpha = None if mask is None else mask.astype(np.uint8) * 255
-        first_matte = "full_photo" if mask is None else "border"
-        print(f"Framing the same studio photo with {first_matte}", flush=True)
-        image = frame_photo(image, alpha, .85)
-    image = image.resize((512, 512), Image.Resampling.LANCZOS)
-    image.save(output / "conditioning.png")
-    gc.collect()
-    torch.cuda.empty_cache()
-    stage("Generating six posed views")
-    pipe = load_atlas_pipeline(models).to("cuda")
-    torch.manual_seed(seed)
-    np.random.seed(seed % 2**32)
-    atlas = pipe(image=image, height=VIEW_SIZE * ROWS, width=VIEW_SIZE * COLUMNS,
-                 guidance_scale=settings["view_guidance"], num_inference_steps=settings["view_steps"],
-                 generator=torch.Generator(device="cuda").manual_seed(seed)).images[0]
-    del pipe
-    gc.collect()
-    torch.cuda.empty_cache()
-    if atlas.size != (VIEW_SIZE * COLUMNS, VIEW_SIZE * ROWS):
-        raise ValueError("The Zero123++ atlas dimensions changed")
-    atlas.save(output / "atlas.png")
-    views = np.stack([np.array(atlas.crop((col*VIEW_SIZE, row*VIEW_SIZE,
-                                           (col+1)*VIEW_SIZE, (row+1)*VIEW_SIZE)).convert("RGB"))
-                      for row in range(ROWS) for col in range(COLUMNS)])
-    masks, recovered = atlas_masks(views, photo_models / "matte")
-    for index, (view, mask) in enumerate(zip(views, masks, strict=True), 1):
-        Image.fromarray(view).save(output / f"view-{index:02d}.png")
-        Image.fromarray(mask.astype(np.uint8) * 255).save(output / f"mask-{index:02d}.png")
-    inputs = torch.from_numpy(views).permute(0, 3, 1, 2).float().div(255).contiguous()
-    return inputs * torch.from_numpy(masks[:, None]), masks, image_prompt, recovered, first_matte
-
-
-def load_zip(models):
-    from accelerate import init_empty_weights
-    from zipsplat.predictor import Model, TRAIN_SIZES, ZipSplat
-
-    checkpoint = torch.load(models / ZIP_WEIGHT_FILE, map_location="cpu", mmap=True, weights_only=True)
-    config = checkpoint["conf"]
-    predictor = ZipSplat.__new__(ZipSplat)
-    torch.nn.Module.__init__(predictor)
-    with init_empty_weights(include_buffers=False):
-        predictor.model = Model(gaussians_per_token=config["model"]["gaussians_per_token"])
-    predictor.model.load_state_dict(checkpoint["model"], assign=True)
-    predictor.input_sizes = TRAIN_SIZES[config["data"]["preprocessing"]["resize"]]
-    predictor.amp = torch.bfloat16
-    return predictor
-
-
-def reconstruct(views, relative, models, steps):
-    sys.path.insert(0, str(models / "ZipSplat"))
-    from zipsplat import Camera, Pose, TokenBA, gaussians
-
-    if steps:
-        load_cached_extension()
-        render = gaussians.rasterization
-
-        def render_pixels(**kwargs):
-            # The pinned gsplat extension expects integer pixel dimensions.
-            kwargs.update(width=int(kwargs["width"]), height=int(kwargs["height"]))
-            return render(**kwargs)
-
-        gaussians.rasterization = render_pixels
-    predictor = load_zip(models).cuda().eval().requires_grad_(False)
-    images, offset, scale = predictor.prepare_inputs(views)
-    size = images.shape[-1]
-    if images.shape[-2] != size or offset.abs().any():
-        raise ValueError("Posed reconstruction requires square uncropped views")
-    poses = Pose.from_4x4mat(torch.as_tensor(relative[None], dtype=torch.float32, device="cuda"))
-    fovs = torch.full((1, len(images)), np.deg2rad(FOV), dtype=torch.float32, device="cuda")
-    camera = Camera.from_fov(fovs, w=size, h=size)
-    with torch.no_grad(), predictor.autocast():
-        prediction = predictor.model(images[None], cameras=camera, poses=poses, compression=1.)
-    if steps:
-        refined = TokenBA(rounds=0, joint_steps=steps, joint_pose_lr=0., joint_tol=None)(
-            scene_tokens=prediction["scene_tokens"], head=predictor.model.gaussian_head, camera=camera,
-            pose=poses, image=images[None], assignments=prediction["assignments"],
+    def render(colors, vm, k, size):
+        rgb, a, _ = rasterization(
+            means=points,
+            scales=sigmas,
+            quats=quats,
+            opacities=opacity,
+            colors=colors,
+            viewmats=vm,
+            Ks=k,
+            width=size,
+            height=size,
+            sh_degree=2,
+            packed=True,
         )
-        if not torch.allclose(refined["poses"].Rt, poses.Rt, atol=1e-6):
-            raise RuntimeError("The known camera positions drifted during token refinement")
-        prediction.update(refined)
-    original_size = torch.full_like(camera[0].size, views.shape[-1])
-    intrinsics = Camera(torch.cat([original_size, camera[0].f / scale,
-                                  camera[0].c / scale + offset], dim=-1)).K.cpu().numpy()
-    raw = prediction["gaussians"][0].to("cpu")
-    if raw.max_sh_degree != 1 or raw.num_gaussians > MAX_GAUSSIANS:
-        raise ValueError("Expected native SH1 output within the Gaussian budget")
-    return raw, intrinsics.astype(np.float64)
+        return rgb, a
 
-
-def vote(points, masks, poses, intrinsics):
-    votes = np.zeros(len(points), dtype=np.uint8)
-    for mask, pose, k in zip(masks, poses, intrinsics, strict=True):
-        expanded = ndimage.binary_dilation(mask, iterations=MASK_MARGIN)
-        local = (points - pose[:3, 3]) @ pose[:3, :3]
-        depth = local[:, 2]
-        pixels = local[:, :2] / np.maximum(depth[:, None], 1e-6)
-        pixels = np.floor(pixels * [k[0, 0], k[1, 1]] + [k[0, 2], k[1, 2]])
-        inside = (depth > .015) & ((pixels >= 0) & (pixels < np.asarray(mask.shape[::-1]))).all(axis=1)
-        x, y = pixels[inside].astype(np.int32).T
-        votes[inside] += expanded[y, x]
-    return votes
-
-
-def save_source(raw, masks, nominal, poses, intrinsics, output, *, views, settings):
-    from zipsplat import Gaussians
-
-    means, alphas = raw.means.numpy(), raw.opacities.numpy()
-    axes, quats = raw.scales.numpy(), raw.quats.numpy()
-    coeffs = np.concatenate((raw.sh0.numpy(), raw.shN.numpy()), axis=1)
-    finite = np.isfinite(np.column_stack((means, axes, quats, alphas))).all(axis=1)
-    finite &= (alphas > .004) & (np.linalg.norm(quats, axis=1) > 1e-7)
-    finite &= np.isfinite(coeffs).all(axis=(1, 2)) & (np.linalg.norm(coeffs[:, 1:], axis=(1, 2)) > 1e-5)
-    candidates = np.flatnonzero(finite)
-    votes = vote(means[candidates], masks, poses, intrinsics)
-    ids = candidates[votes >= MINIMUM_VOTES]
-    if len(ids) < 512:
-        raise RuntimeError("Too few valid Gaussians agree with the generated silhouettes")
-    first = nominal[0] @ CV_TO_GL
-    center = np.linalg.inv(first)[:3, 3]
-    orient = first[:3, :3]
-    from appearance_fit import refine_sh
-
-    stage("Refining directional color")
-    fitted, appearance = refine_sh(raw[torch.from_numpy(ids)], views, masks, poses, intrinsics,
-                                   steps=settings["appearance_steps"], fit_dc=settings["appearance_fit_dc"])
-    sh = fitted.numpy().copy()
-    sh[:, 1:] = (SH_AXES @ orient @ SH_AXES.T) @ sh[:, 1:]
-    rotations = (Rotation.from_matrix(orient) * Rotation.from_quat(quats[ids], scalar_first=True))
-
-    def tensor(value):
-        return torch.from_numpy(np.ascontiguousarray(value, dtype=np.float32))
-
-    result = Gaussians.from_parameters(
-        means=tensor((means[ids] - center) @ orient.T), scales=tensor(axes[ids]),
-        quats=tensor(rotations.as_quat(scalar_first=True)), opacities=tensor(alphas[ids]), sh_coeffs=tensor(sh),
-    )
-    result.save_ply(output / "native.ply")
-    return {
-        "raw_gaussians": raw.num_gaussians, "gaussians": result.num_gaussians, "sh_degree": 1,
-        "appearance_fit": appearance, "silhouette_votes": np.bincount(votes, minlength=7).tolist(),
-        "minimum_silhouette_votes": MINIMUM_VOTES,
-        "source_extent": float(np.ptp(result.means.numpy(), axis=0).max()),
-    }
+    match = match_photo(render, native, photo, size=896)
+    if match is None:
+        return sh, False
+    view, k, image, weight = match
+    param = torch.zeros_like(native[:, :1], requires_grad=True)
+    optimizer = torch.optim.Adam([param], lr=0.09)
+    for _ in range(GENERATION_SETTINGS["appearance_steps"]):
+        delta = 0.55 * param.tanh()
+        updated = torch.cat([native[:, :1] + delta, native[:, 1:]], 1)
+        rgb, _ = render(updated, view[None], k[None], image.shape[0])
+        diff = rgb[0] - image
+        loss = (torch.sqrt(diff.square() + 1e-4) * weight).mean() + 0.004 * delta.square().mean()
+        optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        optimizer.step()
+    sh[:, :1] += (0.55 * param.tanh()).detach().cpu().numpy()
+    return sh, True
 
 
 def main(request):
-    started = monotonic()
-    output = request.resolve().parent
-    job = json.loads(request.read_text(encoding="utf-8"))["job"]
-    paths = job["model_paths"]
-    models, photo_models = Path(paths["views"]), Path(paths["photo"])
+    start = monotonic()
     stage("Checking the CUDA model runtime")
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is unavailable in the configured model Python environment")
-    major, minor = torch.cuda.get_device_capability()
-    os.environ.setdefault("TORCH_CUDA_ARCH_LIST", f"{major}.{minor}")
-    torch.set_num_threads(8)
     torch.cuda.reset_peak_memory_stats()
-    revision = subprocess.check_output(
-        ["git", "-C", str(models / "ZipSplat"), "rev-parse", "HEAD"], text=True,
-    ).strip()
-    if revision != ZIP_REVISION:
-        raise ValueError(f"Expected ZipSplat at {ZIP_REVISION}; found {revision}")
+    job = json.loads(request.read_text())["job"]
+    out = request.parent
+    models = Path(job["model_paths"]["photo"])
+    shape = Path(job["model_paths"]["shape"])
+    for name, expected in TRIPO_MODULES.items():
+        if sha256(shape / "code" / name) != expected:
+            raise ValueError(f"TripoSplat code digest mismatch for {name}")
+    sys.path.insert(0, str(shape / "code"))
+    from triposplat import TripoSplatPipeline
 
-    nominal, relative = cameras()
-    with TemporaryDirectory(prefix="views-", dir=output) as scratch:
-        scratch = Path(scratch)
-        views, masks, image_prompt, fallback, first_matte = generate_views(
-            job["prompt"], job["seed"], scratch, photo_models, models, GENERATION_SETTINGS,
+    settings = GENERATION_SETTINGS
+    stage("Resolving the specimen description")
+    caption = subprocess.run(
+        [sys.executable, Path(__file__).with_name("describe.py"), models / "caption"],
+        input=json.dumps({"prompt": job["prompt"], "max_tokens": settings["caption_max_tokens"]}),
+        text=True, stdout=subprocess.PIPE, check=True,
+    ).stdout.strip()
+    brief = (
+        f"{job['prompt']} {caption} Single complete specimen on neutral gray. "
+        "Three-quarter studio identification photograph showing the smallest details sharply throughout."
+    )
+    stage("Generating the studio photograph")
+    image = image_from_text(models, brief, job["seed"], out / "studio.png", settings)
+    gc.collect()
+    torch.cuda.empty_cache()
+    stage("Inferring octree geometry and Gaussian appearance")
+    weights = shape / "weights"
+    pipe = TripoSplatPipeline(
+        str(weights / "diffusion_models/triposplat_fp16.safetensors"),
+        str(weights / "vae/triposplat_vae_decoder_fp16.safetensors"),
+        str(weights / "clip_vision/dino_v3_vit_h.safetensors"),
+        str(weights / "vae/flux2-vae.safetensors"),
+        str(weights / "background_removal/birefnet.safetensors"),
+    )
+    with torch.no_grad():
+        gen = torch.Generator(device="cuda").manual_seed(job["seed"])
+        prepared = pipe.preprocess_image(image, erode_radius=0)
+        latent = pipe.sample_latent(
+            pipe.encode_image(prepared, generator=gen),
+            steps=settings["shape_steps"],
+            guidance_scale=settings["shape_guidance"],
+            shift=settings["shape_shift"],
+            generator=gen,
         )
-        conditioning_hash = sha256(scratch / "conditioning.png")
-    views_seconds = monotonic() - started
-    stage("Reconstructing Gaussians from the posed views")
-    raw, intrinsics = reconstruct(views, relative, models, GENERATION_SETTINGS["refine_steps"])
-    counts = save_source(raw, masks, nominal, relative, intrinsics, output,
-                         views=views, settings=GENERATION_SETTINGS)
-    torch.cuda.synchronize()
-    (output / "generation.json").write_text(json.dumps({
-        **counts, "model": "zero123plus", "up": "z", "source_units": "unit-radius cameras",
-        "orbit_center": [0., 0., 0.], "camera_orbit_radius_source": 1.,
-        "prompt": job["prompt"], "image_prompt": image_prompt, "seed": job["seed"],
-        "settings": GENERATION_SETTINGS, "weights": WEIGHTS, "initial_matte": first_matte,
-        "atlas_birefnet_views": fallback, "conditioning_fov_degrees": FOV,
-        "conditioning_image_sha256": conditioning_hash, "source_ply_sha256": sha256(output / "native.ply"),
-        "seconds_views": round(views_seconds, 3), "seconds": round(monotonic() - started, 3),
-        "gpu": torch.cuda.get_device_name(), "torch_version": torch.__version__,
-        "peak_allocated_mib": round(torch.cuda.max_memory_allocated() / 2**20),
-        "peak_reserved_mib": round(torch.cuda.max_memory_reserved() / 2**20),
-    }, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        camera = unit(latent["camera"][0, 0, :3].float().cpu().numpy())
+        torch.manual_seed(job["seed"])
+        gaussians = pipe.decode_latent(latent["latent"], num_gaussians=settings["gaussians"])
+        points, _, dc, alpha, logs, rot = gaussians._get_ply_data(transform=np.eye(3, dtype=np.float32))
+    del pipe, gaussians, latent
+    gc.collect()
+    torch.cuda.empty_cache()
+    points, dc, alpha, logs, rot = [np.asarray(v, dtype=np.float32) for v in (points, dc, alpha, logs, rot)]
+    alpha = 1 / (1 + np.exp(-np.clip(alpha[:, 0], -16, 16)))
+    valid = (
+        np.isfinite(np.column_stack([points, dc, alpha, logs, rot])).all(1)
+        & (alpha > 0.004)
+        & (np.linalg.norm(rot, axis=1) > 0.0001)
+    )
+    points, dc, alpha, logs, rot = [v[valid] for v in (points, dc, alpha, logs, rot)]
+    stage("Fitting directional radiance to the generated surface")
+    if len(points) < 512:
+        raise ValueError("The shape decoder returned too few finite Gaussians")
+    sh = estimate_radiance(points, dc, alpha, camera * 2)
+    # Register the photograph in the same crop and orientation used by the shape decoder.
+    pixels = np.array(prepared)
+    foreground = pixels.max(2) > 4
+    pixels[~foreground] = 120
+    sh, matched = fit_photo_color(points, np.exp(logs), unit(rot), alpha, sh, pixels)
+    path = out / "native.ply"
+    write_gaussians(path, points, sh[:, 0], sh[:, 1:], np.log(alpha / (1 - alpha)),
+                    logs, unit(rot), comment="Z-up model units")
+    (out / "generation.json").write_text(
+        json.dumps(
+            dict(
+                prompt=job["prompt"],
+                seed=job["seed"],
+                up="z",
+                source_extent=float(np.ptp(points, axis=0).max()),
+                source_units="TripoSplat model space",
+                gpu=torch.cuda.get_device_name(),
+                torch_version=torch.__version__,
+                peak_allocated_mib=round(torch.cuda.max_memory_allocated() / 2**20),
+                gaussians=len(points),
+                sh_degree=2,
+                orbit_center=[0, 0, 0],
+                source_ply_sha256=sha256(path),
+                source_photo_sha256=sha256(out / "studio.png"),
+                image_prompt=brief,
+                weights=WEIGHTS,
+                source_revision=TRIPO_SOURCE_REVISION,
+                settings=settings,
+                anchor_used=matched,
+                seconds=monotonic() - start,
+            )
+        )
+    )
+    (out / "studio.png").unlink()
 
 
 if __name__ == "__main__":
