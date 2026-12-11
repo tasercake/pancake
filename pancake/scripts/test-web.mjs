@@ -2951,6 +2951,7 @@ test("source inspection moves the cursor on the canvas with the keyboard", { tim
 
 test("Open project restores an older settings file through the normal originals workflow", { timeout: 40_000 }, async (t) => {
     const { page, evaluate, failures } = await openFixture(t, `
+        window.showOpenFilePicker = undefined;
         window.showDirectoryPicker = async () => window.linkedOriginals;
     `);
     const files = await mkdtemp(join(tmpdir(), "pancake-recipe-"));
@@ -3036,6 +3037,7 @@ test("a missing project render rebuilds its verified variant without creating a 
             }
         })()
     `);
+    await evaluate("window.showOpenFilePicker = undefined");
     await page("Page.setInterceptFileChooserDialog", { enabled: true });
     await evaluate('activateFile("retouch.open")');
     const { root: { nodeId } } = await page("DOM.getDocument");
@@ -3627,6 +3629,7 @@ test("Retouch keeps the chosen tool settings in its toolbar on a narrow browser"
 
 test("File opens a verified workfile and relinks the chosen original", { timeout: 40_000 }, async (t) => {
     const { evaluate, failures } = await openFixture(t, `
+        window.showOpenFilePicker = undefined;
         const clickInput = HTMLInputElement.prototype.click;
         HTMLInputElement.prototype.click = function () {
             const name = this.accept.split(",").includes(".pancake") ? "repair.pancake"
@@ -4920,6 +4923,52 @@ test("Retouch Save commits a browser-local project and leaves the download expli
         })()
     `);
     assert.deepEqual(saved, ["retouch-r1.pancake", [80, 67, 65, 75, 69]]);
+    assert.deepEqual(failures, []);
+});
+
+test("Retouch Save reuses the writable file chosen for the workfile", { timeout: 40_000 }, async t => {
+    const { evaluate, failures } = await openFixture(t, `
+        window.pickers = 0;
+        window.writes = [];
+        let saved = new File([], "retouch.pancake");
+        const handle = {
+            name: saved.name,
+            async getFile() { return saved; },
+            async requestPermission() { return "granted"; },
+            async createWritable() {
+                let staged;
+                return {
+                    async write(blob) { staged = blob; },
+                    async close() {
+                        saved = new File([staged], saved.name);
+                        writes.push([...new Uint8Array(await saved.arrayBuffer())]);
+                    },
+                    async abort() {},
+                };
+            },
+        };
+        window.showSaveFilePicker = async () => { pickers += 1; return handle; };
+    `);
+    const receipts = await evaluate(`
+        (async () => {
+            await loadFixtureFrames();
+            const document = await stack();
+            await complete(document);
+            await activate("mode.retouch");
+            for (const revision of [1, 2]) {
+                reply(await retouchState(document, revision, [revision, 3], true));
+                await until(() => control("retouch.dirty"));
+                await activate("retouch.save-now");
+                await until(() => last("retouch-export")?.savePoint[0] === revision);
+                const request = last("retouch-export");
+                reply({ type: "retouch-file", id: request.id, document, revision,
+                    savePoint: request.savePoint, bytes: new Uint8Array([revision]) });
+                await until(() => writes.length === revision && !control("retouch.dirty"));
+            }
+            return [pickers, writes];
+        })()
+    `);
+    assert.deepEqual(receipts, [1, [[1], [2]]]);
     assert.deepEqual(failures, []);
 });
 

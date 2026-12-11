@@ -137,6 +137,8 @@ export async function open(startup) {
                 } else if (!command.download_batch && !command.downloadProject) {
                     destination = await files.chooseDestination(command);
                 }
+                // Local saves skip the picker. Yield before replying to the Slint callback.
+                await Promise.resolve();
                 if (publication !== command) return;
                 command.destination = destination;
                 deliveryStatus(command, "Preparing export…");

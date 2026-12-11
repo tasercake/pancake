@@ -145,15 +145,7 @@ async fn execute(
             .await
             .and_then(Original::into_rgb)
             .map_err(|message| JobError::Unreadable { frame: 0, message })?;
-        if let Some(review) = replay {
-            browser_capacity(
-                review.canvas,
-                count,
-                *settings,
-                true,
-                runtime.max_allocation_bytes(),
-            )?;
-        }
+        validate_replay_canvas(replay, count, settings, runtime)?;
         control.record_canvas()?;
         let resources = stream::Resources {
             bytes: BROWSER_WORKING_BYTES,
@@ -213,4 +205,25 @@ async fn execute(
     }
     .await;
     settle(control, outcome)
+}
+
+/// Account for the saved canvas even when the first selected capture is smaller.
+/// # Errors
+/// Returns a reference canvas that exceeds the browser adapter's limits.
+fn validate_replay_canvas(
+    replay: Option<&super::StackReview>,
+    count: usize,
+    settings: &JobSettings,
+    runtime: &SelectedRuntime,
+) -> Result<(), JobError> {
+    if let Some(review) = replay {
+        browser_capacity(
+            review.canvas,
+            count,
+            *settings,
+            true,
+            runtime.max_allocation_bytes(),
+        )?;
+    }
+    Ok(())
 }

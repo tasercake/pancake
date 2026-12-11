@@ -1149,6 +1149,19 @@ fn run(
             }
             request.work = Work::Samples(samples);
         }
+        if let Work::Preview {
+            revision,
+            artifact,
+            view,
+        } = request.work
+        {
+            view.publish(export_preview(
+                projects.get(&request.document),
+                revision,
+                artifact,
+            ));
+            continue;
+        }
         let document = request.document;
         let opening = matches!(request.work, Work::Open { .. } | Work::Recover);
         let outcome = apply(&mut projects, request, directory);
@@ -1220,18 +1233,6 @@ fn apply(
                 revision,
                 delivery,
             );
-            render = false;
-        }
-        Work::Preview {
-            revision,
-            artifact,
-            view,
-        } => {
-            view.publish(export_preview(
-                projects.get(&request.document),
-                revision,
-                artifact,
-            ));
             render = false;
         }
         command => {

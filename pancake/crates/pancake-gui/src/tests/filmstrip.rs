@@ -962,21 +962,7 @@ fn exercise_delivery(
     if workspace.get_property("delivery-queue-label")? != Value::String("Result 1 of 2".into()) {
         return Err("The leave action did not preserve its sequence.".into());
     }
-    let blocked = profile.path().join("blocked.tif");
-    std::fs::create_dir(&blocked)?;
-    write_photo(&workspace, "blocked")?;
-    drop(workspace.invoke("delivery-collision", &[true.into()])?);
-    until(receive, || {
-        Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
-    })?;
-    if !blocked.is_dir()
-        || workspace.get_property("delivery-error")? == Value::String("".into())
-        || workspace.get_property("delivery-queue-label")? != Value::String("Result 1 of 2".into())
-    {
-        return Err(
-            "A failed write must preserve the destination and leave the queue open.".into(),
-        );
-    }
+    verify_blocked_delivery(&workspace, receive, profile.path())?;
     let wrong = profile.path().join("wrong.jpg");
     write_photo(&workspace, "wrong.jpg")?;
     if wrong.exists() || workspace.get_property("delivery-error")? == Value::String("".into()) {
@@ -1017,6 +1003,32 @@ fn exercise_delivery(
         return Err("New must complete only after the last confirmed export.".into());
     }
     workspace.hide()?;
+    Ok(())
+}
+
+/// Verify a failed write leaves the original destination and delivery sequence available.
+/// # Errors
+/// Returns an invalid state transition or unexpected write.
+fn verify_blocked_delivery(
+    workspace: &ComponentInstance,
+    receive: &Receiver<Event>,
+    folder: &Path,
+) -> Result<(), Box<dyn Error>> {
+    let blocked = folder.join("blocked.tif");
+    std::fs::create_dir(&blocked)?;
+    write_photo(workspace, "blocked")?;
+    drop(workspace.invoke("delivery-collision", &[true.into()])?);
+    until(receive, || {
+        Ok(workspace.get_property("delivery-busy")? == Value::Bool(false))
+    })?;
+    if !blocked.is_dir()
+        || workspace.get_property("delivery-error")? == Value::String("".into())
+        || workspace.get_property("delivery-queue-label")? != Value::String("Result 1 of 2".into())
+    {
+        return Err(
+            "A failed write must preserve the destination and leave the queue open.".into(),
+        );
+    }
     Ok(())
 }
 
