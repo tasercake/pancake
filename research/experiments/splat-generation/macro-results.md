@@ -1,5 +1,7 @@
 # Stackroom macro splat experiments
 
+**Best measured minimum is 34/100.** The caption-conditioned octree generator is installed in Stackroom. The watch movement scored 34 and the steel nut scored 37.
+
 The fixed prompts and seeds are in [macro-cases.json](macro-cases.json). Each measured batch uses one fresh generation per case. One independent reviewer sees only the grading rubric and the ordered PLY paths. The batch score is the minimum valid grade.
 
 From the repository root, run the installed generator on the ten cases with a new output directory:
@@ -11,19 +13,17 @@ uv run --project bokehforge --frozen python research/experiments/splat-generatio
 
 The pilot compared Stackroom's original six-view ZipSplat output, a surface carved from the generated silhouettes with visibility-weighted color, and a differentiable degree-two color fit on the learned geometry. On the beetle, the carved surface lost fine appendages and had large color patches. The degree-two fit reduced the six-view interior color objective from 0.00273 to 0.00254. Pilot outputs were excluded from the measured baseline.
 
-| Fixed case | Degree-two baseline | Split and refine | Photo registration | Image-to-octree | Ray-traced surface | FLUX image-to-octree | Decoder frame | Caption-conditioned octree | Lower octree guidance |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Jewel beetle | 16 | 18 | 19 | 54 | 50 | 49 | 35 | 46 | 47 |
-| Watch movement | 24 | 15 | 18 | 21 | 23 | 62 | 21 | 34 | 40 |
-| Raspberry | 34 | 30 | 32 | 37 | 33 | 48 | 41 | 53 | 51 |
-| Glass marble | 27 | 21 | 24 | 50 | 8 | 38 | 38 | 55 | 31 |
-| Down feather | 36 | 38 | 39 | 44 | 19 | 19 | 14 | 39 | 15 |
-| Morel mushroom | 22 | 31 | 11 | 29 | 16 | 42 | 54 | 48 | 40 |
-| Steel nut | 27 | 18 | 12 | 18 | 29 | 68 | 62 | 37 | 58 |
-| Snail shell | 35 | 35 | 44 | 45 | 21 | 63 | 57 | 68 | 59 |
-| Frayed rope | 16 | 20 | 22 | 43 | 27 | 18 | 15 | 42 | 17 |
-| Amethyst | 59 | 48 | 53 | 54 | 44 | 49 | 37 | 71 | 43 |
-| **Minimum** | 16 | 15 | 11 | 18 | 8 | 18 | 14 | **34** | 15 |
+| Generator | Minimum | Beetle | Watch | Raspberry | Marble | Feather | Morel | Nut | Shell | Rope | Amethyst |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Degree-two baseline | 16 | 16 | 24 | 34 | 27 | 36 | 22 | 27 | 35 | 16 | 59 |
+| Split and refine | 15 | 18 | 15 | 30 | 21 | 38 | 31 | 18 | 35 | 20 | 48 |
+| Photo registration | 11 | 19 | 18 | 32 | 24 | 39 | 11 | 12 | 44 | 22 | 53 |
+| Image-to-octree | 18 | 54 | 21 | 37 | 50 | 44 | 29 | 18 | 45 | 43 | 54 |
+| Ray-traced surface | 8 | 50 | 23 | 33 | 8 | 19 | 16 | 29 | 21 | 27 | 44 |
+| FLUX image-to-octree | 18 | 49 | 62 | 48 | 38 | 19 | 42 | 68 | 63 | 18 | 49 |
+| Decoder frame | 14 | 35 | 21 | 41 | 38 | 14 | 54 | 62 | 57 | 15 | 37 |
+| Caption-conditioned octree | **34** | 46 | 34 | 53 | 55 | 39 | 48 | 37 | 68 | 42 | 71 |
+| Lower octree guidance | 15 | 47 | 40 | 51 | 31 | 15 | 40 | 58 | 59 | 17 | 43 |
 
 The beetle lost leg structure and its cuticle smeared at macro scale. The rope's conditioning image already depicted a compact knot-like form. The beetle and rope define the baseline score under [the asset rubric](../../../bokehforge/docs/research/synth-asset-grading.md).
 
