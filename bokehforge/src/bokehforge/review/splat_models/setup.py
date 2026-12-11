@@ -132,17 +132,25 @@ def check_cuda():
     os.environ.setdefault("TORCH_CUDA_ARCH_LIST", f"{major}.{minor}")
 
 
+def install_python(runtime):
+    if not shutil.which("uv"):
+        raise RuntimeError("Install uv on the Stackroom host to set up the pinned CUDA Python environment.")
+    stage("Installing the pinned CUDA Python environment")
+    python = runtime.managed_python
+    runtime.pending_python.parent.mkdir(parents=True, exist_ok=True)
+    runtime.pending_python.touch()
+    if not python.is_file():
+        subprocess.run(["uv", "venv", "--python", "3.11.9", str(python.parent.parent)], check=True)
+    subprocess.run(["uv", "pip", "sync", "--python", str(python),
+                    str(Path(__file__).with_name("requirements-linux-cu124.txt"))], check=True)
+    runtime.pending_python.unlink()
+
+
 def bootstrap(runtime):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise RuntimeError("Automatic splat setup requires a Linux x86-64 CUDA host.")
-    if runtime.managed and (not runtime.python.is_file() or runtime.missing()):
-        if not shutil.which("uv"):
-            raise RuntimeError("Install uv on the Stackroom host to set up the pinned CUDA Python environment.")
-        stage("Installing the pinned CUDA Python environment")
-        if not runtime.python.is_file():
-            subprocess.run(["uv", "venv", "--python", "3.11.9", str(runtime.python.parent.parent)], check=True)
-        subprocess.run(["uv", "pip", "sync", "--python", str(runtime.python),
-                        str(Path(__file__).with_name("requirements-linux-cu124.txt"))], check=True)
+    if runtime.pending_python.exists() or (runtime.managed and runtime.missing()):
+        install_python(runtime)
     if not runtime.python.is_file():
         raise FileNotFoundError(f"The configured CUDA Python executable is missing: {runtime.python}")
 
@@ -150,7 +158,17 @@ def bootstrap(runtime):
                "--python", str(runtime.python)]
     env = runtime.environment()
     stage("Checking the NVIDIA CUDA driver")
-    subprocess.run([*command, "--probe"], env=env, check=True)
+    probe = subprocess.run([*command, "--probe"], env=env)
+    if probe.returncode == 127 and not runtime.managed and not runtime.managed_python.is_file():
+        # A configured launcher may provide driver libraries and delegate to
+        # the archive's managed Python. Keep it in use after repairing its target.
+        install_python(runtime)
+        stage("Rechecking the NVIDIA CUDA driver")
+        probe = subprocess.run([*command, "--probe"], env=env)
+    if probe.returncode:
+        raise RuntimeError(
+            f"The CUDA Python probe failed (exit {probe.returncode}). See the job log for the launcher or driver error."
+        )
     if runtime.missing() or runtime.pending_models.exists():
         runtime.pending_models.parent.mkdir(parents=True, exist_ok=True)
         runtime.pending_models.touch()

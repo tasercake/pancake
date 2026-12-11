@@ -196,3 +196,39 @@ path.touch()
                    for snapshot in snapshots for item in snapshot["jobs"] if item["id"] == again["id"])
     finally:
         app.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="uses a Linux model launcher")
+@pytest.mark.parametrize("broken", [True, False])
+def test_setup_preserves_configured_python_launcher(tmp_path, monkeypatch, broken):
+    import importlib.util
+
+    from bokehforge.review.splat_models.runtime import ModelRuntime
+
+    module_dir = Path(__file__).parents[1] / "src/bokehforge/review/splat_models"
+    monkeypatch.syspath_prepend(str(module_dir))
+    spec = importlib.util.spec_from_file_location("splat_setup", module_dir / "setup.py")
+    setup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(setup)
+    launcher = tmp_path / "model-python"
+    runtime = ModelRuntime(tmp_path, archive=tmp_path, python=launcher)
+    python = runtime.managed_python
+    launcher.write_text(f'#!/bin/sh\nexec "{python if broken else Path("/bin/true")}" "$@"\n')
+    launcher.chmod(0o755)
+    extension = tmp_path / "gsplat_cuda.so"
+    extension.touch()
+    monkeypatch.setenv("BOKEHFORGE_GSPLAT_EXTENSION", str(extension))
+    monkeypatch.setattr(runtime, "missing", lambda: [])
+    installed = []
+
+    def install(target):
+        assert target.python == launcher
+        installed.append(target.managed_python)
+        python.parent.mkdir(parents=True)
+        python.symlink_to("/bin/true")
+
+    monkeypatch.setattr(setup, "install_python", install)
+    setup.bootstrap(runtime)
+    assert installed == ([python] if broken else [])
+    setup.bootstrap(runtime)
+    assert installed == ([python] if broken else [])

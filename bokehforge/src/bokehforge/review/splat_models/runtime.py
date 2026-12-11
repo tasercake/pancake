@@ -73,7 +73,9 @@ class ModelRuntime:
         self.photo = follow / "MaterialSplat"
         self.views = follow / "Zero123Plus"
         self.managed = not (python or config.get("python"))
-        self.python = Path(python or config.get("python") or base / "model-env/bin/python").expanduser()
+        self.managed_python = base / "model-env/bin/python"
+        self.pending_python = base / ".stackroom-python-pending"
+        self.python = Path(python or config.get("python") or self.managed_python).expanduser()
         self.toolkit = base / "cuda-12.5.1"
         key = hash_bytes(str(self.python.absolute()).encode()).hexdigest()[:16]
         self.prepared_extension = base / "stackroom-gsplat-1.5.2" / key / "gsplat_cuda.so"
@@ -82,7 +84,7 @@ class ModelRuntime:
         self.extension = config.get("gsplat_extension", cached_extension if cached_extension.is_file() else None)
 
     def needs_setup(self):
-        return bool(self.missing() or self.pending_models.exists()
+        return bool(self.missing() or self.pending_python.exists() or self.pending_models.exists()
                     or not self.environment().get("BOKEHFORGE_GSPLAT_EXTENSION"))
 
     def cuda_home(self):
