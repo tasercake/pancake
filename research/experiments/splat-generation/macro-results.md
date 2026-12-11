@@ -25,6 +25,7 @@ The pilot compared Stackroom's original six-view ZipSplat output, a surface carv
 | Caption-conditioned octree | **34** | 46 | 34 | 53 | 55 | 39 | 48 | 37 | 68 | 42 | 71 |
 | Lower octree guidance | 15 | 47 | 40 | 51 | 31 | 15 | 40 | 58 | 59 | 17 | 43 |
 | High-resolution ray-traced surface | 6 | 40 | 35 | 32 | 6 | 12 | 58 | 17 | 35 | 22 | 29 |
+| Two photographic studies and fine surface splats | 13 | 53 | 25 | 37 | 36 | 23 | 34 | 40 | 36 | 13 | 32 |
 
 The beetle lost leg structure and its cuticle smeared at macro scale. The rope's conditioning image already depicted a compact knot-like form. The beetle and rope define the baseline score under [the asset rubric](../../../bokehforge/docs/research/synth-asset-grading.md).
 
@@ -47,3 +48,5 @@ The first-click integration check started from an empty splat store with the pin
 Reducing image-to-octree guidance from 6 to 3 and using 24 sampling steps with the FLUX photograph gave the nut 58 and the watch 40. The feather scored 15 and the rope 17. The minimum of 15 rejected this trial.
 
 The 1024-resolution TRELLIS.2 cascade used a FLUX.2 conditioning photograph, ray-traced material response in degree-three harmonics and registered photographic color. The morel scored 58. The glass marble lost its internal ribbon and scored 6. This trial was rejected.
+
+The generator combined two internally generated photographic studies, registered their edited result to an octree and lifted silhouette ridges and visible photographic detail into new Gaussians. The beetle scored 53 and the nut 40. The rope scored 13 and the watch 25. This trial was rejected.
