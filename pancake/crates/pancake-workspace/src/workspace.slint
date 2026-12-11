@@ -3001,6 +3001,7 @@ component RetouchSourceRail inherits Rectangle {
     }
 
     rail-keys := FocusScope {
+        property <length> heading-height: 24px;
         key-pressed(event) => {
             if event.text == Key.LeftArrow || event.text == Key.RightArrow {
                 root.browse(event.text == Key.LeftArrow ? -1 : 1);
@@ -3008,7 +3009,16 @@ component RetouchSourceRail inherits Rectangle {
             }
             return reject;
         }
+        SectionLabel { x: 8px; y: 0px; text: "Originals"; accessible-id: "retouch.originals-heading"; }
+        if root.results.length > 0: SectionLabel {
+            x: result-rail.x + 8px;
+            y: 0px;
+            text: "Stack results";
+            accessible-id: "retouch.results-heading";
+        }
         rail := ScrollView {
+            y: rail-keys.heading-height;
+            height: parent.height - self.y;
             horizontal-scrollbar-policy: as-needed;
             vertical-scrollbar-policy: always-off;
             width: parent.width - result-rail.width;
@@ -3016,10 +3026,9 @@ component RetouchSourceRail inherits Rectangle {
             content-height: self.visible-height;
             accessible-role: groupbox;
             accessible-label: "Repair source thumbnails";
-            SectionLabel { x: 8px; y: 4px; text: "Originals"; }
             for name[index] in root.originals: RepairSourceTile {
                 x: 6px + index * 100px;
-                y: 24px;
+                y: 0px;
                 tile-width: 88px;
                 filename: name;
                 number: "\{index + 1}";
@@ -3038,7 +3047,9 @@ component RetouchSourceRail inherits Rectangle {
         }
         result-rail := ScrollView {
             x: parent.width - self.width;
-            width: root.results.length > 0 ? min(parent.width * 0.42, max(116px, root.results.length * 100px + 8px)) : 0px;
+            y: rail-keys.heading-height;
+            width: root.results.length > 0 ? min(parent.width * 0.42, max(144px, root.results.length * 100px + 8px)) : 0px;
+            height: parent.height - self.y;
             visible: root.results.length > 0;
             horizontal-scrollbar-policy: as-needed;
             vertical-scrollbar-policy: always-off;
@@ -3046,11 +3057,9 @@ component RetouchSourceRail inherits Rectangle {
             content-height: self.visible-height;
             accessible-role: groupbox;
             accessible-label: "Stack result thumbnails";
-            Rectangle { x: 0px; y: 0px; width: 1px; height: 104px; background: Desk.boundary; }
-            SectionLabel { x: 8px; y: 4px; text: "Stack results"; }
             for name[index] in root.results: RepairSourceTile {
                 x: index * 100px + 8px;
-                y: 24px;
+                y: 0px;
                 tile-width: 88px;
                 filename: index == root.base-result ? "\{name} · Before" : name;
                 number: "\{index + 1}";
@@ -3065,6 +3074,13 @@ component RetouchSourceRail inherits Rectangle {
                     if root.ready && index != root.base-result { root.choose-result(index); }
                 }
             }
+        }
+        if root.results.length > 0: Rectangle {
+            x: result-rail.x;
+            y: 0px;
+            width: 1px;
+            height: parent.height - 12px;
+            background: Desk.boundary;
         }
     }
 }

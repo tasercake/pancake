@@ -4401,6 +4401,9 @@ test("Retouch keeps editing and saving in reach at phone width", { timeout: 40_0
                 const bounds = control(id)?.getBoundingClientRect();
                 return Boolean(bounds && bounds.top >= 0 && bounds.bottom <= 780);
             };
+            const results = control("retouch.results-heading");
+            const heading = results?.getBoundingClientRect();
+            const tile = control("retouch.source.result.0")?.getBoundingClientRect();
             window.retouchFixture = fixture;
             return [
                 Math.round(control("viewer").getBoundingClientRect().width),
@@ -4408,10 +4411,12 @@ test("Retouch keeps editing and saving in reach at phone width", { timeout: 40_0
                 Boolean(control("retouch.size-input")),
                 control("retouch.active-tool")?.textContent,
                 control("retouch.dirty")?.textContent,
+                Boolean(heading && tile && results.textContent === "Stack results"
+                    && heading.bottom <= tile.top && heading.right <= 390),
             ];
         })()
     `);
-    assert.deepEqual(controls, [390, true, true, true, false, "Stack brush", "Unsaved edits"]);
+    assert.deepEqual(controls, [390, true, true, true, false, "Stack brush", "Unsaved edits", true]);
     await evaluate('activate("retouch.compare.before")');
     assert.equal(await evaluate('Math.round(control("viewer").getBoundingClientRect().width)'), 390);
 });
