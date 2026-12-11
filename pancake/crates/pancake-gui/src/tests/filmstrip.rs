@@ -612,18 +612,20 @@ fn exercise_previews() -> Result<(), Box<dyn Error>> {
         Ok(workspace.get_property("viewed-source-name")? == Value::String("0.png".into()))
     })?;
     check_view(&workspace, &adapter, COLORS[0_usize])?;
-    exercise_live_stack(&workspace, &receive)?;
-    exercise_close_during_stack(&workspace, &receive)?;
+    exercise_live_stack(&workspace, &receive).map_err(|error| format!("Live stack: {error}"))?;
+    exercise_close_during_stack(&workspace, &receive)
+        .map_err(|error| format!("Closing a stack: {error}"))?;
     exercise_preview_resize(&workspace, &adapter, &receive, profile.path())?;
     let _reset = workspace
         .window()
         .dispatch_event_with_result(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 })?;
     workspace.hide()?;
     drop(workspace);
-    exercise_scrolled_strip(&adapter, &receive)?;
+    exercise_scrolled_strip(&adapter, &receive)
+        .map_err(|error| format!("Scrolled filmstrip: {error}"))?;
     exercise_stable_filmstrip_target(&adapter, &receive)?;
-    exercise_cpu_retry(&adapter, &receive)?;
-    exercise_delivery(&adapter, &receive)
+    exercise_cpu_retry(&adapter, &receive).map_err(|error| format!("CPU retry: {error}"))?;
+    exercise_delivery(&adapter, &receive).map_err(|error| format!("Delivery: {error}").into())
 }
 
 /// Step twice while the decoder's event deliveries are held.
@@ -750,6 +752,7 @@ fn exercise_close_during_stack(
 /// Deliver queued UI callbacks until a real pixel publication satisfies the test.
 /// # Errors
 /// Returns a test condition error or a bounded wait for the worker.
+#[track_caller]
 fn until(
     events: &Receiver<Event>,
     ready: impl Fn() -> Result<bool, Box<dyn Error>>,
@@ -758,7 +761,10 @@ fn until(
     // Use real time for worker callbacks. Hover transitions use the simulated clock.
     let timeout = Duration::from_secs(60);
     while !ready()? {
-        events.recv_timeout(timeout.saturating_sub(start.elapsed()))?();
+        let event = events
+            .recv_timeout(timeout.saturating_sub(start.elapsed()))
+            .map_err(|error| format!("Waiting at {}: {error}", std::panic::Location::caller()))?;
+        event();
     }
     Ok(())
 }

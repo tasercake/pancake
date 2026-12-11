@@ -1479,7 +1479,10 @@ const workerFixture = `
             window.reply = data => this.dispatchEvent(new MessageEvent("message", { data }));
             queueMicrotask(() => reply({ type: "ready", maxBufferBytes: 268435456 }));
         }
-        postMessage(data) { requests.push(data); }
+        postMessage(data) {
+            requests.push(data);
+            window.dispatchEvent(new CustomEvent("pancake-fixture-request", { detail: data }));
+        }
     };
 `;
 
@@ -3746,7 +3749,7 @@ test("replacing a confirmed workfile keeps the other Retouch project in the leav
     assert.deepEqual(failures, []);
 });
 
-test("acknowledging an ordinary project download leaves newer edits protected", { timeout: 40_000 }, async (t) => {
+test("acknowledging a Save As download leaves newer edits protected", { timeout: 40_000 }, async (t) => {
     const { evaluate, failures } = await openFixture(t, `
         window.showSaveFilePicker = async ({ suggestedName }) => ({
             name: suggestedName,
@@ -3769,8 +3772,8 @@ test("acknowledging an ordinary project download leaves newer edits protected", 
                 opening: true, projectName: "Specimen study.pancake" });
             await until(() => control("retouch.status")?.textContent === "Retouch revision");
             await activate("mode.retouch");
-            await until(() => !control("retouch.status"));
-            await activateFile("project.save");
+            await until(() => !control("retouch.toolbar") && control("retouch.dirty"));
+            await activateFile("retouch.save-as");
             await until(() => control("export.result")?.textContent === "Save project" &&
                 control("export.summary")?.textContent.startsWith("Specimen study.pancake · Retouch revision 4 ·"));
             await activate("export.confirm");
@@ -4918,9 +4921,17 @@ test("Retouch Save commits a browser-local project and leaves the download expli
             await until(() => control("retouch.status")?.textContent.includes("Saved in this browser")).catch(() => { throw new Error("The browser did not confirm Save: " + control("retouch.status")?.textContent); });
             if (control("retouch.dirty") || !last("retouch-saved")) throw new Error("No confirmed local Save");
             await activate("mode.retouch");
+            const local = new Promise(resolve => {
+                const requested = ({ detail }) => {
+                    if (detail.type !== "retouch-recover") return;
+                    window.removeEventListener("pancake-fixture-request", requested);
+                    resolve(detail.local);
+                };
+                window.addEventListener("pancake-fixture-request", requested);
+            });
             await activateFile("retouch.recover");
-            await until(() => last("retouch-recover")?.local).catch(() => { throw new Error("The browser did not recover the stored copy: " + JSON.stringify(last("retouch-recover"))); });
-            const copy = last("retouch-recover").local;
+            const copy = await local;
+            if (!(copy instanceof File)) throw new Error("Recovery did not retrieve the browser-local workfile.");
             return [copy.name, [...new Uint8Array(await copy.arrayBuffer())]];
         })()
     `);
