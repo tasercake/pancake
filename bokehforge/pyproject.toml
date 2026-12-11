@@ -53,6 +53,7 @@ module-name = "bokehforge._rust"
 locked = true
 compatibility = "linux"
 include = [
+  "src/bokehforge/review/splat_models/requirements-*.txt",
   { path = "Cargo.toml", format = "sdist" },
   { path = "Cargo.lock", format = "sdist" },
   { path = "rust-toolchain.toml", format = "sdist" },

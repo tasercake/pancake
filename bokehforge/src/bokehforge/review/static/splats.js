@@ -255,8 +255,7 @@ const example = $("splat-example");
 const prompt = $("splat-prompt");
 
 function generationState() {
-  $("splat-start").disabled = !connected || !generation || submitting
-    || !!generation.missing.length || !prompt.value.trim();
+  $("splat-start").disabled = !connected || !generation || submitting || !prompt.value.trim();
 }
 
 example.addEventListener("change", () => {
@@ -290,8 +289,6 @@ async function readGeneration() {
     generation = await request("/api/splats/generation");
     example.append(...Object.keys(generation.examples).map((title) => new Option(title, title)));
     example.disabled = false;
-    $("splat-model-setup").hidden = !generation.missing.length;
-    $("splat-setup-paths").replaceChildren(...generation.missing.map((path) => node("li", path)));
     generationState();
   } catch (error) {
     formMessage(error.message, true);

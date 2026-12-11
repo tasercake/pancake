@@ -1,6 +1,6 @@
 """Pin Stackroom's prompt-to-splat models and resolve the offline CUDA runtime."""
 
-from hashlib import file_digest
+from hashlib import file_digest, sha256 as hash_bytes
 import importlib.util
 import json
 import os
@@ -69,11 +69,29 @@ class ModelRuntime:
         base = root / "macro-splats/dependencies"
         follow = root / "macro-splat-followup/dependencies"
         self.store = store
+        self.archive = root
         self.photo = follow / "MaterialSplat"
         self.views = follow / "Zero123Plus"
+        self.managed = not (python or config.get("python"))
         self.python = Path(python or config.get("python") or base / "model-env/bin/python").expanduser()
+        self.toolkit = base / "cuda-12.5.1"
+        key = hash_bytes(str(self.python.absolute()).encode()).hexdigest()[:16]
+        self.prepared_extension = base / "stackroom-gsplat-1.5.2" / key / "gsplat_cuda.so"
+        self.pending_models = follow / ".stackroom-models-pending"
         cached_extension = base / "cuda-extensions/gsplat_cuda/gsplat_cuda.so"
         self.extension = config.get("gsplat_extension", cached_extension if cached_extension.is_file() else None)
+
+    def needs_setup(self):
+        return bool(self.missing() or self.pending_models.exists()
+                    or not self.environment().get("BOKEHFORGE_GSPLAT_EXTENSION"))
+
+    def cuda_home(self):
+        if home := os.getenv("CUDA_HOME") or os.getenv("CUDA_PATH"):
+            if (Path(home) / "bin/nvcc").is_file():
+                return Path(home)
+        if (self.toolkit / "bin/nvcc").is_file():
+            return self.toolkit
+        return None
 
     def missing(self):
         photo = (
@@ -99,6 +117,14 @@ class ModelRuntime:
         env.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
         env.setdefault("MAX_JOBS", "3")
         env["PATH"] = str(self.python.parent) + os.pathsep + env.get("PATH", "")
-        if self.extension:
-            env.setdefault("BOKEHFORGE_GSPLAT_EXTENSION", str(Path(self.extension).expanduser()))
+        extension = env.pop("BOKEHFORGE_GSPLAT_EXTENSION", None) or self.extension
+        if extension and Path(extension).expanduser().is_file():
+            env["BOKEHFORGE_GSPLAT_EXTENSION"] = str(Path(extension).expanduser())
+        elif self.prepared_extension.is_file():
+            env["BOKEHFORGE_GSPLAT_EXTENSION"] = str(self.prepared_extension)
+        if home := self.cuda_home():
+            env["CUDA_HOME"] = str(home)
+            includes = sorted(self.python.parent.parent.glob("lib/python*/site-packages/nvidia/*/include"))
+            if includes:
+                env["CPATH"] = os.pathsep.join([*map(str, includes), *filter(None, [env.get("CPATH")])])
         return env

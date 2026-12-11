@@ -88,7 +88,7 @@ def test_splat_source_download_and_renderer_bind_to_asset_revision(tmp_path, mon
             worker.join()
 
 
-def test_prompt_job_publishes_one_calibrated_directional_asset(tmp_path, monkeypatch):
+def test_prompt_job_provisions_once_then_publishes_calibrated_directional_assets(tmp_path, monkeypatch):
     store = tmp_path / "splats"
     store.mkdir()
     (store / "runtime.json").write_text(json.dumps({"python": sys.executable}))
@@ -135,6 +135,15 @@ request.with_name("generation.json").write_text(json.dumps({{
 """)
     monkeypatch.setattr("bokehforge.review.splats.WORKER", worker)
 
+    installed = tmp_path / "installed"
+    installer = tmp_path / "setup.py"
+    installer.write_text(f"""from pathlib import Path
+path = Path({str(installed)!r})
+assert not path.exists()
+print("STACKROOM_STAGE Downloading the pinned models", flush=True)
+path.touch()
+""")
+    monkeypatch.setattr("bokehforge.review.splats.SETUP", installer)
     complete = Event()
     snapshots = []
 
@@ -143,17 +152,16 @@ request.with_name("generation.json").write_text(json.dumps({{
             assert name == "splats"
             value = snapshot()
             snapshots.append(value)
-            if any(job["id"] != "historical" and job["status"] in {"failed", "completed"} for job in value["jobs"]):
+            if value["jobs"][0]["status"] in {"failed", "completed"} and value["jobs"][0]["id"] != "historical":
                 complete.set()
 
     app = Splats(SimpleNamespace(root=tmp_path, splat_store=store), Subscriber())
     try:
         assert app.jobs["historical"]["status"] == "completed"
-        assert set(app.generation()) == {"examples", "missing"}
+        assert set(app.generation()) == {"examples"}
         assert len(app.generation()["examples"]) > 1
-        with pytest.raises(ValueError, match="Install the pinned model runtime"):
-            app.start({"prompt": "A leaf"})
-        monkeypatch.setattr(app.runtime, "missing", lambda: [])
+        assert not installed.exists()
+        monkeypatch.setattr(app.runtime, "needs_setup", lambda: not installed.exists())
         job = app.start({"prompt": "A 32 mm jewel beetle"})
         assert complete.wait(timeout=20)
         final = next(item for item in snapshots[-1]["jobs"] if item["id"] == job["id"])
@@ -177,5 +185,14 @@ request.with_name("generation.json").write_text(json.dumps({{
         assert not cloud.with_name("native.ply").exists()
         app.refresh()
         assert app.assets()["assets"] == [asset]
+        stages = [item["stage"] for snapshot in snapshots for item in snapshot["jobs"] if item["id"] == job["id"]]
+        assert stages.index("Downloading the pinned models") < stages.index("Reconstructing Gaussians from the posed views")
+        complete.clear()
+        again = app.start({"prompt": "A 32 mm jewel beetle"})
+        assert complete.wait(timeout=20)
+        assert app.jobs[again["id"]]["status"] == "completed"
+        assert len(app.assets()["assets"]) == 2
+        assert all(item["stage"] != "Downloading the pinned models"
+                   for snapshot in snapshots for item in snapshot["jobs"] if item["id"] == again["id"])
     finally:
         app.close()

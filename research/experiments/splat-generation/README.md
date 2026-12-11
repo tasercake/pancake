@@ -1,33 +1,34 @@
 # Stackroom splat model setup
 
-The Stackroom host generates splats offline with SANA Sprint, BiRefNet,
-Zero123++ v1.2, and the 504-pixel ZipSplat model. It reconstructs directional
-Gaussians from six posed views and fits their color with geometry held fixed.
-The export is a standalone Z-up PLY in metres. The generation receipt records
-the seed, model revisions, effective settings, and PLY digest.
+The first click on **Generate** queues the prompt and prepares the missing
+runtime and model files. Follow the setup stages in the job list or open its
+log for details. After setup, the queued prompt runs automatically. Later jobs
+reuse the installed files and compiled CUDA extension.
 
-Use a Linux host with an NVIDIA CUDA GPU. The tested setup used a 24 GB RTX
-3090, Python 3.11.9, PyTorch 2.6.0 with CUDA 12.4, and a CUDA 12.5 toolkit
-for compiling the gsplat 1.5.2 extension. Set `CUDA_HOME` if the toolkit is
-installed outside the default search paths.
+Use a Linux x86-64 host with a CUDA-capable NVIDIA GPU, a working NVIDIA driver,
+a C++ compiler, Git, and uv. Initial setup needs internet access and disk space
+for the models. Stackroom installs the pinned Python 3.11.9 environment with
+PyTorch 2.6.0 and CUDA 12.4 runtime libraries. When gsplat needs compiling,
+Stackroom installs the CUDA 12.5.1 build components locally. Set `CUDA_HOME`
+to use an existing toolkit. By default, the installation lives under
+`models/` in the Stackroom splat store.
 
-Run these commands from the repository root. Choose an archive directory on a
-volume with space for the models, or point Stackroom at an existing archive
-with the pinned checkpoints.
+Use `--splat-model-archive` to use a different archive directory or a previously
+installed archive. Use `--splat-model-python` for an existing CUDA Python
+environment. An explicit environment needs the pinned Python packages.
+
+To prepare an archive ahead of time, run from the repository root:
 
 ```sh
 archive=/path/to/splat-models
-model_env="$archive/macro-splats/dependencies/model-env"
-uv venv --python 3.11.9 "$model_env"
-uv pip sync --python "$model_env/bin/python" \
-  research/experiments/splat-generation/requirements-linux-cu124.txt
-"$model_env/bin/python" research/experiments/splat-generation/prepare_models.py "$archive"
+uv run --project bokehforge --frozen python research/experiments/splat-generation/prepare_models.py "$archive"
 uv run --project bokehforge --frozen bokehforge review --splat-model-archive "$archive"
 ```
 
-The setup script downloads the pinned models and installs the prompt's
-subject parser. The first generation may compile gsplat. Use
-`BOKEHFORGE_GSPLAT_EXTENSION` to supply a trusted extension built for the
-same Python, PyTorch, CUDA, and gsplat versions.
+Stackroom generates splats offline with SANA Sprint, BiRefNet, Zero123++ v1.2,
+and the 504-pixel ZipSplat model. It reconstructs directional Gaussians from six
+posed views and fits their color with geometry held fixed. The export is a
+standalone Z-up PLY in metres. Its generation receipt records the seed, model
+revisions, effective settings, and PLY digest.
 
 The Zero123++ model weights use CC BY-NC 4.0. [Upstream license](https://github.com/SUDO-AI-3D/zero123plus/blob/7d0315c31be6eb906b34cf07d91310f8e12e9b95/README.md#license).

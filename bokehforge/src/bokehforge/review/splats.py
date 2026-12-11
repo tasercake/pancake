@@ -9,6 +9,7 @@ from pathlib import Path
 from secrets import randbits, token_hex
 import signal
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from threading import RLock, Thread
 
@@ -21,6 +22,7 @@ from .splat_render import SplatViews
 
 
 WORKER = Path(__file__).with_name("splat_models") / "worker.py"
+SETUP = WORKER.with_name("setup.py")
 ACTIVE = {"queued", "running", "stopping"}
 JOB_STATUSES = ACTIVE | {"completed", "failed", "cancelled", "interrupted"}
 
@@ -81,7 +83,7 @@ class Splats:
         })
 
     def generation(self):
-        return {"examples": EXAMPLE_PROMPTS, "missing": self.runtime.missing()}
+        return {"examples": EXAMPLE_PROMPTS}
 
     def assets(self):
         with self.lock:
@@ -133,9 +135,6 @@ class Splats:
 
     def start(self, form):
         subject = prompt_request(form)
-        missing = self.runtime.missing()
-        if missing:
-            raise ValueError(f"Install the pinned model runtime or checkpoint. Missing {missing[0]}")
         with self.lock:
             if self.closed:
                 raise ValueError("Stackroom is closing")
@@ -180,7 +179,7 @@ class Splats:
                 with self.lock:
                     if job["status"] != "stopping":
                         with suppress(OSError):
-                            self._state(job, status="failed", stage="Generation failed", error=str(exc))
+                            self._state(job, status="failed", error=str(exc))
             finally:
                 with self.lock:
                     if job["status"] == "stopping":
@@ -197,6 +196,8 @@ class Splats:
         log = self.store / "jobs" / f"{job['id']}.log"
         try:
             with FileLock(self.device_lock, timeout=0), log.open("a", encoding="utf-8", buffering=1) as stream:
+                if self.runtime.needs_setup():
+                    self._setup(job, stream)
                 self._generate(job, destination, stream)
         except Timeout as exc:
             raise RuntimeError("Another Stackroom server is generating splats in this workspace") from exc
@@ -209,37 +210,12 @@ class Splats:
             atomic_json(request, {"job": {
                 "prompt": job["prompt"], "seed": job["seed"], "model_paths": self.runtime.job_settings(),
             }})
+            if not self._run_process(job, [str(self.runtime.python), str(WORKER), str(request)],
+                                     output, log, "Preparing generation"):
+                return
             with self.lock:
                 if job["status"] != "running":
                     return
-                self._state(job, stage="Preparing generation")
-                process = subprocess.Popen(
-                    [str(self.runtime.python), str(WORKER), str(request)], cwd=output, stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
-                    env=self.runtime.environment(), start_new_session=os.name == "posix",
-                )
-                self.process = process
-            last_line = ""
-            try:
-                with process.stdout as stdout:
-                    for line in stdout:
-                        if line.strip():
-                            last_line = line.strip()[:1200]
-                        log.write(line)
-                        if line.startswith("STACKROOM_STAGE "):
-                            with self.lock:
-                                if job["status"] == "running":
-                                    self._state(job, stage=line.removeprefix("STACKROOM_STAGE ").strip())
-                code = process.wait()
-            finally:
-                if process.poll() is None:
-                    self._stop_process(process)
-            with self.lock:
-                self.process = None
-                if job["status"] != "running":
-                    return
-                if code:
-                    raise RuntimeError(last_line or f"Generator exited with code {code}")
                 self._state(job, stage="Calibrating the splat")
             export_asset(output, job)
             with self.lock:
@@ -252,6 +228,53 @@ class Splats:
                 self.serial += 1
                 self.last_asset = asset_id
                 self._state(job, status="completed", completed=1, last_asset=asset_id, stage="Asset saved")
+
+    def _setup(self, job, log):
+        self.runtime.archive.mkdir(parents=True, exist_ok=True)
+        try:
+            with FileLock(self.runtime.archive / ".stackroom-setup.lock", timeout=0):
+                if self.runtime.needs_setup():
+                    command = [sys.executable, str(SETUP), str(self.runtime.archive)]
+                    if not self.runtime.managed:
+                        command.extend(["--python", str(self.runtime.python)])
+                    self._run_process(job, command, self.runtime.archive, log, "Setting up splat generation")
+        except Timeout as exc:
+            raise RuntimeError("Another Stackroom server is setting up this model archive") from exc
+
+    def _run_process(self, job, command, cwd, log, stage):
+        env = self.runtime.environment()
+        with self.lock:
+            if job["status"] != "running":
+                return False
+            self._state(job, stage=stage)
+            process = subprocess.Popen(
+                command, cwd=cwd, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                env=env, start_new_session=os.name == "posix",
+            )
+            self.process = process
+        last_line = ""
+        try:
+            with process.stdout as stdout:
+                for line in stdout:
+                    if line.strip():
+                        last_line = line.strip()[:1200]
+                    log.write(line)
+                    if line.startswith("STACKROOM_STAGE "):
+                        with self.lock:
+                            if job["status"] == "running":
+                                self._state(job, stage=line.removeprefix("STACKROOM_STAGE ").strip())
+            code = process.wait()
+        finally:
+            if process.poll() is None:
+                self._stop_process(process)
+        with self.lock:
+            self.process = None
+            if job["status"] != "running":
+                return False
+            if code:
+                raise RuntimeError(last_line or f"Generator exited with code {code}")
+            return True
 
     def cancel(self, job_id):
         with self.lock:
