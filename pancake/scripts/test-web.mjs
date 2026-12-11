@@ -3994,7 +3994,7 @@ test("recent folders open independent brackets and clearing history preserves th
             await until(() => control("project.tab.3")?.getAttribute("aria-selected") === "true");
             await activateFile("recent.open");
             await until(() => control("recent.folder.1"));
-            const folders = names('[data-slint-id^="recent.folder."]');
+            const folders = names('[data-slint-id^="recent.folder."]').sort();
             await activate("recent.clear");
             await until(() => control("frames.count")?.textContent === "1 frame");
             const retained = Boolean(control("project.tab.1") && control("project.tab.2") && control("project.tab.3"));
@@ -5049,6 +5049,12 @@ test("a plain save still protects subsequent Retouch edits when closing a backgr
 
 test("stopping the current batch render puts it back in the queue", { timeout: 40_000 }, async t => {
     const { evaluate, failures } = await openFixture(t, `
+        window.Worker = class extends window.Worker {
+            postMessage(data) {
+                super.postMessage(data);
+                dispatchEvent(new CustomEvent("worker-request", { detail: data }));
+            }
+        };
         window.showDirectoryPicker = async () => {
             const original = await fetch("/fixtures/focus-far.png").then(response => response.blob());
             const file = name => ({ name, kind: "file", getFile: async () => new File([original], name) });
@@ -5057,17 +5063,30 @@ test("stopping the current batch render puts it back in the queue", { timeout: 4
         };
     `);
     await evaluate(`(async () => {
+        const request = (type, accepts = () => true) => new Promise(resolve => {
+            const matches = data => data.type === type && accepts(data);
+            const existing = requests.findLast(matches);
+            if (existing) return resolve(existing);
+            const received = ({ detail }) => {
+                if (!matches(detail)) return;
+                removeEventListener("worker-request", received);
+                resolve(detail);
+            };
+            addEventListener("worker-request", received);
+        });
         await activateFile("project.import");
         await until(() => control("batch.choose.1")?.checked);
         await activate("batch.start");
-        await until(() => last("stack"));
-        const first = last("stack");
+        const first = await request("stack");
         await activate("batch.stop");
-        await until(() => last("cancel")?.id === first.id);
+        await request("cancel", data => data.id === first.id);
         reply({ type: "cancelled", id: first.id });
-        await until(() => control("batch.status.1")?.textContent === "Interrupted");
+        await until(() => control("batch.status.1")?.textContent.endsWith(", Interrupted"));
         await activate("batch.resume");
-        await until(() => last("stack").id !== first.id);
+        const resumed = await request("stack", data => data.id !== first.id);
+        if (resumed.files.map(file => file.name).join() !== first.files.map(file => file.name).join()) {
+            throw new Error("Resuming a stopped job changed its bracket.");
+        }
     })()`);
     assert.deepEqual(failures, []);
 });

@@ -113,7 +113,7 @@ struct Retained {
 }
 
 /// User-reversible workspace transition.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 enum Transition {
     /// Close the application window.
     Close,
@@ -1179,6 +1179,8 @@ fn import_files(session: &mut Session, window: &ComponentInstance, _: &[Value]) 
 }
 
 /// Install the bundled, already registered two-photo example in its own project.
+/// # Errors
+/// Returns a fixture write error or an unavailable project tab.
 fn open_demo(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
     projects::open_demo(session, window)
 }

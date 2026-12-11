@@ -944,17 +944,7 @@ fn exercise_delivery(
     exercise_retouch_export_routes(&workspace, receive, profile.path())?;
     click(&workspace, 1, &[])?;
     exercise_specialist_delivery(&workspace, receive, profile.path())?;
-    drop(workspace.invoke(
-        "project-command",
-        &[Value::String("close".into()), 1_i32.into()],
-    )?);
-    if workspace.get_property("prompt-unsaved-count")? != 2_i32.into() {
-        return Err("Two unexported results must be reflected in the leave prompt.".into());
-    }
-    drop(workspace.invoke("close-request", &[])?);
-    if workspace.get_property("prompt")? != Value::String("close-project".into()) {
-        return Err("A window close must leave the open workspace confirmation in place.".into());
-    }
+    request_close_with_results(&workspace)?;
     drop(workspace.invoke("export-before-transition", &[])?);
     if workspace.get_property("delivery-scope")? != Value::String("project".into()) {
         return Err("A dirty Retouch project must be saved before the image sequence.".into());
@@ -1053,6 +1043,24 @@ fn check_viewer_export_defaults(workspace: &ComponentInstance) -> Result<(), Box
         }
         drop(workspace.invoke("delivery-dismiss", &[])?);
         slint::platform::update_timers_and_animations();
+    }
+    Ok(())
+}
+
+/// Verify the affected results and preserve the close intent when another close is requested.
+/// # Errors
+/// Returns a missing close confirmation or workspace callback error.
+fn request_close_with_results(workspace: &ComponentInstance) -> Result<(), Box<dyn Error>> {
+    drop(workspace.invoke(
+        "project-command",
+        &[Value::String("close".into()), 1_i32.into()],
+    )?);
+    if workspace.get_property("prompt-unsaved-count")? != 2_i32.into() {
+        return Err("Two unexported results must be reflected in the leave prompt.".into());
+    }
+    drop(workspace.invoke("close-request", &[])?);
+    if workspace.get_property("prompt")? != Value::String("close-project".into()) {
+        return Err("A window close must leave the open workspace confirmation in place.".into());
     }
     Ok(())
 }
