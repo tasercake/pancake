@@ -12,8 +12,8 @@ METHOD_CODES = {"a": 0, "b": 1, "c": 2}
 MAC_BINARY = Path("Contents/MacOS/HeliconFocus")
 WINDOWS_BINARY = "HeliconFocus.exe"
 WINDOWS_LOCATIONS = (
-    Path("Helicon Software/Helicon Focus 8"),
     Path("Helicon Software/Helicon Focus 9"),
+    Path("Helicon Software/Helicon Focus 8"),
     Path("Helicon Software/Helicon Focus"),
     Path("Helicon Focus"),
 )

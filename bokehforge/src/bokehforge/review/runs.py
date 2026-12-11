@@ -378,6 +378,7 @@ class Runs:
     def _prepare_tools(self, base, job, run, tools, scene_count, progress):
         ready = []
         setup_timings = progress["timings"]["stacker_setup_seconds"]
+        self.setup.refresh_pins()
         for tool in tools:
             self._check_stop()
             log = job / f"{tool.id}-setup.log"

@@ -23,7 +23,7 @@ def test_evaluation_prepares_missing_tools_and_keeps_independent_results(tmp_pat
     scene = SimpleNamespace(id="Demo/scene", frame_ids=(), reference_ids=(),
                             metadata={"recipe_sha256": "test", "recipe": {"loader_sha256": "test"}})
     catalog = SimpleNamespace(scene=lambda scene_id: scene)
-    status = []
+    status, pin_reads = [], []
 
     def setup(tool, log, stop, tell):
         assert not stop.is_set()
@@ -41,11 +41,13 @@ def test_evaluation_prepares_missing_tools_and_keeps_independent_results(tmp_pat
         return path
 
     monkeypatch.setattr(batches.setup, "prepare", setup)
+    monkeypatch.setattr(batches.setup, "refresh_pins", lambda: pin_reads.append(True))
     monkeypatch.setattr(runs, "_render", render)
     assert not any(tool["available"] for tool in batches.tooling())
     run_id = batches.start(catalog, [scene.id], list(devices), {"type": "scene", "label": "Scene"})
     batches.worker.join(timeout=5)
     assert not batches.worker.is_alive()
+    assert pin_reads == [True]
     assert status == [
         {"stacker": "lapstack", "message": "Installing Lapstack"},
         {"stacker": "openfocus", "message": "Installing OpenFocus"},
@@ -83,40 +85,62 @@ def test_setup_reuses_checked_tool_without_running_installer(tmp_path, monkeypat
     assert Path(expected.parents[1], "ready").read_text() == "bin/openfocus"
 
 
-def test_setup_refreshes_a_managed_pancake_build_only_if_parfait_is_missing(tmp_path, monkeypatch):
+def test_setup_lets_cargo_check_pancake_freshness_once_per_batch(tmp_path, monkeypatch):
     setup = StackerSetup(tmp_path, repo=tmp_path)
-    manifest = tmp_path / "pancake/Cargo.toml"
-    manifest.parent.mkdir()
-    manifest.touch()
-    executable_name = "pancake-cli" + EXE
-    installed = tmp_path / "pancake/target/release" / executable_name
-    managed = Stacker("pancake", "Pancake Stacker", "Parfait", (installed, executable_name))
-    override = Stacker("pancake", "Pancake Stacker", "Parfait", (str(installed),))
-    log, stop, messages = tmp_path / "setup.log", RunSignal(), []
-    probes, builds = [], []
-    monkeypatch.setattr(setup, "available", lambda tool: str(installed))
+    work = tmp_path / "pancake"
+    work.mkdir()
+    (work / "Cargo.toml").touch()
+    installed = work / "target/release" / ("pancake-cli" + EXE)
+    managed = Stacker("pancake", "Pancake Stacker", "Parfait", (installed,))
+    override = Stacker("pancake", "Pancake Stacker", "Parfait", (str(installed),), override=True)
+    log, stop = tmp_path / "setup.log", RunSignal()
+    commands = []
+    monkeypatch.setattr("bokehforge.review.stacker_setup._require", lambda *args: "cargo")
+    monkeypatch.setattr("bokehforge.review.stacker_setup.executable", lambda *paths: str(paths[0]))
 
-    def run(command, *args, **kwargs):
-        if command[1:] == ["--method", "parfait", "--help"]:
-            probes.append(command[0])
-            if not builds:
-                raise RuntimeError("unknown method")
-
-    def build(*args):
-        builds.append(installed)
-        return installed
+    def run(command, cwd, *args, **kwargs):
+        assert cwd == work
+        commands.append(command)
 
     monkeypatch.setattr("bokehforge.review.stacker_setup.run_logged", run)
-    monkeypatch.setattr(setup, "_pancake", build)
+    assert setup.prepare(override, log, stop, lambda message: None) == str(installed)
+    assert commands == []
+    for method in ("parfait", "exposure_fusion"):
+        assert setup.prepare(managed.with_options({"method": method}), log, stop, lambda message: None) == str(installed)
+    assert commands == [["cargo", "build", "--locked", "--release", "--package", "pancake-cli",
+                         "--target-dir", str(work / "target")]] * 2
 
-    assert setup.prepare(override.with_options({}), log, stop, messages.append) == str(installed)
-    assert setup.prepare(managed.with_options({"method": "exposure_fusion"}), log, stop, messages.append) == str(installed)
-    assert probes == [] and builds == []
 
-    assert setup.prepare(managed.with_options({}), log, stop, messages.append) == str(installed)
-    assert setup.prepare(managed.with_options({}), log, stop, messages.append) == str(installed)
-    assert builds == [installed]
-    assert probes == [str(installed), str(installed)]
+@pytest.mark.parametrize(("stacker_id", "submodule"), [
+    ("lapstack", ".submodules/lapstack"), ("openfocus", ".submodules/OpenFocus"),
+])
+def test_setup_reuses_current_pin_and_refreshes_when_it_changes(tmp_path, monkeypatch, stacker_id, submodule):
+    pins = {submodule: "old"}
+    monkeypatch.setattr(StackerSetup, "_read_pins", lambda self: pins.copy())
+    setup = StackerSetup(tmp_path, repo=tmp_path)
+    old_launcher = tmp_path / "unversioned" / stacker_id
+    managed = Stacker(stacker_id, stacker_id, "default", (old_launcher,))
+    override = Stacker(stacker_id, stacker_id, "default", (old_launcher,), override=True)
+    installs, smoke_checks = [], []
+
+    def install(directory, *args):
+        installs.append(directory.name)
+        return directory / stacker_id
+
+    monkeypatch.setattr(setup, f"_{stacker_id}", install)
+    monkeypatch.setattr("bokehforge.review.stacker_setup.run_logged",
+                        lambda cmd, *args, **kwargs: smoke_checks.append(cmd))
+    monkeypatch.setattr("bokehforge.review.stacker_setup.executable", lambda *paths: str(paths[0]))
+
+    log, stop = tmp_path / "setup.log", RunSignal()
+    assert setup.prepare(override, log, stop, lambda message: None) == str(old_launcher)
+    for pin in ("old", "old", "new", "new"):
+        pins[submodule] = pin
+        setup.refresh_pins()
+        expected = tmp_path / "tools" / stacker_id / pin / stacker_id
+        assert setup.prepare(managed, log, stop, lambda message: None) == str(expected)
+    assert installs == ["old", "new"]
+    assert len(smoke_checks) == 2
 
 
 @pytest.mark.parametrize("stream_output", [False, True])

@@ -195,6 +195,10 @@ class StackerSetup:
         self.repo = repo
         self.pins = self._read_pins()
 
+    def refresh_pins(self):
+        """Select the checkout's comparison stackers once for a new batch."""
+        self.pins = self._read_pins()
+
     def _read_pins(self):
         if not (self.repo / ".gitmodules").is_file() or not executable("git"):
             return {}
@@ -207,10 +211,17 @@ class StackerSetup:
                 re.findall(r"^160000 commit ([0-9a-f]+)\t(.+)$", data, re.MULTILINE)}
 
     def _directory(self, stacker):
-        if stacker == "pancake":
-            return self.repo / "pancake/target"
-        pin = self.pins.get(SUBMODULES[stacker][0])
+        source = SUBMODULES.get(stacker)
+        pin = self.pins.get(source[0]) if source else None
         return self.root / stacker / pin if pin else None
+
+    @staticmethod
+    def _prepared(directory):
+        # The provisioner only publishes a path after its tool smoke check succeeds.
+        receipt = directory / "ready"
+        if receipt.is_file():
+            return executable(directory / receipt.read_text(encoding="utf-8").strip())
+        return None
 
     def available(self, tool):
         if tool.id in {"zerene", "helicon"}:
@@ -218,14 +229,9 @@ class StackerSetup:
                 return _installed_program(tool)
             except (OSError, ValueError):
                 return None
-        if configured := executable(*tool.candidates):
-            return configured
-        directory = self._directory(tool.id)
-        # The provisioner only publishes a path after its tool smoke check succeeds.
-        receipt = directory / "ready" if directory is not None and tool.id != "pancake" else None
-        if receipt is not None and receipt.is_file():
-            return executable(directory / receipt.read_text(encoding="utf-8").strip())
-        return None
+        if not tool.override and (directory := self._directory(tool.id)) is not None:
+            return self._prepared(directory)
+        return executable(*tool.candidates)
 
     def version(self, tool, program):
         """Identify the installed stacker, including code behind a shared launcher."""
@@ -272,7 +278,7 @@ class StackerSetup:
         work = self.repo / "pancake"
         if not (work / "Cargo.toml").is_file():
             raise RuntimeError("Run Stackroom from the Pancake Stacker repository to build Pancake Stacker")
-        tell("Building Pancake Stacker with its pinned toolchain")
+        tell("Checking the Pancake Stacker build with its pinned toolchain")
         run_logged([cargo, "build", "--locked", "--release", "--package", "pancake-cli",
                     "--target-dir", str(work / "target")], work, log, stop, "Building Pancake Stacker")
         return work / "target/release" / ("pancake-cli" + EXE)
@@ -307,43 +313,31 @@ class StackerSetup:
             (target / "release" / binary.name).replace(binary)
             return binary
 
-    def _should_check_managed_parfait(self, tool):
-        """Probe a discovered build when the checkout can supply a Parfait-capable replacement."""
-        if tool.id != "pancake" or (tool.options or {}).get("method") != "parfait":
-            return False
-        name = "pancake-cli" + EXE
-        managed = self._directory("pancake") / "release" / name
-        return tool.candidates == (managed, name) and (self.repo / "pancake/Cargo.toml").is_file()
-
     def prepare(self, tool, log, stop, tell):
         if tool.id in {"zerene", "helicon"}:
             return _installed_program(tool)
-        if found := self.available(tool):
-            if not self._should_check_managed_parfait(tool):
+        if tool.override:
+            if found := executable(*tool.candidates):
                 return found
-            try:
-                run_logged([found, "--method", "parfait", "--help"], self.repo, log, stop,
-                           "Checking Pancake Stacker for Parfait", timeout=10)
-            except (OSError, RuntimeError):
-                tell("Updating Pancake Stacker for Parfait")
-            else:
+            raise RuntimeError(f"Could not run the configured {tool.label} executable: {tool.candidates[0]}")
+        if tool.id == "pancake" and (self.repo / "pancake/Cargo.toml").is_file():
+            # Cargo checks its own build inputs and reuses a fresh build.
+            return str(self._pancake(log, stop, tell))
+        directory = self._directory(tool.id)
+        if directory is None:
+            if found := executable(*tool.candidates):
                 return found
-        if tool.id == "pancake":
-            binary = self._pancake(log, stop, tell)
+            raise RuntimeError(f"Could not find {tool.label}. Run Stackroom from the repository checkout or configure an executable.")
+        if found := self._prepared(directory):
+            return found
+        directory.mkdir(parents=True, exist_ok=True)
+        if tool.id == "lapstack":
+            binary = self._lapstack(directory, log, stop, tell)
         else:
-            directory = self._directory(tool.id)
-            if directory is None:
-                raise RuntimeError(f"Could not read the pinned {tool.label} source. Run Stackroom from the repository checkout with Git installed.")
-            directory.mkdir(parents=True, exist_ok=True)
-            if tool.id == "lapstack":
-                binary = self._lapstack(directory, log, stop, tell)
-            else:
-                binary = self._openfocus(directory, log, stop, tell)
+            binary = self._openfocus(directory, log, stop, tell)
         tell("Checking the installation")
-        check = [str(binary), "--version" if tool.id == "pancake" else "--help"]
-        run_logged(check, self.repo, log, stop, f"Checking {tool.label}", timeout=60)
-        if tool.id != "pancake":
-            pending = directory / "ready.tmp"
-            pending.write_text(binary.relative_to(directory).as_posix(), encoding="utf-8")
-            pending.replace(directory / "ready")
+        run_logged([str(binary), "--help"], self.repo, log, stop, f"Checking {tool.label}", timeout=60)
+        pending = directory / "ready.tmp"
+        pending.write_text(binary.relative_to(directory).as_posix(), encoding="utf-8")
+        pending.replace(directory / "ready")
         return str(binary)

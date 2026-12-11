@@ -93,6 +93,7 @@ class Stacker:
     executable: str | None = None
     options: dict | None = None
     setup_hint: str | None = None
+    override: bool = False
 
     def describe_options(self):
         return {
@@ -162,11 +163,14 @@ def configured_stackers(args):
     openfocus = "openfocus" + EXE
     tools = [
         Stacker("pancake", "Pancake Stacker", "Parfait",
-                (args.pancake,) if args.pancake else (REPO / "pancake/target/release" / pancake, pancake)),
+                (args.pancake,) if args.pancake else (REPO / "pancake/target/release" / pancake, pancake),
+                override=bool(args.pancake)),
         Stacker("lapstack", "Lapstack", "Laplacian pyramid",
-                (args.lapstack,) if args.lapstack else (modules / "lapstack/target/release" / lapstack, lapstack)),
+                (args.lapstack,) if args.lapstack else (modules / "lapstack/target/release" / lapstack, lapstack),
+                override=bool(args.lapstack)),
         Stacker("openfocus", "OpenFocus", "StackMFF V3",
-                (args.openfocus,) if args.openfocus else (modules / "OpenFocus/.venv" / BIN_DIR / openfocus, openfocus)),
+                (args.openfocus,) if args.openfocus else (modules / "OpenFocus/.venv" / BIN_DIR / openfocus, openfocus),
+                override=bool(args.openfocus)),
     ]
     if _zerene.supported():
         tools.append(Stacker("zerene", "Zerene Stacker", "PMax", (),

@@ -1148,12 +1148,17 @@ def test_helicon_uses_the_local_installation_and_saves_a_reviewable_stack(tmp_pa
     headless = system == "Linux" and display is None
     installed = {
         "Darwin": home / "Applications/HeliconFocus.app/Contents/MacOS/HeliconFocus",
-        "Linux": prefix / "drive_c/Program Files/Helicon Software/Helicon Focus 8/HeliconFocus.exe",
-        "Windows": programs / "Helicon Software/Helicon Focus 8/HeliconFocus.exe",
+        "Linux": prefix / "drive_c/Program Files/Helicon Software/Helicon Focus 9/HeliconFocus.exe",
+        "Windows": programs / "Helicon Software/Helicon Focus 9/HeliconFocus.exe",
     }[system]
     installed.parent.mkdir(parents=True)
     installed.write_bytes(b"Helicon test binary")
     installed.chmod(0o644 if system == "Linux" else 0o755)
+    if system != "Darwin":
+        older = installed.parent.with_name("Helicon Focus 8") / installed.name
+        older.parent.mkdir()
+        older.write_bytes(b"Older Helicon test binary")
+        older.chmod(installed.stat().st_mode)
     command_prefix = [str(installed)]
     if system == "Linux":
         wine = prefix / "runtime/bin/wine"
