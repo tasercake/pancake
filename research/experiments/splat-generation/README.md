@@ -34,3 +34,23 @@ model revisions, effective settings, and PLY digest.
 
 The pinned TripoSplat inference code and model weights use the MIT license.
 [Upstream license](https://github.com/VAST-AI-Research/TripoSplat/blob/d8db9e018b413dd9c4a9fe22463781bf98e8e68d/LICENSE).
+
+## Reproduce the ten-case macro benchmark
+
+From the repository root, run the installed generator once on each fixed prompt
+and seed. Use a new output directory for each trial.
+
+```sh
+uv run --project bokehforge --frozen python research/experiments/splat-generation/macro_batch.py \
+  --store /path/to/stackroom-splat-store artifacts/macro-trial
+```
+
+Each numbered directory contains one standalone `source.ply`, its receipt,
+and the calibrated review cameras. The runner stops on a generation failure.
+For a blind review, give one fresh reviewer the rubric and the ten PLY paths in
+numeric order. Keep trial names out of the paths. Supply diagnostic photographs
+only to the reviewer. The minimum of the ten valid scores is the trial score.
+If the reviewer returns `-1`, obtain the missing evidence and submit the same
+PLY again. An incomplete measurement cannot replace the installed generator.
+
+[Fixed prompts and seeds](macro-cases.json) · [Asset grading rubric](../../../bokehforge/docs/research/synth-asset-grading.md) · [Measured results](macro-results.md)
