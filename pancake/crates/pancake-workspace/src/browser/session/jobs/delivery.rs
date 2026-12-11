@@ -459,6 +459,8 @@ impl Jobs {
     }
 
     /// Update the current workfile directly, using the browser's project storage when needed.
+    /// # Errors
+    /// Returns a workspace binding or browser publication error.
     pub(in crate::browser::session) fn save_current_retouch(
         &mut self,
         window: &ComponentInstance,

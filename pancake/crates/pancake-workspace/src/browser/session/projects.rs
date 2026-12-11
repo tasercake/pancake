@@ -998,6 +998,8 @@ pub(super) fn start(session: &mut Session, window: &ComponentInstance) -> UiResu
 }
 
 /// Launch a partial stack without editing the active project's ordered bracket.
+/// # Errors
+/// Returns invalid settings, an unavailable original, or a dispatch failure.
 pub(super) fn stack_selected(session: &mut Session, window: &ComponentInstance) -> UiResult {
     ui::require_valid_settings(window)?;
     sync(session, window)?;
@@ -1019,6 +1021,8 @@ pub(super) fn stack_selected(session: &mut Session, window: &ComponentInstance) 
 }
 
 /// Freeze the exact selected recipe and optional saved geometry before dispatch.
+/// # Errors
+/// Returns an invalid recipe or a job dispatch error.
 fn start_recipe(
     session: &mut Session,
     window: &ComponentInstance,

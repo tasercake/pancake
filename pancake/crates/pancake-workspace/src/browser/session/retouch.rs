@@ -125,6 +125,8 @@ impl Retouch {
     }
 
     /// Preserve the revision and dirty badge when moving between workspaces.
+    /// # Errors
+    /// Returns an invalid workspace binding.
     pub(super) fn present_target(
         &self,
         window: &ComponentInstance,
@@ -525,6 +527,8 @@ fn opened_workfile(
 }
 
 /// Match a partial stack's capture order to the browser's full source catalog.
+/// # Errors
+/// Returns an invalid thumbnail row model.
 fn capture_rows(session: &Session, window: &ComponentInstance, document: u32) -> UiResult {
     let rows = session
         .jobs

@@ -248,9 +248,12 @@ enum Reply {
     },
     /// Small Retouch filmstrip thumbnail keyed to the retained pixel result.
     RetouchResultThumbnail {
+        /// Worker result identity.
         result: u32,
+        /// Returned preview width in pixels.
         #[serde(rename = "previewWidth")]
         width: u32,
+        /// Returned preview height in pixels.
         #[serde(rename = "previewHeight")]
         height: u32,
     },
@@ -889,6 +892,8 @@ impl Jobs {
     }
 
     /// Load existing result thumbnails only when opening Retouch.
+    /// # Errors
+    /// Returns a thumbnail binding or browser dispatch error.
     pub(super) fn retouch_thumbnails(
         &mut self,
         window: &ComponentInstance,
@@ -908,6 +913,8 @@ impl Jobs {
     }
 
     /// Present thumbnails with the current result row order.
+    /// # Errors
+    /// Returns an unavailable thumbnail model.
     fn present_retouch_thumbnails(&self, window: &ComponentInstance) -> UiResult {
         let photos = self
             .results
