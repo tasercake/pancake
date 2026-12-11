@@ -223,18 +223,46 @@ path.touch()
         app.close()
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="uses a Linux model launcher")
-@pytest.mark.parametrize("broken", [True, False])
-def test_setup_preserves_configured_python_launcher(tmp_path, monkeypatch, broken):
+@pytest.fixture
+def splat_setup(monkeypatch):
     import importlib.util
-
-    from bokehforge.review.splat_models.runtime import ModelRuntime
 
     module_dir = Path(__file__).parents[1] / "src/bokehforge/review/splat_models"
     monkeypatch.syspath_prepend(str(module_dir))
     spec = importlib.util.spec_from_file_location("splat_setup", module_dir / "setup.py")
     setup = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(setup)
+    return setup
+
+
+def test_setup_recovers_missing_package_installer(tmp_path, monkeypatch, splat_setup):
+    from zipfile import ZipFile
+
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    wheel = tmp_path / "uv.whl"
+    with ZipFile(wheel, "w") as archive:
+        archive.writestr("uv-0.6.4.data/scripts/uv", b"test installer")
+        for name in ("LICENSE-MIT", "LICENSE-APACHE"):
+            archive.writestr(f"uv-0.6.4.dist-info/licenses/{name}", name)
+    monkeypatch.setattr(splat_setup, "UV_WHEEL", wheel.as_uri())
+    directory = tmp_path / "managed"
+    with pytest.raises(ValueError, match="Digest mismatch"):
+        splat_setup.package_installer(directory)
+    assert not list(directory.iterdir())
+    monkeypatch.setattr(splat_setup, "UV_DIGEST", splat_setup.sha256(wheel))
+    installer = Path(splat_setup.package_installer(directory))
+    assert installer.read_bytes() == b"test installer"
+    assert (installer.parent / "LICENSE-MIT").is_file()
+    wheel.unlink()
+    assert splat_setup.package_installer(directory) == str(installer)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="uses a Linux model launcher")
+@pytest.mark.parametrize("broken", [True, False])
+def test_setup_preserves_configured_python_launcher(tmp_path, monkeypatch, broken, splat_setup):
+    from bokehforge.review.splat_models.runtime import ModelRuntime
+
+    setup = splat_setup
     launcher = tmp_path / "model-python"
     runtime = ModelRuntime(tmp_path, archive=tmp_path, python=launcher)
     python = runtime.managed_python

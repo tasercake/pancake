@@ -13,6 +13,7 @@ import tarfile
 from tempfile import TemporaryDirectory
 from time import monotonic
 from urllib.request import urlopen
+from zipfile import ZipFile
 
 from runtime import (
     CAPTION_FILES,
@@ -94,6 +95,48 @@ CUDA_COMPONENTS = {
     "cccl": ("12.5.39", "837c4e27939478ffa3d2ad18f9a109b83c05afbe891769732c5c615e53081fc1"),
 }
 
+UV_WHEEL = (
+    "https://files.pythonhosted.org/packages/c2/d4/769cfcf65177efd076a2eae04bcf0c8dd472ec76c564d31e69f01e071964/"
+    "uv-0.6.4-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+)
+UV_DIGEST = "9bddf058398fc3ac5826294223869d0afb30f7494063d8117bd3402c993cfd12"
+
+
+def download_checked(url, destination, digest, label):
+    stage(label)
+    with urlopen(url, timeout=60) as response, destination.open("wb") as output:
+        size = int(response.headers.get("Content-Length", 0))
+        last = monotonic()
+        while chunk := response.read(1024 * 1024):
+            output.write(chunk)
+            if size and monotonic() - last >= 1:
+                stage(f"{label} ({output.tell() / size:.0%})")
+                last = monotonic()
+    if sha256(destination) != digest:
+        raise ValueError(f"Digest mismatch for {destination.name}")
+
+
+def package_installer(directory):
+    if existing := shutil.which("uv"):
+        return existing
+    destination = directory / "uv-0.6.4"
+    if not (destination / "uv").is_file():
+        directory.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=directory) as work:
+            work = Path(work)
+            wheel = work / "uv.whl"
+            download_checked(UV_WHEEL, wheel, UV_DIGEST, "Downloading the Python package installer")
+            staged = work / "installer"
+            staged.mkdir()
+            with ZipFile(wheel) as archive:
+                for member in ("uv-0.6.4.data/scripts/uv", "uv-0.6.4.dist-info/licenses/LICENSE-APACHE",
+                               "uv-0.6.4.dist-info/licenses/LICENSE-MIT"):
+                    with archive.open(member) as source, (staged / Path(member).name).open("wb") as output:
+                        shutil.copyfileobj(source, output)
+            (staged / "uv").chmod(0o755)
+            staged.rename(destination)
+    return str(destination / "uv")
+
 
 def install_toolkit(destination):
     with TemporaryDirectory(prefix=".cuda-", dir=destination.parent) as work:
@@ -101,21 +144,11 @@ def install_toolkit(destination):
         toolkit = work / "toolkit"
         for name, (version, digest) in CUDA_COMPONENTS.items():
             label = f"Downloading CUDA {name}"
-            stage(label)
             component = f"cuda_{name}"
             prefix = f"{component}-linux-x86_64-{version}-archive"
             url = f"https://developer.download.nvidia.com/compute/cuda/redist/{component}/linux-x86_64/{prefix}.tar.xz"
             archive = work / f"{prefix}.tar.xz"
-            with urlopen(url, timeout=60) as response, archive.open("wb") as output:
-                size = int(response.headers.get("Content-Length", 0))
-                last = monotonic()
-                while chunk := response.read(1024 * 1024):
-                    output.write(chunk)
-                    if size and monotonic() - last >= 1:
-                        stage(f"{label} ({output.tell() / size:.0%})")
-                        last = monotonic()
-            if sha256(archive) != digest:
-                raise ValueError(f"Digest mismatch for CUDA {name}")
+            download_checked(url, archive, digest, label)
             with tarfile.open(archive) as release:
                 release.extractall(work, filter="data")
             for part in ("bin", "include", "lib", "nvvm"):
@@ -134,16 +167,25 @@ def check_cuda():
 
 
 def install_python(runtime):
-    if not shutil.which("uv"):
-        raise RuntimeError("Install uv on the Stackroom host to set up the pinned CUDA Python environment.")
-    stage("Installing the pinned CUDA Python environment")
     python = runtime.managed_python
     runtime.pending_python.parent.mkdir(parents=True, exist_ok=True)
     runtime.pending_python.touch()
+    uv = package_installer(runtime.pending_python.parent)
+    stage("Installing the pinned CUDA Python environment")
     if not python.is_file():
-        subprocess.run(["uv", "venv", "--python", "3.11.9", str(python.parent.parent)], check=True)
-    subprocess.run(["uv", "pip", "sync", "--python", str(python),
-                    str(Path(__file__).with_name("requirements-linux-cu124.txt"))], check=True)
+        subprocess.run([uv, "venv", "--python", "3.11.9", str(python.parent.parent)], check=True)
+    command = [uv, "pip", "sync", "--color", "never", "--python", str(python),
+               str(Path(__file__).with_name("requirements-linux-cu124.txt"))]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
+        for line in process.stdout:
+            message = line.strip()
+            if re.fullmatch(r"(?:Downloading|Downloaded) [\w.-]+(?: \([\d.]+ [KMGT]?i?B\))?", message):
+                stage(f"{message} for the CUDA Python environment")
+            elif re.match(r"(?:Resolved|Prepared|Installed|Audited) \d+ packages?\b", message):
+                stage(message)
+            print(line, end="", flush=True)
+        if code := process.wait():
+            raise subprocess.CalledProcessError(code, command)
     runtime.pending_python.unlink()
 
 

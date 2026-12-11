@@ -116,8 +116,9 @@ generation settings. [Pinned CUDA model setup](../../research/experiments/splat-
 The first click on **Generate** queues the prompt and sets up missing
 model files and the pinned CUDA environment on the host. Setup progress appears
 in the job list while the files install. The job starts as soon as setup
-finishes. Later jobs reuse the installed environment and models. The host needs
-a working NVIDIA driver, build tools, uv, and internet access for initial setup.
+finishes. Later jobs reuse the installed environment and models. Initial setup
+needs a working NVIDIA driver, build tools and internet access on the Linux
+x86-64 host. Stackroom installs its own copy of uv when the host lacks one.
 
 Jobs run serially on the Stackroom host. Cancel a queued or running job from
 the job list. The log shows model setup, inference, and any failures. Completed
